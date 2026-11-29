@@ -49,8 +49,11 @@ function matches(t: Thread, query: string, alias: string) {
 
 /** Scroll the main chat to a message and flash it. */
 export function showInChat(msg: string) {
-  const el = document.querySelector<HTMLElement>(`[data-msg="${msg}"]`);
-  if (!el) return;
+  const found = document.querySelector<HTMLElement>(`[data-msg="${msg}"]`);
+  if (!found) return;
+  // A message alone in its bubble: the bubble rings, not its text edge to edge.
+  const bubble = found.classList.contains("bubble-part") ? found.closest<HTMLElement>(".bubble") : null;
+  const el = bubble && bubble.querySelectorAll(".bubble-part").length === 1 ? bubble : found;
   el.scrollIntoView({ block: "center", behavior: "smooth" });
   el.classList.remove("flash");
   void el.offsetWidth;

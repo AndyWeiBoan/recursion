@@ -340,6 +340,8 @@
   "chat.escStops": "esc stops all",
   "menu.discussThis": "Discuss this",
   "menu.reply": "Reply",
+  "menu.openBeside": "Open beside",
+  "menu.openWindow": "Open in a new window",
   "menu.rewind": "Rewind from here",
   "rewind.title": "Starting again from this message",
   "rewind.detail": "It and the {n} messages after it will be deleted · file changes are not undone",

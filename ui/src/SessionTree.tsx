@@ -224,7 +224,9 @@ export function describe(p: Panel, n: number, docs: Doc[], terms: Record<string,
   if (p.kind === "workspace") return { icon: ICON.workspace, cls: "workspace", label: named("kind.workspace"), detail: "" };
   if (p.url?.startsWith("doc:")) {
     const d = docs.find((x) => x.id === p.url!.slice(4));
-    return { icon: "doc" as IconName, cls: "browser", label: named("kind.doc"), detail: d?.title ?? t("common.deleted") };
+    // Named after the document it shows (unless renamed): "Document 1" says nothing.
+    if (d) return { icon: "doc" as IconName, cls: "browser", label: p.title || d.title, detail: "" };
+    return { icon: "doc" as IconName, cls: "browser", label: named("kind.doc"), detail: t("common.deleted") };
   }
   const file = viewerPath(p.url);
   if (file !== null) return { icon: "file" as IconName, cls: "browser", label: named("kind.file"), detail: file.slice(file.lastIndexOf("/") + 1) };

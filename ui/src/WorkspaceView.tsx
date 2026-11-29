@@ -66,6 +66,20 @@ if (!w.__codeCopy) {
   });
 }
 
+/** What of the selection is in `el` (a message): all of it, or the part inside when it starts or
+ *  ends beyond (a line selected to its end ends in what follows). */
+function quoteIn(el: HTMLElement): string {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
+  const r = sel.getRangeAt(0);
+  if (!r.intersectsNode(el)) return "";
+  const c = document.createRange();
+  c.selectNodeContents(el);
+  if (el.contains(r.startContainer)) c.setStart(r.startContainer, r.startOffset);
+  if (el.contains(r.endContainer)) c.setEnd(r.endContainer, r.endOffset);
+  return c.toString().trim();
+}
+
 /** Each chat's message box as left: what was typed and attached, until it is sent. */
 const drafts = new Map<string, { text: string; files?: string[] }>();
 
@@ -653,10 +667,20 @@ function AskChip({ a, onRemove }: { a: Ask; onRemove?: () => void }) {
 
 /** The message a reply answers, quoted at the top of the reply's bubble; click to go to it. */
 function ReplyQuote({ r, byId }: { r: NonNullable<Msg["reply_to"]>; byId: Map<string, Member> }) {
+  // A reply to a document's card: the daemon quotes it for the agents as [document "title", id …].
+  const doc = /^\[document "(.*)", id [\w-]+\]$/.exec(r.text)?.[1];
   return (
     <button className="reply-quote" onClick={() => showInChat(r.msg)} title={tr("reply.jumpToOriginal")}>
       <span className="reply-who">{authorName(r.from, byId)}</span>
-      <span className="reply-text">{excerpt(r.text)}</span>
+      <span className="reply-text">
+        {doc ? (
+          <>
+            <Icon name="doc" size={12} /> {doc}
+          </>
+        ) : (
+          excerpt(r.text)
+        )}
+      </span>
     </button>
   );
 }
@@ -811,9 +835,11 @@ function Transcript({
   const readSelection = (at?: { x: number; y: number }) => {
     const sel = window.getSelection();
     const bubbleOf = (n: Node | null) => (n instanceof Element ? n : n?.parentElement)?.closest<HTMLElement>("[data-threadable]") ?? null;
-    const b = sel && !sel.isCollapsed ? bubbleOf(sel.anchorNode) : null;
-    const quote = sel?.toString().trim() ?? "";
-    if (!b || b !== bubbleOf(sel!.focusNode) || !box.current?.contains(b) || !quote) return setPick(null);
+    // A whole line (dragged past its end, or a triple-click) ends outside the bubble: it is
+    // still that bubble's text, cut to it.
+    const b = sel && !sel.isCollapsed ? (bubbleOf(sel.anchorNode) ?? bubbleOf(sel.focusNode)) : null;
+    const quote = b ? quoteIn(b) : "";
+    if (!b || !box.current?.contains(b) || !quote) return setPick(null);
     // Mouse: just under where the button was let go. Keyboard: under the end the caret moved to.
     let p = at && { x: at.x + 4, y: at.y + 16 };
     if (!p) {
@@ -870,10 +896,9 @@ function Transcript({
         const el = (e.target as HTMLElement).closest<HTMLElement>("[data-msg]");
         if (!el || (e.target as HTMLElement).closest("a, input, textarea")) return;
         const msg = messages.find((x) => x.id === el.dataset.msg);
-        if (!msg || msg.kind !== "text") return;
+        if (!msg || (msg.kind !== "text" && msg.kind !== "doc")) return;
         e.preventDefault();
-        const sel = window.getSelection();
-        const quote = sel && !sel.isCollapsed && el.contains(sel.anchorNode) && el.contains(sel.focusNode) ? sel.toString().trim() : "";
+        const quote = msg.kind === "text" ? quoteIn(el) : "";
         setPick(null);
         setMenu({ x: e.clientX, y: e.clientY, msg, threadable: el.dataset.threadable !== undefined, quote });
       }}
@@ -982,6 +1007,16 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
       <button role="menuitem" onClick={act(() => setReplying(panel, m.id))}>
         <Icon name="reply" size={14} /> {tr("menu.reply")}
       </button>
+      {m.kind === "doc" && (
+        <>
+          <button role="menuitem" onClick={act(() => send({ t: "doc_open", panel, doc: m.doc }))}>
+            <Icon name="doc" size={14} /> {tr("menu.openBeside")}
+          </button>
+          <button role="menuitem" onClick={act(() => send({ t: "doc_open_window", panel, doc: m.doc }))}>
+            <Icon name="open" size={14} /> {tr("menu.openWindow")}
+          </button>
+        </>
+      )}
       {m.from === "you" && (
         <button role="menuitem" onClick={act(() => setRewinding(panel, m.id))}>
           <Icon name="rewind" size={14} /> {tr("menu.rewind")}
@@ -997,9 +1032,12 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
           <Icon name="thread" size={14} /> {tr("menu.discussSelection")}
         </button>
       )}
-      <button role="menuitem" onClick={act(() => void copyText(menu.quote || text))}>
-        <Icon name="copy" size={14} /> {menu.quote ? tr("menu.copySelection") : tr("menu.copyWhole")}
-      </button>
+      {/* A document's card has no text of its own to copy. */}
+      {m.kind !== "doc" && (
+        <button role="menuitem" onClick={act(() => void copyText(menu.quote || text))}>
+          <Icon name="copy" size={14} /> {menu.quote ? tr("menu.copySelection") : tr("menu.copyWhole")}
+        </button>
+      )}
     </div>,
     document.body,
   );
@@ -1171,7 +1209,7 @@ const MessageView = memo(function MessageView({
       break;
     case "doc":
       body = (
-        <button className="m-doc" onClick={() => send({ t: "doc_open", panel, doc: m.doc })} title={tr("doc.openBeside")}>
+        <button className="m-doc" data-msg={m.id} onClick={() => send({ t: "doc_open", panel, doc: m.doc })} title={tr("doc.openBeside")}>
           <span className="m-doc-ic" aria-hidden="true">
             <Icon name={diagram ? "diagram" : "doc"} size={15} />
           </span>
@@ -1543,11 +1581,19 @@ function Composer({
           </button>
         </div>
       )}
-      {reply && reply.kind === "text" && (
+      {reply && (reply.kind === "text" || reply.kind === "doc") && (
         <div className="reply-bar">
           <button className="reply-ref" onClick={() => showInChat(reply.id)} title={tr("reply.jump")}>
             <span className="reply-who"><Icon name="reply" size={13} /> {tr("reply.to")} {authorName(reply.from, new Map(members.map((x) => [x.id, x])))}</span>
-            <span className="reply-text">{excerpt(reply.text)}</span>
+            <span className="reply-text">
+              {reply.kind === "doc" ? (
+                <>
+                  <Icon name="doc" size={12} /> {reply.title}
+                </>
+              ) : (
+                excerpt(reply.text)
+              )}
+            </span>
           </button>
           <button className="reply-x" onClick={() => setReplying(panel, null)} aria-label={tr("reply.cancel")} title={tr("reply.cancel") + "（Esc）"}>
             <Icon name="close" />

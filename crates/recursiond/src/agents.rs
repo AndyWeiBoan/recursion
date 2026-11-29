@@ -1194,6 +1194,12 @@ impl Hub {
                         from: x.from.clone(),
                         text: text.chars().take(crate::workspace::REPLY_EXCERPT).collect(),
                     }),
+                    // A document's card: the reply is about that document, by its title and id.
+                    Body::Doc { doc, title, .. } => Some(crate::workspace::ReplyRef {
+                        msg: x.id.clone(),
+                        from: x.from.clone(),
+                        text: format!("[document \"{title}\", id {doc}]").chars().take(crate::workspace::REPLY_EXCERPT).collect(),
+                    }),
                     _ => None,
                 })
             })

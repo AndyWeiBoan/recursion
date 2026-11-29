@@ -768,6 +768,21 @@ impl State {
         self.open_beside(from, doc_url(doc), focus)
     }
 
+    /// A document in a window of its own (a new tab of the session), shown there.
+    pub fn open_doc_window(&mut self, from: &str, doc: &str) -> Res<String> {
+        let (si, _) = self.locate_panel(from)?;
+        if !self.sessions[si].docs.iter().any(|d| d.id == doc) {
+            return Err(ModelError::NotFound("doc"));
+        }
+        let w = self.new_window(PanelKind::Browser, String::new());
+        let (wid, p) = (w.id.clone(), w.focus.clone());
+        let s = &mut self.sessions[si];
+        s.windows.push(w);
+        s.active_window = Some(wid);
+        self.set_panel_url(&p, doc_url(doc))?;
+        Ok(p)
+    }
+
     /// A project file in the viewer next to `from` (`path` relative to the session's folder).
     pub fn open_file(&mut self, from: &str, path: &str, focus: bool) -> Res<String> {
         self.open_beside(from, format!("file:{path}"), focus)

@@ -329,6 +329,8 @@
   "chat.escStops": "esc 全部停止",
   "menu.discussThis": "討論這段",
   "menu.reply": "回覆",
+  "menu.openBeside": "在旁邊打開",
+  "menu.openWindow": "在新視窗打開",
   "menu.rewind": "從這則重新開始（Rewind）",
   "rewind.title": "從這則訊息重新開始",
   "rewind.detail": "這則和之後的 {n} 則訊息會被刪除 · 檔案變更不會復原",

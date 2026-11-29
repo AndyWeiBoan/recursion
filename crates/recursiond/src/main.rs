@@ -221,6 +221,8 @@ enum In {
     /// `refresh`: ask the CLI again rather than answer from what was asked lately.
     ModelsList { kind: AgentKind, #[serde(default)] refresh: bool },
     DocOpen { panel: String, doc: String },
+    /// A document in a new window (tab) of its own.
+    DocOpenWindow { panel: String, doc: String },
     /// Open an entry of a chat's 產出 list: a document in its panel, a page in the agent's browser.
     ArtifactOpen { panel: String, artifact: String },
     WsRoster,
@@ -738,6 +740,9 @@ impl App {
             }
             DocOpen { panel, doc } => {
                 self.state.lock().unwrap().open_doc(&panel, &doc, true).map_err(e)?;
+            }
+            DocOpenWindow { panel, doc } => {
+                self.state.lock().unwrap().open_doc_window(&panel, &doc).map_err(e)?;
             }
             ArtifactOpen { panel, artifact } => {
                 let a = self.hub.artifact(&panel, &artifact).ok_or_else(|| tr!("err.noOutput"))?;

@@ -593,7 +593,10 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .sel-thread:hover { border-color: var(--or); }
 .from-thread { display: block; margin-bottom: 6px; font-size: 11.5px; color: var(--bl); font-family: var(--mono); }
 .from-thread:hover { text-decoration: underline; }
-.bubble.flash { animation: flash 1.4s ease-out; }
+/* gone to from a reply or a thread: a ring in the accent, fading. A turn's message is one
+   part of its bubble (data-msg is there), a document its card. */
+.bubble.flash, .bubble-part.flash, .m-doc.flash { animation: flash 1.4s ease-out; }
+.bubble-part.flash { border-radius: 6px; outline-offset: 3px; }
 @keyframes flash { 0%, 30% { box-shadow: 0 0 0 2px var(--or); } 100% { box-shadow: 0 0 0 2px transparent; } }
 
 /* Side by side, the chat keeps at least 360px however wide the drawer was dragged. */
@@ -660,7 +663,7 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .td-bring { padding: 5px 12px; border-radius: 7px; border: 1px solid var(--line-strong); font-size: 12.5px; }
 .td-bring:hover:not(:disabled) { border-color: var(--ok); color: var(--ok-soft); }
 .td-bring:disabled { opacity: .4; }
-@media (prefers-reduced-motion: reduce) { .bubble.flash { animation: none; outline: 2px solid var(--or); } }
+@media (prefers-reduced-motion: reduce) { .bubble.flash, .bubble-part.flash, .m-doc.flash { animation: none; outline: 2px solid var(--or); } }
 
 /* accounts */
 .side-foot { border-top: 1px solid var(--line); padding: 6px 8px; }
