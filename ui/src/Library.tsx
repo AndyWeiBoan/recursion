@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
-import { send, useLibrary, useLibraryText, type LibraryFound, type LibraryKind } from "./client";
+import { send, toast, useLibrary, useLibraryText, useRepoResult, type LibraryFound, type LibraryItem, type LibraryKind, type SkillRepo } from "./client";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { PickList } from "./PickList";
@@ -12,7 +12,8 @@ import { useCardPlace } from "./TodoCard";
 import { renderMarkdown } from "./WorkspaceView";
 
 const home = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, "~");
-const VENDOR: Record<LibraryFound["vendor"], string> = { claude: "Claude", codex: "Codex", cursor: "Cursor" };
+const VENDOR: Record<LibraryFound["vendor"], string> = { claude: "Claude", codex: "Codex", cursor: "Cursor", git: "Git" };
+const short = (sha?: string) => (sha ?? "").slice(0, 7);
 const ASK = "recursion.importNoAsk";
 
 /** One Skill's or rule's text, rendered, in a card moved and resized like a todo's. */
@@ -50,12 +51,20 @@ export function LibraryPane({ kind }: { kind: LibraryKind }) {
   const [asking, setAsking] = useState<string[] | null>(null);
   const [preview, setPreview] = useState<{ name: string | null; path: string | null } | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [updating, setUpdating] = useState<LibraryItem[] | null>(null);
+  const [adding, setAdding] = useState(false);
   const noun = kind === "skill" ? "Skills" : t("lib.rules");
   const items = lib?.items ?? [];
   const found = lib?.found ?? [];
+  const repos = lib?.repos ?? {};
+  const hasRepos = kind === "skill" && Object.keys(repos).length > 0;
+  // Imported from a repo whose download moved on: updated (copied again), each or all at once.
+  const newer = items.filter((i) => i.repo && i.changed);
+  const pickedNewer = newer.filter((i) => picked.includes(i.from));
+  const pickedImport = picked.filter((p) => !pickedNewer.some((i) => i.from === p));
   const importNow = (paths: string[]) => {
     send({ t: "library_import", kind, paths });
-    setPicked([]);
+    setPicked((p) => p.filter((x) => !paths.includes(x)));
   };
   const ask = (paths: string[]) => {
     let skip = false;
@@ -82,14 +91,15 @@ export function LibraryPane({ kind }: { kind: LibraryKind }) {
                   <span className="dim">{i.description || "—"}</span>
                 </span>
                 <span className="lib-meta">
-                  {i.changed && <span className="acct-tag changed">{t("mcp.changed")}</span>}
+                  {i.changed && <span className="acct-tag changed">{t(i.repo ? "lib.newer" : "mcp.changed")}</span>}
                   {i.missing && <span className="acct-tag">{t("lib.missing")}</span>}
                   {i.paths && i.paths.length > 0 && <span className="acct-tag" title={i.paths.join(", ")}>{t("lib.scoped")}</span>}
-                  <span className="dim" title={i.from}>
-                    {home(i.from)}
+                  {i.repo && <span className="acct-tag">Git</span>}
+                  <span className="dim" title={i.repo ? `${repos[i.repo]?.url ?? i.repo} @ ${short(i.sha)}` : i.from}>
+                    {i.repo ?? home(i.from)}
                   </span>
                   <button onClick={() => setPreview({ name: i.name, path: null })}>{t("lib.preview")}</button>
-                  {i.changed && <button onClick={() => ask([i.from])}>{t("lib.reimport")}</button>}
+                  {i.changed && (i.repo ? <button className="primary" onClick={() => setUpdating([i])}>{t("lib.update")}</button> : <button onClick={() => ask([i.from])}>{t("lib.reimport")}</button>)}
                   {confirm === i.name ? (
                     <button className="danger" onClick={() => (setConfirm(null), send({ t: "library_remove", kind, name: i.name }))} onMouseLeave={() => setConfirm(null)}>
                       {t("common.confirmDelete")}
@@ -105,10 +115,18 @@ export function LibraryPane({ kind }: { kind: LibraryKind }) {
       </section>
       <section className="acct-group">
         <h3>
-          {t("lib.found")}
-          <button className="lib-rescan" onClick={() => setAgain((n) => n + 1)}>
-            {t("lib.rescan")}
-          </button>
+          {t(hasRepos ? "lib.foundAll" : "lib.found")}
+          <span className="lib-head-btns">
+            {hasRepos && <RepoCheck newer={newer} onUpdate={() => setUpdating(newer)} />}
+            {kind === "skill" && (
+              <button className="lib-rescan" onClick={() => setAdding(true)}>
+                {t("lib.fromGit")}
+              </button>
+            )}
+            <button className="lib-rescan" onClick={() => setAgain((n) => n + 1)}>
+              {t("lib.rescan")}
+            </button>
+          </span>
         </h3>
         <PickList
           items={found.map((f) => ({
@@ -118,7 +136,7 @@ export function LibraryPane({ kind }: { kind: LibraryKind }) {
               <>
                 {f.state !== "new" && <span className={`acct-tag ${f.state === "same" ? "" : "changed"}`}>{t(f.state === "same" ? "mcp.imported" : "mcp.changed")}</span>}
                 <span className="acct-tag">{VENDOR[f.vendor]}</span>
-                <span title={f.path}>{home(f.path).replace(/\/[^/]+$/, "")}</span>
+                {f.repo ? <span title={repos[f.repo]?.url}>{f.repo}</span> : <span title={f.path}>{home(f.path).replace(/\/[^/]+$/, "")}</span>}
               </>
             ),
           }))}
@@ -128,24 +146,30 @@ export function LibraryPane({ kind }: { kind: LibraryKind }) {
           search={t("lib.search", { noun })}
           empty={t("lib.foundNone", { noun })}
           action={
-            <button type="button" className="picks-action primary-ish" disabled={!picked.length} onClick={() => ask(picked)}>
-              {t("lib.import", { n: picked.length })}
-            </button>
+            <>
+              {pickedNewer.length > 0 && (
+                <button type="button" className="picks-action primary-ish" onClick={() => setUpdating(pickedNewer)}>
+                  {t("lib.updateN", { n: pickedNewer.length })}
+                </button>
+              )}
+              <button type="button" className="picks-action primary-ish" disabled={!pickedImport.length} onClick={() => ask(pickedImport)}>
+                {t("lib.import", { n: pickedImport.length })}
+              </button>
+            </>
           }
         />
         <p className="acct-hint">{t(kind === "skill" ? "lib.skillHint" : "lib.ruleHint")}</p>
       </section>
-      {asking && <ImportConfirm kind={kind} paths={asking} onCancel={() => setAsking(null)} onOk={() => (importNow(asking), setAsking(null))} />}
+      {asking && <ImportConfirm kind={kind} paths={asking} found={found} repos={repos} onCancel={() => setAsking(null)} onOk={() => (importNow(asking), setAsking(null))} />}
+      {updating && <UpdateConfirm items={updating} repos={repos} onCancel={() => setUpdating(null)} onOk={() => (importNow(updating.map((i) => i.from)), setUpdating(null))} />}
+      {adding && <RepoDialog repos={repos} onClose={() => setAdding(false)} />}
       {preview && <LibraryCard kind={kind} name={preview.name} path={preview.path} onClose={() => setPreview(null)} />}
     </div>
   );
 }
 
-/** Before a copy is made: what is copied, and that it parts ways with the original after. Its
- *  own layer over the settings (which leave Esc to it while it is up, see Modal). */
-function ImportConfirm({ kind, paths, onCancel, onOk }: { kind: LibraryKind; paths: string[]; onCancel: () => void; onOk: () => void }) {
-  const [quiet, setQuiet] = useState(false);
-  const noun = kind === "skill" ? "Skills" : t("lib.rules");
+/** A dialog over the settings (which leave Esc to it while it is up, see Modal). */
+function Layer({ label, onCancel, children }: { label: string; onCancel: () => void; children: React.ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.isComposing) (e.stopPropagation(), onCancel());
@@ -155,43 +179,183 @@ function ImportConfirm({ kind, paths, onCancel, onOk }: { kind: LibraryKind; pat
   }, [onCancel]);
   return createPortal(
     <div className="modal-scrim lib-confirm-scrim" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <div className="modal lib-confirm-box" role="dialog" aria-modal="true" aria-label={t("lib.importTitle", { n: paths.length, noun })}>
-        <div className="poll-form lib-confirm">
-          <h3>{t("lib.importTitle", { n: paths.length, noun })}</h3>
-          <div className="lib-paths">
-            {paths.map((p) => (
-              <div key={p}>{home(p)}</div>
-            ))}
-          </div>
-          <ul>
-            <li>{t("lib.copy1")}</li>
-            <li>{t("lib.copy2")}</li>
-            <li>{t("lib.copy3")}</li>
-          </ul>
-          <label className="lib-quiet">
-            <input type="checkbox" checked={quiet} onChange={(e) => setQuiet(e.target.checked)} /> {t("lib.noAsk")}
-          </label>
-          <div className="mcp-form-foot">
-            <button type="button" onClick={onCancel}>
-              {t("common.cancel")}
-            </button>
-            <button
-              type="button"
-              className="primary"
-              onClick={() => {
-                if (quiet)
-                  try {
-                    localStorage.setItem(ASK, "1");
-                  } catch {}
-                onOk();
-              }}
-            >
-              {t("lib.copyOk")}
-            </button>
-          </div>
-        </div>
+      <div className="modal lib-confirm-box" role="dialog" aria-modal="true" aria-label={label}>
+        <div className="poll-form lib-confirm">{children}</div>
       </div>
     </div>,
     document.body,
+  );
+}
+
+/** Before a copy is made: what is copied, and that it parts ways with the original after (one
+ *  from a Git repo: the version downloaded, until the repo is checked and it is updated). */
+function ImportConfirm({ kind, paths, found, repos, onCancel, onOk }: { kind: LibraryKind; paths: string[]; found: LibraryFound[]; repos: Record<string, SkillRepo>; onCancel: () => void; onOk: () => void }) {
+  const [quiet, setQuiet] = useState(false);
+  const noun = kind === "skill" ? "Skills" : t("lib.rules");
+  const title = t("lib.importTitle", { n: paths.length, noun });
+  const repoOf = (p: string) => found.find((f) => f.path === p)?.repo;
+  const git = paths.map(repoOf).filter((r): r is string => !!r);
+  return (
+    <Layer label={title} onCancel={onCancel}>
+      <h3>{title}</h3>
+      <div className="lib-paths">
+        {paths.map((p) => {
+          const r = repoOf(p);
+          return <div key={p}>{r ? `${r} › ${found.find((f) => f.path === p)?.name} @ ${short(repos[r]?.sha)}` : home(p)}</div>;
+        })}
+      </div>
+      <ul>
+        <li>{t("lib.copy1")}</li>
+        <li>{t("lib.copy2")}</li>
+        <li>{t("lib.copy3")}</li>
+        {git.length > 0 && <li>{t("lib.gitCopy", { sha: [...new Set(git.map((r) => short(repos[r]?.sha)))].join("、") })}</li>}
+      </ul>
+      <label className="lib-quiet">
+        <input type="checkbox" checked={quiet} onChange={(e) => setQuiet(e.target.checked)} /> {t("lib.noAsk")}
+      </label>
+      <div className="mcp-form-foot">
+        <button type="button" onClick={onCancel}>
+          {t("common.cancel")}
+        </button>
+        <button
+          type="button"
+          className="primary"
+          onClick={() => {
+            if (quiet)
+              try {
+                localStorage.setItem(ASK, "1");
+              } catch {}
+            onOk();
+          }}
+        >
+          {t("lib.copyOk")}
+        </button>
+      </div>
+    </Layer>
+  );
+}
+
+/** Before Skills from a repo are copied again: each from the version it has to the one downloaded. */
+function UpdateConfirm({ items, repos, onCancel, onOk }: { items: LibraryItem[]; repos: Record<string, SkillRepo>; onCancel: () => void; onOk: () => void }) {
+  const title = t("lib.updateTitle", { n: items.length });
+  return (
+    <Layer label={title} onCancel={onCancel}>
+      <h3>{title}</h3>
+      <div className="lib-paths">
+        {items.map((i) => (
+          <div key={i.name}>
+            {i.name} · {i.repo} {short(i.sha)}
+            {short(repos[i.repo ?? ""]?.sha) !== short(i.sha) && ` → ${short(repos[i.repo ?? ""]?.sha)}`}
+          </div>
+        ))}
+      </div>
+      <ul>
+        <li>{t("lib.update1")}</li>
+        <li>{t("lib.update2")}</li>
+      </ul>
+      <div className="mcp-form-foot">
+        <button type="button" onClick={onCancel}>
+          {t("common.cancel")}
+        </button>
+        <button type="button" className="primary" onClick={onOk}>
+          {t("lib.update")}
+        </button>
+      </div>
+    </Layer>
+  );
+}
+
+/** Once there are repos: ask them what's new (downloading what moved on), then update what
+ *  was imported from them. */
+function RepoCheck({ newer, onUpdate }: { newer: LibraryItem[]; onUpdate: () => void }) {
+  const result = useRepoResult();
+  const [asked, setAsked] = useState<number | null>(null);
+  const checking = asked !== null && (result?.n ?? 0) <= asked;
+  const done = asked !== null && !checking;
+  useEffect(() => {
+    if (done && result?.did === "check" && result.error) toast(result.error);
+  }, [done, result]);
+  if (newer.length && !checking)
+    return (
+      <button className="lib-rescan primary-ish" onClick={onUpdate}>
+        {t("lib.updateAll", { n: newer.length })}
+      </button>
+    );
+  return (
+    <button className="lib-rescan" disabled={checking} onClick={() => (setAsked(result?.n ?? 0), send({ t: "library_repo_check" }))}>
+      {t(checking ? "lib.checking" : done ? "lib.gitLatest" : "lib.checkGit")}
+    </button>
+  );
+}
+
+/** The repos Skills come from: each with the version downloaded, to remove; and one more to add. */
+function RepoDialog({ repos, onClose }: { repos: Record<string, SkillRepo>; onClose: () => void }) {
+  const result = useRepoResult();
+  const [url, setUrl] = useState("");
+  const [branch, setBranch] = useState("");
+  const [asked, setAsked] = useState<number | null>(null);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const busy = asked !== null && (result?.n ?? 0) <= asked;
+  const answer = asked !== null && !busy && result?.did === "add" ? result : null;
+  useEffect(() => {
+    if (answer && !answer.error) onClose();
+  }, [answer, onClose]);
+  const add = () => {
+    if (!url.trim() || busy) return;
+    setAsked(result?.n ?? 0);
+    send({ t: "library_repo_add", url: url.trim(), branch: branch.trim() || undefined });
+  };
+  const list = Object.entries(repos);
+  return (
+    <Layer label={t("repo.title")} onCancel={() => !busy && onClose()}>
+      <h3>{t("repo.title")}</h3>
+      {list.length > 0 && (
+        <>
+          <span className="repo-sub">{t("repo.added")}</span>
+          <div className="repo-list">
+            {list.map(([key, r]) => (
+              <div key={key} className="repo-row">
+                <b title={r.url}>{key}</b>
+                {r.branch && <span className="acct-tag">{r.branch}</span>}
+                <span className="dim">
+                  {short(r.sha)} · {new Date(r.at).toLocaleDateString()}
+                </span>
+                <span className="sp" />
+                {confirm === key ? (
+                  <button className="danger" onClick={() => (setConfirm(null), send({ t: "library_repo_remove", repo: key }))} onMouseLeave={() => setConfirm(null)} title={t("repo.removeHint")}>
+                    {t("common.confirmDelete")}
+                  </button>
+                ) : (
+                  <button onClick={() => setConfirm(key)} title={t("repo.removeHint")}>
+                    {t("repo.remove")}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <span className="repo-sub">{t("repo.more")}</span>
+        </>
+      )}
+      <form className="repo-form" onSubmit={(e) => (e.preventDefault(), add())}>
+        <label className="field">
+          <span>{t("repo.url")}</span>
+          <input autoFocus value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/repo" spellCheck={false} disabled={busy} />
+        </label>
+        <label className="field">
+          <span>{t("repo.branch")}</span>
+          <input value={branch} onChange={(e) => setBranch(e.target.value)} placeholder={t("repo.branchDefault")} spellCheck={false} disabled={busy} />
+        </label>
+      </form>
+      <span className="field-hint">{t("repo.hint")}</span>
+      {answer?.error && <span className="field-hint warn">{answer.error}</span>}
+      <div className="mcp-form-foot">
+        <button type="button" onClick={onClose} disabled={busy}>
+          {t(list.length ? "common.close" : "common.cancel")}
+        </button>
+        <button type="button" className="primary" disabled={!url.trim() || busy} onClick={add}>
+          {t(busy ? "repo.downloading" : "repo.download")}
+        </button>
+      </div>
+    </Layer>
   );
 }

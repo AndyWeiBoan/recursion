@@ -15,6 +15,7 @@ mod i18n;
 mod mcp;
 mod model;
 mod pty;
+mod repos;
 mod workspace;
 
 use crate::i18n::tr;
@@ -104,6 +105,11 @@ enum In {
     LibraryList { kind: library::Kind },
     LibraryImport { kind: library::Kind, paths: Vec<String> },
     LibraryRemove { kind: library::Kind, name: String },
+    /// Skills from a Git repo (repos.rs): add one (downloading it), ask each for what's new
+    /// (downloading what moved on), forget one.
+    LibraryRepoAdd { url: String, #[serde(default)] branch: Option<String> },
+    LibraryRepoCheck,
+    LibraryRepoRemove { repo: String },
     /// One's text, for its preview: in the library (`name`) or found on this computer (`path`).
     LibraryRead { kind: library::Kind, #[serde(default)] name: Option<String>, #[serde(default)] path: Option<String> },
     /// What one agent works with, for its info card (see agents/info.rs).
@@ -410,6 +416,14 @@ impl App {
     }
 
     /// Apply one client command. Returns an optional direct reply for the sender.
+    /// A library, what can be imported into it, and (for Skills) the Git repos it comes from.
+    async fn library_msg(&self, kind: library::Kind) -> Result<serde_json::Value, String> {
+        let projects: Vec<String> = self.state.lock().unwrap().sessions.iter().map(|s| s.cwd.clone()).collect();
+        let (items, found) = tokio::task::spawn_blocking(move || (library::list(kind), library::scan(kind, &projects))).await.map_err(|e| e.to_string())?;
+        let repos = if kind == library::Kind::Skill { serde_json::to_value(repos::load()).unwrap_or_default() } else { serde_json::json!({}) };
+        Ok(serde_json::json!({ "t": "library", "kind": kind, "items": items, "found": found, "repos": repos }))
+    }
+
     async fn handle(&self, msg: In) -> Result<Option<String>, String> {
         use In::*;
         let e = |e: model::ModelError| e.to_string();
@@ -523,21 +537,37 @@ impl App {
                 changed = false;
             }
             LibraryList { kind } => {
-                let projects: Vec<String> = self.state.lock().unwrap().sessions.iter().map(|s| s.cwd.clone()).collect();
-                let (items, found) = tokio::task::spawn_blocking(move || (library::list(kind), library::scan(kind, &projects))).await.map_err(|e| e.to_string())?;
-                reply = Some(serde_json::json!({ "t": "library", "kind": kind, "items": items, "found": found }).to_string());
+                reply = Some(self.library_msg(kind).await?.to_string());
                 changed = false;
             }
             LibraryImport { kind, paths } => {
-                let projects: Vec<String> = self.state.lock().unwrap().sessions.iter().map(|s| s.cwd.clone()).collect();
                 library::import(kind, &paths)?;
-                self.hub.broadcast(serde_json::json!({ "t": "library", "kind": kind, "items": library::list(kind), "found": library::scan(kind, &projects) }));
+                self.hub.broadcast(self.library_msg(kind).await?);
                 changed = false;
             }
             LibraryRemove { kind, name } => {
-                let projects: Vec<String> = self.state.lock().unwrap().sessions.iter().map(|s| s.cwd.clone()).collect();
                 library::remove(kind, &name)?;
-                self.hub.broadcast(serde_json::json!({ "t": "library", "kind": kind, "items": library::list(kind), "found": library::scan(kind, &projects) }));
+                self.hub.broadcast(self.library_msg(kind).await?);
+                changed = false;
+            }
+            // Each answers `library_repo` (done, or why not) to the one who asked, and the new
+            // library to everyone.
+            LibraryRepoAdd { url, branch } => {
+                let res = repos::add(&url, branch.as_deref()).await;
+                self.hub.broadcast(self.library_msg(library::Kind::Skill).await?);
+                reply = Some(serde_json::json!({ "t": "library_repo", "did": "add", "repo": res.as_ref().ok(), "error": res.as_ref().err() }).to_string());
+                changed = false;
+            }
+            LibraryRepoCheck => {
+                let (moved, errs) = repos::check().await;
+                self.hub.broadcast(self.library_msg(library::Kind::Skill).await?);
+                let error = (!errs.is_empty()).then(|| errs.join("\n"));
+                reply = Some(serde_json::json!({ "t": "library_repo", "did": "check", "moved": moved, "error": error }).to_string());
+                changed = false;
+            }
+            LibraryRepoRemove { repo } => {
+                repos::remove(&repo)?;
+                self.hub.broadcast(self.library_msg(library::Kind::Skill).await?);
                 changed = false;
             }
             LibraryRead { kind, name, path } => {

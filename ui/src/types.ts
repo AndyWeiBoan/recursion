@@ -138,6 +138,9 @@ export type Cmd =
   | { t: "layer_clear"; panel: string; member?: string; field: "guides" | "mcp" | "skills" | "rule_picks"; names: string[] }
   | { t: "library_import"; kind: "skill" | "rule"; paths: string[] }
   | { t: "library_remove"; kind: "skill" | "rule"; name: string }
+  | { t: "library_repo_add"; url: string; branch?: string }
+  | { t: "library_repo_check" }
+  | { t: "library_repo_remove"; repo: string }
   | { t: "library_read"; kind: "skill" | "rule"; name: string | null; path: string | null }
   | { t: "guides_list"; session: string }
   | { t: "agent_info"; panel: string; member: string }

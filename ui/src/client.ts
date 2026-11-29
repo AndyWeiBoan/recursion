@@ -213,7 +213,11 @@ export async function connect() {
           librarySubs.forEach((f) => f());
           break;
         case "library":
-          libraries.set(m.kind, { items: m.items, found: m.found });
+          libraries.set(m.kind, { items: m.items, found: m.found, repos: m.repos ?? {} });
+          librarySubs.forEach((f) => f());
+          break;
+        case "library_repo":
+          repoResult = { n: (repoResult?.n ?? 0) + 1, did: m.did, repo: m.repo ?? undefined, moved: m.moved, error: m.error };
           librarySubs.forEach((f) => f());
           break;
         case "library_text":
@@ -648,15 +652,37 @@ export interface LibraryItem {
   /** The original changed since it was imported / is gone. */
   changed: boolean;
   missing: boolean;
+  /** From a Git repo: which ("owner/name"), and the commit it was copied at. */
+  repo?: string;
+  sha?: string;
 }
 export interface LibraryFound {
   name: string;
   path: string;
-  vendor: "claude" | "codex" | "cursor";
+  /** "git": in a Git repo's download, `repo`. */
+  vendor: "claude" | "codex" | "cursor" | "git";
+  repo?: string;
   description: string;
   state: "new" | "same" | "changed";
 }
-const libraries = new Map<LibraryKind, { items: LibraryItem[]; found: LibraryFound[] }>();
+/** A Git repo Skills come from (repos.rs): downloaded at `sha`. */
+export interface SkillRepo {
+  url: string;
+  branch?: string;
+  sha: string;
+  at: number;
+  via: "git" | "archive";
+}
+/** What adding or checking repos came to: for whoever asked, numbered so each one shows. */
+export interface RepoResult {
+  n: number;
+  did: "add" | "check";
+  repo?: string;
+  moved?: string[];
+  error?: string | null;
+}
+const libraries = new Map<LibraryKind, { items: LibraryItem[]; found: LibraryFound[]; repos: Record<string, SkillRepo> }>();
+let repoResult: RepoResult | null = null;
 const libraryText = new Map<string, string>();
 const librarySubs = new Set<() => void>();
 const useLibraryStore = <T,>(get: () => T) =>
@@ -680,6 +706,8 @@ export function useLibrary(kind: LibraryKind, again = 0) {
   useEffect(() => send({ t: "library_list", kind }), [kind, again]);
   return useLibraryStore(() => libraries.get(kind));
 }
+/** The last answer to adding or checking a Git repo. */
+export const useRepoResult = () => useLibraryStore(() => repoResult);
 /** One's text, for its preview: in the library (`name`) or found on this computer (`path`). */
 export function useLibraryText(kind: LibraryKind, name: string | null, path: string | null) {
   useEffect(() => {

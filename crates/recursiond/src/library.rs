@@ -1,7 +1,8 @@
 //! Recursion's own Skills and rules: copied in from where the human keeps them for Claude and
 //! Codex (or for Cursor, for rules), then given to the agents a project, chat or agent picks.
 //! A copy, not a link: what is imported stays as it was when imported, and shows "changed" when
-//! the original moves on (import it again to take the new one).
+//! the original moves on (import it again to take the new one). Skills can also come from a Git
+//! repo's download (repos.rs), which moves on when it is downloaded again.
 //!
 //! The agents see only these: what the human put in the CLIs' own folders is turned off for them
 //! (`claude_own_skills`, `codex_own_skills`); what the CLIs come with stays.
@@ -26,6 +27,11 @@ pub struct Entry {
     pub at: u64,
     /// Of what was copied, to tell when the original changed.
     pub hash: String,
+    /// Copied from a Git repo's download (repos.rs): the repo, and the commit it was at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -41,8 +47,11 @@ struct Meta {
 pub struct Found {
     pub name: String,
     pub path: String,
-    /// Whose folder it is in: "claude", "codex" or "cursor".
+    /// Whose folder it is in: "claude", "codex" or "cursor"; or "git", in a Git repo's download.
     pub vendor: String,
+    /// That repo ("owner/name").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub description: String,
     /// Imported already, the same / imported, but the original changed since / not yet.
     pub state: &'static str,
@@ -62,6 +71,11 @@ pub struct Item {
     pub changed: bool,
     /// The original is gone.
     pub missing: bool,
+    /// From a Git repo: which, and the commit it was copied at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
 }
 
 fn root() -> PathBuf {
@@ -263,6 +277,9 @@ pub fn scan(kind: Kind, projects: &[String]) -> Vec<Found> {
                 raw.extend(claude_skills(None, Some(c)));
                 raw.extend(codex_skills(None, Some(c)));
             }
+            for key in crate::repos::load().keys() {
+                raw.extend(crate::repos::skill_dirs(key).into_iter().map(|p| (p, "git".to_string())));
+            }
         }
         Kind::Rule => {
             rule_files_in(&claude.join("rules"), "claude", &mut raw);
@@ -295,7 +312,8 @@ pub fn scan(kind: Kind, projects: &[String]) -> Vec<Found> {
                 Some(_) => "changed",
                 None => "new",
             };
-            Found { name, path, vendor, description, state }
+            let repo = (vendor == "git").then(|| crate::repos::owning(&p).map(|(k, _)| k)).flatten();
+            Found { name, path, vendor, description, state, repo }
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
@@ -326,6 +344,8 @@ pub fn list(kind: Kind) -> Vec<Item> {
                 paths: f.paths,
                 changed: src.exists() && hash(src) != e.hash,
                 missing: !src.exists(),
+                repo: e.repo.clone(),
+                sha: e.sha.clone(),
             }
         })
         .collect()
@@ -365,7 +385,8 @@ pub fn import(kind: Kind, paths: &[String]) -> Result<Vec<String>, String> {
             let _ = std::fs::remove_dir_all(&to);
         }
         copy(src, &to).map_err(|e| e.to_string())?;
-        lib.insert(name.clone(), Entry { from: p.clone(), at: crate::workspace::now_ms(), hash: hash(src) });
+        let (repo, sha) = crate::repos::owning(src).unzip();
+        lib.insert(name.clone(), Entry { from: p.clone(), at: crate::workspace::now_ms(), hash: hash(src), repo, sha });
         done.push(name);
     }
     save(&meta)?;
