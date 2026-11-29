@@ -865,5 +865,6 @@
   "task.markDoneMany": "Mark done",
   "task.isAway": "Put away; nothing waits for it",
   "chat.compactAll": "Compact all agents",
-  "chat.compactAllHint": "Each agent sums up its conversation so far to free context. Busy ones are skipped"
+  "chat.compactAllHint": "Each agent sums up its conversation so far to free context. Busy ones are skipped",
+  "agent.refreshModels": "Fetch the model list again (an upgraded CLI may offer new models)"
 }

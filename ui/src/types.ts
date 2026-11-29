@@ -191,7 +191,7 @@ export type Cmd =
   | { t: "ws_stop"; panel: string }
   | { t: "ws_send_now"; panel: string }
   | { t: "ws_rewind"; panel: string; msg: string; text: string; files: string[]; refs: OutputRef[] }
-  | { t: "models_list"; kind: AgentKind }
+  | { t: "models_list"; kind: AgentKind; refresh?: boolean }
   | { t: "doc_open"; panel: string; doc: string }
   | { t: "artifact_open"; panel: string; artifact: string }
   | { t: "output_remove"; panel: string; id: string }

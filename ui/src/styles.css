@@ -1451,3 +1451,9 @@ body.page-hidden .brand-mark { animation: none !important; }
 .ask-chip button { display: grid; place-items: center; width: 16px; height: 16px; margin-right: -4px; border-radius: 50%; color: inherit; }
 .ask-chip button:hover { background: #ffffff14; }
 .ask-chip button svg { width: 11px; height: 11px; }
+
+/* a field's label with a small action at its end (the model picker's ↻) */
+.field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.model-refresh { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--dim); }
+.model-refresh:hover:not(:disabled) { color: var(--fg); background: var(--hover); }
+.model-refresh:disabled { cursor: default; }

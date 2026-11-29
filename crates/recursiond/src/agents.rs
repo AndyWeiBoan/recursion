@@ -410,14 +410,16 @@ impl Hub {
         chats.iter().find_map(|p| self.with_ws(p, |ws| ws.members.iter().find(|m| uses(m)).map(|m| format!("@{}", m.alias))))
     }
 
-    pub async fn models(&self, kind: AgentKind) -> Result<Vec<ModelOption>, String> {
+    /// What the CLI offers, as it said lately (10 minutes), or (`refresh`) asked again: a CLI can be
+    /// upgraded under a running app, with models the old one didn't have.
+    pub async fn models(&self, kind: AgentKind, refresh: bool) -> Result<Vec<ModelOption>, String> {
         let key = match kind {
             AgentKind::Claude => "claude",
             AgentKind::Codex => "codex",
         };
         // Held across the fetch so opening two pickers at once spawns the CLI only once.
         let mut cache = self.models.lock().await;
-        if let Some((at, list)) = cache.get(key) {
+        if let Some((at, list)) = cache.get(key).filter(|_| !refresh) {
             if at.elapsed() < std::time::Duration::from_secs(600) {
                 return Ok(list.clone());
             }

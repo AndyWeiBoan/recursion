@@ -409,17 +409,24 @@ function setModels(kind: AgentKind, l: ModelList) {
   modelSubs.forEach((f) => f());
 }
 
+/** What an agent kind's CLI offers. Each time a form wanting it opens, the list is asked for again
+ *  (the daemon answers from what it asked lately), keeping the one shown meanwhile. */
 export function useModels(kind: AgentKind): ModelList {
   useEffect(() => {
     const cur = modelLists.get(kind);
-    if (cur && !cur.error) return;
-    setModels(kind, LOADING);
+    if (!cur || cur.error) setModels(kind, LOADING);
     send({ t: "models_list", kind });
   }, [kind]);
   return useSyncExternalStore(
     (f) => (modelSubs.add(f), () => modelSubs.delete(f)),
     () => modelLists.get(kind) ?? LOADING,
   );
+}
+
+/** Ask the CLI again now (it may have been upgraded since). */
+export function refreshModels(kind: AgentKind) {
+  setModels(kind, { ...(modelLists.get(kind) ?? LOADING), loading: true });
+  send({ t: "models_list", kind, refresh: true });
 }
 
 // Document contents, fetched on demand and refetched when the doc's rev changes.

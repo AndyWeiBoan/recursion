@@ -204,7 +204,8 @@ enum In {
     /// Stop one agent's reply; the rest of the round goes on.
     WsStopAgent { panel: String, member: String },
     WsSendNow { panel: String },
-    ModelsList { kind: AgentKind },
+    /// `refresh`: ask the CLI again rather than answer from what was asked lately.
+    ModelsList { kind: AgentKind, #[serde(default)] refresh: bool },
     DocOpen { panel: String, doc: String },
     /// Open an entry of a chat's 產出 list: a document in its panel, a page in the agent's browser.
     ArtifactOpen { panel: String, artifact: String },
@@ -703,8 +704,8 @@ impl App {
                 reply = Some(serde_json::to_string(&Out::Doc { session: &session, doc: &doc, html: docs::read(&session, &doc) }).unwrap());
                 changed = false;
             }
-            ModelsList { kind } => {
-                let (models, error) = match self.hub.models(kind).await {
+            ModelsList { kind, refresh } => {
+                let (models, error) = match self.hub.models(kind, refresh).await {
                     Ok(m) => (m, None),
                     Err(err) => (vec![], Some(err)),
                 };

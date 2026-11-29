@@ -4,6 +4,7 @@
 // before its next turn (the conversation is resumed), so they can change while it answers.
 import { useState, useSyncExternalStore } from "react";
 import { send, useModels, useWorkspace, type ModelOption } from "./client";
+import { ModelRefresh } from "./ModelRefresh";
 import { GuidePicker, LibraryPicker, McpPicker, fromLayer, useProjectOf } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { t } from "./i18n";
@@ -125,7 +126,10 @@ function AgentForm({ panel, m, onDone }: { panel: string; m: Member; onDone: () 
           </div>
         </div>
         <div className="field">
-          <label htmlFor={`model-${id}`}>{t("agent.model")}</label>
+          <div className="field-label-row">
+            <label htmlFor={`model-${id}`}>{t("agent.model")}</label>
+            <ModelRefresh kind={m.kind} />
+          </div>
           <div className="select-wrap">
             <select id={`model-${id}`} value={model} onChange={(e) => pickModel(e.target.value)}>
               {options.map((x) => (

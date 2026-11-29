@@ -19,6 +19,7 @@ import { overlay } from "./browsers";
 import { openThreadsFor, openWholeThread, showInChat, ThreadDrawer } from "./ThreadDrawer";
 import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
+import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useModels, useRoster, useSnapshot, useWorkspace } from "./client";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
@@ -545,7 +546,10 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
         </div>
       )}
       <div className="field">
-        <label htmlFor={`model-${id}`}>{tr("agent.model")}</label>
+        <div className="field-label-row">
+          <label htmlFor={`model-${id}`}>{tr("agent.model")}</label>
+          <ModelRefresh kind={kind} />
+        </div>
         <div className="select-wrap">
           <select id={`model-${id}`} value={model} onChange={(e) => setModel(e.target.value)}>
             {options.map((m) => (
