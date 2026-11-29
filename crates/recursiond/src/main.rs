@@ -595,7 +595,17 @@ impl App {
                 self.state.lock().unwrap().panel_to_window(&panel, window.as_deref()).map_err(e)?;
             }
             PanelFocus { panel } => self.state.lock().unwrap().focus_panel(&panel).map_err(e)?,
-            PanelRename { panel, name } => self.state.lock().unwrap().set_panel_title(&panel, name.trim().to_string()).map_err(e)?,
+            PanelRename { panel, name } => {
+                let chat = {
+                    let mut st = self.state.lock().unwrap();
+                    st.set_panel_title(&panel, name.trim().to_string()).map_err(e)?;
+                    st.panels.get(&panel).is_some_and(|p| p.kind == model::PanelKind::Workspace)
+                };
+                // A chat's name is in its settings too; keep them the same, or saving the settings puts the old one back.
+                if chat {
+                    self.hub.rename_chat(&panel, name.trim());
+                }
+            }
             PanelKind { panel, kind } => {
                 self.state.lock().unwrap().set_panel_kind(&panel, kind).map_err(e)?;
                 if kind != model::PanelKind::Terminal {

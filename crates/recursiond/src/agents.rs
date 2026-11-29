@@ -826,6 +826,16 @@ impl Hub {
         self.mark_dirty(panel);
     }
 
+    /// Renamed from its tab or the sidebar: the settings' name follows.
+    pub fn rename_chat(&self, panel: &str, name: &str) {
+        let settings = self.with_ws(panel, |ws| {
+            ws.settings.name = name.to_string();
+            ws.settings.clone()
+        });
+        self.emit(json!({ "t": "ws_settings", "panel": panel, "settings": settings }));
+        self.mark_dirty(panel);
+    }
+
     pub fn is_compacting(&self, panel: &str, member: &str) -> bool {
         self.rt(panel, |r| r.compacting.contains_key(member))
     }

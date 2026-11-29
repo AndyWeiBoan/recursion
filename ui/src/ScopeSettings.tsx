@@ -260,7 +260,9 @@ function GuideCard({ session, path, onClose }: { session: string; path: string; 
 export function ChatSettingsForm({ panel, onDone }: { panel: string; onDone: () => void }) {
   const ws = useWorkspace(panel);
   const cur: ChatSettings = ws?.settings ?? { name: "", rules: "" };
-  const [name, setName] = useState(cur.name);
+  // The chat's name as its tab and the sidebar show it (renamed there, an older chat's settings may still have the one before).
+  const title = useSnapshot().state?.panels[panel]?.title;
+  const [name, setName] = useState(title ?? cur.name);
   const [rules, setRules] = useState(cur.rules);
   const [limit, setLimit] = useState<number | null>(cur.usage_limit ?? null);
   const [guides, setGuides] = useState<Overrides>(cur.guides ?? {});
