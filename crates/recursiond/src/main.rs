@@ -179,16 +179,28 @@ enum In {
     PollCreate { panel: String, question: String, #[serde(default)] description: String, options: Vec<String>, #[serde(default)] vote: Option<usize> },
     PollVote { panel: String, poll: String, option: usize },
     PollClose { panel: String, poll: String },
-    /// The chat's todo lists, from the human. Lists and items by id.
-    TodoListCreate { panel: String, name: String },
+    /// The chat's plans (todo lists), from the human. Plans and tasks by id.
+    TodoListCreate { panel: String, name: String, #[serde(default)] kind: workspace::PlanKind },
     TodoListRename { panel: String, list: String, name: String },
     TodoListRemove { panel: String, list: String },
-    TodoAdd { panel: String, list: String, text: String },
+    /// A step of its own at the end.
+    TodoAdd { panel: String, list: String, text: String, #[serde(default)] detach: bool },
     /// Only what's given changes.
-    TodoUpdate { panel: String, list: String, id: String, #[serde(default)] text: Option<String>, #[serde(default)] note: Option<String>, #[serde(default)] state: Option<workspace::TodoState> },
-    /// Dragged to `index` among the list's items, into the 完成區 or out of it.
-    TodoMove { panel: String, list: String, id: String, index: usize, archived: bool },
-    TodoRemove { panel: String, list: String, id: String },
+    TodoUpdate { panel: String, list: String, id: String, #[serde(flatten)] patch: agents::TaskPatch },
+    /// These tasks become one step, run alongside; or each leaves its step.
+    TodoGroup { panel: String, list: String, ids: Vec<String> },
+    TodoUngroup { panel: String, list: String, ids: Vec<String> },
+    TodoIgnore { panel: String, list: String, id: String },
+    /// The human ticks a task done (or back), or takes one to do themselves (or lets it go).
+    TodoTick { panel: String, list: String, ids: Vec<String>, done: bool },
+    /// Into a todo list's 完成區, or out of it to `index`.
+    TodoArchive { panel: String, list: String, ids: Vec<String>, put: bool, #[serde(default)] index: Option<usize> },
+    TodoHold { panel: String, list: String, id: String, on: bool },
+    /// A todo list's task dragged to `index`; a workflow's, before it starts, into a step's group or
+    /// as a step of its own.
+    TodoMove { panel: String, list: String, id: String, index: usize },
+    TodoPlace { panel: String, list: String, id: String, step: usize, #[serde(default)] into: Option<usize> },
+    TodoRemove { panel: String, list: String, ids: Vec<String> },
     /// Stop one agent's reply; the rest of the round goes on.
     WsStopAgent { panel: String, member: String },
     WsSendNow { panel: String },
@@ -934,8 +946,8 @@ impl App {
                 self.hub.poll_close(&panel, &poll);
                 changed = false;
             }
-            TodoListCreate { panel, name } => {
-                self.hub.todo_list_create(&panel, &name)?;
+            TodoListCreate { panel, name, kind } => {
+                self.hub.todo_list_create(&panel, &name, kind)?;
                 changed = false;
             }
             TodoListRename { panel, list, name } => {
@@ -946,20 +958,48 @@ impl App {
                 self.hub.todo_list_remove(&panel, &list);
                 changed = false;
             }
-            TodoAdd { panel, list, text } => {
-                self.hub.todo_add(&panel, &list, "you", &text, "")?;
+            TodoAdd { panel, list, text, detach } => {
+                self.hub.todo_add(&panel, &list, "you", vec![vec![agents::NewTask { text, detach, ..Default::default() }]])?;
                 changed = false;
             }
-            TodoUpdate { panel, list, id, text, note, state } => {
-                self.hub.todo_update(&panel, &list, &id, text, note, state)?;
+            TodoUpdate { panel, list, id, patch } => {
+                self.hub.todo_update(&panel, &list, &id, patch)?;
                 changed = false;
             }
-            TodoMove { panel, list, id, index, archived } => {
-                self.hub.todo_move(&panel, &list, &id, index, archived)?;
+            TodoGroup { panel, list, ids } => {
+                self.hub.todo_group(&panel, &list, &ids)?;
                 changed = false;
             }
-            TodoRemove { panel, list, id } => {
-                self.hub.todo_remove(&panel, &list, &id)?;
+            TodoUngroup { panel, list, ids } => {
+                self.hub.todo_ungroup(&panel, &list, &ids)?;
+                changed = false;
+            }
+            TodoIgnore { panel, list, id } => {
+                self.hub.todo_ignore(&panel, &list, &id, "you", "")?;
+                changed = false;
+            }
+            TodoTick { panel, list, ids, done } => {
+                self.hub.todo_tick(&panel, &list, &ids, done)?;
+                changed = false;
+            }
+            TodoArchive { panel, list, ids, put, index } => {
+                self.hub.todo_archive(&panel, &list, &ids, put, index)?;
+                changed = false;
+            }
+            TodoHold { panel, list, id, on } => {
+                self.hub.todo_hold(&panel, &list, &id, on)?;
+                changed = false;
+            }
+            TodoMove { panel, list, id, index } => {
+                self.hub.todo_move(&panel, &list, &id, index)?;
+                changed = false;
+            }
+            TodoPlace { panel, list, id, step, into } => {
+                self.hub.todo_place(&panel, &list, &id, step, into)?;
+                changed = false;
+            }
+            TodoRemove { panel, list, ids } => {
+                self.hub.todo_remove(&panel, &list, &ids)?;
                 changed = false;
             }
             WsStopAgent { panel, member } => {

@@ -1,6 +1,8 @@
-// A todo item's card: its details in Markdown, floating above everything. Opened by clicking the
-// item; moved by its title bar and resized by its corner grip (both remembered); the human edits it
-// here, agents with `todo_note`. Links open; right-click one to copy it.
+// A task's card, floating above everything: what it's for, how, what to look at, what came of it
+// (Markdown each), its state, why it failed, and what happened to it (each line shows its message
+// in the chat). Opened by clicking the task; moved by its title bar and resized by its corner grip
+// (both remembered); the human edits it here, agents with `task_write` and `task_done`. Links
+// open; right-click one to copy it.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
@@ -9,6 +11,9 @@ import { openExternal, send, toast, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { renderMarkdown } from "./WorkspaceView";
 import { Icon } from "./icons";
+import { actor, labels, steps } from "./tasks";
+import { showInChat } from "./ThreadDrawer";
+import { who, Who } from "./Todos";
 
 type Open = { panel: string; list: string; item: string };
 let open: Open | null = null;
@@ -91,20 +96,23 @@ export function TodoCardLayer() {
   return o ? <TodoCard key={`${o.list}/${o.item}`} {...o} /> : null;
 }
 
+type Parts = { goal: string; note: string; refs: string; result: string };
+// The card's parts, in order: what for, how, what to look at, what came of it.
+const PARTS = ["goal", "note", "refs", "result"] as const;
+
 function TodoCard({ panel, list, item }: Open) {
   const ws = useWorkspace(panel);
   const l = ws?.todo_lists?.find((x) => x.id === list);
   const todo = l?.items.find((x) => x.id === item);
-  const note = todo?.note ?? "";
   const { place, drag, resize } = useCardPlace("recursion.todoCard");
-  const [editing, setEditing] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Parts | null>(null);
   const [link, setLink] = useState<{ x: number; y: number; href: string } | null>(null);
   const card = useRef<HTMLDivElement>(null);
   const close = () => openTodoCard(null);
 
   // Browser panels are drawn above the page: hide them while the card is up.
   useEffect(() => overlay(), []);
-  // The item went away (deleted here or by someone else).
+  // The task went away (deleted here or by someone else).
   useEffect(() => {
     if (ws && !todo) close();
   }, [ws, todo]);
@@ -119,28 +127,57 @@ function TodoCard({ panel, list, item }: Open) {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [editing, link]);
-  if (!todo || !l) return null;
+  if (!todo || !l || !ws) return null;
 
+  const parts: Parts = { goal: todo.goal ?? "", note: todo.note ?? "", refs: todo.refs ?? "", result: todo.result ?? "" };
+  const markdown = PARTS.filter((k) => parts[k]).map((k) => `## ${tr(`task.part.${k}`)}\n\n${parts[k]}`).join("\n\n");
   const save = () => {
     if (editing === null) return;
-    send({ t: "todo_update", panel, list, id: item, note: editing });
+    send({ t: "todo_update", panel, list, id: item, ...editing });
     setEditing(null);
   };
-  const copy = () => void copyText(note).then((ok) => toast(ok ? tr("todoCard.copied") : tr("code.copyFailed"), ok));
+  const copy = () => void copyText(markdown).then((ok) => toast(ok ? tr("todoCard.copied") : tr("code.copyFailed"), ok));
+  const st = steps(l.items);
+  const i = l.items.indexOf(todo);
+  const si = st.findIndex((s) => s.includes(i));
+  const label = labels(l.items)[i] || "–";
+  const by = actor(todo);
+  // (What's put away is in no step.)
+  const order = todo.archived
+    ? tr("task.isAway")
+    : l.kind === "workflow" ? tr(si > 0 ? "task.after" : "task.first", { n: si }) + tr(todo.detach ? "task.notWaited" : "task.waited") : tr(si > 0 ? "task.afterItem" : "task.first", { n: si });
+  const stateKey = todo.state === "failed" && todo.ignored ? "ignored" : todo.state;
+  // Links open outside; right-click one to copy it.
+  const links = {
+    onClick: (e: React.MouseEvent) => {
+      const a = (e.target as HTMLElement).closest("a");
+      if (!a?.href) return;
+      e.preventDefault();
+      void openExternal(a.href);
+    },
+    onContextMenu: (e: React.MouseEvent) => {
+      const a = (e.target as HTMLElement).closest("a");
+      if (!a?.href) return;
+      e.preventDefault();
+      setLink({ x: e.clientX, y: e.clientY, href: a.href });
+    },
+  };
+  const md = (text: string, cls = "") => <div className={`md ${cls}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(text, {}) }} {...links} />;
+  const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
   return createPortal(
     <div ref={card} className="todo-card" style={{ left: place.x, top: place.y, width: place.w, height: place.h }} role="dialog" aria-label={todo.text}>
       <header className="tc-head" onPointerDown={drag}>
-        <span className="tc-num">#{todo.num}</span>
-        <span className="tc-title" title={`${l.name} · #${todo.num} ${todo.text}`}>
+        <span className="tc-num">{label}</span>
+        <span className="tc-title" title={`${l.name} · ${label} ${todo.text}`}>
           {todo.text}
         </span>
         {editing === null ? (
           <>
-            <button onClick={() => setEditing(note)} title={tr("todoCard.edit")}>
+            <button onClick={() => setEditing(parts)} title={tr("todoCard.edit")}>
               {tr("todoCard.edit")}
             </button>
-            <button onClick={copy} disabled={!note} title={tr("todoCard.copyHint")}>
+            <button onClick={copy} disabled={!markdown} title={tr("todoCard.copyHint")}>
               {tr("todoCard.copy")}
             </button>
           </>
@@ -156,38 +193,92 @@ function TodoCard({ panel, list, item }: Open) {
           <Icon name="close" />
         </button>
       </header>
+      <div className="tc-meta">
+        <span className={`tc-pill s-${stateKey}`}>{tr(`task.state.${stateKey}`)}</span>
+        {todo.detach && <span className="task-ff">{tr("task.ff")}</span>}
+        {(st[si]?.length ?? 0) > 1 && <span className="task-tag">{tr("task.parallel")}</span>}
+        {by ? <Who id={by} members={ws.members} /> : <span>{tr("task.nobody")}</span>}
+        <span>· {order}</span>
+      </div>
       {editing !== null ? (
-        <textarea
-          className="tc-edit"
-          autoFocus
-          value={editing}
-          placeholder={tr("todoCard.placeholder")}
-          onChange={(e) => setEditing(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") (e.preventDefault(), save());
-          }}
-        />
-      ) : note ? (
-        <div
-          className="tc-body md"
-          dangerouslySetInnerHTML={{ __html: renderMarkdown(note, {}) }}
-          onClick={(e) => {
-            const a = (e.target as HTMLElement).closest("a");
-            if (!a?.href) return;
-            e.preventDefault();
-            void openExternal(a.href);
-          }}
-          onContextMenu={(e) => {
-            const a = (e.target as HTMLElement).closest("a");
-            if (!a?.href) return;
-            e.preventDefault();
-            setLink({ x: e.clientX, y: e.clientY, href: a.href });
-          }}
-        />
+        <div className="tc-body tc-form">
+          {PARTS.map((k, n) => (
+            <label key={k} className="tc-sec">
+              <span>{tr(`task.part.${k}`)}</span>
+              <textarea
+                className="tc-part"
+                autoFocus={n === 0}
+                value={editing[k]}
+                placeholder={tr(`task.partHint.${k}`)}
+                onChange={(e) => setEditing({ ...editing, [k]: e.target.value })}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") (e.preventDefault(), save());
+                }}
+              />
+            </label>
+          ))}
+        </div>
       ) : (
-        <button className="tc-empty" onClick={() => setEditing("")}>
-          {tr("todoCard.empty")}
-        </button>
+        <div className="tc-body">
+          {PARTS.slice(0, 3).some((k) => parts[k]) ? (
+            PARTS.slice(0, 3)
+              .filter((k) => parts[k])
+              .map((k) => (
+                <section key={k} className="tc-sec">
+                  <span>{tr(`task.part.${k}`)}</span>
+                  {md(parts[k])}
+                </section>
+              ))
+          ) : (
+            <button className="tc-empty" onClick={() => setEditing(parts)}>
+              {tr("task.cardEmpty")}
+            </button>
+          )}
+          {!(todo.state === "failed" && !parts.result) && (
+            <section className="tc-sec">
+              <span>
+                {tr("task.part.result")}
+                {parts.result && todo.done_by ? ` · ${who(todo.done_by, ws.members)}` : ""}
+              </span>
+              {parts.result ? md(parts.result, "tc-result") : <p className="dim">{tr("task.resultLater")}</p>}
+            </section>
+          )}
+          {todo.state === "failed" && (
+            <section className="tc-sec">
+              <span>
+                {tr("task.failure")}
+                {by ? ` · ${who(by, ws.members)}` : ""}
+              </span>
+              <div className="tc-fail">
+                <p>{todo.error || tr("task.noReason")}</p>
+                {todo.ignored ? (
+                  <p className="dim">
+                    {tr("task.ignoredBy", { who: who(todo.ignored.by, ws.members) })}
+                    {todo.ignored.why ? `：「${todo.ignored.why}」` : ""}
+                  </p>
+                ) : (
+                  <button className="task-ignore" onClick={() => send({ t: "todo_ignore", panel, list, id: item })} title={tr("task.ignoreHint")}>
+                    {tr("task.ignoreGo")}
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+          {!!todo.log?.length && (
+            <section className="tc-sec">
+              <span>{tr("task.log")}</span>
+              <div className="tc-log">
+                {todo.log.map((e, n) => (
+                  <button key={n} disabled={!e.msg} onClick={() => e.msg && (close(), showInChat(e.msg))} title={e.msg ? tr("task.logJump") : undefined}>
+                    <span>{time(e.at)}</span>
+                    <span>{who(e.by, ws.members)}</span>
+                    <b>{tr(`task.event.${e.what}`)}</b>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
       )}
       {link && (
         <div className="menu ctx-menu tc-link-menu" style={{ left: link.x - place.x, top: link.y - place.y }} onMouseLeave={() => setLink(null)}>
@@ -199,7 +290,9 @@ function TodoCard({ panel, list, item }: Open) {
           >
             <Icon name="copy" size={14} /> {tr("todoCard.copyLink")}
           </button>
-          <button onClick={() => (void openExternal(link.href), setLink(null))}><Icon name="open" size={14} /> {tr("todoCard.openLink")}</button>
+          <button onClick={() => (void openExternal(link.href), setLink(null))}>
+            <Icon name="open" size={14} /> {tr("todoCard.openLink")}
+          </button>
         </div>
       )}
       <div className="tc-grip" onPointerDown={resize} title={tr("todoCard.resize")} aria-hidden />

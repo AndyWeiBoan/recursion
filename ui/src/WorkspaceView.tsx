@@ -586,7 +586,10 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
 const ASKS: { id: Ask; icon: IconName; label: string; hint: string }[] = [
   { id: "doc", icon: "doc", get label() { return tr("ask.doc"); }, get hint() { return tr("ask.docHint"); } },
   { id: "todo", icon: "todo", get label() { return tr("ask.todo"); }, get hint() { return tr("ask.todoHint"); } },
+  { id: "workflow", icon: "workflow", get label() { return tr("ask.workflow"); }, get hint() { return tr("ask.workflowHint"); } },
 ];
+// A plan is one kind or the other: asking for one takes the other back.
+const OTHER_PLAN: Partial<Record<Ask, Ask>> = { todo: "workflow", workflow: "todo" };
 
 /** One of them on a message (or, with `onRemove`, in the composer). */
 function AskChip({ a, onRemove }: { a: Ask; onRemove?: () => void }) {
@@ -1545,7 +1548,7 @@ function Composer({
           <FloatMenu anchor={asking} onClose={() => setAsking(null)}>
             <span className="menu-label">{tr("ask.title")}</span>
             {ASKS.map((a) => (
-              <button key={a.id} className={`menu-check ask-item${asks.includes(a.id) ? " on" : ""}`} onClick={() => (setAsks((x) => (x.includes(a.id) ? x.filter((y) => y !== a.id) : [...x, a.id])), setAsking(null), ref.current?.focus())}>
+              <button key={a.id} className={`menu-check ask-item${asks.includes(a.id) ? " on" : ""}`} onClick={() => (setAsks((x) => (x.includes(a.id) ? x.filter((y) => y !== a.id) : [...x.filter((y) => y !== OTHER_PLAN[a.id]), a.id])), setAsking(null), ref.current?.focus())}>
                 <Icon name={a.icon} size={14} />
                 <span className="ask-main">
                   <b>{a.label}</b>

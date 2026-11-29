@@ -1,20 +1,25 @@
-// The 待辦 tab of the 產出 drawer: the chat's named todo lists, then one list's items. Items are
-// ordered by dragging; ticking one doesn't move it; the 完成區 below holds what's put away
-// (ticked or not). An item being done shows who is on it. The human and the agents share them.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+// The Tasks tab of the 產出 drawer: the chat's plans, then one plan, as a list or as a graph.
+// A plan is a todo list (one task at a time, in order: ticked off, dragged into order any time
+// before a task starts) or a workflow: steps in order, a step one task or several run alongside
+// (picked together and grouped), a task marked 射後不理 (fire-and-forget) not waited for, dragged
+// into place until anything starts. A failed task stops the plan until it is done after all or
+// someone ignores it. Numbers are the tasks' places (2.1), worked out, not kept. Agents take
+// tasks themselves; the human writes and arranges them, and can take one to do themselves.
+import { useEffect, useState } from "react";
 import { send, useWorkspace } from "./client";
 import { openTodoCard } from "./TodoCard";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
 import { t as tr } from "./i18n";
-import type { Member, Todo, TodoList, TodoState } from "./types";
-import { Icon } from "./icons";
+import type { Member, PlanKind, Todo, TodoList } from "./types";
+import { Icon, type IconName } from "./icons";
+import { Avatar } from "./WorkspaceView";
+import { actor, labels, openStep, steps, stopper } from "./tasks";
 
-// Which list is open, per chat; outside React so it survives the drawer re-mounting.
+// Which plan is open, per chat; outside React so it survives the drawer re-mounting.
 const openList = new Map<string, string>();
 const openSubs = new Set<() => void>();
 
-/** Show one list (a reference to it was clicked); the 待辦 tab follows. */
+/** Show one plan (a reference to it was clicked); the Tasks tab follows. */
 export function showTodoList(panel: string, id: string) {
   openList.set(panel, id);
   openSubs.forEach((f) => f());
@@ -30,17 +35,50 @@ function Bar({ done, total }: { done: number; total: number }) {
   );
 }
 
-function who(id: string, members: Member[]) {
+export function who(id: string, members: Member[]) {
   return id === "you" ? tr("todo.you") : "@" + (members.find((m) => m.id === id)?.alias ?? "?");
 }
 
-/** Text that turns into an input on double-click. */
-/** Double-click to rename. With `onOpen`, a single click opens (the item's card): it waits a
+/** Who has a task (or did it): the agent's badge and @name, or 你. */
+export function Who({ id, members }: { id: string; members: Member[] }) {
+  const m = id === "you" ? undefined : members.find((x) => x.id === id);
+  return (
+    <span className="task-who">
+      {m && <Avatar m={m} size={14} />}
+      {who(id, members)}
+    </span>
+  );
+}
+
+/** A plan's kind, as an icon (its name on hover). */
+export const KIND_ICON: Record<PlanKind, IconName> = { todo: "todoList", workflow: "workflow" };
+export function KindMark({ kind }: { kind?: PlanKind }) {
+  const k = kind ?? "todo";
+  return (
+    <span className={`task-kind-ic k-${k}`} title={tr(`todo.kind.${k}`)} aria-label={tr(`todo.kind.${k}`)}>
+      <Icon name={KIND_ICON[k]} size={14} />
+    </span>
+  );
+}
+
+const stored = (key: string, fallback: string) => {
+  try {
+    return localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
+const store = (key: string, v: string) => {
+  try {
+    localStorage.setItem(key, v);
+  } catch {}
+};
+
+/** Double-click to rename. With `onOpen`, a single click opens (the task's card): it waits a
  *  moment so a double-click doesn't open it too. */
-function Editable({ text, onSave, className, onOpen }: { text: string; onSave: (t: string) => void; className?: string; onOpen?: () => void }) {
+function Editable({ text, onSave, className, onOpen, locked }: { text: string; onSave: (t: string) => void; className?: string; onOpen?: () => void; locked?: boolean }) {
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(text);
-  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
   if (!editing)
     return (
       <span
@@ -49,16 +87,18 @@ function Editable({ text, onSave, className, onOpen }: { text: string; onSave: (
           onOpen &&
           ((e) => {
             if (e.detail !== 1) return;
-            pending.current = setTimeout(onOpen, 230);
+            const tm = setTimeout(onOpen, locked ? 0 : 230);
+            (e.currentTarget as HTMLElement).dataset.tm = String(tm);
           })
         }
         onDoubleClick={(e) => {
-          if (pending.current) clearTimeout(pending.current);
+          if (locked) return;
+          clearTimeout(Number((e.currentTarget as HTMLElement).dataset.tm));
           e.stopPropagation();
           setV(text);
           setEditing(true);
         }}
-        title={onOpen ? tr("todo.openHint") : tr("todo.editHint")}
+        title={(onOpen ? text + "\n" : "") + (onOpen ? tr(locked ? "todo.openOnly" : "todo.openHint") : tr("todo.editHint"))}
       >
         {text}
       </span>
@@ -84,21 +124,97 @@ function Editable({ text, onSave, className, onOpen }: { text: string; onSave: (
   );
 }
 
-function AddBox({ placeholder, onAdd }: { placeholder: string; onAdd: (t: string) => void }) {
+/** Type and Enter. With `detach`, a 射後不理 switch beside it, set before typing (it goes off after each add). */
+function AddBox({ placeholder, onAdd, detach }: { placeholder: string; onAdd: (t: string, detach: boolean) => void; detach?: boolean }) {
   const [v, setV] = useState("");
+  const [ff, setFf] = useState(false);
   return (
-    <input
-      className="todo-new"
-      value={v}
-      placeholder={placeholder}
-      onChange={(e) => setV(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if (e.key === "Enter" && v.trim()) (onAdd(v.trim()), setV(""));
-      }}
-    />
+    <div className="todo-add">
+      <input
+        className="todo-new"
+        value={v}
+        placeholder={placeholder}
+        onChange={(e) => setV(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter" && v.trim()) (onAdd(v.trim(), ff), setV(""), setFf(false));
+        }}
+      />
+      {detach && (
+        <button className={`task-ff-sw shown${ff ? " on" : ""}`} onClick={() => setFf(!ff)} title={tr("task.ffHint")} aria-pressed={ff}>
+          {tr("task.ff")}
+        </button>
+      )}
+    </div>
   );
 }
+
+// Dragging a row by its grip: it lifts and follows the pointer, an orange line (with what landing
+// there means) shows where it would go, and it goes there when let go (Esc: back where it was).
+// `slots` are where it may land, in the scrolled list's own coordinates.
+// A slot counts only while the pointer is over its `area` (give or take a little): let go anywhere
+// else and the task stays where it was.
+type Slot = { y: number; label?: string; hot?: Element; noLine?: boolean; area: Element; drop: () => void };
+const over = (el: Element, x: number, y: number, pad = 16) => {
+  const r = el.getBoundingClientRect();
+  return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+};
+function startDrag(e: React.PointerEvent, slots: () => Slot[]) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const row = (e.currentTarget as HTMLElement).closest("li")!;
+  const box = row.closest<HTMLElement>(".todos")!;
+  const r = row.getBoundingClientRect();
+  const float = row.cloneNode(true) as HTMLElement;
+  float.className += " task-float";
+  Object.assign(float.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px` });
+  document.body.append(float);
+  const line = document.createElement("div");
+  line.className = "task-drop";
+  box.append(line);
+  row.classList.add("task-lifted");
+  document.body.classList.add("task-dragging");
+  const dy = e.clientY - r.top;
+  const all = slots();
+  let at: Slot | null = null;
+  const move = (ev: PointerEvent) => {
+    float.style.top = `${ev.clientY - dy}px`;
+    const b = box.getBoundingClientRect();
+    const y = ev.clientY - b.top + box.scrollTop;
+    at = all.filter((s) => over(s.area, ev.clientX, ev.clientY)).reduce<Slot | null>((a, s) => (!a || Math.abs(s.y - y) < Math.abs(a.y - y) ? s : a), null);
+    box.querySelectorAll(".task-hot").forEach((x) => x.classList.remove("task-hot"));
+    if (!at) {
+      line.style.display = "none";
+      return;
+    }
+    line.style.top = `${at.y}px`;
+    line.style.display = at.noLine ? "none" : "";
+    line.innerHTML = at.label ? `<span>${at.label}</span>` : "";
+    at.hot?.classList.add("task-hot");
+  };
+  const end = (drop: boolean) => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("keydown", key, true);
+    float.remove();
+    line.remove();
+    row.classList.remove("task-lifted");
+    document.body.classList.remove("task-dragging");
+    box.querySelectorAll(".task-hot").forEach((x) => x.classList.remove("task-hot"));
+    if (drop && at) at.drop();
+  };
+  const up = () => end(true);
+  const key = (ev: KeyboardEvent) => ev.key === "Escape" && (ev.stopPropagation(), end(false));
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("keydown", key, true);
+  move(e.nativeEvent);
+}
+const yIn = (el: Element, box: HTMLElement, end = false) => {
+  const r = el.getBoundingClientRect();
+  return (end ? r.bottom : r.top) - box.getBoundingClientRect().top + box.scrollTop;
+};
 
 /** Click once to arm, again to delete. */
 function DeleteButton({ onDelete }: { onDelete: () => void }) {
@@ -124,10 +240,13 @@ function Lists({ panel, lists, open }: { panel: string; lists: TodoList[]; open:
         {lists.map((l) => {
           const p = progress(l);
           const ref: Payload = { ref: { kind: "todo", id: l.id, title: l.name } };
+          const stop = stopper(l.items) >= 0;
           return (
             <li key={l.id} className="todo-listrow" onClick={() => open(l.id)} onPointerDown={(e) => startRefDrag(e, panel, ref, l.name)}>
               <span className="todo-listmain">
+                <KindMark kind={l.kind} />
                 <Editable className="todo-listname" text={l.name} onSave={(name) => send({ t: "todo_list_rename", panel, list: l.id, name })} />
+                {stop && <span className="task-stopped-tag">{tr("task.stoppedTag")}</span>}
                 <span className="todo-count">
                   ({p.done}/{p.total})
                 </span>
@@ -139,221 +258,446 @@ function Lists({ panel, lists, open }: { panel: string; lists: TodoList[]; open:
           );
         })}
       </ul>
-      <AddBox placeholder={tr("todo.newList")} onAdd={(name) => send({ t: "todo_list_create", panel, name })} />
+      <NewPlan panel={panel} />
     </div>
   );
 }
 
-// While dragging, the row is lifted out and follows the pointer; a slot of its height opens
-// where it would land and the other rows slide to make room. `index` is within that zone.
-type Lift = { id: string; x0: number; y0: number; left: number; top: number; width: number; height: number };
-type Slot = { archived: boolean; index: number };
-const DUR = 180;
+/** A new plan: its name, and which kind (it stays that kind). */
+function NewPlan({ panel }: { panel: string }) {
+  const [kind, setKind] = useState<PlanKind>("todo");
+  return (
+    <div className="task-new">
+      <AddBox placeholder={tr("todo.newList")} onAdd={(name) => send({ t: "todo_list_create", panel, name, kind })} />
+      <div className="task-kinds" role="radiogroup" aria-label={tr("todo.kind")}>
+        {(["todo", "workflow"] as const).map((k) => (
+          <button key={k} role="radio" aria-checked={kind === k} className={kind === k ? "on" : ""} onClick={() => setKind(k)}>
+            <b>
+              <Icon name={KIND_ICON[k]} size={13} /> {tr(`todo.kind.${k}`)}
+            </b>
+            <span>{tr(`todo.kindHint.${k}`)}</span>
+          </button>
+        ))}
+      </div>
+      <p className="task-new-hint">{tr("todo.newHint")}</p>
+    </div>
+  );
+}
 
-function Items({ panel, list, members, back }: { panel: string; list: TodoList; members: Member[]; back: () => void }) {
-  const [lift, setLift] = useState<Lift | null>(null);
-  const [slot, setSlot] = useState<Slot | null>(null);
-  // The order shown right after a drop, until the daemon's comes back.
-  const [order, setOrder] = useState<Todo[] | null>(null);
-  useEffect(() => setOrder(null), [list.items]);
-  const box = useRef<HTMLDivElement>(null);
-  const awayRef = useRef<HTMLDivElement>(null);
-  const floatRef = useRef<HTMLDivElement>(null);
-  const slotRef = useRef<Slot | null>(null);
-  slotRef.current = slot;
-  const all = order ?? list.items;
-  const rest = lift ? all.filter((t) => t.id !== lift.id) : all;
-  const active = rest.filter((x) => !x.archived);
-  const away = rest.filter((x) => x.archived);
-  const restRef = useRef({ active, away, all });
-  restRef.current = { active, away, all };
+const STATE_ICON: Record<string, IconName> = { todo: "taskTodo", doing: "busy", done: "taskDone", failed: "taskFailed", ignored: "taskIgnored" };
+function StateMark({ t }: { t: Todo }) {
+  const s = t.state === "failed" && t.ignored ? "ignored" : t.state;
+  return (
+    <span className={`task-st s-${s}`} aria-label={tr(`task.state.${s}`)} title={tr(`task.state.${s}`)}>
+      <Icon name={STATE_ICON[s]} size={15} />
+    </span>
+  );
+}
+
+function Plan({ panel, list, members, back }: { panel: string; list: TodoList; members: Member[]; back: () => void }) {
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  // Picking (as on iOS): 選取 shows each task's checkbox, and what can be done to the picked ones.
+  const [selecting, setSelecting] = useState(false);
+  const endSelect = () => (setSelecting(false), setPicked(new Set()));
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !document.querySelector(".todo-card") && (e.stopPropagation(), endSelect());
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [selecting]);
+  const [chosen, setView] = useState(() => stored("recursion.tasks.view", "list"));
+  const items = list.items;
+  // What was picked and is gone (deleted, by anyone) stops being picked.
+  useEffect(() => setPicked((p) => new Set([...p].filter((id) => items.some((t) => t.id === id)))), [items]);
+  const st = steps(items);
+  const lb = labels(items);
+  const stop = stopper(items);
   const p = progress(list);
-  const update = (item: Todo, patch: { text?: string; state?: TodoState }) => send({ t: "todo_update", panel, list: list.id, id: item.id, ...patch });
-
-  // Rows slide from where they were to where they are now (FLIP). Positions are layout ones, in
-  // the scrolled content, so scrolling or a running slide doesn't count as a move.
-  const prev = useRef(new Map<string, number>());
-  const land = useRef<{ id: string; x: number; y: number } | null>(null);
-  useLayoutEffect(() => {
-    const next = new Map<string, number>();
-    box.current?.querySelectorAll<HTMLElement>("li[data-todo]").forEach((li) => {
-      const id = li.dataset.todo!;
-      const y = (li.parentElement as HTMLElement).offsetTop + li.offsetTop;
-      next.set(id, y);
-      const from = land.current?.id === id ? land.current : prev.current.has(id) ? { x: 0, y: prev.current.get(id)! } : null;
-      if (from && (from.y !== y || from.x)) {
-        li.getAnimations().forEach((a) => a.cancel());
-        li.animate([{ transform: `translate(${from.x}px, ${from.y - y}px)` }, { transform: "none" }], { duration: DUR, easing: "cubic-bezier(.2,.7,.3,1)" });
+  const ids = [...picked];
+  const pickedTasks = items.filter((t) => picked.has(t.id));
+  const waiting = pickedTasks.filter((t) => t.state === "todo");
+  // (What's put away is in no step.)
+  const inGroup = pickedTasks.some((t) => (st.find((s) => s.includes(items.indexOf(t)))?.length ?? 0) > 1);
+  const flow = list.kind === "workflow";
+  // A todo list is a straight line: no graph for it.
+  const view = flow ? chosen : "list";
+  const open = openStep(items, st);
+  // A workflow is arranged until anything starts; a todo list's tasks not started, any time.
+  const begun = items.some((t) => t.state !== "todo" || (t.log ?? []).length > 0);
+  const active = items.filter((t) => !t.archived);
+  const away = items.filter((t) => t.archived);
+  const firstOpen = (() => {
+    const i = active.findIndex((t) => t.state === "todo");
+    return i < 0 ? active.length : i;
+  })();
+  const update = (t: Todo, patch: { text?: string; detach?: boolean }) => send({ t: "todo_update", panel, list: list.id, id: t.id, ...patch });
+  const tick = (t: Todo, done: boolean) => send({ t: "todo_tick", panel, list: list.id, ids: [t.id], done });
+  const archive = (ids: string[], put: boolean, index?: number) => send({ t: "todo_archive", panel, list: list.id, ids, put, index });
+  const hold = (t: Todo, on: boolean) => send({ t: "todo_hold", panel, list: list.id, id: t.id, on });
+  const box = (el: Element) => el.closest<HTMLElement>(".todos")!;
+  // Where a dragged task may land: a todo list's, between rows below the ones started (one not
+  // started, or one taken out of the 完成區) and into the 完成區; a workflow's, between steps (a
+  // step of its own) or among a group's rows (joining it).
+  const todoSlots = (t: Todo, el: Element) => () => {
+    const b = box(el);
+    const rows = [...b.querySelectorAll(".task-steps li[data-task]")];
+    const from = active.indexOf(t);
+    const out: Slot[] = [];
+    const list = b.querySelector(".task-steps")!;
+    const to = (i: number) => (t.archived ? () => archive([t.id], false, i) : () => send({ t: "todo_move", panel, list: list.id, id: t.id, index: from >= 0 && i > from ? i - 1 : i }));
+    if (t.state === "todo" || t.archived) {
+      const low = t.state === "todo" ? firstOpen : 0;
+      rows.forEach((li, i) => i >= low && out.push({ y: yIn(li, b) - 1, area: list, drop: to(i) }));
+      out.push(rows.length ? { y: yIn(rows[rows.length - 1], b, true) + 1, area: list, drop: to(rows.length) } : { y: yIn(list, b), area: list, drop: to(0) });
+    }
+    const zone = b.querySelector(".task-away");
+    // Into the 完成區: it goes at its end, so the whole zone lights up instead of a line.
+    if (zone && !t.archived) out.push({ y: yIn(zone, b) + 14, hot: zone, noLine: true, area: zone, drop: () => archive([t.id], true) });
+    return out;
+  };
+  const flowSlots = (t: Todo, el: Element) => () => {
+    const b = box(el);
+    const place = (step: number, into?: number) => () => send({ t: "todo_place", panel, list: list.id, id: t.id, step, into });
+    const boxes = [...b.querySelectorAll(".task-step")];
+    const area = b.querySelector(".task-steps")!;
+    const out: Slot[] = [];
+    boxes.forEach((s, si) => {
+      out.push({ y: yIn(s, b) - 4, label: tr("task.dragOwn"), area, drop: place(si) });
+      if (st[si].length > 1) {
+        const rows = [...s.querySelectorAll("li[data-task]")];
+        rows.forEach((li, k) => out.push({ y: yIn(li, b), label: tr("task.dragJoin"), hot: s, area, drop: place(si, k) }));
+        out.push({ y: yIn(rows[rows.length - 1], b, true), label: tr("task.dragJoin"), hot: s, area, drop: place(si, rows.length) });
       }
     });
-    land.current = null;
-    prev.current = next;
-  });
-
-  useEffect(() => {
-    if (!lift) return;
-    const el = box.current!;
-    let pt = { x: lift.x0, y: lift.y0 };
-    // Where the lifted row would land for the pointer at y: the zone it's over, then past how many rows' middles.
-    const retarget = () => {
-      const r = el.getBoundingClientRect();
-      const cy = pt.y - r.top - el.clientTop + el.scrollTop;
-      const archived = !!awayRef.current && cy >= awayRef.current.offsetTop;
-      const cur = slotRef.current;
-      const ul = el.querySelector<HTMLElement>(`[data-zone="${archived ? "away" : "active"}"] ul`);
-      if (!ul) return;
-      const hole = ul.querySelector<HTMLElement>("[data-slot]");
-      if (hole && cur?.archived === archived && cy >= ul.offsetTop + hole.offsetTop && cy < ul.offsetTop + hole.offsetTop + hole.offsetHeight) return;
-      let index = 0;
-      ul.querySelectorAll<HTMLElement>("li[data-todo]").forEach((li) => {
-        if (ul.offsetTop + li.offsetTop + li.offsetHeight / 2 < cy) index++;
-      });
-      if (cur?.archived !== archived || cur.index !== index) setSlot({ archived, index });
-    };
-    // Near the top or bottom edge, the list scrolls along.
-    let raf = 0;
-    const tick = () => {
-      const r = el.getBoundingClientRect();
-      const edge = 36;
-      const v = pt.y < r.top + edge ? -Math.ceil((r.top + edge - pt.y) / 4) : pt.y > r.bottom - edge ? Math.ceil((pt.y - r.bottom + edge) / 4) : 0;
-      if (v) {
-        el.scrollTop += v;
-        retarget();
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    const move = (e: PointerEvent) => {
-      pt = { x: e.clientX, y: e.clientY };
-      if (floatRef.current) floatRef.current.style.transform = `translate(${pt.x - lift.x0}px, ${pt.y - lift.y0}px)`;
-      retarget();
-    };
-    // Put it down: into the slot, or (Escape) back where it was. Either way it glides from the pointer.
-    const finish = (drop: boolean) => {
-      const s = slotRef.current;
-      const f = floatRef.current?.getBoundingClientRect();
-      const hole = el.querySelector<HTMLElement>("[data-slot]")?.getBoundingClientRect();
-      const r = el.getBoundingClientRect();
-      const { active, away, all } = restRef.current;
-      const item = all.find((t) => t.id === lift.id)!;
-      if (f) land.current = { id: lift.id, x: hole ? f.left - hole.left : 0, y: f.top - r.top - el.clientTop + el.scrollTop };
-      if (drop && s) {
-        const index = s.archived ? active.length + s.index : s.index;
-        const rest = [...active, ...away];
-        rest.splice(index, 0, { ...item, archived: s.archived });
-        setOrder(rest);
-        send({ t: "todo_move", panel, list: list.id, id: lift.id, index, archived: s.archived });
-      }
-      setLift(null);
-      setSlot(null);
-    };
-    const up = () => finish(true);
-    const key = (e: KeyboardEvent) => e.key === "Escape" && finish(false);
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("keydown", key);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("keydown", key);
-    };
-  }, [lift, panel, list.id]);
-
-  const pickUp = (e: React.PointerEvent, item: Todo) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const li = (e.currentTarget as HTMLElement).closest("li")!;
-    const r = li.getBoundingClientRect();
-    const zone = all.filter((t) => t.archived === item.archived);
-    setSlot({ archived: item.archived, index: zone.indexOf(item) });
-    setLift({ id: item.id, x0: e.clientX, y0: e.clientY, left: r.left, top: r.top, width: r.width, height: r.height });
+    if (boxes.length) out.push({ y: yIn(boxes[boxes.length - 1], b, true) + 4, label: tr("task.dragOwn"), area, drop: place(st.length) });
+    return out;
   };
+  const act = (t: "todo_group" | "todo_ungroup" | "todo_remove", which = ids) => (send({ t, panel, list: list.id, ids: which }), setPicked(new Set()));
+  const card = (t: Todo) => () => openTodoCard({ panel, list: list.id, item: t.id });
+  const pick = (id: string) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      if (!n.delete(id)) n.add(id);
+      return n;
+    });
+  const choose = (v: string) => (setView(v), store("recursion.tasks.view", v));
 
-  const card = (item: Todo) => () => openTodoCard({ panel, list: list.id, item: item.id });
-  const row = (item: Todo, floating = false) => {
-    const done = item.state === "done";
-    const ref: Payload = { ref: { kind: "todo", id: list.id, item: item.id, title: item.text } };
+  const row = (t: Todo, i: number) => {
+    const ref: Payload = { ref: { kind: "todo", id: list.id, item: t.id, title: t.text } };
+    const mine = t.state === "doing" && t.worker === "you";
+    const by = mine ? undefined : actor(t);
+    const movable = flow ? t.state === "todo" && !begun : t.state !== "doing";
     return (
-      <li key={item.id} data-todo={floating ? undefined : item.id} className={`todo st-${item.state}`} onPointerDown={(e) => startRefDrag(e, panel, ref, `#${item.num} ${item.text}`)}>
-        <span className="todo-grip" onPointerDown={(e) => pickUp(e, item)} title={tr("todo.dragHint")} aria-label={tr("todo.dragHint")}>
-          <Icon name="grip" />
-        </span>
-        <input type="checkbox" checked={done} onChange={(e) => update(item, { state: e.target.checked ? "done" : "todo" })} aria-label={tr(done ? "todo.undo" : "todo.done")} />
-        <span className="todo-num">#{item.num}</span>
-        {done ? (
-          <span className="todo-text" onClick={card(item)} title={item.done_by ? tr("todo.doneBy", { who: who(item.done_by, members) }) : undefined}>
-            {item.text}
+      <li key={t.id} data-task={t.id} className={`todo task st-${t.state}${picked.has(t.id) ? " picked" : ""}`} onPointerDown={(e) => startRefDrag(e, panel, ref, `${lb[i]} ${t.text}`)}>
+        {movable ? (
+          <span className="todo-grip" onPointerDown={(e) => startDrag(e, flow ? flowSlots(t, e.currentTarget) : todoSlots(t, e.currentTarget))} title={tr("task.dragHint")} aria-label={tr("task.dragHint")}>
+            <Icon name="grip" />
           </span>
         ) : (
-          <Editable className="todo-text" text={item.text} onSave={(text) => update(item, { text })} onOpen={card(item)} />
+          <span className="todo-grip off" />
         )}
-        {item.note && (
-          <button className="todo-card-mark" onClick={card(item)} title={tr("todo.hasCard")} aria-label={tr("todo.hasCard")}>
-            <Icon name="note" />
-          </button>
-        )}
-        {item.state === "doing" && item.worker ? (
-          <button className="todo-doing on" onClick={() => update(item, { state: "todo" })} title={tr("todo.releaseHint")}>
-            {tr("todo.doingBy", { who: who(item.worker, members) })}
+        {selecting && <input type="checkbox" checked={picked.has(t.id)} onChange={() => pick(t.id)} aria-label={tr("task.pick")} />}
+        <span className="todo-num">{t.archived ? "–" : lb[i]}</span>
+        {/* A todo list's state mark is its tick: click it to mark the task done, or back. */}
+        {!flow && !t.archived && (t.state === "todo" || t.state === "done" || mine) ? (
+          <button className="task-tick" onClick={() => tick(t, t.state !== "done")} title={tr(t.state === "done" ? "task.untickHint" : "task.tickHint")} aria-label={tr(t.state === "done" ? "task.untickHint" : "task.tickHint")}>
+            <StateMark t={t} />
           </button>
         ) : (
-          !done && (
-            <button className="todo-doing" onClick={() => update(item, { state: "doing" })} title={tr("todo.doingHint")}>
-              {tr("todo.doing")}
-            </button>
-          )
+          <StateMark t={t} />
         )}
-        <QuoteButton panel={panel} p={ref} />
-        <DeleteButton onDelete={() => send({ t: "todo_remove", panel, list: list.id, id: item.id })} />
+        <Editable className="todo-text" text={t.text} onSave={(text) => update(t, { text })} onOpen={card(t)} locked={t.state !== "todo"} />
+        {t.state === "failed" &&
+          (t.ignored ? (
+            <span className="task-tag" title={t.ignored.why || undefined}>
+              {tr("task.ignoredBy", { who: who(t.ignored.by, members) })}
+            </span>
+          ) : (
+            <button className="task-ignore" onClick={() => send({ t: "todo_ignore", panel, list: list.id, id: t.id })} title={tr("task.ignoreHint")}>
+              {tr("task.ignore")}
+            </button>
+          ))}
+        {!flow && !t.archived && t.state === "todo" && st.findIndex((s) => s.includes(i)) > open && <span className="task-who">{tr("task.waitFor", { n: open + 1 })}</span>}
+        {mine ? (
+          <>
+            {flow && (
+              <button className="task-hold shown" onClick={() => tick(t, true)} title={tr("task.markDoneHint")}>
+                {tr("task.markDone")}
+              </button>
+            )}
+            <button className="task-hold on" onClick={() => hold(t, false)} title={tr("task.youOnHint")}>
+              {tr("task.youOn")}
+            </button>
+          </>
+        ) : null}
+        {flow && t.state === "todo" && t.detach && (
+          <button className="task-ff-sw on" onClick={() => update(t, { detach: false })} title={tr("task.ffOffHint")} aria-pressed>
+            {tr("task.ff")}
+          </button>
+        )}
+        {flow && t.state !== "todo" && t.detach && <span className="task-ff">{tr("task.ff")}</span>}
+        {by && <Who id={by} members={members} />}
+        <span className="task-acts">
+          {t.state === "todo" && !t.archived && (
+            <button className="task-hold" onClick={() => hold(t, true)} title={tr("task.holdHint")}>
+              {tr("task.hold")}
+            </button>
+          )}
+          {flow && t.state === "todo" && !t.detach && (
+            <button className="task-ff-sw" onClick={() => update(t, { detach: true })} title={tr("task.ffHint")} aria-pressed={false}>
+              {tr("task.ff")}
+            </button>
+          )}
+          <QuoteButton panel={panel} p={ref} />
+          {t.state !== "doing" && <DeleteButton onDelete={() => act("todo_remove", [t.id])} />}
+        </span>
       </li>
     );
   };
 
-  const rows = (zone: Todo[], archived: boolean) => {
-    const out = zone.map((t) => row(t));
-    if (lift && slot?.archived === archived) out.splice(slot.index, 0, <li key="slot" data-slot className="todo-slot" style={{ height: lift.height }} />);
-    return out;
-  };
-  const lifted = lift && all.find((t) => t.id === lift.id);
-
   return (
-    <div ref={box} className={`todos${lift ? " is-dragging" : ""}`}>
+    <div className="todos">
       <div className="todo-head">
         <button className="todo-back" onClick={back}>
           ‹ {tr("todo.allLists")}
         </button>
+        <KindMark kind={list.kind} />
         <Editable className="todo-listname" text={list.name} onSave={(name) => send({ t: "todo_list_rename", panel, list: list.id, name })} />
         <span className="todo-count">
           ({p.done}/{p.total})
         </span>
+        {view === "list" && items.length > 0 && (
+          <button className={`task-select${selecting ? " on" : ""}`} onClick={() => (selecting ? endSelect() : setSelecting(true))}>
+            {tr(selecting ? "task.selectEnd" : "task.select")}
+          </button>
+        )}
+        {flow && <span className="task-seg" role="radiogroup" aria-label={tr("task.view")}>
+          {(["list", "graph"] as const).map((v) => (
+            <button key={v} role="radio" aria-checked={view === v} className={view === v ? "on" : ""} onClick={() => choose(v)}>
+              {tr(`task.view.${v}`)}
+            </button>
+          ))}
+        </span>}
       </div>
       <Bar {...p} />
-      <div data-zone="active" className="todo-zone">
-        {active.length === 0 && !(lift && !slot?.archived) && <p className="todo-empty">{tr("todo.empty")}</p>}
-        <ul>{rows(active, false)}</ul>
-        <AddBox placeholder={tr("todo.addPlaceholder")} onAdd={(text) => send({ t: "todo_add", panel, list: list.id, text })} />
-      </div>
-      <div ref={awayRef} data-zone="away" className="todo-zone todo-away">
-        <h4>
-          {tr("todo.away")} <span className="dim">{away.length || ""}</span>
-        </h4>
-        {away.length === 0 && !(lift && slot?.archived) && <p className="todo-empty">{tr("todo.awayHint")}</p>}
-        <ul>{rows(away, true)}</ul>
-      </div>
-      {lift &&
-        lifted &&
-        createPortal(
-          <div ref={floatRef} className="todo-float" style={{ left: lift.left, top: lift.top, width: lift.width }}>
-            <ul>{row(lifted, true)}</ul>
-          </div>,
-          document.body,
-        )}
+      {stop >= 0 && (
+        <div className="task-stop">
+          <b>{tr("task.stoppedAt", { n: st.findIndex((s) => s.includes(stop)) + 1 })}</b>
+          {tr("task.stoppedWhy", { task: `${lb[stop]}「${items[stop].text}」` })}
+        </div>
+      )}
+      {view === "graph" ? (
+        <TaskGraph panel={panel} list={list} members={members} />
+      ) : (
+        <>
+          {selecting && (
+            <div className="task-selbar">
+              <span>{picked.size ? tr("task.picked", { n: picked.size }) : tr("task.pickSome")}</span>
+              {flow ? <>
+              <button onClick={() => act("todo_group")} disabled={picked.size < 2}>
+                {tr("task.group")}
+              </button>
+              <button
+                onClick={() => {
+                  const on = !waiting.every((t) => t.detach);
+                  waiting.forEach((t) => update(t, { detach: on }));
+                  setPicked(new Set());
+                }}
+                disabled={!waiting.length}
+                title={waiting.length ? undefined : tr("task.ffLocked")}
+              >
+                {tr(waiting.length && waiting.every((t) => t.detach) ? "task.ffOff" : "task.ff")}
+              </button>
+              <button onClick={() => act("todo_ungroup")} disabled={!inGroup}>
+                {tr("task.ungroup")}
+              </button>
+              </> : <>
+                <button onClick={() => (send({ t: "todo_tick", panel, list: list.id, ids: pickedTasks.filter((t) => t.state !== "done").map((t) => t.id), done: true }), setPicked(new Set()))} disabled={!pickedTasks.some((t) => t.state !== "done" && !(t.state === "doing" && t.worker !== "you"))}>
+                  {tr("task.markDoneMany")}
+                </button>
+                <button onClick={() => (send({ t: "todo_tick", panel, list: list.id, ids: pickedTasks.filter((t) => t.state === "done").map((t) => t.id), done: false }), setPicked(new Set()))} disabled={!pickedTasks.some((t) => t.state === "done")}>
+                  {tr("task.markUndone")}
+                </button>
+                <button onClick={() => (archive(pickedTasks.filter((t) => !t.archived).map((t) => t.id), true), setPicked(new Set()))} disabled={!pickedTasks.some((t) => !t.archived)}>
+                  {tr("task.archive")}
+                </button>
+                {pickedTasks.some((t) => t.archived) && (
+                  <button onClick={() => (archive(pickedTasks.filter((t) => t.archived).map((t) => t.id), false), setPicked(new Set()))}>{tr("task.unarchive")}</button>
+                )}
+              </>}
+              <button className="danger" onClick={() => act("todo_remove")} disabled={!pickedTasks.some((t) => t.state !== "doing")} title={tr("task.deleteHint")}>
+                {tr("common.delete")}
+              </button>
+            </div>
+          )}
+          {items.length === 0 && (
+            <div className="task-empty">
+              <b>{tr("task.emptyTitle")}</b>
+              {tr(flow ? "task.emptyHint" : "task.emptyHintTodo")}
+            </div>
+          )}
+          <div className="task-steps">
+            {st.map((s, si) =>
+              s.length > 1 ? (
+                <div key={items[s[0]].id} className="task-step group">
+                  <div className="task-ghead">
+                    <b>{si + 1}</b>
+                    <span className="task-par">{tr("task.parallel")}</span>
+                    {tr("task.together", { n: s.length })}
+                  </div>
+                  <ul>{s.map((i) => row(items[i], i))}</ul>
+                </div>
+              ) : (
+                <div key={items[s[0]].id} className="task-step">
+                  <ul>{row(items[s[0]], s[0])}</ul>
+                </div>
+              ),
+            )}
+          </div>
+          <AddBox detach={flow} placeholder={tr(items.length ? "todo.addPlaceholder" : "task.firstPlaceholder")} onAdd={(text, detach) => send({ t: "todo_add", panel, list: list.id, text, detach })} />
+          {!flow && (
+            <div className="task-away">
+              <h4>
+                {tr("todo.away")} <span className="dim">{away.length || ""}</span>
+              </h4>
+              {away.length === 0 ? <p className="todo-empty">{tr("todo.awayHint")}</p> : <ul>{away.map((t) => row(t, items.indexOf(t)))}</ul>}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
 
-/** The 待辦 tab: every list, or the one that's open. */
+// The graph: steps from left to right (or top to bottom), a step of several as a box, their
+// tasks stacked across the flow. Click a card for its details.
+const W = 172,
+  NH = 70,
+  GAP = 12,
+  PAD = 12,
+  HEAD = 34,
+  STEP = 58;
+const BORDER: Record<string, string> = { done: "#4fae7a", doing: "#e8714a", todo: "#4a4c55", failed: "#e05a4f", ignored: "#6b6d76" };
+const FF = "#5b9cf6";
+// How wide text of `size` px is, near enough: CJK about the size, the rest about 0.57 of it.
+const width = (s: string, size: number) => [...s].reduce((w, c) => w + (c.charCodeAt(0) > 0x2e80 ? size : size * 0.57), 0);
+// A title cut to fit a card.
+function fit(s: string, px: number) {
+  for (let i = s.length; i > 0; i--) if (width(s.slice(0, i), 13) <= px) return i === s.length ? s : s.slice(0, i) + "…";
+  return "…";
+}
+
+function TaskGraph({ panel, list, members }: { panel: string; list: TodoList; members: Member[] }) {
+  const [dir, setDir] = useState(() => stored("recursion.tasks.dir", "lr"));
+  const items = list.items;
+  const st = steps(items);
+  const lb = labels(items);
+  if (!items.length) return <p className="todo-empty">{tr("task.emptyTitle")}</p>;
+  const lr = dir === "lr";
+  // Each step's box: along the flow one card deep; across, its tasks side by side.
+  const size = st.map((s) => {
+    const n = s.length,
+      g = n > 1;
+    return lr ? { w: g ? W + PAD * 2 : W, h: g ? HEAD + n * NH + (n - 1) * GAP + PAD : NH, g } : { w: g ? n * W + (n - 1) * GAP + PAD * 2 : W, h: g ? HEAD + NH + PAD : NH, g };
+  });
+  const cross = Math.max(...size.map((z) => (lr ? z.h : z.w))) + 40;
+  let at = 20;
+  const box = size.map((z) => {
+    const b = lr ? { x: at, y: (cross - z.h) / 2 } : { x: (cross - z.w) / 2, y: at };
+    at += (lr ? z.w : z.h) + STEP;
+    return { ...z, ...b };
+  });
+  const gw = lr ? at - STEP + 20 : cross,
+    gh = lr ? cross : at - STEP + 20;
+  const pill: Record<string, [string, string]> = {
+    done: [tr("task.state.done"), "#2f7a4f"],
+    doing: [tr("task.state.doing"), "#e8714a"],
+    todo: [tr("task.state.todo"), "#3a3b42"],
+    failed: [tr("task.state.failed"), "#c0392b"],
+    ignored: [tr("task.state.ignored"), "#55575f"],
+  };
+  const pick = (v: string) => (setDir(v), store("recursion.tasks.dir", v));
+  return (
+    <div className="task-graph">
+      <span className="task-seg" role="radiogroup" aria-label={tr("task.dir")}>
+        {(["lr", "tb"] as const).map((v) => (
+          <button key={v} role="radio" aria-checked={dir === v} className={dir === v ? "on" : ""} onClick={() => pick(v)}>
+            {tr(`task.dir.${v}`)}
+          </button>
+        ))}
+      </span>
+      <div className="task-graph-scroll">
+        <svg width={gw} height={gh} viewBox={`0 0 ${gw} ${gh}`}>
+          {st.slice(0, -1).map((s, si) => {
+            const b = box[si],
+              n = box[si + 1],
+              m = cross / 2;
+            const ff = s.length === 1 && items[s[0]].detach;
+            return (
+              <g key={`e${si}`}>
+                <path d={lr ? `M${b.x + b.w},${m} H${n.x}` : `M${m},${b.y + b.h} V${n.y}`} stroke={ff ? FF : "#6b6d76"} strokeWidth={1.4} strokeDasharray={ff ? "5 4" : undefined} fill="none" />
+                <circle cx={lr ? n.x : m} cy={lr ? m : n.y} r={3} fill="#a9abb3" />
+              </g>
+            );
+          })}
+          {st.map((s, si) => {
+            const b = box[si];
+            return (
+              <g key={items[s[0]].id}>
+                {b.g && (
+                  <>
+                    <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={8} fill="#ffffff06" stroke="#4a4c55" />
+                    <text x={b.x + 12} y={b.y + 22} fill="#e6e7ea" fontSize={13} fontWeight={700}>
+                      {si + 1} · {tr("task.parallel")}
+                    </text>
+                    <text x={b.x + b.w - 12} y={b.y + 22} fill="#7aa2f7" fontSize={11} textAnchor="end">
+                      - {s.length} tasks
+                    </text>
+                  </>
+                )}
+                {s.map((i, k) => {
+                  const t = items[i];
+                  const x = b.g ? b.x + PAD + (lr ? 0 : k * (W + GAP)) : b.x;
+                  const y = b.g ? b.y + HEAD + (lr ? k * (NH + GAP) : 0) : b.y;
+                  const st = t.state === "failed" && t.ignored ? "ignored" : t.state;
+                  const [pl, pc] = pill[st];
+                  const by = actor(t);
+                  const border = st === "failed" ? BORDER.failed : t.detach ? FF : BORDER[st];
+                  return (
+                    <g key={t.id} className="task-node" transform={`translate(${x},${y})`} onClick={() => openTodoCard({ panel, list: list.id, item: t.id })}>
+                      {t.state === "doing" && <rect className="task-breathe" x={-2} y={-2} width={W + 4} height={NH + 4} rx={8} fill="none" stroke="#e8714a" />}
+                      <rect width={W} height={NH} rx={6} fill="#26272c" stroke={border} strokeWidth={1.5} strokeDasharray={t.detach ? "5 4" : undefined} />
+                      <text x={12} y={21} fill="#e6e7ea" fontSize={13} fontWeight={700}>
+                        {fit(t.text, W - 54)}
+                        <title>{t.text}</title>
+                      </text>
+                      <text x={W - 10} y={21} fill="#6b6d76" fontSize={10.5} textAnchor="end" fontFamily="var(--mono)">
+                        {lb[i]}
+                      </text>
+                      {by && (
+                        <text x={12} y={38} fill="#8a8d99" fontSize={11.5}>
+                          {who(by, members)}
+                        </text>
+                      )}
+                      <g transform={`translate(12,${by ? 44 : 32})`}>
+                        <rect width={Math.round(width(pl, 11)) + 20} height={19} rx={9.5} fill={pc} />
+                        <text x={10} y={13.5} fill={t.state === "todo" ? "#a9abb3" : "#fff"} fontSize={11} fontWeight={600}>
+                          {pl}
+                        </text>
+                      </g>
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+/** The Tasks tab: every plan, or the one that's open. */
 export function TodoPane({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
   const [open, setOpen] = useState<string | null>(openList.get(panel) ?? null);
@@ -370,5 +714,5 @@ export function TodoPane({ panel }: { panel: string }) {
   if (!ws) return null;
   const lists = ws.todo_lists ?? [];
   const list = open ? lists.find((l) => l.id === open) : undefined;
-  return list ? <Items key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <Lists panel={panel} lists={lists} open={go} />;
+  return list ? <Plan key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <Lists panel={panel} lists={lists} open={go} />;
 }

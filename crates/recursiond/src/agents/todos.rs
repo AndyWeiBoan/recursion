@@ -1,27 +1,115 @@
-//! A chat's todo lists: named lists whose items the human orders by dragging, ticks off, or puts
-//! away in the list's 完成區. An item being done shows who is on it; an agent takes an item with
-//! `todo_claim`, which fails while someone else holds it, so two agents never do the same one.
-//! The hold ends when the agent finishes, lets go, or disconnects. Agents read the lists with
-//! their next turn whenever they changed. Saved with the chat.
+//! A chat's plans (named), of two kinds, chosen when made: a todo list, its tasks done one at a
+//! time in order; or a workflow, tasks that follow one another in steps. Tasks next to each
+//! other with the same group are one step and run alongside; a step starts once the one before
+//! it is through, that is once each of its tasks is done (or failed and was let go), except the
+//! fire-and-forget (`detach`ed) ones, which nobody waits for. A failed task stops the plan: nothing
+//! new starts until it's done after all, or someone (the human or an agent) ignores it.
+//!
+//! Recursion doesn't hand tasks out: an agent takes one with `task_claim`, which fails while
+//! someone else holds it, or while it may not start yet, so two agents never do the same task and
+//! none starts early. It finishes with `task_done` (saying what came of it) or `task_fail` (saying
+//! why). What happens is logged as it happens, with the message it happened by. The hold ends when
+//! the agent finishes, lets go, or disconnects. Agents read the plans with their next turn whenever
+//! they changed. Saved with the chat.
 
 use super::Hub;
-use crate::workspace::{now_ms, Todo, TodoList, TodoState};
+use crate::workspace::{now_ms, Ignored, PlanKind, TaskEvent, Todo, TodoList, TodoState};
 use serde_json::{json, Value};
 
-/// Lists and items are named by #number, or a list by its name too.
+/// The plan's steps: runs of tasks (by index) next to each other with the same non-zero group.
+/// What's put away isn't in any.
+pub fn steps(items: &[Todo]) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = vec![];
+    for (i, t) in items.iter().enumerate().filter(|(_, t)| !t.archived) {
+        match out.last_mut() {
+            Some(s) if t.group != 0 && items[s[0]].group == t.group => s.push(i),
+            _ => out.push(vec![i]),
+        }
+    }
+    out
+}
+
+/// A task's place: its step's number, then (in a step of several) its own: 2, 2.1, 2.2… (What's
+/// put away has none.)
+fn labels(items: &[Todo]) -> Vec<String> {
+    let mut out = vec![String::new(); items.len()];
+    for (si, s) in steps(items).iter().enumerate() {
+        for (k, &i) in s.iter().enumerate() {
+            out[i] = if s.len() > 1 { format!("{}.{}", si + 1, k + 1) } else { format!("{}", si + 1) };
+        }
+    }
+    out
+}
+
+/// A task's place (2.1), by id.
+pub fn place(items: &[Todo], id: &str) -> Option<String> {
+    items.iter().position(|t| t.id == id).map(|i| labels(items).swap_remove(i))
+}
+
+/// Done, or failed and let go.
+fn through(t: &Todo) -> bool {
+    t.state == TodoState::Done || (t.state == TodoState::Failed && t.ignored.is_some())
+}
+
+/// The step open now: the first with a task to wait for that isn't through (all of them: past the end).
+fn open_step(items: &[Todo], steps: &[Vec<usize>]) -> usize {
+    steps.iter().position(|s| s.iter().any(|&i| !items[i].detach && !through(&items[i]))).unwrap_or(steps.len())
+}
+
+/// Whether a workflow has started (then its order stays as it is).
+fn started(items: &[Todo]) -> bool {
+    items.iter().any(|t| t.state != TodoState::Todo || !t.log.is_empty())
+}
+
+/// The failed task the plan is stopped at.
+fn stopper(items: &[Todo]) -> Option<usize> {
+    items.iter().position(|t| t.state == TodoState::Failed && t.ignored.is_none() && !t.archived)
+}
+
+/// Lists by id, #number or name.
 fn find_list<'a>(lists: &'a mut [TodoList], key: &str) -> Option<&'a mut TodoList> {
     let key = key.trim();
     let n = key.trim_start_matches('#');
     lists.iter_mut().find(|l| l.id == key || l.num.to_string() == n || l.name.eq_ignore_ascii_case(key))
 }
 
-fn find_item<'a>(list: &'a mut TodoList, key: &str) -> Option<&'a mut Todo> {
-    let n = key.trim().trim_start_matches('#');
-    list.items.iter_mut().find(|t| t.id == key || t.num.to_string() == n)
+/// Tasks by place (2.1), id, or #number (kept from before plans).
+fn find_task(l: &TodoList, key: &str) -> Option<usize> {
+    let k = key.trim();
+    if let Some(n) = k.strip_prefix('#') {
+        return l.items.iter().position(|t| t.num.to_string() == n);
+    }
+    l.items.iter().position(|t| t.id == k).or_else(|| labels(&l.items).iter().position(|x| x == k))
 }
 
 fn progress(l: &TodoList) -> String {
     format!("{}/{}", l.items.iter().filter(|t| t.state == TodoState::Done).count(), l.items.len())
+}
+
+fn event(t: &mut Todo, by: &str, what: &str, msg: Option<String>) {
+    t.log.push(TaskEvent { at: now_ms(), by: by.to_string(), what: what.to_string(), msg });
+}
+
+/// A new task, as the human or an agent gives it.
+#[derive(Default)]
+pub struct NewTask {
+    pub text: String,
+    pub goal: String,
+    pub note: String,
+    pub refs: String,
+    pub detach: bool,
+}
+
+/// The human's change to a task: only what's given changes. The wording and fire-and-forget are
+/// settled once it has started.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct TaskPatch {
+    pub text: Option<String>,
+    pub goal: Option<String>,
+    pub note: Option<String>,
+    pub refs: Option<String>,
+    pub result: Option<String>,
+    pub detach: Option<bool>,
 }
 
 impl Hub {
@@ -31,27 +119,32 @@ impl Hub {
         self.mark_dirty(panel);
     }
 
-    /// Changes one list (found by id, #number or name) and tells everyone.
+    /// Changes one plan (found by id, #number or name) and tells everyone.
     fn with_list<R>(&self, panel: &str, list: &str, f: impl FnOnce(&mut TodoList) -> Result<R, String>) -> Result<R, String> {
         let r = self.with_ws(panel, |ws| match find_list(&mut ws.todo_lists, list) {
             Some(l) => f(l),
-            None => Err(format!("No list `{list}`. Use todo_lists to see them.")),
+            None => Err(format!("No plan `{list}`. Use task_plans to see them.")),
         })?;
         self.emit_todos(panel);
         Ok(r)
     }
 
-    pub fn todo_list_create(&self, panel: &str, name: &str) -> Result<TodoList, String> {
+    /// The message something happens by: the member's reply being written, else the chat's last.
+    fn msg_now(&self, panel: &str, member: &str) -> Option<String> {
+        self.with_ws(panel, |ws| ws.messages.iter().rev().find(|m| m.from == member && m.streaming).or(ws.messages.last()).map(|m| m.id.clone()))
+    }
+
+    pub fn todo_list_create(&self, panel: &str, name: &str, kind: PlanKind) -> Result<TodoList, String> {
         let name = name.trim().to_string();
         if name.is_empty() {
-            return Err("The list needs a name.".into());
+            return Err("The plan needs a name.".into());
         }
         let l = self.with_ws(panel, |ws| {
             if ws.todo_lists.iter().any(|l| l.name.eq_ignore_ascii_case(&name)) {
-                return Err(format!("There is already a list named {name}."));
+                return Err(format!("There is already a plan named {name}."));
             }
             ws.next_list += 1;
-            let l = TodoList { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, created: now_ms() };
+            let l = TodoList { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms() };
             ws.todo_lists.push(l.clone());
             Ok(l)
         })?;
@@ -62,7 +155,7 @@ impl Hub {
     pub fn todo_list_rename(&self, panel: &str, list: &str, name: &str) -> Result<(), String> {
         let name = name.trim().to_string();
         if name.is_empty() {
-            return Err("The list needs a name.".into());
+            return Err("The plan needs a name.".into());
         }
         self.with_list(panel, list, |l| {
             l.name = name;
@@ -75,57 +168,301 @@ impl Hub {
         self.emit_todos(panel);
     }
 
-    pub fn todo_add(&self, panel: &str, list: &str, by: &str, text: &str, note: &str) -> Result<Todo, String> {
-        let text = text.trim().to_string();
-        if text.is_empty() {
-            return Err("The item needs some text.".into());
+    /// Adds steps at the end of the plan: each a task, or several to run alongside.
+    pub fn todo_add(&self, panel: &str, list: &str, by: &str, steps: Vec<Vec<NewTask>>) -> Result<Vec<String>, String> {
+        if steps.iter().flatten().any(|t| t.text.trim().is_empty()) || steps.iter().all(|s| s.is_empty()) {
+            return Err("Each task needs a title.".into());
         }
         self.with_list(panel, list, |l| {
-            l.next_item += 1;
-            let t = Todo { id: crate::model::new_id(), num: l.next_item, text, note: note.trim().to_string(), state: TodoState::Todo, worker: None, by: by.to_string(), done_by: None, archived: false, created: now_ms() };
-            // New items go above the 完成區.
-            let at = l.items.iter().position(|x| x.archived).unwrap_or(l.items.len());
-            l.items.insert(at, t.clone());
-            Ok(t)
+            if l.kind == PlanKind::Todo && steps.iter().any(|s| s.len() > 1 || s.iter().any(|t| t.detach)) {
+                return Err(TODO_ONLY.into());
+            }
+            let mut ids = vec![];
+            for s in steps.into_iter().filter(|s| !s.is_empty()) {
+                let group = if s.len() > 1 {
+                    l.next_group += 1;
+                    l.next_group
+                } else {
+                    0
+                };
+                for n in s {
+                    l.next_item += 1;
+                    let t = Todo {
+                        id: crate::model::new_id(),
+                        num: l.next_item,
+                        text: n.text.trim().to_string(),
+                        group,
+                        detach: n.detach,
+                        goal: n.goal.trim().to_string(),
+                        note: n.note.trim().to_string(),
+                        refs: n.refs.trim().to_string(),
+                        result: String::new(),
+                        error: String::new(),
+                        ignored: None,
+                        log: vec![],
+                        state: TodoState::Todo,
+                        worker: None,
+                        by: by.to_string(),
+                        done_by: None,
+                        archived: false,
+                        created: now_ms(),
+                    };
+                    ids.push(t.id.clone());
+                    // Above the 完成區, which stays at the end.
+                    let at = l.items.iter().position(|x| x.archived).unwrap_or(l.items.len());
+                    l.items.insert(at, t);
+                }
+            }
+            let lb = labels(&l.items);
+            Ok(ids.iter().filter_map(|id| l.items.iter().position(|t| &t.id == id)).map(|i| lb[i].clone()).collect())
         })
     }
 
-    /// The human's change: new wording, a new card (empty clears it), or a new state (theirs to
-    /// hold while doing it).
-    pub fn todo_update(&self, panel: &str, list: &str, item: &str, text: Option<String>, note: Option<String>, state: Option<TodoState>) -> Result<(), String> {
+    pub fn todo_update(&self, panel: &str, list: &str, item: &str, p: TaskPatch) -> Result<(), String> {
         self.with_list(panel, list, |l| {
-            let t = find_item(l, item).ok_or("No such item.")?;
-            if let Some(text) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-                t.text = text;
+            if l.kind == PlanKind::Todo && p.detach == Some(true) {
+                return Err(TODO_ONLY.into());
             }
-            if let Some(note) = note {
-                t.note = note.trim().to_string();
+            let i = find_task(l, item).ok_or("No such task.")?;
+            let t = &mut l.items[i];
+            if (p.text.is_some() || p.detach.is_some()) && t.state != TodoState::Todo {
+                return Err("It has started: its title and whether to wait for it stay as they are.".into());
             }
-            if let Some(s) = state {
-                set_state(t, s, "you");
+            if let Some(x) = p.text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                t.text = x;
+            }
+            if let Some(d) = p.detach {
+                t.detach = d;
+            }
+            for (field, v) in [(&mut t.goal, p.goal), (&mut t.note, p.note), (&mut t.refs, p.refs), (&mut t.result, p.result)] {
+                if let Some(v) = v {
+                    *field = v.trim().to_string();
+                }
             }
             Ok(())
         })
     }
 
-    /// Dragged to `index` among the list's items, in or out of the 完成區.
-    pub fn todo_move(&self, panel: &str, list: &str, item: &str, index: usize, archived: bool) -> Result<(), String> {
+    /// These tasks become one step, run alongside, where the first of them was.
+    pub fn todo_group(&self, panel: &str, list: &str, ids: &[String]) -> Result<(), String> {
         self.with_list(panel, list, |l| {
-            let from = l.items.iter().position(|t| t.id == item).ok_or("No such item.")?;
-            let mut t = l.items.remove(from);
-            t.archived = archived;
-            // The 完成區 stays below the rest, whatever index was asked for.
-            let first_archived = l.items.iter().position(|x| x.archived).unwrap_or(l.items.len());
-            let at = if archived { index.clamp(first_archived, l.items.len()) } else { index.min(first_archived) };
-            l.items.insert(at, t);
+            if l.kind == PlanKind::Todo {
+                return Err(TODO_ONLY.into());
+            }
+            let at = l.items.iter().position(|t| ids.contains(&t.id)).ok_or("No such task.")?;
+            let picked: Vec<Todo> = l.items.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
+            if picked.len() < 2 {
+                return Err("Pick two tasks or more.".into());
+            }
+            l.next_group += 1;
+            let g = l.next_group;
+            l.items.retain(|t| !ids.contains(&t.id));
+            for (k, mut t) in picked.into_iter().enumerate() {
+                t.group = g;
+                l.items.insert(at + k, t);
+            }
             Ok(())
         })
     }
 
-    pub fn todo_remove(&self, panel: &str, list: &str, item: &str) -> Result<(), String> {
+    /// Each of these tasks leaves its step: a step of its own, right after it.
+    pub fn todo_ungroup(&self, panel: &str, list: &str, ids: &[String]) -> Result<(), String> {
         self.with_list(panel, list, |l| {
-            l.items.retain(|t| t.id != item);
+            for id in ids {
+                let Some(i) = l.items.iter().position(|t| &t.id == id) else { continue };
+                let st = steps(&l.items);
+                let s = st.iter().find(|s| s.contains(&i)).unwrap();
+                if s.len() < 2 {
+                    continue;
+                }
+                let last = *s.last().unwrap();
+                let mut t = l.items.remove(i);
+                t.group = 0;
+                l.items.insert(last, t);
+            }
             Ok(())
+        })
+    }
+
+    /// The human ticks tasks done, or back to do (a todo list's; or ones they're on themselves).
+    /// All of them or, if one can't be, none.
+    pub fn todo_tick(&self, panel: &str, list: &str, ids: &[String], done: bool) -> Result<(), String> {
+        self.with_list(panel, list, |l| {
+            let kind = l.kind;
+            let at = ids.iter().map(|id| l.items.iter().position(|t| &t.id == id).ok_or("No such task.")).collect::<Result<Vec<_>, _>>()?;
+            for &i in &at {
+                let t = &l.items[i];
+                if kind == PlanKind::Workflow && t.worker.as_deref() != Some("you") && done {
+                    return Err("A workflow's tasks are done by whoever takes them: take it yourself first.".into());
+                }
+                if t.state == TodoState::Doing && t.worker.as_deref() != Some("you") {
+                    return Err(format!("An agent is on \"{}\".", t.text));
+                }
+            }
+            for i in at {
+                let t = &mut l.items[i];
+                t.worker = None;
+                if done && t.state != TodoState::Done {
+                    t.state = TodoState::Done;
+                    t.done_by = Some("you".into());
+                    event(t, "you", "done", None);
+                } else if !done && t.state == TodoState::Done {
+                    t.state = TodoState::Todo;
+                    t.done_by = None;
+                    event(t, "you", "reopen", None);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// A todo list's tasks put away in its 完成區 (done, or not to be done), or taken out again to
+    /// `index` among the rest (a task not done not above the ones started). All or none.
+    pub fn todo_archive(&self, panel: &str, list: &str, ids: &[String], put: bool, index: Option<usize>) -> Result<(), String> {
+        self.with_list(panel, list, |l| {
+            if l.kind != PlanKind::Todo {
+                return Err("Only a todo list has a 完成區.".into());
+            }
+            if ids.iter().any(|id| !l.items.iter().any(|t| &t.id == id)) {
+                return Err("No such task.".into());
+            }
+            if put {
+                if let Some(t) = l.items.iter().find(|t| ids.contains(&t.id) && t.state == TodoState::Doing) {
+                    return Err(format!("Someone is on \"{}\": it can't be put away.", t.text));
+                }
+            }
+            let (mut moved, rest): (Vec<Todo>, Vec<Todo>) = std::mem::take(&mut l.items).into_iter().partition(|t| ids.contains(&t.id) && t.archived != put);
+            l.items = rest;
+            for t in moved.iter_mut() {
+                t.archived = put;
+                event(t, "you", if put { "archive" } else { "unarchive" }, None);
+            }
+            let active = l.items.iter().filter(|t| !t.archived).count();
+            if put {
+                // At the end of the 完成區.
+                l.items.extend(moved);
+            } else {
+                let first = l.items.iter().position(|t| t.state == TodoState::Todo && !t.archived).unwrap_or(active);
+                let mut at = index.unwrap_or(active).min(active);
+                for t in moved {
+                    if t.state == TodoState::Todo {
+                        at = at.max(first);
+                    }
+                    l.items.insert(at, t);
+                    at += 1;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The human takes a task to do it themselves (agents then leave it), or lets it go.
+    pub fn todo_hold(&self, panel: &str, list: &str, item: &str, on: bool) -> Result<(), String> {
+        self.with_list(panel, list, |l| {
+            let i = find_task(l, item).ok_or("No such task.")?;
+            let t = &mut l.items[i];
+            match (on, t.state, t.worker.as_deref()) {
+                (true, TodoState::Doing, Some(w)) if w != "you" => Err("An agent is on it.".into()),
+                (true, TodoState::Done, _) => Err("It's done.".into()),
+                (true, _, _) => {
+                    t.state = TodoState::Doing;
+                    t.worker = Some("you".into());
+                    event(t, "you", "claim", None);
+                    Ok(())
+                }
+                (false, TodoState::Doing, Some("you")) => {
+                    t.state = TodoState::Todo;
+                    t.worker = None;
+                    event(t, "you", "release", None);
+                    Ok(())
+                }
+                (false, _, _) => Ok(()),
+            }
+        })
+    }
+
+    /// A todo list's task, dragged to `index` (in the list without it): only one not started, and
+    /// not above the ones that have.
+    pub fn todo_move(&self, panel: &str, list: &str, item: &str, index: usize) -> Result<(), String> {
+        self.with_list(panel, list, |l| {
+            if l.kind != PlanKind::Todo {
+                return Err("Use todo_place for a workflow.".into());
+            }
+            let from = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
+            if l.items[from].state != TodoState::Todo {
+                return Err("It has started: it stays where it is.".into());
+            }
+            if l.items[from].archived {
+                return Err("It's put away: take it out first.".into());
+            }
+            let t = l.items.remove(from);
+            let active = l.items.iter().filter(|t| !t.archived).count();
+            let first = l.items.iter().position(|t| t.state == TodoState::Todo && !t.archived).unwrap_or(active);
+            l.items.insert(index.clamp(first.min(active), active), t);
+            Ok(())
+        })
+    }
+
+    /// A workflow's task, dragged before it has started: into step `step`'s group at `into`, or as
+    /// a step of its own before step `step` (past the end: the last). Places are as they were
+    /// before it was taken out.
+    pub fn todo_place(&self, panel: &str, list: &str, item: &str, step: usize, into: Option<usize>) -> Result<(), String> {
+        self.with_list(panel, list, |l| {
+            if l.kind != PlanKind::Workflow {
+                return Err("Use todo_move for a todo list.".into());
+            }
+            if started(&l.items) {
+                return Err("The workflow has started: its order stays as it is.".into());
+            }
+            let from = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
+            let mut st: Vec<Vec<Option<Todo>>> = steps(&l.items).iter().map(|s| s.iter().map(|&i| Some(l.items[i].clone())).collect()).collect();
+            let t = st.iter_mut().flatten().find(|x| x.as_ref().is_some_and(|x| x.id == l.items[from].id)).and_then(Option::take).unwrap();
+            match into {
+                Some(k) if step < st.len() && st[step].len() > 1 => {
+                    let at = k.min(st[step].len());
+                    st[step].insert(at, Some(t))
+                }
+                _ => st.insert(step.min(st.len()), vec![Some(t)]),
+            }
+            // The steps again, each group a group of its own.
+            l.items.clear();
+            for s in st.into_iter().map(|s| s.into_iter().flatten().collect::<Vec<_>>()).filter(|s| !s.is_empty()) {
+                let g = if s.len() > 1 {
+                    l.next_group += 1;
+                    l.next_group
+                } else {
+                    0
+                };
+                l.items.extend(s.into_iter().map(|mut t| {
+                    t.group = g;
+                    t
+                }));
+            }
+            Ok(())
+        })
+    }
+
+    /// Deletes tasks, except ones an agent is on.
+    pub fn todo_remove(&self, panel: &str, list: &str, ids: &[String]) -> Result<(), String> {
+        self.with_list(panel, list, |l| {
+            l.items.retain(|t| !ids.contains(&t.id) || t.state == TodoState::Doing);
+            Ok(())
+        })
+    }
+
+    /// Lets a failed task go, so the plan goes on.
+    pub fn todo_ignore(&self, panel: &str, list: &str, item: &str, by: &str, why: &str) -> Result<String, String> {
+        let msg = self.msg_now(panel, by);
+        self.with_list(panel, list, |l| {
+            let i = find_task(l, item).ok_or("No such task.")?;
+            let lb = labels(&l.items)[i].clone();
+            let t = &mut l.items[i];
+            if t.state != TodoState::Failed || t.ignored.is_some() {
+                return Err(format!("{lb} hasn't failed: there is nothing to ignore."));
+            }
+            t.ignored = Some(Ignored { by: by.to_string(), why: why.trim().to_string() });
+            event(t, by, "ignore", msg);
+            Ok(lb)
         })
     }
 
@@ -137,6 +474,7 @@ impl Hub {
                 if t.state == TodoState::Doing && t.worker.as_deref() == Some(member) {
                     t.state = TodoState::Todo;
                     t.worker = None;
+                    event(t, member, "interrupted", None);
                     n += 1;
                 }
             }
@@ -147,184 +485,451 @@ impl Hub {
         }
     }
 
-    /// The lists as agents read them: what's still open in each, and who is on what.
+    /// The plans as agents read them: where each one is, and each task's state.
     pub(super) fn todo_text(&self, panel: &str) -> String {
         let lists = self.with_ws(panel, |ws| ws.todo_lists.clone());
         lists.iter().map(|l| self.list_text(panel, l, false)).collect::<Vec<_>>().join("\n")
     }
 
+    fn who(&self, panel: &str, m: &str) -> String {
+        if m == "you" {
+            "the human".to_string()
+        } else {
+            format!("@{}", self.alias_of(panel, m).unwrap_or_else(|| "agent".into()))
+        }
+    }
+
     fn list_text(&self, panel: &str, l: &TodoList, all: bool) -> String {
-        let name = |m: &str| if m == "you" { "the human".to_string() } else { format!("@{}", self.alias_of(panel, m).unwrap_or_else(|| "agent".into())) };
-        let mut out = format!("List #{} \"{}\" ({} done)", l.num, l.name, progress(l));
-        let put_away = l.items.iter().filter(|t| t.archived).count();
-        for t in l.items.iter().filter(|t| all || !t.archived) {
-            let mark = match t.state {
-                TodoState::Todo => "[ ]",
-                TodoState::Doing => "[~]",
-                TodoState::Done => "[x]",
-            };
-            out.push_str(&format!("\n  #{} {mark} {}", t.num, t.text));
-            // The cards go with todo_read only: every turn would otherwise carry them all.
-            if !t.note.is_empty() {
+        let st = steps(&l.items);
+        let lb = labels(&l.items);
+        let open = open_step(&l.items, &st);
+        let todo = l.kind == PlanKind::Todo;
+        let mut out = format!(
+            "Plan #{} \"{}\", {} ({} done). ",
+            l.num,
+            l.name,
+            if todo { "a todo list: one task at a time, in order" } else { "a workflow" },
+            progress(l)
+        );
+        out.push_str(&if l.items.is_empty() {
+            "No tasks yet.".to_string()
+        } else if open == st.len() {
+            "Everything is through.".to_string()
+        } else if todo {
+            format!("Next: task {}.", open + 1)
+        } else {
+            format!("Open now: step {} (and the don't-wait tasks before it).", open + 1)
+        });
+        if let Some(i) = stopper(&l.items) {
+            let t = &l.items[i];
+            out.push_str(&format!(
+                "\nSTOPPED: {} \"{}\" failed: {}. Nothing new may start until it is done after all (task_claim it) or let go (task_ignore, saying why).",
+                lb[i], t.text, t.error
+            ));
+        }
+        for s in &st {
+            if s.len() > 1 {
+                out.push_str(&format!("\n  {} — {} tasks, alongside:", lb[s[0]].split('.').next().unwrap_or(""), s.len()));
+            }
+            for &i in s {
+                let t = &l.items[i];
+                let mark = match (t.state, t.ignored.is_some()) {
+                    (TodoState::Todo, _) => "[ ]",
+                    (TodoState::Doing, _) => "[~]",
+                    (TodoState::Done, _) => "[x]",
+                    (TodoState::Failed, false) => "[!]",
+                    (TodoState::Failed, true) => "[-]",
+                };
+                out.push_str(&format!("\n  {} {mark} {}", lb[i], t.text));
+                if t.detach {
+                    out.push_str(" — don't wait for it");
+                }
+                match t.state {
+                    TodoState::Doing => out.push_str(&format!(" — {} is on it", self.who(panel, t.worker.as_deref().unwrap_or("")))),
+                    TodoState::Done => out.push_str(&format!(" — done by {}", self.who(panel, t.done_by.as_deref().unwrap_or("")))),
+                    TodoState::Failed => {
+                        out.push_str(&format!(" — failed: {}", t.error));
+                        if let Some(g) = &t.ignored {
+                            out.push_str(&format!(" (ignored by {}{})", self.who(panel, &g.by), if g.why.is_empty() { String::new() } else { format!(": {}", g.why) }));
+                        }
+                    }
+                    TodoState::Todo => {}
+                }
+                // The cards go with task_read only: every turn would otherwise carry them all.
+                let parts = [("goal", &t.goal), ("how", &t.note), ("references", &t.refs), ("result", &t.result)];
                 if all {
-                    out.push_str(&format!("\n      card:\n{}", t.note.lines().map(|l| format!("      | {l}")).collect::<Vec<_>>().join("\n")));
-                } else {
-                    out.push_str(" — has a card (todo_read shows it)");
+                    for (name, v) in parts.iter().filter(|(_, v)| !v.is_empty()) {
+                        out.push_str(&format!("\n      {name}:\n{}", v.lines().map(|l| format!("      | {l}")).collect::<Vec<_>>().join("\n")));
+                    }
+                } else if parts.iter().any(|(_, v)| !v.is_empty()) {
+                    out.push_str(" — has a card (task_read shows it)");
                 }
             }
-            if let (TodoState::Doing, Some(w)) = (t.state, &t.worker) {
-                out.push_str(&format!(" — {} is on it", name(w)));
-            }
-            if t.archived {
-                out.push_str(" — put away");
-            }
         }
-        if !all && put_away > 0 {
-            out.push_str(&format!("\n  ({put_away} put away; todo_read shows them)"));
+        let away: Vec<&Todo> = l.items.iter().filter(|t| t.archived).collect();
+        if !away.is_empty() {
+            out.push_str("\n  Put away by the human (done, or not to be done; nobody waits for them, don't take them):");
+            for t in away {
+                out.push_str(&format!("\n  - {} {}", if t.state == TodoState::Done { "[x]" } else { "[-]" }, t.text));
+            }
         }
         out
     }
 
-    /// The `todo_*` MCP tools.
+    /// The `task_*` MCP tools.
     pub fn todo_tool(&self, panel: &str, member: &str, name: &str, args: &Value) -> Result<String, String> {
         let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
-        let list = s("list");
+        let list = s("plan");
+        let item = s("task");
         let result = match name {
-            "todo_lists" => {
+            "task_plans" => {
                 let lists = self.with_ws(panel, |ws| ws.todo_lists.clone());
                 return Ok(if lists.is_empty() {
-                    "No todo lists in this chat yet. todo_add with a new list name starts one.".into()
+                    "No plans in this chat yet. task_add with a new plan name starts one.".into()
                 } else {
                     lists.iter().map(|l| format!("#{} \"{}\" ({} done)", l.num, l.name, progress(l))).collect::<Vec<_>>().join("\n")
                 });
             }
-            "todo_read" => {
-                let l = self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, &list).cloned()).ok_or_else(|| format!("No list `{list}`. Use todo_lists to see them."))?;
+            "task_read" => {
+                let l = self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, &list).cloned()).ok_or_else(|| format!("No plan `{list}`. Use task_plans to see them."))?;
                 return Ok(self.list_text(panel, &l, true));
             }
-            "todo_add" => {
+            "task_add" => {
                 if list.is_empty() {
-                    return Err("Say which list (its name, or a new name to start one).".into());
+                    return Err("Say which plan (its name, or a new name to start one).".into());
+                }
+                let task = |v: &Value| NewTask {
+                    text: v["title"].as_str().unwrap_or("").to_string(),
+                    goal: v["goal"].as_str().unwrap_or("").to_string(),
+                    note: v["how"].as_str().unwrap_or("").to_string(),
+                    refs: v["references"].as_str().unwrap_or("").to_string(),
+                    detach: v["dont_wait"].as_bool().unwrap_or(false),
+                };
+                let steps: Vec<Vec<NewTask>> = args["steps"]
+                    .as_array()
+                    .ok_or("Give `steps`: each a task, or a list of tasks to run alongside.")?
+                    .iter()
+                    .map(|s| match s.as_array() {
+                        Some(a) => a.iter().map(task).collect(),
+                        None => vec![task(s)],
+                    })
+                    .collect();
+                // Two agents laying out the same plan at once: the second finds the first's tasks there.
+                let dup = self.with_ws(panel, |ws| {
+                    let l = find_list(&mut ws.todo_lists, &list)?;
+                    let lb = labels(&l.items);
+                    let same = |t: &Todo| steps.iter().flatten().any(|n| n.text.trim().eq_ignore_ascii_case(t.text.trim()));
+                    let found: Vec<String> = l.items.iter().enumerate().filter(|(_, t)| !through(t) && same(t)).map(|(i, t)| format!("{} \"{}\"", lb[i], t.text)).collect();
+                    (!found.is_empty()).then(|| found.join(", "))
+                });
+                if let Some(found) = dup {
+                    return Err(format!("Already in the plan: {found}. Someone laid these out: take them with task_claim instead; add only tasks that are new."));
                 }
                 if self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, &list).is_none()) {
-                    self.todo_list_create(panel, &list)?;
+                    let kind = match s("kind").as_str() {
+                        "todo" => PlanKind::Todo,
+                        "workflow" => PlanKind::Workflow,
+                        _ => return Err("A new plan needs a `kind`: \"todo\" (one task at a time, in order) or \"workflow\" (steps; a step's tasks alongside). Use the one the human asked for.".into()),
+                    };
+                    self.todo_list_create(panel, &list, kind)?;
                 }
-                let texts: Vec<String> = match args.get("items").and_then(|v| v.as_array()) {
-                    Some(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
-                    None => vec![s("text")],
-                };
-                // A card only for a single item.
-                let note = if texts.len() == 1 { s("note") } else { String::new() };
-                let nums = texts.iter().map(|t| self.todo_add(panel, &list, member, t, &note).map(|t| format!("#{}", t.num))).collect::<Result<Vec<_>, _>>()?;
-                format!("Added {} to \"{list}\".", nums.join(", "))
+                let added = self.todo_add(panel, &list, member, steps)?;
+                format!("Added {} to \"{list}\".", added.join(", "))
             }
-            "todo_claim" => {
-                let item = s("todo");
-                let (num, holder) = self.with_list(panel, &list, |l| {
-                    let t = find_item(l, &item).ok_or_else(|| format!("No item `{item}` in that list."))?;
+            "task_claim" => {
+                let msg = self.msg_now(panel, member);
+                let r = self.with_list(panel, &list, |l| {
+                    let i = find_task(l, &item).ok_or_else(|| format!("No task `{item}` in that plan."))?;
+                    let st = steps(&l.items);
+                    let lb = labels(&l.items);
+                    let open = open_step(&l.items, &st);
+                    let at = st.iter().position(|s| s.contains(&i)).unwrap();
+                    let stop = stopper(&l.items);
+                    let t = &l.items[i];
+                    if t.archived {
+                        return Err(format!("\"{}\" is put away: it's not to be done.", t.text));
+                    }
                     match (t.state, t.worker.clone()) {
-                        (TodoState::Done, _) => Err(format!("#{} is already done.", t.num)),
-                        (TodoState::Doing, Some(w)) if w != member => Ok((t.num, Some(w))),
-                        _ => {
-                            set_state(t, TodoState::Doing, member);
-                            Ok((t.num, None))
-                        }
+                        (TodoState::Done, _) => return Err(format!("{} is already done.", lb[i])),
+                        (TodoState::Doing, Some(w)) if w != member => return Ok(Err(w)),
+                        (TodoState::Doing, _) => return Ok(Ok(lb[i].clone())),
+                        (TodoState::Failed, _) if t.ignored.is_some() => return Err(format!("{} failed and was let go: it is not to be done.", lb[i])),
+                        _ => {}
                     }
+                    if let Some(f) = stop.filter(|&f| f != i) {
+                        return Err(format!(
+                            "The plan is stopped: {} \"{}\" failed ({}). Nothing new starts until it is done after all (task_claim it) or let go (task_ignore, saying why).",
+                            lb[f], l.items[f].text, l.items[f].error
+                        ));
+                    }
+                    if at > open {
+                        let waiting: Vec<String> = st[open].iter().filter(|&&j| !l.items[j].detach && !through(&l.items[j])).map(|&j| lb[j].clone()).collect();
+                        return Err(if l.kind == PlanKind::Todo {
+                            format!("{} can't start yet: this todo list goes one task at a time, in order, and {} isn't done.", lb[i], open + 1)
+                        } else {
+                            format!("{} can't start yet: step {} isn't through ({} still to finish). Take a task of step {} instead.", lb[i], open + 1, waiting.join(", "), open + 1)
+                        });
+                    }
+                    let t = &mut l.items[i];
+                    t.state = TodoState::Doing;
+                    t.worker = Some(member.to_string());
+                    event(t, member, "claim", msg);
+                    Ok(Ok(lb[i].clone()))
                 })?;
-                if let Some(w) = holder {
-                    let who = if w == "you" { "the human".to_string() } else { format!("@{}", self.alias_of(panel, &w).unwrap_or_else(|| "another agent".into())) };
-                    return Err(format!("#{num} is taken: {who} is on it. Pick another item."));
+                match r {
+                    Ok(lb) => format!("{lb} is yours. When it's finished, task_done with what came of it; if you can't do it, task_fail saying why; or task_release to let it go."),
+                    Err(w) => return Err(format!("It is taken: {} is on it. Pick another task.", self.who(panel, &w))),
                 }
-                format!("#{num} is yours. Call todo_done when it's finished, or todo_release to let it go.")
             }
-            "todo_note" => {
-                let item = s("todo");
-                let note = args["note"].as_str().unwrap_or("").trim().to_string();
-                let num = self.with_list(panel, &list, |l| {
-                    let t = find_item(l, &item).ok_or_else(|| format!("No item `{item}` in that list."))?;
-                    t.note = note.clone();
-                    Ok(t.num)
-                })?;
-                if note.is_empty() { format!("#{num}'s card cleared.") } else { format!("#{num}'s card saved.") }
+            "task_write" => {
+                let p = TaskPatch {
+                    goal: args["goal"].as_str().map(str::to_string),
+                    note: args["how"].as_str().map(str::to_string),
+                    refs: args["references"].as_str().map(str::to_string),
+                    ..Default::default()
+                };
+                self.todo_update(panel, &list, &item, p)?;
+                format!("{item}'s card saved.")
             }
-            "todo_done" | "todo_release" => {
-                let item = s("todo");
-                let done = name == "todo_done";
-                let num = self.with_list(panel, &list, |l| {
-                    let t = find_item(l, &item).ok_or_else(|| format!("No item `{item}` in that list."))?;
-                    if let (TodoState::Doing, Some(w)) = (t.state, &t.worker) {
-                        if w != member {
-                            return Err(format!("#{} is someone else's: only they can finish or release it.", t.num));
-                        }
+            "task_done" | "task_fail" | "task_release" => {
+                let done = name == "task_done";
+                let fail = name == "task_fail";
+                let text = s(if done { "result" } else { "reason" });
+                if (done || fail) && text.is_empty() {
+                    return Err(if done { "Say what came of it in `result`: what you made or found, and where it is." } else { "Say why in `reason`." }.into());
+                }
+                let msg = self.msg_now(panel, member);
+                let lb = self.with_list(panel, &list, |l| {
+                    let i = find_task(l, &item).ok_or_else(|| format!("No task `{item}` in that plan."))?;
+                    let lb = labels(&l.items)[i].clone();
+                    let t = &mut l.items[i];
+                    if t.state != TodoState::Doing || t.worker.as_deref() != Some(member) {
+                        return Err(format!("{lb} isn't yours: take it with task_claim first."));
                     }
-                    set_state(t, if done { TodoState::Done } else { TodoState::Todo }, member);
-                    Ok(t.num)
+                    t.worker = None;
+                    if done {
+                        t.state = TodoState::Done;
+                        t.done_by = Some(member.to_string());
+                        t.result = text.clone();
+                        t.error.clear();
+                    } else if fail {
+                        t.state = TodoState::Failed;
+                        t.error = text.clone();
+                        t.ignored = None;
+                    } else {
+                        t.state = TodoState::Todo;
+                    }
+                    event(t, member, if done { "done" } else if fail { "fail" } else { "release" }, msg);
+                    Ok(lb)
                 })?;
-                format!("#{num} {}.", if done { "done" } else { "released" })
+                if fail {
+                    format!("{lb} failed. The plan stops here until it is done after all or someone lets it go.")
+                } else {
+                    format!("{lb} {}.", if done { "done" } else { "released" })
+                }
+            }
+            "task_ignore" => {
+                let why = s("why");
+                if why.is_empty() {
+                    return Err("Say in `why` why it's all right to go on without it.".into());
+                }
+                let lb = self.todo_ignore(panel, &list, &item, member, &why)?;
+                format!("{lb} let go: the plan goes on.")
             }
             _ => return Err(format!("Unknown tool {name}")),
         };
-        // It made this change itself: no need to tell it the lists changed.
+        // It made this change itself: no need to tell it the plans changed.
         let text = self.todo_text(panel);
         self.rt(panel, |r| r.todos_seen.insert(member.to_string(), text));
         Ok(result)
     }
 }
 
-fn set_state(t: &mut Todo, state: TodoState, by: &str) {
-    t.state = state;
-    t.worker = (state == TodoState::Doing).then(|| by.to_string());
-    t.done_by = (state == TodoState::Done).then(|| by.to_string());
-}
+const TODO_ONLY: &str = "This plan is a todo list: one task at a time, in order. Give each task as a step of its own, none dont_wait.";
 
 pub fn tools() -> Value {
-    let list = json!({ "type": "string", "description": "The list's name (or #number)" });
-    let item = json!({ "type": "string", "description": "Item #number in that list" });
+    let plan = json!({ "type": "string", "description": "The plan's name (or #number)" });
+    let task = json!({ "type": "string", "description": "The task's place in the plan, as shown: 2, 2.1…" });
+    let new_task = json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string", "description": "Short: what to do" },
+            "goal": { "type": "string", "description": "Optional, Markdown: what it is for, what done looks like" },
+            "how": { "type": "string", "description": "Optional, Markdown: how to do it, steps, things to mind" },
+            "references": { "type": "string", "description": "Optional, Markdown: files, links, documents to look at" },
+            "dont_wait": { "type": "boolean", "description": "Fire-and-forget: the next step starts without waiting for it (it still runs, and its failure still stops the plan)" }
+        },
+        "required": ["title"]
+    });
     json!([
         {
-            "name": "todo_lists",
-            "description": "This chat's todo lists: name and how many items are done.",
+            "name": "task_plans",
+            "description": "This chat's plans: name and how many tasks are done.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
-            "name": "todo_read",
-            "description": "One todo list in full: each item's #number, [ ] todo / [~] being done (and by whom) / [x] done, its card (details) if it has one, and the ones put away.",
-            "inputSchema": { "type": "object", "properties": { "list": list }, "required": ["list"] }
+            "name": "task_read",
+            "description": "One plan in full: its steps, each task's state ([ ] to do, [~] being done and by whom, [x] done, [!] failed, [-] failed and let go), and each task's card (goal, how, references, result).",
+            "inputSchema": { "type": "object", "properties": { "plan": plan }, "required": ["plan"] }
         },
         {
-            "name": "todo_add",
-            "description": "Add items to a todo list of this chat; a name no list has yet starts a new list. One task per item, one line each.",
+            "name": "task_add",
+            "description": "Add steps at the end of a plan of this chat; a name no plan has yet starts a new plan. Steps run one after another: a step starts once the one before it is through. \
+A step is one task, or a list of tasks that run alongside. Mark a task dont_wait when the next step needn't wait for it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "list": list,
-                    "text": { "type": "string", "description": "One item" },
-                    "note": { "type": "string", "description": "Optional, with `text`: the item's card, in Markdown (details, steps, links). The human opens it by clicking the item." },
-                    "items": { "type": "array", "items": { "type": "string" }, "description": "Several items at once (instead of text)" }
+                    "plan": plan,
+                    "kind": { "type": "string", "enum": ["todo", "workflow"], "description": "Only for a new plan: \"todo\" (tasks done one at a time, in order: each step one task, none dont_wait) or \"workflow\" (steps; a step's tasks run alongside). Use the one the human asked for." },
+                    "steps": { "type": "array", "items": { "anyOf": [new_task, { "type": "array", "items": new_task }] }, "description": "In order. Each: a task, or a list of tasks to run alongside" }
                 },
-                "required": ["list"]
+                "required": ["plan", "steps"]
             }
         },
         {
-            "name": "todo_claim",
-            "description": "Take an item before you work on it: it shows you are on it, and fails if someone else already is (then pick another). \
-You keep it until todo_done or todo_release, or until you disconnect.",
-            "inputSchema": { "type": "object", "properties": { "list": list, "todo": item }, "required": ["list", "todo"] }
+            "name": "task_claim",
+            "description": "Take a task before you work on it. It fails if someone else is on it, if its step hasn't started yet (the one before isn't through), \
+or if the plan is stopped at a failed task (claiming that failed task is how you do it again). You keep it until task_done, task_fail or task_release, or until you disconnect.",
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task }, "required": ["plan", "task"] }
         },
         {
-            "name": "todo_note",
-            "description": "Write an item's card: its details in Markdown (steps, links, findings). Replaces what the card held; an empty note clears it. todo_read shows the cards.",
-            "inputSchema": { "type": "object", "properties": { "list": list, "todo": item, "note": { "type": "string", "description": "Markdown" } }, "required": ["list", "todo", "note"] }
+            "name": "task_write",
+            "description": "Write a task's card, in Markdown: its goal, how, references (only what you give changes; an empty one clears it).",
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "goal": { "type": "string" }, "how": { "type": "string" }, "references": { "type": "string" } }, "required": ["plan", "task"] }
         },
         {
-            "name": "todo_done",
-            "description": "Tick off an item you finished.",
-            "inputSchema": { "type": "object", "properties": { "list": list, "todo": item }, "required": ["list", "todo"] }
+            "name": "task_done",
+            "description": "Finish a task you took, saying what came of it.",
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "result": { "type": "string", "description": "Markdown: what you made or found, and where it is" } }, "required": ["plan", "task", "result"] }
         },
         {
-            "name": "todo_release",
-            "description": "Let go of an item you took without finishing it, so someone else can.",
-            "inputSchema": { "type": "object", "properties": { "list": list, "todo": item }, "required": ["list", "todo"] }
+            "name": "task_fail",
+            "description": "Give up on a task you took, saying why. The plan stops there: nothing new starts until it's done after all, or someone lets it go with task_ignore.",
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "reason": { "type": "string" } }, "required": ["plan", "task", "reason"] }
+        },
+        {
+            "name": "task_release",
+            "description": "Let go of a task you took without finishing it, so someone else can take it.",
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task }, "required": ["plan", "task"] }
+        },
+        {
+            "name": "task_ignore",
+            "description": "Let a failed task go, so the plan goes on without it. Only when going on without it is right: say why.",
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "why": { "type": "string" } }, "required": ["plan", "task", "why"] }
         }
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(id: &str, group: u64, detach: bool, state: TodoState) -> Todo {
+        Todo {
+            id: id.into(),
+            num: 0,
+            text: id.into(),
+            group,
+            detach,
+            goal: String::new(),
+            note: String::new(),
+            refs: String::new(),
+            result: String::new(),
+            error: String::new(),
+            ignored: None,
+            log: vec![],
+            state,
+            worker: None,
+            by: "you".into(),
+            done_by: None,
+            archived: false,
+            created: 0,
+        }
+    }
+
+    #[test]
+    fn a_workflow_task_moves_into_a_group_or_a_step_of_its_own() {
+        use TodoState::*;
+        let hub = Hub::new();
+        let p = "p";
+        hub.with_ws(p, |ws| ws.todo_lists.push(TodoList { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0 }));
+        let order = || hub.with_ws(p, |ws| labels(&ws.todo_lists[0].items).iter().zip(&ws.todo_lists[0].items).map(|(l, t)| format!("{l}{}", t.id)).collect::<Vec<_>>().join(" "));
+        hub.todo_place(p, "l", "d", 1, Some(1)).unwrap(); // into the group, between b and c
+        assert_eq!(order(), "1a 2.1b 2.2d 2.3c");
+        hub.todo_place(p, "l", "b", 0, None).unwrap(); // out, a step of its own first
+        assert_eq!(order(), "1b 2a 3.1d 3.2c");
+        hub.todo_place(p, "l", "a", 3, None).unwrap(); // to the end
+        assert_eq!(order(), "1b 2.1d 2.2c 3a");
+        // Once anything has started, the order stays.
+        hub.with_ws(p, |ws| ws.todo_lists[0].items[0].state = Doing);
+        assert!(hub.todo_place(p, "l", "a", 0, None).is_err());
+    }
+
+    #[test]
+    fn a_todo_task_moves_only_below_the_ones_started() {
+        use TodoState::*;
+        let hub = Hub::new();
+        let p = "p";
+        hub.with_ws(p, |ws| ws.todo_lists.push(TodoList { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0 }));
+        let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.id.clone()).collect::<String>());
+        hub.todo_move(p, "l", "d", 0).unwrap();
+        assert_eq!(order(), "abdc");
+        assert!(hub.todo_move(p, "l", "b", 3).is_err());
+        // A todo list takes no groups, nor don't-wait tasks.
+        assert!(hub.todo_group(p, "l", &["c".into(), "d".into()]).is_err());
+        assert!(hub.todo_add(p, "l", "you", vec![vec![NewTask { text: "x".into(), detach: true, ..Default::default() }]]).is_err());
+    }
+
+    #[test]
+    fn put_away_tasks_are_not_waited_for_and_come_back() {
+        use TodoState::*;
+        let hub = Hub::new();
+        let p = "p2";
+        hub.with_ws(p, |ws| ws.todo_lists.push(TodoList { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0 }));
+        let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| format!("{}{}", t.id, if t.archived { "*" } else { "" })).collect::<String>());
+        // One of them can't go (someone is on it): none goes.
+        assert!(hub.todo_archive(p, "l", &["b".into(), "c".into()], true, None).is_err());
+        assert_eq!(order(), "abcd");
+        hub.todo_archive(p, "l", &["a".into(), "b".into()], true, None).unwrap();
+        assert_eq!(order(), "cda*b*");
+        hub.with_ws(p, |ws| {
+            let it = &ws.todo_lists[0].items;
+            assert_eq!(labels(it), ["1", "2", "", ""]);
+            assert_eq!(open_step(it, &steps(it)), 0);
+        });
+        // Taken out above the one started, a task not done lands below it.
+        hub.todo_archive(p, "l", &["b".into()], false, Some(0)).unwrap();
+        assert_eq!(order(), "cbda*");
+        // New tasks go above the 完成區.
+        hub.todo_add(p, "l", "you", vec![vec![NewTask { text: "e".into(), ..Default::default() }]]).unwrap();
+        assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.text.clone()).collect::<String>()), "cbdea");
+    }
+
+    #[test]
+    fn steps_and_places() {
+        use TodoState::*;
+        let items = vec![task("a", 0, false, Done), task("b", 3, false, Todo), task("c", 3, false, Todo), task("d", 3, true, Todo), task("e", 0, false, Todo), task("f", 0, true, Todo), task("g", 0, false, Todo)];
+        assert_eq!(steps(&items), vec![vec![0], vec![1, 2, 3], vec![4], vec![5], vec![6]]);
+        assert_eq!(labels(&items), ["1", "2.1", "2.2", "2.3", "3", "4", "5"]);
+        assert_eq!(open_step(&items, &steps(&items)), 1);
+    }
+
+    #[test]
+    fn dont_wait_tasks_are_not_waited_for() {
+        use TodoState::*;
+        // Step 2's waited-for tasks are done, its don't-wait one hasn't even started: step 3 is open.
+        // A step of only a don't-wait task is through at once: the one after it opens with it.
+        let mut items = vec![task("a", 0, false, Done), task("b", 1, false, Done), task("c", 1, true, Todo), task("d", 0, true, Todo), task("e", 0, false, Todo)];
+        assert_eq!(open_step(&items, &steps(&items)), 3);
+        // A failed one stops the plan until it's let go; let go, it counts as through.
+        items[1].state = Failed;
+        assert_eq!(stopper(&items), Some(1));
+        assert_eq!(open_step(&items, &steps(&items)), 1);
+        items[1].ignored = Some(Ignored { by: "you".into(), why: String::new() });
+        assert_eq!(stopper(&items), None);
+        assert_eq!(open_step(&items, &steps(&items)), 3);
+        // A don't-wait task failing stops it too.
+        items[2].state = Failed;
+        assert_eq!(stopper(&items), Some(2));
+    }
 }

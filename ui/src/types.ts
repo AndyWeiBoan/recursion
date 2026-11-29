@@ -175,13 +175,18 @@ export type Cmd =
   | { t: "poll_create"; panel: string; question: string; description: string; options: string[]; vote?: number | null }
   | { t: "poll_vote"; panel: string; poll: string; option: number }
   | { t: "poll_close"; panel: string; poll: string }
-  | { t: "todo_list_create"; panel: string; name: string }
+  | { t: "todo_list_create"; panel: string; name: string; kind: PlanKind }
   | { t: "todo_list_rename"; panel: string; list: string; name: string }
   | { t: "todo_list_remove"; panel: string; list: string }
-  | { t: "todo_add"; panel: string; list: string; text: string }
-  | { t: "todo_update"; panel: string; list: string; id: string; text?: string; note?: string; state?: TodoState }
-  | { t: "todo_move"; panel: string; list: string; id: string; index: number; archived: boolean }
-  | { t: "todo_remove"; panel: string; list: string; id: string }
+  | { t: "todo_add"; panel: string; list: string; text: string; detach?: boolean }
+  | { t: "todo_update"; panel: string; list: string; id: string; text?: string; detach?: boolean; goal?: string; note?: string; refs?: string; result?: string }
+  | { t: "todo_group" | "todo_ungroup" | "todo_remove"; panel: string; list: string; ids: string[] }
+  | { t: "todo_ignore"; panel: string; list: string; id: string }
+  | { t: "todo_tick"; panel: string; list: string; ids: string[]; done: boolean }
+  | { t: "todo_archive"; panel: string; list: string; ids: string[]; put: boolean; index?: number }
+  | { t: "todo_hold"; panel: string; list: string; id: string; on: boolean }
+  | { t: "todo_move"; panel: string; list: string; id: string; index: number }
+  | { t: "todo_place"; panel: string; list: string; id: string; step: number; into?: number }
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
   | { t: "ws_stop"; panel: string }
   | { t: "ws_send_now"; panel: string }
@@ -297,7 +302,7 @@ export interface ReplyRef {
 }
 
 /** What the human asked the agents to make of a message (the composer's menu). */
-export type Ask = "doc" | "todo";
+export type Ask = "doc" | "todo" | "workflow";
 
 export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; usage?: TurnUsage } & (
   | { kind: "text"; text: string }
@@ -320,31 +325,55 @@ export interface Vote {
   ts: number;
 }
 
-export type TodoState = "todo" | "doing" | "done";
+export type TodoState = "todo" | "doing" | "done" | "failed";
 
-/** One item of a todo list. */
+/** What happened to a task, logged by Recursion as it happened. */
+export interface TaskEvent {
+  at: number;
+  /** "you" or a member id. */
+  by: string;
+  what: "claim" | "done" | "fail" | "release" | "ignore" | "interrupted";
+  /** The chat message it happened by. */
+  msg?: string;
+}
+
+/** A task of a plan (a todo list). Next to each other with the same non-zero `group`, tasks are
+ *  one step, run alongside; `detach`: the next step doesn't wait for it. */
 export interface Todo {
   id: string;
   num: number;
   text: string;
-  /** Its card: details in Markdown. */
+  group?: number;
+  detach?: boolean;
+  /** The card, in Markdown: what for, how (`note`), what to look at, what came of it. */
+  goal?: string;
   note?: string;
+  refs?: string;
+  result?: string;
+  /** Why it failed. */
+  error?: string;
+  ignored?: { by: string; why?: string };
+  log?: TaskEvent[];
   state: TodoState;
   /** Who is on it while it's being done: "you" or a member id. */
   worker?: string;
   /** "you" or a member id. */
   by: string;
   done_by?: string;
-  /** Put away in the list's 完成區. */
-  archived: boolean;
+  /** A todo list's, put away in its 完成區: done, or not to be done. */
+  archived?: boolean;
   created: number;
 }
 
-/** A named todo list of a chat; items in the human's order. */
+/** A todo list (one task at a time, in order) or a workflow (steps, alongside). */
+export type PlanKind = "todo" | "workflow";
+
+/** A plan of a chat: its tasks, in order. */
 export interface TodoList {
   id: string;
   num: number;
   name: string;
+  kind?: PlanKind;
   items: Todo[];
   created: number;
 }

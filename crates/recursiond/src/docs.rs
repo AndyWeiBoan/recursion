@@ -141,7 +141,7 @@ impl App {
         if name.starts_with("browse_") {
             return self.browse(panel, member, name, args).await;
         }
-        if name.starts_with("todo_") {
+        if name.starts_with("task_") {
             return match self.hub.todo_tool(panel, member, name, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),

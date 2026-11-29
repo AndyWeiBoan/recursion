@@ -231,7 +231,7 @@ impl RefKind {
             RefKind::Page => "web page",
             RefKind::File => "file",
             RefKind::Poll => "poll",
-            RefKind::Todo => "todo list",
+            RefKind::Todo => "plan",
             RefKind::Thread => "side thread",
         }
     }
@@ -429,18 +429,66 @@ pub enum TodoState {
     Todo,
     Doing,
     Done,
+    /// Its agent gave up on it, saying why (`error`). The plan stops until it is done after all
+    /// or someone ignores it.
+    Failed,
 }
 
-/// One item of a todo list, in the order the human arranged them.
+/// Who let a failed task go, and why.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Ignored {
+    /// "you" or a member id.
+    pub by: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+/// What happened to a task: written by Recursion as it happens, not by the agents.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskEvent {
+    pub at: u64,
+    /// "you" or a member id.
+    pub by: String,
+    /// claim, done, fail, release, ignore, interrupted.
+    pub what: String,
+    /// The chat message it happened by (the agent's reply then), to show it in the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
+}
+
+/// A task of a plan (a todo list), in the plan's order. Tasks follow one another: a step starts
+/// once the step before it is through. Next to each other with the same `group`, tasks are one
+/// step and run alongside. A `detach`ed task (fire-and-forget) is never waited for: its step is
+/// through without it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Todo {
     pub id: String,
-    /// Shown as #n, per list.
+    /// Kept for references; the task is shown by its place (2, 2.1…).
     pub num: u64,
     pub text: String,
-    /// The item's card: details in Markdown (steps, links), written by the human or an agent.
+    /// Tasks next to each other with the same non-zero group are one step.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub group: u64,
+    /// Fire-and-forget: the next step doesn't wait for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detach: bool,
+    /// The card, in Markdown: what it is for, how to do it (`note`), what to look at, and what came
+    /// of it (written when it's done).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub goal: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub refs: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub result: String,
+    /// Why it failed (the last time).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<Ignored>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log: Vec<TaskEvent>,
     #[serde(default)]
     pub state: TodoState,
     /// Who is on it while it's being done ("you" or a member id). An agent holds it until it
@@ -452,13 +500,28 @@ pub struct Todo {
     /// Who ticked it ("you" or a member id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_by: Option<String>,
-    /// Put away in the list's 完成區, ticked or not (not ticked: it won't be done).
-    #[serde(default)]
+    /// A todo list's, put away in its 完成區 (at the end of the list): done, or not to be done.
+    /// Nobody waits for it; it can be taken out again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
     pub created: u64,
 }
 
-/// A named todo list of a chat.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// What kind of plan: a todo list (one task at a time, in order) or a workflow (steps, a step's
+/// tasks alongside, fire-and-forget ones). Chosen when it's made; it doesn't change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanKind {
+    #[default]
+    Todo,
+    Workflow,
+}
+
+/// A plan of a chat (named): its tasks in order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodoList {
     pub id: String,
@@ -469,6 +532,13 @@ pub struct TodoList {
     pub items: Vec<Todo>,
     #[serde(default)]
     pub next_item: u64,
+    #[serde(default)]
+    pub kind: PlanKind,
+    #[serde(default)]
+    pub next_group: u64,
+    /// 1: a plan. 0: a list from before plans.
+    #[serde(default)]
+    pub v: u32,
     pub created: u64,
 }
 
@@ -662,8 +732,15 @@ impl Workspace {
             },
             RefKind::Todo => match self.todo_lists.iter().find(|l| l.id == r.id) {
                 Some(l) => match r.item.as_ref().map(|i| l.items.iter().find(|t| &t.id == i)) {
-                    None => format!("(reference: todo list #{} \"{}\" — read it with todo_read, list \"#{}\")", l.num, l.name, l.num),
-                    Some(Some(t)) => format!("(reference: item #{} \"{}\" of todo list #{} \"{}\" — todo_read, list \"#{}\", shows the list)", t.num, t.text, l.num, l.name, l.num),
+                    None => format!("(reference: plan #{} \"{}\" — read it with task_read, plan \"#{}\")", l.num, l.name, l.num),
+                    Some(Some(t)) => format!(
+                        "(reference: task {} \"{}\" of plan #{} \"{}\" — task_read, plan \"#{}\", shows it with its card)",
+                        crate::agents::task_place(&l.items, &t.id).unwrap_or_default(),
+                        t.text,
+                        l.num,
+                        l.name,
+                        l.num
+                    ),
                     Some(None) => gone(),
                 },
                 None => gone(),
@@ -789,13 +866,21 @@ impl Workspace {
                 if !w.todos.is_empty() && w.todo_lists.is_empty() {
                     let items = std::mem::take(&mut w.todos);
                     w.next_list = 1;
-                    w.todo_lists.push(TodoList { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, created: now_ms() });
+                    w.todo_lists.push(TodoList { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms() });
                 }
-                // No agent is connected yet: what they were on is free again.
-                for t in w.todo_lists.iter_mut().flat_map(|l| l.items.iter_mut()) {
-                    if t.state == TodoState::Doing && t.worker.as_deref() != Some("you") {
-                        t.state = TodoState::Todo;
-                        t.worker = None;
+                for l in w.todo_lists.iter_mut() {
+                    // A list from before plans is a todo list (what was put away was done, and shows so).
+                    if l.v == 0 {
+                        l.kind = PlanKind::Todo;
+                        l.v = 1;
+                    }
+                    // No agent is connected yet: what they were on is free again.
+                    for t in l.items.iter_mut() {
+                        if t.state == TodoState::Doing && t.worker.as_deref() != Some("you") {
+                            let by = t.worker.take().unwrap_or_default();
+                            t.state = TodoState::Todo;
+                            t.log.push(TaskEvent { at: now_ms(), by, what: "interrupted".into(), msg: None });
+                        }
                     }
                 }
                 // A thread reply in flight died with the daemon.
@@ -870,12 +955,14 @@ pub fn display_tool_name(name: &str) -> String {
         Some("poll_vote") => format!("📊 {}", tr!("tool.pollVote")),
         Some("poll_list") => format!("📊 {}", tr!("tool.pollList")),
         Some("poll_read") => format!("📊 {}", tr!("tool.pollRead")),
-        Some("todo_lists") | Some("todo_read") => format!("☑ {}", tr!("tool.todoList")),
-        Some("todo_add") => format!("☑ {}", tr!("tool.todoAdd")),
-        Some("todo_claim") => format!("☑ {}", tr!("tool.todoClaim")),
-        Some("todo_note") => format!("☑ {}", tr!("tool.todoNote")),
-        Some("todo_done") => format!("☑ {}", tr!("tool.todoDone")),
-        Some("todo_release") => format!("☑ {}", tr!("tool.todoRelease")),
+        Some("task_plans") | Some("task_read") => format!("☑ {}", tr!("tool.taskRead")),
+        Some("task_add") => format!("☑ {}", tr!("tool.taskAdd")),
+        Some("task_claim") => format!("☑ {}", tr!("tool.taskClaim")),
+        Some("task_write") => format!("☑ {}", tr!("tool.taskWrite")),
+        Some("task_done") => format!("☑ {}", tr!("tool.taskDone")),
+        Some("task_fail") => format!("☑ {}", tr!("tool.taskFail")),
+        Some("task_release") => format!("☑ {}", tr!("tool.taskRelease")),
+        Some("task_ignore") => format!("☑ {}", tr!("tool.taskIgnore")),
         _ => name.to_string(),
     }
 }
@@ -905,8 +992,7 @@ pub fn summarize_tool(name: &str, input: &serde_json::Value, cwd: &str) -> (Stri
             format!("#{} ← {}", input.get("ref").map(|v| v.to_string()).unwrap_or_default(), s("value").chars().take(60).collect::<String>())
         }
         _ if recursion_tool(name).is_some_and(|t| t.starts_with("browse_")) => String::new(),
-        _ if recursion_tool(name) == Some("todo_add") => format!("{} · {}", s("list"), s("text")),
-        _ if recursion_tool(name).is_some_and(|t| t.starts_with("todo_")) => [s("list"), s("todo")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" "),
+        _ if recursion_tool(name).is_some_and(|t| t.starts_with("task_")) => [s("plan"), s("task")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" "),
         // What it voted shows on the poll card when the poll closes, not in the tool line before.
         _ if recursion_tool(name).is_some_and(|t| t.starts_with("poll_")) => input.get("poll").and_then(|v| v.as_str()).map(|p| if p.starts_with('#') { p.to_string() } else { String::new() }).unwrap_or_default(),
         _ => {
@@ -1210,7 +1296,7 @@ mod ref_tests {
         let line = w.ref_line(&w.resolve_ref(&r(RefKind::Doc, "a1", None)).unwrap());
         assert!(line.contains("`d9`") && line.contains("doc_read"), "{line}");
         let line = w.ref_line(&w.resolve_ref(&r(RefKind::Todo, "l1", Some("i1"))).unwrap());
-        assert!(line.contains("item #3") && line.contains("todo list #2"), "{line}");
+        assert!(line.contains("task 1 ") && line.contains("plan #2"), "{line}");
         let gone = OutputRef { title: "舊的".into(), ..r(RefKind::Doc, "a2", None) };
         assert!(w.ref_line(&gone).contains("no longer available"));
     }

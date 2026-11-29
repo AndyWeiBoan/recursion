@@ -21,7 +21,7 @@ mod polls;
 mod rewind;
 mod threads;
 mod todos;
-pub use todos::tools as todo_tools;
+pub use todos::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 
 pub use models::ModelOption;
@@ -1167,7 +1167,7 @@ impl Hub {
         m.to = if all { vec![] } else { targeted.clone() };
         m.files = files;
         m.refs = refs;
-        m.asks = asks.into_iter().filter(|a| a == "doc" || a == "todo").collect();
+        m.asks = asks.into_iter().filter(|a| a == "doc" || a == "todo" || a == "workflow").collect();
         m.via = via;
         m.reply_to = reply_to.and_then(|id| {
             self.with_ws(panel, |ws| {
@@ -1575,7 +1575,8 @@ impl Hub {
                         for a in &x.asks {
                             files.push_str(match a.as_str() {
                                 "doc" => "\n(the human asks for this as a document: write it with the `doc_write` tool, then keep your chat reply short)",
-                                "todo" => "\n(the human asks for this in the chat's todo list: add the items with `todo_add`, take one with `todo_claim` before working on it, finish it with `todo_done`)",
+                                "todo" => "\n(the human asks for this as a todo list: unless another agent has already laid it out (check the plans first), add its tasks in order with `task_add`, kind \"todo\" (each step one task: they're done one at a time; give each a goal, and how and references where useful), then take them in turn with `task_claim` and finish each with `task_done`)",
+                                "workflow" => "\n(the human asks for this as a workflow: unless another agent has already laid it out (check the plans first), lay it out in steps with `task_add`, kind \"workflow\" (tasks that can run alongside in one step; mark the ones nobody needs to wait for dont_wait; give each a goal, and how and references where useful), then take tasks with `task_claim` and finish them with `task_done`)",
                                 _ => "",
                             });
                         }
@@ -1667,11 +1668,13 @@ impl Hub {
         let tseen = self.rt(panel, |r| r.todos_seen.get(&m.id).cloned());
         if tseen.as_ref() != Some(&todos) && !(todos.is_empty() && tseen.is_none()) {
             if todos.is_empty() {
-                text.push_str("[Recursion] This chat has no todo lists now.\n");
+                text.push_str("[Recursion] This chat has no plans now.\n");
             } else {
                 text.push_str(&format!(
-                    "[Recursion] This chat's todo lists ([ ] todo, [~] being done, [x] done). Before working on an item, take it with todo_claim \
-(it fails if someone else has it); finish with todo_done. Add items with todo_add:\n{todos}\n"
+                    "[Recursion] This chat's plans: steps run one after another, the tasks of a step alongside; a step starts once the one before it is \
+through (its don't-wait tasks aren't waited for). Before working on a task, take it with task_claim (it fails if someone has it or its step \
+hasn't started); finish with task_done saying what came of it, or task_fail saying why (a failure stops the plan until it's redone or let go \
+with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you.\n{todos}\n"
                 ));
             }
             self.rt(panel, |r| r.todos_seen.insert(m.id.clone(), todos.clone()));
