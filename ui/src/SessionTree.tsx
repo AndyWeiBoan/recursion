@@ -269,12 +269,20 @@ export function FloatMenu({ anchor, onClose, children }: { anchor: HTMLElement |
 
 /** A panel's menu: the same from its ⋯, from a right-click on its sidebar row, and on its tab. */
 function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; onRename: () => void }) {
-  const agents = useRoster(p.id)[p.id]?.length ?? 0;
+  const members = useRoster(p.id)[p.id] ?? [];
+  const agents = members.length;
+  // Compacting all: the agents free and with a conversation; the busy ones are left as they are.
+  const compactable = members.filter((m) => m.status === "idle" && m.cli_session_id);
   return (
     <>
       {p.kind === "workspace" && <button onClick={() => (close(), requestAddAgent(p.id))}>{t("agent.addToChat")}</button>}
       {p.kind === "workspace" && <button onClick={() => (close(), requestChatSettings(p.id))}>{t("scope.chat")}…</button>}
       <button onClick={() => (close(), onRename())}>{t("common.rename")}</button>
+      {p.kind === "workspace" && (
+        <button disabled={!compactable.length} title={t("chat.compactAllHint")} onClick={() => (close(), compactable.forEach((m) => send({ t: "ws_compact", panel: p.id, member: m.id })))}>
+          {t("chat.compactAll")}
+        </button>
+      )}
       {/* They can come back from the recently closed list. */}
       {p.kind === "workspace" && (
         <button className="danger" disabled={!agents} onClick={() => (close(), send({ t: "ws_remove_all_agents", panel: p.id }))}>

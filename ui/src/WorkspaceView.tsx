@@ -333,7 +333,8 @@ export function ChatHead({ panel }: { panel: string }) {
             </button>
           ) : (
             <span key={m.id} className={`chat-face st-${m.status}`} title={`@${m.alias} · ${modelLabel(m)}`}>
-              <Avatar m={m} size={18} running={isRunning(m)} />
+              {/* Still, whatever it's doing: only the sidebar's badges move. */}
+              <Avatar m={m} size={18} />
             </span>
           );
         })}
@@ -789,9 +790,6 @@ function Transcript({
     return () => document.removeEventListener("selectionchange", onChange);
   }, []);
 
-  // Each agent's latest turn: its avatar moves while the agent is still at it, older ones don't.
-  const lastTurn = new Map<string, string>();
-  for (const m of messages) if (m.turn) lastTurn.set(m.from, m.id);
   const view = (m: Msg, i: number) => {
     const turn = turns.get(m.id);
     if (turn) {
@@ -805,7 +803,7 @@ function Transcript({
       ];
       const who = byId.get(m.from);
       return blocks.map((b, k) => (
-        <MessageView key={b.m.id} panel={panel} m={b.m} who={who} byId={byId} first={k === 0} live={k === 0 && isRunning(who) && lastTurn.get(m.from) === m.id} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} />
+        <MessageView key={b.m.id} panel={panel} m={b.m} who={who} byId={byId} first={k === 0} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} />
       ));
     }
     const prev = messages[i - 1];
@@ -989,7 +987,6 @@ const MessageView = memo(function MessageView({
   partThreads,
   head,
   queued,
-  live = false,
 }: {
   panel: string;
   m: Msg;
@@ -1011,8 +1008,6 @@ const MessageView = memo(function MessageView({
   head?: Msg;
   /** A human message still waiting for busy agents. */
   queued?: boolean;
-  /** The latest turn of an agent still at it: its avatar moves. */
-  live?: boolean;
 }) {
   const accounts = useAccounts();
 
@@ -1156,7 +1151,7 @@ const MessageView = memo(function MessageView({
   }
   return (
     <div className={`row agent${first ? " first" : ""}`}>
-      {first ? <Avatar m={who} running={live} /> : <span className="avatar-space" />}
+      {first ? <Avatar m={who} /> : <span className="avatar-space" />}
       <div className="agent-col">
         {first && (
           <div className="name">

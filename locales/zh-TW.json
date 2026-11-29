@@ -846,5 +846,7 @@
   "task.event.archive": "收進完成區",
   "task.event.unarchive": "拿出完成區",
   "task.markDoneMany": "標成完成",
-  "task.isAway": "收在完成區，後面的不等它"
+  "task.isAway": "收在完成區，後面的不等它",
+  "chat.compactAll": "壓縮全部 agent 的對話",
+  "chat.compactAllHint": "每個 agent 都把前面的對話整理成摘要，騰出 context 空間。正在忙的會跳過"
 }

@@ -863,5 +863,7 @@
   "task.event.archive": "put away",
   "task.event.unarchive": "taken out",
   "task.markDoneMany": "Mark done",
-  "task.isAway": "Put away; nothing waits for it"
+  "task.isAway": "Put away; nothing waits for it",
+  "chat.compactAll": "Compact all agents",
+  "chat.compactAllHint": "Each agent sums up its conversation so far to free context. Busy ones are skipped"
 }
