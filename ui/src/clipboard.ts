@@ -5,6 +5,16 @@ import { readImage, readText, writeText } from "@tauri-apps/plugin-clipboard-man
 
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** A path from the home folder ("~/src/x"); null when it isn't under it. */
+export const fromHome = (path: string) => (/^\/(Users|home)\/[^/]+(\/|$)/.test(path) ? path.replace(/^\/(Users|home)\/[^/]+/, "~") : null);
+
+/** Copy a path and say so (the toast shows what was copied). */
+export async function copyPath(path: string) {
+  const ok = await copyText(path);
+  const { toast } = await import("./client");
+  toast(ok ? t("path.copied", { path }) : t("path.copyFailed"), ok);
+}
+
 /** Puts text on the clipboard; false if that failed. */
 export async function copyText(text: string): Promise<boolean> {
   try {

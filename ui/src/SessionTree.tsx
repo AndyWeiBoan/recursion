@@ -44,16 +44,23 @@ function ContextBar({ m }: { m: Member }) {
   );
 }
 
+/** How long a click on a name waits to see whether a second one makes it a double-click (a rename). */
+export const DOUBLE_MS = 250;
+
 function AgentRow({ m, panel }: { m: Member; panel: string }) {
   const acct = accountName(useAccounts(), m);
   const [menu, setMenu] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(false);
   const busy = m.status !== "idle";
   const running = isRunning(m);
   return (
     <div
+      ref={row}
       className={`tree-agent st-${m.status}${busy ? " busy" : ""}`}
+      // Right-click: the same menu as its ⋯ (at the row while it works and has none).
+      onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), !editing && setMenu(true))}
       onClick={() => send({ t: "panel_focus", panel })}
       // Up or down among its chat's agents.
       onPointerDown={(e) => {
@@ -123,7 +130,7 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
         </button>
       )}
       {menu && (
-        <FloatMenu anchor={more.current} onClose={() => setMenu(false)}>
+        <FloatMenu anchor={more.current ?? row.current} onClose={() => setMenu(false)}>
           <button onClick={() => (setMenu(false), openAgentInfo({ panel, member: m.id }))}>{t("info.open")}</button>
           <button onClick={() => (setMenu(false), openAgentSettings({ panel, member: m.id }))}>{t("agent.settings")}</button>
           <button onClick={() => (setMenu(false), setEditing(true))}>{t("common.rename")}</button>
@@ -363,6 +370,13 @@ function PanelRow({
   const d = describe(p, n, docs, terms);
   const [editing, setEditing] = useState(false);
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  // A click on the name waits a moment: the first of a double-click (renaming) must not show it.
+  const pending = useRef(0);
+  const show = () => {
+    if (shown && members.length) return onFold();
+    send({ t: "panel_focus", panel: p.id });
+    if (folded) onFold();
+  };
   return (
     <div className="tree-item">
       {at && <PanelContextMenu p={p} at={at} onRename={() => setEditing(true)} onClose={() => setAt(null)} />}
@@ -370,10 +384,10 @@ function PanelRow({
         className="tree-row"
         onPointerDown={(e) => !editing && onDrag(e, e.currentTarget.parentElement!)}
         // A chat with agents: the first click shows it (unfolding it), the next ones fold it.
-        onClick={() => {
-          if (shown && members.length) return onFold();
-          send({ t: "panel_focus", panel: p.id });
-          if (folded) onFold();
+        onClick={(e) => {
+          clearTimeout(pending.current);
+          if ((e.target as HTMLElement).closest(".tree-name")) pending.current = window.setTimeout(show, DOUBLE_MS);
+          else show();
         }}
         onContextMenu={(e) => (e.preventDefault(), setAt({ x: e.clientX, y: e.clientY }))}
       >
@@ -393,8 +407,11 @@ function PanelRow({
         {editing ? (
           <InlineEdit value={d.label} onSave={(name) => send({ t: "panel_rename", panel: p.id, name })} onDone={() => setEditing(false)} />
         ) : (
-          <span className="tree-label" onDoubleClick={(e) => (e.stopPropagation(), setEditing(true))} title={`${d.label}${d.detail ? ` · ${d.detail}` : ""}（${t("common.doubleClickRename")}）`}>
-            {d.label}
+          <span className="tree-label" title={`${d.label}${d.detail ? ` · ${d.detail}` : ""}（${t("common.doubleClickRename")}）`}>
+            {/* The name only: a double-click on what follows it (" · bash") isn't one on the name. */}
+            <span className="tree-name" onDoubleClick={(e) => (e.stopPropagation(), clearTimeout(pending.current), setEditing(true))}>
+              {d.label}
+            </span>
             {d.detail && <span className="tree-detail"> · {d.detail}</span>}
           </span>
         )}

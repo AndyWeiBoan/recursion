@@ -4,7 +4,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
-import { copyText } from "./clipboard";
+import { copyPath, copyText, fromHome } from "./clipboard";
+import { FloatMenu } from "./SessionTree";
 import { send, toast, useAccounts, useChatLayers, useGuide, useGuides, useLibrary, useMcp, useSnapshot, useWorkspace, type GuideFile, type LibraryKind } from "./client";
 import { BrandMark } from "./icons";
 import { LibraryCard } from "./Library";
@@ -71,6 +72,7 @@ function SessionForm({ id, name, cwd, prompt: initialPrompt, mcp: initialMcp, sk
   return (
     <form className="poll-form scope-form" onSubmit={(e) => (e.preventDefault(), save())}>
       <h3>{t("scope.sessionTitle", { name })}</h3>
+      <PathField path={cwd} />
       <label className="field">
         <span className="scope-label">
           {t("scope.prompt")}
@@ -365,3 +367,37 @@ export function ChatSettingsForm({ panel, onDone }: { panel: string; onDone: () 
 
 /** The usage limits a chat can pick: none, or a share of an account's windows. */
 const LIMITS: (number | null)[] = [null, 50, 70, 80, 90];
+
+/** A project's folder at the top of its settings: read only, its end always in sight (the
+ *  project's own name), and one button to copy it, absolute or from home. */
+function PathField({ path }: { path: string }) {
+  const [at, setAt] = useState<HTMLElement | null>(null);
+  const home = fromHome(path);
+  return (
+    <div className="field">
+      <span className="field-label">{t("path.folder")}</span>
+      <div className="path-field" title={path}>
+        <Icon name="folder" size={14} />
+        {/* Cut at its start, not its end: the last part is what tells projects apart. */}
+        <span className="path-text">
+          <bdi>{home ?? path}</bdi>
+        </span>
+        <button type="button" className="path-copy" onClick={(e) => setAt(at ? null : e.currentTarget)} aria-label={t("path.copy")} title={t("path.copy")}>
+          <Icon name="copy" size={14} />
+        </button>
+      </div>
+      {at && (
+        <FloatMenu anchor={at} onClose={() => setAt(null)} className="path-menu">
+          <button type="button" onClick={() => (setAt(null), void copyPath(path))}>
+            {t("path.copyAbs")}
+            <span>{path}</span>
+          </button>
+          <button type="button" disabled={!home} onClick={() => (setAt(null), void copyPath(home!))} title={home ? undefined : t("path.notHome")}>
+            {t("path.copyHome")}
+            <span>{home ?? t("path.notHome")}</span>
+          </button>
+        </FloatMenu>
+      )}
+    </div>
+  );
+}

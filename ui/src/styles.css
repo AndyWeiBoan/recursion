@@ -154,7 +154,8 @@ body.dragging.dragging-col { cursor: row-resize; }
 @media (prefers-reduced-motion: reduce) { .sess-fold { transition: none; } }
 .sess-ic { width: 16px; height: 16px; color: var(--dim); display: grid; place-items: center; flex: none; }
 .sess.on .sess-ic { color: var(--fg); }
-.sess-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* as wide as the name, no wider: a double-click on the empty row after it is not on the name */
+.sess-name { flex: 0 1 auto; min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sess-edit { flex: 1; min-width: 0; background: var(--sunken); border: 1px solid var(--or); border-radius: 5px; padding: 1px 6px; outline: none; }
 .sess-more { opacity: 0; color: var(--dim); padding: 0 4px; border-radius: 4px; }
 .sess:hover .sess-more, .sess.on .sess-more { opacity: 1; }
@@ -197,7 +198,7 @@ body.dragging.dragging-col { cursor: row-resize; }
 .tree-ic.ic-workspace { color: var(--or); }
 .tree-ic.ic-terminal { color: var(--dim); }
 .tree-ic.ic-browser { color: var(--blue); }
-.tree-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tree-label { flex: 0 1 auto; min-width: 0; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tree-detail { color: var(--dim); font-family: var(--mono); font-size: 11px; }
 .tree-fold { width: 12px; height: 14px; margin-right: -3px; font-size: 12px; }
 .tree-more { flex: none; }
@@ -1500,6 +1501,15 @@ body.page-hidden .brand-mark { animation: none !important; }
 .menu .theme-opt { display: flex; align-items: center; gap: 12px; width: 100%; padding: 5px 8px; border-radius: 7px; text-align: left; white-space: normal; }
 .menu .theme-opt.on { background: var(--sel); }
 .theme-opt > svg:last-child:not(.theme-th) { color: var(--or); flex: none; }
+/* a project's folder, at the top of its settings (ScopeSettings.tsx PathField) */
+.field:has(> .path-field) { min-width: 0; }
+.path-field { min-width: 0; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px 0 10px; border: 1px solid var(--line-mid); border-radius: 8px; background: var(--sunken); color: var(--dim); }
+.path-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; font: 12px var(--mono); color: var(--fg-2); }
+.path-copy { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; color: var(--dim); }
+.path-copy:hover, .path-copy[aria-expanded="true"] { background: var(--hover); color: var(--fg); }
+.path-menu { z-index: 170; min-width: 240px; }
+.path-menu button { display: grid; gap: 1px; }
+.path-menu button span { font: 11px var(--mono); color: var(--dim); max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .stepper { display: inline-flex; justify-self: start; align-items: center; gap: 4px; }
 .stepper > button { width: 30px; height: 28px; border: 1px solid var(--line-strong); border-radius: 7px; font-size: 15px; line-height: 1; }
 .stepper > button:hover:not(:disabled) { background: var(--hover); }
