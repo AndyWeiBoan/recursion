@@ -1250,7 +1250,7 @@ body.page-hidden .brand-mark { animation: none !important; }
 /* always five rows tall, fewer files or not: switching tabs moves nothing below */
 .picks { --row: 34px; --tools: 41px; }
 .picks-list { height: calc(var(--row) * 5); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #44464f transparent; }
-.pick-row { height: var(--row); box-sizing: border-box; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 24px; align-items: center; gap: 10px; padding: 0 8px 0 12px; border-top: 1px solid #ffffff08; }
+.pick-row { height: var(--row); box-sizing: border-box; display: grid; grid-template-columns: 16px minmax(0, max-content) minmax(0, 1fr) 24px; align-items: center; gap: 10px; padding: 0 8px 0 12px; border-top: 1px solid #ffffff08; }
 .pick-row:first-child { border-top: 0; }
 .pick-row:hover { background: var(--hover); }
 .pick-row input { height: auto; margin: 0; padding: 0; accent-color: var(--or); }
@@ -1305,7 +1305,10 @@ body.page-hidden .brand-mark { animation: none !important; }
 .effort-seg button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
 .effort-def { font-family: var(--sans); font-size: 10px; line-height: 1; padding: 2px 4px; border-radius: 4px; background: #ffffff12; color: var(--dim); }
 /* a row below the project: where it comes from, or that this layer changed it */
-.pick-meta { display: inline-flex; align-items: center; gap: 8px; }
+/* The name first, in full; what is beside it fills the rest, cut short when long. */
+.pick-meta { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; overflow: hidden; }
+.pick-meta > * { flex: none; }
+.pick-meta > .pick-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pick-src { font-size: 10.5px; padding: 1px 6px; border-radius: 5px; background: #ffffff0d; color: var(--dim); font-family: var(--sans); }
 .pick-src.own { background: #e8714a22; color: #f0a27f; }
 .pick-reset { font-size: 11px; color: var(--dim); text-decoration: underline; text-underline-offset: 2px; }
@@ -1415,7 +1418,7 @@ body.page-hidden .brand-mark { animation: none !important; }
 .pick-item { border-top: 1px solid #ffffff08; }
 .pick-item:first-child { border-top: 0; }
 .pick-item > .pick-row { border-top: 0; }
-.pick-row.folds { grid-template-columns: 16px 16px minmax(0, 1fr) auto 24px; padding-left: 6px; }
+.pick-row.folds { grid-template-columns: 16px 16px minmax(0, max-content) minmax(0, 1fr) 24px; padding-left: 6px; }
 .pick-fold { width: 16px; height: 16px; display: grid; place-items: center; border-radius: 4px; color: var(--dim); transition: transform .15s; }
 .pick-fold:hover { color: var(--fg); background: #ffffff0d; }
 .pick-fold.open { transform: rotate(90deg); }

@@ -179,7 +179,7 @@ export function LibraryPicker({ kind, value, onChange, layer, below, onManage }:
   return (
     <div className="field">
       <PickList
-        items={items.map((i) => ({ id: i.name, label: i.name, meta: i.paths?.length ? t("lib.onlyFor", { paths: i.paths.join(", ") }) : i.description }))}
+        items={items.map((i) => ({ id: i.name, label: i.name, meta: <span className="pick-text" title={i.description}>{i.paths?.length ? t("lib.onlyFor", { paths: i.paths.join(", ") }) : i.description}</span> }))}
         picked={value}
         onChange={onChange}
         layer={layer}
