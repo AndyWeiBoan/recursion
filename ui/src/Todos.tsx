@@ -457,10 +457,11 @@ function Plan({ panel, list, members, back }: { panel: string; list: TodoList; m
 
   return (
     <div className="todos">
+      {/* Back to every plan, a line of its own above this one's title. */}
+      <button className="todo-back" onClick={back}>
+        ‹ {tr("todo.allLists")}
+      </button>
       <div className="todo-head">
-        <button className="todo-back" onClick={back}>
-          ‹ {tr("todo.allLists")}
-        </button>
         <KindMark kind={list.kind} />
         <Editable className="todo-listname" text={list.name} onSave={(name) => send({ t: "todo_list_rename", panel, list: list.id, name })} />
         <span className="todo-count">

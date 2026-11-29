@@ -4,7 +4,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { isMac, onReconnect, onTerm, send } from "./client";
 import { copyText, pasteText } from "./clipboard";
-import { currentTheme, onTheme } from "./theme";
+import { onTheme, terminalColors } from "./theme";
+import { currentFonts, onFonts, termFamily } from "./appearance";
 
 interface Entry {
   term: Terminal;
@@ -17,31 +18,22 @@ interface Entry {
 
 const entries = new Map<string, Entry>();
 
-const dark = {
-  background: "#1d1e22",
-  foreground: "#e6e6e8",
-  cursor: "#e8714a",
-  cursorAccent: "#1d1e22",
-  selectionBackground: "#4a4b5599",
-  black: "#26272c", red: "#ff6b6b", green: "#4ade80", yellow: "#f6c177",
-  blue: "#6aa6ff", magenta: "#c792ea", cyan: "#3fd6c3", white: "#d7d8dc",
-  brightBlack: "#6b6d76", brightRed: "#ff8787", brightGreen: "#86efac", brightYellow: "#ffd28a",
-  brightBlue: "#93c0ff", brightMagenta: "#dab3f5", brightCyan: "#7fe8da", brightWhite: "#ffffff",
-};
-// Light: the panel's white, and ANSI colors dark enough to read on it.
-const light = {
-  background: "#ffffff",
-  foreground: "#18181b",
-  cursor: "#c2501f",
-  cursorAccent: "#ffffff",
-  selectionBackground: "#2f6fe433",
-  black: "#18181b", red: "#cf222e", green: "#116329", yellow: "#9a6700",
-  blue: "#0550ae", magenta: "#8250df", cyan: "#1b7c83", white: "#6e7781",
-  brightBlack: "#57606a", brightRed: "#a40e26", brightGreen: "#1a7f37", brightYellow: "#7d4e00",
-  brightBlue: "#218bff", brightMagenta: "#a475f9", brightCyan: "#3192aa", brightWhite: "#8c959f",
-};
-const colors = () => (currentTheme() === "light" ? light : dark);
-onTheme(() => entries.forEach((e) => (e.term.options.theme = colors())));
+// The theme's terminal colors (themes.ts), or the dark theme's when terminals are dark always.
+const colors = () => terminalColors();
+onTheme(() =>
+  entries.forEach((e) => {
+    e.term.options.theme = colors();
+    e.el.style.background = colors().background ?? "";
+  }),
+);
+// A font or size chosen in Settings › General: each terminal takes it and fits its new cells.
+onFonts(() =>
+  entries.forEach((e, id) => {
+    e.term.options.fontFamily = termFamily();
+    e.term.options.fontSize = currentFonts().term;
+    if (e.el.isConnected) fitTerminal(id);
+  }),
+);
 
 function attach(id: string, e: Entry) {
   e.attached = true;
@@ -58,8 +50,8 @@ export function getTerminal(id: string): Entry {
   const el = document.createElement("div");
   el.className = "xterm-host";
   const term = new Terminal({
-    fontFamily: '"JetBrains Mono", "SF Mono", Menlo, "Symbols Nerd Font Mono", "JetBrainsMono Nerd Font Mono", "Hack Nerd Font Mono", "MesloLGS Nerd Font Mono", "FiraCode Nerd Font Mono", "Noto Sans Mono CJK TC", monospace',
-    fontSize: 13,
+    fontFamily: termFamily(),
+    fontSize: currentFonts().term,
     lineHeight: 1.15,
     cursorBlink: true,
     allowProposedApi: true,
@@ -70,6 +62,8 @@ export function getTerminal(id: string): Entry {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
+  // The box around the cells too, so a terminal darker than the panel has no light rim.
+  el.style.background = colors().background ?? "";
   const entry: Entry = { term, fit, el, attached: false, exited: false };
   e = entry;
   // Ctrl+Shift+C / Ctrl+Shift+V copy and paste, as in other Linux terminals (Ctrl+C stays ^C).

@@ -82,7 +82,7 @@ export interface State {
   active_session: string | null;
   /** The human's language; absent follows the system. */
   lang?: string | null;
-  /** "light" or "dark"; absent follows the system. */
+  /** The color theme (themes.ts); absent: Recursion's own, following the system. */
   theme?: string | null;
   /** Sessions and chats the human closed, newest last; they can be opened again. */
   closed?: Closed[];
@@ -134,7 +134,7 @@ export type Cmd =
   | { t: "ws_add_agent"; panel: string; kind: AgentKind; alias: string; model?: string | null; account?: string | null; mode: PermMode }
   | { t: "ws_set_mode"; panel: string; member: string; mode: PermMode }
   | { t: "set_lang"; lang: string | null }
-  | { t: "set_theme"; theme: "light" | "dark" | null }
+  | { t: "set_theme"; theme: string | null }
   | { t: "session_settings"; session: string; cwd: string; defaults: AgentDefaults; mcp?: string[]; prompt?: string; guides?: string[]; skills?: string[]; rules?: string[] }
   | { t: "library_list"; kind: "skill" | "rule" }
   | { t: "chat_layers"; session: string }

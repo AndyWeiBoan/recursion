@@ -66,6 +66,40 @@ if (!w.__codeCopy) {
   });
 }
 
+/** Each chat's message box as left: what was typed and attached, until it is sent. */
+const drafts = new Map<string, { text: string; files?: string[] }>();
+
+/** A count in a small round badge: past 99 it is "99+". */
+export const countText = (n: number) => (n > 99 ? "99+" : String(n));
+
+/** How many of `list` (ids: a chat's materials, what was closed) the human hasn't seen: seen is
+ *  what was listed while its list was `open`. Kept on this computer under `key`; met for the
+ *  first time, all of it counts as seen. */
+export function useUnseen(key: string, list: string[] | null, open: boolean) {
+  // null: not loaded yet (not "empty": that would make all of it new once it is).
+  const ids = list ?? [];
+  const [seen, setSeen] = useState<Set<string> | null>(() => {
+    try {
+      const v = localStorage.getItem(key);
+      return v ? new Set(JSON.parse(v) as string[]) : null;
+    } catch {
+      return null;
+    }
+  });
+  const all = ids.join("\n");
+  useEffect(() => {
+    if (!list || (seen && !open)) return;
+    const next = new Set(ids);
+    if (seen && [...next].every((id) => seen.has(id))) return;
+    setSeen(next);
+    try {
+      localStorage.setItem(key, JSON.stringify([...next]));
+    } catch {}
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [all, open, key, !list]);
+  return seen ? ids.filter((id) => !seen.has(id)).length : 0;
+}
+
 const AVATAR_COLORS = ["#e8714a", "#3fb8a8", "#6a8cff", "#c792ea", "#e0a83a", "#4ab36b", "#e05d8c", "#4aa3d9"];
 export function colorFor(id: string) {
   let h = 0;
@@ -80,19 +114,21 @@ export function colorFor(id: string) {
 const rendered = new Map<string, string>();
 const RENDERED_MAX = 3000;
 
-export function renderMarkdown(text: string, mentions: Record<string, string>): string {
-  const key = Object.entries(mentions).flat().join(" ") + "\0" + text;
+/** `breaks`: a single newline is a line break too (what the human typed, Shift+Enter and all);
+ *  otherwise Markdown's own rule, a blank line between paragraphs (what agents write). */
+export function renderMarkdown(text: string, mentions: Record<string, string>, breaks = false): string {
+  const key = (breaks ? "b" : "") + Object.entries(mentions).flat().join(" ") + "\0" + text;
   let html = rendered.get(key);
   if (html === undefined) {
-    html = renderUncached(text, mentions);
+    html = renderUncached(text, mentions, breaks);
     if (rendered.size >= RENDERED_MAX) rendered.delete(rendered.keys().next().value!);
     rendered.set(key, html);
   }
   return html;
 }
 
-function renderUncached(text: string, mentions: Record<string, string>): string {
-  let html = DOMPurify.sanitize(marked.parse(text, { async: false }) as string);
+function renderUncached(text: string, mentions: Record<string, string>, breaks: boolean): string {
+  let html = DOMPurify.sanitize(marked.parse(text, { async: false, breaks }) as string);
   // Every code block gets a copy button (handled by the click listener below).
   html = html.replace(/<pre>/g, `<div class="code-wrap"><button class="code-copy" type="button" title="${tr("code.copy")}">${tr("code.copy")}</button><pre>`).replace(/<\/pre>/g, "</pre></div>");
   if (Object.keys(mentions).length) {
@@ -298,6 +334,8 @@ export function ChatHead({ panel }: { panel: string }) {
   const [adding, setAdding] = useState(false);
   const [setting, setSetting] = useState(false);
   const members = ws?.members ?? [];
+  // What the drawer lists that the human hasn't opened it to see yet (their own pictures aside).
+  const unseen = useUnseen(`recursion.seen.${panel}`, !ws ? null : [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id)), ui.open);
   // The empty chat shows the big form instead; otherwise "add" must always be reachable,
   // including when every agent was removed from a chat that has history.
   const empty = !ws || (members.length === 0 && ws.messages.length === 0);
@@ -314,7 +352,8 @@ export function ChatHead({ panel }: { panel: string }) {
   if (empty) return <span className="title">{settings}</span>;
   // As the 產出 list counts them: no pages the agents opened, and the pictures the human attached.
   const pictures = ws.messages.reduce((n, m) => n + (m.from === "you" ? (m.files ?? []).filter(isImagePath).length : 0), 0);
-  const outputs = pictures + [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].reduce((n, l) => n + (l ?? []).filter((x) => !x.removed).length, 0);
+  const listed = [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id));
+  const outputs = pictures + listed.length;
   return (
     <span className="title chat-head">
       <span className="chat-faces">
@@ -355,7 +394,7 @@ export function ChatHead({ panel }: { panel: string }) {
         aria-label={tr("outputs.title")}
       >
         <Icon name="outputs" />
-        {outputs > 0 && <span className="chat-outputs-n">{outputs}</span>}
+        {outputs > 0 && <span className={`chat-outputs-n${unseen ? " new" : ""}`} title={unseen ? tr("outputs.new", { n: unseen }) : undefined}>{countText(outputs)}</span>}
       </button>
       <button className={`chat-gear${ws.settings?.rules ? " has-rules" : ""}`} onClick={() => setSetting(true)} title={tr("scope.chat")} aria-label={tr("scope.chat")}>
         <Icon name="settings" />
@@ -1033,7 +1072,7 @@ const MessageView = memo(function MessageView({
           ) : (
             <div className="bubble you" data-msg={m.id}>
               {m.reply_to && <ReplyQuote r={m.reply_to} byId={byId} />}
-              {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases) }} />}
+              {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, true) }} />}
               {!!(m.files?.length || m.refs?.length || m.asks?.length) && (
                 <div className="bubble-files">
                   {m.asks?.map((a) => (
@@ -1290,7 +1329,15 @@ function Composer({
   focused: boolean;
   round?: Round;
 }) {
-  const [text, setText] = useState("");
+  // What is typed so far outlives the box: opening the drawer (or anything that remounts it)
+  // must not lose it.
+  const [text, setTextNow] = useState(() => drafts.get(panel)?.text ?? "");
+  const setText: typeof setTextNow = (v) =>
+    setTextNow((old) => {
+      const next = typeof v === "function" ? v(old) : v;
+      drafts.set(panel, { ...drafts.get(panel), text: next });
+      return next;
+    });
   const [sel, setSel] = useState(0);
   const [caret, setCaret] = useState(0);
   const [menuOff, setMenuOff] = useState(false);
@@ -1298,7 +1345,13 @@ function Composer({
   const replyId = useReplying(panel);
   const [polling, setPolling] = useState(false);
   // Project files this message references (📎), and whether the picker is open.
-  const [files, setFiles] = useState<string[]>([]);
+  const [files, setFilesNow] = useState<string[]>(() => drafts.get(panel)?.files ?? []);
+  const setFiles: typeof setFilesNow = (v) =>
+    setFilesNow((old) => {
+      const next = typeof v === "function" ? v(old) : v;
+      drafts.set(panel, { text: drafts.get(panel)?.text ?? "", files: next });
+      return next;
+    });
   const [picking, setPicking] = useState(false);
   // Files dragged in from the file manager are attached like ones picked from the computer.
   useEffect(() => {

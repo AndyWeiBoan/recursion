@@ -919,7 +919,8 @@ impl App {
                 self.state.lock().unwrap().lang = lang;
             }
             SetTheme { theme } => {
-                self.state.lock().unwrap().theme = theme.filter(|t| t == "light" || t == "dark");
+                // A theme's id or a family ("fam:<id>"), as the UI names them (themes.ts).
+                self.state.lock().unwrap().theme = theme.filter(|t| !t.is_empty() && t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ':'));
             }
             WsSetMode { panel, member, mode } => {
                 self.hub.set_mode(&panel, &member, mode).await?;

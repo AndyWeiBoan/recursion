@@ -1,4 +1,5 @@
 // Zooming the whole app (⌘= ⌘- ⌘0, Ctrl on Linux), like a browser page; the level is remembered.
+import { useSyncExternalStore } from "react";
 import { toast } from "./client";
 import { t } from "./i18n";
 
@@ -42,13 +43,23 @@ export function restoreZoom() {
   if (level !== 1) void apply();
 }
 
-/** One step in (+1) or out (-1), or back to 100% (0). */
-export function zoom(step: -1 | 0 | 1) {
+const subs = new Set<() => void>();
+/** The level, for Settings › General (which zooms with the same steps). */
+export const useZoom = () =>
+  useSyncExternalStore(
+    (f) => (subs.add(f), () => subs.delete(f)),
+    () => level,
+  );
+export const canZoom = desktop;
+
+/** One step in (+1) or out (-1), or back to 100% (0); `quiet`: no toast (the settings show it). */
+export function zoom(step: -1 | 0 | 1, quiet = false) {
   if (!desktop) return;
   level = stepLevel(level, step);
   try {
     localStorage.setItem(KEY, String(level));
   } catch {}
   void apply();
-  toast(t("zoom.level", { pct: Math.round(level * 100) }), true);
+  subs.forEach((f) => f());
+  if (!quiet) toast(t("zoom.level", { pct: Math.round(level * 100) }), true);
 }

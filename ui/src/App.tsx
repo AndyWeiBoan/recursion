@@ -25,6 +25,7 @@ import { chatsOf, leaves, type Closed, type PanelKind, type Session, type State,
 import { BrandMark, Icon } from "./icons";
 import { closeChecked } from "./closing";
 import { AgentsPanel } from "./AgentsPanel";
+import { countText, useUnseen } from "./WorkspaceView";
 
 const VIM_LIKE = new Set(["nvim", "vim", "vi", "view", "nvim-qt"]);
 
@@ -220,8 +221,9 @@ export default function App() {
         {session && window ? (
           <>
             <Tabs session={session} state={state!} terms={terms} />
+            {/* No status bar: the one thing it said that matters, the daemon being gone, says so here. */}
+            {status !== "open" && <div className="conn-lost">{t("conn.lost")}</div>}
             <LayoutView key={window.id} ctx={{ window, panels: state!.panels, terms, cwd: session.cwd, session: session.id, docs: session.docs ?? [] }} />
-            <StatusBar session={session} status={status} />
           </>
         ) : session ? (
           <EmptyProject session={session} />
@@ -430,13 +432,15 @@ function ClosedButton() {
   const closed = useSnapshot().state?.closed ?? [];
   const [at, setAt] = useState<HTMLElement | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  // Closed since the list was last opened: orange, like a chat's new materials.
+  const unseen = useUnseen("recursion.seen.closed", useSnapshot().state ? closed.map((c) => c.id) : null, !!at);
   if (!closed.length) return null;
   const close = () => (setAt(null), setConfirm(null));
   return (
     <>
       <button className={`icon-btn closed-btn${at ? " on" : ""}`} onClick={(e) => (at ? close() : setAt(e.currentTarget))} title={t("closed.title")} aria-label={t("closed.title")} aria-expanded={!!at}>
         <Icon name="recent" />
-        <span className="closed-n">{closed.length}</span>
+        <span className={`closed-n${unseen ? " new" : ""}`} title={unseen ? t("closed.new", { n: unseen }) : undefined}>{countText(closed.length)}</span>
       </button>
       {at && (
         <FloatMenu anchor={at} onClose={close}>
@@ -557,25 +561,6 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
   );
 }
 
-function StatusBar({ session, status }: { session: Session; status: string }) {
-  const wi = session.windows.findIndex((w) => w.id === session.active_window);
-  const w = session.windows[wi];
-  const ids = w ? leaves(w.root) : [];
-  const pi = w ? ids.indexOf(w.focus) : -1;
-  const m = isMac ? "⌘" : "Ctrl+Shift+";
-  return (
-    <footer className="status">
-      <span>{session.cwd.replace(/^\/Users\/[^/]+/, "~")}</span>
-      <span>
-        window {wi + 1}/{session.windows.length} · panel {pi + 1}/{ids.length}
-      </span>
-      <span className="hint">
-        {t("footer.keys", { m })}
-      </span>
-      {status !== "open" && <span className="warn">{t("conn.lost")}</span>}
-    </footer>
-  );
-}
 
 /** A project with nothing open in it (its last window was closed): open something here. */
 function EmptyProject({ session }: { session: Session }) {
