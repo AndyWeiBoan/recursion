@@ -24,6 +24,9 @@ const subs = new Set<() => void>();
 const notify = () => subs.forEach((f) => f());
 const subscribe = (f: () => void) => (subs.add(f), () => subs.delete(f));
 
+/** Whether a chat's drawer is open now (outside React). */
+export const drawerOpen = (panel: string) => !!state[panel]?.open;
+
 export function useThreadsUI(panel: string): ThreadsUI {
   return useSyncExternalStore(subscribe, () => state[panel] ?? CLOSED);
 }

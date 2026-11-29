@@ -332,6 +332,10 @@ const DOC_BRIDGE = `<script>(function () {
     if (a) { e.preventDefault(); save(a); }
   }, true);
   var copy = function (t) { parent.postMessage({ recursion: 1, action: "copy", data: String(t) }, "*"); return Promise.resolve(); };
+  // How tall it is, for a preview that grows to fit it (the drawer's): the page's own height.
+  function tall() { post("height", String(Math.ceil(document.documentElement.scrollHeight))); }
+  addEventListener("load", tall);
+  if (typeof ResizeObserver === "function") addEventListener("DOMContentLoaded", function () { new ResizeObserver(tall).observe(document.documentElement); });
   try {
     if (navigator.clipboard) navigator.clipboard.writeText = copy;
     else Object.defineProperty(navigator, "clipboard", { value: { writeText: copy } });
@@ -339,7 +343,7 @@ const DOC_BRIDGE = `<script>(function () {
 })();</script>`;
 
 /** Put the bridge first thing in <head>, keeping a leading doctype (standards mode) intact. */
-function withBridge(html: string) {
+export function withBridge(html: string) {
   const head = /<head[^>]*>/i.exec(html);
   if (head) return html.slice(0, head.index + head[0].length) + DOC_BRIDGE + html.slice(head.index + head[0].length);
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);

@@ -178,6 +178,7 @@ export type Cmd =
   | { t: "files_list"; panel: string }
   | { t: "file_get"; panel: string; path: string }
   | { t: "file_open"; panel: string; path: string }
+  | { t: "file_open_window"; panel: string; path: string }
   | { t: "files_grant"; panel: string; paths: string[] }
   | { t: "image_paste"; panel: string; data: string; mime: string }
   | { t: "ws_stop_agent"; panel: string; member: string }

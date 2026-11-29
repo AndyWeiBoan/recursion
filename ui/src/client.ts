@@ -523,6 +523,29 @@ export function useProjectFile(panel: string, path: string, rev: number): FileCo
 const docHtml = new Map<string, string | null>();
 const docSubs = new Set<() => void>();
 
+/** A doc's HTML now, asked for if it isn't here (null: gone). For a menu's copy or save. */
+export function fetchDocHtml(session: string, doc: string): Promise<string | null> {
+  const key = `${session}/${doc}`;
+  if (docHtml.has(key)) return Promise.resolve(docHtml.get(key) ?? null);
+  return new Promise((done) => {
+    const check = () => docHtml.has(key) && (docSubs.delete(check), done(docHtml.get(key) ?? null));
+    docSubs.add(check);
+    send({ t: "doc_get", session, doc });
+    setTimeout(() => (docSubs.delete(check), done(docHtml.get(key) ?? null)), 5000);
+  });
+}
+/** A project file's content now, asked for (as useProjectFile). For a menu's copy or save. */
+export function fetchFile(panel: string, path: string): Promise<FileContent | undefined> {
+  const key = `${panel}/${path}`;
+  if (fileContent.has(key)) return Promise.resolve(fileContent.get(key));
+  return new Promise((done) => {
+    const check = () => fileContent.has(key) && (fileSubs.delete(check), done(fileContent.get(key)));
+    fileSubs.add(check);
+    send({ t: "file_get", panel, path });
+    setTimeout(() => (fileSubs.delete(check), done(fileContent.get(key))), 5000);
+  });
+}
+
 /** HTML of a session doc (undefined while loading, null if it is gone). */
 export function useDocHtml(session: string, doc: string, rev: number): string | null | undefined {
   const key = `${session}/${doc}`;

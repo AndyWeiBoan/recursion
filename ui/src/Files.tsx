@@ -130,7 +130,7 @@ const MAX_ROWS = 2000;
 
 /** A CSV or TSV file as a table: the header stays on top, numbers line up on the right, and a
  *  click on a heading sorts by that column (again: the other way, a third time: as in the file). */
-function CsvTable({ path, text }: { path: string; text: string }) {
+export function CsvTable({ path, text }: { path: string; text: string }) {
   const { rows, more } = useMemo(() => parseCsv(text, separatorOf(path, text), MAX_ROWS + 1), [path, text]);
   const [sort, setSort] = useState<{ col: number; desc: boolean } | null>(null);
   const [head, ...body] = rows;

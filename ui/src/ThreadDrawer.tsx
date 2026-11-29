@@ -4,7 +4,7 @@ import { useDragWidth } from "./Layout";
 import { t as tr } from "./i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { send } from "./client";
+import { fetchDocHtml, fetchFile, send, useSnapshot } from "./client";
 import { copyText } from "./clipboard";
 import { overlay } from "./browsers";
 import { closeThreads, openThreads, setThreadSearch, setThreadView, unzoom, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
@@ -12,8 +12,11 @@ import { Avatar, renderMarkdown } from "./WorkspaceView";
 import { PollRow, PollView } from "./Polls";
 import { ImageThumb, isImagePath } from "./Files";
 import { TodoPane } from "./Todos";
-import { QuoteButton, startRefDrag, type Payload } from "./refs";
-import type { Artifact, Member, Poll, Thread, Workspace } from "./types";
+import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
+import { copyPreview, Preview, savePreview, type PreviewItem } from "./Preview";
+import { FloatMenu } from "./SessionTree";
+import { Collapse } from "./Collapse";
+import { chatsOf, type Artifact, type Member, type Poll, type Thread, type Workspace } from "./types";
 import { Icon } from "./icons";
 
 const STATUS: Record<Thread["status"], string> = {
@@ -60,14 +63,16 @@ export function showInChat(msg: string) {
   el.classList.add("flash");
 }
 
-export function ThreadDrawer({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byId: Map<string, Member>; ui: ThreadsUI }) {
+/** `away`: off to the right, sliding in or out (see useSlide in WorkspaceView); `onSlid` when it has. */
+export function ThreadDrawer({ panel, ws, byId, ui, away, onSlid }: { panel: string; ws: Workspace; byId: Map<string, Member>; ui: ThreadsUI; away?: boolean; onSlid?: (e: React.TransitionEvent) => void }) {
   const threads = ws.threads ?? [];
   const root = useRef<HTMLElement>(null);
   const back = () => (ui.view.kind === "list" ? closeThreads(panel) : setThreadView(panel, { kind: "list" }));
   const size = useDragWidth({ key: "recursion.drawerWidth", initial: 380, min: 280, max: 760, edge: "left" });
   return (
     <aside
-      className={`thread-drawer${size.dragging ? " resizing" : ""}`}
+      className={`thread-drawer${size.dragging ? " resizing" : ""}${away ? " away" : ""}`}
+      onTransitionEnd={onSlid}
       style={{ "--td-w": `${size.width}px` } as React.CSSProperties}
       ref={root}
       onKeyDown={(e) => {
@@ -402,9 +407,14 @@ function imageMatches(path: string, query: string) {
 
 /** A picture (or, `file`, another file) the human attached to a message. */
 function ImageRow({ panel, path, msg, at, file }: { panel: string; path: string; msg: string; at: number; file?: boolean }) {
+  const name = path.split("/").pop() ?? path;
+  const pv = usePreviewOpen(panel, `img:${msg}/${path}`, () => fetchFile(panel, path));
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const item: PreviewItem = { kind: "file", path, title: name };
   return (
-    <div className="td-row" onPointerDown={(e) => !file && startRefDrag(e, panel, { image: path }, path.split("/").pop() ?? path)}>
-      <button className="td-open td-image" onClick={() => (send({ t: "file_open", panel, path }), unzoom())} title={file ? tr("outputs.openFile") : tr("outputs.openImage")}>
+    <div className={`td-item${pv.open ? " open" : ""}`}>
+    <div className="td-row" onPointerDown={(e) => !file && startRefDrag(e, panel, { image: path }, name)} onContextMenu={(e) => (e.preventDefault(), setMenu(e.currentTarget))}>
+      <button className="td-open td-image" onClick={pv.toggle} title={tr("preview.toggle")}>
         {file ? (
           <span className="td-num">
             <span className="td-icon"><Icon name="file" size={14} /></span>
@@ -424,6 +434,23 @@ function ImageRow({ panel, path, msg, at, file }: { panel: string; path: string;
       <button className="td-goto" onClick={() => showInChat(msg)} title={tr("outputs.findMessage")} aria-label={tr("outputs.findMessage")}>
         <Icon name="open" />
       </button>
+      {menu && (
+        <RowMenu
+          at={menu}
+          onClose={() => setMenu(null)}
+          open={pv.open}
+          toggle={pv.toggle}
+          beside={() => (send({ t: "file_open", panel, path }), unzoom())}
+          window={() => send({ t: "file_open_window", panel, path })}
+          copy={() => void copyPreview(panel, "", item)}
+          save={() => void savePreview(panel, "", item)}
+          quote={file ? undefined : () => addToChat(panel, { image: path })}
+        />
+      )}
+    </div>
+    <Collapse open={pv.open}>
+      <Preview panel={panel} session="" item={item} />
+    </Collapse>
     </div>
   );
 }
@@ -431,13 +458,21 @@ function ImageRow({ panel, path, msg, at, file }: { panel: string; path: string;
 function ArtifactRow({ panel, a, who }: { panel: string; a: Artifact; who?: Member }) {
   const title = a.title || (a.kind === "page" ? host(a.target) : tr("doc.untitled"));
   const ref: Payload = { ref: { kind: a.kind, id: a.id, title } };
+  const session = useSessionOf(panel);
+  // A doc, a diagram or a file shows under its row; a page is the agent's browser, opened there.
+  const item: PreviewItem | null = a.kind === "file" ? { kind: "file", path: a.target, title } : a.kind === "doc" || a.kind === "diagram" ? { kind: a.kind, doc: a.target, title } : null;
+  const pv = usePreviewOpen(panel, a.id, item ? () => (item.kind === "file" ? fetchFile(panel, item.path) : fetchDocHtml(session, item.doc)) : undefined);
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  // The drawer hides the chat's splits, where it opens: show them again, and keep the list.
+  const beside = () => (send({ t: "artifact_open", panel, artifact: a.id }), unzoom());
+  const inWindow = item && (() => send(item.kind === "file" ? { t: "file_open_window", panel, path: item.path } : { t: "doc_open_window", panel, doc: item.doc }));
   return (
-    <div className="td-row" onPointerDown={(e) => startRefDrag(e, panel, ref, title)}>
+    <div className={`td-item${pv.open && item ? " open" : ""}`} data-artifact={a.id} data-target={a.target}>
+    <div className="td-row" onPointerDown={(e) => startRefDrag(e, panel, ref, title)} onContextMenu={(e) => (e.preventDefault(), setMenu(e.currentTarget))}>
       <button
         className="td-open"
-        // The drawer hides the chat's splits, where it opens: show them again, and keep the list.
-        onClick={() => (send({ t: "artifact_open", panel, artifact: a.id }), unzoom())}
-        title={a.kind === "page" ? tr("outputs.openPage", { alias: who?.alias ?? "agent", url: a.target }) : tr("outputs.openDoc")}
+        onClick={item ? pv.toggle : beside}
+        title={a.kind === "page" ? tr("outputs.openPage", { alias: who?.alias ?? "agent", url: a.target }) : tr("preview.toggle")}
       >
         <span className="td-num">
           <span className="td-icon"><Icon name={ICON[a.kind]} size={14} /></span>
@@ -451,9 +486,133 @@ function ArtifactRow({ panel, a, who }: { panel: string; a: Artifact; who?: Memb
           </span>
         </span>
       </button>
+      {inWindow && (
+        <button className="td-goto" onClick={inWindow} title={tr("menu.openWindow")} aria-label={tr("menu.openWindow")}>
+          <Icon name="open" />
+        </button>
+      )}
       <QuoteButton panel={panel} p={ref} />
       <RemoveButton panel={panel} id={a.id} name={title} />
+      {menu && (
+        <RowMenu
+          at={menu}
+          onClose={() => setMenu(null)}
+          open={item ? pv.open : undefined}
+          toggle={pv.toggle}
+          beside={beside}
+          window={inWindow ?? undefined}
+          copy={item ? () => void copyPreview(panel, session, item) : undefined}
+          save={item ? () => void savePreview(panel, session, item) : undefined}
+          quote={() => addToChat(panel, ref)}
+          remove={() => send({ t: "output_remove", panel, id: a.id })}
+        />
+      )}
     </div>
+    {/* Opened and shut with the sidebar's slide (Collapse), at its pace. */}
+    {item && (
+      <Collapse open={pv.open}>
+        <Preview panel={panel} session={session} item={item} />
+      </Collapse>
+    )}
+    </div>
+  );
+}
+
+/** Which rows show their preview, by chat: it outlives the drawer being drawn afresh. */
+const previews = new Map<string, Set<string>>();
+const previewSubs = new Set<() => void>();
+
+/** A document's card clicked in the chat while the drawer is open: its row in the list shows its
+ *  preview, scrolled to (the beside panel is hidden while the drawer is open, and the widths stay). */
+export function previewInDrawer(panel: string, doc: string) {
+  const find = () => document.querySelector<HTMLElement>(`.thread-drawer .td-item[data-target="${CSS.escape(doc)}"]`);
+  const show = (el: HTMLElement) => {
+    // Its own click: fetched, then slid open (unless open already).
+    if (!el.classList.contains("open")) el.querySelector<HTMLElement>(".td-open")?.click();
+    el.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
+  // Not listed (another tab, a search, a thread shown): the whole list again. Just opened, the
+  // drawer draws its rows in a moment: looked for a few frames more.
+  const el = find();
+  if (el) return show(el);
+  setThreadView(panel, { kind: "list" });
+  setThreadSearch(panel, { query: "", msg: null, filter: "all" });
+  let tries = 30;
+  const look = () => {
+    const again = find();
+    if (again) return show(again);
+    if (--tries > 0) requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+}
+function usePreviewOpen(panel: string, id: string, load?: () => Promise<unknown>) {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const f = () => bump((n) => n + 1);
+    previewSubs.add(f);
+    return () => void previewSubs.delete(f);
+  }, []);
+  const set = previews.get(panel) ?? new Set<string>();
+  const open = set.has(id);
+  const flip = () => {
+    const next = new Set(previews.get(panel));
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    previews.set(panel, next);
+    previewSubs.forEach((f) => f());
+  };
+  // Opening slides to the content's height: fetched first, or it would slide to "loading…" and jump.
+  const toggle = () => (open || !load ? flip() : void load().finally(flip));
+  return { open, toggle };
+}
+
+/** The session a chat is in, for its docs. */
+function useSessionOf(panel: string) {
+  const { state } = useSnapshot();
+  return (state && state.sessions.find((s) => chatsOf(s, state).some((c) => c.panel === panel))?.id) ?? "";
+}
+
+/** A row's right-click menu: what its buttons do, and more. Absent ones aren't there. */
+function RowMenu(p: { at: HTMLElement; onClose: () => void; open?: boolean; toggle: () => void; beside: () => void; window?: () => void; copy?: () => void; save?: () => void; quote?: () => void; remove?: () => void }) {
+  const go = (f: () => void) => () => (p.onClose(), f());
+  return (
+    <FloatMenu anchor={p.at} onClose={p.onClose} className="td-row-menu">
+      {p.open !== undefined && (
+        <button onClick={go(p.toggle)}>
+          <Icon name="preview" size={14} /> {tr(p.open ? "preview.hide" : "preview.show")}
+        </button>
+      )}
+      <button onClick={go(p.beside)}>
+        <Icon name="doc" size={14} /> {tr("menu.openBeside")}
+      </button>
+      {p.window && (
+        <button onClick={go(p.window)}>
+          <Icon name="open" size={14} /> {tr("menu.openWindow")}
+        </button>
+      )}
+      {(p.copy || p.save) && <hr />}
+      {p.copy && (
+        <button onClick={go(p.copy)}>
+          <Icon name="copy" size={14} /> {tr("preview.copyContent")}
+        </button>
+      )}
+      {p.save && (
+        <button onClick={go(p.save)}>
+          <Icon name="download" size={14} /> {tr("preview.save")}…
+        </button>
+      )}
+      {(p.quote || p.remove) && <hr />}
+      {p.quote && (
+        <button onClick={go(p.quote)}>
+          <Icon name="quote" size={14} /> {tr("ref.add")}
+        </button>
+      )}
+      {p.remove && (
+        <button className="danger" onClick={go(p.remove)}>
+          <Icon name="close" size={14} /> {tr("outputs.remove")}
+        </button>
+      )}
+    </FloatMenu>
   );
 }
 

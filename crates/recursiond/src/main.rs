@@ -183,6 +183,8 @@ enum In {
     FileGet { panel: String, path: String },
     /// Show a project file next to a panel.
     FileOpen { panel: String, path: String },
+    /// A file in a new window (tab) of its own.
+    FileOpenWindow { panel: String, path: String },
     /// Files the human picked from their computer: this chat may use them.
     FilesGrant { panel: String, paths: Vec<String> },
     /// A picture pasted into the composer (base64): kept, granted to the chat, path sent back.
@@ -1002,6 +1004,10 @@ impl App {
             FileOpen { panel, path } => {
                 self.usable_file(&panel, &path).ok_or_else(|| i18n::t("file.err.outside"))?;
                 self.state.lock().unwrap().open_file(&panel, &path, true).map_err(e)?;
+            }
+            FileOpenWindow { panel, path } => {
+                self.usable_file(&panel, &path).ok_or_else(|| i18n::t("file.err.outside"))?;
+                self.state.lock().unwrap().open_file_window(&panel, &path).map_err(e)?;
             }
             WsPerm { request_id, decision } => {
                 self.hub.decide(&request_id, &decision).await?;

@@ -56,6 +56,7 @@ import {
   SquareCheck,
   GitFork,
   Monitor,
+  Download,
   CircleCheck,
   CircleDashed,
   CircleMinus,
@@ -97,6 +98,8 @@ const ICONS = {
   workflow: GitFork,
   // Settings › General › appearance
   themeSystem: Monitor,
+  // a preview's "save as"
+  download: Download,
   // a task's state, and a todo list (beside `workflow`)
   taskDone: CircleCheck,
   taskTodo: CircleDashed,

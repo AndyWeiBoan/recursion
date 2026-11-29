@@ -16,9 +16,9 @@ import { markedHighlight } from "marked-highlight";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
-import { openThreadsFor, openWholeThread, showInChat, ThreadDrawer } from "./ThreadDrawer";
+import { openThreadsFor, openWholeThread, previewInDrawer, showInChat, ThreadDrawer } from "./ThreadDrawer";
 import { outcome, PollCard, PollForm } from "./Polls";
-import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
+import { closeThreads, drawerOpen, openThreads, useThreadsUI } from "./threadsUI";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useModels, useRoster, useSnapshot, useWorkspace } from "./client";
 import { takeDrops } from "./drop";
@@ -82,6 +82,35 @@ function quoteIn(el: HTMLElement): string {
 
 /** Each chat's message box as left: what was typed and attached, until it is sent. */
 const drafts = new Map<string, { text: string; files?: string[] }>();
+
+/** Each chat's drawer, open or not, as last drawn: opening or closing it draws the chat afresh
+ *  (the other panels hide), so what it was before has to outlive that. */
+const drawerWas = new Map<string, boolean>();
+
+/** The drawer sliding in and out like the sidebar: in when `open` (from off to the right, its
+ *  room made as it comes), out when not, and only then gone. Seen for the first time: no slide. */
+function useSlide(panel: string, open: boolean) {
+  const was = useRef(drawerWas.has(panel) ? drawerWas.get(panel)! : open).current;
+  drawerWas.set(panel, open);
+  // Closing: still drawn, where it was, until it has slid out. Opening: drawn away first.
+  const [mounted, setMounted] = useState(open || was);
+  const [away, setAway] = useState(!was);
+  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  useEffect(() => {
+    if (open) setMounted(true);
+    else if (still()) return setMounted(false);
+    // The slide is the change between two frames: the one it is drawn in, then this.
+    let b = 0;
+    const a = requestAnimationFrame(() => (b = requestAnimationFrame(() => setAway(!open))));
+    // Out of sight (nothing to slide), it still goes.
+    const gone = open ? 0 : window.setTimeout(() => setMounted(false), 600);
+    return () => (cancelAnimationFrame(a), cancelAnimationFrame(b), clearTimeout(gone));
+  }, [open]);
+  const onEnd = (e: React.TransitionEvent) => {
+    if (e.target === e.currentTarget && e.propertyName === "margin-right" && !open) setMounted(false);
+  };
+  return { mounted, away, onEnd };
+}
 
 /** A count in a small round badge: past 99 it is "99+". */
 export const countText = (n: number) => (n > 99 ? "99+" : String(n));
@@ -257,6 +286,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
     return () => document.removeEventListener("visibilitychange", mark);
   }, [panel, newest]);
   const ui = useThreadsUI(panel);
+  const slide = useSlide(panel, ui.open);
   const threadCounts = useMemo(() => {
     const c = new Map<string, number>();
     for (const t of ws?.threads ?? []) if (!t.removed) c.set(t.msg, (c.get(t.msg) ?? 0) + 1);
@@ -277,7 +307,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
         )}
         <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
       </div>
-      {ui.open && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} />}
+      {slide.mounted && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} away={slide.away} onSlid={slide.onEnd} />}
     </div>
   );
 }
@@ -1209,7 +1239,13 @@ const MessageView = memo(function MessageView({
       break;
     case "doc":
       body = (
-        <button className="m-doc" data-msg={m.id} onClick={() => send({ t: "doc_open", panel, doc: m.doc })} title={tr("doc.openBeside")}>
+        <button
+          className="m-doc"
+          data-msg={m.id}
+          // Shown in the drawer (opened if it isn't), under its row: nothing opens beside the chat.
+          onClick={() => (drawerOpen(panel) || openThreads(panel, { view: { kind: "list" }, msg: null, query: "" }), previewInDrawer(panel, m.doc))}
+          title={tr("doc.previewHere")}
+        >
           <span className="m-doc-ic" aria-hidden="true">
             <Icon name={diagram ? "diagram" : "doc"} size={15} />
           </span>
