@@ -1063,10 +1063,15 @@ impl Hub {
 
     /// The layer above changed a row for everyone, these too: a chat's (`member` None) or an
     /// agent's own setting of `names` in `field` goes, so they follow the layer above again.
-    pub fn clear_overrides(&self, panel: &str, member: Option<&str>, field: &str, names: &[String]) -> Result<(), String> {
-        let pick = |o: &mut crate::workspace::Overrides| names.iter().for_each(|n| {
-            o.remove(n);
-        });
+    /// A chat's or an agent's own changes to one list (`field`): `names` go (back to following
+    /// the layer above), `set` are set (on or off).
+    pub fn clear_overrides(&self, panel: &str, member: Option<&str>, field: &str, names: &[String], set: &crate::workspace::Overrides) -> Result<(), String> {
+        let pick = |o: &mut crate::workspace::Overrides| {
+            names.iter().for_each(|n| {
+                o.remove(n);
+            });
+            o.extend(set.iter().map(|(k, v)| (k.clone(), *v)));
+        };
         match member {
             Some(m) => {
                 let mut ok = true;

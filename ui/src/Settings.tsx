@@ -3,6 +3,7 @@ import { useState, useSyncExternalStore } from "react";
 import { AccountsPane } from "./Accounts";
 import { isMac, send, useDaemonInfo, useSnapshot } from "./client";
 import { languages, pick, t } from "./i18n";
+import { useTheme } from "./theme";
 import { Modal } from "./WorkspaceView";
 import { UpdateSection, useAppVersion } from "./Update";
 import { McpPane } from "./Mcp";
@@ -22,7 +23,7 @@ const PAGES: { id: SettingsPage; label: string; icon: IconName }[] = [
 // Open/closed lives outside React so the sidebar button and the keyboard shortcut share it.
 let open: SettingsPage | null = null;
 const subs = new Set<() => void>();
-/** The Agent resources page's tab. */
+/** The Resources page's tab. */
 export type ResourceTab = "mcp" | "skill" | "rule";
 let resTab: ResourceTab = "mcp";
 export function openSettings(page: SettingsPage = "general", tab?: ResourceTab) {
@@ -140,10 +141,16 @@ export function ago(ms: number) {
   return h < 24 ? t("time.hourAgo", { n: h }) : t("time.dayAgo", { n: Math.floor(h / 24) });
 }
 
-/** General settings: for now the language. */
+/** General settings: the language, and light or dark. */
 function General() {
   const { state } = useSnapshot();
   const saved = state?.lang ?? null;
+  const { choice, theme } = useTheme();
+  const THEMES = [
+    { v: "system", icon: "themeSystem", label: t("settings.themeSystem") },
+    { v: "light", icon: "light", label: t("settings.themeLight") },
+    { v: "dark", icon: "dark", label: t("settings.themeDark") },
+  ] as const;
   return (
     <div className="set-general">
       <label className="field">
@@ -163,6 +170,18 @@ function General() {
         </div>
         <span className="field-hint">{t("settings.languageHint")}</span>
       </label>
+      <div className="field">
+        <span className="field-label">{t("settings.theme")}</span>
+        <div className="seg" role="radiogroup" aria-label={t("settings.theme")}>
+          {THEMES.map((o) => (
+            <button key={o.v} type="button" role="radio" aria-checked={choice === o.v} className={choice === o.v ? "on" : ""} onClick={() => send({ t: "set_theme", theme: o.v === "system" ? null : o.v })}>
+              <Icon name={o.icon} size={15} />
+              {o.label}
+            </button>
+          ))}
+        </div>
+        <span className="field-hint">{choice === "system" ? t(theme === "light" ? "settings.themeNowLight" : "settings.themeNowDark") : t("settings.themeFixed")}</span>
+      </div>
     </div>
   );
 }

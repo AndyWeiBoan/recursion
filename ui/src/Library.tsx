@@ -1,10 +1,11 @@
-// Settings › Agent resources › Skills and rules: Recursion's own copies (the library), and what
+// Settings › Resources › Skills and rules: Recursion's own copies (the library), and what
 // was found on this computer to copy in. An import is a copy, said so before it is made: the two
 // part ways after it, and an original that changed since shows so, to be imported again.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
-import { send, toast, useLibrary, useLibraryText, useRepoResult, type LibraryFound, type LibraryItem, type LibraryKind, type SkillRepo } from "./client";
+import { send, toast, useFolderResult, useLibrary, useLibraryParts, useLibraryText, useRepoResult, useWroteResult, type LibraryFound, type LibraryItem, type LibraryKind, type SkillRepo } from "./client";
+import { FloatMenu } from "./SessionTree";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { PickList } from "./PickList";
@@ -12,7 +13,7 @@ import { useCardPlace } from "./TodoCard";
 import { renderMarkdown } from "./WorkspaceView";
 
 const home = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, "~");
-const VENDOR: Record<LibraryFound["vendor"], string> = { claude: "Claude", codex: "Codex", cursor: "Cursor", git: "Git" };
+const VENDOR: Record<LibraryFound["vendor"], string> = { claude: "Claude", codex: "Codex", cursor: "Cursor", git: "Git", folder: "" };
 const short = (sha?: string) => (sha ?? "").slice(0, 7);
 const ASK = "recursion.importNoAsk";
 
@@ -53,6 +54,11 @@ export function LibraryPane({ kind }: { kind: LibraryKind }) {
   const [confirm, setConfirm] = useState<string | null>(null);
   const [updating, setUpdating] = useState<LibraryItem[] | null>(null);
   const [adding, setAdding] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const addBtn = useRef<HTMLButtonElement>(null);
+  const [fromFolder, setFromFolder] = useState(false);
+  // Writing one of Recursion's own: a new one (""), or editing that one.
+  const [writing, setWriting] = useState<string | null>(null);
   const noun = kind === "skill" ? "Skills" : t("lib.rules");
   const items = lib?.items ?? [];
   const found = lib?.found ?? [];
@@ -95,10 +101,17 @@ export function LibraryPane({ kind }: { kind: LibraryKind }) {
                   {i.missing && <span className="acct-tag">{t("lib.missing")}</span>}
                   {i.paths && i.paths.length > 0 && <span className="acct-tag" title={i.paths.join(", ")}>{t("lib.scoped")}</span>}
                   {i.repo && <span className="acct-tag">Git</span>}
-                  <span className="dim" title={i.repo ? `${repos[i.repo]?.url ?? i.repo} @ ${short(i.sha)}` : i.from}>
-                    {i.repo ?? home(i.from)}
-                  </span>
+                  {i.own ? (
+                    <span className="acct-tag" title={i.from ? t("lib.ownFrom", { path: home(i.from) }) : undefined}>
+                      {t("lib.own")}
+                    </span>
+                  ) : (
+                    <span className="dim" title={i.repo ? `${repos[i.repo]?.url ?? i.repo} @ ${short(i.sha)}` : i.from}>
+                      {i.repo ?? home(i.from)}
+                    </span>
+                  )}
                   <button onClick={() => setPreview({ name: i.name, path: null })}>{t("lib.preview")}</button>
+                  {i.own && <button onClick={() => setWriting(i.name)}>{t("lib.edit")}</button>}
                   {i.changed && (i.repo ? <button className="primary" onClick={() => setUpdating([i])}>{t("lib.update")}</button> : <button onClick={() => ask([i.from])}>{t("lib.reimport")}</button>)}
                   {confirm === i.name ? (
                     <button className="danger" onClick={() => (setConfirm(null), send({ t: "library_remove", kind, name: i.name }))} onMouseLeave={() => setConfirm(null)}>
@@ -118,10 +131,26 @@ export function LibraryPane({ kind }: { kind: LibraryKind }) {
           {t(hasRepos ? "lib.foundAll" : "lib.found")}
           <span className="lib-head-btns">
             {hasRepos && <RepoCheck newer={newer} onUpdate={() => setUpdating(newer)} />}
-            {kind === "skill" && (
-              <button className="lib-rescan" onClick={() => setAdding(true)}>
-                {t("lib.fromGit")}
-              </button>
+            <button ref={addBtn} className="lib-rescan" onClick={() => setMenu((m) => !m)} aria-expanded={menu}>
+              {t("lib.add")}
+            </button>
+            {menu && (
+              <FloatMenu anchor={addBtn.current} onClose={() => setMenu(false)} className="lib-add-menu">
+                <button onClick={() => (setMenu(false), setFromFolder(true))}>
+                  {t("lib.fromFolder")}
+                  <span>{t("lib.fromFolderHint", { noun })}</span>
+                </button>
+                {kind === "skill" && (
+                  <button onClick={() => (setMenu(false), setAdding(true))}>
+                    {t("lib.fromGit")}
+                    <span>{t("lib.fromGitHint")}</span>
+                  </button>
+                )}
+                <button onClick={() => (setMenu(false), setWriting(""))}>
+                  {t("lib.write")}
+                  <span>{t(kind === "skill" ? "lib.writeHintSkill" : "lib.writeHintRule")}</span>
+                </button>
+              </FloatMenu>
             )}
             <button className="lib-rescan" onClick={() => setAgain((n) => n + 1)}>
               {t("lib.rescan")}
@@ -163,6 +192,8 @@ export function LibraryPane({ kind }: { kind: LibraryKind }) {
       {asking && <ImportConfirm kind={kind} paths={asking} found={found} repos={repos} onCancel={() => setAsking(null)} onOk={() => (importNow(asking), setAsking(null))} />}
       {updating && <UpdateConfirm items={updating} repos={repos} onCancel={() => setUpdating(null)} onOk={() => (importNow(updating.map((i) => i.from)), setUpdating(null))} />}
       {adding && <RepoDialog repos={repos} onClose={() => setAdding(false)} />}
+      {fromFolder && <FolderDialog kind={kind} onClose={() => setFromFolder(false)} />}
+      {writing !== null && <WriteDialog kind={kind} name={writing || null} taken={items.map((i) => i.name)} onClose={() => setWriting(null)} />}
       {preview && <LibraryCard kind={kind} name={preview.name} path={preview.path} onClose={() => setPreview(null)} />}
     </div>
   );
@@ -354,6 +385,141 @@ function RepoDialog({ repos, onClose }: { repos: Record<string, SkillRepo>; onCl
         </button>
         <button type="button" className="primary" disabled={!url.trim() || busy} onClick={add}>
           {t(busy ? "repo.downloading" : "repo.download")}
+        </button>
+      </div>
+    </Layer>
+  );
+}
+
+/** Copy once from a folder the human picks: what it holds, to tick and import as Recursion's own. */
+function FolderDialog({ kind, onClose }: { kind: LibraryKind; onClose: () => void }) {
+  const result = useFolderResult();
+  const [path, setPath] = useState("");
+  const [asked, setAsked] = useState<number | null>(null);
+  const [ticked, setTicked] = useState<string[]>([]);
+  const noun = kind === "skill" ? "Skills" : t("lib.rules");
+  const busy = asked !== null && (result?.n ?? 0) <= asked;
+  const answer = asked !== null && !busy ? result : null;
+  const found = answer?.found ?? null;
+  useEffect(() => setTicked(found?.map((f) => f.path) ?? []), [found]);
+  const look = (p: string) => {
+    if (!p.trim()) return;
+    setPath(p);
+    setAsked(result?.n ?? 0);
+    send({ t: "library_folder", kind, path: p.trim() });
+  };
+  const choose = async () => {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const p = await open({ directory: true, title: t("lib.fromFolder") });
+    if (typeof p === "string") look(p);
+  };
+  const isTauri = "__TAURI_INTERNALS__" in window;
+  const title = t("lib.folderTitle", { noun });
+  return (
+    <Layer label={title} onCancel={onClose}>
+      <h3>{title}</h3>
+      <form className="lib-folder-pick" onSubmit={(e) => (e.preventDefault(), look(path))}>
+        <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="~/my-skills" spellCheck={false} autoFocus={!isTauri} />
+        {isTauri && (
+          <button type="button" onClick={() => void choose()}>
+            {t("lib.chooseFolder")}
+          </button>
+        )}
+        <button type="submit" disabled={!path.trim() || busy}>
+          {t(busy ? "lib.reading" : "lib.read")}
+        </button>
+      </form>
+      {answer?.error && <span className="field-hint warn">{answer.error}</span>}
+      {found && !found.length && <span className="field-hint">{t("lib.folderNone", { noun })}</span>}
+      {found && found.length > 0 && (
+        <div className="lib-folder-list">
+          {found.map((f) => (
+            <label key={f.path}>
+              <input type="checkbox" checked={ticked.includes(f.path)} onChange={(e) => setTicked((x) => (e.target.checked ? [...x, f.path] : x.filter((p) => p !== f.path)))} />
+              <b>{f.name}</b>
+              <span className="dim" title={f.description}>
+                {f.description || "—"}
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+      <ul>
+        <li>{t("lib.folderCopy1")}</li>
+        <li>{t("lib.folderCopy2")}</li>
+      </ul>
+      <div className="mcp-form-foot">
+        <button type="button" onClick={onClose}>
+          {t("common.cancel")}
+        </button>
+        <button type="button" className="primary" disabled={!ticked.length} onClick={() => (send({ t: "library_import", kind, paths: ticked, own: true }), onClose())}>
+          {t("lib.import", { n: ticked.length })}
+        </button>
+      </div>
+    </Layer>
+  );
+}
+
+/** Write one of Recursion's own: a new one, or edit `name`. A Skill is its SKILL.md (name and
+ *  description up top, the rest below), a rule its .md. */
+function WriteDialog({ kind, name, taken, onClose }: { kind: LibraryKind; name: string | null; taken: string[]; onClose: () => void }) {
+  const parts = useLibraryParts(kind, name);
+  const result = useWroteResult();
+  const [nm, setNm] = useState(name ?? "");
+  const [desc, setDesc] = useState("");
+  const [body, setBody] = useState("");
+  const [asked, setAsked] = useState<number | null>(null);
+  const loaded = useRef(false);
+  useEffect(() => {
+    if (parts && !loaded.current) {
+      loaded.current = true;
+      setDesc(parts.description);
+      setBody(parts.body);
+    }
+  }, [parts]);
+  const busy = asked !== null && (result?.n ?? 0) <= asked;
+  const answer = asked !== null && !busy ? result : null;
+  useEffect(() => {
+    if (answer && !answer.error) onClose();
+  }, [answer, onClose]);
+  const clean = nm.trim();
+  const bad = !/^[a-z0-9][a-z0-9-]{0,63}$/.test(clean);
+  const clash = !name && taken.includes(clean);
+  const save = () => {
+    if (bad || clash || busy || !body.trim()) return;
+    setAsked(result?.n ?? 0);
+    send({ t: "library_write", kind, name: clean, description: desc, body, new: !name });
+  };
+  const title = name ? t("lib.editTitle", { name }) : t(kind === "skill" ? "lib.writeSkill" : "lib.writeRule");
+  return (
+    <Layer label={title} onCancel={() => !busy && onClose()}>
+      <h3>{title}</h3>
+      <div className="lib-write">
+        <div className="lib-write-top">
+          <label className="field">
+            <span>{t("lib.name")}</span>
+            <input value={nm} onChange={(e) => setNm(e.target.value.toLowerCase())} disabled={!!name} spellCheck={false} autoFocus={!name} placeholder="commit-style" />
+          </label>
+          <label className="field">
+            <span>{t(kind === "skill" ? "lib.descSkill" : "lib.descRule")}</span>
+            <input value={desc} onChange={(e) => setDesc(e.target.value)} autoFocus={!!name} />
+          </label>
+        </div>
+        <label className="field">
+          <span>{t("lib.body")}</span>
+          <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={10} spellCheck={false} />
+        </label>
+        <span className={`field-hint${clean && (bad || clash) ? " warn" : ""}`}>
+          {clean && bad ? t("lib.badName") : clash ? t("lib.nameTaken", { name: clean }) : t(kind === "skill" ? "lib.writeSkillHint" : "lib.writeRuleHint")}
+        </span>
+        {answer?.error && <span className="field-hint warn">{answer.error}</span>}
+      </div>
+      <div className="mcp-form-foot">
+        <button type="button" onClick={onClose} disabled={busy}>
+          {t("common.cancel")}
+        </button>
+        <button type="button" className="primary" disabled={bad || clash || busy || !body.trim() || (!!name && !parts)} onClick={save}>
+          {t(name ? "scope.save" : "lib.create")}
         </button>
       </div>
     </Layer>

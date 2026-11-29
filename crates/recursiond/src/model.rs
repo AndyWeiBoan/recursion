@@ -147,6 +147,9 @@ pub struct State {
     /// The human's language (a `locales/` code); `None` follows the system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// "light" or "dark"; `None` follows the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
     /// Sessions and chats the human closed, newest last: they can be opened again until deleted.
     #[serde(default)]
     pub closed: Vec<Closed>,

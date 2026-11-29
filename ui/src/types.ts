@@ -82,6 +82,8 @@ export interface State {
   active_session: string | null;
   /** The human's language; absent follows the system. */
   lang?: string | null;
+  /** "light" or "dark"; absent follows the system. */
+  theme?: string | null;
   /** Sessions and chats the human closed, newest last; they can be opened again. */
   closed?: Closed[];
 }
@@ -132,11 +134,15 @@ export type Cmd =
   | { t: "ws_add_agent"; panel: string; kind: AgentKind; alias: string; model?: string | null; account?: string | null; mode: PermMode }
   | { t: "ws_set_mode"; panel: string; member: string; mode: PermMode }
   | { t: "set_lang"; lang: string | null }
+  | { t: "set_theme"; theme: "light" | "dark" | null }
   | { t: "session_settings"; session: string; cwd: string; defaults: AgentDefaults; mcp?: string[]; prompt?: string; guides?: string[]; skills?: string[]; rules?: string[] }
   | { t: "library_list"; kind: "skill" | "rule" }
   | { t: "chat_layers"; session: string }
   | { t: "layer_clear"; panel: string; member?: string; field: "guides" | "mcp" | "skills" | "rule_picks"; names: string[] }
-  | { t: "library_import"; kind: "skill" | "rule"; paths: string[] }
+  | { t: "layer_set"; panel: string; member?: string; field: "guides" | "mcp" | "skills" | "rule_picks"; set: Record<string, boolean> }
+  | { t: "library_import"; kind: "skill" | "rule"; paths: string[]; own?: boolean }
+  | { t: "library_folder"; kind: "skill" | "rule"; path: string }
+  | { t: "library_write"; kind: "skill" | "rule"; name: string; description: string; body: string; new?: boolean }
   | { t: "library_remove"; kind: "skill" | "rule"; name: string }
   | { t: "library_repo_add"; url: string; branch?: string }
   | { t: "library_repo_check" }

@@ -226,7 +226,7 @@ export function describe(p: Panel, n: number, docs: Doc[], terms: Record<string,
 
 /** A ⋯ button's menu, drawn above everything at the button (not inside the scrolling sidebar,
  * which would cut it off near its bottom) and opening upward when there is no room below. */
-export function FloatMenu({ anchor, onClose, children }: { anchor: HTMLElement | null; onClose: () => void; children: React.ReactNode }) {
+export function FloatMenu({ anchor, onClose, children, className }: { anchor: HTMLElement | null; onClose: () => void; children: React.ReactNode; className?: string }) {
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
@@ -252,7 +252,7 @@ export function FloatMenu({ anchor, onClose, children }: { anchor: HTMLElement |
   const r = anchor.getBoundingClientRect();
   return createPortal(
     <div
-      className="menu float-menu"
+      className={`menu float-menu${className ? ` ${className}` : ""}`}
       style={{ top: r.bottom + 4, right: window.innerWidth - r.right }}
       ref={(el) => {
         if (el && r.bottom + 4 + el.offsetHeight > window.innerHeight - 8) el.style.top = `${Math.max(8, r.top - 4 - el.offsetHeight)}px`;

@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { isMac, onReconnect, onTerm, send } from "./client";
 import { copyText, pasteText } from "./clipboard";
+import { currentTheme, onTheme } from "./theme";
 
 interface Entry {
   term: Terminal;
@@ -16,7 +17,7 @@ interface Entry {
 
 const entries = new Map<string, Entry>();
 
-const theme = {
+const dark = {
   background: "#1d1e22",
   foreground: "#e6e6e8",
   cursor: "#e8714a",
@@ -27,6 +28,20 @@ const theme = {
   brightBlack: "#6b6d76", brightRed: "#ff8787", brightGreen: "#86efac", brightYellow: "#ffd28a",
   brightBlue: "#93c0ff", brightMagenta: "#dab3f5", brightCyan: "#7fe8da", brightWhite: "#ffffff",
 };
+// Light: the panel's white, and ANSI colors dark enough to read on it.
+const light = {
+  background: "#ffffff",
+  foreground: "#18181b",
+  cursor: "#c2501f",
+  cursorAccent: "#ffffff",
+  selectionBackground: "#2f6fe433",
+  black: "#18181b", red: "#cf222e", green: "#116329", yellow: "#9a6700",
+  blue: "#0550ae", magenta: "#8250df", cyan: "#1b7c83", white: "#6e7781",
+  brightBlack: "#57606a", brightRed: "#a40e26", brightGreen: "#1a7f37", brightYellow: "#7d4e00",
+  brightBlue: "#218bff", brightMagenta: "#a475f9", brightCyan: "#3192aa", brightWhite: "#8c959f",
+};
+const colors = () => (currentTheme() === "light" ? light : dark);
+onTheme(() => entries.forEach((e) => (e.term.options.theme = colors())));
 
 function attach(id: string, e: Entry) {
   e.attached = true;
@@ -50,7 +65,7 @@ export function getTerminal(id: string): Entry {
     allowProposedApi: true,
     scrollback: 10000,
     macOptionIsMeta: true,
-    theme,
+    theme: colors(),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);

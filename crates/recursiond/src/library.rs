@@ -32,6 +32,10 @@ pub struct Entry {
     pub repo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    /// Recursion's own: written here, or copied once from a folder the human picked. Nothing
+    /// is followed (no "changed", no "gone"), and it can be edited here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -47,7 +51,8 @@ struct Meta {
 pub struct Found {
     pub name: String,
     pub path: String,
-    /// Whose folder it is in: "claude", "codex" or "cursor"; or "git", in a Git repo's download.
+    /// Whose folder it is in: "claude", "codex" or "cursor"; "git", in a Git repo's download;
+    /// "folder", in one the human picked to copy from once.
     pub vendor: String,
     /// That repo ("owner/name").
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -76,6 +81,8 @@ pub struct Item {
     pub repo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    /// Recursion's own (see Entry::own): edited here, its original not followed.
+    pub own: bool,
 }
 
 fn root() -> PathBuf {
@@ -147,7 +154,12 @@ fn front(text: &str) -> Front {
             more.push(lines[i + 1].trim());
             i += 1;
         }
-        let unquote = |s: &str| s.trim().trim_matches(['"', '\'']).to_string();
+        // One pair of matching quotes off (not every quote at the ends: "it's 'x'" keeps its last ').
+        let unquote = |s: &str| {
+            let s = s.trim();
+            let q = s.len() >= 2 && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')));
+            (if q { &s[1..s.len() - 1] } else { s }).to_string()
+        };
         match k {
             "name" => f.name = Some(unquote(v)).filter(|s| !s.is_empty()),
             "description" => f.description = if v.is_empty() || v == ">" || v == "|" || v == ">-" { more.join(" ") } else { unquote(v) },
@@ -342,18 +354,20 @@ pub fn list(kind: Kind) -> Vec<Item> {
                 at: e.at,
                 description: if f.description.is_empty() { first_line(&f.body) } else { f.description },
                 paths: f.paths,
-                changed: src.exists() && hash(src) != e.hash,
-                missing: !src.exists(),
+                changed: !e.own && src.exists() && hash(src) != e.hash,
+                missing: !e.own && !src.exists(),
                 repo: e.repo.clone(),
                 sha: e.sha.clone(),
+                own: e.own,
             }
         })
         .collect()
 }
 
 /// Copy these in (again, for one imported before: it is replaced). Its name in the library is
-/// its own, with a number when another original took it first.
-pub fn import(kind: Kind, paths: &[String]) -> Result<Vec<String>, String> {
+/// its own, with a number when another original took it first. `own`: copied once from a folder
+/// the human picked, to be Recursion's own from then on.
+pub fn import(kind: Kind, paths: &[String], own: bool) -> Result<Vec<String>, String> {
     let mut meta = load();
     std::fs::create_dir_all(dir(kind)).map_err(|e| e.to_string())?;
     let mut done = vec![];
@@ -385,8 +399,8 @@ pub fn import(kind: Kind, paths: &[String]) -> Result<Vec<String>, String> {
             let _ = std::fs::remove_dir_all(&to);
         }
         copy(src, &to).map_err(|e| e.to_string())?;
-        let (repo, sha) = crate::repos::owning(src).unzip();
-        lib.insert(name.clone(), Entry { from: p.clone(), at: crate::workspace::now_ms(), hash: hash(src), repo, sha });
+        let (repo, sha) = if own { (None, None) } else { crate::repos::owning(src).unzip() };
+        lib.insert(name.clone(), Entry { from: p.clone(), at: crate::workspace::now_ms(), hash: hash(src), repo, sha, own });
         done.push(name);
     }
     save(&meta)?;
@@ -400,6 +414,123 @@ pub fn remove(kind: Kind, name: &str) -> Result<(), String> {
     }
     let p = path_of(kind, name);
     let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+    save(&meta)
+}
+
+/// What can be imported from one folder the human picked: Skills (the folder itself, or folders
+/// with a SKILL.md a few levels down) or rules (.md / .mdc files in it).
+pub fn scan_folder(kind: Kind, dir: &str) -> Result<Vec<Found>, String> {
+    let d = PathBuf::from(dir);
+    if !d.is_dir() {
+        return Err(crate::i18n::tr!("lib.noFolder"));
+    }
+    let mut raw: Vec<PathBuf> = vec![];
+    match kind {
+        Kind::Skill => {
+            fn walk(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+                if d.join("SKILL.md").is_file() {
+                    return out.push(d.to_path_buf());
+                }
+                let Ok(rd) = std::fs::read_dir(d) else { return };
+                for e in rd.flatten() {
+                    if depth > 0 && e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.') {
+                        walk(&e.path(), depth - 1, out);
+                    }
+                }
+            }
+            walk(&d, 3, &mut raw);
+        }
+        Kind::Rule => {
+            let mut v = vec![];
+            rule_files_in(&d, "", &mut v);
+            // A Skill's SKILL.md is not a rule.
+            raw = v.into_iter().map(|(p, _)| p).filter(|p| p.file_name().is_none_or(|n| n != "SKILL.md")).collect();
+        }
+    }
+    let mut out: Vec<Found> = raw
+        .into_iter()
+        .take(500)
+        .map(|p| {
+            let (name, description) = match kind {
+                Kind::Skill => {
+                    let f = front(&std::fs::read_to_string(p.join("SKILL.md")).unwrap_or_default());
+                    (f.name.unwrap_or_else(|| p.file_name().unwrap_or_default().to_string_lossy().to_string()), f.description)
+                }
+                Kind::Rule => {
+                    let f = front(&std::fs::read_to_string(&p).unwrap_or_default());
+                    (p.file_stem().unwrap_or_default().to_string_lossy().to_string(), if f.description.is_empty() { first_line(&f.body) } else { f.description })
+                }
+            };
+            Found { name, path: p.to_string_lossy().to_string(), vendor: "folder".into(), description, state: "new", repo: None }
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// One's parts, for editing it here: its description, its file patterns (a rule's) and the rest.
+pub fn parts(kind: Kind, name: &str) -> Option<(String, Vec<String>, String)> {
+    let text = read(kind, Some(name), None)?;
+    let f = front(&text);
+    Some((f.description, f.paths, f.body))
+}
+
+/// Write one of Recursion's own: new (`name` not taken yet), or one that is own already. The
+/// frontmatter's other fields (a Skill's allowed-tools and the like) are kept.
+pub fn write(kind: Kind, name: &str, description: &str, body: &str, new: bool) -> Result<(), String> {
+    let ok = !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !name.starts_with('-');
+    if !ok {
+        return Err(crate::i18n::tr!("lib.badName"));
+    }
+    let mut meta = load();
+    let lib = entries(&mut meta, kind);
+    match lib.get(name) {
+        Some(_) if new => return Err(crate::i18n::tr!("lib.nameTaken", name = name)),
+        Some(e) if !e.own => return Err(crate::i18n::tr!("lib.notOwn")),
+        None if !new => return Err(format!("{name} not found")),
+        _ => {}
+    }
+    let file = match kind {
+        Kind::Skill => path_of(kind, name).join("SKILL.md"),
+        Kind::Rule => path_of(kind, name),
+    };
+    // What the frontmatter had besides the name and the description, kept as it was.
+    let old = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut keep = vec![];
+    if let Some(rest) = old.strip_prefix("---\n").or_else(|| old.strip_prefix("---\r\n")) {
+        if let Some(end) = rest.find("\n---") {
+            let mut skip = false;
+            for l in rest[..end].lines() {
+                let indented = l.starts_with(' ') || l.starts_with('\t');
+                if !indented {
+                    let k = l.split(':').next().unwrap_or("").trim();
+                    skip = k == "name" || k == "description";
+                }
+                if !skip {
+                    keep.push(l.to_string());
+                }
+            }
+        }
+    }
+    let desc = description.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'");
+    let mut head = vec![];
+    if kind == Kind::Skill {
+        head.push(format!("name: {name}"));
+    }
+    if !desc.is_empty() || kind == Kind::Skill {
+        head.push(format!("description: \"{desc}\""));
+    }
+    head.extend(keep);
+    let text = if head.is_empty() { format!("{}\n", body.trim_end()) } else { format!("---\n{}\n---\n\n{}\n", head.join("\n"), body.trim_end()) };
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&file, &text).map_err(|e| e.to_string())?;
+    let src = if kind == Kind::Skill { path_of(kind, name) } else { file };
+    let at = crate::workspace::now_ms();
+    let e = lib.entry(name.to_string()).or_insert_with(|| Entry { from: String::new(), at, hash: String::new(), repo: None, sha: None, own: true });
+    e.at = at;
+    e.hash = hash(&src);
     save(&meta)
 }
 
@@ -479,5 +610,7 @@ mod tests {
         let g = front("---\nglobs: src/*.ts, test/*.ts\n---\nx");
         assert_eq!(g.paths, vec!["src/*.ts", "test/*.ts"]);
         assert_eq!(front("no front").body, "no front");
+        assert_eq!(front("---\ndescription: \"Review: 'carefully'\"\n---\nx").description, "Review: 'carefully'");
+        assert_eq!(front("---\ndescription: it's fine'\n---\nx").description, "it's fine'");
     }
 }

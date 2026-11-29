@@ -116,11 +116,18 @@ export function useProjectOf(panel: string) {
 }
 
 type Field = "guides" | "mcp" | "skills" | "rule_picks";
-/** The reminder's "change them too", kept until the form is saved: member → field → names. */
-type Clears = Record<string, Partial<Record<Field, string[]>>>;
-const without = (o: Overrides | undefined, names: string[] = []) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !names.includes(k)));
-/** The layer below for one field: its members with their own settings (less what is to be
- *  cleared), and how its rows count them. */
+/** Changes to the layer below's own settings, kept until the form is saved: member → field →
+ *  row → on / off just for it, or null: back to following this layer (the reminder's "change
+ *  them too", a tick in a folded-out row). */
+type Clears = Record<string, Partial<Record<Field, Record<string, boolean | null>>>>;
+const without = (o: Overrides | undefined, changes: Record<string, boolean | null> = {}) => {
+  const out: Overrides = { ...o };
+  for (const [k, v] of Object.entries(changes)) if (v === null) delete out[k];
+  else out[k] = v;
+  return out;
+};
+/** The layer below for one field: its members with their own settings (with the changes to
+ *  come), and how its rows count them. */
 function belowOf(members: { key: string; name: string; mark?: React.ReactNode; own: Partial<Record<Field, Overrides>> }[], field: Field, clears: Clears, setClears: (c: Clears) => void, unit: "agents" | "chats"): Below {
   return {
     members: members.map((m) => ({ key: m.key, name: m.name, mark: m.mark, own: without(m.own[field], clears[m.key]?.[field]) })),
@@ -128,15 +135,22 @@ function belowOf(members: { key: string; name: string; mark?: React.ReactNode; o
     noun: t(`layer.noun.${unit}`),
     clear: (id, keys) => {
       const next = { ...clears };
-      for (const k of keys) next[k] = { ...next[k], [field]: [...(next[k]?.[field] ?? []), id] };
+      for (const k of keys) next[k] = { ...next[k], [field]: { ...next[k]?.[field], [id]: null } };
       setClears(next);
     },
+    set: (key, id, on) => setClears({ ...clears, [key]: { ...clears[key], [field]: { ...clears[key]?.[field], [id]: on } } }),
   };
 }
-/** The cleared settings, sent when the form is saved. */
+/** The changes to the layer below, sent when the form is saved. */
 function sendClears(panelOf: (key: string) => { panel: string; member?: string }, clears: Clears) {
   for (const [key, fields] of Object.entries(clears))
-    for (const [field, names] of Object.entries(fields)) if (names?.length) send({ t: "layer_clear", ...panelOf(key), field: field as Field, names });
+    for (const [field, changes] of Object.entries(fields)) {
+      const all = Object.entries(changes ?? {});
+      const names = all.filter(([, v]) => v === null).map(([k]) => k);
+      const set = Object.fromEntries(all.filter(([, v]) => v !== null)) as Overrides;
+      if (names.length) send({ t: "layer_clear", ...panelOf(key), field: field as Field, names });
+      if (Object.keys(set).length) send({ t: "layer_set", ...panelOf(key), field: field as Field, set });
+    }
 }
 
 /** Where a row of a chat's or an agent's list comes from, when that layer didn't change it. */
