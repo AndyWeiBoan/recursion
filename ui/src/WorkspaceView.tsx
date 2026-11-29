@@ -18,7 +18,7 @@ import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
 import { openThreadsFor, openWholeThread, previewInDrawer, showInChat, ThreadDrawer } from "./ThreadDrawer";
 import { outcome, PollCard, PollForm } from "./Polls";
-import { closeThreads, drawerOpen, openThreads, useThreadsUI } from "./threadsUI";
+import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useModels, useRoster, useSnapshot, useWorkspace } from "./client";
 import { takeDrops } from "./drop";
@@ -235,7 +235,7 @@ function DocSubmission({ via, panel }: { via: DocVia; panel: string }) {
   } catch {}
   return (
     <div className="doc-sub">
-      <button className="doc-sub-head" onClick={() => send({ t: "doc_open", panel, doc: via.doc })} title={tr("doc.openThis")}>
+      <button className="doc-sub-head" onClick={() => previewInDrawer(panel, { doc: via.doc })} title={tr("doc.previewHere")}>
         <span className="m-doc-ic" aria-hidden="true">
           <Icon name="doc" />
         </span>
@@ -1242,8 +1242,7 @@ const MessageView = memo(function MessageView({
         <button
           className="m-doc"
           data-msg={m.id}
-          // Shown in the drawer (opened if it isn't), under its row: nothing opens beside the chat.
-          onClick={() => (drawerOpen(panel) || openThreads(panel, { view: { kind: "list" }, msg: null, query: "" }), previewInDrawer(panel, m.doc))}
+          onClick={() => previewInDrawer(panel, { doc: m.doc })}
           title={tr("doc.previewHere")}
         >
           <span className="m-doc-ic" aria-hidden="true">

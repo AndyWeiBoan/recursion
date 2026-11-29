@@ -2,12 +2,12 @@
 // → one thread (its quote, talk, reply box), or the document / page opened in its panel.
 import { useDragWidth } from "./Layout";
 import { t as tr } from "./i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { fetchDocHtml, fetchFile, send, useSnapshot } from "./client";
+import { send, useSnapshot } from "./client";
 import { copyText } from "./clipboard";
 import { overlay } from "./browsers";
-import { closeThreads, openThreads, setThreadSearch, setThreadView, unzoom, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
+import { closeThreads, drawerOpen, openThreads, setThreadSearch, setThreadView, unzoom, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
 import { Avatar, renderMarkdown } from "./WorkspaceView";
 import { PollRow, PollView } from "./Polls";
 import { ImageThumb, isImagePath } from "./Files";
@@ -67,6 +67,7 @@ export function showInChat(msg: string) {
 export function ThreadDrawer({ panel, ws, byId, ui, away, onSlid }: { panel: string; ws: Workspace; byId: Map<string, Member>; ui: ThreadsUI; away?: boolean; onSlid?: (e: React.TransitionEvent) => void }) {
   const threads = ws.threads ?? [];
   const root = useRef<HTMLElement>(null);
+  const preview = useActivePreview(panel);
   const back = () => (ui.view.kind === "list" ? closeThreads(panel) : setThreadView(panel, { kind: "list" }));
   const size = useDragWidth({ key: "recursion.drawerWidth", initial: 380, min: 280, max: 760, edge: "left" });
   return (
@@ -78,7 +79,8 @@ export function ThreadDrawer({ panel, ws, byId, ui, away, onSlid }: { panel: str
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.stopPropagation();
-          back();
+          if (ui.view.kind === "list" && preview) setActivePreview(panel, null);
+          else back();
         }
       }}
     >
@@ -160,6 +162,14 @@ function pollMatches(p: Poll, query: string) {
 
 /** The drawer's list: threads, documents and pages of this chat, newest first. */
 function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byId: Map<string, Member>; ui: ThreadsUI }) {
+  const activePreview = useActivePreview(panel);
+  const [lastPreview, setLastPreview] = useState(activePreview);
+  const selectedPreview = activePreview ?? lastPreview;
+  useLayoutEffect(() => {
+    if (activePreview !== null) setLastPreview(activePreview);
+  }, [activePreview]);
+  const list = useRef<HTMLDivElement>(null);
+  const previousScroll = useRef(0);
   // Things taken off the list stay in the chat, just not here.
   const threads = useMemo(() => (ws.threads ?? []).filter((t) => !t.removed), [ws.threads]);
   const artifacts = useMemo(() => (ws.artifacts ?? []).filter((a) => !a.removed && a.kind !== "page"), [ws.artifacts]);
@@ -205,6 +215,39 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
       for (const f of attached) if (imageMatches(f.path, ui.query)) items.push({ kind: "attached", ...f });
     return items.sort((x, y) => y.at - x.at);
   }, [threads, artifacts, polls, images, attached, filter, docsOf, anchor, ui.msg, ui.query, byId]);
+  const pinned = activePreview !== null && shown.some((item) =>
+    "a" in item ? item.a.id === activePreview : "path" in item && `img:${item.msg}/${item.path}` === activePreview,
+  );
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    el.scrollTop = pinned ? 0 : previousScroll.current;
+  }, [pinned]);
+  useLayoutEffect(() => {
+    const el = list.current;
+    const origin = previewOrigins.get(panel);
+    previewOrigins.delete(panel);
+    if (!el || !origin || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const row = findPreviewRow(el, origin.id);
+    if (!row?.getClientRects().length) return;
+    const delta = origin.top - row.getBoundingClientRect().top;
+    if (Math.abs(delta) < 1) return;
+    if (!pinned) el.classList.add("preview-returning");
+    row.dataset.previewMoving = "";
+    const motion = row.animate(
+      [{ transform: `translateY(${delta}px)` }, { transform: "translateY(0)" }],
+      { duration: 220, easing: "cubic-bezier(.2, .8, .2, 1)" },
+    );
+    const finish = () => {
+      el.classList.remove("preview-returning");
+      delete row.dataset.previewMoving;
+    };
+    motion.onfinish = finish;
+    return () => {
+      motion.cancel();
+      finish();
+    };
+  }, [activePreview, panel, pinned]);
   const empty = {
     all: tr("outputs.emptyAll"),
     thread: tr("outputs.emptyThreads"),
@@ -219,12 +262,12 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
       <header className="td-head">
         <b>{tr("outputs.title")}</b>
         <span className="dim">{count("all")}</span>
-        <button className="td-x" onClick={() => closeThreads(panel)} aria-label={tr("outputs.close")} title={tr("common.close") + "（Esc）"}>
+        <button className="td-x" onClick={() => (setActivePreview(panel, null), closeThreads(panel))} aria-label={tr("outputs.close")} title={tr("common.close")}>
           <Icon name="close" />
         </button>
       </header>
       {!anchor && (
-        <Tabs filter={filter} count={count} pick={(id) => setThreadSearch(panel, { filter: id })} />
+        <Tabs filter={filter} count={count} pick={(id) => setThreadSearch(panel, { filter: id })} disabled={pinned} />
       )}
       {filter === "todo" ? (
         <TodoPane panel={panel} />
@@ -241,6 +284,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
         )}
         <input
           autoFocus
+          disabled={pinned}
           value={ui.query}
           onChange={(e) => setThreadSearch(panel, { query: e.target.value })}
           placeholder={anchor ? tr("outputs.searchThese") : tr("outputs.search")}
@@ -257,23 +301,25 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
               ["image", tr("outputs.images"), images.length],
             ] as [DocsOf, string, number][]
           ).map(([id, label, n]) => (
-            <button key={id} type="button" role="radio" aria-checked={docsOf === id} className={docsOf === id ? "on" : ""} onClick={() => setDocsOf(id)}>
+            <button key={id} type="button" role="radio" aria-checked={docsOf === id} className={docsOf === id ? "on" : ""} disabled={pinned} onClick={() => setDocsOf(id)}>
               {label}
               <span className="dim">{n}</span>
             </button>
           ))}
         </div>
       )}
-      <div className="td-list">
+      <div ref={list} data-materials-panel={panel} className={`td-list${pinned ? " previewing" : ""}`} onScroll={(e) => {
+        if (!pinned) previousScroll.current = e.currentTarget.scrollTop;
+      }}>
         {shown.map((it) =>
           it.kind === "thread" ? (
             <ThreadRow key={it.t.id} panel={panel} t={it.t} who={byId.get(it.t.agent)} />
           ) : it.kind === "poll" ? (
             <PollRow key={it.p.id} panel={panel} p={it.p} />
           ) : "path" in it ? (
-            <ImageRow key={`${it.msg}/${it.path}`} panel={panel} path={it.path} msg={it.msg} at={it.at} file={it.kind === "attached"} />
+            <ImageRow key={`${it.msg}/${it.path}`} panel={panel} path={it.path} msg={it.msg} at={it.at} file={it.kind === "attached"} selected={selectedPreview === `img:${it.msg}/${it.path}`} />
           ) : (
-            <ArtifactRow key={it.a.id} panel={panel} a={it.a} who={byId.get(it.a.by)} />
+            <ArtifactRow key={it.a.id} panel={panel} a={it.a} who={byId.get(it.a.by)} selected={selectedPreview === it.a.id} />
           ),
         )}
         {shown.length === 0 && <div className="td-empty">{count("all") > 0 && ui.query ? tr("outputs.noMatch") : empty}</div>}
@@ -334,7 +380,7 @@ export function RemoveButton({ panel, id, name }: { panel: string; id: string; n
 }
 
 /** The kind tabs. Those that don't fit the drawer's width go in a ⋯ menu at the end. */
-function Tabs({ filter, count, pick }: { filter: ArtifactFilter; count: (k: ArtifactFilter) => number; pick: (k: ArtifactFilter) => void }) {
+function Tabs({ filter, count, pick, disabled }: { filter: ArtifactFilter; count: (k: ArtifactFilter) => number; pick: (k: ArtifactFilter) => void; disabled: boolean }) {
   const row = useRef<HTMLDivElement>(null);
   const [hidden, setHidden] = useState<ArtifactFilter[]>([]);
   const [open, setOpen] = useState(false);
@@ -370,17 +416,17 @@ function Tabs({ filter, count, pick }: { filter: ArtifactFilter; count: (k: Arti
     <div className="td-tabs-wrap">
       <div className="td-tabs" role="tablist" ref={row}>
         {KINDS.map((k) => (
-          <button key={k.id} data-tab={k.id} role="tab" aria-selected={filter === k.id} className={filter === k.id ? "on" : ""} style={hidden.includes(k.id) ? { visibility: "hidden" } : undefined} tabIndex={hidden.includes(k.id) ? -1 : 0} onClick={() => pick(k.id)}>
+          <button key={k.id} data-tab={k.id} role="tab" aria-selected={filter === k.id} className={filter === k.id ? "on" : ""} style={hidden.includes(k.id) ? { visibility: "hidden" } : undefined} tabIndex={hidden.includes(k.id) ? -1 : 0} disabled={disabled} onClick={() => pick(k.id)}>
             {label(k)}
           </button>
         ))}
       </div>
       {hidden.length > 0 && (
         <div className="td-more" onPointerDown={(e) => e.stopPropagation()}>
-          <button className={picked ? "on" : ""} onClick={() => setOpen((o) => !o)} title={tr("outputs.moreTabs")} aria-label={tr("outputs.moreTabs")} aria-expanded={open}>
+          <button className={picked ? "on" : ""} disabled={disabled} onClick={() => setOpen((o) => !o)} title={tr("outputs.moreTabs")} aria-label={tr("outputs.moreTabs")} aria-expanded={open && !disabled}>
             {picked ? picked.label : <Icon name="more" size={14} />} <Icon name="dropdown" size={12} />
           </button>
-          {open && (
+          {open && !disabled && (
             <div className="td-more-menu" role="menu">
               {KINDS.filter((k) => hidden.includes(k.id)).map((k) => (
                 <button key={k.id} role="menuitem" className={filter === k.id ? "on" : ""} onClick={() => (pick(k.id), setOpen(false))}>
@@ -406,15 +452,16 @@ function imageMatches(path: string, query: string) {
 }
 
 /** A picture (or, `file`, another file) the human attached to a message. */
-function ImageRow({ panel, path, msg, at, file }: { panel: string; path: string; msg: string; at: number; file?: boolean }) {
+function ImageRow({ panel, path, msg, at, file, selected }: { panel: string; path: string; msg: string; at: number; file?: boolean; selected: boolean }) {
   const name = path.split("/").pop() ?? path;
-  const pv = usePreviewOpen(panel, `img:${msg}/${path}`, () => fetchFile(panel, path));
+  const id = `img:${msg}/${path}`;
+  const pv = usePreviewOpen(panel, id);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const item: PreviewItem = { kind: "file", path, title: name };
   return (
-    <div className={`td-item${pv.open ? " open" : ""}`}>
+    <div className={`td-item${pv.open ? " open" : ""}`} data-preview-id={id} data-preview-selected={selected || undefined}>
     <div className="td-row" onPointerDown={(e) => !file && startRefDrag(e, panel, { image: path }, name)} onContextMenu={(e) => (e.preventDefault(), setMenu(e.currentTarget))}>
-      <button className="td-open td-image" onClick={pv.toggle} title={tr("preview.toggle")}>
+      <button className="td-open td-image" onClick={pv.toggle} aria-expanded={pv.open} title={tr("preview.toggle")}>
         {file ? (
           <span className="td-num">
             <span className="td-icon"><Icon name="file" size={14} /></span>
@@ -449,29 +496,30 @@ function ImageRow({ panel, path, msg, at, file }: { panel: string; path: string;
       )}
     </div>
     <Collapse open={pv.open}>
-      <Preview panel={panel} session="" item={item} />
+      <Preview panel={panel} session="" item={item} onClose={pv.toggle} />
     </Collapse>
     </div>
   );
 }
 
-function ArtifactRow({ panel, a, who }: { panel: string; a: Artifact; who?: Member }) {
+function ArtifactRow({ panel, a, who, selected }: { panel: string; a: Artifact; who?: Member; selected: boolean }) {
   const title = a.title || (a.kind === "page" ? host(a.target) : tr("doc.untitled"));
   const ref: Payload = { ref: { kind: a.kind, id: a.id, title } };
   const session = useSessionOf(panel);
   // A doc, a diagram or a file shows under its row; a page is the agent's browser, opened there.
   const item: PreviewItem | null = a.kind === "file" ? { kind: "file", path: a.target, title } : a.kind === "doc" || a.kind === "diagram" ? { kind: a.kind, doc: a.target, title } : null;
-  const pv = usePreviewOpen(panel, a.id, item ? () => (item.kind === "file" ? fetchFile(panel, item.path) : fetchDocHtml(session, item.doc)) : undefined);
+  const pv = usePreviewOpen(panel, a.id);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   // The drawer hides the chat's splits, where it opens: show them again, and keep the list.
   const beside = () => (send({ t: "artifact_open", panel, artifact: a.id }), unzoom());
   const inWindow = item && (() => send(item.kind === "file" ? { t: "file_open_window", panel, path: item.path } : { t: "doc_open_window", panel, doc: item.doc }));
   return (
-    <div className={`td-item${pv.open && item ? " open" : ""}`} data-artifact={a.id} data-target={a.target}>
+    <div className={`td-item${pv.open && item ? " open" : ""}`} data-preview-id={a.id} data-preview-selected={selected || undefined} data-artifact={a.id} data-target={a.target}>
     <div className="td-row" onPointerDown={(e) => startRefDrag(e, panel, ref, title)} onContextMenu={(e) => (e.preventDefault(), setMenu(e.currentTarget))}>
       <button
         className="td-open"
         onClick={item ? pv.toggle : beside}
+        aria-expanded={item ? pv.open : undefined}
         title={a.kind === "page" ? tr("outputs.openPage", { alias: who?.alias ?? "agent", url: a.target }) : tr("preview.toggle")}
       >
         <span className="td-num">
@@ -511,32 +559,57 @@ function ArtifactRow({ panel, a, who }: { panel: string; a: Artifact; who?: Memb
     {/* Opened and shut with the sidebar's slide (Collapse), at its pace. */}
     {item && (
       <Collapse open={pv.open}>
-        <Preview panel={panel} session={session} item={item} />
+        <Preview panel={panel} session={session} item={item} onClose={pv.toggle} />
       </Collapse>
     )}
     </div>
   );
 }
 
-/** Which rows show their preview, by chat: it outlives the drawer being drawn afresh. */
-const previews = new Map<string, Set<string>>();
+/** The pinned preview for each chat survives layout changes. */
+const previews = new Map<string, string>();
+const previewOrigins = new Map<string, { id: string; top: number }>();
 const previewSubs = new Set<() => void>();
+const subscribePreview = (listener: () => void) => {
+  previewSubs.add(listener);
+  return () => { previewSubs.delete(listener); };
+};
 
-/** A document's card clicked in the chat while the drawer is open: its row in the list shows its
- *  preview, scrolled to (the beside panel is hidden while the drawer is open, and the widths stay). */
-export function previewInDrawer(panel: string, doc: string) {
-  const find = () => document.querySelector<HTMLElement>(`.thread-drawer .td-item[data-target="${CSS.escape(doc)}"]`);
+function useActivePreview(panel: string) {
+  return useSyncExternalStore(subscribePreview, () => previews.get(panel) ?? null);
+}
+
+function findPreviewRow(list: HTMLElement, id: string) {
+  return list.querySelector<HTMLElement>(`[data-preview-id="${CSS.escape(id)}"]`);
+}
+
+function setActivePreview(panel: string, id: string | null) {
+  const previous = previews.get(panel) ?? null;
+  if (previous === id) return;
+  previewOrigins.delete(panel);
+  const moving = id ?? previous;
+  const list = document.querySelector<HTMLElement>(`[data-materials-panel="${CSS.escape(panel)}"]`);
+  const row = list && moving !== null ? findPreviewRow(list, moving) : null;
+  if (row?.getClientRects().length && moving !== null) {
+    previewOrigins.set(panel, { id: moving, top: row.getBoundingClientRect().top });
+  }
+  if (id === null) previews.delete(panel);
+  else previews.set(panel, id);
+  previewSubs.forEach((listener) => listener());
+}
+
+/** Open a preview under its Materials row from a document card or a message reference. */
+export function previewInDrawer(panel: string, ref: { doc: string } | { artifact: string }) {
+  const row = "doc" in ref ? `[data-target="${CSS.escape(ref.doc)}"]` : `[data-artifact="${CSS.escape(ref.artifact)}"]`;
+  const find = () => document.querySelector<HTMLElement>(`[data-panel="${CSS.escape(panel)}"] .thread-drawer .td-item${row}`);
   const show = (el: HTMLElement) => {
-    // Its own click: fetched, then slid open (unless open already).
     if (!el.classList.contains("open")) el.querySelector<HTMLElement>(".td-open")?.click();
-    el.scrollIntoView({ block: "start", behavior: "smooth" });
   };
   // Not listed (another tab, a search, a thread shown): the whole list again. Just opened, the
   // drawer draws its rows in a moment: looked for a few frames more.
-  const el = find();
+  const el = drawerOpen(panel) ? find() : null;
   if (el) return show(el);
-  setThreadView(panel, { kind: "list" });
-  setThreadSearch(panel, { query: "", msg: null, filter: "all" });
+  openThreads(panel, { view: { kind: "list" }, query: "", msg: null, filter: "all" });
   let tries = 30;
   const look = () => {
     const again = find();
@@ -545,25 +618,9 @@ export function previewInDrawer(panel: string, doc: string) {
   };
   requestAnimationFrame(look);
 }
-function usePreviewOpen(panel: string, id: string, load?: () => Promise<unknown>) {
-  const [, bump] = useState(0);
-  useEffect(() => {
-    const f = () => bump((n) => n + 1);
-    previewSubs.add(f);
-    return () => void previewSubs.delete(f);
-  }, []);
-  const set = previews.get(panel) ?? new Set<string>();
-  const open = set.has(id);
-  const flip = () => {
-    const next = new Set(previews.get(panel));
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    previews.set(panel, next);
-    previewSubs.forEach((f) => f());
-  };
-  // Opening slides to the content's height: fetched first, or it would slide to "loading…" and jump.
-  const toggle = () => (open || !load ? flip() : void load().finally(flip));
-  return { open, toggle };
+function usePreviewOpen(panel: string, id: string) {
+  const open = useActivePreview(panel) === id;
+  return { open, toggle: () => setActivePreview(panel, open ? null : id) };
 }
 
 /** The session a chat is in, for its docs. */

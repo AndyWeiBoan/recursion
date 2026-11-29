@@ -1,7 +1,7 @@
 // A document or a file shown under its row in the drawer (ThreadDrawer): as it looks or as its
-// source, as tall as it is up to half the drawer (a grip makes it taller), copied or saved
+// source, as tall as the space below its row allows (a grip changes that), copied or saved
 // from its bar. Nothing opens beside the chat: the widths stay as they are.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fetchDocHtml, fetchFile, toast, useDocHtml, useProjectFile } from "./client";
 import { copyText, saveDownload } from "./clipboard";
 import { isTablePath } from "./csv";
@@ -10,6 +10,7 @@ import { t } from "./i18n";
 import { Icon } from "./icons";
 import { withBridge } from "./Layout";
 import { renderMarkdown } from "./WorkspaceView";
+import { prepareSource } from "./sourcePreview";
 
 export type PreviewItem = { kind: "doc" | "diagram"; doc: string; title: string } | { kind: "file"; path: string; title: string };
 
@@ -48,11 +49,31 @@ export async function savePreview(panel: string, session: string, item: PreviewI
   await saveDownload(c.name, c.bytes ?? (new TextEncoder().encode(c.text ?? "").buffer as ArrayBuffer));
 }
 
-export function Preview({ panel, session, item }: { panel: string; session: string; item: PreviewItem }) {
+export function Preview({ panel, session, item, onClose }: { panel: string; session: string; item: PreviewItem; onClose: () => void }) {
   const [raw, setRaw] = useState(false);
-  // Dragged taller (or shorter) by its grip: that height, else its own up to half the drawer.
   const [height, setHeight] = useState<number | null>(null);
+  const root = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const preview = root.current;
+    const content = body.current;
+    const item = preview?.closest<HTMLElement>(".td-item");
+    const row = item?.querySelector<HTMLElement>(":scope > .td-row");
+    const list = item?.closest<HTMLElement>(".td-list");
+    if (!preview || !content || !item || !row || !list) return;
+
+    const chrome = preview.offsetHeight - content.offsetHeight
+      + parseFloat(getComputedStyle(preview).marginTop) + parseFloat(getComputedStyle(preview).marginBottom);
+    const inset = parseFloat(getComputedStyle(list).paddingTop);
+    const fit = () => {
+      const room = list.clientHeight - row.offsetHeight - chrome - 2 * inset;
+      preview.style.setProperty("--pv-space", `${Math.max(0, Math.floor(room))}px`);
+    };
+    fit();
+    const resize = new ResizeObserver(fit);
+    resize.observe(list);
+    return () => resize.disconnect();
+  }, []);
   const grip = (e: React.PointerEvent) => {
     e.preventDefault();
     const y0 = e.clientY;
@@ -63,7 +84,7 @@ export function Preview({ panel, session, item }: { panel: string; session: stri
     window.addEventListener("pointerup", up);
   };
   return (
-    <div className="pv" onPointerDown={(e) => e.stopPropagation()}>
+    <div ref={root} className="pv" onPointerDown={(e) => e.stopPropagation()}>
       <div className="pv-bar">
         {hasSource(item) && (
           <span className="pv-seg" role="radiogroup" aria-label={t("preview.view")}>
@@ -82,6 +103,9 @@ export function Preview({ panel, session, item }: { panel: string; session: stri
         <button type="button" onClick={() => void savePreview(panel, session, item)} title={t("preview.saveHint")}>
           <Icon name="download" size={13} /> {t("preview.save")}
         </button>
+        <button type="button" onClick={onClose} aria-label={t("preview.hide")} title={t("preview.hide")}>
+          <Icon name="close" size={13} />
+        </button>
       </div>
       <div ref={body} className={`pv-body${height ? " sized" : ""}`} style={height ? { height } : undefined}>
         {item.kind === "file" ? <FilePreview panel={panel} path={item.path} raw={raw} /> : <DocPreview session={session} item={item} raw={raw} fill={!!height} />}
@@ -91,26 +115,30 @@ export function Preview({ panel, session, item }: { panel: string; session: stri
   );
 }
 
-/** A doc in its sandboxed page (as the doc panel shows it), as tall as the page says it is (until
- *  it says, as tall as the preview may be: a long one, the most, doesn't jump once it has). */
+/** A doc in its sandboxed page, with scrolling inside the frame once it reaches the available height. */
 function DocPreview({ session, item, raw, fill }: { session: string; item: Extract<PreviewItem, { kind: "doc" | "diagram" }>; raw: boolean; fill: boolean }) {
   const html = useDocHtml(session, item.doc, 0);
   const frame = useRef<HTMLIFrameElement>(null);
-  const [tall, setTall] = useState(0);
+  const [tall, setTall] = useState<number | "viewport">(0);
   const src = useMemo(() => (html && item.kind === "doc" ? withBridge(html) : null), [html, item.kind]);
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.source !== frame.current?.contentWindow || e.data?.recursion !== 1 || e.data.action !== "height") return;
-      setTall(Number(e.data.data) || 0);
+      const measured = Number(e.data.data);
+      if (!Number.isFinite(measured) || measured < 1) return;
+      // A viewport-height layout can report the 1px probe itself. Keep that layout at the
+      // available height so it also follows drawer and window resizes.
+      setTall((previous) => previous === "viewport" || (previous === 0 && measured <= 2) ? "viewport" : measured);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, []);
   if (html === undefined) return <p className="pv-note dim">{t("common.loading")}</p>;
   if (html === null) return <p className="pv-note">{t("preview.gone")}</p>;
-  if (raw) return <pre className="pv-raw">{html}</pre>;
+  if (raw) return <SourcePreview text={html} name={item.kind === "diagram" ? "diagram.svg" : "document.html"} />;
   if (item.kind === "diagram") return <img className="pv-image" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(html)}`} alt={item.title} />;
-  return <iframe ref={frame} className="pv-frame" title={item.title} srcDoc={src ?? ""} sandbox="allow-scripts allow-forms allow-modals" style={fill ? { height: "100%" } : { height: tall || Math.round(innerHeight / 2) }} />;
+  const frameHeight = fill ? "100%" : tall === "viewport" ? "var(--pv-space, 50vh)" : tall || 1;
+  return <iframe ref={frame} className="pv-frame" title={item.title} srcDoc={src ?? ""} sandbox="allow-scripts allow-forms allow-modals" style={{ height: frameHeight }} />;
 }
 
 /** A project file: a table (CSV), Markdown laid out, a picture, or its text. */
@@ -122,5 +150,23 @@ function FilePreview({ panel, path, raw }: { panel: string; path: string; raw: b
   const text = f.text ?? "";
   if (!raw && isTablePath(path)) return <CsvTable path={path} text={text} />;
   if (!raw && isMarkdown(path)) return <div className="pv-md md" dangerouslySetInnerHTML={{ __html: renderMarkdown(text, {}) }} />;
-  return <pre className="pv-raw">{text}</pre>;
+  return <SourcePreview text={text} name={path} />;
+}
+
+function SourcePreview({ text, name }: { text: string; name: string }) {
+  const input = useMemo(() => ({ text, name }), [text, name]);
+  const [result, setResult] = useState<{ input: typeof input; source: Awaited<ReturnType<typeof prepareSource>> }>();
+  useEffect(() => {
+    let active = true;
+    void prepareSource(input.text, input.name).then((source) => {
+      if (active) setResult({ input, source });
+    });
+    return () => { active = false; };
+  }, [input]);
+  const source = result?.input === input ? result.source : { text };
+  return (
+    <pre className="pv-raw">
+      {source.html === undefined ? <code>{source.text}</code> : <code className="hljs" dangerouslySetInnerHTML={{ __html: source.html }} />}
+    </pre>
+  );
 }
