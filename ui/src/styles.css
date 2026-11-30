@@ -157,7 +157,7 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .sess-ic { width: 16px; height: 16px; color: var(--dim); display: grid; place-items: center; flex: none; }
 .sess.cur .sess-ic { color: var(--fg); }
 /* as wide as the name, no wider: a double-click on the empty row after it is not on the name */
-.sess-name { flex: 0 1 auto; min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-name { flex: 0 1 auto; min-width: 0; margin-right: auto; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sess-edit { flex: 1; min-width: 0; background: var(--sunken); border: 1px solid var(--or); border-radius: 5px; padding: 1px 6px; outline: none; }
 .sess-more { opacity: 0; color: var(--dim); padding: 0 4px; border-radius: 4px; }
 .sess:hover .sess-more, .sess.cur .sess-more { opacity: 1; }
@@ -203,6 +203,7 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tree-ic.ic-terminal { color: var(--dim); }
 .tree-ic.ic-browser { color: var(--blue); }
 .tree-label { flex: 0 1 auto; min-width: 0; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tree-name { font-weight: 500; }
 .tree-detail { color: var(--dim); font-family: var(--mono); font-size: 11px; }
 .tree-fold { width: 12px; height: 14px; margin-right: -3px; font-size: 12px; }
 .tree-more { flex: none; }
