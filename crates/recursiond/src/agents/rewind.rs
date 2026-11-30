@@ -87,6 +87,7 @@ impl Hub {
     /// A turn was handed to an agent, having shown it messages up to `upto`. `point` is Codex's
     /// turn id; Claude's comes when the turn ends (`turn_point`).
     pub(crate) fn turn_started(&self, panel: &str, member: &str, _kind: AgentKind, upto: u64, point: Option<String>) {
+        self.rt(panel, |r| *r.turns_started.entry(member.to_string()).or_default() += 1);
         self.with_ws(panel, |ws| {
             let marks = ws.turns.entry(member.to_string()).or_default();
             marks.push(TurnMark { upto, end: None, point });

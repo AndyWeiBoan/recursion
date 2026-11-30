@@ -162,6 +162,9 @@ struct Runtime {
     missed: HashSet<String>,
     /// A rewind is under way (see `rewind`).
     rewinding: bool,
+    /// member → how many turns it has been handed: an interrupt's watchdog kills only the turn
+    /// it interrupted, not the next one that may already be under way.
+    turns_started: HashMap<String, u64>,
 }
 
 impl Runtime {
@@ -1427,6 +1430,7 @@ impl Hub {
     /// Interrupt one agent's turn, killing it if it doesn't stop within a few seconds.
     async fn interrupt(self: &Arc<Self>, panel: &str, member: &str) {
         let member = member.to_string();
+        let turn = self.rt(panel, |r| r.turns_started.get(&member).copied().unwrap_or(0));
         let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), member.clone())).and_then(|p| p.codex.clone());
         match rpc {
             Some(rpc) => rpc.interrupt(self, panel, &member).await,
@@ -1437,8 +1441,11 @@ impl Hub {
         let (hub, panel, member) = (self.clone(), panel.to_string(), member.clone());
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            // Still in the turn it was told to stop: a turn begun since (what was waiting,
+            // delivered once it stopped) is left alone.
+            let same = hub.rt(&panel, |r| r.turns_started.get(&member).copied().unwrap_or(0) == turn);
             let busy = hub.with_ws(&panel, |ws| ws.members.iter().any(|m| m.id == member && m.status != MemberStatus::Idle));
-            if busy {
+            if busy && same {
                 hub.kill(&panel, &member).await;
                 hub.update_member(&panel, &member, |m| m.status = MemberStatus::Idle);
                 // It never reported the end of its turn: hand it the next round now if one is waiting.
