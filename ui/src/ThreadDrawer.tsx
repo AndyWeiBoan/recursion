@@ -602,8 +602,32 @@ function setActivePreview(panel: string, id: string | null) {
 export function previewInDrawer(panel: string, ref: { doc: string } | { artifact: string }) {
   const row = "doc" in ref ? `[data-target="${CSS.escape(ref.doc)}"]` : `[data-artifact="${CSS.escape(ref.artifact)}"]`;
   const find = () => document.querySelector<HTMLElement>(`[data-panel="${CSS.escape(panel)}"] .thread-drawer .td-item${row}`);
+  const open = (el: HTMLElement) => (el.classList.remove("finding"), el.querySelector<HTMLElement>(".td-open")?.click());
+  // Not opened at once: the list scrolls to its row first, so it is seen where it is among the
+  // others, and opens once the scrolling has stopped (and the row has been in sight a moment).
   const show = (el: HTMLElement) => {
-    if (!el.classList.contains("open")) el.querySelector<HTMLElement>(".td-open")?.click();
+    if (el.classList.contains("open")) return;
+    const list = el.closest<HTMLElement>(".td-list");
+    // Another one open: its rows are hidden, so that one is closed first.
+    if (!el.getClientRects().length && previews.has(panel)) {
+      setActivePreview(panel, null);
+      return requestAnimationFrame(() => (el.isConnected ? show(el) : undefined));
+    }
+    if (!list || matchMedia("(prefers-reduced-motion: reduce)").matches) return open(el);
+    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    el.classList.add("finding");
+    const t0 = performance.now();
+    let last = -1;
+    let still = 0;
+    const settle = () => {
+      if (!el.isConnected) return;
+      still = list.scrollTop === last ? still + 1 : 0;
+      last = list.scrollTop;
+      const waited = performance.now() - t0;
+      if ((still >= 4 && waited > 350) || waited > 1500) return open(el);
+      requestAnimationFrame(settle);
+    };
+    requestAnimationFrame(settle);
   };
   // Not listed (another tab, a search, a thread shown): the whole list again. Just opened, the
   // drawer draws its rows in a moment: looked for a few frames more.

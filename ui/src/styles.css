@@ -609,7 +609,7 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 /* Side by side, the chat keeps at least 360px however wide the drawer was dragged. */
 .thread-drawer { position: relative; width: min(var(--td-w, 380px), calc(100% - 360px)); flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); }
 /* A preview fits between its row and the bottom of the drawer. */
-.td-item[data-preview-selected] > .td-row { background: var(--sel); }
+.td-item[data-preview-selected] > .td-row, .td-item.finding > .td-row { background: var(--sel); }
 .td-item[data-preview-moving] { position: relative; z-index: 1; }
 .pv { margin: 4px 2px 10px; border: 1px solid var(--line-mid); border-radius: 8px; overflow: hidden; background: var(--bg); }
 .pv-bar { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-bottom: 1px solid var(--line); background: var(--side); }
