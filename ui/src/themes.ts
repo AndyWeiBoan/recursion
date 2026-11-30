@@ -159,6 +159,8 @@ export function tokens(t: ThemeDef): Record<string, string> {
   return {
     "--bg": t.bg,
     "--side": t.side,
+    "--sidebar": t.side,
+    "--bubble": t.side,
     "--raised": t.raised,
     "--sunken": t.dark ? mix("#000", 18) : mix("#fff", 55),
     "--deep": t.dark ? mix("#000", 32) : mix("#000", 6),
