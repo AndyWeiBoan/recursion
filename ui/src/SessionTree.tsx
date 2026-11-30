@@ -383,7 +383,7 @@ function PanelRow({
     <div className="tree-item">
       {at && <PanelContextMenu p={p} at={at} onRename={() => setEditing(true)} onClose={() => setAt(null)} />}
       <div
-        className="tree-row"
+        className={`tree-row${shown ? " on" : ""}`}
         onPointerDown={(e) => !editing && onDrag(e, e.currentTarget.parentElement!)}
         // A chat with agents: the first click shows it (unfolding it), the next ones fold it.
         onClick={(e) => {

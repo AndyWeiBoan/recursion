@@ -295,7 +295,8 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
               return (
                 <div key={s.id} className="sess-block">
                   <div
-                    className={`sess${on ? " on" : ""}`}
+                    // Lit when it is on screen and nothing of it shows below; open, the row of what is on screen is lit instead.
+                    className={`sess${on ? " cur" : ""}${on && (collapsed.has(s.id) || !s.windows.length) ? " on" : ""}`}
                     onClick={(e) => {
                       // On the name, a moment's wait: the first click of a double-click (a rename) must do nothing.
                       const act = () => (s.windows.length ? toggle(s.id) : send({ t: "session_select", session: s.id }));

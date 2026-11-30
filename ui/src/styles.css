@@ -155,12 +155,12 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .sess-fold:hover { color: var(--fg); background: var(--sel); }
 @media (prefers-reduced-motion: reduce) { .sess-fold { transition: none; } }
 .sess-ic { width: 16px; height: 16px; color: var(--dim); display: grid; place-items: center; flex: none; }
-.sess.on .sess-ic { color: var(--fg); }
+.sess.cur .sess-ic { color: var(--fg); }
 /* as wide as the name, no wider: a double-click on the empty row after it is not on the name */
 .sess-name { flex: 0 1 auto; min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sess-edit { flex: 1; min-width: 0; background: var(--sunken); border: 1px solid var(--or); border-radius: 5px; padding: 1px 6px; outline: none; }
 .sess-more { opacity: 0; color: var(--dim); padding: 0 4px; border-radius: 4px; }
-.sess:hover .sess-more, .sess.on .sess-more { opacity: 1; }
+.sess:hover .sess-more, .sess.cur .sess-more { opacity: 1; }
 .sess-more:hover { color: var(--fg); background: var(--sel); }
 .icon-btn { width: 28px; height: 28px; border-radius: 6px; color: var(--dim); display: grid; place-items: center; font-size: 14px; flex: none; }
 .icon-btn:hover { color: var(--fg); background: var(--hover); }
@@ -195,6 +195,8 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tree-row:hover .tree-more, .tree-row .tree-more:focus-visible { opacity: 1; }
 .tree-row { display: flex; align-items: center; gap: 7px; padding: 3px 6px; border-radius: 7px; cursor: default; min-width: 0; font-size: 12.5px; }
 .tree-row:hover { background: var(--hover); }
+/* the panel on screen */
+.tree-row.on { background: var(--sel); }
 /* bare line icons, the kind told by the stroke's colour (the picker keeps its tiles) */
 .tree-ic { flex: none; width: 16px; height: 16px; display: grid; place-items: center; }
 .tree-ic.ic-workspace { color: var(--or); }
