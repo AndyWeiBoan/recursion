@@ -196,8 +196,8 @@ export function BrandMark({ kind, size = 16, running = false, className }: { kin
     seen.observe(el);
     return () => (seen.unobserve(el), el.classList.remove("on-screen"));
   }, [running]);
-  // The round is the span's background; the mark an element of its own, so that moving it is a
-  // transform the compositor does alone (no repaint).
+  // The round is the span's background, the mark an element of its own. While it works the whole
+  // badge blinks, by opacity, which the compositor does alone (no repaint).
   return (
     <span ref={ref} aria-hidden="true" className={`ic brand${running ? " run" : ""}${className ? ` ${className}` : ""}`} style={{ width: size, height: size, background: b.bg }}>
       <svg className={`brand-mark brand-${kind}`} viewBox="0 0 24 24" width={size * b.scale} height={size * b.scale}>

@@ -1324,17 +1324,15 @@ button.chat-face.expired:hover { opacity: 1; }
 
 /* Lucide icons (icons.tsx): sit on the text's baseline like the glyphs they replaced */
 .ic { flex: none; vertical-align: -0.16em; }
-/* an agent's maker's badge (icons.tsx BrandMark): while it works, the mark moves inside its round,
-   only by transform, and only while on screen and the page is shown */
+/* an agent's maker's badge (icons.tsx BrandMark): while it works, the whole badge blinks (a
+   moving mark was too small to notice), only by opacity, and only while on screen and the page
+   is shown */
 .ic.brand { display: inline-grid; place-items: center; border-radius: 50%; overflow: hidden; vertical-align: middle; }
 .brand-mark { display: block; }
-.brand.run.on-screen .brand-mark { will-change: transform; }
-.brand.run.on-screen .brand-claude { animation: brand-breathe 1.6s ease-in-out infinite; }
-.brand.run.on-screen .brand-codex { animation: brand-turn 2.4s linear infinite; }
-@keyframes brand-breathe { 0%, 100% { transform: scale(.72); } 50% { transform: scale(1.06); } }
-@keyframes brand-turn { to { transform: rotate(360deg); } }
-body.page-hidden .brand-mark { animation: none !important; }
-@media (prefers-reduced-motion: reduce) { .brand-mark { animation: none !important; } }
+.brand.run.on-screen { will-change: opacity; animation: brand-blink 1.1s ease-in-out infinite; }
+@keyframes brand-blink { 0%, 100% { opacity: 1; } 50% { opacity: .2; } }
+body.page-hidden .brand { animation: none !important; }
+@media (prefers-reduced-motion: reduce) { .brand { animation: none !important; } }
 
 /* the chat's materials: an icon at the right, its count in a corner */
 .chat-outputs.icon-only { position: relative; flex: none; margin-left: auto; width: 22px; height: 22px; padding: 0; border-radius: 5px; display: grid; place-items: center; color: var(--dim); }
