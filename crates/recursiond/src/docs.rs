@@ -229,7 +229,7 @@ impl App {
                 match self.save_doc(&session, &docs, panel, member, alias, id, DocKind::Html, title, html, None) {
                     Ok((doc, created)) => text(
                         format!(
-                            "{} document `{}` (rev {}). The human sees it as a card in the chat and it is open in a panel next to it. \
+                            "{} document `{}` (rev {}). The human sees it as a card in the chat and in its Materials, and opens it from there. \
 To revise it, call doc_write again with id \"{}\".",
                             if created { "Created" } else { "Updated" },
                             doc.id,
@@ -260,7 +260,7 @@ To revise it, call doc_write again with id \"{}\".",
                 match self.save_doc(&session, &docs, panel, member, alias, id, DocKind::Diagram, title, &drawn.svg, Some(&pretty)) {
                     Ok((doc, created)) => {
                         let mut t = format!(
-                            "{} diagram `{}` (rev {}); it is open in a panel next to the chat. To change it, call diagram_write again with id \"{}\".",
+                            "{} diagram `{}` (rev {}); the human sees it as a card in the chat and opens it from there. To change it, call diagram_write again with id \"{}\".",
                             if created { "Created" } else { "Updated" },
                             doc.id,
                             doc.rev,
@@ -278,7 +278,8 @@ To revise it, call doc_write again with id \"{}\".",
         }
     }
 
-    /// Saves a new or revised document, opens it next to the chat and posts its card.
+    /// Saves a new or revised document and posts its card. Nothing opens: the human opens it from
+    /// the card or the chat's Materials when they want to.
     #[allow(clippy::too_many_arguments)]
     fn save_doc(&self, session: &str, docs: &[Doc], panel: &str, member: &str, alias: &str, id: Option<&str>, kind: DocKind, title: String, content: &str, spec: Option<&str>) -> Result<(Doc, bool), String> {
         if let Some(id) = id {
@@ -294,9 +295,6 @@ To revise it, call doc_write again with id \"{}\".",
             None => {
                 let _ = std::fs::remove_file(spec_file(session, &doc.id));
             }
-        }
-        if created {
-            let _ = self.state.lock().unwrap().open_doc(panel, &doc.id, false);
         }
         self.mark_changed();
         self.hub.post_doc(panel, member, &doc, !created);
