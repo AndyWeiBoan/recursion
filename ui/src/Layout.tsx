@@ -60,6 +60,25 @@ export function shield(cursor: string) {
   return () => d.remove();
 }
 
+/** From a press until a while after its release, no text on the page gets selected: in WebKit (the
+ *  Mac app) a press on the sidebar starts a selection that the drag carries into the chat, and the
+ *  mouseup after the pointerup applies it, so the press's mousedown is cancelled and the page stays
+ *  unselectable until that mouseup has gone by. `clear` also drops whatever got selected anyway. */
+export function holdSelection() {
+  const stop = (ev: Event) => ev.preventDefault();
+  window.addEventListener("mousedown", stop, true);
+  window.addEventListener("selectstart", stop, true);
+  document.body.classList.add("no-select");
+  return (clear: boolean) => {
+    window.removeEventListener("mousedown", stop, true);
+    window.removeEventListener("selectstart", stop, true);
+    setTimeout(() => {
+      document.body.classList.remove("no-select");
+      if (clear) window.getSelection()?.removeAllRanges();
+    }, 0);
+  };
+}
+
 /**
  * A size the user drags by one edge of the element: `right` / `left` drag a width (the
  * sidebar grows to the right, a drawer to the left), `top` a height that grows upwards (the

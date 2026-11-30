@@ -122,6 +122,8 @@ input { font: inherit; color: inherit; }
 body.dragging { cursor: col-resize; }
 body.dragging.dragging-col { cursor: row-resize; }
 .drag-shield { position: fixed; inset: 0; z-index: 1000; }
+/* While something is being dragged, no text anywhere is selectable (WebKit wants the prefix). */
+body.no-select, body.no-select * { user-select: none !important; -webkit-user-select: none !important; }
 
 .app { display: flex; height: 100%; position: relative; --side-w: 220px; --corner-w: 148px; }
 /* Fixed top-left cluster next to the traffic lights (like Rex): stays put while the sidebar slides. */
