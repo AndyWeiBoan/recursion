@@ -1359,7 +1359,8 @@ body.page-hidden .brand-mark { animation: none !important; }
 .agents-list { padding-bottom: 4px; }
 .agents-grp-head .dim:only-child, .agents-grp.empty .agents-grp-head { opacity: .7; }
 .agents-head .ic { color: var(--dim); }
-.agents-head .dim, .agents-grp-head .dim { margin-left: auto; font-size: 11.5px; }
+/* centred over the rows' new-reply dots (8px wide, 4px in from the edge) */
+.agents-head .dim, .agents-grp-head .dim { margin-left: auto; margin-right: 4px; min-width: 8px; text-align: center; font-size: 11.5px; }
 .agents-list { overflow-y: auto; min-height: 0; scrollbar-width: thin; }
 .agents-grp-head { display: flex; align-items: center; padding: 12px 8px 3px 24px; font-size: 11px; color: var(--dim); }
 .agents-grp:first-child .agents-grp-head { padding-top: 6px; }
@@ -1373,7 +1374,7 @@ body.page-hidden .brand-mark { animation: none !important; }
 .agents-who span { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agents-tag { font-size: 10.5px; padding: 1px 6px; border-radius: 8px; white-space: nowrap; }
 .agents-tag.wait { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
-.agents-tag.new { background: color-mix(in srgb, var(--blue) 15%, transparent); color: var(--blue); }
+.agents-dot { flex: none; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--or); }
 
 /* a project's settings (ScopeSettings.tsx): a label with its count */
 .scope-label { display: flex; align-items: center; gap: 8px; }

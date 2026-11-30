@@ -59,7 +59,7 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
           <span>{kind === "wait" && e.m.waiting_for ? `${e.where} · ${e.m.waiting_for}` : e.where}</span>
         </span>
         {kind === "wait" && <span className="agents-tag wait">{t("agents.approve")}</span>}
-        {fresh && <span className="agents-tag new">{t("agents.new")}</span>}
+        {fresh && <span className="agents-dot" title={t("agents.new")} />}
       </button>
     );
   };
