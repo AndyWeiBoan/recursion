@@ -275,7 +275,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
     const gone = Object.entries(ws?.former ?? {}).map(([id, f]): [string, Member] => [id, { id, kind: f.kind, alias: f.alias, cost_usd: 0, status: "idle", usage: {} }]);
     return new Map([...gone, ...members.map((m): [string, Member] => [m.id, m])]);
   }, [members, ws?.former]);
-  const busy = members.filter((m) => m.status !== "idle");
+  const busy = members.filter((m) => shownStatus(m) !== "idle");
   // On screen (only the window shown is drawn) and the app in front: what is here has been seen.
   const newest = ws?.messages.length ? ws.messages[ws.messages.length - 1].seq : 0;
   useEffect(() => {
@@ -326,8 +326,15 @@ export function Avatar({ m, size = 26, running = false }: { m?: Member; size?: n
   return <span className="avatar" style={{ width: size, height: size }}>{m ? <BrandMark kind={m.kind} size={size} running={running} /> : "?"}</span>;
 }
 
+/** Its status as shown: between turns with background work still running, it isn't done, so it
+ *  shows as at work (it wakes itself when that work finishes). */
+export const shownStatus = (m: Member): Member["status"] => (m.status === "idle" && m.bg_tasks?.length ? "thinking" : m.status);
+
 /** Working: answering, starting up or compacting (not waiting for the human, not idle). */
-export const isRunning = (m?: Member) => m?.status === "thinking" || m?.status === "starting" || m?.status === "compacting";
+export const isRunning = (m?: Member) => {
+  const st = m && shownStatus(m);
+  return st === "thinking" || st === "starting" || st === "compacting";
+};
 
 /** Centered dialog over the whole app. Closes on ✕, Esc, or a click outside. */
 /** `escape: false` keeps Esc for what is inside (a terminal), and a click outside does not close it. */
@@ -416,7 +423,7 @@ export function ChatHead({ panel }: { panel: string }) {
               </span>
             </button>
           ) : (
-            <span key={m.id} className={`chat-face st-${m.status}`} title={`@${m.alias} · ${modelLabel(m)}`}>
+            <span key={m.id} className={`chat-face st-${shownStatus(m)}`} title={`@${m.alias} · ${modelLabel(m)}`}>
               {/* Still, whatever it's doing: only the sidebar's badges move. */}
               <Avatar m={m} size={18} />
             </span>
@@ -728,11 +735,11 @@ function BusyLine({ busy }: { busy: Member[] }) {
         ))}
       </span>
       <span className="ws-busy">
-        {[...new Set(busy.map((b) => b.status))].map((st, i) => (
+        {[...new Set(busy.map(shownStatus))].map((st, i) => (
           <span key={st}>
             {i > 0 && " · "}
             {busy
-              .filter((b) => b.status === st)
+              .filter((b) => shownStatus(b) === st)
               .map((b) => `@${b.alias}`)
               .join(tr("common.listSep"))}{" "}
             {STATUS_LABEL[st]}…
