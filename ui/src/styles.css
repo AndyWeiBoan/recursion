@@ -593,8 +593,7 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .bubble.agent:hover .thread-btn, .thread-btn.has, .thread-btn:focus-visible { opacity: 1; }
 .thread-btn.has { color: var(--fg); border-color: var(--line-bright); }
 .thread-btn:hover { background: var(--sel); color: var(--fg); }
-.sel-thread { position: fixed; z-index: 120; padding: 4px 10px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line-bright); font-size: 12px; box-shadow: 0 8px 22px -8px color-mix(in srgb, #000 calc(80% * var(--shade)), transparent); white-space: nowrap; animation: picker-in .1s ease-out; }
-.sel-thread:hover { border-color: var(--or); }
+.sel-actions { position: fixed; z-index: 120; animation: picker-in .1s ease-out; }
 .from-thread { display: block; margin-bottom: 6px; font-size: 11.5px; color: var(--bl); font-family: var(--mono); }
 .from-thread:hover { text-decoration: underline; }
 /* gone to from a reply or a thread: a ring in the accent, fading. A turn's message is one

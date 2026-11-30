@@ -174,7 +174,7 @@ export type Cmd =
   | { t: "panel_order"; window: string; panels: string[] }
   | { t: "ws_move_agent"; panel: string; member: string; to: number }
   | { t: "ws_agent_settings"; panel: string; member: string; alias: string; model: string | null; effort: string | null; prompt: string; mode: PermMode; guides: Record<string, boolean>; mcp: Record<string, boolean>; skills: Record<string, boolean>; rule_picks: Record<string, boolean> }
-  | { t: "ws_send"; panel: string; text: string; reply_to?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[] }
+  | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[] }
   | { t: "files_list"; panel: string }
   | { t: "file_get"; panel: string; path: string }
   | { t: "file_open"; panel: string; path: string }
@@ -310,6 +310,8 @@ export interface ReplyRef {
   msg: string;
   from: string;
   text: string;
+  /** The part of it selected and answered (absent: the whole message). */
+  quote?: string;
 }
 
 /** What the human asked the agents to make of a message (the composer's menu). */

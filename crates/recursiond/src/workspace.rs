@@ -245,9 +245,14 @@ pub struct ReplyRef {
     pub from: String,
     /// The start of its text.
     pub text: String,
+    /// The part of it the human selected and answers (empty: the whole message).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quote: String,
 }
 
 pub const REPLY_EXCERPT: usize = 300;
+/// The most of a selected part a reply keeps.
+pub const REPLY_QUOTE: usize = 2000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ThreadRef {

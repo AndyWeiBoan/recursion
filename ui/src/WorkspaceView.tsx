@@ -706,7 +706,10 @@ function ReplyQuote({ r, byId }: { r: NonNullable<Msg["reply_to"]>; byId: Map<st
         {doc ? (
           <>
             <Icon name="doc" size={12} /> {doc}
+            {r.quote && <q>{excerpt(r.quote)}</q>}
           </>
+        ) : r.quote ? (
+          <q>{excerpt(r.quote)}</q>
         ) : (
           excerpt(r.text)
         )}
@@ -750,12 +753,22 @@ function useIsDiagram(doc: string | null) {
   return !!doc && !!state?.sessions.some((s) => s.docs?.some((d) => d.id === doc && d.kind === "diagram"));
 }
 
-// The message each chat's composer is replying to. Outside React: the menu sets it, the composer shows it.
-let replying: Record<string, string | null> = {};
+// The message each chat's composer is replying to, and the part of it selected (empty: all of
+// it). Outside React: the menu sets it, the composer shows it.
+type Replying = { msg: string; quote: string };
+let replying: Record<string, Replying | null> = {};
 const replySubs = new Set<() => void>();
-function setReplying(panel: string, msg: string | null) {
-  replying = { ...replying, [panel]: msg };
+function setReplying(panel: string, msg: string | null, quote = "") {
+  replying = { ...replying, [panel]: msg ? { msg, quote } : null };
   replySubs.forEach((f) => f());
+}
+/** Answer a part of a chat's document (picked in its page): a reply to the document's card in
+ *  that chat, with the part quoted. False when the chat has no card for it. */
+export function replyToDocPart(panel: string, messages: Msg[], doc: string, quote: string) {
+  const card = [...messages].reverse().find((m) => m.kind === "doc" && m.doc === doc);
+  if (!card) return false;
+  setReplying(panel, card.id, quote);
+  return true;
 }
 function useReplying(panel: string) {
   return useSyncExternalStore(
@@ -961,8 +974,9 @@ function Transcript({
       })}
       {pick &&
         createPortal(
-          <button
-            className="sel-thread"
+          <div
+            className="menu sel-actions"
+            role="menu"
             style={{ left: pick.x, top: pick.y }}
             ref={(el) => {
               // Keep it fully on screen: its width is only known once it is drawn.
@@ -972,14 +986,30 @@ function Transcript({
               el.style.top = `${Math.min(pick.y, window.innerHeight - h - 8)}px`;
             }}
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              openThreadsFor(panel, pick.msg, 0, pick.quote);
-              window.getSelection()?.removeAllRanges();
-              setPick(null);
-            }}
           >
-            <Icon name="thread" size={14} /> {tr("menu.discussThis")}
-          </button>,
+            {/* Answered in the chat, the agents told exactly which words of which message. */}
+            <button
+              role="menuitem"
+              onClick={() => {
+                setReplying(panel, pick.msg, pick.quote);
+                window.getSelection()?.removeAllRanges();
+                setPick(null);
+              }}
+            >
+              <Icon name="reply" size={14} /> {tr("menu.replyThis")}
+            </button>
+            <button
+              role="menuitem"
+              className="sel-discuss"
+              onClick={() => {
+                openThreadsFor(panel, pick.msg, 0, pick.quote);
+                window.getSelection()?.removeAllRanges();
+                setPick(null);
+              }}
+            >
+              <Icon name="thread" size={14} /> {tr("menu.discussThis")}
+            </button>
+          </div>,
           document.body,
         )}
       {menu && <MessageMenu panel={panel} menu={menu} threads={threads} onClose={() => setMenu(null)} />}
@@ -1037,6 +1067,11 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
       <button role="menuitem" onClick={act(() => setReplying(panel, m.id))}>
         <Icon name="reply" size={14} /> {tr("menu.reply")}
       </button>
+      {menu.quote && (
+        <button role="menuitem" onClick={act(() => (setReplying(panel, m.id, menu.quote), window.getSelection()?.removeAllRanges()))}>
+          <Icon name="reply" size={14} /> {tr("menu.replySelection")}
+        </button>
+      )}
       {m.kind === "doc" && (
         <>
           <button role="menuitem" onClick={act(() => send({ t: "doc_open", panel, doc: m.doc }))}>
@@ -1415,7 +1450,8 @@ function Composer({
   const [caret, setCaret] = useState(0);
   const [menuOff, setMenuOff] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  const replyId = useReplying(panel);
+  const replying = useReplying(panel);
+  const replyId = replying?.msg ?? null;
   const [polling, setPolling] = useState(false);
   // Project files this message references (📎), and whether the picker is open.
   const [files, setFilesNow] = useState<string[]>(() => drafts.get(panel)?.files ?? []);
@@ -1570,7 +1606,7 @@ function Composer({
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
       leaveRewind(false);
-    } else send({ t: "ws_send", panel, text, reply_to: reply?.id, files, refs, asks });
+    } else send({ t: "ws_send", panel, text, reply_to: reply?.id, reply_quote: reply && replying?.quote ? replying.quote : undefined, files, refs, asks });
     setReplying(panel, null);
     setText("");
     setHist(null);
@@ -1624,7 +1660,10 @@ function Composer({
               {reply.kind === "doc" ? (
                 <>
                   <Icon name="doc" size={12} /> {reply.title}
+                  {replying?.quote && <q>{excerpt(replying.quote)}</q>}
                 </>
+              ) : replying?.quote ? (
+                <q>{excerpt(replying.quote)}</q>
               ) : (
                 excerpt(reply.text)
               )}

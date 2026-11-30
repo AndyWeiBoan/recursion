@@ -350,6 +350,9 @@ function wsUpdate(panel: string, f: (w: Workspace) => Workspace) {
   wsChanged(panel);
 }
 
+/** A chat's workspace as last received (outside React). */
+export const getWorkspace = (panel: string): Workspace | null => workspaces.get(panel) ?? null;
+
 export function useWorkspace(panel: string): Workspace | null {
   return useSyncExternalStore(
     (f) => {

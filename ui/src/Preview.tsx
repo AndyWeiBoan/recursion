@@ -2,14 +2,15 @@
 // source, as tall as the space below its row allows (a grip changes that), copied or saved
 // from its bar. Nothing opens beside the chat: the widths stay as they are.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fetchDocHtml, fetchFile, toast, useDocHtml, useProjectFile } from "./client";
+import { createPortal } from "react-dom";
+import { fetchDocHtml, fetchFile, getWorkspace, send, toast, useDocHtml, useProjectFile } from "./client";
 import { copyText, saveDownload } from "./clipboard";
 import { isTablePath } from "./csv";
 import { CsvTable } from "./Files";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { withBridge } from "./Layout";
-import { renderMarkdown } from "./WorkspaceView";
+import { renderMarkdown, replyToDocPart } from "./WorkspaceView";
 import { prepareSource } from "./sourcePreview";
 
 export type PreviewItem = { kind: "doc" | "diagram"; doc: string; title: string } | { kind: "file"; path: string; title: string };
@@ -108,7 +109,7 @@ export function Preview({ panel, session, item, onClose }: { panel: string; sess
         </button>
       </div>
       <div ref={body} className={`pv-body${height ? " sized" : ""}`} style={height ? { height } : undefined}>
-        {item.kind === "file" ? <FilePreview panel={panel} path={item.path} raw={raw} /> : <DocPreview session={session} item={item} raw={raw} fill={!!height} />}
+        {item.kind === "file" ? <FilePreview panel={panel} path={item.path} raw={raw} /> : <DocPreview panel={panel} session={session} item={item} raw={raw} fill={!!height} />}
       </div>
       <div className="pv-grip" onPointerDown={grip} onDoubleClick={() => setHeight(null)} title={t("preview.grip")} role="separator" aria-orientation="horizontal" />
     </div>
@@ -116,7 +117,7 @@ export function Preview({ panel, session, item, onClose }: { panel: string; sess
 }
 
 /** A doc in its sandboxed page, with scrolling inside the frame once it reaches the available height. */
-function DocPreview({ session, item, raw, fill }: { session: string; item: Extract<PreviewItem, { kind: "doc" | "diagram" }>; raw: boolean; fill: boolean }) {
+function DocPreview({ panel, session, item, raw, fill }: { panel: string; session: string; item: Extract<PreviewItem, { kind: "doc" | "diagram" }>; raw: boolean; fill: boolean }) {
   const html = useDocHtml(session, item.doc, 0);
   const frame = useRef<HTMLIFrameElement>(null);
   const [tall, setTall] = useState<number | "viewport">(0);
@@ -138,7 +139,82 @@ function DocPreview({ session, item, raw, fill }: { session: string; item: Extra
   if (raw) return <SourcePreview text={html} name={item.kind === "diagram" ? "diagram.svg" : "document.html"} />;
   if (item.kind === "diagram") return <img className="pv-image" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(html)}`} alt={item.title} />;
   const frameHeight = fill ? "100%" : tall === "viewport" ? "var(--pv-space, 50vh)" : tall || 1;
-  return <iframe ref={frame} className="pv-frame" title={item.title} srcDoc={src ?? ""} sandbox="allow-scripts allow-forms allow-modals" style={{ height: frameHeight }} />;
+  return (
+    <>
+      <iframe ref={frame} className="pv-frame" title={item.title} srcDoc={src ?? ""} sandbox="allow-scripts allow-forms allow-modals" style={{ height: frameHeight }} />
+      <DocPickMenu frame={frame} chat={panel} doc={item.doc} />
+    </>
+  );
+}
+
+/** Right-click on selected words or a picture in a document's page (its bridge posts "pick"): a
+ *  menu to answer exactly that in the chat the document belongs to, or to copy the words. */
+export function DocPickMenu({ frame, chat, doc }: { frame: React.RefObject<HTMLIFrameElement | null>; chat: string | null; doc: string }) {
+  const [pick, setPick] = useState<{ x: number; y: number; text: string; quote: string; image: boolean } | null>(null);
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (!frame.current || e.source !== frame.current.contentWindow || e.data?.recursion !== 1) return;
+      if (e.data.action === "unpick") return setPick(null);
+      if (e.data.action !== "pick") return;
+      const r = frame.current.getBoundingClientRect();
+      const im = e.data.image as { alt: string; src: string } | null;
+      const text = String(e.data.text ?? "");
+      const quote = im ? `[image${im.alt ? `: ${im.alt}` : ""}${im.src ? ` (${im.src})` : ""}]` : text;
+      if (quote) setPick({ x: r.left + Number(e.data.x), y: r.top + Number(e.data.y), text, quote, image: !!im });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [frame]);
+  useEffect(() => {
+    if (!pick) return;
+    const close = () => setPick(null);
+    const onDown = (e: MouseEvent) => !(e.target as HTMLElement).closest?.(".doc-pick") && close();
+    document.addEventListener("mousedown", onDown, true);
+    window.addEventListener("blur", close);
+    document.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("blur", close);
+      document.removeEventListener("scroll", close, true);
+    };
+  }, [pick]);
+  return (
+    <>
+      {pick &&
+        createPortal(
+          <div
+            className="menu sel-actions doc-pick"
+            role="menu"
+            style={{ left: pick.x, top: pick.y }}
+            ref={(el) => {
+              // Keep it fully on screen: its size is only known once it is drawn.
+              if (!el) return;
+              el.style.left = `${Math.max(8, Math.min(pick.x, window.innerWidth - el.offsetWidth - 8))}px`;
+              el.style.top = `${Math.max(8, Math.min(pick.y, window.innerHeight - el.offsetHeight - 8))}px`;
+            }}
+          >
+            {chat && (
+              <button
+                role="menuitem"
+                onClick={() => {
+                  if (!replyToDocPart(chat, getWorkspace(chat)?.messages ?? [], doc, pick.quote)) toast(t("doc.noCard"));
+                  else send({ t: "panel_focus", panel: chat });
+                  setPick(null);
+                }}
+              >
+                <Icon name="reply" size={14} /> {t(pick.image ? "menu.replyImage" : "menu.replyThis")}
+              </button>
+            )}
+            {pick.text && (
+              <button role="menuitem" onClick={() => (void copyText(pick.text), setPick(null))}>
+                <Icon name="copy" size={14} /> {t("menu.copySelection")}
+              </button>
+            )}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
 }
 
 /** A project file: a table (CSV), Markdown laid out, a picture, or its text. */

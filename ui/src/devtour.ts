@@ -319,7 +319,7 @@ export async function start(project: string) {
     await sleep(500);
     q(".ws-log")!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: pos.x, clientY: pos.y }));
   }
-  const pop = await waitFor(() => q(".sel-thread"));
+  const pop = await waitFor(() => q(".sel-discuss"));
   await sleep(1500);
   await click(pop);
   const tbox = await waitFor(() => q<HTMLTextAreaElement>(".td-compose textarea"));

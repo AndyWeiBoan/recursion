@@ -1165,7 +1165,7 @@ impl Hub {
     /// A human message. It is shown right away and goes out once the human has been quiet for
     /// MERGE_WINDOW_MS and the agents it is for are free (see `Runtime`).
     #[allow(clippy::too_many_arguments)]
-    pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>) -> Result<(), String> {
+    pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>) -> Result<(), String> {
         let text = text.trim().to_string();
         // Only files in the project, or picked from the computer (granted).
         let files: Vec<String> = files.into_iter().filter(|f| self.usable_file(panel, &cwd, f).is_some()).collect();
@@ -1186,6 +1186,8 @@ impl Hub {
         m.refs = refs;
         m.asks = asks.into_iter().filter(|a| a == "doc" || a == "todo" || a == "workflow").collect();
         m.via = via;
+        // The part of it selected, if one was: what exactly is being answered.
+        let quote: String = reply_quote.map(str::trim).unwrap_or("").chars().take(crate::workspace::REPLY_QUOTE).collect();
         m.reply_to = reply_to.and_then(|id| {
             self.with_ws(panel, |ws| {
                 ws.messages.iter().find(|x| x.id == id).and_then(|x| match &x.body {
@@ -1193,12 +1195,14 @@ impl Hub {
                         msg: x.id.clone(),
                         from: x.from.clone(),
                         text: text.chars().take(crate::workspace::REPLY_EXCERPT).collect(),
+                        quote: quote.clone(),
                     }),
                     // A document's card: the reply is about that document, by its title and id.
                     Body::Doc { doc, title, .. } => Some(crate::workspace::ReplyRef {
                         msg: x.id.clone(),
                         from: x.from.clone(),
                         text: format!("[document \"{title}\", id {doc}]").chars().take(crate::workspace::REPLY_EXCERPT).collect(),
+                        quote: quote.clone(),
                     }),
                     _ => None,
                 })
@@ -1392,7 +1396,7 @@ impl Hub {
         };
         let seq = target.as_ref().map(|x| x.seq).unwrap_or(0);
         let reply = target.and_then(|x| match &x.body {
-            Body::Text { text } => Some(crate::workspace::ReplyRef { msg: x.id.clone(), from: x.from.clone(), text: text.chars().take(crate::workspace::REPLY_EXCERPT).collect() }),
+            Body::Text { text } => Some(crate::workspace::ReplyRef { msg: x.id.clone(), from: x.from.clone(), text: text.chars().take(crate::workspace::REPLY_EXCERPT).collect(), quote: String::new() }),
             _ => None,
         });
         let rest = rest.to_string();
@@ -1569,11 +1573,19 @@ impl Hub {
             let upto = upto - 1;
             // Pictures the human attached go to the agent as images, not just paths.
             let images: Vec<String> = unseen.iter().filter(|x| x.from == "you").flat_map(|x| x.files.iter().filter(|f| crate::files::is_image(f)).cloned()).collect();
-            // What a message answers, for its header: `, replying to @x's message: "…"`.
+            // What a message answers, for its header: `, replying to @x's message #12: "…"`, or
+            // with a part of it selected, that part exactly.
             let re = |x: &Message| {
                 x.reply_to.as_ref().map(|r| {
                     let who = if r.from == "you" { "the human's message".to_string() } else if r.from == x.from { "their own earlier message".to_string() } else { format!("@{}'s message", names.get(&r.from).cloned().unwrap_or_else(|| "agent".into())) };
-                    format!(", replying to {who}: \"{}{}\"", r.text.replace('\n', " "), if r.text.chars().count() >= crate::workspace::REPLY_EXCERPT { "…" } else { "" })
+                    let num = ws.messages.iter().find(|m| m.id == r.msg).map(|m| format!(" #{}", m.seq)).unwrap_or_default();
+                    if r.quote.is_empty() {
+                        format!(", replying to {who}{num}: \"{}{}\"", r.text.replace('\n', " "), if r.text.chars().count() >= crate::workspace::REPLY_EXCERPT { "…" } else { "" })
+                    } else {
+                        // A document's card: which document, then the part of it.
+                        let doc = if r.text.starts_with("[document ") { format!(" {}", r.text) } else { String::new() };
+                        format!(", replying to this part of {who}{num}{doc}: \"{}\"", r.quote.replace('\n', " "))
+                    }
                 }).unwrap_or_default()
             };
             // Every line carries the message's number, so a reply can point at it (`↩#12`).
