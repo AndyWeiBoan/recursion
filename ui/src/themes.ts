@@ -100,6 +100,14 @@ export const THEMES: ThemeDef[] = [
       ...ansi(["#484f58", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4", "#6e7681", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#ffffff"]) },
   },
   {
+    // Primer's dark_dimmed: the canvas, its inset, the overlay; its fg, accent and status colors.
+    id: "github-dark-dimmed", name: "GitHub Dark Dimmed", dark: true,
+    bg: "#22272e", side: "#1c2128", raised: "#2d333b", fg: "#adbac7", dim: "#768390",
+    accent: "#539bf5", ok: "#57ab5a", err: "#e5534b", warn: "#c69026", blue: "#539bf5",
+    term: { background: "#22272e", foreground: "#adbac7", cursor: "#539bf5", cursorAccent: "#22272e", selectionBackground: "#4184e466",
+      ...ansi(["#545d68", "#f47067", "#57ab5a", "#c69026", "#539bf5", "#b083f0", "#39c5cf", "#909dab", "#636e7b", "#ff938a", "#6bc46d", "#daaa3f", "#6cb6ff", "#dcbdfb", "#56d4dd", "#cdd9e5"]) },
+  },
+  {
     id: "vscode-dark", name: "VS Code Dark", dark: true,
     bg: "#1f1f1f", side: "#181818", raised: "#2b2b2b", fg: "#cccccc", dim: "#9d9d9d",
     accent: "#0078d4", ok: "#2ea043", err: "#f85149", warn: "#cca700", blue: "#4daafc",
