@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { accountName, requestAddAgent, requestChatSettings, send, useAccounts, useModels, useRoster } from "./client";
-import { Avatar, isRunning, modelLabel, STATUS_LABEL } from "./WorkspaceView";
+import { Avatar, isRunning, modelLabel, shownStatus, STATUS_LABEL } from "./WorkspaceView";
 import { leaves, PERM_MODES, type Doc, type Member, type Panel, type PanelKind, type Session, type State, type TermInfo } from "./types";
 import { Icon, type IconName } from "./icons";
 import { openAgentInfo } from "./AgentInfo";
@@ -53,12 +53,13 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
   const more = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(false);
-  const busy = m.status !== "idle";
+  const status = shownStatus(m);
+  const busy = status !== "idle";
   const running = isRunning(m);
   return (
     <div
       ref={row}
-      className={`tree-agent st-${m.status}${busy ? " busy" : ""}`}
+      className={`tree-agent st-${status}${busy ? " busy" : ""}`}
       // Right-click: the same menu as its ⋯ (at the row while it works and has none).
       onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), !editing && setMenu(true))}
       onClick={() => send({ t: "panel_focus", panel })}
@@ -67,7 +68,7 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
         const item = e.currentTarget;
         startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-agent")], onDrop: (to) => send({ t: "ws_move_agent", panel, member: m.id, to }) });
       }}
-      title={STATUS_LABEL[m.status]}
+      title={STATUS_LABEL[status]}
     >
       <Avatar m={m} size={16} running={running} />
       <span className="tree-agent-main">

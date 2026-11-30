@@ -5,7 +5,7 @@
 //! messages on stdout and are answered with `control_response` on stdin.
 
 use crate::i18n::tr;
-use crate::workspace::{display_tool_name, mentions, now_ms, summarize_tool, tool_result_text, AgentKind, Body, Member, MemberStatus, Message, PermMode, PermState, TurnUsage, Workspace};
+use crate::workspace::{display_tool_name, mentions, now_ms, summarize_tool, tool_result_text, AgentKind, BgTask, Body, Member, MemberStatus, Message, PermMode, PermState, TurnUsage, Workspace};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
@@ -759,7 +759,7 @@ impl Hub {
         }
         let alias = self.check_alias(panel, &alias, None)?;
         let account = (account != crate::accounts::default_id(kind)).then_some(account);
-        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0 };
+        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, bg_tasks: Vec::new(), bg_lost: Vec::new() };
         self.with_ws(panel, |ws| ws.members.push(member.clone()));
         self.rt(panel, |r| r.roster_version += 1);
         self.emit(json!({ "t": "ws_member", "panel": panel, "member": member }));
@@ -1411,7 +1411,7 @@ impl Hub {
     }
 
     async fn interrupt_all(self: &Arc<Self>, panel: &str) {
-        let members: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.status != MemberStatus::Idle).map(|m| m.id.clone()).collect());
+        let members: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.status != MemberStatus::Idle || !m.bg_tasks.is_empty()).map(|m| m.id.clone()).collect());
         for member in members {
             self.interrupt(panel, &member).await;
         }
@@ -1419,7 +1419,7 @@ impl Hub {
 
     /// Stop one agent's turn; the others keep going.
     pub async fn stop_member(self: &Arc<Self>, panel: &str, member: &str) {
-        let Some(alias) = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member && m.status != MemberStatus::Idle).map(|m| m.alias.clone())) else {
+        let Some(alias) = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member && (m.status != MemberStatus::Idle || !m.bg_tasks.is_empty())).map(|m| m.alias.clone())) else {
             return;
         };
         self.rt(panel, |r| r.pending.remove(member));
@@ -1436,6 +1436,11 @@ impl Hub {
             Some(rpc) => rpc.interrupt(self, panel, &member).await,
             None => {
                 let _ = self.write(panel, &member, json!({ "type": "control_request", "request_id": mid(), "request": { "subtype": "interrupt" } })).await;
+                // Stopping it stops what it left running in the background too.
+                let tasks: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.bg_tasks.iter().map(|t| t.id.clone()).collect())).unwrap_or_default();
+                for id in tasks {
+                    let _ = self.write(panel, &member, json!({ "type": "control_request", "request_id": mid(), "request": { "subtype": "stop_task", "task_id": id } })).await;
+                }
             }
         }
         let (hub, panel, member) = (self.clone(), panel.to_string(), member.clone());
@@ -1522,9 +1527,8 @@ impl Hub {
 
     pub async fn shutdown(&self) {
         let keys: Vec<(String, String)> = self.procs.lock().unwrap().keys().cloned().collect();
-        for (p, m) in keys {
-            self.kill(&p, &m).await;
-        }
+        // All at once: each may take a few seconds to end its background work.
+        futures_util::future::join_all(keys.iter().map(|(p, m)| self.kill(p, m))).await;
         self.flush();
     }
 
@@ -1533,7 +1537,24 @@ impl Hub {
     async fn kill(&self, panel: &str, member: &str) {
         let proc = self.procs.lock().unwrap().remove(&(panel.to_string(), member.to_string()));
         if let Some(p) = proc {
-            let _ = p.child.lock().await.kill().await;
+            let mut child = p.child.lock().await;
+            // Asked first: Claude then ends the background commands it started. Killed outright,
+            // it leaves them running with no one to stop them (each is in a process group of its own).
+            #[cfg(unix)]
+            if let Some(pid) = child.id() {
+                unsafe {
+                    libc::kill(pid as i32, libc::SIGTERM);
+                }
+                if tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await.is_err() {
+                    let _ = child.kill().await;
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = child.kill().await;
+            drop(child);
+            if self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && !m.bg_tasks.is_empty())) {
+                self.update_member(panel, member, Member::lose_bg_tasks);
+            }
         }
         let stale: Vec<String> = self.perms.lock().unwrap().iter().filter(|(_, v)| v.panel == panel && v.member == member).map(|(k, _)| k.clone()).collect();
         for k in stale {
@@ -1765,6 +1786,12 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
                 return Err(e);
             }
         }
+        // Read now: starting it again just above may have ended some.
+        let lost = self.with_ws(panel, |ws| ws.members.iter().find(|x| x.id == m.id).map(|x| x.bg_lost.clone())).unwrap_or_default();
+        if !lost.is_empty() {
+            let list: Vec<String> = lost.iter().map(|t| format!("- {} ({})", t.description, t.kind)).collect();
+            text.insert_str(0, &format!("[Recursion] Your previous process ended while this background work was still running; it was stopped and will not report back:\n{}\n", list.join("\n")));
+        }
         self.update_member(panel, &m.id, |x| {
             x.status = MemberStatus::Thinking;
             x.seen = upto.max(m.seen);
@@ -1794,6 +1821,9 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
             });
             undo_seen();
         } else {
+            if !lost.is_empty() {
+                self.update_member(panel, &m.id, |x| x.bg_lost.clear());
+            }
             self.rt(panel, |r| r.held.insert(m.id.clone(), held));
             let turn = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone()).and_then(|rpc| rpc.turn_id.lock().unwrap().clone());
             self.turn_started(panel, &m.id, m.kind, upto.max(m.seen), turn);
@@ -1879,7 +1909,7 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
             });
         }
         tokio::spawn(async move {
-            let mut reader = ClaudeReader::new(hub.clone(), panel_s.clone(), member_s.clone(), cwd_s, base_cost);
+            let mut reader = ClaudeReader::new(hub.clone(), panel_s.clone(), member_s.clone(), generation, cwd_s, base_cost);
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Ok(v) = serde_json::from_str::<Value>(&line) {
@@ -1891,6 +1921,9 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
             if current == Some(generation) {
                 hub.procs.lock().unwrap().remove(&(panel_s.clone(), member_s.clone()));
                 hub.todo_release_all(&panel_s, &member_s);
+                if hub.with_ws(&panel_s, |ws| ws.members.iter().any(|m| m.id == member_s && !m.bg_tasks.is_empty())) {
+                    hub.update_member(&panel_s, &member_s, Member::lose_bg_tasks);
+                }
                 let was_busy = hub.with_ws(&panel_s, |ws| ws.members.iter().any(|m| m.id == member_s && m.status != MemberStatus::Idle));
                 let err = err_buf.lock().unwrap().trim().to_string();
                 let failed = status.is_some_and(|s| !s.success());
@@ -1922,6 +1955,8 @@ struct ClaudeReader {
     hub: Arc<Hub>,
     panel: String,
     member: String,
+    /// Its process's: once that process is gone, what it still says changes nothing.
+    generation: u64,
     cwd: String,
     base_cost: f64,
     /// `total_cost_usd` is cumulative for the process; this is its value at the last turn end.
@@ -1939,8 +1974,8 @@ struct ClaudeReader {
 }
 
 impl ClaudeReader {
-    fn new(hub: Arc<Hub>, panel: String, member: String, cwd: String, base_cost: f64) -> Self {
-        Self { hub, panel, member, cwd, base_cost, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
+    fn new(hub: Arc<Hub>, panel: String, member: String, generation: u64, cwd: String, base_cost: f64) -> Self {
+        Self { hub, panel, member, generation, cwd, base_cost, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
     }
 
     fn new_msg(&mut self, body: Body, streaming: bool) -> String {
@@ -1958,10 +1993,46 @@ impl ClaudeReader {
         m.id
     }
 
+    /// Its process is still the one running for this agent.
+    fn current(&self) -> bool {
+        self.hub.procs.lock().unwrap().get(&(self.panel.clone(), self.member.clone())).is_some_and(|p| p.generation == self.generation)
+    }
+
     fn handle(&mut self, v: Value) {
         let hub = self.hub.clone();
         let (panel, member) = (self.panel.clone(), self.member.clone());
-        match v["type"].as_str().unwrap_or("") {
+        let kind = v["type"].as_str().unwrap_or("");
+        // A turn it started itself: background work it left running finished and woke it. (Its
+        // subagents' messages, which carry the tool call they run under, don't start one.)
+        let own = v["parent_tool_use_id"].is_null();
+        if own && (matches!(kind, "assistant" | "stream_event") || (kind == "system" && v["subtype"] == "init")) && self.current() {
+            hub.update_member(&panel, &member, |m| {
+                if m.status == MemberStatus::Idle {
+                    m.status = MemberStatus::Thinking;
+                }
+            });
+        }
+        match kind {
+            // The whole list each time, [] once all is through: taken as it is, never counted up
+            // and down (a background subagent's own commands start and end at this level too).
+            "system" if v["subtype"] == "background_tasks_changed" => {
+                if !self.current() {
+                    return;
+                }
+                let tasks: Vec<BgTask> = v["tasks"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|t| {
+                                Some(BgTask { id: t["task_id"].as_str()?.to_string(), kind: t["task_type"].as_str().unwrap_or("").to_string(), description: t["description"].as_str().unwrap_or("").to_string() })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if hub.with_ws(&panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.bg_tasks != tasks)).unwrap_or(false) {
+                    hub.update_member(&panel, &member, |m| m.bg_tasks = tasks);
+                }
+            }
             "system" if v["subtype"] == "compact_boundary" => {
                 hub.history_compacted(&panel, &member);
                 let meta = &v["compact_metadata"];

@@ -123,6 +123,32 @@ pub struct Member {
     /// at the chat is a new one.
     #[serde(default)]
     pub replied: u64,
+    /// Claude's background work still running after its turn ended (its own
+    /// `background_tasks_changed` list): it wakes itself when one finishes, so it isn't done yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bg_tasks: Vec<BgTask>,
+    /// Background work its process took with it when it ended: told to it on its next turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bg_lost: Vec<BgTask>,
+}
+
+impl Member {
+    /// Its process ended: what still ran in the background ended with it.
+    pub fn lose_bg_tasks(&mut self) {
+        let lost = std::mem::take(&mut self.bg_tasks);
+        self.bg_lost.extend(lost);
+    }
+}
+
+/// One piece of Claude's background work: a command or a subagent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BgTask {
+    pub id: String,
+    /// Claude's `task_type`: `local_bash`, `local_agent`, …
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -865,8 +891,11 @@ impl Workspace {
                     }
                     w.next_seq = w.messages.len() as u64;
                 }
-                // Nothing is running right after a load.
-                w.members.iter_mut().for_each(|m| m.status = MemberStatus::Idle);
+                // Nothing is running right after a load: its processes, and their background work, are gone.
+                w.members.iter_mut().for_each(|m| {
+                    m.status = MemberStatus::Idle;
+                    m.lose_bg_tasks();
+                });
                 // The single list from before named lists.
                 if !w.todos.is_empty() && w.todo_lists.is_empty() {
                     let items = std::mem::take(&mut w.todos);
@@ -1137,7 +1166,7 @@ mod mention_tests {
     use super::*;
 
     fn m(id: &str, alias: &str) -> Member {
-        Member { id: id.into(), kind: AgentKind::Claude, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0 }
+        Member { id: id.into(), kind: AgentKind::Claude, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, bg_tasks: Vec::new(), bg_lost: Vec::new() }
     }
 
     #[test]
@@ -1201,7 +1230,7 @@ mod former_tests {
     #[test]
     fn departed_members_keep_their_names() {
         let mut ws = Workspace::default();
-        ws.members.push(Member { id: "a".into(), kind: AgentKind::Codex, alias: "codex".into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0 });
+        ws.members.push(Member { id: "a".into(), kind: AgentKind::Codex, alias: "codex".into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, bg_tasks: Vec::new(), bg_lost: Vec::new() });
         ws.former.insert("b".into(), FormerMember { alias: "claude".into(), kind: AgentKind::Claude });
         let n = ws.names();
         assert_eq!(n.get("a").map(String::as_str), Some("codex"));

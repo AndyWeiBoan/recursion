@@ -259,6 +259,15 @@ export interface Member {
   usage: Record<string, number>;
   context_used?: number;
   context_window?: number;
+  /** Claude's background work still running after its turn ended: it wakes itself when one finishes. */
+  bg_tasks?: BgTask[];
+}
+
+export interface BgTask {
+  id: string;
+  /** Claude's task_type: local_bash, local_agent, … */
+  kind: string;
+  description: string;
 }
 
 /** One login of a CLI (see accounts.rs). The default one of each kind is the CLI's own. */
