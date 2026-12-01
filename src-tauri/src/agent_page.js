@@ -7,7 +7,13 @@ const BLOCK = new Set(["P", "DIV", "SECTION", "ARTICLE", "MAIN", "HEADER", "FOOT
 const ROLES = new Set(["button", "link", "checkbox", "radio", "tab", "menuitem", "option", "switch", "combobox", "textbox"]);
 
 const info = () => ({ url: location.href, title: document.title });
-const byRef = (n) => document.querySelector(`[data-rc-ref="${Number(n)}"]`);
+// querySelectorAll that also looks inside open shadow roots, where a web component keeps its own buttons.
+function deepAll(sel, root = document) {
+  const found = [...root.querySelectorAll(sel)];
+  for (const el of root.querySelectorAll("*")) if (el.shadowRoot) found.push(...deepAll(sel, el.shadowRoot));
+  return found;
+}
+const byRef = (n) => deepAll(`[data-rc-ref="${Number(n)}"]`)[0] ?? null;
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 const label = (el) =>
   clip(
@@ -18,6 +24,8 @@ const label = (el) =>
   );
 
 function hidden(el) {
+  // No box of its own (a <slot>, by default): checkVisibility says no, but its children may show.
+  if (getComputedStyle(el).display === "contents") return false;
   if (el.checkVisibility) return !el.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true });
   const s = getComputedStyle(el);
   return s.display === "none" || s.visibility === "hidden";
@@ -59,7 +67,7 @@ function describe(el, n) {
 }
 
 function read() {
-  document.querySelectorAll("[data-rc-ref]").forEach((e) => e.removeAttribute("data-rc-ref"));
+  deepAll("[data-rc-ref]").forEach((e) => e.removeAttribute("data-rc-ref"));
   let n = 0;
   const out = [];
   const walk = (node) => {
@@ -84,7 +92,9 @@ function read() {
     if (tag === "LI") out.push("- ");
     if (tag === "IMG" && el.alt) out.push(`[image: ${clip(el.alt, 80)}]`);
     if (tag === "TD" || tag === "TH") out.push(" | ");
-    for (const c of el.shadowRoot ? el.shadowRoot.childNodes : el.childNodes) walk(c);
+    // A slot shows what the page put into it, not its fallback content.
+    const slotted = tag === "SLOT" ? el.assignedNodes({ flatten: true }) : [];
+    for (const c of el.shadowRoot ? el.shadowRoot.childNodes : slotted.length ? slotted : el.childNodes) walk(c);
     if (block) out.push("\n");
   };
   walk(document.body || document.documentElement);
