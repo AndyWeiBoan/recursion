@@ -6,7 +6,7 @@
 
 use crate::i18n::tr;
 use super::{group_prompt, msg, Hub, PendingPerm, Proc};
-use crate::workspace::{display_tool_name, AgentKind, summarize_tool, tool_result_text, Body, Member, MemberStatus, PermState, TurnUsage};
+use crate::workspace::{display_tool_name, AgentKind, summarize_tool, tool_result_text, BgTask, Body, Member, MemberStatus, PermState, TurnUsage};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -182,6 +182,17 @@ impl Hub {
                 }
                 // Fail any in-flight calls.
                 rpc.pending.lock().unwrap().clear();
+                // What it left running in the background ended with it.
+                for id in reader.bg.values() {
+                    hub.update_msg(&panel_s, id, |m| {
+                        if let Body::Tool { result: result @ None, .. } = &mut m.body {
+                            *result = Some(tr!("tool.ended"));
+                        }
+                    });
+                }
+                if !reader.bg.is_empty() {
+                    hub.update_member(&panel_s, &member_s, Member::lose_bg_tasks);
+                }
                 let status = child.lock().await.wait().await.ok();
                 let current = hub.procs.lock().unwrap().get(&(panel_s.clone(), member_s.clone())).map(|p| p.generation);
                 if current == Some(generation) {
@@ -281,6 +292,9 @@ struct Reader {
     rpc: Arc<Rpc>,
     /// Codex item id → our message id
     items: HashMap<String, String>,
+    /// Commands still running when their turn ended (Codex's background sessions): Codex reports
+    /// them done later, outside any turn.
+    bg: HashMap<String, String>,
     turn_text: String,
     turn_text_ids: Vec<String>,
     /// Sum of per-request usage (`tokenUsage.last`) since the turn started.
@@ -289,7 +303,7 @@ struct Reader {
 
 impl Reader {
     fn new(hub: Arc<Hub>, panel: String, member: String, cwd: String, rpc: Arc<Rpc>) -> Self {
-        Reader { hub, panel, member, cwd, rpc, items: HashMap::new(), turn_text: String::new(), turn_text_ids: Vec::new(), turn_usage: TurnUsage::default() }
+        Reader { hub, panel, member, cwd, rpc, items: HashMap::new(), bg: HashMap::new(), turn_text: String::new(), turn_text_ids: Vec::new(), turn_usage: TurnUsage::default() }
     }
 
     fn push(&mut self, item_id: &str, body: Body, streaming: bool) -> String {
@@ -407,7 +421,15 @@ impl Reader {
             "item/completed" => {
                 let item = &params["item"];
                 let item_id = item["id"].as_str().unwrap_or("");
-                let Some(id) = self.items.get(item_id).cloned() else { return };
+                let Some(id) = self.items.get(item_id).or_else(|| self.bg.get(item_id)).cloned() else { return };
+                if self.bg.remove(item_id).is_some() {
+                    let task = hub.with_ws(&panel, |ws| ws.members.iter().find(|m| m.id == member).and_then(|m| m.bg_tasks.iter().find(|t| t.id == item_id).cloned()));
+                    hub.update_member(&panel, &member, |m| m.bg_tasks.retain(|t| t.id != item_id));
+                    if let Some(task) = task {
+                        let failed = item["exitCode"].as_i64().is_some_and(|c| c != 0) || matches!(item["status"].as_str(), Some("failed" | "declined"));
+                        hub.bg_ended(&panel, &member, &task, failed);
+                    }
+                }
                 match item["type"].as_str().unwrap_or("") {
                     "agentMessage" => {
                         let full = item["text"].as_str().unwrap_or("").to_string();
@@ -527,6 +549,22 @@ impl Reader {
                     let text = turn["error"]["message"].as_str().unwrap_or("Codex turn failed").to_string();
                     hub.system(&panel, &member, text, true);
                 }
+                // A command still running goes on in the background; its card waits for the result.
+                let running: Vec<(String, String, String)> = self
+                    .items
+                    .iter()
+                    .filter_map(|(item, id)| {
+                        hub.with_ws(&panel, |ws| match ws.message_mut(id).map(|m| &m.body) {
+                            Some(Body::Tool { name, summary, result: None, .. }) if name == "Shell" => Some((item.clone(), id.clone(), summary.clone())),
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                if !running.is_empty() {
+                    let tasks: Vec<BgTask> = running.iter().map(|(item, _, summary)| BgTask { id: item.clone(), kind: "command".into(), description: summary.clone() }).collect();
+                    self.bg.extend(running.into_iter().map(|(item, id, _)| (item, id)));
+                    hub.update_member(&panel, &member, |m| m.bg_tasks.extend(tasks));
+                }
                 // Anything still marked streaming from this turn is done.
                 let open: Vec<String> = self.items.values().cloned().collect();
                 for id in open {
@@ -607,5 +645,28 @@ mod issue_regressions {
     #[tokio::test]
     async fn mcp_result_error_is_marked_error() {
         check_mcp_failure(json!({"content":[{"type":"text","text":"document not found"}],"isError":true}), Value::Null).await;
+    }
+
+    // Codex left `sleep 25` running in a background session and ended its turn; it reported the
+    // command done 23 seconds later, outside any turn. The card used to spin for good.
+    #[tokio::test]
+    async fn command_outliving_its_turn_gets_its_result() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"audit","alias":"audit","kind":"codex","status":"thinking"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        let mut reader = Reader::new(hub.clone(), panel.clone(), "audit".into(), "/tmp".into(), Arc::new(Rpc::new()));
+        reader.handle(json!({"method":"item/started","params":{"item":{"type":"commandExecution","id":"exec1","command":"/bin/bash -lc 'sleep 25; echo FINISHED'","status":"inProgress"}}})).await;
+        reader.handle(json!({"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}})).await;
+        let bg = hub.with_ws(&panel, |ws| ws.members[0].bg_tasks.clone());
+        assert_eq!(bg.len(), 1, "still running: background work");
+        assert_eq!(bg[0].id, "exec1");
+        reader.handle(json!({"method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec1","status":"completed","exitCode":0,"aggregatedOutput":"FINISHED\r\n"}}})).await;
+        assert!(hub.with_ws(&panel, |ws| ws.members[0].bg_tasks.is_empty()), "done: no background work left");
+        let said = hub.snapshot(&panel)["ws"]["messages"].as_array().unwrap().iter().any(|m| m["text"].as_str().is_some_and(|t| t.contains("@audit") && t.contains("sleep 25")));
+        assert!(said, "the chat says whose background work ended");
+        let state = hub.snapshot(&panel);
+        let row = state["ws"]["messages"].as_array().unwrap().iter().find(|m| m["name"] == "Shell").cloned().unwrap();
+        assert_eq!(row["result"], "FINISHED\r\n", "the card shows its result: {row}");
     }
 }

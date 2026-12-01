@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { accountName, requestAddAgent, requestChatSettings, send, useAccounts, useModels, useRoster } from "./client";
-import { Avatar, isRunning, modelLabel, shownStatus, STATUS_LABEL } from "./WorkspaceView";
+import { Avatar, bgList, inBackground, isRunning, modelLabel, shownStatus, STATUS_LABEL } from "./WorkspaceView";
 import { isHomePage, leaves, PERM_MODES, type Window as Win, type Doc, type Member, type Panel, type PanelKind, type Session, type State, type TermInfo } from "./types";
 import { Icon, type IconName } from "./icons";
 import { openAgentInfo } from "./AgentInfo";
@@ -55,7 +55,8 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
   const [editing, setEditing] = useState(false);
   const status = shownStatus(m);
   const busy = status !== "idle";
-  const running = isRunning(m);
+  const bg = inBackground(m);
+  const running = isRunning(m) && !bg;
   return (
     <div
       ref={row}
@@ -68,27 +69,21 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
         const item = e.currentTarget;
         startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-agent")], onDrop: (to) => send({ t: "ws_move_agent", panel, member: m.id, to }) });
       }}
-      title={STATUS_LABEL[status]}
+      title={bg ? bgList(m) : STATUS_LABEL[status]}
     >
-      <Avatar m={m} size={16} running={running} />
+      <Avatar m={m} size={16} running={running} bg={bg} title={bg ? bgList(m) : undefined} />
       <span className="tree-agent-main">
         <span className="tree-agent-name">
           {editing ? (
             <InlineEdit value={m.alias} prefix="@" onSave={(alias) => send({ t: "ws_rename_agent", panel, member: m.id, alias })} onDone={() => setEditing(false)} />
           ) : (
-            <b onDoubleClick={(e) => (e.stopPropagation(), setEditing(true))} title={t("common.doubleClickRename")}>
+            <b onDoubleClick={(e) => (e.stopPropagation(), setEditing(true))} title={bg ? `${bgList(m)}\n\n${t("common.doubleClickRename")}` : t("common.doubleClickRename")}>
               @{m.alias}
             </b>
           )}
-          {/* Working: its badge blinks and three dots light in turn; the line stays as when idle.
-              Waiting for the human says so: nothing moves then. */}
-          {!editing && running && (
-            <span className="dots tree-dots" aria-hidden="true">
-              <i>.</i>
-              <i>.</i>
-              <i>.</i>
-            </span>
-          )}
+          {/* Working: its badge blinks. Between turns with background work running: a still ring,
+              and how many. Waiting for the human says so: nothing moves then. */}
+          {!editing && bg && <span className="bg-tag" title={bgList(m)}>{t("status.bgN", { n: m.bg_tasks!.length })}</span>}
           {!editing &&
             (m.status === "waiting_permission" ? (
               <span className="tree-agent-waiting" title={m.waiting_for ?? undefined}>

@@ -322,13 +322,21 @@ export function modelLabel(m: Member) {
 
 /** An agent: its maker's mark (Claude's, or OpenAI's for Codex). Its @name says which one. */
 /** `running`: it is working on this (its badge wears a ring; see BrandMark). */
-export function Avatar({ m, size = 26, running = false }: { m?: Member; size?: number; running?: boolean }) {
-  return <span className="avatar" style={{ width: size, height: size }}>{m ? <BrandMark kind={m.kind} size={size} running={running} /> : "?"}</span>;
+/** `running` blinks it in the sidebar (a ring elsewhere); `bg`, a ring that stays still: its turn is
+ *  over, background work it started still runs. */
+export function Avatar({ m, size = 26, running = false, bg = false, title }: { m?: Member; size?: number; running?: boolean; bg?: boolean; title?: string }) {
+  return <span className="avatar" style={{ width: size, height: size }} title={title}>{m ? <BrandMark kind={m.kind} size={size} running={running} className={bg ? "bg" : undefined} /> : "?"}</span>;
 }
 
 /** Its status as shown: between turns with background work still running, it isn't done, so it
  *  shows as at work (it wakes itself when that work finishes). */
 export const shownStatus = (m: Member): Member["status"] => (m.status === "idle" && m.bg_tasks?.length ? "thinking" : m.status);
+
+/** Between turns, with background work it started still running. */
+export const inBackground = (m?: Member) => !!m && m.status === "idle" && !!m.bg_tasks?.length;
+
+/** What its background work is, one line each, for a tooltip. */
+export const bgList = (m: Member) => [tr("status.background"), ...(m.bg_tasks ?? []).map((b) => `· ${b.description || b.kind}`)].join("\n");
 
 /** Working: answering, starting up or compacting (not waiting for the human, not idle). */
 export const isRunning = (m?: Member) => {
@@ -733,20 +741,31 @@ function BusyLine({ busy }: { busy: Member[] }) {
     <div className="ws-busy-row">
       <span className="ws-busy-faces">
         {busy.map((b) => (
-          <Avatar key={b.id} m={b} size={18} />
+          <Avatar key={b.id} m={b} size={18} bg={inBackground(b)} />
         ))}
       </span>
       <span className="ws-busy">
-        {[...new Set(busy.map(shownStatus))].map((st, i) => (
+        {[...new Set(busy.filter((b) => !inBackground(b)).map(shownStatus))].map((st, i) => (
           <span key={st}>
             {i > 0 && " · "}
             {busy
-              .filter((b) => shownStatus(b) === st)
+              .filter((b) => !inBackground(b) && shownStatus(b) === st)
               .map((b) => `@${b.alias}`)
               .join(tr("common.listSep"))}{" "}
             {STATUS_LABEL[st]}…
           </span>
         ))}
+        {/* Background work is one group like the others; what each runs is in its tooltip. */}
+        {busy.some(inBackground) && (
+          <span title={busy.filter(inBackground).map((b) => `@${b.alias}\n${(b.bg_tasks ?? []).map((t) => `· ${t.description || t.kind}`).join("\n")}`).join("\n\n")}>
+            {busy.some((o) => !inBackground(o)) && " · "}
+            {busy
+              .filter(inBackground)
+              .map((b) => `@${b.alias}`)
+              .join(tr("common.listSep"))}{" "}
+            {tr("status.background")}…
+          </span>
+        )}
       </span>
       <span className="dim">{tr("chat.escStops")}</span>
     </div>

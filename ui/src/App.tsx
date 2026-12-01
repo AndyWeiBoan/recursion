@@ -156,7 +156,7 @@ export default function App() {
   useEffect(restoreZoom, []);
   useEffect(() => void listenZoomKeys(zoomBrowser), []);
   useEffect(() => void listenForDrops(), []);
-  // Nothing moves while the app is out of sight (see .brand and .dots in styles.css).
+  // Nothing moves while the app is out of sight (see .brand in styles.css).
   useEffect(() => {
     const hidden = () => document.body.classList.toggle("page-hidden", document.hidden);
     hidden();

@@ -755,6 +755,14 @@ impl Hub {
         }
     }
 
+    /// A line in the chat when background work ends: Codex won't say so itself until it's spoken to.
+    fn bg_ended(&self, panel: &str, member: &str, task: &BgTask, failed: bool) {
+        let Some(alias) = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.alias.clone())) else { return };
+        let what: String = if task.description.is_empty() { task.kind.clone() } else { task.description.chars().take(80).collect() };
+        let text = if failed { tr!("agent.bgFailed", alias = alias, what = what) } else { tr!("agent.bgDone", alias = alias, what = what) };
+        self.system(panel, member, text, false);
+    }
+
     fn system(&self, panel: &str, from: &str, text: impl Into<String>, error: bool) {
         let text = text.into();
         // A login problem gets a card with a way out instead of a bare error, and the account is
@@ -2078,8 +2086,13 @@ impl ClaudeReader {
                             .collect()
                     })
                     .unwrap_or_default();
-                if hub.with_ws(&panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.bg_tasks != tasks)).unwrap_or(false) {
+                let before = hub.with_ws(&panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.bg_tasks.clone())).unwrap_or_default();
+                if before != tasks {
+                    let ended: Vec<BgTask> = before.into_iter().filter(|b| !tasks.iter().any(|t| t.id == b.id)).collect();
                     hub.update_member(&panel, &member, |m| m.bg_tasks = tasks);
+                    for t in &ended {
+                        hub.bg_ended(&panel, &member, t, false);
+                    }
                 }
             }
             "system" if v["subtype"] == "compact_boundary" => {

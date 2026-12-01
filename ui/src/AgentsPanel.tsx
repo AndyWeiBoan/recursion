@@ -10,7 +10,7 @@ import { Collapse } from "./Collapse";
 import { Icon } from "./icons";
 import { markSeen, seenBaseline, useSeen } from "./seen";
 import type { Chat, Member, State } from "./types";
-import { Avatar, isRunning, shownStatus } from "./WorkspaceView";
+import { Avatar, bgList, inBackground, isRunning, shownStatus } from "./WorkspaceView";
 
 type Entry = { m: Member; panel: string; where: string };
 
@@ -51,14 +51,16 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
   };
   const row = (e: Entry, kind: "wait" | "run" | "idle") => {
     const fresh = kind === "idle" && (e.m.replied ?? 0) > (seen[e.panel] ?? Infinity);
+    const bg = inBackground(e.m);
     return (
-      <button key={`${e.panel}/${e.m.id}`} className="agents-row" onClick={() => go(e)} title={`@${e.m.alias} · ${e.where}`}>
-        <Avatar m={e.m} size={16} />
+      <button key={`${e.panel}/${e.m.id}`} className="agents-row" onClick={() => go(e)} title={bg ? `@${e.m.alias} · ${e.where}\n\n${bgList(e.m)}` : `@${e.m.alias} · ${e.where}`}>
+        <Avatar m={e.m} size={16} bg={bg} />
         <span className="agents-who">
           <b>@{e.m.alias}</b>
           <span>{kind === "wait" && e.m.waiting_for ? `${e.where} · ${e.m.waiting_for}` : e.where}</span>
         </span>
         {kind === "wait" && <span className="agents-tag wait">{t("agents.approve")}</span>}
+        {bg && <span className="bg-tag">{t("status.bgN", { n: e.m.bg_tasks!.length })}</span>}
         {fresh && <span className="agents-dot" title={t("agents.new")} />}
       </button>
     );
