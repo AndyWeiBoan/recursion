@@ -143,8 +143,9 @@ struct Runtime {
     roster_seen: HashMap<String, u64>,
     /// member → id of the first message of its turn in progress.
     turn_first: HashMap<String, String>,
-    /// member → when its turn in progress was handed to it (ms).
-    turn_start: HashMap<String, u64>,
+    /// member → when its turn in progress was handed to it (ms), and the `seq` of the human
+    /// message it had last been given then.
+    turn_start: HashMap<String, (u64, Option<u64>)>,
     /// Bumped when the chat's rules change; each member gets them again once (see `deliver`).
     rules_version: u64,
     rules_seen: HashMap<String, u64>,
@@ -441,8 +442,8 @@ impl Hub {
     }
 
     /// A chat's agents and messages as they are now, for the usage Dashboard.
-    pub fn chat_data(&self, panel: &str) -> (Vec<Member>, Vec<Message>) {
-        self.with_ws(panel, |ws| (ws.members.clone(), ws.messages.clone()))
+    pub fn chat_data(&self, panel: &str) -> (Vec<Member>, Vec<Message>, Vec<crate::workspace::Spent>) {
+        self.with_ws(panel, |ws| (ws.members.clone(), ws.messages.clone(), ws.spent.clone()))
     }
 
     /// Each chat's last words, newest chat first, for Home's Welcome: when, who, the start of
@@ -467,14 +468,18 @@ impl Hub {
 
     /// Close an agent's turn: record what it cost on the turn's first message.
     fn finish_turn(&self, panel: &str, member: &str, usage: Option<TurnUsage>) {
-        let (first, started) = self.rt(panel, |r| (r.turn_first.remove(member), r.turn_start.remove(member)));
+        let (first, start) = self.rt(panel, |r| (r.turn_first.remove(member), r.turn_start.remove(member)));
         if let (Some(id), Some(mut u)) = (first, usage) {
-            u.started = started;
+            u.started = start.map(|s| s.0);
+            u.trigger = start.and_then(|s| s.1);
             u.ended = Some(crate::workspace::now_ms());
-            let ctx = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| (m.context_used, m.context_window)));
-            if let Some((used, window)) = ctx.filter(|c| c.0 > 0) {
-                u.context_used = Some(used);
-                u.context_window = (window > 0).then_some(window);
+            let me = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| (m.context_used, m.context_window, m.running_model.clone().or(m.model.clone()))));
+            if let Some((used, window, model)) = me {
+                if used > 0 {
+                    u.context_used = Some(used);
+                    u.context_window = (window > 0).then_some(window);
+                }
+                u.model = model;
             }
             self.update_msg(panel, &id, |m| m.usage = Some(u));
         }
@@ -1858,9 +1863,12 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
             if !lost.is_empty() {
                 self.update_member(panel, &m.id, |x| x.bg_lost.clear());
             }
+            // The question this turn answers: the newest human message it has been given.
+            let given = upto.max(m.seen);
+            let trigger = self.with_ws(panel, |ws| ws.messages.iter().rev().find(|x| x.from == "you" && x.seq <= given && matches!(x.body, Body::Text { .. })).map(|x| x.seq));
             self.rt(panel, |r| {
                 r.held.insert(m.id.clone(), held);
-                r.turn_start.insert(m.id.clone(), crate::workspace::now_ms());
+                r.turn_start.insert(m.id.clone(), (crate::workspace::now_ms(), trigger));
             });
             let turn = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone()).and_then(|rpc| rpc.turn_id.lock().unwrap().clone());
             self.turn_started(panel, &m.id, m.kind, upto.max(m.seen), turn);

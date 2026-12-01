@@ -32,10 +32,16 @@ function load(): { days: number; session: string | null } {
   }
 }
 
-/** Open a chat, and (when given) bring one of its messages into view. */
+/** Open a chat, and (when given) bring one of its messages into view once it is on screen. */
 function goTo(panel: string, msg?: string) {
   send({ t: "panel_focus", panel });
-  if (msg) setTimeout(() => showInChat(msg), 400);
+  if (!msg) return;
+  const until = Date.now() + 5000;
+  const look = () => {
+    if (document.querySelector(`[data-msg="${CSS.escape(msg)}"]`)) return showInChat(msg);
+    if (Date.now() < until) setTimeout(look, 100);
+  };
+  look();
 }
 
 export function DashboardView() {
@@ -205,7 +211,7 @@ function Report({ r }: { r: UsageReport }) {
             <tbody>
               {r.models.map((m) => (
                 <tr key={m.model}>
-                  <td className="mono">{m.model}</td>
+                  <td className={m.model ? "mono" : "dim"} title={m.model ? undefined : t("dash.unknownModel.hint")}>{m.model || t("dash.unknownModel")}</td>
                   <td className="n">{m.turns}</td>
                   <td className="n">{tokens(m.avg_in)}</td>
                   <td className="n">{tokens(m.avg_out)}</td>

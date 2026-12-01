@@ -322,6 +322,22 @@ pub struct TurnUsage {
     pub context_used: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// The `seq` of the human message the agent had last been given when the turn began: the
+    /// question the turn answers, even when its first words come after the next question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<u64>,
+    /// The model it ran on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// A turn whose messages a rewind took away: what it used stays counted (see usage.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Spent {
+    pub ts: u64,
+    /// The member's id.
+    pub from: String,
+    pub usage: TurnUsage,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -366,6 +382,9 @@ pub struct Workspace {
     /// to go back to (Claude: the message to resume at; Codex: the first turn to drop).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub rewinds: std::collections::BTreeMap<String, String>,
+    /// Turns a rewind took out of the chat, kept for the usage they cost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spent: Vec<Spent>,
 }
 
 /// One turn of an agent.

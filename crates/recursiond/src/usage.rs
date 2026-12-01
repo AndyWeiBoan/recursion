@@ -3,7 +3,7 @@
 //! agent turn's usage is on its first message (`Message::usage`), and a turn belongs to the
 //! human message it followed, relays between agents included.
 
-use crate::workspace::{AgentKind, Body, Member, Message};
+use crate::workspace::{AgentKind, Body, Member, Message, Spent, TurnUsage};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -17,6 +17,8 @@ pub struct Chat {
     pub open: bool,
     pub members: Vec<Member>,
     pub messages: Vec<Message>,
+    /// Turns a rewind took out of the chat: still counted, tied to no question.
+    pub spent: Vec<Spent>,
 }
 
 /// A prompt cache's life: after this long without a turn, an agent's next turn reads it all again.
@@ -154,14 +156,12 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
             }
         }
         // How long turns took, by model: from the turns that say when they started and ended.
-        for m in c.messages.iter().filter(|m| m.ts >= since) {
-            if let Some(u) = &m.usage {
-                if let (Some(s), Some(e)) = (u.started, u.ended) {
-                    let model = model_of(members.get(m.from.as_str()).copied());
-                    let x = by_model.entry(model).or_default();
-                    x.1 += e.saturating_sub(s);
-                    x.2 += 1;
-                }
+        let usages = c.messages.iter().filter_map(|m| m.usage.as_ref().map(|u| (m.ts, u))).chain(c.spent.iter().map(|s| (s.ts, &s.usage)));
+        for (_, u) in usages.filter(|(ts, _)| *ts >= since) {
+            if let (Some(s), Some(e)) = (u.started, u.ended) {
+                let x = by_model.entry(model_of(u)).or_default();
+                x.1 += e.saturating_sub(s);
+                x.2 += 1;
             }
         }
         // Each human message in the span: what its turns came to.
@@ -250,40 +250,45 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
     })
 }
 
-fn model_of(m: Option<&Member>) -> String {
-    m.and_then(|m| m.running_model.clone().or(m.model.clone())).unwrap_or_else(|| "default".into())
+/// The model a turn ran on; "" for turns from before it was kept (not guessed from the agent's
+/// model now, which may have changed since).
+fn model_of(u: &TurnUsage) -> String {
+    u.model.clone().unwrap_or_default()
 }
 
-/// The chat's agent turns: each with the human message it followed, whether another agent's
-/// message started it (an agent's first turn after a human message addressed to it answers the
-/// human; any other turn before the next one was set off by another agent), whether its cache had gone cold, and how many tools it called.
+/// The chat's agent turns, each with the question it answers: the human message it was given
+/// last when it began (kept since this was recorded; for older turns, the human message before
+/// its first words). An agent's first turn for a question addressed to it answers the human; its
+/// other turns for that question were set off by another agent (a relay). Turns a rewind took
+/// out come last, tied to no question.
 fn turns_of(c: &Chat, members: &HashMap<&str, &Member>) -> Vec<Turn> {
+    let by_seq: HashMap<u64, usize> = c.messages.iter().enumerate().filter(|(_, m)| m.from == "you" && matches!(m.body, Body::Text { .. })).map(|(i, m)| (m.seq, i)).collect();
     let mut out = vec![];
     let mut human: Option<usize> = None;
-    // Agents the last human message was for (None: everyone), and those that answered it.
-    let mut addressed: Option<HashSet<&str>> = None;
-    let mut answered: HashSet<&str> = HashSet::new();
+    let mut answered: HashMap<usize, HashSet<&str>> = HashMap::new();
     // member → when its last turn ended (or started, for older turns).
     let mut last_turn: HashMap<&str, u64> = HashMap::new();
     // member → index in `out` of its turn in progress, to count its tools.
     let mut open: HashMap<&str, usize> = HashMap::new();
+    let full = |u: &TurnUsage| matches!((u.context_used, u.context_window), (Some(a), Some(b)) if b > 0 && a as f64 / b as f64 > 0.8);
     for (i, m) in c.messages.iter().enumerate() {
         if m.from == "you" {
             if matches!(m.body, Body::Text { .. }) {
                 human = Some(i);
-                addressed = (!m.to.is_empty()).then(|| m.to.iter().map(String::as_str).collect());
-                answered.clear();
             }
             continue;
         }
         if let Some(u) = &m.usage {
             let at = u.started.unwrap_or(m.ts);
             let cold = last_turn.get(m.from.as_str()).is_some_and(|&t| at.saturating_sub(t) > CACHE_TTL_MS) && u.input > 0 && (u.cached as f64) < u.input as f64 * 0.3;
-            let full = matches!((u.context_used, u.context_window), (Some(a), Some(b)) if b > 0 && a as f64 / b as f64 > 0.8);
-            let asked = addressed.as_ref().is_none_or(|a| a.contains(m.from.as_str()));
-            let relay = human.is_some() && !(asked && answered.insert(m.from.as_str()));
+            let trigger = u.trigger.and_then(|s| by_seq.get(&s).copied()).or(human);
+            let relay = trigger.is_some_and(|h| {
+                let q = &c.messages[h];
+                let asked = q.to.is_empty() || q.to.contains(&m.from);
+                !(asked && answered.entry(h).or_default().insert(m.from.as_str()))
+            });
             let member = members.get(m.from.as_str()).copied();
-            out.push(Turn { at, kind: member.map(|x| x.kind), model: model_of(member), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger: human, relay, cold, full, tools: 0 });
+            out.push(Turn { at, kind: member.map(|x| x.kind), model: model_of(u), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger, relay, cold, full: full(u), tools: 0 });
             open.insert(m.from.as_str(), out.len() - 1);
             last_turn.insert(m.from.as_str(), u.ended.unwrap_or(at));
         }
@@ -292,6 +297,11 @@ fn turns_of(c: &Chat, members: &HashMap<&str, &Member>) -> Vec<Turn> {
                 out[t].tools += 1;
             }
         }
+    }
+    for s in &c.spent {
+        let u = &s.usage;
+        let member = members.get(s.from.as_str()).copied();
+        out.push(Turn { at: u.started.unwrap_or(s.ts), kind: member.map(|x| x.kind), model: model_of(u), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger: None, relay: false, cold: false, full: full(u), tools: 0 });
     }
     out
 }
@@ -306,7 +316,7 @@ mod tests {
     }
 
     fn text(from: &str, ts: u64, to: &[&str], usage: Option<TurnUsage>) -> Message {
-        let mut m: Message = serde_json::from_value(json!({ "id": format!("{from}{ts}"), "ts": ts, "from": from, "kind": "text", "text": "hello there" })).unwrap();
+        let mut m: Message = serde_json::from_value(json!({ "id": format!("{from}{ts}"), "ts": ts, "seq": ts, "from": from, "kind": "text", "text": "hello there" })).unwrap();
         m.to = to.iter().map(|s| s.to_string()).collect();
         m.usage = usage;
         m
@@ -321,7 +331,7 @@ mod tests {
     }
 
     fn chat(messages: Vec<Message>) -> Chat {
-        Chat { panel: "p".into(), title: "t".into(), place: "proj".into(), session: "s".into(), open: true, members: vec![member("a", AgentKind::Claude), member("b", AgentKind::Codex)], messages }
+        Chat { panel: "p".into(), title: "t".into(), place: "proj".into(), session: "s".into(), open: true, members: vec![member("a", AgentKind::Claude), member("b", AgentKind::Codex)], messages, spent: vec![] }
     }
 
     const NOW: u64 = 100 * DAY_MS;
@@ -379,5 +389,37 @@ mod tests {
         assert_eq!(r["series"].as_array().unwrap().len(), 8);
         let r = report(&[chat(vec![])], NOW, 7, 0, Some("other"));
         assert_eq!(r["total"]["tokens"], 0);
+    }
+
+    #[test]
+    fn a_late_answer_counts_for_the_question_it_was_given() {
+        let t = NOW - HOUR_MS;
+        let mut late = used(5000, 0, 10, None).unwrap();
+        late.trigger = Some(t); // given the first question
+        let c = chat(vec![
+            text("you", t, &["a"], None),
+            text("you", t + 500, &["b"], None),
+            // a's first words come after the second question.
+            text("a", t + 1000, &[], Some(late)),
+        ]);
+        let r = report(&[c], NOW, 7, 0, None);
+        let first = r["top"].as_array().unwrap().iter().find(|x| x["msg"] == format!("you{t}")).unwrap();
+        assert_eq!(first["tokens"], 5010);
+        assert!(first["why"].as_array().unwrap().is_empty(), "a direct answer, not a relay");
+    }
+
+    #[test]
+    fn rewound_turns_still_count_and_models_are_as_they_ran() {
+        let t = NOW - HOUR_MS;
+        let mut u = used(100, 0, 0, None).unwrap();
+        u.model = Some("opus".into());
+        let mut c = chat(vec![text("you", t, &[], None), text("a", t + 1, &[], Some(u.clone()))]);
+        c.spent = vec![Spent { ts: t - 10, from: "a".into(), usage: TurnUsage { model: Some("sonnet".into()), ..used(50, 0, 0, None).unwrap() } }];
+        // An older turn, from before the model was kept.
+        c.messages.push(text("b", t + 2, &[], used(7, 0, 0, None)));
+        let r = report(&[c], NOW, 7, 0, None);
+        assert_eq!(r["total"]["tokens"], 157);
+        let models: Vec<&str> = r["models"].as_array().unwrap().iter().map(|m| m["model"].as_str().unwrap()).collect();
+        assert_eq!(models, ["", "opus", "sonnet"]);
     }
 }

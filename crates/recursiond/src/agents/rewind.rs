@@ -36,6 +36,7 @@ impl Hub {
             r.queue.clear();
             r.held.clear();
             r.turn_first.clear();
+            r.turn_start.clear();
             r.send_gen += 1;
         });
         self.emit_round(panel);
@@ -46,7 +47,12 @@ impl Hub {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         let seq = seq_of().ok_or_else(|| tr!("chat.err.rewindGone"))?;
-        let gone: Vec<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| m.seq >= seq).map(|m| m.id.clone()).collect());
+        // What the turns taken away used stays counted (the usage Dashboard).
+        let gone: Vec<String> = self.with_ws(panel, |ws| {
+            let spent: Vec<crate::workspace::Spent> = ws.messages.iter().filter(|m| m.seq >= seq).filter_map(|m| m.usage.clone().map(|usage| crate::workspace::Spent { ts: m.ts, from: m.from.clone(), usage })).collect();
+            ws.spent.extend(spent);
+            ws.messages.iter().filter(|m| m.seq >= seq).map(|m| m.id.clone()).collect()
+        });
         self.remove_msgs(panel, &gone);
         let members = self.with_ws(panel, |ws| ws.members.clone());
         for m in members {

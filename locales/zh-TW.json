@@ -1043,5 +1043,7 @@
   "dash.why.context": "上下文",
   "dash.why.context.hint": "agent 的上下文超過 80%：每回合都要重送全部",
   "dash.why.tools": "工具",
-  "dash.why.tools.hint": "工具呼叫很多（讀檔、搜尋），結果都進了上下文"
+  "dash.why.tools.hint": "工具呼叫很多（讀檔、搜尋），結果都進了上下文",
+  "dash.unknownModel": "未知",
+  "dash.unknownModel.hint": "還沒開始記錄每回合用的模型之前的回合"
 }

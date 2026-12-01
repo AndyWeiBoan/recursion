@@ -1060,5 +1060,7 @@
   "dash.why.context": "context",
   "dash.why.context.hint": "An agent's context was over 80% full: every turn sends all of it again",
   "dash.why.tools": "tools",
-  "dash.why.tools.hint": "Many tool calls (reading files, searching), whose results go into the context"
+  "dash.why.tools.hint": "Many tool calls (reading files, searching), whose results go into the context",
+  "dash.unknownModel": "unknown",
+  "dash.unknownModel.hint": "Turns from before the model each turn ran on was kept"
 }
