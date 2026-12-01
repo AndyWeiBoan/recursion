@@ -92,6 +92,16 @@ export async function connect() {
           lastError = m.msg;
           console.warn("recursiond:", m.msg);
           toast(m.msg);
+          home = { ...home, sending: false };
+          homeSubs.forEach((f) => f());
+          break;
+        case "home_chat":
+          home = { ...home, sending: false, sent: home.sent + 1 };
+          homeSubs.forEach((f) => f());
+          break;
+        case "recent_chats":
+          home = { ...home, recent: m.chats };
+          homeSubs.forEach((f) => f());
           break;
         case "ws_thread":
           wsUpdate(m.panel, (w) => {
@@ -265,6 +275,30 @@ export async function connect() {
     set({ status: "error", error: String(err instanceof Error ? err.message : err) });
     setTimeout(connect, Math.min(6000, 500 * 2 ** retry++));
   }
+}
+
+/** A chat last talked in, for Home's Welcome. `who`: the agent's alias, "" for the human. */
+export interface RecentChat {
+  panel: string;
+  ts: number;
+  who: string;
+  text: string;
+  members: { kind: AgentKind; alias: string }[];
+}
+/** Home's Welcome: a question on its way (until the chat is made, or it failed), how many
+ * went through, and the chats last talked in. */
+let home: { sending: boolean; sent: number; recent: RecentChat[] | null } = { sending: false, sent: 0, recent: null };
+const homeSubs = new Set<() => void>();
+export function askFromHome(text: string, agents: { kind: AgentKind; alias: string; account?: string | null }[]) {
+  home = { ...home, sending: true };
+  homeSubs.forEach((f) => f());
+  send({ t: "home_chat", text, agents });
+}
+export function useHome() {
+  return useSyncExternalStore(
+    (f) => (homeSubs.add(f), () => homeSubs.delete(f)),
+    () => home,
+  );
 }
 
 export function send(cmd: Cmd) {

@@ -1,0 +1,215 @@
+// Home's own pages. Welcome: ask something (each question starts a chat of its own in Home),
+// go back to a recent chat, open a project, see what this version brought. Dashboard: the usage
+// across every project (its numbers come in a later change; for now it says so).
+import { useEffect, useMemo, useRef, useState } from "react";
+import { t } from "./i18n";
+import { askFromHome, send, useAccounts, useHome, useSnapshot } from "./client";
+import { BrandMark, Icon } from "./icons";
+import { openSettings } from "./Settings";
+import { WHATS_NEW, newsSeen, useNews } from "./whatsNew";
+import { openProject } from "./openProject";
+import { leaves, type Account, type AgentKind } from "./types";
+
+const PICKS_KEY = "recursion.welcomeOff";
+
+/** Accounts left out of the next question (ticked off on the Welcome page), per computer. */
+function loadOff(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(PICKS_KEY) ?? "[]"));
+  } catch {
+    return new Set();
+  }
+}
+
+/** One agent per logged-in account: "claude", "codex", "claude2" for a second Claude account… */
+function agentsOf(accounts: Account[]) {
+  const n: Record<string, number> = {};
+  return accounts
+    .filter((a) => a.logged_in && (a.kind === "claude" || a.kind === "codex"))
+    .map((a) => {
+      n[a.kind] = (n[a.kind] ?? 0) + 1;
+      return { account: a, kind: a.kind as AgentKind, alias: n[a.kind] === 1 ? a.kind : `${a.kind}${n[a.kind]}` };
+    });
+}
+
+function ago(ms: number) {
+  const m = Math.floor((Date.now() - ms) / 60000);
+  if (m < 1) return t("time.justNow");
+  if (m < 60) return t("time.minAgo", { n: m });
+  const h = Math.floor(m / 60);
+  return h < 24 ? t("time.hourAgo", { n: h }) : t("time.dayAgo", { n: Math.floor(h / 24) });
+}
+
+export function WelcomeView({ focused }: { focused: boolean }) {
+  const accounts = useAccounts();
+  const agents = useMemo(() => agentsOf(accounts), [accounts]);
+  const [off, setOff] = useState(loadOff);
+  const picked = agents.filter((a) => !off.has(a.account.id));
+  const [text, setText] = useState("");
+  const { sending, sent, recent } = useHome();
+  const { state } = useSnapshot();
+  const box = useRef<HTMLTextAreaElement>(null);
+  const news = useNews();
+  // Seen once it has been on screen: the "new" goes away the next time.
+  useEffect(() => {
+    if (!news) return;
+    const id = setTimeout(newsSeen, 4000);
+    return () => clearTimeout(id);
+  }, [news]);
+  // The chats last talked in: asked for again when chats come and go.
+  const chatsKey = state ? Object.values(state.panels).filter((p) => p.kind === "workspace").map((p) => p.id).sort().join(",") : "";
+  useEffect(() => {
+    send({ t: "recent_chats" });
+  }, [chatsKey]);
+  // Went through: the box is cleared for the next one. A failure leaves the question there.
+  const lastSent = useRef(sent);
+  useEffect(() => {
+    if (sent !== lastSent.current) setText("");
+    lastSent.current = sent;
+  }, [sent]);
+  useEffect(() => {
+    if (focused) box.current?.focus();
+  }, [focused]);
+
+  const toggle = (id: string) =>
+    setOff((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      try {
+        localStorage.setItem(PICKS_KEY, JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
+  const to = !picked.length ? t("welcome.pickOne") : picked.length === agents.length ? t("welcome.everyone", { n: picked.length }) : picked.map((a) => `@${a.alias}`).join(" ");
+  const ready = !!text.trim() && picked.length > 0 && !sending;
+  const ask = () => ready && askFromHome(text.trim(), picked.map((a) => ({ kind: a.kind, alias: a.alias, account: a.account.id })));
+  const where = (panel: string) => {
+    const s = state?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(panel)));
+    return s ? (s.home ? "Home" : s.name) : "";
+  };
+  const examples = [t("welcome.example1"), t("welcome.example2"), t("welcome.example3")];
+
+  return (
+    <div className="welcome">
+      <div className="welcome-inner">
+        <h1>{t("welcome.title")}</h1>
+        <p className="welcome-sub">{t("welcome.sub")}</p>
+        <div className={`welcome-box${sending ? " busy" : ""}`}>
+          <textarea
+            ref={box}
+            value={text}
+            rows={2}
+            placeholder={t("welcome.placeholder")}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return; // IME still composing
+              if (e.key === "Enter" && !e.shiftKey) (e.preventDefault(), ask());
+            }}
+          />
+          <div className="welcome-box-bar">
+            <span className={`welcome-to${picked.length ? "" : " none"}`}>
+              <span className="welcome-faces">
+                {picked.map((a) => (
+                  <BrandMark key={a.account.id} kind={a.kind as "claude" | "codex"} size={16} />
+                ))}
+              </span>
+              {to}
+            </span>
+            <button className="welcome-send" disabled={!ready} onClick={ask} title={t("welcome.send")} aria-label={t("welcome.send")}>
+              <Icon name={sending ? "busy" : "up"} size={15} />
+            </button>
+          </div>
+        </div>
+        {agents.length ? (
+          <div className="welcome-agents">
+            {agents.map((a) => {
+              const on = !off.has(a.account.id);
+              const used = a.account.usage.five_hour;
+              return (
+                <button key={a.account.id} className={`welcome-agent${on ? " on" : ""}`} aria-pressed={on} onClick={() => toggle(a.account.id)} title={a.account.email ?? a.account.name}>
+                  <BrandMark kind={a.kind as "claude" | "codex"} size={18} />
+                  <span>@{a.alias}</span>
+                  {a.account.name && <span className="dim">{a.account.name}</span>}
+                  {used !== undefined && (
+                    <span className="welcome-meter" title={t("usage.meter", { label: t("usage.5h.long"), pct: Math.round(used * 100) })}>
+                      <i style={{ width: `${Math.min(100, used * 100)}%` }} className={used > 0.9 ? "hi" : used > 0.7 ? "mid" : ""} />
+                    </span>
+                  )}
+                  <span className="welcome-tick">{on && <Icon name="check" size={10} />}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="welcome-agents">
+            <button className="welcome-agent add" onClick={() => openSettings("accounts")}>
+              <Icon name="user" size={14} /> {t("welcome.noAccounts")}
+            </button>
+          </div>
+        )}
+
+        <div className="welcome-head">
+          <h2>{recent?.length ? t("welcome.recent") : t("welcome.try")}</h2>
+          <button className="welcome-link" onClick={openProject}>
+            <Icon name="folder" size={13} /> {t("session.new")} <span className="mono dim">⌘⇧N</span>
+          </button>
+        </div>
+        {recent?.length ? (
+          <div className="welcome-cards">
+            {recent.map((c) => (
+              <button key={c.panel} className="welcome-card" onClick={() => send({ t: "panel_focus", panel: c.panel })}>
+                <b>
+                  <Icon name="chat" size={14} className="ic-workspace" />
+                  <span>{state?.panels[c.panel]?.title || t("kind.workspace")}</span>
+                </b>
+                <span className="welcome-where">{where(c.panel)}</span>
+                <span className="welcome-last">
+                  {c.who ? `@${c.who}：` : ""}
+                  {c.text}
+                </span>
+                <span className="welcome-card-foot">
+                  <span className="welcome-faces">
+                    {c.members.map((m) => (
+                      <BrandMark key={m.alias} kind={m.kind as "claude" | "codex"} size={16} />
+                    ))}
+                  </span>
+                  <span>{ago(c.ts)}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="welcome-examples">
+            {examples.map((x) => (
+              <button key={x} onClick={() => (setText(x), box.current?.focus())}>
+                <Icon name="chat" size={15} className="ic-workspace" />
+                {x}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className={`welcome-news${news ? " fresh" : ""}`}>
+          <span className="welcome-ver">{WHATS_NEW.version}</span>
+          <span className="welcome-news-items">
+            {WHATS_NEW.items.map((n) => (
+              <span key={n.title} title={n.hint}>
+                <Icon name={n.icon} size={13} /> {n.title}
+              </span>
+            ))}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function DashboardView() {
+  return (
+    <div className="dashboard-empty">
+      <Icon name="usage" size={30} />
+      <b>{t("dashboard.emptyTitle")}</b>
+      <span>{t("dashboard.emptyHint")}</span>
+    </div>
+  );
+}

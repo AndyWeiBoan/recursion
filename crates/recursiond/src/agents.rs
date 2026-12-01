@@ -438,6 +438,26 @@ impl Hub {
         json!({ "t": "ws_roster", "panels": map })
     }
 
+    /// Each chat's last words, newest chat first, for Home's Welcome: when, who, the start of
+    /// what was said, and who is in it. Chats with nothing said yet are left out.
+    pub fn recent(&self, panels: &[String], limit: usize) -> Vec<Value> {
+        let mut out: Vec<(u64, Value)> = panels
+            .iter()
+            .filter_map(|p| {
+                self.with_ws(p, |ws| {
+                    let m = ws.messages.iter().rev().find(|m| matches!(m.body, Body::Text { .. }) && !m.text_is_empty())?;
+                    let Body::Text { text } = &m.body else { return None };
+                    let who = if m.from == "you" { String::new() } else { ws.members.iter().find(|x| x.id == m.from).map(|x| x.alias.clone()).unwrap_or_default() };
+                    let snippet: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+                    let members: Vec<Value> = ws.members.iter().map(|x| json!({ "kind": x.kind, "alias": x.alias })).collect();
+                    Some((m.ts, json!({ "panel": p, "ts": m.ts, "who": who, "text": snippet, "members": members })))
+                })
+            })
+            .collect();
+        out.sort_by_key(|(ts, _)| std::cmp::Reverse(*ts));
+        out.into_iter().take(limit).map(|(_, v)| v).collect()
+    }
+
     /// Close an agent's turn: record what it cost on the turn's first message.
     fn finish_turn(&self, panel: &str, member: &str, usage: Option<TurnUsage>) {
         let first = self.rt(panel, |r| r.turn_first.remove(member));

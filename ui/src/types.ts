@@ -1,6 +1,9 @@
 import { t } from "./i18n";
 
-export type PanelKind = "workspace" | "terminal" | "browser";
+/** `welcome` and `dashboard` are Home's own pages: only in Home, one of each. */
+export type PanelKind = "workspace" | "terminal" | "browser" | "welcome" | "dashboard";
+
+export const isHomePage = (k: PanelKind | undefined) => k === "welcome" || k === "dashboard";
 export type Dir = "row" | "column";
 
 export type Node =
@@ -49,6 +52,8 @@ export interface Session {
   name: string;
   cwd: string;
   group: string;
+  /** The built-in Home: chats that belong to no project, and Home's own pages. */
+  home?: boolean;
   windows: Window[];
   active_window: string | null;
   docs?: Doc[];
@@ -102,6 +107,9 @@ export interface TermInfo {
 
 export type Cmd =
   | { t: "session_create"; name: string; cwd: string; kind?: PanelKind }
+  | { t: "home_page"; kind: "welcome" | "dashboard" }
+  | { t: "home_chat"; text: string; agents: { kind: AgentKind; alias: string; account?: string | null }[] }
+  | { t: "recent_chats" }
   | { t: "session_close"; session: string }
   | { t: "closed_reopen"; id: string }
   | { t: "mcp_list" }

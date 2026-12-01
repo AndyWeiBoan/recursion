@@ -39,9 +39,9 @@ const until = async (pred, ms = 120000, from = 0) => {
 };
 
 send({ t: "session_create", name: "doc", cwd: proj });
-const st = await until((m) => m.t === "state" && m.state.sessions.length === 1);
-const session = st.state.sessions[0].id;
-const panel = st.state.sessions[0].windows[0].focus;
+const st = await until((m) => m.t === "state" && m.state.sessions.filter((s) => !s.home).length === 1);
+const session = st.state.sessions.find((s) => !s.home).id;
+const panel = st.state.sessions.find((s) => !s.home).windows[0].focus;
 send({ t: "panel_kind", panel, kind: "workspace" });
 send({ t: "ws_attach", panel });
 send({ t: "ws_add_agent", panel, kind: "claude", alias: "claude", model: "haiku" });
@@ -55,11 +55,11 @@ send({
 const card = await until((m) => m.t === "ws_msg" && m.msg.kind === "doc" && m.msg.from === claude);
 check(!!card, `doc card posted (${card?.msg.title})`);
 const docId = card?.msg.doc;
-const withDoc = await until((m) => m.t === "state" && m.state.sessions[0]?.docs?.some((x) => x.id === docId), 5000);
+const withDoc = await until((m) => m.t === "state" && m.state.sessions.find((s) => !s.home)?.docs?.some((x) => x.id === docId), 5000);
 check(!!withDoc, "doc listed in session state");
 const opened = withDoc && Object.values(withDoc.state.panels).find((x) => x.url === `doc:${docId}`);
 check(!!withDoc && !opened, "doc not opened by itself");
-check(withDoc?.state.sessions[0].windows[0].focus === panel, "chat panel kept the focus");
+check(withDoc?.state.sessions.find((s) => !s.home)?.windows[0]?.focus === panel, "chat panel kept the focus");
 send({ t: "doc_get", session, doc: docId });
 const got = await until((m) => m.t === "doc" && m.doc === docId, 5000);
 check(/<table/i.test(got?.html ?? ""), "doc HTML saved and served");

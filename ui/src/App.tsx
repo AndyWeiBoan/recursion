@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "./i18n";
-import { getSnapshot, isMac, pickFolder, send, useAccounts, useRoster, useSnapshot, useToast } from "./client";
+import { getSnapshot, isMac, send, useAccounts, useRoster, useSnapshot, useToast } from "./client";
 import { KindPicker, type PickRequest } from "./KindPicker";
 import { LayoutView, useDragWidth } from "./Layout";
 import { closePicker, pickerOpen, registerPicker, requestKind } from "./picker";
@@ -27,6 +27,8 @@ import { closeChecked } from "./closing";
 import { AgentsPanel } from "./AgentsPanel";
 import { countText, useUnseen } from "./WorkspaceView";
 import { copyPath, fromHome } from "./clipboard";
+import { openProject } from "./openProject";
+import { useNews } from "./whatsNew";
 
 const VIM_LIKE = new Set(["nvim", "vim", "vi", "view", "nvim-qt"]);
 
@@ -36,16 +38,7 @@ function activeOf(state: State | null) {
   return { session, window };
 }
 
-async function newSession() {
-  const cwd = await pickFolder();
-  if (!cwd) return;
-  // One session per folder: go to the one already open there.
-  const trim = (p: string) => p.replace(/\/+$/, "");
-  const open = getSnapshot().state?.sessions.find((s) => trim(s.cwd) === trim(cwd));
-  if (open) return send({ t: "session_select", session: open.id });
-  const name = cwd.replace(/\/+$/, "").split("/").pop() || cwd;
-  requestKind(t("session.openIn", { name }), null, (kind) => send({ t: "session_create", name, cwd, kind }));
-}
+const newSession = openProject;
 
 /** Move focus to the nearest panel in a direction, by on-screen geometry. */
 function focusNeighbor(dir: "h" | "j" | "k" | "l") {
@@ -194,6 +187,14 @@ export default function App() {
   }, [state]);
   useEffect(() => (pick ? overlay() : undefined), [pick]);
   // A drawer's chat was closed or turned into something else: drop the zoom with it.
+  // A version with news: Home's Welcome shows once, the first time the app connects.
+  const news = useNews();
+  const shownNews = useRef(false);
+  useEffect(() => {
+    if (!news || shownNews.current || status !== "open" || !state?.sessions.some((s) => s.home)) return;
+    shownNews.current = true;
+    send({ t: "home_page", kind: "welcome" });
+  }, [news, status, state]);
   const zoomed = useZoomed();
   useEffect(() => {
     if (zoomed && state && state.panels[zoomed]?.kind !== "workspace") closeThreads(zoomed);
@@ -207,9 +208,6 @@ export default function App() {
       <div className="corner" data-tauri-drag-region>
         <button className="icon-btn" title={`${t("side.title")}（${isMac ? "⌘B" : "Ctrl+Shift+B"}）`} onClick={toggleSidebar} aria-label={t("side.toggle")}>
           <SidebarIcon />
-        </button>
-        <button className="icon-btn" title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`} onClick={newSession} aria-label={t("session.new")}>
-          <Icon name="add" />
         </button>
       </div>
       <div className="side-slot" aria-hidden={!sidebar}>
@@ -292,8 +290,8 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
             {list.map((s) => {
               const on = s.id === state?.active_session;
               const edit = editing === s.id;
-              return (
-                <div key={s.id} className="sess-block">
+              const block = (
+                <div key={s.id} className={`sess-block${s.home ? " home" : ""}`}>
                   <div
                     // Lit when it is on screen and nothing of it shows below; open, the row of what is on screen is lit instead.
                     className={`sess${on ? " cur" : ""}${on && (collapsed.has(s.id) || !s.windows.length) ? " on" : ""}`}
@@ -301,19 +299,20 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                       // On the name, a moment's wait: the first click of a double-click (a rename) must do nothing.
                       const act = () => (s.windows.length ? toggle(s.id) : send({ t: "session_select", session: s.id }));
                       clearTimeout(nameClick.current);
-                      if ((e.target as HTMLElement).closest(".sess-name")) nameClick.current = window.setTimeout(act, DOUBLE_MS);
+                      if (!s.home && (e.target as HTMLElement).closest(".sess-name")) nameClick.current = window.setTimeout(act, DOUBLE_MS);
                       else act();
                     }}
                     // Right-click: the same menu as its ⋯.
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      setMenuAt(e.currentTarget.querySelector<HTMLElement>(".sess-more"));
+                      setMenuAt(e.currentTarget.querySelector<HTMLElement>(".sess-more:not(.sess-add)"));
                       setMenu(s.id);
                     }}
                     // Dragged up or down: the project, with what is open in it, to another place.
                     onPointerDown={(e) => {
                       const item = e.currentTarget.closest<HTMLElement>(".sess-block")!;
-                      if (!edit) startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .sess-block")], onDrop: (to) => send({ t: "session_move", session: s.id, to }) });
+                      // Home stays first.
+                      if (!edit && !s.home) startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .sess-block")], onDrop: (to) => send({ t: "session_move", session: s.id, to }) });
                     }}
                   >
                     {s.windows.length > 0 ? (
@@ -328,7 +327,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                     ) : (
                       <span className="sess-fold-space" />
                     )}
-                    <span className="sess-ic"><Icon name="folder" size={16} /></span>
+                    <span className="sess-ic"><Icon name={s.home ? "home" : "folder"} size={16} /></span>
                     {edit ? (
                       <input
                         autoFocus
@@ -346,9 +345,19 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                         }}
                       />
                     ) : (
-                      <span className="sess-name" onDoubleClick={() => (clearTimeout(nameClick.current), setEditing(s.id))} title={s.cwd}>
+                      <span className="sess-name" onDoubleClick={() => !s.home && (clearTimeout(nameClick.current), setEditing(s.id))} title={s.home ? t("home.hint") : s.cwd}>
                         {s.name}
                       </span>
+                    )}
+                    {s.home && (
+                      <button
+                        className="sess-more sess-add"
+                        onClick={(e) => (e.stopPropagation(), send({ t: "home_page", kind: "welcome" }))}
+                        title={t("home.ask")}
+                        aria-label={t("home.ask")}
+                      >
+                        <Icon name="add" />
+                      </button>
                     )}
                     <button
                       className="sess-more"
@@ -375,17 +384,26 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                         >
                           {t("window.new")}…
                         </button>
-                        <button onClick={() => (setMenu(null), setEditing(s.id))}>{t("common.rename")}</button>
-                        <button onClick={() => (setMenu(null), openSessionSettings(s.id))}>{t("scope.sessionMenu")}</button>
-                        <button onClick={() => (setMenu(null), void copyPath(s.cwd))} title={s.cwd}>
-                          {t("path.copyAbs")}
-                        </button>
-                        <button disabled={!fromHome(s.cwd)} onClick={() => (setMenu(null), void copyPath(fromHome(s.cwd)!))} title={fromHome(s.cwd) ?? t("path.notHome")}>
-                          {t("path.copyHome")}
-                        </button>
-                        <button onClick={() => (setMenu(null), send({ t: "session_close", session: s.id }))} title={t("session.closeHint")}>
-                          {t("session.close")}
-                        </button>
+                        {s.home ? (
+                          <>
+                            <button onClick={() => (setMenu(null), send({ t: "home_page", kind: "welcome" }))}>{t("kind.welcome")}</button>
+                            <button onClick={() => (setMenu(null), send({ t: "home_page", kind: "dashboard" }))}>{t("kind.dashboard")}</button>
+                          </>
+                        ) : (
+                          <>
+                            <button onClick={() => (setMenu(null), setEditing(s.id))}>{t("common.rename")}</button>
+                            <button onClick={() => (setMenu(null), openSessionSettings(s.id))}>{t("scope.sessionMenu")}</button>
+                            <button onClick={() => (setMenu(null), void copyPath(s.cwd))} title={s.cwd}>
+                              {t("path.copyAbs")}
+                            </button>
+                            <button disabled={!fromHome(s.cwd)} onClick={() => (setMenu(null), void copyPath(fromHome(s.cwd)!))} title={fromHome(s.cwd) ?? t("path.notHome")}>
+                              {t("path.copyHome")}
+                            </button>
+                            <button onClick={() => (setMenu(null), send({ t: "session_close", session: s.id }))} title={t("session.closeHint")}>
+                              {t("session.close")}
+                            </button>
+                          </>
+                        )}
                       </FloatMenu>
                     )}
                   </div>
@@ -396,6 +414,16 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                   )}
                 </div>
               );
+              if (!s.home) return block;
+              // Right under Home, at its level: open a folder as a project.
+              return [
+                block,
+                <button key="open-project" className="open-project" onClick={newSession} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
+                  <Icon name="add" size={14} />
+                  <span>{t("session.new")}</span>
+                  <span className="open-project-key">{isMac ? "⌘⇧N" : "Ctrl+Shift+N"}</span>
+                </button>,
+              ];
             })}
           </div>
         ))}
@@ -556,6 +584,7 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                 )}
               </span>
             ))}
+            {!parts.some((p) => state.panels[p.id]?.kind === "dashboard") && (
             <button
               className="tab-x"
               title={t("window.close")}
@@ -566,6 +595,7 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
             >
               <Icon name="close" />
             </button>
+            )}
           </div>
         );
       })}

@@ -16,6 +16,7 @@ import { useZoomed } from "./threadsUI";
 import { movable, PanelDragLayer, startPanelDrag, useDraggedPanel } from "./panelDrag";
 import { leaves, type Doc, type Node, type Panel, type TermInfo, type Window } from "./types";
 import { Icon } from "./icons";
+import { DashboardView, WelcomeView } from "./HomePages";
 import { describe, InlineEdit, PanelContextMenu, panelNumbers } from "./SessionTree";
 import { closeChecked } from "./closing";
 import { DocPickMenu } from "./Preview";
@@ -235,7 +236,9 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
           ? file
           : panel.kind === "browser"
           ? panel.url || t("browser.newTab")
-          : "";
+          : panel.kind === "welcome" || panel.kind === "dashboard"
+            ? me.label
+            : "";
 
   return (
     <section className={`panel${focused ? " focused" : ""}${can ? " movable" : ""}${lifted ? " lifted" : ""}`} data-panel={panel.id} onMouseDown={focus}>
@@ -279,7 +282,9 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
           >
             <Icon name="splitDown" />
           </button>
-          <button title={t("common.close") + "（⌘W）"} onClick={() => closeChecked(`panel:${panel.id}`, [panel.id], () => send({ t: "panel_close", panel: panel.id }))}><Icon name="close" size={18} /></button>
+          {panel.kind !== "dashboard" && (
+            <button title={t("common.close") + "（⌘W）"} onClick={() => closeChecked(`panel:${panel.id}`, [panel.id], () => send({ t: "panel_close", panel: panel.id }))}><Icon name="close" size={18} /></button>
+          )}
         </span>
         {menu && <PanelContextMenu p={panel} at={menu} onRename={() => setRenaming(true)} onClose={() => setMenu(null)} />}
       </header>
@@ -287,6 +292,8 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
         {dropOver === panel.id && <div className="drop-over">{t(panel.kind === "terminal" ? "drop.paste" : "drop.attach")}</div>}
         {panel.kind === "terminal" && <TerminalBody id={panel.id} focused={focused} />}
         {panel.kind === "workspace" && <WorkspaceView panel={panel.id} focused={focused} />}
+        {panel.kind === "welcome" && <WelcomeView focused={focused} />}
+        {panel.kind === "dashboard" && <DashboardView />}
         {file !== null ? (
           <FileBody panel={panel.id} path={file} />
         ) : docId ? (

@@ -13,6 +13,17 @@ pub enum PanelKind {
     Workspace,
     Terminal,
     Browser,
+    /// Home's own pages: what to start with, and the usage across every project. They live in
+    /// Home only, one of each.
+    Welcome,
+    Dashboard,
+}
+
+impl PanelKind {
+    /// One of Home's own pages, not something a project opens.
+    pub fn is_home_page(self) -> bool {
+        matches!(self, PanelKind::Welcome | PanelKind::Dashboard)
+    }
 }
 
 /// `Row` lays children out side by side (left → right); `Column` stacks them (top → bottom).
@@ -69,6 +80,10 @@ pub struct Session {
     pub name: String,
     pub cwd: String,
     pub group: String,
+    /// The built-in Home: chats that belong to no project, and Home's own pages. Its folder is
+    /// the human's home folder, but it is not the project of that folder (see `session_at`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
     pub windows: Vec<Window>,
     pub active_window: Option<String>,
     /// Documents agents wrote for this session (content lives in `docs/<session>/<id>.html`).
@@ -193,6 +208,8 @@ pub fn same_dir(a: &str, b: &str) -> bool {
 #[derive(Debug)]
 pub enum ModelError {
     NotFound(&'static str),
+    /// Home cannot be closed, renamed or moved, and its pages stay in it.
+    Home,
 }
 
 pub type Res<T> = Result<T, ModelError>;
@@ -203,6 +220,7 @@ impl std::fmt::Display for ModelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ModelError::NotFound(what) => write!(f, "{what} not found"),
+            ModelError::Home => write!(f, "{}", crate::i18n::tr!("home.err.locked")),
         }
     }
 }
@@ -376,9 +394,76 @@ impl State {
         Window { id: new_id(), name, root: Node::Leaf { panel: panel.clone() }, focus: panel }
     }
 
-    /// The open session on this folder, if there is one.
+    /// The open project on this folder, if there is one. Home is never one: opening the home
+    /// folder as a project makes a project of it.
     pub fn session_at(&self, cwd: &str) -> Option<&Session> {
-        self.sessions.iter().find(|s| same_dir(&s.cwd, cwd))
+        self.sessions.iter().find(|s| !s.home && same_dir(&s.cwd, cwd))
+    }
+
+    pub fn home(&self) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.home)
+    }
+
+    fn is_home(&self, session: &str) -> bool {
+        self.sessions.iter().any(|s| s.id == session && s.home)
+    }
+
+    /// The panel showing Home's page `kind`, if it is open.
+    pub fn home_page(&self, kind: PanelKind) -> Option<String> {
+        self.home()?.windows.iter().flat_map(|w| w.panel_ids()).find(|p| self.panels.get(p).is_some_and(|x| x.kind == kind))
+    }
+
+    /// Home there, first in the list, with its Dashboard. Made the first time with the Welcome
+    /// page open too. Returns whether Home was just made.
+    pub fn ensure_home(&mut self, cwd: String, name: String) -> bool {
+        let made = match self.sessions.iter().position(|s| s.home) {
+            Some(i) => {
+                let s = self.sessions.remove(i);
+                self.sessions.insert(0, s);
+                false
+            }
+            None => {
+                let welcome = self.new_window(PanelKind::Welcome, String::new());
+                let id = new_id();
+                let session = Session { id: id.clone(), name, group: String::new(), home: true, active_window: Some(welcome.id.clone()), windows: vec![welcome], cwd, docs: vec![], defaults: AgentDefaults { mode: Some(crate::workspace::PermMode::Ask), ..Default::default() }, mcp: vec![], prompt: String::new(), guides: None, skills: vec![], rules: vec![] };
+                self.sessions.insert(0, session);
+                true
+            }
+        };
+        if self.home_page(PanelKind::Dashboard).is_none() {
+            let w = self.new_window(PanelKind::Dashboard, String::new());
+            self.sessions[0].windows.push(w);
+        }
+        made
+    }
+
+    /// Show one of Home's pages, opening it in a window of its own if it is closed.
+    pub fn open_home_page(&mut self, kind: PanelKind) -> Res<String> {
+        if !kind.is_home_page() {
+            return Err(ModelError::NotFound("page"));
+        }
+        if let Some(p) = self.home_page(kind) {
+            self.focus_panel(&p)?;
+            return Ok(p);
+        }
+        let home = self.home().map(|s| s.id.clone()).ok_or(ModelError::NotFound("session"))?;
+        let w = self.new_window(kind, String::new());
+        let p = w.focus.clone();
+        let s = self.session_mut(&home)?;
+        s.active_window = Some(w.id.clone());
+        s.windows.push(w);
+        self.active_session = Some(home);
+        Ok(p)
+    }
+
+    /// A new chat in Home, in a window of its own, named `title`. Returns its panel.
+    pub fn home_chat(&mut self, title: String) -> Res<String> {
+        let home = self.home().map(|s| s.id.clone()).ok_or(ModelError::NotFound("session"))?;
+        let wid = self.create_window(&home, PanelKind::Workspace)?;
+        let p = self.session_mut(&home)?.windows.iter().find(|w| w.id == wid).map(|w| w.focus.clone()).ok_or(ModelError::NotFound("window"))?;
+        self.set_panel_title(&p, title)?;
+        self.active_session = Some(home);
+        Ok(p)
     }
 
     /// One session per folder: opening a folder that already has one goes to it.
@@ -392,6 +477,7 @@ impl State {
         let session = Session {
             id: id.clone(),
             group: group_from_cwd(&cwd),
+            home: false,
             name,
             cwd,
             active_window: Some(window.id.clone()),
@@ -412,6 +498,9 @@ impl State {
     /// Close a session into the closed list. Returns its panels' ids (so the caller can stop
     /// their processes).
     pub fn close_session(&mut self, id: &str, now: u64) -> Res<Vec<String>> {
+        if self.is_home(id) {
+            return Err(ModelError::Home);
+        }
         let idx = self.sessions.iter().position(|s| s.id == id).ok_or(ModelError::NotFound("session"))?;
         let s = self.sessions.remove(idx);
         let removed: Vec<String> = s.windows.iter().flat_map(|w| w.panel_ids()).collect();
@@ -447,7 +536,7 @@ impl State {
                     self.panels.insert(p.id.clone(), p);
                 });
                 // Its folder was opened again meanwhile: bring the windows and docs over to that session.
-                if let Some(i) = self.sessions.iter().position(|s| same_dir(&s.cwd, &session.cwd)) {
+                if let Some(i) = self.sessions.iter().position(|s| !s.home && same_dir(&s.cwd, &session.cwd)) {
                     let into = &mut self.sessions[i];
                     into.active_window = session.windows.first().map(|w| w.id.clone()).or(into.active_window.take());
                     into.windows.append(&mut session.windows);
@@ -466,7 +555,7 @@ impl State {
                     Some(s) => s.id.clone(),
                     None => {
                         let id = new_id();
-                        self.sessions.push(Session { id: id.clone(), group: group_from_cwd(&cwd), name: session_name, cwd, windows: vec![], active_window: None, docs: vec![], defaults: AgentDefaults::default(), mcp: vec![], prompt: String::new(), guides: None, skills: vec![], rules: vec![] });
+                        self.sessions.push(Session { id: id.clone(), group: group_from_cwd(&cwd), home: false, name: session_name, cwd, windows: vec![], active_window: None, docs: vec![], defaults: AgentDefaults::default(), mcp: vec![], prompt: String::new(), guides: None, skills: vec![], rules: vec![] });
                         id
                     }
                 };
@@ -490,6 +579,9 @@ impl State {
     }
 
     pub fn rename_session(&mut self, id: &str, name: String) -> Res<()> {
+        if self.is_home(id) {
+            return Err(ModelError::Home);
+        }
         self.session_mut(id)?.name = name;
         Ok(())
     }
@@ -497,6 +589,9 @@ impl State {
     /// A session's project folder (new terminals and agents start there) and agent defaults.
     pub fn set_session_settings(&mut self, id: &str, cwd: String, defaults: AgentDefaults) -> Res<()> {
         let s = self.session_mut(id)?;
+        if s.home && !same_dir(&s.cwd, &cwd) {
+            return Err(ModelError::Home);
+        }
         s.cwd = cwd;
         s.defaults = defaults;
         Ok(())
@@ -519,6 +614,9 @@ impl State {
     }
 
     pub fn create_window(&mut self, session: &str, kind: PanelKind) -> Res<String> {
+        if kind.is_home_page() {
+            return Err(ModelError::Home);
+        }
         self.session_mut(session)?;
         let w = self.new_window(kind, String::new());
         let wid = w.id.clone();
@@ -545,8 +643,12 @@ impl State {
     }
 
     pub fn close_window(&mut self, session: &str, window: &str) -> Res<Vec<String>> {
+        let dashboard = self.home_page(PanelKind::Dashboard);
         let s = self.session_mut(session)?;
         let idx = s.windows.iter().position(|w| w.id == window).ok_or(ModelError::NotFound("window"))?;
+        if dashboard.is_some_and(|d| s.windows[idx].panel_ids().contains(&d)) {
+            return Err(ModelError::Home);
+        }
         let w = s.windows.remove(idx);
         if s.active_window.as_deref() == Some(window) {
             s.active_window = s.windows.get(idx.saturating_sub(1)).or(s.windows.first()).map(|w| w.id.clone());
@@ -570,6 +672,9 @@ impl State {
     }
 
     pub fn split_panel(&mut self, panel: &str, dir: Dir, kind: PanelKind) -> Res<String> {
+        if kind.is_home_page() {
+            return Err(ModelError::Home);
+        }
         let (si, wi) = self.locate_panel(panel)?;
         let new_panel = self.new_panel(kind);
         let w = &mut self.sessions[si].windows[wi];
@@ -593,9 +698,14 @@ impl State {
 
     /// A project to place `to` in the list (the sidebar's order).
     pub fn move_session(&mut self, id: &str, to: usize) -> Res<()> {
+        if self.is_home(id) {
+            return Err(ModelError::Home);
+        }
         let i = self.sessions.iter().position(|s| s.id == id).ok_or(ModelError::NotFound("session"))?;
         let s = self.sessions.remove(i);
-        self.sessions.insert(to.min(self.sessions.len()), s);
+        // Home stays first.
+        let first = usize::from(self.sessions.first().is_some_and(|s| s.home));
+        self.sessions.insert(to.max(first).min(self.sessions.len()), s);
         Ok(())
     }
 
@@ -684,6 +794,9 @@ impl State {
 
     /// Close a panel. If it was the last one in its window, the window closes too.
     pub fn close_panel(&mut self, panel: &str) -> Res<Vec<String>> {
+        if self.panels.get(panel).is_some_and(|p| p.kind == PanelKind::Dashboard) {
+            return Err(ModelError::Home);
+        }
         let (si, wi) = self.locate_panel(panel)?;
         if self.sessions[si].windows[wi].panel_ids().len() == 1 {
             let (sid, wid) = (self.sessions[si].id.clone(), self.sessions[si].windows[wi].id.clone());
@@ -711,7 +824,11 @@ impl State {
     }
 
     pub fn set_panel_kind(&mut self, panel: &str, kind: PanelKind) -> Res<()> {
-        self.panels.get_mut(panel).ok_or(ModelError::NotFound("panel"))?.kind = kind;
+        let p = self.panels.get_mut(panel).ok_or(ModelError::NotFound("panel"))?;
+        if kind.is_home_page() || p.kind.is_home_page() {
+            return Err(ModelError::Home);
+        }
+        p.kind = kind;
         Ok(())
     }
 
@@ -1145,4 +1262,61 @@ mod tests {
         assert_eq!(st.panels[&p].url.as_deref(), Some(doc_url(&other.id).as_str()));
         assert_eq!(st.sessions[0].windows[0].panel_ids().len(), 2, "no new split");
     }
+    #[test]
+    fn home_comes_first_and_stays() {
+        let mut st = State::default();
+        let p = st.create_session("p".into(), "/tmp/proj".into(), PanelKind::Terminal);
+        assert!(st.ensure_home("/tmp/home".into(), "Home".into()));
+        assert!(!st.ensure_home("/tmp/home".into(), "Home".into()));
+        assert!(st.sessions[0].home);
+        let home = st.sessions[0].id.clone();
+        assert!(st.home_page(PanelKind::Welcome).is_some());
+        assert!(st.home_page(PanelKind::Dashboard).is_some());
+        assert!(matches!(st.close_session(&home, 0), Err(ModelError::Home)));
+        assert!(matches!(st.rename_session(&home, "x".into()), Err(ModelError::Home)));
+        // Nothing goes above Home.
+        st.move_session(&p, 0).unwrap();
+        assert!(st.sessions[0].home);
+        let dash = st.home_page(PanelKind::Dashboard).unwrap();
+        assert!(matches!(st.close_panel(&dash), Err(ModelError::Home)));
+    }
+
+    #[test]
+    fn the_home_folder_opened_as_a_project_is_a_project() {
+        let mut st = State::default();
+        st.ensure_home("/tmp".into(), "Home".into());
+        assert!(st.session_at("/tmp").is_none());
+        let id = st.create_session("tmp".into(), "/tmp".into(), PanelKind::Terminal);
+        assert!(!st.sessions.iter().find(|s| s.id == id).unwrap().home);
+        assert_eq!(st.sessions.len(), 2);
+    }
+
+    #[test]
+    fn home_pages_live_in_home_only_and_open_again() {
+        let (mut st, sid) = one_session();
+        st.ensure_home("/tmp/home".into(), "Home".into());
+        assert!(matches!(st.create_window(&sid, PanelKind::Welcome), Err(ModelError::Home)));
+        let a = st.sessions.iter().find(|s| s.id == sid).unwrap().windows[0].panel_ids()[0].clone();
+        assert!(matches!(st.split_panel(&a, Dir::Row, PanelKind::Dashboard), Err(ModelError::Home)));
+        assert!(matches!(st.set_panel_kind(&a, PanelKind::Welcome), Err(ModelError::Home)));
+        let w = st.home_page(PanelKind::Welcome).unwrap();
+        st.close_panel(&w).unwrap();
+        assert!(st.home_page(PanelKind::Welcome).is_none());
+        let again = st.open_home_page(PanelKind::Welcome).unwrap();
+        assert_eq!(st.home_page(PanelKind::Welcome), Some(again));
+        assert_eq!(st.active_session.as_deref(), Some(st.sessions[0].id.as_str()));
+    }
+
+    #[test]
+    fn a_home_chat_is_named_and_shown() {
+        let mut st = State::default();
+        st.ensure_home("/tmp/home".into(), "Home".into());
+        let p = st.home_chat("Rust vs Go".into()).unwrap();
+        assert_eq!(st.panels[&p].kind, PanelKind::Workspace);
+        assert_eq!(st.panels[&p].title, "Rust vs Go");
+        assert_eq!(st.session_of_panel(&p).map(|s| s.home), Some(true));
+        let s = &st.sessions[0];
+        assert_eq!(s.windows.iter().find(|w| Some(&w.id) == s.active_window.as_ref()).map(|w| w.focus.clone()), Some(p));
+    }
+
 }

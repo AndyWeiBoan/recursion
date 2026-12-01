@@ -223,6 +223,13 @@ pub struct Message {
     pub body: Body,
 }
 
+impl Message {
+    /// A text message with nothing in it (an answer that streamed nothing).
+    pub fn text_is_empty(&self) -> bool {
+        matches!(&self.body, Body::Text { text } if text.trim().is_empty())
+    }
+}
+
 /// One of the chat's outputs a human message points at.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OutputRef {

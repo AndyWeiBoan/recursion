@@ -211,7 +211,8 @@ export function Onboarding() {
             ))}
             <div className="setup-foot">
               <button onClick={() => setStep(0)}>{t("setup.back")}</button>
-              <button className="primary" disabled={!ready} onClick={() => setClosed(true)}>
+              {/* Into Home's Welcome: ask the first question there. */}
+              <button className="primary" disabled={!ready} onClick={() => (setClosed(true), send({ t: "home_page", kind: "welcome" }))}>
                 {t("setup.start")}
               </button>
             </div>

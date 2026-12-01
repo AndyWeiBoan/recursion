@@ -63,8 +63,8 @@ const until = async (pred, ms = 240000, from = 0) => {
 };
 
 send({ t: "session_create", name: "browse", cwd: proj, kind: "workspace" });
-const st = await until((m) => m.t === "state" && m.state.sessions.length === 1, 10000);
-const panel = st.state.sessions[0].windows[0].focus;
+const st = await until((m) => m.t === "state" && m.state.sessions.filter((s) => !s.home).length === 1, 10000);
+const panel = st.state.sessions.find((s) => !s.home).windows[0].focus;
 send({ t: "ws_attach", panel });
 send({ t: "ws_add_agent", panel, kind, alias: kind, model: kind === "claude" ? "haiku" : null });
 const agent = (await until((m) => m.t === "ws_member" && m.member.alias === kind, 10000)).member.id;

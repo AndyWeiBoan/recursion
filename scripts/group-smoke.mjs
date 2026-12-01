@@ -46,8 +46,8 @@ const settle = async () => { await sleep(2200); return waitFor(idle, 180000); };
 
 await waitFor(() => state);
 send({ t: "session_create", name: "g", cwd: proj, kind: "workspace" });
-await waitFor(() => state?.sessions.length === 1);
-const panel = state.sessions[0].windows[0].focus;
+await waitFor(() => state?.sessions.filter((s) => !s.home).length === 1);
+const panel = state.sessions.find((s) => !s.home).windows[0].focus;
 send({ t: "ws_attach", panel });
 send({ t: "ws_add_agent", panel, kind: "claude", alias: "ann", model: "haiku" });
 send({ t: "ws_add_agent", panel, kind: "claude", alias: "bob", model: "haiku" });

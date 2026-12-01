@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, Notify};
 
 /// Bump whenever the client↔daemon protocol changes; the app restarts an older daemon.
-pub const PROTOCOL: u32 = 28;
+pub const PROTOCOL: u32 = 29;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
@@ -81,11 +81,37 @@ struct App {
     usage_polled: Mutex<Option<std::time::Instant>>,
 }
 
+/// An agent to add to a new chat (see `In::HomeChat`).
+#[derive(Deserialize, Debug)]
+struct NewAgent {
+    kind: AgentKind,
+    alias: String,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// A chat's name from its first message: its first line, cut short.
+fn title_from(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    let mut out: String = line.chars().take(40).collect();
+    if line.chars().count() > 40 {
+        out.push('…');
+    }
+    out
+}
+
 /// Messages from a UI client.
 #[derive(Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum In {
     SessionCreate { name: String, cwd: String, kind: Option<PanelKind> },
+    /// Show one of Home's pages (Welcome, Dashboard), opening it again if it was closed.
+    HomePage { kind: PanelKind },
+    /// Home's Welcome sent a question: a new chat in Home with these agents, the question its
+    /// first message. Answers `home_chat` with the chat's panel; nothing is left if it fails.
+    HomeChat { text: String, agents: Vec<NewAgent> },
     /// Close a session into the closed list.
     SessionClose { session: String },
     /// Open a closed session or chat again.
@@ -228,6 +254,8 @@ enum In {
     /// Open an entry of a chat's 產出 list: a document in its panel, a page in the agent's browser.
     ArtifactOpen { panel: String, artifact: String },
     WsRoster,
+    /// The chats last talked in, across Home and every project, for Home's Welcome.
+    RecentChats,
     ThreadOpen { panel: String, msg: String, quote: String, text: String },
     ThreadSend { panel: String, thread: String, text: String },
     /// Start a thread again from the human's message at index `at` (see `Hub::thread_rewind`).
@@ -453,6 +481,44 @@ impl App {
                     }
                 }
             }
+            HomePage { kind } => {
+                self.state.lock().unwrap().open_home_page(kind).map_err(e)?;
+            }
+            HomeChat { text, agents } => {
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    return Err(tr!("home.err.empty"));
+                }
+                if agents.is_empty() {
+                    return Err(tr!("err.noAgents"));
+                }
+                let (panel, cwd, mode) = {
+                    let mut st = self.state.lock().unwrap();
+                    let panel = st.home_chat(title_from(&text)).map_err(e)?;
+                    let home = st.home().ok_or("no home")?;
+                    (panel, home.cwd.clone(), home.defaults.mode.unwrap_or(workspace::PermMode::Ask))
+                };
+                self.mark_changed();
+                self.hub.rename_chat(&panel, &title_from(&text));
+                let mut res = Ok(());
+                for a in agents {
+                    res = self.hub.add_agent(&panel, a.kind, a.alias, a.model, a.account, mode).await;
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                if res.is_ok() {
+                    res = self.hub.send(&panel, text, cwd, None, None, vec![], vec![], vec![]).await;
+                }
+                if let Err(err) = res {
+                    // Nothing half made: the chat goes, and its files with it.
+                    let _ = self.state.lock().unwrap().close_panel(&panel);
+                    self.hub.close_panel(&panel, true).await;
+                    self.mark_changed();
+                    return Err(err);
+                }
+                reply = Some(serde_json::json!({ "t": "home_chat", "panel": panel }).to_string());
+            }
             SessionClose { session } => {
                 let removed = self.state.lock().unwrap().close_session(&session, workspace::now_ms()).map_err(e)?;
                 self.stop_panels(&removed).await;
@@ -497,7 +563,7 @@ impl App {
                     return Err(i18n::tr!("session.err.noFolder", path = cwd));
                 }
                 let mut st = self.state.lock().unwrap();
-                if let Some(other) = st.sessions.iter().find(|s| s.id != session && model::same_dir(&s.cwd, &cwd)) {
+                if let Some(other) = st.sessions.iter().find(|s| s.id != session && !s.home && model::same_dir(&s.cwd, &cwd)) {
                     return Err(i18n::tr!("session.err.folderOpen", name = other.name));
                 }
                 st.set_session_settings(&session, cwd, defaults).map_err(e)?;
@@ -619,7 +685,13 @@ impl App {
             }
             SessionSelect { session } => self.state.lock().unwrap().select_session(&session).map_err(e)?,
             WindowCreate { session, kind } => {
-                self.state.lock().unwrap().create_window(&session, kind.unwrap_or(model::PanelKind::Terminal)).map_err(e)?;
+                let kind = kind.unwrap_or(model::PanelKind::Terminal);
+                let mut st = self.state.lock().unwrap();
+                if kind.is_home_page() {
+                    st.open_home_page(kind).map_err(e)?;
+                } else {
+                    st.create_window(&session, kind).map_err(e)?;
+                }
             }
             WindowSelect { session, window } => self.state.lock().unwrap().select_window(&session, &window).map_err(e)?,
             WindowRename { session, window, name } => {
@@ -738,6 +810,14 @@ impl App {
                     st.panels.values().filter(|p| p.kind == model::PanelKind::Workspace).map(|p| p.id.clone()).collect()
                 };
                 reply = Some(self.hub.roster(&panels).to_string());
+                changed = false;
+            }
+            RecentChats => {
+                let panels: Vec<String> = {
+                    let st = self.state.lock().unwrap();
+                    st.sessions.iter().flat_map(|s| st.chats_of(&s.id)).collect()
+                };
+                reply = Some(serde_json::json!({ "t": "recent_chats", "chats": self.hub.recent(&panels, 3) }).to_string());
                 changed = false;
             }
             DocOpen { panel, doc } => {
@@ -1191,11 +1271,17 @@ async fn client(socket: WebSocket, app: Arc<App>) {
 }
 
 fn load_state() -> State {
-    let st: State = std::fs::read(home().join("state.json"))
+    let mut st: State = std::fs::read(home().join("state.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     i18n::set_lang(st.lang.as_deref());
+    // Home is always there, first: older states get it too.
+    let had = st.active_session.is_some();
+    let cwd = dirs::home_dir().unwrap_or_default().to_string_lossy().to_string();
+    if st.ensure_home(cwd, "Home".into()) && !had {
+        st.active_session = st.home().map(|s| s.id.clone());
+    }
     st
 }
 

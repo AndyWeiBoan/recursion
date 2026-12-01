@@ -52,16 +52,30 @@ check(bad.status === 401, "wrong token rejected");
 
 const c = await connect(d);
 const first = await c.until((m) => m.t === "state");
-check(first && first.state.sessions.length === 0, "fresh state is empty");
+check(first && first.state.sessions.filter((s) => !s.home).length === 0, "fresh state has no projects");
+const homeS = first?.state.sessions[0];
+check(homeS?.home === true, "Home is there, first");
+const homeKinds = (st) => (st.sessions.find((s) => s.home)?.windows ?? []).map((w) => st.panels[w.focus]?.kind);
+check(homeKinds(first.state).join() === "welcome,dashboard", "Home opens on Welcome, with the Dashboard");
+c.send({ t: "session_close", session: homeS.id });
+check(!!(await c.until((m) => m.t === "error")), "Home cannot be closed");
+c.msgs.length = 0;
+// A question from Welcome that cannot be asked leaves nothing behind.
+c.send({ t: "home_chat", text: "hello", agents: [{ kind: "claude", alias: "not a valid alias!" }] });
+check(!!(await c.until((m) => m.t === "error")), "a Welcome question that fails says why");
+await sleep(300);
+const afterFail = await c.until((m) => m.t === "state");
+check(homeKinds((afterFail ?? first).state).join() === "welcome,dashboard", "and leaves no chat behind in Home");
+c.msgs.length = 0;
 
 c.send({ t: "session_create", name: "demo", cwd: home });
-const s1 = await c.until((m) => m.t === "state" && m.state.sessions.length === 1);
+const s1 = await c.until((m) => m.t === "state" && m.state.sessions.filter((s) => !s.home).length === 1);
 check(!!s1, "session created");
-const sess = s1.state.sessions[0];
+const sess = s1.state.sessions.find((s) => !s.home);
 const panel = sess.windows[0].focus;
 
 c.send({ t: "panel_split", panel, dir: "row", kind: "browser" });
-const s2 = await c.until((m) => m.t === "state" && m.state.sessions[0]?.windows[0]?.root.type === "split");
+const s2 = await c.until((m) => m.t === "state" && m.state.sessions.find((s) => !s.home)?.windows[0]?.root.type === "split");
 check(!!s2, "panel split into a row");
 
 c.send({ t: "term_attach", panel, cols: 80, rows: 24 });
@@ -96,7 +110,8 @@ check(!existsSync(join(home, "daemon.json")), "daemon.json removed on shutdown")
 const again = await startDaemon();
 const c3 = await connect(again.d);
 const s3 = await c3.until((m) => m.t === "state");
-check(s3.state.sessions[0]?.windows[0]?.root?.type === "split", "layout survives daemon restart");
+check(s3.state.sessions.find((s) => !s.home)?.windows[0]?.root?.type === "split", "layout survives daemon restart");
+check(s3.state.sessions.filter((s) => s.home).length === 1 && s3.state.sessions[0].home, "still one Home, first, after a restart");
 c3.ws.close();
 again.p.kill("SIGTERM");
 await new Promise((r) => again.p.on("exit", r));

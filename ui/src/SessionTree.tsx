@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { accountName, requestAddAgent, requestChatSettings, send, useAccounts, useModels, useRoster } from "./client";
 import { Avatar, isRunning, modelLabel, shownStatus, STATUS_LABEL } from "./WorkspaceView";
-import { leaves, PERM_MODES, type Doc, type Member, type Panel, type PanelKind, type Session, type State, type TermInfo } from "./types";
+import { isHomePage, leaves, PERM_MODES, type Doc, type Member, type Panel, type PanelKind, type Session, type State, type TermInfo } from "./types";
 import { Icon, type IconName } from "./icons";
 import { openAgentInfo } from "./AgentInfo";
 import { effortsFor, openAgentSettings, saveAgent } from "./AgentSettings";
@@ -195,7 +195,7 @@ export function InlineEdit({ value, prefix, onSave, onDone }: { value: string; p
   );
 }
 
-const ICON: Record<PanelKind, IconName> = { terminal: "terminal", workspace: "chat", browser: "browser" };
+const ICON: Record<PanelKind, IconName> = { terminal: "terminal", workspace: "chat", browser: "browser", welcome: "welcome", dashboard: "usage" };
 
 function host(url: string) {
   try {
@@ -223,6 +223,8 @@ export function describe(p: Panel, n: number, docs: Doc[], terms: Record<string,
   const named = (kind: string) => p.title || `${t(kind)} ${n}`;
   if (p.kind === "terminal") return { icon: ICON.terminal, cls: "terminal", label: named("kind.terminal"), detail: terms[p.id]?.fg ?? "shell" };
   if (p.kind === "workspace") return { icon: ICON.workspace, cls: "workspace", label: named("kind.workspace"), detail: "" };
+  if (p.kind === "welcome") return { icon: ICON.welcome, cls: "home-page", label: t("kind.welcome"), detail: "" };
+  if (p.kind === "dashboard") return { icon: ICON.dashboard, cls: "home-page", label: t("kind.dashboard"), detail: "" };
   if (p.url?.startsWith("doc:")) {
     const d = docs.find((x) => x.id === p.url!.slice(4));
     // Named after the document it shows (unless renamed): "Document 1" says nothing.
@@ -287,7 +289,7 @@ function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; o
     <>
       {p.kind === "workspace" && <button onClick={() => (close(), requestAddAgent(p.id))}>{t("agent.addToChat")}</button>}
       {p.kind === "workspace" && <button onClick={() => (close(), requestChatSettings(p.id))}>{t("scope.chat")}…</button>}
-      <button onClick={() => (close(), onRename())}>{t("common.rename")}</button>
+      {!isHomePage(p.kind) && <button onClick={() => (close(), onRename())}>{t("common.rename")}</button>}
       {p.kind === "workspace" && (
         <button disabled={!compactable.length} title={t("chat.compactAllHint")} onClick={() => (close(), compactable.forEach((m) => send({ t: "ws_compact", panel: p.id, member: m.id })))}>
           {t("chat.compactAll")}
@@ -299,9 +301,12 @@ function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; o
           {t("chat.removeAll")}
         </button>
       )}
-      <button className="danger" onClick={() => closeChecked(`panel:${p.id}`, [p.id], () => (close(), send({ t: "panel_close", panel: p.id })))}>
-        {t("common.close")}
-      </button>
+      {/* The Dashboard stays; the Welcome page opens again from Home's menu. */}
+      {p.kind !== "dashboard" && (
+        <button className="danger" onClick={() => closeChecked(`panel:${p.id}`, [p.id], () => (close(), send({ t: "panel_close", panel: p.id })))}>
+          {t("common.close")}
+        </button>
+      )}
     </>
   );
 }
@@ -389,7 +394,7 @@ function PanelRow({
         // A chat with agents: the first click shows it (unfolding it), the next ones fold it.
         onClick={(e) => {
           clearTimeout(pending.current);
-          if ((e.target as HTMLElement).closest(".tree-name")) pending.current = window.setTimeout(show, DOUBLE_MS);
+          if (!isHomePage(p.kind) && (e.target as HTMLElement).closest(".tree-name")) pending.current = window.setTimeout(show, DOUBLE_MS);
           else show();
         }}
         onContextMenu={(e) => (e.preventDefault(), setAt({ x: e.clientX, y: e.clientY }))}
@@ -412,7 +417,7 @@ function PanelRow({
         ) : (
           <span className="tree-label" title={`${d.label}${d.detail ? ` · ${d.detail}` : ""}（${t("common.doubleClickRename")}）`}>
             {/* The name only: a double-click on what follows it (" · bash") isn't one on the name. */}
-            <span className="tree-name" onDoubleClick={(e) => (e.stopPropagation(), clearTimeout(pending.current), setEditing(true))}>
+            <span className="tree-name" onDoubleClick={(e) => (e.stopPropagation(), clearTimeout(pending.current), !isHomePage(p.kind) && setEditing(true))}>
               {d.label}
             </span>
             {d.detail && <span className="tree-detail"> · {d.detail}</span>}
