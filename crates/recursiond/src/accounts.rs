@@ -214,6 +214,15 @@ impl Accounts {
 
     /// Latest limits seen from an agent on this account. Returns whether anything changed. Limits
     /// only come with a working login, so it is not expired after all.
+    /// The limits were just read again, even if they came back the same: "updated just now".
+    pub fn touch_usage(&self, id: &str) {
+        let mut list = self.list.lock().unwrap();
+        let Some(a) = list.iter_mut().find(|a| a.id == id) else { return };
+        a.usage_at = now_ms();
+        drop(list);
+        self.save();
+    }
+
     pub fn record_usage(&self, id: &str, usage: &BTreeMap<String, f64>, resets: &BTreeMap<String, u64>) -> bool {
         let cleared = self.clear_expired(id);
         let mut list = self.list.lock().unwrap();

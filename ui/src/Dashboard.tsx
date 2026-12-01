@@ -1,10 +1,10 @@
 // Home's Dashboard: what the agents used over the last day, week or month, across every chat
 // (closed ones too), and which questions it went on. Numbers from the daemon (usage.rs).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "./i18n";
 import { send, useAccounts, useHome, useSnapshot, type UsageReport, type Why } from "./client";
 import { BrandMark, Icon } from "./icons";
-import { level, resetIn } from "./Usage";
+import { ago, level, resetIn, UsageRefresh } from "./Usage";
 import { showInChat } from "./ThreadDrawer";
 
 const SPANS = [1, 7, 30] as const;
@@ -16,6 +16,31 @@ function tokens(n: number) {
 }
 const money = (n: number) => (n < 0.01 && n > 0 ? "<$0.01" : `$${n.toFixed(2)}`);
 const pct = (n: number | null | undefined) => (n === null || n === undefined ? "—" : `${Math.round(n * 100)}%`);
+
+const still = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+
+/** A number that runs up to its value when it first shows, and on to each new one after. */
+function useRun(to: number, ms = 800) {
+  const [v, setV] = useState(() => (still() ? to : 0));
+  const at = useRef(v);
+  useEffect(() => {
+    const from = at.current;
+    if (from === to || still()) return void setV((at.current = to));
+    const start = performance.now();
+    let id = requestAnimationFrame(function step(now) {
+      const k = Math.min(1, (now - start) / ms);
+      at.current = from + (to - from) * (1 - (1 - k) ** 3);
+      setV(at.current);
+      if (k < 1) id = requestAnimationFrame(step);
+    });
+    return () => cancelAnimationFrame(id);
+  }, [to, ms]);
+  return v;
+}
+
+function Run({ n, show }: { n: number; show: (n: number) => string }) {
+  return <>{show(useRun(n))}</>;
+}
 
 /** Cost, or what to say when part of it has no price. */
 function cost(s: { cost: number; unpriced: number; tokens?: number }) {
@@ -120,22 +145,22 @@ function Report({ r }: { r: UsageReport }) {
       <div className="dash-kpis">
         <div className="dash-card">
           <span className="dim">{t("dash.tokens")}</span>
-          <b>{tokens(s.tokens)}</b>
+          <b><Run n={s.tokens} show={(n) => tokens(Math.round(n))} /></b>
           <Delta now={s.tokens} before={r.prev.tokens} />
         </div>
         <div className="dash-card">
           <span className="dim">{t("dash.cost")}</span>
-          <b>{money(s.cost)}</b>
+          <b>{s.cost > 0 ? <Run n={s.cost} show={money} /> : money(s.cost)}</b>
           <span className="dim">{s.unpriced > 0 ? t("dash.unpriced", { n: tokens(s.unpriced) }) : " "}</span>
         </div>
         <div className="dash-card">
           <span className="dim">{t("dash.cache")}</span>
-          <b className={s.cache_rate !== null && s.cache_rate < 0.6 ? "dash-warn" : ""}>{pct(s.cache_rate)}</b>
+          <b className={s.cache_rate !== null && s.cache_rate < 0.6 ? "dash-warn" : ""}>{s.cache_rate === null ? pct(null) : <Run n={s.cache_rate} show={pct} />}</b>
           <Delta now={s.cache_rate} before={r.prev.cache_rate} points />
         </div>
         <div className="dash-card">
           <span className="dim">{t("dash.perMsg")}</span>
-          <b>{r.per_msg === null ? "—" : tokens(r.per_msg)}</b>
+          <b>{r.per_msg === null ? "—" : <Run n={r.per_msg} show={(n) => tokens(Math.round(n))} />}</b>
           <span className="dim">{t("dash.asked", { n: r.asked, turns: s.turns })}</span>
         </div>
       </div>
@@ -292,6 +317,7 @@ function Chart({ r }: { r: UsageReport }) {
           const w = bw * 0.64;
           return (
             <g key={b.at}>
+              <g className="dash-bar" style={{ "--i": i } as React.CSSProperties}>
               {(["claude", "codex", "other"] as const).map((k) => {
                 const v = b.by[k] ?? 0;
                 if (!v) return null;
@@ -300,6 +326,7 @@ function Chart({ r }: { r: UsageReport }) {
                 acc += v;
                 return <rect key={k} x={x} y={top} width={w} height={Math.max(0, h - 1)} rx={2} fill={COLORS[k]}><title>{`${label(b.at)} · ${k} ${tokens(v)}`}</title></rect>;
               })}
+              </g>
               {i % every === 0 && (
                 <text x={x + w / 2} y={H - 5} textAnchor="middle">{label(b.at)}</text>
               )}
@@ -320,13 +347,27 @@ function Chart({ r }: { r: UsageReport }) {
 /** Each account's 5-hour and weekly limits, as the sidebar has them, in full. */
 function Quotas() {
   const accounts = useAccounts().filter((a) => a.logged_in);
+  // Keeps "updated 3 minutes ago" current.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => tick((n) => n + 1), 30000);
+    return () => window.clearInterval(id);
+  }, []);
   return (
     <div className="dash-card dash-quota">
-      <h3>{t("dash.quota")}</h3>
+      <h3>
+        {t("dash.quota")}
+        <UsageRefresh />
+      </h3>
       {accounts.map((a) => (
         <div key={a.id} className="dash-acct">
           <span className="dash-acct-name">
             <BrandMark kind={a.kind} size={14} /> {a.name || a.email || a.kind}
+            {a.usage_at > 0 && (
+              <span className="usage-at" title={new Date(a.usage_at).toLocaleString()}>
+                {t("usage.updated", { when: ago(a.usage_at) })}
+              </span>
+            )}
           </span>
           {(["five_hour", "seven_day"] as const).filter((k) => a.usage[k] !== undefined).map((k) => {
             const v = Math.min(1, a.usage[k]);
@@ -335,7 +376,8 @@ function Quotas() {
               <span key={k} className="dash-q">
                 <span className="dim">{t(k === "five_hour" ? "usage.5h" : "usage.7d")}</span>
                 <span className="ctx-bar">
-                  <i className={`ctx-fill ${level(v)}`} style={{ width: `${v * 100}%` }} />
+                  {/* Fills again from empty each time the numbers are read. */}
+                  <i key={a.usage_at} className={`ctx-fill ${level(v)}`} style={{ width: `${v * 100}%` }} />
                 </span>
                 <span className="mono">{Math.round(v * 100)}%</span>
                 <span className="dim">{when ? t("usage.resetsIn", { when }) : ""}</span>

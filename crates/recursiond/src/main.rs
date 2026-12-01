@@ -959,6 +959,9 @@ impl App {
                 if due {
                     let hub = self.hub.clone();
                     tokio::spawn(async move { hub.poll_usage().await });
+                } else {
+                    // Read under 30 seconds ago: those numbers are the answer, and ↻ stops turning.
+                    self.hub.emit_accounts();
                 }
                 changed = false;
             }

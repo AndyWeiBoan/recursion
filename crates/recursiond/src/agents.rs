@@ -382,7 +382,11 @@ impl Hub {
         for a in self.accounts.list().into_iter().filter(|a| a.logged_in) {
             changed |= self.accounts.check_expired(&a.id).1;
             match crate::accounts::fetch_usage(a.kind, &a.id, &env.path, env.codex.as_deref()).await {
-                crate::accounts::Fetched::Limits(usage, resets) => changed |= self.accounts.record_usage(&a.id, &usage, &resets),
+                crate::accounts::Fetched::Limits(usage, resets) => {
+                    self.accounts.record_usage(&a.id, &usage, &resets);
+                    self.accounts.touch_usage(&a.id);
+                    changed = true;
+                }
                 crate::accounts::Fetched::Refused => changed |= self.accounts.mark_expired(&a.id, "usage"),
                 crate::accounts::Fetched::Nothing => {}
             }

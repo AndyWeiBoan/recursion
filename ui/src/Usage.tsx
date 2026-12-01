@@ -27,7 +27,7 @@ export function resetIn(at?: number) {
 }
 
 /** "3 分鐘前": when an account's numbers were last read. */
-function ago(ms: number) {
+export function ago(ms: number) {
   const m = Math.floor((Date.now() - ms) / 60000);
   if (m < 1) return t("time.justNow");
   if (m < 60) return t("time.minAgo", { n: m });
@@ -53,19 +53,6 @@ export function UsagePanel() {
   useEffect(() => {
     if (open) send({ t: "accounts_refresh" });
   }, [open]);
-  // ↻ asks every account again; it spins until new numbers arrive (or gives up after a while).
-  const [refreshing, setRefreshing] = useState(false);
-  const timer = useRef<number>();
-  useEffect(() => {
-    setRefreshing(false);
-    window.clearTimeout(timer.current);
-  }, [all]);
-  const refresh = () => {
-    send({ t: "accounts_refresh" });
-    setRefreshing(true);
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setRefreshing(false), 15000);
-  };
   // Keeps "updated 3 minutes ago" current.
   const [, tick] = useState(0);
   useEffect(() => {
@@ -87,11 +74,7 @@ export function UsagePanel() {
         <button className="usage-head" onClick={toggle} aria-expanded={open} title={open ? t("usage.collapse") : t("usage.expand")}>
           <Icon name="usage" size={14} /> {t("usage.title")}
         </button>
-        {open && (
-          <button className={`usage-refresh${refreshing ? " spinning" : ""}`} onClick={refresh} title={t("usage.refresh")} aria-label={t("usage.refresh")}>
-            <Icon name="reload" size={14} />
-          </button>
-        )}
+        {open && <UsageRefresh />}
       </div>
       <Collapse open={open}>
         <div className="usage-accts">
@@ -126,5 +109,31 @@ export function UsagePanel() {
         </div>
       </Collapse>
     </div>
+  );
+}
+
+/** ↻ asks every account again; it spins until new numbers arrive (or gives up after a while). */
+export function UsageRefresh() {
+  const all = useAccounts();
+  const [refreshing, setRefreshing] = useState(false);
+  const timer = useRef<number>();
+  // Turns at least once, so a quick answer still shows the press was taken.
+  const since = useRef(0);
+  useEffect(() => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setRefreshing(false), Math.max(0, since.current + 800 - Date.now()));
+  }, [all]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const refresh = () => {
+    send({ t: "accounts_refresh" });
+    since.current = Date.now();
+    setRefreshing(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setRefreshing(false), 15000);
+  };
+  return (
+    <button className={`usage-refresh${refreshing ? " spinning" : ""}`} onClick={refresh} title={t("usage.refresh")} aria-label={t("usage.refresh")}>
+      <Icon name="reload" size={14} />
+    </button>
   );
 }
