@@ -255,7 +255,7 @@ pub fn browser_go<R: Runtime>(app: AppHandle<R>, panel: String, action: String) 
 }
 
 /// One step of an agent driving a browser panel: `open` (navigate, wait, read), `read`, `click`,
-/// `fill`, `screenshot`. Runs against the OS webview directly, since Tauri's `eval` returns nothing
+/// `fill`, `key`, `hover`, `scroll`, `go`, `wait`, `screenshot`. Runs against the OS webview directly, since Tauri's `eval` returns nothing
 /// and these pages must never get Tauri IPC.
 #[tauri::command]
 pub async fn browser_agent<R: Runtime>(app: AppHandle<R>, panel: String, op: String, args: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -290,10 +290,191 @@ pub async fn browser_agent<R: Runtime>(app: AppHandle<R>, panel: String, op: Str
     }
 }
 
-/// The same steps as `agent` (Linux) on macOS's WKWebView. Each WebKit call happens on the main
-/// thread (`with_webview`) and hands its answer back through a channel; the waiting happens here.
+/// The steps an agent takes in a browser panel, the same on every system: each system's webview
+/// only has to run the page script, report where it is, sleep, load a page and take a picture.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod drive {
+    use serde_json::{json, Value};
+    use std::time::{Duration, Instant};
+
+    pub trait Tab {
+        /// The page can't schedule its own clicks (a hidden WKWebView's timers are paused): the
+        /// script answers with `then` and the click goes as its own call.
+        const SEPARATE_ACT: bool;
+        /// Run `agent_page.js` with `op` and `args`.
+        async fn page(&self, op: &str, args: &Value) -> Result<Value, String>;
+        /// The `then` of an action, as its own call (it may navigate away and never answer).
+        async fn act(&self, then: &Value);
+        /// (loading, current url)
+        async fn state(&self) -> (bool, Option<String>);
+        async fn sleep(&self, ms: u64);
+        /// Load `url` and wait for it; Ok(Some(note)) when it is still loading after a long wait.
+        async fn open(&self, url: &str) -> Result<Option<String>, String>;
+        async fn screenshot(&self) -> Result<Value, String>;
+    }
+
+    /// What the page script returned, as a result. A missing element comes with the page as it is
+    /// now, so the agent can pick again without another call.
+    pub fn answer(raw: &str) -> Result<Value, String> {
+        let out: Value = serde_json::from_str(raw).map_err(|e| format!("Couldn't read what the page returned: {e}"))?;
+        match out.get("error").and_then(|e| e.as_str()) {
+            Some(e) => Err(match out["recover"].as_str() {
+                Some(r) => format!("{e}\n\n{r}"),
+                None => e.to_string(),
+            }),
+            None => Ok(out),
+        }
+    }
+
+    /// Until the page has loaded (or `secs`): WebKit's own flag, then the document's. False if it
+    /// was still loading at the end.
+    pub async fn settle<T: Tab>(t: &T, secs: u64) -> bool {
+        let end = Instant::now() + Duration::from_secs(secs);
+        t.sleep(250).await;
+        while Instant::now() < end {
+            if !t.state().await.0 {
+                if let Ok(i) = t.page("info", &json!({})).await {
+                    if i["ready"] == "complete" {
+                        return true;
+                    }
+                }
+            }
+            t.sleep(150).await;
+        }
+        false
+    }
+
+    pub async fn run<T: Tab>(t: &T, op: &str, args: &Value) -> Result<Value, String> {
+        match op {
+            "open" => {
+                let url = args["url"].as_str().ok_or("Missing url")?;
+                let note = t.open(url).await?;
+                let mut r = t.page("read", args).await?;
+                if let Some(n) = note {
+                    r["note"] = json!(n);
+                }
+                Ok(r)
+            }
+            "read" => t.page("read", args).await,
+            "click" | "fill" | "key" | "hover" | "scroll" | "go" => step(t, op, args).await,
+            "wait" => wait(t, args).await,
+            "screenshot" => {
+                let mut r = t.screenshot().await?;
+                if let Ok(i) = t.page("info", &json!({})).await {
+                    r["url"] = i["url"].clone();
+                    r["title"] = i["title"].clone();
+                }
+                Ok(r)
+            }
+            other => Err(format!("Unknown browser action: {other}")),
+        }
+    }
+
+    /// An action, then what it did to the page: the new page if it navigated, else what changed.
+    async fn step<T: Tab>(t: &T, op: &str, args: &Value) -> Result<Value, String> {
+        let before = t.state().await.1;
+        let mut a = args.clone();
+        if T::SEPARATE_ACT {
+            a["defer"] = json!(false);
+        }
+        let mut r = t.page(op, &a).await?;
+        if r["then"].is_object() {
+            t.sleep(150).await;
+            t.act(&r["then"]).await;
+        }
+        // A click may start a navigation, and a single-page site (GitHub's Turbo, say) only
+        // changes the address after fetching: watch for up to 2 s before reporting. Pointer moves
+        // and scrolling don't navigate; they only get a moment for the page to react.
+        let may_move = matches!(op, "click" | "go") || r["then"].is_object() || (op == "fill" && args["submit"].as_bool() == Some(true));
+        let mut moved = false;
+        if may_move {
+            for _ in 0..13 {
+                t.sleep(150).await;
+                let (loading, now) = t.state().await;
+                if loading || now != before {
+                    moved = true;
+                    break;
+                }
+            }
+        } else {
+            t.sleep(400).await;
+        }
+        if moved {
+            settle(t, 20).await;
+            // A single-page site changes the title a little after the address.
+            let old_title = r["title"].clone();
+            for _ in 0..5 {
+                if let Ok(i) = t.page("info", &json!({})).await {
+                    if i["title"] != old_title {
+                        break;
+                    }
+                }
+                t.sleep(150).await;
+            }
+            let p = t.page("read", &json!({ "mode": "interactive" })).await?;
+            for k in ["url", "title", "text", "more", "total"] {
+                r[k] = p[k].clone();
+            }
+            r["navigated"] = json!(true);
+        } else {
+            let c = t.page("changes", &json!({})).await?;
+            r["url"] = c["url"].clone();
+            r["title"] = c["title"].clone();
+            if c["replaced"] == true {
+                r["replaced"] = json!(true);
+                r["text"] = c["text"].clone();
+            } else if c["same"] == true {
+                r["same"] = json!(true);
+            } else {
+                r["changes"] = c["text"].clone();
+            }
+        }
+        if let Some(o) = r.as_object_mut() {
+            o.remove("then");
+        }
+        Ok(r)
+    }
+
+    /// Until `text` (or the element `selector`) is on the page, or with `gone` until it is not.
+    async fn wait<T: Tab>(t: &T, args: &Value) -> Result<Value, String> {
+        let limit = args["timeout"].as_f64().unwrap_or(10.0).clamp(1.0, 30.0);
+        let gone = args["gone"].as_bool().unwrap_or(false);
+        let probe = json!({ "text": args["text"], "selector": args["selector"] });
+        let start = Instant::now();
+        loop {
+            match t.page("probe", &probe).await {
+                Ok(p) if p["found"].as_bool().unwrap_or(false) != gone => {
+                    let mut r = json!({ "met": true, "waited": start.elapsed().as_secs_f64(), "url": p["url"], "title": p["title"] });
+                    if !gone {
+                        let q = match args["selector"].as_str() {
+                            Some(s) => json!({ "scope": s }),
+                            None => json!({ "query": args["text"] }),
+                        };
+                        if let Ok(rd) = t.page("read", &q).await {
+                            r["text"] = rd["text"].clone();
+                        }
+                    }
+                    return Ok(r);
+                }
+                Ok(_) => {}
+                // A bad selector won't get better; anything else is the page being replaced.
+                Err(e) if e.contains("selector") => return Err(e),
+                Err(_) => {}
+            }
+            if start.elapsed().as_secs_f64() >= limit {
+                let i = t.page("info", &json!({})).await.unwrap_or_default();
+                return Ok(json!({ "met": false, "waited": limit, "url": i["url"], "title": i["title"] }));
+            }
+            t.sleep(300).await;
+        }
+    }
+}
+
+/// The browser steps on macOS's WKWebView. Each WebKit call happens on the main thread
+/// (`with_webview`) and hands its answer back through a channel; the waiting happens here.
 #[cfg(target_os = "macos")]
 mod mac_agent {
+    use super::drive::{self, Tab};
     use base64::Engine;
     use block2::RcBlock;
     use objc2::rc::Retained;
@@ -304,7 +485,7 @@ mod mac_agent {
     use objc2_web_kit::{WKContentWorld, WKSnapshotConfiguration, WKWebView};
     use serde_json::{json, Value};
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use tauri::{Runtime, Webview};
     use tokio::sync::oneshot;
 
@@ -329,312 +510,247 @@ mod mac_agent {
         unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string()).unwrap_or_else(|| "unknown error".into())
     }
 
-    /// The page script, in WebKit's isolated client world (the page's own scripts can't see it).
-    async fn page<R: Runtime>(wv: &Webview<R>, op: &str, args: &Value) -> Result<Value, String> {
-        let body = format!("const op = {};\nconst args = {};\n{PAGE}", json!(op), args);
-        let r: Result<String, String> = on_main(wv, move |v, tx| {
-            let tx = Mutex::new(Some(tx));
-            let done = RcBlock::new(move |res: *mut AnyObject, err: *mut NSError| {
-                let out = if !err.is_null() {
-                    Err(format!("Script error in the page: {}", error_text(err)))
-                } else {
-                    // SAFETY: WebKit passes the function's result (our JSON string) or null.
-                    match unsafe { res.as_ref() }.and_then(|o| o.downcast_ref::<NSString>()) {
-                        Some(s) => Ok(s.to_string()),
-                        None => Err("The page returned nothing".into()),
+    struct Mac<'a, R: Runtime>(&'a Webview<R>);
+
+    impl<R: Runtime> Tab for Mac<'_, R> {
+        const SEPARATE_ACT: bool = true;
+
+        /// The page script, in WebKit's isolated client world (the page's own scripts can't see it).
+        async fn page(&self, op: &str, args: &Value) -> Result<Value, String> {
+            let body = format!("const op = {};\nconst args = {};\n{PAGE}", json!(op), args);
+            let r: Result<String, String> = on_main(self.0, move |v, tx| {
+                let tx = Mutex::new(Some(tx));
+                let done = RcBlock::new(move |res: *mut AnyObject, err: *mut NSError| {
+                    let out = if !err.is_null() {
+                        Err(format!("Script error in the page: {}", error_text(err)))
+                    } else {
+                        // SAFETY: WebKit passes the function's result (our JSON string) or null.
+                        match unsafe { res.as_ref() }.and_then(|o| o.downcast_ref::<NSString>()) {
+                            Some(s) => Ok(s.to_string()),
+                            None => Err("The page returned nothing".into()),
+                        }
+                    };
+                    if let Some(tx) = tx.lock().unwrap().take() {
+                        let _ = tx.send(out);
                     }
+                });
+                let mtm = MainThreadMarker::new().expect("with_webview runs on the main thread");
+                let args: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
+                // SAFETY: plain WebKit call on the main thread with valid arguments.
+                unsafe {
+                    v.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                        &NSString::from_str(&body),
+                        Some(&args),
+                        None,
+                        &WKContentWorld::defaultClientWorld(mtm),
+                        Some(&done),
+                    )
                 };
-                if let Some(tx) = tx.lock().unwrap().take() {
-                    let _ = tx.send(out);
-                }
-            });
-            let mtm = MainThreadMarker::new().expect("with_webview runs on the main thread");
-            let args: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
-            // SAFETY: plain WebKit call on the main thread with valid arguments.
-            unsafe {
-                v.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
-                    &NSString::from_str(&body),
-                    Some(&args),
-                    None,
-                    &WKContentWorld::defaultClientWorld(mtm),
-                    Some(&done),
-                )
-            };
-        })
-        .await?;
-        let out: Value = serde_json::from_str(&r?).map_err(|e| format!("Couldn't read what the page returned: {e}"))?;
-        match out.get("error").and_then(|e| e.as_str()) {
-            Some(e) => Err(e.to_string()),
-            None => Ok(out),
+            })
+            .await?;
+            drive::answer(&r?)
         }
-    }
 
-    /// (loading, current url)
-    async fn state<R: Runtime>(wv: &Webview<R>) -> (bool, Option<String>) {
-        on_main(wv, |v, tx| {
-            // SAFETY: plain property reads on the main thread.
-            let r = unsafe { (v.isLoading(), v.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string())) };
-            let _ = tx.send(r);
-        })
-        .await
-        .unwrap_or((false, None))
-    }
-
-    /// Until the page has loaded (or 20 s): WebKit's own flag, then the document's.
-    async fn settle<R: Runtime>(wv: &Webview<R>) {
-        let end = Instant::now() + Duration::from_secs(20);
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        while Instant::now() < end {
-            if !state(wv).await.0 {
-                if let Ok(i) = page(wv, "info", &json!({})).await {
-                    if i["ready"] == "complete" {
-                        return;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(150)).await;
+        async fn act(&self, then: &Value) {
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.page("act", then)).await;
         }
-    }
 
-    async fn screenshot<R: Runtime>(wv: &Webview<R>) -> Result<Value, String> {
-        let png: Result<(Vec<u8>, usize, usize), String> = on_main(wv, |v, tx| {
-            let mtm = MainThreadMarker::new().expect("with_webview runs on the main thread");
-            let width = v.bounds().size.width;
-            if width < 2.0 || v.bounds().size.height < 2.0 {
-                let _ = tx.send(Err("The view is empty (the panel may not have been shown yet)".into()));
-                return;
-            }
-            let scale = v.window().map(|w| w.backingScaleFactor()).unwrap_or(1.0);
-            // SAFETY: WebKit objects created and used on the main thread.
-            let conf = unsafe { WKSnapshotConfiguration::new(mtm) };
-            unsafe { conf.setSnapshotWidth(Some(&NSNumber::new_f64(width.min(SHOT_WIDTH / scale)))) };
-            let tx = Mutex::new(Some(tx));
-            let done = RcBlock::new(move |img: *mut NSImage, err: *mut NSError| {
-                // SAFETY: WebKit passes a valid NSImage or null.
-                let out = match unsafe { img.as_ref() } {
-                    None => Err(format!("Screenshot failed: {}", error_text(err))),
-                    Some(img) => img
-                        .TIFFRepresentation()
-                        .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
-                        .and_then(|rep| {
-                            // SAFETY: standard PNG encoding with no options.
-                            let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
-                            Some((data.to_vec(), rep.pixelsWide() as usize, rep.pixelsHigh() as usize))
-                        })
-                        .ok_or_else(|| "Couldn't encode the screenshot".to_string()),
-                };
-                if let Some(tx) = tx.lock().unwrap().take() {
-                    let _ = tx.send(out);
-                }
-            });
-            // SAFETY: plain WebKit call on the main thread.
-            unsafe { v.takeSnapshotWithConfiguration_completionHandler(Some(&conf), &done) };
-        })
-        .await?;
-        let (png, w, h) = png?;
-        Ok(json!({ "png": base64::engine::general_purpose::STANDARD.encode(png), "width": w, "height": h }))
-    }
+        async fn state(&self) -> (bool, Option<String>) {
+            on_main(self.0, |v, tx| {
+                // SAFETY: plain property reads on the main thread.
+                let r = unsafe { (v.isLoading(), v.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string())) };
+                let _ = tx.send(r);
+            })
+            .await
+            .unwrap_or((false, None))
+        }
 
-    pub async fn run<R: Runtime>(wv: &Webview<R>, op: &str, args: &Value) -> Result<Value, String> {
-        match op {
-            "open" => {
-                let url = args["url"].as_str().ok_or("Missing url")?;
-                let before = state(wv).await.1;
-                // Already there, or already loading it (a new webview, or the panel itself navigated).
-                if before.as_deref() != Some(url) {
-                    wv.navigate(super::parse(url)?).map_err(|e| e.to_string())?;
-                }
-                settle(wv).await;
-                // WebKit keeps the old page when a load fails (no such host), or shows nothing
-                // (connection refused); either way the address did not move to anything new.
-                let now = state(wv).await.1;
-                let blank = now.as_deref().is_none_or(|u| u.is_empty() || u == "about:blank");
-                if before.as_deref() != Some(url) && ((now == before && before.is_some()) || (blank && url != "about:blank")) {
-                    return Err(super::load_failed(url, None));
-                }
-                page(wv, "read", &json!({})).await
-            }
-            "read" => page(wv, "read", args).await,
-            "click" | "fill" => {
-                let before = state(wv).await.1;
-                let mut quiet = args.clone();
-                quiet["defer"] = json!(false);
-                let mut r = page(wv, op, &quiet).await?;
-                let what = if op == "click" { Some("click") } else if args["submit"].as_bool().unwrap_or(false) { Some("submit") } else { None };
-                if let Some(what) = what {
-                    // Its own call, since it may navigate away mid-call and never answer.
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    let _ = tokio::time::timeout(Duration::from_secs(2), page(wv, "act", &json!({ "ref": args["ref"], "what": what }))).await;
-                }
-                // A click may start a navigation, and a single-page site (GitHub's Turbo, say) only
-                // changes the address after fetching: watch for up to 2 s before reporting.
-                let mut moved = false;
-                for _ in 0..13 {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    let (loading, now) = state(wv).await;
+        async fn sleep(&self, ms: u64) {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
+
+        async fn open(&self, url: &str) -> Result<Option<String>, String> {
+            let before = self.state().await.1;
+            // Already there, or already loading it (a new webview, or the panel itself navigated).
+            let fresh = before.as_deref() != Some(url);
+            if fresh {
+                self.0.navigate(super::parse(url)?).map_err(|e| e.to_string())?;
+                // Until WebKit starts on it, the old page still looks loaded: waiting for "loaded"
+                // right away took that for the new page, and then called the load a failure.
+                for _ in 0..30 {
+                    self.sleep(100).await;
+                    let (loading, now) = self.state().await;
                     if loading || now != before {
-                        moved = true;
                         break;
                     }
                 }
-                if moved {
-                    settle(wv).await;
-                    // A single-page site changes the title a little after the address.
-                    let old_title = r["title"].clone();
-                    for _ in 0..5 {
-                        if let Ok(i) = page(wv, "info", &json!({})).await {
-                            r["url"] = i["url"].clone();
-                            r["title"] = i["title"].clone();
-                            r["navigated"] = json!(true);
-                            if i["title"] != old_title {
-                                break;
-                            }
-                        }
-                        tokio::time::sleep(Duration::from_millis(150)).await;
-                    }
-                }
-                Ok(r)
             }
-            "screenshot" => {
-                let mut r = screenshot(wv).await?;
-                if let Ok(i) = page(wv, "info", &json!({})).await {
-                    r["url"] = i["url"].clone();
-                    r["title"] = i["title"].clone();
-                }
-                Ok(r)
+            let done = drive::settle(self, 30).await;
+            // WebKit keeps the old page when a load fails (no such host), or shows nothing
+            // (connection refused); either way the address did not move to anything new.
+            let now = self.state().await.1;
+            let blank = now.as_deref().is_none_or(|u| u.is_empty() || u == "about:blank");
+            if fresh && ((now == before && before.is_some()) || (blank && url != "about:blank")) {
+                return Err(super::load_failed(url, diagnose(url).await.as_deref()));
             }
-            other => Err(format!("Unknown browser action: {other}")),
+            Ok((!done).then(|| "The page was still loading after 30 s; this is what had arrived so far.".to_string()))
         }
+
+        async fn screenshot(&self) -> Result<Value, String> {
+            let png: Result<(Vec<u8>, usize, usize), String> = on_main(self.0, |v, tx| {
+                let mtm = MainThreadMarker::new().expect("with_webview runs on the main thread");
+                let width = v.bounds().size.width;
+                if width < 2.0 || v.bounds().size.height < 2.0 {
+                    let _ = tx.send(Err("The view is empty (the panel may not have been shown yet)".into()));
+                    return;
+                }
+                let scale = v.window().map(|w| w.backingScaleFactor()).unwrap_or(1.0);
+                // SAFETY: WebKit objects created and used on the main thread.
+                let conf = unsafe { WKSnapshotConfiguration::new(mtm) };
+                unsafe { conf.setSnapshotWidth(Some(&NSNumber::new_f64(width.min(SHOT_WIDTH / scale)))) };
+                let tx = Mutex::new(Some(tx));
+                let done = RcBlock::new(move |img: *mut NSImage, err: *mut NSError| {
+                    // SAFETY: WebKit passes a valid NSImage or null.
+                    let out = match unsafe { img.as_ref() } {
+                        None => Err(format!("Screenshot failed: {}", error_text(err))),
+                        Some(img) => img
+                            .TIFFRepresentation()
+                            .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
+                            .and_then(|rep| {
+                                // SAFETY: standard PNG encoding with no options.
+                                let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
+                                Some((data.to_vec(), rep.pixelsWide() as usize, rep.pixelsHigh() as usize))
+                            })
+                            .ok_or_else(|| "Couldn't encode the screenshot".to_string()),
+                    };
+                    if let Some(tx) = tx.lock().unwrap().take() {
+                        let _ = tx.send(out);
+                    }
+                });
+                // SAFETY: plain WebKit call on the main thread.
+                unsafe { v.takeSnapshotWithConfiguration_completionHandler(Some(&conf), &done) };
+            })
+            .await?;
+            let (png, w, h) = png?;
+            Ok(json!({ "png": base64::engine::general_purpose::STANDARD.encode(png), "width": w, "height": h }))
+        }
+    }
+
+    /// Why a page did not load, found out the plain way: WKWebView keeps the reason to itself.
+    async fn diagnose(url: &str) -> Option<String> {
+        let u = tauri::Url::parse(url).ok()?;
+        if !matches!(u.scheme(), "http" | "https") {
+            return None;
+        }
+        let host = u.host_str()?.trim_matches(['[', ']']).to_string();
+        let port = u.port_or_known_default()?;
+        let addrs: Vec<_> = match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host.as_str(), port))).await {
+            Err(_) => return Some(format!("looking up {host} timed out (DNS is not answering)")),
+            Ok(Err(_)) => return Some(format!("{host} could not be found (no such host, or no network)")),
+            Ok(Ok(a)) => a.collect(),
+        };
+        if addrs.is_empty() {
+            return Some(format!("{host} could not be found (no such host, or no network)"));
+        }
+        Some(match tokio::time::timeout(Duration::from_secs(6), tokio::net::TcpStream::connect(&addrs[..])).await {
+            Err(_) => format!("{host} did not answer within 6 s (it may be down, or blocked from this network)"),
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => format!("{host}:{port} refused the connection (nothing is listening there)"),
+            Ok(Err(e)) => format!("connecting to {host} failed: {e}"),
+            Ok(Ok(_)) => format!("{host} accepts connections, but the page did not load in the browser (a very slow server, a failed TLS handshake or a redirect loop)"),
+        })
+    }
+
+    pub async fn run<R: Runtime>(wv: &Webview<R>, op: &str, args: &Value) -> Result<Value, String> {
+        drive::run(&Mac(wv), op, args).await
     }
 }
 
 #[cfg(target_os = "linux")]
 mod agent {
+    use super::drive::{self, Tab};
     use base64::Engine;
     use javascriptcore::ValueExt;
     use serde_json::{json, Value};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use webkit2gtk::{glib, SnapshotOptions, SnapshotRegion, WebView, WebViewExt};
 
     const PAGE: &str = include_str!("agent_page.js");
     /// Screenshots are scaled down to at most this many pixels wide.
     const SHOT_WIDTH: f64 = 1280.0;
 
-    async fn page(v: &WebView, op: &str, args: &Value) -> Result<Value, String> {
-        let body = format!("const op = {};\nconst args = {};\n{PAGE}", json!(op), args);
-        let r = v
-            .call_async_javascript_function_future(&body, None, Some("recursion-agent"), None)
-            .await
-            .map_err(|e| format!("Script error in the page: {e}"))?;
-        let out: Value = serde_json::from_str(&r.to_str()).map_err(|e| format!("Couldn't read what the page returned: {e}"))?;
-        match out.get("error").and_then(|e| e.as_str()) {
-            Some(e) => Err(e.to_string()),
-            None => Ok(out),
-        }
-    }
+    struct Gtk<'a>(&'a WebView);
 
-    /// Until the page has loaded (or 20 s): WebKit's own flag, then the document's.
-    async fn settle(v: &WebView) {
-        let end = Instant::now() + Duration::from_secs(20);
-        glib::timeout_future(Duration::from_millis(250)).await;
-        while Instant::now() < end {
-            if !v.is_loading() {
-                if let Ok(i) = page(v, "info", &json!({})).await {
-                    if i["ready"] == "complete" {
-                        return;
-                    }
+    impl Tab for Gtk<'_> {
+        const SEPARATE_ACT: bool = false;
+
+        async fn page(&self, op: &str, args: &Value) -> Result<Value, String> {
+            let body = format!("const op = {};\nconst args = {};\n{PAGE}", json!(op), args);
+            let r = self
+                .0
+                .call_async_javascript_function_future(&body, None, Some("recursion-agent"), None)
+                .await
+                .map_err(|e| format!("Script error in the page: {e}"))?;
+            drive::answer(&r.to_str())
+        }
+
+        async fn act(&self, then: &Value) {
+            let _ = self.page("act", then).await;
+        }
+
+        async fn state(&self) -> (bool, Option<String>) {
+            (self.0.is_loading(), self.0.uri().map(|u| u.to_string()))
+        }
+
+        async fn sleep(&self, ms: u64) {
+            glib::timeout_future(Duration::from_millis(ms)).await;
+        }
+
+        async fn open(&self, url: &str) -> Result<Option<String>, String> {
+            let v = self.0;
+            let failed = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+            let f = failed.clone();
+            let handler = v.connect_load_failed(move |_, _, _, err| {
+                // A load that another navigation replaced (a redirect, say) is not a failure.
+                if !err.matches(webkit2gtk::NetworkError::Cancelled) {
+                    *f.borrow_mut() = Some(err.to_string());
                 }
+                false
+            });
+            // Already there, or already loading it (a new webview, or the panel itself navigated).
+            if v.uri().as_deref() != Some(url) {
+                v.load_uri(url);
             }
-            glib::timeout_future(Duration::from_millis(150)).await;
+            let done = drive::settle(self, 30).await;
+            glib::prelude::ObjectExt::disconnect(v, handler);
+            if let Some(e) = failed.borrow_mut().take() {
+                return Err(super::load_failed(url, Some(&e)));
+            }
+            Ok((!done).then(|| "The page was still loading after 30 s; this is what had arrived so far.".to_string()))
         }
-    }
 
-    async fn screenshot(v: &WebView) -> Result<Value, String> {
-        let shot = v.snapshot_future(SnapshotRegion::Visible, SnapshotOptions::NONE).await.map_err(|e| format!("Screenshot failed: {e}"))?;
-        let src = gtk::cairo::ImageSurface::try_from(shot).map_err(|_| "Unexpected screenshot format")?;
-        let (w, h) = (src.width() as f64, src.height() as f64);
-        if w < 2.0 || h < 2.0 {
-            return Err("The view is empty (the panel may not have been shown yet)".into());
+        async fn screenshot(&self) -> Result<Value, String> {
+            let shot = self.0.snapshot_future(SnapshotRegion::Visible, SnapshotOptions::NONE).await.map_err(|e| format!("Screenshot failed: {e}"))?;
+            let src = gtk::cairo::ImageSurface::try_from(shot).map_err(|_| "Unexpected screenshot format")?;
+            let (w, h) = (src.width() as f64, src.height() as f64);
+            if w < 2.0 || h < 2.0 {
+                return Err("The view is empty (the panel may not have been shown yet)".into());
+            }
+            let k = (SHOT_WIDTH / w).min(1.0);
+            let out = gtk::cairo::ImageSurface::create(gtk::cairo::Format::Rgb24, (w * k) as i32, (h * k) as i32).map_err(|e| e.to_string())?;
+            {
+                let cr = gtk::cairo::Context::new(&out).map_err(|e| e.to_string())?;
+                cr.scale(k, k);
+                cr.set_source_surface(&src, 0.0, 0.0).map_err(|e| e.to_string())?;
+                cr.paint().map_err(|e| e.to_string())?;
+            }
+            let mut png = Vec::new();
+            out.write_to_png(&mut png).map_err(|e| e.to_string())?;
+            Ok(json!({ "png": base64::engine::general_purpose::STANDARD.encode(png), "width": out.width(), "height": out.height() }))
         }
-        let k = (SHOT_WIDTH / w).min(1.0);
-        let out = gtk::cairo::ImageSurface::create(gtk::cairo::Format::Rgb24, (w * k) as i32, (h * k) as i32).map_err(|e| e.to_string())?;
-        {
-            let cr = gtk::cairo::Context::new(&out).map_err(|e| e.to_string())?;
-            cr.scale(k, k);
-            cr.set_source_surface(&src, 0.0, 0.0).map_err(|e| e.to_string())?;
-            cr.paint().map_err(|e| e.to_string())?;
-        }
-        let mut png = Vec::new();
-        out.write_to_png(&mut png).map_err(|e| e.to_string())?;
-        Ok(json!({ "png": base64::engine::general_purpose::STANDARD.encode(png), "width": out.width(), "height": out.height() }))
     }
 
     pub async fn run(v: &WebView, op: &str, args: &Value) -> Result<Value, String> {
-        match op {
-            "open" => {
-                let url = args["url"].as_str().ok_or("Missing url")?;
-                let failed = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
-                let f = failed.clone();
-                let handler = v.connect_load_failed(move |_, _, _, err| {
-                    // A load that another navigation replaced (a redirect, say) is not a failure.
-                    if !err.matches(webkit2gtk::NetworkError::Cancelled) {
-                        *f.borrow_mut() = Some(err.to_string());
-                    }
-                    false
-                });
-                // Already there, or already loading it (a new webview, or the panel itself navigated).
-                if v.uri().as_deref() != Some(url) {
-                    v.load_uri(url);
-                }
-                settle(v).await;
-                glib::prelude::ObjectExt::disconnect(v, handler);
-                if let Some(e) = failed.borrow_mut().take() {
-                    return Err(super::load_failed(url, Some(&e)));
-                }
-                page(v, "read", &json!({})).await
-            }
-            "read" => page(v, "read", args).await,
-            "click" | "fill" => {
-                let before = v.uri().map(|u| u.to_string());
-                let mut r = page(v, op, args).await?;
-                // A click may start a navigation, and a single-page site (GitHub's Turbo, say) only
-                // changes the address after fetching: watch for up to 2 s before reporting.
-                let mut moved = false;
-                for _ in 0..13 {
-                    glib::timeout_future(Duration::from_millis(150)).await;
-                    if v.is_loading() || v.uri().map(|u| u.to_string()) != before {
-                        moved = true;
-                        break;
-                    }
-                }
-                if moved {
-                    settle(v).await;
-                    // A single-page site changes the title a little after the address.
-                    let old_title = r["title"].clone();
-                    for _ in 0..5 {
-                        if let Ok(i) = page(v, "info", &json!({})).await {
-                            r["url"] = i["url"].clone();
-                            r["title"] = i["title"].clone();
-                            r["navigated"] = json!(true);
-                            if i["title"] != old_title {
-                                break;
-                            }
-                        }
-                        glib::timeout_future(Duration::from_millis(150)).await;
-                    }
-                }
-                Ok(r)
-            }
-            "screenshot" => {
-                let mut r = screenshot(v).await?;
-                if let Ok(i) = page(v, "info", &json!({})).await {
-                    r["url"] = i["url"].clone();
-                    r["title"] = i["title"].clone();
-                }
-                Ok(r)
-            }
-            other => Err(format!("Unknown browser action: {other}")),
-        }
+        drive::run(&Gtk(v), op, args).await
     }
 }
 

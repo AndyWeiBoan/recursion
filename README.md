@@ -40,7 +40,7 @@ rpm／deb 也會跳更新通知，但安裝新版要輸入管理員密碼。Linu
 - **討論串**：在 agent 的回覆上按右鍵討論整則，或反白一段文字討論那段；在分岔的對話裡跟原作者討論，主對話看不到；可搜尋（整則／片段），結論可帶回主對話。
 - **投票**：輸入框左邊的 📊 發起（標題、描述、選項，自己也可以投）；每個 agent 用 `poll_vote` 選一個並附理由，全部投完才公開誰選了什麼，結果會告訴所有 agent；過去的投票在「📎 產出 → 投票」，agent 也能用 `poll_list`／`poll_read` 查。
 - **回覆**：在任何訊息上按右鍵 →「回覆」，送出的訊息會帶著被回覆的那段，點一下跳回原訊息；agent 也會知道你在回哪一則。
-- **agent 的瀏覽器**：每個 agent 在群聊旁有自己的瀏覽器 panel，用 `browse_open`／`browse_read`／`browse_click`／`browse_fill`／`browse_screenshot` 開網頁、填表單、截圖，你看得到它在做什麼（macOS、Linux 都可以）；網頁打不開時會回報錯誤。
+- **agent 的瀏覽器**：每個 agent 在群聊旁有自己的瀏覽器 panel，用 `browse_open`／`browse_read`／`browse_click`／`browse_fill`／`browse_key`／`browse_hover`／`browse_scroll`／`browse_go`／`browse_wait`／`browse_screenshot` 開網頁、填表單、按鍵、截圖。網頁給 agent 看的是無障礙樹（accessibility tree）大綱，可操作的元素都有固定編號（如 `[e12 button "Save"]`），操作後只回傳頁面變了什麼，你看得到它在做什麼（macOS、Linux 都可以）；網頁打不開時會回報錯誤。
 - **多帳號**：設定 →「帳號」管理 Claude／Codex 的多個登入（每個帳號一個設定資料夾，設定、skills 等連回原本的 `~/.claude`／`~/.codex`），也可以直接加入這台電腦 CLI 原本的登入；顯示 email、方案、5 小時／7 天用量；加 agent 時選帳號；登入過期時聊天裡出現「重新登入」卡片。
 - **MCP**：設定 →「MCP」是 Recursion 自己的一份 MCP 清單（`~/.recursion/mcp.json`，權限 0600），可以從 Claude／Codex 的設定勾選導入，或自己新增；每個都會實際連線測試，失敗看得到原因、可以重試。每個 session 在它的設定裡勾要用哪些（新 session 沿用上一次的勾選），agent 只拿到勾的那些、不用每次允許；CLI 自己設定的 MCP 不會給 agent。
 - **最近關閉**：關掉 session 或群聊不會刪掉，側邊欄「最近關閉」可以打開回來，或在那裡永久刪除。同一個資料夾只會有一個 session。
