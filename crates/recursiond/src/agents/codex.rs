@@ -560,7 +560,7 @@ mod issue_regressions {
         let member: Member = serde_json::from_value(json!({"id":"audit","alias":"audit","kind":"codex"})).unwrap();
         hub.with_ws(&panel, |ws| ws.members.push(member.clone()));
         hub.push_msg(&panel, msg("you", Body::Text { text: "Remember the audit marker 7429".into() }, false));
-        let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
+        let mut child = (if cfg!(windows) { let mut c = Command::new("findstr"); c.arg("x"); c } else { Command::new("/bin/cat") }).stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         let child = Arc::new(tokio::sync::Mutex::new(child));
         let rpc = Arc::new(Rpc::new());

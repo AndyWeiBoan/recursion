@@ -11,6 +11,7 @@ on:
 jobs:
   probe:
     runs-on: windows-latest
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -51,6 +52,7 @@ jobs:
 
       - name: Daemon smoke test
         id: smoke
+        timeout-minutes: 5
         if: steps.daemon_check.outcome == 'success'
         continue-on-error: true
         run: cargo build -p recursiond && node scripts/smoke.mjs 2>&1 | tee smoke.txt; exit ${PIPESTATUS[0]}

@@ -39,6 +39,9 @@ use tokio::sync::{broadcast, Notify};
 /// Bump whenever the client↔daemon protocol changes; the app restarts an older daemon.
 pub const PROTOCOL: u32 = 28;
 
+/// Asks the server to shut down as SIGTERM would (Windows has no SIGTERM to send ourselves).
+static SHUTDOWN: Notify = Notify::const_new();
+
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 fn home() -> PathBuf {
@@ -768,10 +771,7 @@ impl App {
                 changed = false;
             }
             DaemonRestart => {
-                #[cfg(unix)]
-                unsafe {
-                    libc::kill(std::process::id() as i32, libc::SIGTERM);
-                }
+                SHUTDOWN.notify_one();
                 changed = false;
             }
             AccountsRefresh => {
@@ -1297,10 +1297,10 @@ async fn main() -> anyhow::Result<()> {
             #[cfg(unix)]
             {
                 let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
-                tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+                tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {}, _ = SHUTDOWN.notified() => {} }
             }
             #[cfg(not(unix))]
-            let _ = tokio::signal::ctrl_c().await;
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = SHUTDOWN.notified() => {} }
             app.save_now();
             app.terms.kill_all();
             app.hub.shutdown().await;

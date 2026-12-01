@@ -67,16 +67,19 @@ check(!!s2, "panel split into a row");
 
 c.send({ t: "term_attach", panel, cols: 80, rows: 24 });
 await c.until((m) => m.t === "replay" && m.panel === panel);
-c.send({ t: "term_input", panel, data: "echo recursion-$((40+2))\r" });
+const win = process.platform === "win32"; // the terminal runs PowerShell there
+c.send({ t: "term_input", panel, data: win ? "echo \"recursion-$(40+2)\"\r" : "echo recursion-$((40+2))\r" });
 const out = await c.until((m) => m.t === "out" && m.panel === panel && atob(m.data).includes("recursion-42"), 6000);
 check(!!out, "terminal runs commands");
 
-c.send({ t: "term_input", panel, data: "printf '\\344\\270\\255\\346\\226\\207\\n'\r" });
+c.send({ t: "term_input", panel, data: win ? "echo ([string][char]0x4e2d + [char]0x6587)\r" : "printf '\\344\\270\\255\\346\\226\\207\\n'\r" });
 const zh = await c.until((m) => m.t === "out" && new TextDecoder().decode(Uint8Array.from(atob(m.data), (ch) => ch.charCodeAt(0))).includes("中文"), 6000);
 check(!!zh, "UTF-8 output intact");
 
-const fg = await c.until((m) => m.t === "state" && m.terms?.[panel]?.fg, 3000);
-check(!!fg, `foreground process reported (${fg?.terms?.[panel]?.fg})`);
+if (!win) { // ConPTY has no foreground process group to report
+  const fg = await c.until((m) => m.t === "state" && m.terms?.[panel]?.fg, 3000);
+  check(!!fg, `foreground process reported (${fg?.terms?.[panel]?.fg})`);
+}
 
 c.send({ t: "bogus" });
 check(!!(await c.until((m) => m.t === "error")), "bad message gets an error reply");
@@ -87,10 +90,16 @@ c2.send({ t: "term_attach", panel, cols: 80, rows: 24 });
 const rep = await c2.until((m) => m.t === "replay" && m.panel === panel);
 check(rep && atob(rep.data).includes("recursion-42"), "reattach replays scrollback");
 
-c.ws.close(); c2.ws.close();
+// Windows has no SIGTERM (Node's kill there is a hard kill): ask the daemon itself to stop.
+const stop = async (proc, conn) => {
+  if (process.platform === "win32") conn.send({ t: "daemon_restart" });
+  else proc.kill("SIGTERM");
+  await new Promise((r) => proc.on("exit", r));
+};
+c.ws.close();
 await sleep(500);
-p.kill("SIGTERM");
-await new Promise((r) => p.on("exit", r));
+await stop(p, c2);
+c2.ws.close();
 check(!existsSync(join(home, "daemon.json")), "daemon.json removed on shutdown");
 
 // Restart: layout persisted.
@@ -98,9 +107,8 @@ const again = await startDaemon();
 const c3 = await connect(again.d);
 const s3 = await c3.until((m) => m.t === "state");
 check(s3.state.sessions[0]?.windows[0]?.root?.type === "split", "layout survives daemon restart");
+await stop(again.p, c3);
 c3.ws.close();
-again.p.kill("SIGTERM");
-await new Promise((r) => again.p.on("exit", r));
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

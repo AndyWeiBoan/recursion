@@ -34,8 +34,19 @@ pub struct TermInfo {
     pub fg: Option<String>,
 }
 
+#[cfg(unix)]
 fn default_shell() -> String {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into())
+}
+
+/// PowerShell 7 when it is installed, else the system's own (COMSPEC, normally cmd.exe).
+#[cfg(windows)]
+fn default_shell() -> String {
+    let on_path = |exe: &str| std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()));
+    if on_path("pwsh.exe") {
+        return "pwsh.exe".into();
+    }
+    std::env::var("COMSPEC").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "cmd.exe".into())
 }
 
 impl Terms {
@@ -57,6 +68,7 @@ impl Terms {
 
         let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
         let mut cmd = CommandBuilder::new(default_shell());
+        #[cfg(unix)]
         cmd.arg("-l");
         let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
         cmd.cwd(dir);

@@ -68,7 +68,7 @@ pub fn scan(cwd: &str) -> Vec<Found> {
                     subdirs.push(e.path());
                 }
             } else if NAMES.contains(&name.as_str()) || (name == "copilot-instructions.md" && dir.file_name().is_some_and(|d| d == ".github")) {
-                let rel = e.path().strip_prefix(root).map(|p| p.to_string_lossy().to_string()).unwrap_or(name);
+                let rel = e.path().strip_prefix(root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or(name);
                 out.push(Found { lines: lines(&e.path()), path: rel });
             }
         }
