@@ -10,7 +10,7 @@ import { Collapse } from "./Collapse";
 import { Icon } from "./icons";
 import { markSeen, seenBaseline, useSeen } from "./seen";
 import type { Chat, Member, State } from "./types";
-import { Avatar, isRunning } from "./WorkspaceView";
+import { Avatar, isRunning, shownStatus } from "./WorkspaceView";
 
 type Entry = { m: Member; panel: string; where: string };
 
@@ -44,7 +44,7 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
 
   const waiting = all.filter((e) => e.m.status === "waiting_permission");
   const running = all.filter((e) => isRunning(e.m));
-  const idle = all.filter((e) => e.m.status === "idle");
+  const idle = all.filter((e) => shownStatus(e.m) === "idle");
   const go = (e: Entry) => {
     send({ t: "panel_focus", panel: e.panel });
     markSeen(e.panel, e.m.replied ?? 0);
@@ -59,7 +59,7 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
           <span>{kind === "wait" && e.m.waiting_for ? `${e.where} · ${e.m.waiting_for}` : e.where}</span>
         </span>
         {kind === "wait" && <span className="agents-tag wait">{t("agents.approve")}</span>}
-        {fresh && <span className="agents-tag new">{t("agents.new")}</span>}
+        {fresh && <span className="agents-dot" title={t("agents.new")} />}
       </button>
     );
   };

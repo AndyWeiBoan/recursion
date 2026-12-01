@@ -18,6 +18,7 @@ import { leaves, type Doc, type Node, type Panel, type TermInfo, type Window } f
 import { Icon } from "./icons";
 import { describe, InlineEdit, PanelContextMenu, panelNumbers } from "./SessionTree";
 import { closeChecked } from "./closing";
+import { DocPickMenu } from "./Preview";
 
 interface Ctx {
   window: Window;
@@ -58,6 +59,25 @@ export function shield(cursor: string) {
   d.style.cursor = cursor;
   document.body.appendChild(d);
   return () => d.remove();
+}
+
+/** From a press until a while after its release, no text on the page gets selected: in WebKit (the
+ *  Mac app) a press on the sidebar starts a selection that the drag carries into the chat, and the
+ *  mouseup after the pointerup applies it, so the press's mousedown is cancelled and the page stays
+ *  unselectable until that mouseup has gone by. `clear` also drops whatever got selected anyway. */
+export function holdSelection() {
+  const stop = (ev: Event) => ev.preventDefault();
+  window.addEventListener("mousedown", stop, true);
+  window.addEventListener("selectstart", stop, true);
+  document.body.classList.add("no-select");
+  return (clear: boolean) => {
+    window.removeEventListener("mousedown", stop, true);
+    window.removeEventListener("selectstart", stop, true);
+    setTimeout(() => {
+      document.body.classList.remove("no-select");
+      if (clear) window.getSelection()?.removeAllRanges();
+    }, 0);
+  };
 }
 
 /**
@@ -270,7 +290,7 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
         {file !== null ? (
           <FileBody panel={panel.id} path={file} />
         ) : docId ? (
-          <DocBody session={ctx.session} doc={docId} rev={doc?.rev ?? 0} diagram={doc?.kind === "diagram"} title={doc?.title ?? ""} />
+          <DocBody session={ctx.session} doc={docId} rev={doc?.rev ?? 0} diagram={doc?.kind === "diagram"} title={doc?.title ?? ""} chat={sourceChat} />
         ) : (
           panel.kind === "browser" && <BrowserBody panel={panel} />
         )}
@@ -332,6 +352,20 @@ const DOC_BRIDGE = `<script>(function () {
     if (a) { e.preventDefault(); save(a); }
   }, true);
   var copy = function (t) { parent.postMessage({ recursion: 1, action: "copy", data: String(t) }, "*"); return Promise.resolve(); };
+  // Right-click on selected words or on a picture: the app offers to answer exactly that.
+  document.addEventListener("contextmenu", function (e) {
+    var text = String(getSelection() || "").trim();
+    var img = !text && e.target && e.target.closest ? e.target.closest("img") : null;
+    if (!text && !img) return;
+    e.preventDefault();
+    var image = img ? { alt: img.alt || img.title || "", src: String(img.currentSrc || img.src || "").slice(0, 200) } : null;
+    parent.postMessage({ recursion: 1, action: "pick", x: e.clientX, y: e.clientY, text: text, image: image }, "*");
+  }, true);
+  document.addEventListener("mousedown", function (e) { if (e.button === 0) post("unpick", ""); }, true);
+  // How tall it is, for a preview that grows to fit it (the drawer's): the page's own height.
+  function tall() { post("height", String(Math.ceil(document.documentElement.scrollHeight))); }
+  addEventListener("load", tall);
+  if (typeof ResizeObserver === "function") addEventListener("DOMContentLoaded", function () { new ResizeObserver(tall).observe(document.documentElement); });
   try {
     if (navigator.clipboard) navigator.clipboard.writeText = copy;
     else Object.defineProperty(navigator, "clipboard", { value: { writeText: copy } });
@@ -339,7 +373,7 @@ const DOC_BRIDGE = `<script>(function () {
 })();</script>`;
 
 /** Put the bridge first thing in <head>, keeping a leading doctype (standards mode) intact. */
-function withBridge(html: string) {
+export function withBridge(html: string) {
   const head = /<head[^>]*>/i.exec(html);
   if (head) return html.slice(0, head.index + head[0].length) + DOC_BRIDGE + html.slice(head.index + head[0].length);
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
@@ -350,7 +384,7 @@ function withBridge(html: string) {
 /** A session doc: agent-written HTML in a sandboxed iframe. No `allow-same-origin`, so its scripts
  *  run in an opaque origin and can't reach this page, the daemon token or Tauri; all they can do
  *  is post a message, which goes to the chat in the human's name, labelled with the doc. */
-function DocBody({ session, doc, rev, diagram, title }: { session: string; doc: string; rev: number; diagram: boolean; title: string }) {
+function DocBody({ session, doc, rev, diagram, title, chat }: { session: string; doc: string; rev: number; diagram: boolean; title: string; chat: string | null }) {
   const html = useDocHtml(session, doc, rev);
   const frame = useRef<HTMLIFrameElement>(null);
   const src = useMemo(() => (html ? withBridge(html) : html), [html]);
@@ -369,7 +403,12 @@ function DocBody({ session, doc, rev, diagram, title }: { session: string; doc: 
   if (src === undefined) return <div className="br-empty"><p className="dim">{t("common.loading")}</p></div>;
   // A diagram's file is our own SVG: shown directly, not in a sandboxed page.
   if (diagram && html) return <DiagramView svg={html} title={title} />;
-  return <iframe ref={frame} className="doc-frame" title={doc} srcDoc={src} sandbox="allow-scripts allow-forms allow-modals" />;
+  return (
+    <>
+      <iframe ref={frame} className="doc-frame" title={doc} srcDoc={src} sandbox="allow-scripts allow-forms allow-modals" />
+      <DocPickMenu frame={frame} chat={chat} doc={doc} />
+    </>
+  );
 }
 
 /** The page's own zoom, apart from the app's: − 100% ＋ (the number goes back to 100%). */

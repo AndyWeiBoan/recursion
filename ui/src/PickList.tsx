@@ -52,6 +52,8 @@ export type Below = {
   noun: string;
   /** The reminder's "change them too": these members' own setting of `id` goes. */
   clear: (id: string, keys: string[]) => void;
+  /** A tick in a folded-out row: on or off just for that member, or (null) following this layer. */
+  set: (key: string, id: string, on: boolean | null) => void;
 };
 
 /** `action`: a button for the list's own page (e.g. managing MCP servers), beside the filter.
@@ -195,11 +197,19 @@ export function PickList({ items, picked = [], onChange, onOpen, search, empty, 
                   const yes = mine ?? on;
                   return (
                     <div key={m.key} className={`pick-who-row${yes ? " yes" : ""}`}>
+                      {/* Ticked the way this layer has it: following again; otherwise just for it. */}
+                      <input type="checkbox" checked={yes} onChange={(e) => below!.set(m.key, f.id, e.target.checked === on ? null : e.target.checked)} aria-label={`${m.name} ${f.label}`} />
                       <span className="pick-who-mark">{m.mark}</span>
                       <span>
                         {m.name} <span className={`pick-why${mine !== undefined ? " own" : ""}`}>{mine === undefined ? t("layer.follows") : t(mine ? "layer.ownOn" : "layer.ownOff")}</span>
                       </span>
-                      <span className="pick-has">{t(yes ? "layer.has" : "layer.hasNot")}</span>
+                      {mine !== undefined ? (
+                        <button type="button" className="pick-reset" onClick={() => below!.set(m.key, f.id, null)}>
+                          {t("layer.reset")}
+                        </button>
+                      ) : (
+                        <span />
+                      )}
                     </div>
                   );
                 })}

@@ -8,6 +8,7 @@ import { openThreads, unzoom } from "./threadsUI";
 import { showTodoList } from "./Todos";
 import type { OutputRef, Workspace } from "./types";
 import { Icon, type IconName } from "./icons";
+import { previewInDrawer } from "./ThreadDrawer";
 
 /** What can go in the box from the drawer. */
 export type Payload = { ref: OutputRef } | { image: string };
@@ -53,6 +54,8 @@ function openRef(panel: string, r: OutputRef) {
   switch (r.kind) {
     case "doc":
     case "diagram":
+    case "file":
+      return previewInDrawer(panel, { artifact: r.id });
     case "page":
       send({ t: "artifact_open", panel, artifact: r.id });
       return unzoom();

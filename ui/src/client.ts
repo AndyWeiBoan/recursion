@@ -1,5 +1,6 @@
 // Connection to recursiond plus a tiny external store for React.
 import { syncLang, t } from "./i18n";
+import { syncTheme } from "./theme";
 import { useEffect, useSyncExternalStore } from "react";
 import { agentBrowse } from "./browsers";
 import { setThreadView } from "./threadsUI";
@@ -76,6 +77,7 @@ export async function connect() {
         case "state":
           set({ state: m.state, terms: m.terms ?? {} });
           syncLang(m.state.lang);
+          syncTheme(m.state.theme);
           break;
         case "replay":
           termListeners.get(m.panel)?.onReplay(b64(m.data));
@@ -220,7 +222,16 @@ export async function connect() {
           repoResult = { n: (repoResult?.n ?? 0) + 1, did: m.did, repo: m.repo ?? undefined, moved: m.moved, error: m.error };
           librarySubs.forEach((f) => f());
           break;
+        case "library_folder":
+          folderResult = { n: (folderResult?.n ?? 0) + 1, kind: m.kind, path: m.path, found: m.found, error: m.error };
+          librarySubs.forEach((f) => f());
+          break;
+        case "library_wrote":
+          wroteResult = { n: (wroteResult?.n ?? 0) + 1, kind: m.kind, name: m.name, error: m.error };
+          librarySubs.forEach((f) => f());
+          break;
         case "library_text":
+          if (m.name && m.parts) libraryParts.set(`${m.kind}/${m.name}`, m.parts);
           libraryText.set(`${m.kind}/${m.name ?? ""}/${m.path ?? ""}`, m.text);
           librarySubs.forEach((f) => f());
           break;
@@ -338,6 +349,9 @@ function wsUpdate(panel: string, f: (w: Workspace) => Workspace) {
   workspaces.set(panel, f(cur));
   wsChanged(panel);
 }
+
+/** A chat's workspace as last received (outside React). */
+export const getWorkspace = (panel: string): Workspace | null => workspaces.get(panel) ?? null;
 
 export function useWorkspace(panel: string): Workspace | null {
   return useSyncExternalStore(
@@ -512,6 +526,29 @@ export function useProjectFile(panel: string, path: string, rev: number): FileCo
 const docHtml = new Map<string, string | null>();
 const docSubs = new Set<() => void>();
 
+/** A doc's HTML now, asked for if it isn't here (null: gone). For a menu's copy or save. */
+export function fetchDocHtml(session: string, doc: string): Promise<string | null> {
+  const key = `${session}/${doc}`;
+  if (docHtml.has(key)) return Promise.resolve(docHtml.get(key) ?? null);
+  return new Promise((done) => {
+    const check = () => docHtml.has(key) && (docSubs.delete(check), done(docHtml.get(key) ?? null));
+    docSubs.add(check);
+    send({ t: "doc_get", session, doc });
+    setTimeout(() => (docSubs.delete(check), done(docHtml.get(key) ?? null)), 5000);
+  });
+}
+/** A project file's content now, asked for (as useProjectFile). For a menu's copy or save. */
+export function fetchFile(panel: string, path: string): Promise<FileContent | undefined> {
+  const key = `${panel}/${path}`;
+  if (fileContent.has(key)) return Promise.resolve(fileContent.get(key));
+  return new Promise((done) => {
+    const check = () => fileContent.has(key) && (fileSubs.delete(check), done(fileContent.get(key)));
+    fileSubs.add(check);
+    send({ t: "file_get", panel, path });
+    setTimeout(() => (fileSubs.delete(check), done(fileContent.get(key))), 5000);
+  });
+}
+
 /** HTML of a session doc (undefined while loading, null if it is gone). */
 export function useDocHtml(session: string, doc: string, rev: number): string | null | undefined {
   const key = `${session}/${doc}`;
@@ -655,12 +692,14 @@ export interface LibraryItem {
   /** From a Git repo: which ("owner/name"), and the commit it was copied at. */
   repo?: string;
   sha?: string;
+  /** Recursion's own: written here or copied once from a folder; edited here, nothing followed. */
+  own: boolean;
 }
 export interface LibraryFound {
   name: string;
   path: string;
-  /** "git": in a Git repo's download, `repo`. */
-  vendor: "claude" | "codex" | "cursor" | "git";
+  /** "git": in a Git repo's download, `repo`; "folder": in one the human picked. */
+  vendor: "claude" | "codex" | "cursor" | "git" | "folder";
   repo?: string;
   description: string;
   state: "new" | "same" | "changed";
@@ -683,6 +722,14 @@ export interface RepoResult {
 }
 const libraries = new Map<LibraryKind, { items: LibraryItem[]; found: LibraryFound[]; repos: Record<string, SkillRepo> }>();
 let repoResult: RepoResult | null = null;
+/** A folder's Skills or rules to copy in (`library_folder`), and how writing one went (`library_wrote`): numbered like RepoResult. */
+export interface FolderResult { n: number; kind: LibraryKind; path: string; found?: LibraryFound[] | null; error?: string | null }
+export interface WroteResult { n: number; kind: LibraryKind; name: string; error?: string | null }
+let folderResult: FolderResult | null = null;
+let wroteResult: WroteResult | null = null;
+/** One's parts, for editing it: by `${kind}/${name}`. */
+export interface LibraryParts { description: string; paths: string[]; body: string }
+const libraryParts = new Map<string, LibraryParts>();
 const libraryText = new Map<string, string>();
 const librarySubs = new Set<() => void>();
 const useLibraryStore = <T,>(get: () => T) =>
@@ -708,6 +755,15 @@ export function useLibrary(kind: LibraryKind, again = 0) {
 }
 /** The last answer to adding or checking a Git repo. */
 export const useRepoResult = () => useLibraryStore(() => repoResult);
+export const useFolderResult = () => useLibraryStore(() => folderResult);
+export const useWroteResult = () => useLibraryStore(() => wroteResult);
+/** One of the library's, in parts (asked for when `name` is set). */
+export function useLibraryParts(kind: LibraryKind, name: string | null) {
+  useEffect(() => {
+    if (name) send({ t: "library_read", kind, name, path: null });
+  }, [kind, name]);
+  return useLibraryStore(() => (name ? libraryParts.get(`${kind}/${name}`) : undefined));
+}
 /** One's text, for its preview: in the library (`name`) or found on this computer (`path`). */
 export function useLibraryText(kind: LibraryKind, name: string | null, path: string | null) {
   useEffect(() => {

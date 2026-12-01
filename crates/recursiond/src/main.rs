@@ -101,9 +101,16 @@ enum In {
     /// The layer above changed a row for everyone, these too: a chat's own setting (no `member`)
     /// or an agent's of `names` in `field` goes.
     LayerClear { panel: String, #[serde(default)] member: Option<String>, field: String, names: Vec<String> },
+    /// Set a chat's or an agent's own on/off for some of a list's rows (from the layer above's form).
+    LayerSet { panel: String, #[serde(default)] member: Option<String>, field: String, set: workspace::Overrides },
     /// Recursion's Skills or rules (library.rs): what is in it, and what can be imported.
     LibraryList { kind: library::Kind },
-    LibraryImport { kind: library::Kind, paths: Vec<String> },
+    /// `own`: from a folder the human picked, copied once to be Recursion's own.
+    LibraryImport { kind: library::Kind, paths: Vec<String>, #[serde(default)] own: bool },
+    /// What can be imported from a folder the human picked (answered as `library_folder`).
+    LibraryFolder { kind: library::Kind, path: String },
+    /// Write one of Recursion's own: `new`, or one that is own already (answered as `library_wrote`).
+    LibraryWrite { kind: library::Kind, name: String, description: String, body: String, #[serde(default)] new: bool },
     LibraryRemove { kind: library::Kind, name: String },
     /// Skills from a Git repo (repos.rs): add one (downloading it), ask each for what's new
     /// (downloading what moved on), forget one.
@@ -160,12 +167,13 @@ enum In {
     WsCompact { panel: String, member: String },
     /// The human's language; `None` follows the system.
     SetLang { lang: Option<String> },
+    SetTheme { theme: Option<String> },
     WsRemoveAgent { panel: String, member: String },
     /// Every agent out of the chat at once; they can come back together from the closed list.
     WsRemoveAllAgents { panel: String },
     WsRenameAgent { panel: String, member: String, alias: String },
     WsAgentSettings { panel: String, member: String, alias: String, model: Option<String>, effort: Option<String>, #[serde(default)] prompt: String, mode: workspace::PermMode, #[serde(default)] guides: workspace::Overrides, #[serde(default)] mcp: workspace::Overrides, #[serde(default)] skills: workspace::Overrides, #[serde(default)] rule_picks: workspace::Overrides },
-    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String> },
+    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String> },
     /// Start the chat again from the human's message `msg`: it and everything after are deleted,
     /// the agents' conversations go back to before it, and `text` is sent in its place.
     WsRewind { panel: String, msg: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef> },
@@ -175,6 +183,8 @@ enum In {
     FileGet { panel: String, path: String },
     /// Show a project file next to a panel.
     FileOpen { panel: String, path: String },
+    /// A file in a new window (tab) of its own.
+    FileOpenWindow { panel: String, path: String },
     /// Files the human picked from their computer: this chat may use them.
     FilesGrant { panel: String, paths: Vec<String> },
     /// A picture pasted into the composer (base64): kept, granted to the chat, path sent back.
@@ -213,6 +223,8 @@ enum In {
     /// `refresh`: ask the CLI again rather than answer from what was asked lately.
     ModelsList { kind: AgentKind, #[serde(default)] refresh: bool },
     DocOpen { panel: String, doc: String },
+    /// A document in a new window (tab) of its own.
+    DocOpenWindow { panel: String, doc: String },
     /// Open an entry of a chat's 產出 list: a document in its panel, a page in the agent's browser.
     ArtifactOpen { panel: String, artifact: String },
     WsRoster,
@@ -533,15 +545,19 @@ impl App {
                 changed = false;
             }
             LayerClear { panel, member, field, names } => {
-                self.hub.clear_overrides(&panel, member.as_deref(), &field, &names)?;
+                self.hub.clear_overrides(&panel, member.as_deref(), &field, &names, &Default::default())?;
+                changed = false;
+            }
+            LayerSet { panel, member, field, set } => {
+                self.hub.clear_overrides(&panel, member.as_deref(), &field, &[], &set)?;
                 changed = false;
             }
             LibraryList { kind } => {
                 reply = Some(self.library_msg(kind).await?.to_string());
                 changed = false;
             }
-            LibraryImport { kind, paths } => {
-                library::import(kind, &paths)?;
+            LibraryImport { kind, paths, own } => {
+                library::import(kind, &paths, own)?;
                 self.hub.broadcast(self.library_msg(kind).await?);
                 changed = false;
             }
@@ -572,7 +588,23 @@ impl App {
             }
             LibraryRead { kind, name, path } => {
                 let text = library::read(kind, name.as_deref(), path.as_deref()).ok_or_else(|| i18n::tr!("err.noFile"))?;
-                reply = Some(serde_json::json!({ "t": "library_text", "kind": kind, "name": name, "path": path, "text": text }).to_string());
+                // One in the library also in parts, for editing it.
+                let parts = name.as_deref().and_then(|n| library::parts(kind, n)).map(|(d, p, b)| serde_json::json!({ "description": d, "paths": p, "body": b }));
+                reply = Some(serde_json::json!({ "t": "library_text", "kind": kind, "name": name, "path": path, "text": text, "parts": parts }).to_string());
+                changed = false;
+            }
+            LibraryFolder { kind, path } => {
+                let p = path.clone();
+                let res = tokio::task::spawn_blocking(move || library::scan_folder(kind, &p)).await.map_err(|e| e.to_string())?;
+                reply = Some(serde_json::json!({ "t": "library_folder", "kind": kind, "path": path, "found": res.as_ref().ok(), "error": res.as_ref().err() }).to_string());
+                changed = false;
+            }
+            LibraryWrite { kind, name, description, body, new } => {
+                let res = library::write(kind, name.trim(), &description, &body, new);
+                if res.is_ok() {
+                    self.hub.broadcast(self.library_msg(kind).await?);
+                }
+                reply = Some(serde_json::json!({ "t": "library_wrote", "kind": kind, "name": name.trim(), "error": res.err() }).to_string());
                 changed = false;
             }
             GuideRead { session, path } => {
@@ -710,6 +742,9 @@ impl App {
             }
             DocOpen { panel, doc } => {
                 self.state.lock().unwrap().open_doc(&panel, &doc, true).map_err(e)?;
+            }
+            DocOpenWindow { panel, doc } => {
+                self.state.lock().unwrap().open_doc_window(&panel, &doc).map_err(e)?;
             }
             ArtifactOpen { panel, artifact } => {
                 let a = self.hub.artifact(&panel, &artifact).ok_or_else(|| tr!("err.noOutput"))?;
@@ -890,6 +925,10 @@ impl App {
                 i18n::set_lang(lang.as_deref());
                 self.state.lock().unwrap().lang = lang;
             }
+            SetTheme { theme } => {
+                // A theme's id or a family ("fam:<id>"), as the UI names them (themes.ts).
+                self.state.lock().unwrap().theme = theme.filter(|t| !t.is_empty() && t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ':'));
+            }
             WsSetMode { panel, member, mode } => {
                 self.hub.set_mode(&panel, &member, mode).await?;
                 changed = false;
@@ -916,9 +955,9 @@ impl App {
                 }
                 self.keep_removed(&panel, gone);
             }
-            WsSend { panel, text, reply_to, files, refs, asks } => {
+            WsSend { panel, text, reply_to, reply_quote, files, refs, asks } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
-                self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), files, refs, asks).await?;
+                self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks).await?;
                 changed = false;
             }
             WsRewind { panel, msg, text, reply_to, files, refs } => {
@@ -965,6 +1004,10 @@ impl App {
             FileOpen { panel, path } => {
                 self.usable_file(&panel, &path).ok_or_else(|| i18n::t("file.err.outside"))?;
                 self.state.lock().unwrap().open_file(&panel, &path, true).map_err(e)?;
+            }
+            FileOpenWindow { panel, path } => {
+                self.usable_file(&panel, &path).ok_or_else(|| i18n::t("file.err.outside"))?;
+                self.state.lock().unwrap().open_file_window(&panel, &path).map_err(e)?;
             }
             WsPerm { request_id, decision } => {
                 self.hub.decide(&request_id, &decision).await?;

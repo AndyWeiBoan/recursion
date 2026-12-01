@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "./i18n";
 import { getSnapshot, isMac, pickFolder, send, useAccounts, useRoster, useSnapshot, useToast } from "./client";
 import { KindPicker, type PickRequest } from "./KindPicker";
@@ -14,7 +14,7 @@ import { listenZoomKeys, restoreZoom, zoom } from "./zoom";
 import { listenForDrops } from "./drop";
 import { overlay, pruneBrowsers, viewerPath, zoomBrowser } from "./browsers";
 import { startTabDrag, usePanelDrag } from "./panelDrag";
-import { describe, FloatMenu, InlineEdit, PanelContextMenu, panelNumbers, SessionTree } from "./SessionTree";
+import { describe, DOUBLE_MS, FloatMenu, InlineEdit, PanelContextMenu, panelNumbers, SessionTree } from "./SessionTree";
 import { ago, openSettings, SettingsModal } from "./Settings";
 import { openSessionSettings, SessionSettingsModal } from "./ScopeSettings";
 import { UsagePanel } from "./Usage";
@@ -25,6 +25,8 @@ import { chatsOf, leaves, type Closed, type PanelKind, type Session, type State,
 import { BrandMark, Icon } from "./icons";
 import { closeChecked } from "./closing";
 import { AgentsPanel } from "./AgentsPanel";
+import { countText, useUnseen } from "./WorkspaceView";
+import { copyPath, fromHome } from "./clipboard";
 
 const VIM_LIKE = new Set(["nvim", "vim", "vi", "view", "nvim-qt"]);
 
@@ -220,8 +222,9 @@ export default function App() {
         {session && window ? (
           <>
             <Tabs session={session} state={state!} terms={terms} />
+            {/* No status bar: the one thing it said that matters, the daemon being gone, says so here. */}
+            {status !== "open" && <div className="conn-lost">{t("conn.lost")}</div>}
             <LayoutView key={window.id} ctx={{ window, panels: state!.panels, terms, cwd: session.cwd, session: session.id, docs: session.docs ?? [] }} />
-            <StatusBar session={session} status={status} />
           </>
         ) : session ? (
           <EmptyProject session={session} />
@@ -255,6 +258,8 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
   // A project is a folder: one flat list, no groups.
   const groups: [string, Session[]][] = [["", state?.sessions ?? []]];
   const [editing, setEditing] = useState<string | null>(null);
+  // A click on a project's name, waiting to see whether it is the first of a double-click.
+  const nameClick = useRef(0);
   const [menu, setMenu] = useState<string | null>(null);
   const [menuAt, setMenuAt] = useState<HTMLElement | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
@@ -290,8 +295,21 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
               return (
                 <div key={s.id} className="sess-block">
                   <div
-                    className={`sess${on ? " on" : ""}`}
-                    onClick={() => (s.windows.length ? toggle(s.id) : send({ t: "session_select", session: s.id }))}
+                    // Lit when it is on screen and nothing of it shows below; open, the row of what is on screen is lit instead.
+                    className={`sess${on ? " cur" : ""}${on && (collapsed.has(s.id) || !s.windows.length) ? " on" : ""}`}
+                    onClick={(e) => {
+                      // On the name, a moment's wait: the first click of a double-click (a rename) must do nothing.
+                      const act = () => (s.windows.length ? toggle(s.id) : send({ t: "session_select", session: s.id }));
+                      clearTimeout(nameClick.current);
+                      if ((e.target as HTMLElement).closest(".sess-name")) nameClick.current = window.setTimeout(act, DOUBLE_MS);
+                      else act();
+                    }}
+                    // Right-click: the same menu as its ⋯.
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMenuAt(e.currentTarget.querySelector<HTMLElement>(".sess-more"));
+                      setMenu(s.id);
+                    }}
                     // Dragged up or down: the project, with what is open in it, to another place.
                     onPointerDown={(e) => {
                       const item = e.currentTarget.closest<HTMLElement>(".sess-block")!;
@@ -328,7 +346,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                         }}
                       />
                     ) : (
-                      <span className="sess-name" onDoubleClick={() => setEditing(s.id)} title={s.cwd}>
+                      <span className="sess-name" onDoubleClick={() => (clearTimeout(nameClick.current), setEditing(s.id))} title={s.cwd}>
                         {s.name}
                       </span>
                     )}
@@ -359,6 +377,12 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                         </button>
                         <button onClick={() => (setMenu(null), setEditing(s.id))}>{t("common.rename")}</button>
                         <button onClick={() => (setMenu(null), openSessionSettings(s.id))}>{t("scope.sessionMenu")}</button>
+                        <button onClick={() => (setMenu(null), void copyPath(s.cwd))} title={s.cwd}>
+                          {t("path.copyAbs")}
+                        </button>
+                        <button disabled={!fromHome(s.cwd)} onClick={() => (setMenu(null), void copyPath(fromHome(s.cwd)!))} title={fromHome(s.cwd) ?? t("path.notHome")}>
+                          {t("path.copyHome")}
+                        </button>
                         <button onClick={() => (setMenu(null), send({ t: "session_close", session: s.id }))} title={t("session.closeHint")}>
                           {t("session.close")}
                         </button>
@@ -430,13 +454,15 @@ function ClosedButton() {
   const closed = useSnapshot().state?.closed ?? [];
   const [at, setAt] = useState<HTMLElement | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  // Closed since the list was last opened: orange, like a chat's new materials.
+  const unseen = useUnseen("recursion.seen.closed", useSnapshot().state ? closed.map((c) => c.id) : null, !!at);
   if (!closed.length) return null;
   const close = () => (setAt(null), setConfirm(null));
   return (
     <>
       <button className={`icon-btn closed-btn${at ? " on" : ""}`} onClick={(e) => (at ? close() : setAt(e.currentTarget))} title={t("closed.title")} aria-label={t("closed.title")} aria-expanded={!!at}>
         <Icon name="recent" />
-        <span className="closed-n">{closed.length}</span>
+        <span className={`closed-n${unseen ? " new" : ""}`} title={unseen ? t("closed.new", { n: unseen }) : undefined}>{countText(closed.length)}</span>
       </button>
       {at && (
         <FloatMenu anchor={at} onClose={close}>
@@ -557,25 +583,6 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
   );
 }
 
-function StatusBar({ session, status }: { session: Session; status: string }) {
-  const wi = session.windows.findIndex((w) => w.id === session.active_window);
-  const w = session.windows[wi];
-  const ids = w ? leaves(w.root) : [];
-  const pi = w ? ids.indexOf(w.focus) : -1;
-  const m = isMac ? "⌘" : "Ctrl+Shift+";
-  return (
-    <footer className="status">
-      <span>{session.cwd.replace(/^\/Users\/[^/]+/, "~")}</span>
-      <span>
-        window {wi + 1}/{session.windows.length} · panel {pi + 1}/{ids.length}
-      </span>
-      <span className="hint">
-        {t("footer.keys", { m })}
-      </span>
-      {status !== "open" && <span className="warn">{t("conn.lost")}</span>}
-    </footer>
-  );
-}
 
 /** A project with nothing open in it (its last window was closed): open something here. */
 function EmptyProject({ session }: { session: Session }) {

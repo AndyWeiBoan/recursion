@@ -457,10 +457,11 @@ function Plan({ panel, list, members, back }: { panel: string; list: TodoList; m
 
   return (
     <div className="todos">
+      {/* Back to every plan, a line of its own above this one's title. */}
+      <button className="todo-back" onClick={back}>
+        ‹ {tr("todo.allLists")}
+      </button>
       <div className="todo-head">
-        <button className="todo-back" onClick={back}>
-          ‹ {tr("todo.allLists")}
-        </button>
         <KindMark kind={list.kind} />
         <Editable className="todo-listname" text={list.name} onSave={(name) => send({ t: "todo_list_rename", panel, list: list.id, name })} />
         <span className="todo-count">
@@ -577,8 +578,9 @@ const W = 172,
   PAD = 12,
   HEAD = 34,
   STEP = 58;
-const BORDER: Record<string, string> = { done: "#4fae7a", doing: "#e8714a", todo: "#4a4c55", failed: "#e05a4f", ignored: "#6b6d76" };
-const FF = "#5b9cf6";
+// Theme tokens (styles.css), so the graph follows light and dark; set as style, where var() works.
+const BORDER: Record<string, string> = { done: "var(--ok)", doing: "var(--or)", todo: "var(--line-strong)", failed: "var(--err)", ignored: "var(--dim-2)" };
+const FF = "var(--blue)";
 // How wide text of `size` px is, near enough: CJK about the size, the rest about 0.57 of it.
 const width = (s: string, size: number) => [...s].reduce((w, c) => w + (c.charCodeAt(0) > 0x2e80 ? size : size * 0.57), 0);
 // A title cut to fit a card.
@@ -610,11 +612,11 @@ function TaskGraph({ panel, list, members }: { panel: string; list: TodoList; me
   const gw = lr ? at - STEP + 20 : cross,
     gh = lr ? cross : at - STEP + 20;
   const pill: Record<string, [string, string]> = {
-    done: [tr("task.state.done"), "#2f7a4f"],
-    doing: [tr("task.state.doing"), "#e8714a"],
-    todo: [tr("task.state.todo"), "#3a3b42"],
-    failed: [tr("task.state.failed"), "#c0392b"],
-    ignored: [tr("task.state.ignored"), "#55575f"],
+    done: [tr("task.state.done"), "var(--ok)"],
+    doing: [tr("task.state.doing"), "var(--or)"],
+    todo: [tr("task.state.todo"), "var(--sel)"],
+    failed: [tr("task.state.failed"), "var(--err)"],
+    ignored: [tr("task.state.ignored"), "var(--faint)"],
   };
   const pick = (v: string) => (setDir(v), store("recursion.tasks.dir", v));
   return (
@@ -635,8 +637,8 @@ function TaskGraph({ panel, list, members }: { panel: string; list: TodoList; me
             const ff = s.length === 1 && items[s[0]].detach;
             return (
               <g key={`e${si}`}>
-                <path d={lr ? `M${b.x + b.w},${m} H${n.x}` : `M${m},${b.y + b.h} V${n.y}`} stroke={ff ? FF : "#6b6d76"} strokeWidth={1.4} strokeDasharray={ff ? "5 4" : undefined} fill="none" />
-                <circle cx={lr ? n.x : m} cy={lr ? m : n.y} r={3} fill="#a9abb3" />
+                <path d={lr ? `M${b.x + b.w},${m} H${n.x}` : `M${m},${b.y + b.h} V${n.y}`} style={{ stroke: ff ? FF : "var(--dim-2)" }} strokeWidth={1.4} strokeDasharray={ff ? "5 4" : undefined} fill="none" />
+                <circle cx={lr ? n.x : m} cy={lr ? m : n.y} r={3} style={{ fill: "var(--fg-2)" }} />
               </g>
             );
           })}
@@ -646,11 +648,11 @@ function TaskGraph({ panel, list, members }: { panel: string; list: TodoList; me
               <g key={items[s[0]].id}>
                 {b.g && (
                   <>
-                    <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={8} fill="#ffffff06" stroke="#4a4c55" />
-                    <text x={b.x + 12} y={b.y + 22} fill="#e6e7ea" fontSize={13} fontWeight={700}>
+                    <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={8} style={{ fill: "color-mix(in srgb, var(--fg) 2%, transparent)", stroke: "var(--line-strong)" }} />
+                    <text x={b.x + 12} y={b.y + 22} style={{ fill: "var(--fg)" }} fontSize={13} fontWeight={700}>
                       {si + 1} · {tr("task.parallel")}
                     </text>
-                    <text x={b.x + b.w - 12} y={b.y + 22} fill="#7aa2f7" fontSize={11} textAnchor="end">
+                    <text x={b.x + b.w - 12} y={b.y + 22} style={{ fill: "var(--blue)" }} fontSize={11} textAnchor="end">
                       - {s.length} tasks
                     </text>
                   </>
@@ -665,23 +667,23 @@ function TaskGraph({ panel, list, members }: { panel: string; list: TodoList; me
                   const border = st === "failed" ? BORDER.failed : t.detach ? FF : BORDER[st];
                   return (
                     <g key={t.id} className="task-node" transform={`translate(${x},${y})`} onClick={() => openTodoCard({ panel, list: list.id, item: t.id })}>
-                      {t.state === "doing" && <rect className="task-breathe" x={-2} y={-2} width={W + 4} height={NH + 4} rx={8} fill="none" stroke="#e8714a" />}
-                      <rect width={W} height={NH} rx={6} fill="#26272c" stroke={border} strokeWidth={1.5} strokeDasharray={t.detach ? "5 4" : undefined} />
-                      <text x={12} y={21} fill="#e6e7ea" fontSize={13} fontWeight={700}>
+                      {t.state === "doing" && <rect className="task-breathe" x={-2} y={-2} width={W + 4} height={NH + 4} rx={8} fill="none" style={{ stroke: "var(--or)" }} />}
+                      <rect width={W} height={NH} rx={6} style={{ fill: "var(--side)", stroke: border }} strokeWidth={1.5} strokeDasharray={t.detach ? "5 4" : undefined} />
+                      <text x={12} y={21} style={{ fill: "var(--fg)" }} fontSize={13} fontWeight={700}>
                         {fit(t.text, W - 54)}
                         <title>{t.text}</title>
                       </text>
-                      <text x={W - 10} y={21} fill="#6b6d76" fontSize={10.5} textAnchor="end" fontFamily="var(--mono)">
+                      <text x={W - 10} y={21} style={{ fill: "var(--dim-2)" }} fontSize={10.5} textAnchor="end" fontFamily="var(--mono)">
                         {lb[i]}
                       </text>
                       {by && (
-                        <text x={12} y={38} fill="#8a8d99" fontSize={11.5}>
+                        <text x={12} y={38} style={{ fill: "var(--dim)" }} fontSize={11.5}>
                           {who(by, members)}
                         </text>
                       )}
                       <g transform={`translate(12,${by ? 44 : 32})`}>
-                        <rect width={Math.round(width(pl, 11)) + 20} height={19} rx={9.5} fill={pc} />
-                        <text x={10} y={13.5} fill={t.state === "todo" ? "#a9abb3" : "#fff"} fontSize={11} fontWeight={600}>
+                        <rect width={Math.round(width(pl, 11)) + 20} height={19} rx={9.5} style={{ fill: pc }} />
+                        <text x={10} y={13.5} style={{ fill: t.state === "todo" ? "var(--fg-2)" : "var(--on-accent)" }} fontSize={11} fontWeight={600}>
                           {pl}
                         </text>
                       </g>

@@ -3,6 +3,11 @@ import { useState, useSyncExternalStore } from "react";
 import { AccountsPane } from "./Accounts";
 import { isMac, send, useDaemonInfo, useSnapshot } from "./client";
 import { languages, pick, t } from "./i18n";
+import { normalize, setTermDark, useTheme } from "./theme";
+import { FAMILIES, THEMES, themeById, type ThemeDef } from "./themes";
+import { FloatMenu } from "./SessionTree";
+import { canZoom, useZoom, zoom } from "./zoom";
+import { currentFonts, setFonts, TERM_SIZES, useFonts } from "./appearance";
 import { Modal } from "./WorkspaceView";
 import { UpdateSection, useAppVersion } from "./Update";
 import { McpPane } from "./Mcp";
@@ -22,7 +27,7 @@ const PAGES: { id: SettingsPage; label: string; icon: IconName }[] = [
 // Open/closed lives outside React so the sidebar button and the keyboard shortcut share it.
 let open: SettingsPage | null = null;
 const subs = new Set<() => void>();
-/** The Agent resources page's tab. */
+/** The Resources page's tab. */
 export type ResourceTab = "mcp" | "skill" | "rule";
 let resTab: ResourceTab = "mcp";
 export function openSettings(page: SettingsPage = "general", tab?: ResourceTab) {
@@ -140,10 +145,12 @@ export function ago(ms: number) {
   return h < 24 ? t("time.hourAgo", { n: h }) : t("time.dayAgo", { n: Math.floor(h / 24) });
 }
 
-/** General settings: for now the language. */
+/** General settings: the language, and light or dark. */
 function General() {
   const { state } = useSnapshot();
   const saved = state?.lang ?? null;
+  const { shown, termDark } = useTheme();
+  const fonts = useFonts();
   return (
     <div className="set-general">
       <label className="field">
@@ -163,6 +170,109 @@ function General() {
         </div>
         <span className="field-hint">{t("settings.languageHint")}</span>
       </label>
+      <ThemePick />
+      <div className="field">
+        <span className="field-label">{t("settings.terminal")}</span>
+        <div className="seg" role="radiogroup" aria-label={t("settings.terminal")}>
+          {([false, true] as const).map((v) => (
+            <button key={String(v)} type="button" role="radio" aria-checked={termDark === v} className={termDark === v ? "on" : ""} onClick={() => setTermDark(v)}>
+              {t(v ? "settings.termDark" : "settings.termTheme")}
+            </button>
+          ))}
+        </div>
+        <span className="field-hint">{shown.dark ? t("settings.termHintDark") : t(termDark ? "settings.termHintAlways" : "settings.termHintTheme")}</span>
+      </div>
+      <Zoom />
+      <FontPick label={t("settings.fontSans")} hint={t("settings.fontSansHint")} value={fonts.sans} presets={SANS_FONTS} sample={t("settings.fontSample")} onChange={(sans) => setFonts({ sans })} />
+      <FontPick label={t("settings.fontMono")} hint={t("settings.fontMonoHint")} value={fonts.mono} presets={MONO_FONTS} sample="const x = 42; // 中文 0Oo1lI" mono onChange={(mono) => setFonts({ mono })} />
+      <div className="field">
+        <span className="field-label">{t("settings.termSize")}</span>
+        <Stepper value={`${fonts.term}px`} down={fonts.term > TERM_SIZES.min ? () => setFonts({ term: currentFonts().term - 1 }) : undefined} up={fonts.term < TERM_SIZES.max ? () => setFonts({ term: currentFonts().term + 1 }) : undefined} reset={fonts.term !== TERM_SIZES.base ? () => setFonts({ term: TERM_SIZES.base }) : undefined} />
+        <span className="field-hint">{t("settings.termSizeHint")}</span>
+      </div>
+    </div>
+  );
+}
+
+// A few common ones to pick from; any other installed one can be typed in.
+const SANS_FONTS = ["Inter", "Noto Sans TC", "PingFang TC", "Source Han Sans TC", "Roboto", "Ubuntu"];
+const MONO_FONTS = ["JetBrains Mono", "SF Mono", "Menlo", "Fira Code", "Cascadia Code", "Hack", "Iosevka", "Noto Sans Mono CJK TC"];
+
+/** − value + (and back to the default when it isn't). */
+function Stepper({ value, down, up, reset }: { value: string; down?: () => void; up?: () => void; reset?: () => void }) {
+  return (
+    <div className="stepper">
+      <button type="button" onClick={down} disabled={!down} aria-label="−">
+        −
+      </button>
+      <span>{value}</span>
+      <button type="button" onClick={up} disabled={!up} aria-label="+">
+        +
+      </button>
+      {reset && (
+        <button type="button" className="stepper-reset" onClick={reset}>
+          {t("layer.reset")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The whole app's zoom, the same steps as Ctrl/⌘ = - 0. */
+function Zoom() {
+  const level = useZoom();
+  if (!canZoom)
+    return (
+      <div className="field">
+        <span className="field-label">{t("settings.zoom")}</span>
+        <span className="field-hint">{t("settings.zoomBrowser")}</span>
+      </div>
+    );
+  return (
+    <div className="field">
+      <span className="field-label">{t("settings.zoom")}</span>
+      <Stepper value={`${Math.round(level * 100)}%`} down={level > 0.5 ? () => zoom(-1, true) : undefined} up={level < 2 ? () => zoom(1, true) : undefined} reset={level !== 1 ? () => zoom(0, true) : undefined} />
+      <span className="field-hint">{t(isMac ? "settings.zoomHintMac" : "settings.zoomHint")}</span>
+    </div>
+  );
+}
+
+/** A font: the built-in one, a common one, or any other by name; shown in itself below. */
+function FontPick({ label, hint, value, presets, sample, mono, onChange }: { label: string; hint: string; value: string; presets: string[]; sample: string; mono?: boolean; onChange: (v: string) => void }) {
+  const [own, setOwn] = useState(() => !!value && !presets.includes(value));
+  const fallback = mono ? "var(--mono)" : "var(--sans)";
+  return (
+    <div className="field">
+      <span className="field-label">{label}</span>
+      <div className="font-pick">
+        <div className="select-wrap">
+          <select
+            value={own ? "\u0000own" : value}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "\u0000own") return setOwn(true);
+              setOwn(false);
+              onChange(v);
+            }}
+          >
+            <option value="">{t("settings.fontDefault")}</option>
+            {presets.map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+            <option value={"\u0000own"}>{t("settings.fontOwn")}</option>
+          </select>
+          <span className="chev" aria-hidden="true">
+            <Icon name="dropdown" size={14} />
+          </span>
+        </div>
+        {own && <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={t("settings.fontOwnPlaceholder")} spellCheck={false} autoFocus />}
+      </div>
+      <span className="font-sample" style={{ fontFamily: value.trim() ? `"${value.trim().replace(/["\\]/g, "")}", ${fallback}` : fallback }}>
+        {sample}
+      </span>
+      <span className="field-hint">{hint}</span>
     </div>
   );
 }
@@ -237,5 +347,99 @@ export function SettingsModal() {
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** A theme in small: the sidebar, a message, a button in its accent, a terminal line. */
+function ThemeThumb({ th, half }: { th: ThemeDef; half?: "left" | "right" }) {
+  const x = th.term;
+  const body = (
+    <>
+      <rect width="64" height="40" rx="5" fill={th.bg} />
+      <rect width="16" height="40" rx="5" fill={th.side} />
+      <rect x="11" width="5" height="40" fill={th.side} />
+      <rect x="3" y="5" width="9" height="2.5" rx="1" fill={th.fg} opacity=".55" />
+      <rect x="3" y="10" width="7" height="2.5" rx="1" fill={th.fg} opacity=".35" />
+      <rect x="21" y="5" width="26" height="7" rx="3" fill={th.raised} />
+      <rect x="24" y="7.6" width="18" height="1.8" rx=".9" fill={th.fg} opacity=".7" />
+      <rect x="46" y="16" width="13" height="6" rx="3" fill={th.accent} />
+      <rect x="21" y="27" width="38" height="9" rx="2" fill={x.background} stroke={th.fg} strokeOpacity=".12" />
+      <rect x="24" y="30.5" width="12" height="1.8" rx=".9" fill={x.blue} />
+      <rect x="38" y="30.5" width="9" height="1.8" rx=".9" fill={x.foreground} opacity=".7" />
+    </>
+  );
+  if (!half) return body;
+  return <g clipPath={`url(#theme-${half})`}>{body}</g>;
+}
+/** One theme, or a family's two side by side (dark on the left). */
+function Thumb({ id }: { id: string }) {
+  const f = FAMILIES.find((x) => `fam:${x.id}` === id);
+  const one = themeById(id);
+  return (
+    <svg className="theme-th" viewBox="0 0 64 40" width="64" height="40" aria-hidden="true">
+      {f ? (
+        <>
+          <defs>
+            <clipPath id="theme-left">
+              <rect width="32" height="40" />
+            </clipPath>
+            <clipPath id="theme-right">
+              <rect x="32" width="32" height="40" />
+            </clipPath>
+          </defs>
+          <ThemeThumb th={themeById(f.dark)!} half="left" />
+          <ThemeThumb th={themeById(f.light)!} half="right" />
+          <line x1="32" y1="0" x2="32" y2="40" stroke="#888" strokeOpacity=".4" />
+        </>
+      ) : (
+        one && <ThemeThumb th={one} />
+      )}
+    </svg>
+  );
+}
+
+/** The color theme: a family following the system, or one theme always. */
+function ThemePick() {
+  const { state } = useSnapshot();
+  const { shown } = useTheme();
+  const choice = normalize(state?.theme);
+  const [at, setAt] = useState<HTMLElement | null>(null);
+  const fam = FAMILIES.find((x) => `fam:${x.id}` === choice);
+  const pick = (id: string) => (send({ t: "set_theme", theme: id === "fam:default" ? null : id }), setAt(null));
+  const row = (id: string, name: string, sub?: string) => (
+    <button key={id} type="button" className={`theme-opt${choice === id ? " on" : ""}`} onClick={() => pick(id)}>
+      <Thumb id={id} />
+      <span className="theme-nm">
+        <b>{name}</b>
+        {sub && <i>{sub}</i>}
+      </span>
+      {choice === id && <Icon name="check" size={14} />}
+    </button>
+  );
+  return (
+    <div className="field">
+      <span className="field-label">{t("settings.theme")}</span>
+      <button type="button" className="theme-cur" onClick={(e) => (at ? setAt(null) : setAt(e.currentTarget))} aria-expanded={!!at}>
+        <Thumb id={choice} />
+        <span className="theme-nm">
+          <b>{fam ? fam.name : shown.name}</b>
+          <i>{fam ? t("settings.themeFollowNow", { name: shown.name }) : t(shown.dark ? "settings.themeAlwaysDark" : "settings.themeAlwaysLight")}</i>
+        </span>
+        <Icon name="dropdown" size={14} />
+      </button>
+      {at && (
+        <FloatMenu anchor={at} onClose={() => setAt(null)} className="theme-pop">
+          <div className="theme-grp">{t("settings.themeSystem")}</div>
+          {FAMILIES.map((f) => row(`fam:${f.id}`, f.name, f.sub))}
+          <div className="theme-grp">{t("settings.themeDark")}</div>
+          {THEMES.filter((x) => x.dark).map((x) => row(x.id, x.name))}
+          <div className="theme-grp">{t("settings.themeLight")}</div>
+          {THEMES.filter((x) => !x.dark).map((x) => row(x.id, x.name))}
+        </FloatMenu>
+      )}
+      <span className="field-hint">
+        {fam ? t("settings.themeFollowHint", { dark: themeById(fam.dark)!.name, light: themeById(fam.light)!.name }) : t("settings.themeFixed")}
+      </span>
+    </div>
   );
 }

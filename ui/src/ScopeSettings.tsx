@@ -4,7 +4,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
-import { copyText } from "./clipboard";
+import { copyPath, copyText, fromHome } from "./clipboard";
+import { FloatMenu } from "./SessionTree";
 import { send, toast, useAccounts, useChatLayers, useGuide, useGuides, useLibrary, useMcp, useSnapshot, useWorkspace, type GuideFile, type LibraryKind } from "./client";
 import { BrandMark } from "./icons";
 import { LibraryCard } from "./Library";
@@ -71,6 +72,7 @@ function SessionForm({ id, name, cwd, prompt: initialPrompt, mcp: initialMcp, sk
   return (
     <form className="poll-form scope-form" onSubmit={(e) => (e.preventDefault(), save())}>
       <h3>{t("scope.sessionTitle", { name })}</h3>
+      <PathField path={cwd} />
       <label className="field">
         <span className="scope-label">
           {t("scope.prompt")}
@@ -116,11 +118,18 @@ export function useProjectOf(panel: string) {
 }
 
 type Field = "guides" | "mcp" | "skills" | "rule_picks";
-/** The reminder's "change them too", kept until the form is saved: member → field → names. */
-type Clears = Record<string, Partial<Record<Field, string[]>>>;
-const without = (o: Overrides | undefined, names: string[] = []) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !names.includes(k)));
-/** The layer below for one field: its members with their own settings (less what is to be
- *  cleared), and how its rows count them. */
+/** Changes to the layer below's own settings, kept until the form is saved: member → field →
+ *  row → on / off just for it, or null: back to following this layer (the reminder's "change
+ *  them too", a tick in a folded-out row). */
+type Clears = Record<string, Partial<Record<Field, Record<string, boolean | null>>>>;
+const without = (o: Overrides | undefined, changes: Record<string, boolean | null> = {}) => {
+  const out: Overrides = { ...o };
+  for (const [k, v] of Object.entries(changes)) if (v === null) delete out[k];
+  else out[k] = v;
+  return out;
+};
+/** The layer below for one field: its members with their own settings (with the changes to
+ *  come), and how its rows count them. */
 function belowOf(members: { key: string; name: string; mark?: React.ReactNode; own: Partial<Record<Field, Overrides>> }[], field: Field, clears: Clears, setClears: (c: Clears) => void, unit: "agents" | "chats"): Below {
   return {
     members: members.map((m) => ({ key: m.key, name: m.name, mark: m.mark, own: without(m.own[field], clears[m.key]?.[field]) })),
@@ -128,15 +137,22 @@ function belowOf(members: { key: string; name: string; mark?: React.ReactNode; o
     noun: t(`layer.noun.${unit}`),
     clear: (id, keys) => {
       const next = { ...clears };
-      for (const k of keys) next[k] = { ...next[k], [field]: [...(next[k]?.[field] ?? []), id] };
+      for (const k of keys) next[k] = { ...next[k], [field]: { ...next[k]?.[field], [id]: null } };
       setClears(next);
     },
+    set: (key, id, on) => setClears({ ...clears, [key]: { ...clears[key], [field]: { ...clears[key]?.[field], [id]: on } } }),
   };
 }
-/** The cleared settings, sent when the form is saved. */
+/** The changes to the layer below, sent when the form is saved. */
 function sendClears(panelOf: (key: string) => { panel: string; member?: string }, clears: Clears) {
   for (const [key, fields] of Object.entries(clears))
-    for (const [field, names] of Object.entries(fields)) if (names?.length) send({ t: "layer_clear", ...panelOf(key), field: field as Field, names });
+    for (const [field, changes] of Object.entries(fields)) {
+      const all = Object.entries(changes ?? {});
+      const names = all.filter(([, v]) => v === null).map(([k]) => k);
+      const set = Object.fromEntries(all.filter(([, v]) => v !== null)) as Overrides;
+      if (names.length) send({ t: "layer_clear", ...panelOf(key), field: field as Field, names });
+      if (Object.keys(set).length) send({ t: "layer_set", ...panelOf(key), field: field as Field, set });
+    }
 }
 
 /** Where a row of a chat's or an agent's list comes from, when that layer didn't change it. */
@@ -351,3 +367,37 @@ export function ChatSettingsForm({ panel, onDone }: { panel: string; onDone: () 
 
 /** The usage limits a chat can pick: none, or a share of an account's windows. */
 const LIMITS: (number | null)[] = [null, 50, 70, 80, 90];
+
+/** A project's folder at the top of its settings: read only, its end always in sight (the
+ *  project's own name), and one button to copy it, absolute or from home. */
+function PathField({ path }: { path: string }) {
+  const [at, setAt] = useState<HTMLElement | null>(null);
+  const home = fromHome(path);
+  return (
+    <div className="field">
+      <span className="field-label">{t("path.folder")}</span>
+      <div className="path-field" title={path}>
+        <Icon name="folder" size={14} />
+        {/* Cut at its start, not its end: the last part is what tells projects apart. */}
+        <span className="path-text">
+          <bdi>{home ?? path}</bdi>
+        </span>
+        <button type="button" className="path-copy" onClick={(e) => setAt(at ? null : e.currentTarget)} aria-label={t("path.copy")} title={t("path.copy")}>
+          <Icon name="copy" size={14} />
+        </button>
+      </div>
+      {at && (
+        <FloatMenu anchor={at} onClose={() => setAt(null)} className="path-menu">
+          <button type="button" onClick={() => (setAt(null), void copyPath(path))}>
+            {t("path.copyAbs")}
+            <span>{path}</span>
+          </button>
+          <button type="button" disabled={!home} onClick={() => (setAt(null), void copyPath(home!))} title={home ? undefined : t("path.notHome")}>
+            {t("path.copyHome")}
+            <span>{home ?? t("path.notHome")}</span>
+          </button>
+        </FloatMenu>
+      )}
+    </div>
+  );
+}

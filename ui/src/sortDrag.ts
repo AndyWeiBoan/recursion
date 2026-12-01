@@ -3,7 +3,7 @@
 // further), the others slide aside to show where it goes, and letting go sends the new place.
 // Until the new order comes back from the daemon they stay where they were shown, so nothing
 // jumps. Only a press that moves is a drag: a click, double-click or right-click is left alone.
-import { shield } from "./Layout";
+import { holdSelection, shield } from "./Layout";
 
 type Sort = {
   /** What moves (a row, or the block it heads). */
@@ -49,6 +49,7 @@ export function startSort(e: React.PointerEvent, o: Sort) {
     list.forEach((el) => (el.style.transition = el === o.item ? "none" : SLIDE));
     o.item.classList.add("sorting");
     undo = shield("grabbing");
+    window.getSelection()?.removeAllRanges();
   };
   const move = (ev: PointerEvent) => {
     if (!started) {
@@ -94,6 +95,7 @@ export function startSort(e: React.PointerEvent, o: Sort) {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("keydown", key, true);
+    unhold(started);
     undo?.();
     if (!started) return;
     // The click that ends a drag isn't a click on the row. It comes right after the release, if
@@ -119,6 +121,8 @@ export function startSort(e: React.PointerEvent, o: Sort) {
   const key = (ev: KeyboardEvent) => {
     if (ev.key === "Escape" && started) (ev.stopPropagation(), end(false));
   };
+  // The press is ours, not the start of a text selection.
+  const unhold = holdSelection();
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
   window.addEventListener("keydown", key, true);

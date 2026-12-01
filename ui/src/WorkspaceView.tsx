@@ -16,7 +16,7 @@ import { markedHighlight } from "marked-highlight";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
-import { openThreadsFor, openWholeThread, showInChat, ThreadDrawer } from "./ThreadDrawer";
+import { openThreadsFor, openWholeThread, previewInDrawer, showInChat, ThreadDrawer } from "./ThreadDrawer";
 import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
 import { ModelRefresh } from "./ModelRefresh";
@@ -66,6 +66,83 @@ if (!w.__codeCopy) {
   });
 }
 
+/** What of the selection is in `el` (a message): all of it, or the part inside when it starts or
+ *  ends beyond (a line selected to its end ends in what follows). */
+function quoteIn(el: HTMLElement): string {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
+  const r = sel.getRangeAt(0);
+  if (!r.intersectsNode(el)) return "";
+  const c = document.createRange();
+  c.selectNodeContents(el);
+  if (el.contains(r.startContainer)) c.setStart(r.startContainer, r.startOffset);
+  if (el.contains(r.endContainer)) c.setEnd(r.endContainer, r.endOffset);
+  return c.toString().trim();
+}
+
+/** Each chat's message box as left: what was typed and attached, until it is sent. */
+const drafts = new Map<string, { text: string; files?: string[] }>();
+
+/** Each chat's drawer, open or not, as last drawn: opening or closing it draws the chat afresh
+ *  (the other panels hide), so what it was before has to outlive that. */
+const drawerWas = new Map<string, boolean>();
+
+/** The drawer sliding in and out like the sidebar: in when `open` (from off to the right, its
+ *  room made as it comes), out when not, and only then gone. Seen for the first time: no slide. */
+function useSlide(panel: string, open: boolean) {
+  const was = useRef(drawerWas.has(panel) ? drawerWas.get(panel)! : open).current;
+  drawerWas.set(panel, open);
+  // Closing: still drawn, where it was, until it has slid out. Opening: drawn away first.
+  const [mounted, setMounted] = useState(open || was);
+  const [away, setAway] = useState(!was);
+  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  useEffect(() => {
+    if (open) setMounted(true);
+    else if (still()) return setMounted(false);
+    // The slide is the change between two frames: the one it is drawn in, then this.
+    let b = 0;
+    const a = requestAnimationFrame(() => (b = requestAnimationFrame(() => setAway(!open))));
+    // Out of sight (nothing to slide), it still goes.
+    const gone = open ? 0 : window.setTimeout(() => setMounted(false), 600);
+    return () => (cancelAnimationFrame(a), cancelAnimationFrame(b), clearTimeout(gone));
+  }, [open]);
+  const onEnd = (e: React.TransitionEvent) => {
+    if (e.target === e.currentTarget && e.propertyName === "margin-right" && !open) setMounted(false);
+  };
+  return { mounted, away, onEnd };
+}
+
+/** A count in a small round badge: past 99 it is "99+". */
+export const countText = (n: number) => (n > 99 ? "99+" : String(n));
+
+/** How many of `list` (ids: a chat's materials, what was closed) the human hasn't seen: seen is
+ *  what was listed while its list was `open`. Kept on this computer under `key`; met for the
+ *  first time, all of it counts as seen. */
+export function useUnseen(key: string, list: string[] | null, open: boolean) {
+  // null: not loaded yet (not "empty": that would make all of it new once it is).
+  const ids = list ?? [];
+  const [seen, setSeen] = useState<Set<string> | null>(() => {
+    try {
+      const v = localStorage.getItem(key);
+      return v ? new Set(JSON.parse(v) as string[]) : null;
+    } catch {
+      return null;
+    }
+  });
+  const all = ids.join("\n");
+  useEffect(() => {
+    if (!list || (seen && !open)) return;
+    const next = new Set(ids);
+    if (seen && [...next].every((id) => seen.has(id))) return;
+    setSeen(next);
+    try {
+      localStorage.setItem(key, JSON.stringify([...next]));
+    } catch {}
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [all, open, key, !list]);
+  return seen ? ids.filter((id) => !seen.has(id)).length : 0;
+}
+
 const AVATAR_COLORS = ["#e8714a", "#3fb8a8", "#6a8cff", "#c792ea", "#e0a83a", "#4ab36b", "#e05d8c", "#4aa3d9"];
 export function colorFor(id: string) {
   let h = 0;
@@ -80,19 +157,21 @@ export function colorFor(id: string) {
 const rendered = new Map<string, string>();
 const RENDERED_MAX = 3000;
 
-export function renderMarkdown(text: string, mentions: Record<string, string>): string {
-  const key = Object.entries(mentions).flat().join(" ") + "\0" + text;
+/** `breaks`: a single newline is a line break too (what the human typed, Shift+Enter and all);
+ *  otherwise Markdown's own rule, a blank line between paragraphs (what agents write). */
+export function renderMarkdown(text: string, mentions: Record<string, string>, breaks = false): string {
+  const key = (breaks ? "b" : "") + Object.entries(mentions).flat().join(" ") + "\0" + text;
   let html = rendered.get(key);
   if (html === undefined) {
-    html = renderUncached(text, mentions);
+    html = renderUncached(text, mentions, breaks);
     if (rendered.size >= RENDERED_MAX) rendered.delete(rendered.keys().next().value!);
     rendered.set(key, html);
   }
   return html;
 }
 
-function renderUncached(text: string, mentions: Record<string, string>): string {
-  let html = DOMPurify.sanitize(marked.parse(text, { async: false }) as string);
+function renderUncached(text: string, mentions: Record<string, string>, breaks: boolean): string {
+  let html = DOMPurify.sanitize(marked.parse(text, { async: false, breaks }) as string);
   // Every code block gets a copy button (handled by the click listener below).
   html = html.replace(/<pre>/g, `<div class="code-wrap"><button class="code-copy" type="button" title="${tr("code.copy")}">${tr("code.copy")}</button><pre>`).replace(/<\/pre>/g, "</pre></div>");
   if (Object.keys(mentions).length) {
@@ -156,7 +235,7 @@ function DocSubmission({ via, panel }: { via: DocVia; panel: string }) {
   } catch {}
   return (
     <div className="doc-sub">
-      <button className="doc-sub-head" onClick={() => send({ t: "doc_open", panel, doc: via.doc })} title={tr("doc.openThis")}>
+      <button className="doc-sub-head" onClick={() => previewInDrawer(panel, { doc: via.doc })} title={tr("doc.previewHere")}>
         <span className="m-doc-ic" aria-hidden="true">
           <Icon name="doc" />
         </span>
@@ -196,7 +275,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
     const gone = Object.entries(ws?.former ?? {}).map(([id, f]): [string, Member] => [id, { id, kind: f.kind, alias: f.alias, cost_usd: 0, status: "idle", usage: {} }]);
     return new Map([...gone, ...members.map((m): [string, Member] => [m.id, m])]);
   }, [members, ws?.former]);
-  const busy = members.filter((m) => m.status !== "idle");
+  const busy = members.filter((m) => shownStatus(m) !== "idle");
   // On screen (only the window shown is drawn) and the app in front: what is here has been seen.
   const newest = ws?.messages.length ? ws.messages[ws.messages.length - 1].seq : 0;
   useEffect(() => {
@@ -207,6 +286,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
     return () => document.removeEventListener("visibilitychange", mark);
   }, [panel, newest]);
   const ui = useThreadsUI(panel);
+  const slide = useSlide(panel, ui.open);
   const threadCounts = useMemo(() => {
     const c = new Map<string, number>();
     for (const t of ws?.threads ?? []) if (!t.removed) c.set(t.msg, (c.get(t.msg) ?? 0) + 1);
@@ -227,7 +307,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
         )}
         <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
       </div>
-      {ui.open && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} />}
+      {slide.mounted && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} away={slide.away} onSlid={slide.onEnd} />}
     </div>
   );
 }
@@ -246,8 +326,15 @@ export function Avatar({ m, size = 26, running = false }: { m?: Member; size?: n
   return <span className="avatar" style={{ width: size, height: size }}>{m ? <BrandMark kind={m.kind} size={size} running={running} /> : "?"}</span>;
 }
 
+/** Its status as shown: between turns with background work still running, it isn't done, so it
+ *  shows as at work (it wakes itself when that work finishes). */
+export const shownStatus = (m: Member): Member["status"] => (m.status === "idle" && m.bg_tasks?.length ? "thinking" : m.status);
+
 /** Working: answering, starting up or compacting (not waiting for the human, not idle). */
-export const isRunning = (m?: Member) => m?.status === "thinking" || m?.status === "starting" || m?.status === "compacting";
+export const isRunning = (m?: Member) => {
+  const st = m && shownStatus(m);
+  return st === "thinking" || st === "starting" || st === "compacting";
+};
 
 /** Centered dialog over the whole app. Closes on ✕, Esc, or a click outside. */
 /** `escape: false` keeps Esc for what is inside (a terminal), and a click outside does not close it. */
@@ -298,6 +385,8 @@ export function ChatHead({ panel }: { panel: string }) {
   const [adding, setAdding] = useState(false);
   const [setting, setSetting] = useState(false);
   const members = ws?.members ?? [];
+  // What the drawer lists that the human hasn't opened it to see yet (their own pictures aside).
+  const unseen = useUnseen(`recursion.seen.${panel}`, !ws ? null : [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id)), ui.open);
   // The empty chat shows the big form instead; otherwise "add" must always be reachable,
   // including when every agent was removed from a chat that has history.
   const empty = !ws || (members.length === 0 && ws.messages.length === 0);
@@ -314,7 +403,8 @@ export function ChatHead({ panel }: { panel: string }) {
   if (empty) return <span className="title">{settings}</span>;
   // As the 產出 list counts them: no pages the agents opened, and the pictures the human attached.
   const pictures = ws.messages.reduce((n, m) => n + (m.from === "you" ? (m.files ?? []).filter(isImagePath).length : 0), 0);
-  const outputs = pictures + [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].reduce((n, l) => n + (l ?? []).filter((x) => !x.removed).length, 0);
+  const listed = [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id));
+  const outputs = pictures + listed.length;
   return (
     <span className="title chat-head">
       <span className="chat-faces">
@@ -333,7 +423,7 @@ export function ChatHead({ panel }: { panel: string }) {
               </span>
             </button>
           ) : (
-            <span key={m.id} className={`chat-face st-${m.status}`} title={`@${m.alias} · ${modelLabel(m)}`}>
+            <span key={m.id} className={`chat-face st-${shownStatus(m)}`} title={`@${m.alias} · ${modelLabel(m)}`}>
               {/* Still, whatever it's doing: only the sidebar's badges move. */}
               <Avatar m={m} size={18} />
             </span>
@@ -355,7 +445,7 @@ export function ChatHead({ panel }: { panel: string }) {
         aria-label={tr("outputs.title")}
       >
         <Icon name="outputs" />
-        {outputs > 0 && <span className="chat-outputs-n">{outputs}</span>}
+        {outputs > 0 && <span className={`chat-outputs-n${unseen ? " new" : ""}`} title={unseen ? tr("outputs.new", { n: unseen }) : undefined}>{countText(outputs)}</span>}
       </button>
       <button className={`chat-gear${ws.settings?.rules ? " has-rules" : ""}`} onClick={() => setSetting(true)} title={tr("scope.chat")} aria-label={tr("scope.chat")}>
         <Icon name="settings" />
@@ -614,10 +704,23 @@ function AskChip({ a, onRemove }: { a: Ask; onRemove?: () => void }) {
 
 /** The message a reply answers, quoted at the top of the reply's bubble; click to go to it. */
 function ReplyQuote({ r, byId }: { r: NonNullable<Msg["reply_to"]>; byId: Map<string, Member> }) {
+  // A reply to a document's card: the daemon quotes it for the agents as [document "title", id …].
+  const doc = /^\[document "(.*)", id [\w-]+\]$/.exec(r.text)?.[1];
   return (
     <button className="reply-quote" onClick={() => showInChat(r.msg)} title={tr("reply.jumpToOriginal")}>
       <span className="reply-who">{authorName(r.from, byId)}</span>
-      <span className="reply-text">{excerpt(r.text)}</span>
+      <span className="reply-text">
+        {doc ? (
+          <>
+            <Icon name="doc" size={12} /> {doc}
+            {r.quote && <q>{excerpt(r.quote)}</q>}
+          </>
+        ) : r.quote ? (
+          <q>{excerpt(r.quote)}</q>
+        ) : (
+          excerpt(r.text)
+        )}
+      </span>
     </button>
   );
 }
@@ -635,11 +738,11 @@ function BusyLine({ busy }: { busy: Member[] }) {
         ))}
       </span>
       <span className="ws-busy">
-        {[...new Set(busy.map((b) => b.status))].map((st, i) => (
+        {[...new Set(busy.map(shownStatus))].map((st, i) => (
           <span key={st}>
             {i > 0 && " · "}
             {busy
-              .filter((b) => b.status === st)
+              .filter((b) => shownStatus(b) === st)
               .map((b) => `@${b.alias}`)
               .join(tr("common.listSep"))}{" "}
             {STATUS_LABEL[st]}…
@@ -657,12 +760,22 @@ function useIsDiagram(doc: string | null) {
   return !!doc && !!state?.sessions.some((s) => s.docs?.some((d) => d.id === doc && d.kind === "diagram"));
 }
 
-// The message each chat's composer is replying to. Outside React: the menu sets it, the composer shows it.
-let replying: Record<string, string | null> = {};
+// The message each chat's composer is replying to, and the part of it selected (empty: all of
+// it). Outside React: the menu sets it, the composer shows it.
+type Replying = { msg: string; quote: string };
+let replying: Record<string, Replying | null> = {};
 const replySubs = new Set<() => void>();
-function setReplying(panel: string, msg: string | null) {
-  replying = { ...replying, [panel]: msg };
+function setReplying(panel: string, msg: string | null, quote = "") {
+  replying = { ...replying, [panel]: msg ? { msg, quote } : null };
   replySubs.forEach((f) => f());
+}
+/** Answer a part of a chat's document (picked in its page): a reply to the document's card in
+ *  that chat, with the part quoted. False when the chat has no card for it. */
+export function replyToDocPart(panel: string, messages: Msg[], doc: string, quote: string) {
+  const card = [...messages].reverse().find((m) => m.kind === "doc" && m.doc === doc);
+  if (!card) return false;
+  setReplying(panel, card.id, quote);
+  return true;
 }
 function useReplying(panel: string) {
   return useSyncExternalStore(
@@ -772,9 +885,11 @@ function Transcript({
   const readSelection = (at?: { x: number; y: number }) => {
     const sel = window.getSelection();
     const bubbleOf = (n: Node | null) => (n instanceof Element ? n : n?.parentElement)?.closest<HTMLElement>("[data-threadable]") ?? null;
-    const b = sel && !sel.isCollapsed ? bubbleOf(sel.anchorNode) : null;
-    const quote = sel?.toString().trim() ?? "";
-    if (!b || b !== bubbleOf(sel!.focusNode) || !box.current?.contains(b) || !quote) return setPick(null);
+    // A whole line (dragged past its end, or a triple-click) ends outside the bubble: it is
+    // still that bubble's text, cut to it.
+    const b = sel && !sel.isCollapsed ? (bubbleOf(sel.anchorNode) ?? bubbleOf(sel.focusNode)) : null;
+    const quote = b ? quoteIn(b) : "";
+    if (!b || !box.current?.contains(b) || !quote) return setPick(null);
     // Mouse: just under where the button was let go. Keyboard: under the end the caret moved to.
     let p = at && { x: at.x + 4, y: at.y + 16 };
     if (!p) {
@@ -831,10 +946,9 @@ function Transcript({
         const el = (e.target as HTMLElement).closest<HTMLElement>("[data-msg]");
         if (!el || (e.target as HTMLElement).closest("a, input, textarea")) return;
         const msg = messages.find((x) => x.id === el.dataset.msg);
-        if (!msg || msg.kind !== "text") return;
+        if (!msg || (msg.kind !== "text" && msg.kind !== "doc")) return;
         e.preventDefault();
-        const sel = window.getSelection();
-        const quote = sel && !sel.isCollapsed && el.contains(sel.anchorNode) && el.contains(sel.focusNode) ? sel.toString().trim() : "";
+        const quote = msg.kind === "text" ? quoteIn(el) : "";
         setPick(null);
         setMenu({ x: e.clientX, y: e.clientY, msg, threadable: el.dataset.threadable !== undefined, quote });
       }}
@@ -867,8 +981,9 @@ function Transcript({
       })}
       {pick &&
         createPortal(
-          <button
-            className="sel-thread"
+          <div
+            className="menu sel-actions"
+            role="menu"
             style={{ left: pick.x, top: pick.y }}
             ref={(el) => {
               // Keep it fully on screen: its width is only known once it is drawn.
@@ -878,14 +993,30 @@ function Transcript({
               el.style.top = `${Math.min(pick.y, window.innerHeight - h - 8)}px`;
             }}
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              openThreadsFor(panel, pick.msg, 0, pick.quote);
-              window.getSelection()?.removeAllRanges();
-              setPick(null);
-            }}
           >
-            <Icon name="thread" size={14} /> {tr("menu.discussThis")}
-          </button>,
+            {/* Answered in the chat, the agents told exactly which words of which message. */}
+            <button
+              role="menuitem"
+              onClick={() => {
+                setReplying(panel, pick.msg, pick.quote);
+                window.getSelection()?.removeAllRanges();
+                setPick(null);
+              }}
+            >
+              <Icon name="reply" size={14} /> {tr("menu.replyThis")}
+            </button>
+            <button
+              role="menuitem"
+              className="sel-discuss"
+              onClick={() => {
+                openThreadsFor(panel, pick.msg, 0, pick.quote);
+                window.getSelection()?.removeAllRanges();
+                setPick(null);
+              }}
+            >
+              <Icon name="thread" size={14} /> {tr("menu.discussThis")}
+            </button>
+          </div>,
           document.body,
         )}
       {menu && <MessageMenu panel={panel} menu={menu} threads={threads} onClose={() => setMenu(null)} />}
@@ -943,6 +1074,21 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
       <button role="menuitem" onClick={act(() => setReplying(panel, m.id))}>
         <Icon name="reply" size={14} /> {tr("menu.reply")}
       </button>
+      {menu.quote && (
+        <button role="menuitem" onClick={act(() => (setReplying(panel, m.id, menu.quote), window.getSelection()?.removeAllRanges()))}>
+          <Icon name="reply" size={14} /> {tr("menu.replySelection")}
+        </button>
+      )}
+      {m.kind === "doc" && (
+        <>
+          <button role="menuitem" onClick={act(() => send({ t: "doc_open", panel, doc: m.doc }))}>
+            <Icon name="doc" size={14} /> {tr("menu.openBeside")}
+          </button>
+          <button role="menuitem" onClick={act(() => send({ t: "doc_open_window", panel, doc: m.doc }))}>
+            <Icon name="open" size={14} /> {tr("menu.openWindow")}
+          </button>
+        </>
+      )}
       {m.from === "you" && (
         <button role="menuitem" onClick={act(() => setRewinding(panel, m.id))}>
           <Icon name="rewind" size={14} /> {tr("menu.rewind")}
@@ -958,9 +1104,12 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
           <Icon name="thread" size={14} /> {tr("menu.discussSelection")}
         </button>
       )}
-      <button role="menuitem" onClick={act(() => void copyText(menu.quote || text))}>
-        <Icon name="copy" size={14} /> {menu.quote ? tr("menu.copySelection") : tr("menu.copyWhole")}
-      </button>
+      {/* A document's card has no text of its own to copy. */}
+      {m.kind !== "doc" && (
+        <button role="menuitem" onClick={act(() => void copyText(menu.quote || text))}>
+          <Icon name="copy" size={14} /> {menu.quote ? tr("menu.copySelection") : tr("menu.copyWhole")}
+        </button>
+      )}
     </div>,
     document.body,
   );
@@ -1033,7 +1182,7 @@ const MessageView = memo(function MessageView({
           ) : (
             <div className="bubble you" data-msg={m.id}>
               {m.reply_to && <ReplyQuote r={m.reply_to} byId={byId} />}
-              {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases) }} />}
+              {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, true) }} />}
               {!!(m.files?.length || m.refs?.length || m.asks?.length) && (
                 <div className="bubble-files">
                   {m.asks?.map((a) => (
@@ -1132,7 +1281,12 @@ const MessageView = memo(function MessageView({
       break;
     case "doc":
       body = (
-        <button className="m-doc" onClick={() => send({ t: "doc_open", panel, doc: m.doc })} title={tr("doc.openBeside")}>
+        <button
+          className="m-doc"
+          data-msg={m.id}
+          onClick={() => previewInDrawer(panel, { doc: m.doc })}
+          title={tr("doc.previewHere")}
+        >
           <span className="m-doc-ic" aria-hidden="true">
             <Icon name={diagram ? "diagram" : "doc"} size={15} />
           </span>
@@ -1290,15 +1444,30 @@ function Composer({
   focused: boolean;
   round?: Round;
 }) {
-  const [text, setText] = useState("");
+  // What is typed so far outlives the box: opening the drawer (or anything that remounts it)
+  // must not lose it.
+  const [text, setTextNow] = useState(() => drafts.get(panel)?.text ?? "");
+  const setText: typeof setTextNow = (v) =>
+    setTextNow((old) => {
+      const next = typeof v === "function" ? v(old) : v;
+      drafts.set(panel, { ...drafts.get(panel), text: next });
+      return next;
+    });
   const [sel, setSel] = useState(0);
   const [caret, setCaret] = useState(0);
   const [menuOff, setMenuOff] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  const replyId = useReplying(panel);
+  const replying = useReplying(panel);
+  const replyId = replying?.msg ?? null;
   const [polling, setPolling] = useState(false);
   // Project files this message references (📎), and whether the picker is open.
-  const [files, setFiles] = useState<string[]>([]);
+  const [files, setFilesNow] = useState<string[]>(() => drafts.get(panel)?.files ?? []);
+  const setFiles: typeof setFilesNow = (v) =>
+    setFilesNow((old) => {
+      const next = typeof v === "function" ? v(old) : v;
+      drafts.set(panel, { text: drafts.get(panel)?.text ?? "", files: next });
+      return next;
+    });
   const [picking, setPicking] = useState(false);
   // Files dragged in from the file manager are attached like ones picked from the computer.
   useEffect(() => {
@@ -1444,7 +1613,7 @@ function Composer({
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
       leaveRewind(false);
-    } else send({ t: "ws_send", panel, text, reply_to: reply?.id, files, refs, asks });
+    } else send({ t: "ws_send", panel, text, reply_to: reply?.id, reply_quote: reply && replying?.quote ? replying.quote : undefined, files, refs, asks });
     setReplying(panel, null);
     setText("");
     setHist(null);
@@ -1490,11 +1659,22 @@ function Composer({
           </button>
         </div>
       )}
-      {reply && reply.kind === "text" && (
+      {reply && (reply.kind === "text" || reply.kind === "doc") && (
         <div className="reply-bar">
           <button className="reply-ref" onClick={() => showInChat(reply.id)} title={tr("reply.jump")}>
             <span className="reply-who"><Icon name="reply" size={13} /> {tr("reply.to")} {authorName(reply.from, new Map(members.map((x) => [x.id, x])))}</span>
-            <span className="reply-text">{excerpt(reply.text)}</span>
+            <span className="reply-text">
+              {reply.kind === "doc" ? (
+                <>
+                  <Icon name="doc" size={12} /> {reply.title}
+                  {replying?.quote && <q>{excerpt(replying.quote)}</q>}
+                </>
+              ) : replying?.quote ? (
+                <q>{excerpt(replying.quote)}</q>
+              ) : (
+                excerpt(reply.text)
+              )}
+            </span>
           </button>
           <button className="reply-x" onClick={() => setReplying(panel, null)} aria-label={tr("reply.cancel")} title={tr("reply.cancel") + "（Esc）"}>
             <Icon name="close" />

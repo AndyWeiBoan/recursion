@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { accountName, requestAddAgent, requestChatSettings, send, useAccounts, useModels, useRoster } from "./client";
-import { Avatar, isRunning, modelLabel, STATUS_LABEL } from "./WorkspaceView";
+import { Avatar, isRunning, modelLabel, shownStatus, STATUS_LABEL } from "./WorkspaceView";
 import { leaves, PERM_MODES, type Doc, type Member, type Panel, type PanelKind, type Session, type State, type TermInfo } from "./types";
 import { Icon, type IconName } from "./icons";
 import { openAgentInfo } from "./AgentInfo";
@@ -44,23 +44,31 @@ function ContextBar({ m }: { m: Member }) {
   );
 }
 
+/** How long a click on a name waits to see whether a second one makes it a double-click (a rename). */
+export const DOUBLE_MS = 250;
+
 function AgentRow({ m, panel }: { m: Member; panel: string }) {
   const acct = accountName(useAccounts(), m);
   const [menu, setMenu] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(false);
-  const busy = m.status !== "idle";
+  const status = shownStatus(m);
+  const busy = status !== "idle";
   const running = isRunning(m);
   return (
     <div
-      className={`tree-agent st-${m.status}${busy ? " busy" : ""}`}
+      ref={row}
+      className={`tree-agent st-${status}${busy ? " busy" : ""}`}
+      // Right-click: the same menu as its ⋯ (at the row while it works and has none).
+      onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), !editing && setMenu(true))}
       onClick={() => send({ t: "panel_focus", panel })}
       // Up or down among its chat's agents.
       onPointerDown={(e) => {
         const item = e.currentTarget;
         startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-agent")], onDrop: (to) => send({ t: "ws_move_agent", panel, member: m.id, to }) });
       }}
-      title={STATUS_LABEL[m.status]}
+      title={STATUS_LABEL[status]}
     >
       <Avatar m={m} size={16} running={running} />
       <span className="tree-agent-main">
@@ -123,7 +131,7 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
         </button>
       )}
       {menu && (
-        <FloatMenu anchor={more.current} onClose={() => setMenu(false)}>
+        <FloatMenu anchor={more.current ?? row.current} onClose={() => setMenu(false)}>
           <button onClick={() => (setMenu(false), openAgentInfo({ panel, member: m.id }))}>{t("info.open")}</button>
           <button onClick={() => (setMenu(false), openAgentSettings({ panel, member: m.id }))}>{t("agent.settings")}</button>
           <button onClick={() => (setMenu(false), setEditing(true))}>{t("common.rename")}</button>
@@ -217,7 +225,9 @@ export function describe(p: Panel, n: number, docs: Doc[], terms: Record<string,
   if (p.kind === "workspace") return { icon: ICON.workspace, cls: "workspace", label: named("kind.workspace"), detail: "" };
   if (p.url?.startsWith("doc:")) {
     const d = docs.find((x) => x.id === p.url!.slice(4));
-    return { icon: "doc" as IconName, cls: "browser", label: named("kind.doc"), detail: d?.title ?? t("common.deleted") };
+    // Named after the document it shows (unless renamed): "Document 1" says nothing.
+    if (d) return { icon: "doc" as IconName, cls: "browser", label: p.title || d.title, detail: "" };
+    return { icon: "doc" as IconName, cls: "browser", label: named("kind.doc"), detail: t("common.deleted") };
   }
   const file = viewerPath(p.url);
   if (file !== null) return { icon: "file" as IconName, cls: "browser", label: named("kind.file"), detail: file.slice(file.lastIndexOf("/") + 1) };
@@ -226,7 +236,7 @@ export function describe(p: Panel, n: number, docs: Doc[], terms: Record<string,
 
 /** A ⋯ button's menu, drawn above everything at the button (not inside the scrolling sidebar,
  * which would cut it off near its bottom) and opening upward when there is no room below. */
-export function FloatMenu({ anchor, onClose, children }: { anchor: HTMLElement | null; onClose: () => void; children: React.ReactNode }) {
+export function FloatMenu({ anchor, onClose, children, className }: { anchor: HTMLElement | null; onClose: () => void; children: React.ReactNode; className?: string }) {
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
@@ -252,7 +262,7 @@ export function FloatMenu({ anchor, onClose, children }: { anchor: HTMLElement |
   const r = anchor.getBoundingClientRect();
   return createPortal(
     <div
-      className="menu float-menu"
+      className={`menu float-menu${className ? ` ${className}` : ""}`}
       style={{ top: r.bottom + 4, right: window.innerWidth - r.right }}
       ref={(el) => {
         if (el && r.bottom + 4 + el.offsetHeight > window.innerHeight - 8) el.style.top = `${Math.max(8, r.top - 4 - el.offsetHeight)}px`;
@@ -363,17 +373,24 @@ function PanelRow({
   const d = describe(p, n, docs, terms);
   const [editing, setEditing] = useState(false);
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  // A click on the name waits a moment: the first of a double-click (renaming) must not show it.
+  const pending = useRef(0);
+  const show = () => {
+    if (shown && members.length) return onFold();
+    send({ t: "panel_focus", panel: p.id });
+    if (folded) onFold();
+  };
   return (
     <div className="tree-item">
       {at && <PanelContextMenu p={p} at={at} onRename={() => setEditing(true)} onClose={() => setAt(null)} />}
       <div
-        className="tree-row"
+        className={`tree-row${shown ? " on" : ""}`}
         onPointerDown={(e) => !editing && onDrag(e, e.currentTarget.parentElement!)}
         // A chat with agents: the first click shows it (unfolding it), the next ones fold it.
-        onClick={() => {
-          if (shown && members.length) return onFold();
-          send({ t: "panel_focus", panel: p.id });
-          if (folded) onFold();
+        onClick={(e) => {
+          clearTimeout(pending.current);
+          if ((e.target as HTMLElement).closest(".tree-name")) pending.current = window.setTimeout(show, DOUBLE_MS);
+          else show();
         }}
         onContextMenu={(e) => (e.preventDefault(), setAt({ x: e.clientX, y: e.clientY }))}
       >
@@ -393,8 +410,11 @@ function PanelRow({
         {editing ? (
           <InlineEdit value={d.label} onSave={(name) => send({ t: "panel_rename", panel: p.id, name })} onDone={() => setEditing(false)} />
         ) : (
-          <span className="tree-label" onDoubleClick={(e) => (e.stopPropagation(), setEditing(true))} title={`${d.label}${d.detail ? ` · ${d.detail}` : ""}（${t("common.doubleClickRename")}）`}>
-            {d.label}
+          <span className="tree-label" title={`${d.label}${d.detail ? ` · ${d.detail}` : ""}（${t("common.doubleClickRename")}）`}>
+            {/* The name only: a double-click on what follows it (" · bash") isn't one on the name. */}
+            <span className="tree-name" onDoubleClick={(e) => (e.stopPropagation(), clearTimeout(pending.current), setEditing(true))}>
+              {d.label}
+            </span>
             {d.detail && <span className="tree-detail"> · {d.detail}</span>}
           </span>
         )}

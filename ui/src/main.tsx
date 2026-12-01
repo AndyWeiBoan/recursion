@@ -4,6 +4,8 @@ import { useLang } from "./i18n";
 import { installClipboardKeys } from "./clipboard";
 import { connect } from "./client";
 import "./styles.css";
+// Before the first paint: the fonts chosen on this computer.
+import "./appearance";
 
 connect();
 installClipboardKeys();

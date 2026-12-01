@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
 import { send } from "./client";
 import { t } from "./i18n";
-import { shield } from "./Layout";
+import { holdSelection, shield } from "./Layout";
 import type { Node } from "./types";
 
 type Box = { left: number; top: number; width: number; height: number };
@@ -79,6 +79,7 @@ export function startPanelDrag(e: React.PointerEvent, panel: string, solo: boole
       if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
       el = panelEl(panel);
       if (!el) return;
+      window.getSelection()?.removeAllRanges();
       const r = el.getBoundingClientRect();
       // Shrink around the point that was grabbed, so it stays under the pointer.
       el.style.transformOrigin = `${x0 - r.left}px ${y0 - r.top}px`;
@@ -104,6 +105,7 @@ export function startPanelDrag(e: React.PointerEvent, panel: string, solo: boole
     window.removeEventListener("pointerup", up);
     window.removeEventListener("keydown", esc, true);
     window.removeEventListener("blur", cancel);
+    unhold(!!el);
     undo.forEach((u) => u());
     document.body.classList.remove("panel-dragging");
     const d = drag;
@@ -134,6 +136,8 @@ export function startPanelDrag(e: React.PointerEvent, panel: string, solo: boole
     ev.stopPropagation();
     end(false);
   };
+  // No text selection rides along with the drag.
+  const unhold = holdSelection();
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
   window.addEventListener("keydown", esc, true);

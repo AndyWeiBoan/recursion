@@ -19,21 +19,47 @@ struct DaemonInfo {
     #[serde(default)]
     protocol: u32,
     #[serde(default)]
+    version: String,
+    #[serde(default)]
     pid: u32,
     /// When the daemon started (ms since epoch); 0 from daemons older than this field.
     #[serde(default)]
     started: u64,
 }
 
-/// The daemon speaks our protocol and runs the binary that is on disk now. A rebuilt binary
-/// (dev, or an upgrade that kept the protocol) means the running one has old code.
+/// An update preserves the packaged binary's mtime, so a daemon from the old release can have
+/// started after that timestamp. Check the release version as well as detecting same-version rebuilds.
 fn current(info: &DaemonInfo) -> bool {
+    if info.protocol != PROTOCOL || info.version != env!("CARGO_PKG_VERSION") {
+        return false;
+    }
     let built = std::fs::metadata(daemon_binary())
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64);
-    info.protocol == PROTOCOL && built.is_none_or(|b| b <= info.started)
+    built.is_none_or(|b| b <= info.started)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{current, DaemonInfo, PROTOCOL};
+
+    #[test]
+    fn newer_start_time_does_not_keep_a_daemon_from_an_older_release() {
+        let mut daemon = DaemonInfo {
+            port: 0,
+            token: String::new(),
+            protocol: PROTOCOL,
+            version: "0.0.0".into(),
+            pid: 0,
+            started: u64::MAX,
+        };
+        assert!(!current(&daemon));
+
+        daemon.version = env!("CARGO_PKG_VERSION").into();
+        assert!(current(&daemon));
+    }
 }
 
 fn home() -> PathBuf {
@@ -242,7 +268,7 @@ async fn update_check(app: tauri::AppHandle, pending: tauri::State<'_, PendingUp
 }
 
 /// Downloads and installs the release `update_check` found, then restarts into it. The daemon
-/// keeps running; the new app replaces it because its binary on disk changed (see `current`).
+/// keeps running during installation; the new app replaces it when it sees the older version.
 #[tauri::command]
 async fn update_install(app: tauri::AppHandle, pending: tauri::State<'_, PendingUpdate>) -> Result<(), String> {
     let update = pending.0.lock().unwrap().take().ok_or("no update")?;

@@ -82,6 +82,8 @@ export interface State {
   active_session: string | null;
   /** The human's language; absent follows the system. */
   lang?: string | null;
+  /** The color theme (themes.ts); absent: Recursion's own, following the system. */
+  theme?: string | null;
   /** Sessions and chats the human closed, newest last; they can be opened again. */
   closed?: Closed[];
 }
@@ -132,11 +134,15 @@ export type Cmd =
   | { t: "ws_add_agent"; panel: string; kind: AgentKind; alias: string; model?: string | null; account?: string | null; mode: PermMode }
   | { t: "ws_set_mode"; panel: string; member: string; mode: PermMode }
   | { t: "set_lang"; lang: string | null }
+  | { t: "set_theme"; theme: string | null }
   | { t: "session_settings"; session: string; cwd: string; defaults: AgentDefaults; mcp?: string[]; prompt?: string; guides?: string[]; skills?: string[]; rules?: string[] }
   | { t: "library_list"; kind: "skill" | "rule" }
   | { t: "chat_layers"; session: string }
   | { t: "layer_clear"; panel: string; member?: string; field: "guides" | "mcp" | "skills" | "rule_picks"; names: string[] }
-  | { t: "library_import"; kind: "skill" | "rule"; paths: string[] }
+  | { t: "layer_set"; panel: string; member?: string; field: "guides" | "mcp" | "skills" | "rule_picks"; set: Record<string, boolean> }
+  | { t: "library_import"; kind: "skill" | "rule"; paths: string[]; own?: boolean }
+  | { t: "library_folder"; kind: "skill" | "rule"; path: string }
+  | { t: "library_write"; kind: "skill" | "rule"; name: string; description: string; body: string; new?: boolean }
   | { t: "library_remove"; kind: "skill" | "rule"; name: string }
   | { t: "library_repo_add"; url: string; branch?: string }
   | { t: "library_repo_check" }
@@ -168,10 +174,11 @@ export type Cmd =
   | { t: "panel_order"; window: string; panels: string[] }
   | { t: "ws_move_agent"; panel: string; member: string; to: number }
   | { t: "ws_agent_settings"; panel: string; member: string; alias: string; model: string | null; effort: string | null; prompt: string; mode: PermMode; guides: Record<string, boolean>; mcp: Record<string, boolean>; skills: Record<string, boolean>; rule_picks: Record<string, boolean> }
-  | { t: "ws_send"; panel: string; text: string; reply_to?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[] }
+  | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[] }
   | { t: "files_list"; panel: string }
   | { t: "file_get"; panel: string; path: string }
   | { t: "file_open"; panel: string; path: string }
+  | { t: "file_open_window"; panel: string; path: string }
   | { t: "files_grant"; panel: string; paths: string[] }
   | { t: "image_paste"; panel: string; data: string; mime: string }
   | { t: "ws_stop_agent"; panel: string; member: string }
@@ -196,6 +203,7 @@ export type Cmd =
   | { t: "ws_rewind"; panel: string; msg: string; text: string; files: string[]; refs: OutputRef[] }
   | { t: "models_list"; kind: AgentKind; refresh?: boolean }
   | { t: "doc_open"; panel: string; doc: string }
+  | { t: "doc_open_window"; panel: string; doc: string }
   | { t: "artifact_open"; panel: string; artifact: string }
   | { t: "output_remove"; panel: string; id: string }
   | { t: "ws_roster" }
@@ -251,6 +259,15 @@ export interface Member {
   usage: Record<string, number>;
   context_used?: number;
   context_window?: number;
+  /** Claude's background work still running after its turn ended: it wakes itself when one finishes. */
+  bg_tasks?: BgTask[];
+}
+
+export interface BgTask {
+  id: string;
+  /** Claude's task_type: local_bash, local_agent, … */
+  kind: string;
+  description: string;
 }
 
 /** One login of a CLI (see accounts.rs). The default one of each kind is the CLI's own. */
@@ -302,6 +319,8 @@ export interface ReplyRef {
   msg: string;
   from: string;
   text: string;
+  /** The part of it selected and answered (absent: the whole message). */
+  quote?: string;
 }
 
 /** What the human asked the agents to make of a message (the composer's menu). */

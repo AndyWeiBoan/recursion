@@ -147,6 +147,10 @@ pub struct State {
     /// The human's language (a `locales/` code); `None` follows the system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// The color theme (an id from the UI's themes.ts, or "fam:<id>" following the system);
+    /// `None` is Recursion's own, following the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
     /// Sessions and chats the human closed, newest last: they can be opened again until deleted.
     #[serde(default)]
     pub closed: Vec<Closed>,
@@ -762,6 +766,32 @@ impl State {
             return Err(ModelError::NotFound("doc"));
         }
         self.open_beside(from, doc_url(doc), focus)
+    }
+
+    /// A document in a window of its own (a new tab of the session), shown there.
+    pub fn open_doc_window(&mut self, from: &str, doc: &str) -> Res<String> {
+        let (si, _) = self.locate_panel(from)?;
+        if !self.sessions[si].docs.iter().any(|d| d.id == doc) {
+            return Err(ModelError::NotFound("doc"));
+        }
+        self.open_in_window(from, doc_url(doc))
+    }
+
+    /// A project file in a window of its own (`path` relative to the session's folder).
+    pub fn open_file_window(&mut self, from: &str, path: &str) -> Res<String> {
+        self.open_in_window(from, format!("file:{path}"))
+    }
+
+    /// A viewer showing `url` in a new window (tab) of `from`'s session, shown there.
+    fn open_in_window(&mut self, from: &str, url: String) -> Res<String> {
+        let (si, _) = self.locate_panel(from)?;
+        let w = self.new_window(PanelKind::Browser, String::new());
+        let (wid, p) = (w.id.clone(), w.focus.clone());
+        let s = &mut self.sessions[si];
+        s.windows.push(w);
+        s.active_window = Some(wid);
+        self.set_panel_url(&p, url)?;
+        Ok(p)
     }
 
     /// A project file in the viewer next to `from` (`path` relative to the session's folder).
