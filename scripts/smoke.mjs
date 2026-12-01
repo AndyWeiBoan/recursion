@@ -30,6 +30,9 @@ function connect(d) {
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     msgs.push(m);
+    // Answer a cursor-position query as a real terminal would: Windows' ConPTY asks one at start
+    // and holds the shell's output until it gets an answer.
+    if (m.t === "out" && atob(m.data).includes("\x1b[6n")) ws.send(JSON.stringify({ t: "term_input", panel: m.panel, data: "\x1b[1;1R" }));
     waiters.splice(0).forEach((w) => w());
   };
   const until = async (pred, ms = 4000) => {
@@ -71,6 +74,7 @@ const win = process.platform === "win32"; // the terminal runs PowerShell there
 c.send({ t: "term_input", panel, data: win ? "echo \"recursion-$(40+2)\"\r" : "echo recursion-$((40+2))\r" });
 const out = await c.until((m) => m.t === "out" && m.panel === panel && atob(m.data).includes("recursion-42"), 6000);
 check(!!out, "terminal runs commands");
+if (!out) console.log("terminal output so far:", JSON.stringify(c.msgs.filter((m) => m.t === "out" || m.t === "replay").map((m) => atob(m.data)).join("")).slice(0, 2000));
 
 c.send({ t: "term_input", panel, data: win ? "echo ([string][char]0x4e2d + [char]0x6587)\r" : "printf '\\344\\270\\255\\346\\226\\207\\n'\r" });
 const zh = await c.until((m) => m.t === "out" && new TextDecoder().decode(Uint8Array.from(atob(m.data), (ch) => ch.charCodeAt(0))).includes("中文"), 6000);
