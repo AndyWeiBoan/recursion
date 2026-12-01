@@ -290,6 +290,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
             {list.map((s) => {
               const on = s.id === state?.active_session;
               const edit = editing === s.id;
+              const hasChildren = s.home || s.windows.length > 0;
               const block = (
                 <div key={s.id} className={`sess-block${s.home ? " home" : ""}`}>
                   <div
@@ -297,7 +298,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                     className={`sess${on ? " cur" : ""}${on && (collapsed.has(s.id) || !s.windows.length) ? " on" : ""}`}
                     onClick={(e) => {
                       // On the name, a moment's wait: the first click of a double-click (a rename) must do nothing.
-                      const act = () => (s.windows.length ? toggle(s.id) : send({ t: "session_select", session: s.id }));
+                      const act = () => (hasChildren ? toggle(s.id) : send({ t: "session_select", session: s.id }));
                       clearTimeout(nameClick.current);
                       if (!s.home && (e.target as HTMLElement).closest(".sess-name")) nameClick.current = window.setTimeout(act, DOUBLE_MS);
                       else act();
@@ -315,7 +316,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                       if (!edit && !s.home) startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .sess-block")], onDrop: (to) => send({ t: "session_move", session: s.id, to }) });
                     }}
                   >
-                    {s.windows.length > 0 ? (
+                    {hasChildren ? (
                       <button
                         className={`sess-fold${collapsed.has(s.id) ? " closed" : ""}`}
                         aria-label={collapsed.has(s.id) ? t("common.expand") : t("common.collapse")}
@@ -584,7 +585,6 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                 )}
               </span>
             ))}
-            {!parts.some((p) => state.panels[p.id]?.kind === "dashboard") && (
             <button
               className="tab-x"
               title={t("window.close")}
@@ -595,7 +595,6 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
             >
               <Icon name="close" />
             </button>
-            )}
           </div>
         );
       })}
@@ -627,6 +626,12 @@ function EmptyProject({ session }: { session: Session }) {
         <div className="ws-glyph"><Icon name="terminal" size={40} /></div>
         <h1>{t("empty.projectTitle", { name: session.name })}</h1>
         <div className="empty-kinds">
+          {session.home && (
+            <>
+              <button onClick={() => open("welcome")}>{t("kind.welcome")}</button>
+              <button onClick={() => open("dashboard")}>{t("kind.dashboard")}</button>
+            </>
+          )}
           <button className="primary" onClick={() => open("workspace")}>{t("kind.workspace")}</button>
           <button onClick={() => open("terminal")}>{t("kind.terminal")}</button>
           <button onClick={() => open("browser")}>{t("kind.browser")}</button>

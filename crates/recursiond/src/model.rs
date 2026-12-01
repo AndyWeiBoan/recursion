@@ -413,10 +413,10 @@ impl State {
         self.home()?.windows.iter().flat_map(|w| w.panel_ids()).find(|p| self.panels.get(p).is_some_and(|x| x.kind == kind))
     }
 
-    /// Home there, first in the list, with its Dashboard. Made the first time with the Welcome
-    /// page open too. Returns whether Home was just made.
+    /// Keep Home first, opening Welcome and Dashboard the first time Home is created.
+    /// Returns whether Home was just made.
     pub fn ensure_home(&mut self, cwd: String, name: String) -> bool {
-        let made = match self.sessions.iter().position(|s| s.home) {
+        match self.sessions.iter().position(|s| s.home) {
             Some(i) => {
                 let s = self.sessions.remove(i);
                 self.sessions.insert(0, s);
@@ -424,17 +424,13 @@ impl State {
             }
             None => {
                 let welcome = self.new_window(PanelKind::Welcome, String::new());
+                let dashboard = self.new_window(PanelKind::Dashboard, String::new());
                 let id = new_id();
-                let session = Session { id: id.clone(), name, group: String::new(), home: true, active_window: Some(welcome.id.clone()), windows: vec![welcome], cwd, docs: vec![], defaults: AgentDefaults { mode: Some(crate::workspace::PermMode::Ask), ..Default::default() }, mcp: vec![], prompt: String::new(), guides: None, skills: vec![], rules: vec![] };
+                let session = Session { id: id.clone(), name, group: String::new(), home: true, active_window: Some(welcome.id.clone()), windows: vec![welcome, dashboard], cwd, docs: vec![], defaults: AgentDefaults { mode: Some(crate::workspace::PermMode::Ask), ..Default::default() }, mcp: vec![], prompt: String::new(), guides: None, skills: vec![], rules: vec![] };
                 self.sessions.insert(0, session);
                 true
             }
-        };
-        if self.home_page(PanelKind::Dashboard).is_none() {
-            let w = self.new_window(PanelKind::Dashboard, String::new());
-            self.sessions[0].windows.push(w);
         }
-        made
     }
 
     /// Show one of Home's pages, opening it in a window of its own if it is closed.
@@ -645,12 +641,8 @@ impl State {
     }
 
     pub fn close_window(&mut self, session: &str, window: &str) -> Res<Vec<String>> {
-        let dashboard = self.home_page(PanelKind::Dashboard);
         let s = self.session_mut(session)?;
         let idx = s.windows.iter().position(|w| w.id == window).ok_or(ModelError::NotFound("window"))?;
-        if dashboard.is_some_and(|d| s.windows[idx].panel_ids().contains(&d)) {
-            return Err(ModelError::Home);
-        }
         let w = s.windows.remove(idx);
         if s.active_window.as_deref() == Some(window) {
             s.active_window = s.windows.get(idx.saturating_sub(1)).or(s.windows.first()).map(|w| w.id.clone());
@@ -796,9 +788,6 @@ impl State {
 
     /// Close a panel. If it was the last one in its window, the window closes too.
     pub fn close_panel(&mut self, panel: &str) -> Res<Vec<String>> {
-        if self.panels.get(panel).is_some_and(|p| p.kind == PanelKind::Dashboard) {
-            return Err(ModelError::Home);
-        }
         let (si, wi) = self.locate_panel(panel)?;
         if self.sessions[si].windows[wi].panel_ids().len() == 1 {
             let (sid, wid) = (self.sessions[si].id.clone(), self.sessions[si].windows[wi].id.clone());
@@ -1279,8 +1268,6 @@ mod tests {
         // Nothing goes above Home.
         st.move_session(&p, 0).unwrap();
         assert!(st.sessions[0].home);
-        let dash = st.home_page(PanelKind::Dashboard).unwrap();
-        assert!(matches!(st.close_panel(&dash), Err(ModelError::Home)));
     }
 
     #[test]
@@ -1304,11 +1291,18 @@ mod tests {
         let a = st.sessions.iter().find(|s| s.id == sid).unwrap().windows[0].panel_ids()[0].clone();
         assert!(matches!(st.split_panel(&a, Dir::Row, PanelKind::Dashboard), Err(ModelError::Home)));
         assert!(matches!(st.set_panel_kind(&a, PanelKind::Welcome), Err(ModelError::Home)));
-        let w = st.home_page(PanelKind::Welcome).unwrap();
-        st.close_panel(&w).unwrap();
-        assert!(st.home_page(PanelKind::Welcome).is_none());
-        let again = st.open_home_page(PanelKind::Welcome).unwrap();
-        assert_eq!(st.home_page(PanelKind::Welcome), Some(again));
+        let welcome = st.home_page(PanelKind::Welcome).unwrap();
+        st.close_panel(&welcome).unwrap();
+        let dashboard = st.home().unwrap().windows[0].id.clone();
+        let home = st.home().unwrap().id.clone();
+        st.close_window(&home, &dashboard).unwrap();
+        assert!(st.home().unwrap().windows.is_empty());
+        assert!(!st.ensure_home("/tmp/home".into(), "Home".into()));
+        assert!(st.home().unwrap().windows.is_empty());
+        for kind in [PanelKind::Welcome, PanelKind::Dashboard] {
+            let again = st.open_home_page(kind).unwrap();
+            assert_eq!(st.home_page(kind), Some(again));
+        }
         assert_eq!(st.active_session.as_deref(), Some(st.sessions[0].id.as_str()));
     }
 

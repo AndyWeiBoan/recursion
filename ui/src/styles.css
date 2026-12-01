@@ -198,13 +198,14 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tree { margin: 0 0 4px 22px; padding-left: 6px; border-left: 1px solid var(--line); display: grid; gap: 11px; }
 .tree-win { position: relative; display: grid; gap: 1px; border-radius: 7px; }
 .tree-win.on { background: color-mix(in srgb, var(--fg) 4%, transparent); }
-.tree-win + .tree-win::before { content: ""; position: absolute; top: -6px; left: 8px; right: 8px; border-top: 1px solid color-mix(in srgb, var(--fg) 6%, transparent); }
+.tree-win + .tree-win::before, .tree-page-shortcut + .tree-win::before { content: ""; position: absolute; top: -6px; left: 8px; right: 8px; border-top: 1px solid color-mix(in srgb, var(--fg) 6%, transparent); }
 .tree-menu-wrap { position: relative; flex: none; display: flex; }
 .tree-row:hover .tree-more, .tree-row .tree-more:focus-visible { opacity: 1; }
 .tree-row { display: flex; align-items: center; gap: 7px; padding: 3px 6px; border-radius: 7px; cursor: default; min-width: 0; font-size: 12.5px; }
 .tree-row:hover { background: var(--hover); }
 /* the panel on screen */
 .tree-row.on { background: var(--sel); }
+.tree-page-shortcut { text-align: left; }
 /* bare line icons, the kind told by the stroke's colour (the picker keeps its tiles) */
 .tree-ic { flex: none; width: 16px; height: 16px; display: grid; place-items: center; }
 .tree-ic.ic-workspace { color: var(--or); }

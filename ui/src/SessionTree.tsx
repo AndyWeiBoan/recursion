@@ -301,12 +301,9 @@ function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; o
           {t("chat.removeAll")}
         </button>
       )}
-      {/* The Dashboard stays; the Welcome page opens again from Home's menu. */}
-      {p.kind !== "dashboard" && (
-        <button className="danger" onClick={() => closeChecked(`panel:${p.id}`, [p.id], () => (close(), send({ t: "panel_close", panel: p.id })))}>
-          {t("common.close")}
-        </button>
-      )}
+      <button className="danger" onClick={() => closeChecked(`panel:${p.id}`, [p.id], () => (close(), send({ t: "panel_close", panel: p.id })))}>
+        {t("common.close")}
+      </button>
     </>
   );
 }
@@ -560,11 +557,19 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
   // Chats whose agent list is folded away, kept across restarts like folded sessions.
   const [folded, fold] = useFolded(FOLDED_KEY);
   const nth = panelNumbers(session, state.panels);
+  const openKinds = session.home ? new Set([...nth.keys()].map((id) => state.panels[id].kind)) : null;
   // Windows go up and down among the project's; a window's panels only among themselves.
   const dragWindow = (w: string) => (e: React.PointerEvent, item: HTMLElement) =>
     startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-win")], onDrop: (to) => send({ t: "window_move", session: session.id, window: w, to }) });
   return (
     <div className="tree">
+      {openKinds && (["welcome", "dashboard"] as const).filter((kind) => !openKinds.has(kind)).map((kind) => (
+        <button key={kind} className="tree-row tree-page-shortcut" onClick={() => send({ t: "home_page", kind })}>
+          <span className="sess-fold-space tree-fold" />
+          <span className="tree-ic ic-home-page"><Icon name={ICON[kind]} size={16} /></span>
+          <span className="tree-label">{t(`kind.${kind}`)}</span>
+        </button>
+      ))}
       {session.windows.map((w) => {
         const ids = leaves(w.root);
         const solo = ids.length === 1;
