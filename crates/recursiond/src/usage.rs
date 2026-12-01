@@ -110,6 +110,9 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
     let mut rows = vec![];
     let mut tops = vec![];
     let mut human_msgs = 0u64;
+    // Tokens of the turns tied to those questions: the average per question leaves out what is
+    // tied to none (a rewind's), which stays in the totals.
+    let mut answered_tokens = 0u64;
 
     for c in chats.iter().filter(|c| session.is_none_or(|s| s == c.session)) {
         let members: HashMap<&str, &Member> = c.members.iter().map(|m| (m.id.as_str(), m)).collect();
@@ -166,6 +169,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
         }
         // Each human message in the span: what its turns came to.
         let mut asked = 0u64;
+        let mut on_questions = 0u64;
         for (i, m) in c.messages.iter().enumerate() {
             let Body::Text { text } = &m.body else { continue };
             if m.from != "you" || m.ts < since {
@@ -173,6 +177,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
             }
             asked += 1;
             let Some(PerMsg { sum: s, relays, cold, tools, full }) = per_msg.get(&i) else { continue };
+            on_questions += s.tokens();
             let direct = s.turns - relays;
             let everyone = m.to.is_empty() && direct > 1;
             if everyone {
@@ -200,6 +205,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
             tops.push(json!({ "panel": c.panel, "msg": m.id, "text": snippet, "title": c.title, "place": c.place, "open": c.open, "to": to, "turns": s.turns, "tokens": s.tokens(), "cost": s.cost, "unpriced": s.unpriced, "why": why }));
         }
         human_msgs += asked;
+        answered_tokens += on_questions;
         if sum.turns == 0 {
             continue;
         }
@@ -219,7 +225,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
         if causes.1 * 4 > tokens {
             why.push("cold");
         }
-        rows.push(json!({ "panel": c.panel, "title": c.title, "place": c.place, "open": c.open, "asked": asked, "per_msg": (asked > 0).then(|| sum.tokens() / asked), "context": context, "why": why, "sum": sum.json() }));
+        rows.push(json!({ "panel": c.panel, "title": c.title, "place": c.place, "open": c.open, "asked": asked, "per_msg": (asked > 0).then(|| on_questions / asked), "context": context, "why": why, "sum": sum.json() }));
     }
 
     rows.sort_by_key(|r| std::cmp::Reverse(r["sum"]["tokens"].as_u64().unwrap_or(0)));
@@ -242,7 +248,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
         "total": total.json(),
         "prev": prev.json(),
         "asked": human_msgs,
-        "per_msg": (human_msgs > 0).then(|| total.tokens() / human_msgs),
+        "per_msg": (human_msgs > 0).then(|| answered_tokens / human_msgs),
         "series": series,
         "chats": rows,
         "models": models,
@@ -421,5 +427,9 @@ mod tests {
         assert_eq!(r["total"]["tokens"], 157);
         let models: Vec<&str> = r["models"].as_array().unwrap().iter().map(|m| m["model"].as_str().unwrap()).collect();
         assert_eq!(models, ["", "opus", "sonnet"]);
+        // The rewound turn counts in the total, not in the average per question.
+        assert_eq!(r["asked"], 1);
+        assert_eq!(r["per_msg"], 107);
+        assert_eq!(r["chats"][0]["per_msg"], 107);
     }
 }
