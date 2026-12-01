@@ -480,23 +480,26 @@ function ClosedAgents({ c, onOpen, confirm, setConfirm }: { c: Extract<Closed, {
 }
 
 function ClosedButton() {
-  const closed = useSnapshot().state?.closed ?? [];
+  const { state } = useSnapshot();
+  const closed = state?.closed ?? [];
   const [at, setAt] = useState<HTMLElement | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   // Closed since the list was last opened: orange, like a chat's new materials.
-  const unseen = useUnseen("recursion.seen.closed", useSnapshot().state ? closed.map((c) => c.id) : null, !!at);
-  if (!closed.length) return null;
+  const unseen = useUnseen("recursion.seen.closed", state ? closed.map((c) => c.id) : null, !!at);
+  if (!state) return null;
   const close = () => (setAt(null), setConfirm(null));
   return (
     <>
       <button className={`icon-btn closed-btn${at ? " on" : ""}`} onClick={(e) => (at ? close() : setAt(e.currentTarget))} title={t("closed.title")} aria-label={t("closed.title")} aria-expanded={!!at}>
         <Icon name="recent" />
-        <span className={`closed-n${unseen ? " new" : ""}`} title={unseen ? t("closed.new", { n: unseen }) : undefined}>{countText(closed.length)}</span>
+        {closed.length > 0 && (
+          <span className={`closed-n${unseen ? " new" : ""}`} title={unseen ? t("closed.new", { n: unseen }) : undefined}>{countText(closed.length)}</span>
+        )}
       </button>
       {at && (
         <FloatMenu anchor={at} onClose={close}>
           <div className="closed-menu">
-            <div className="menu-label">{t("closed.hint")}</div>
+            <div className="menu-label">{t(closed.length ? "closed.hint" : "closed.empty")}</div>
             {[...closed].reverse().map((c) => {
               if (c.kind === "agents") return <ClosedAgents key={c.id} c={c} onOpen={close} confirm={confirm} setConfirm={setConfirm} />;
               const name = c.kind === "session" ? c.session.name : c.panel.title || t("kind.workspace");
@@ -593,7 +596,7 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                 closeChecked(`window:${w.id}`, parts.map((p) => p.id), () => send({ t: "window_close", session: session.id, window: w.id }));
               }}
             >
-              <Icon name="close" />
+              <Icon name="close" size={14} />
             </button>
           </div>
         );

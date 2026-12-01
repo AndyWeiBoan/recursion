@@ -662,6 +662,7 @@
   "session.close": "Close",
   "session.closeHint": "Close this project; you can open it again from Recently closed",
   "closed.title": "Recently closed",
+  "closed.empty": "No recently closed items",
   "closed.new": "{n} closed since you last looked",
   "closed.hint": "Click one to open it again",
   "closed.reopen": "Open again",

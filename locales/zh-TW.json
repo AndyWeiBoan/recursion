@@ -645,6 +645,7 @@
   "session.close": "關閉",
   "session.closeHint": "關掉這個專案；之後可以從「最近關閉」打開回來",
   "closed.title": "最近關閉",
+  "closed.empty": "還沒有最近關閉的項目",
   "closed.new": "{n} 個剛關掉的，還沒看過",
   "closed.hint": "點一下打開回來",
   "closed.reopen": "打開回來",
