@@ -1,0 +1,74 @@
+# Windows 11 x86_64 bring-up: build and smoke-test on GitHub's Windows runners.
+# Every step runs even when an earlier one fails, so one run lists everything that is broken.
+#   gh workflow run windows-x86_64.yml --ref <branch>   (once this file is on main)
+name: windows-x86_64
+
+on:
+  push:
+    branches: [windows-ci]
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      - name: Build the UI (the app crate embeds dist/)
+        run: pnpm vite build
+
+      - name: Check recursiond (daemon)
+        id: daemon_check
+        continue-on-error: true
+        run: cargo check -p recursiond --all-targets --message-format short 2>&1 | tee daemon-check.txt; exit ${PIPESTATUS[0]}
+
+      - name: Check recursion-app (Tauri)
+        id: app_check
+        continue-on-error: true
+        run: |
+          # tauri-build wants the sidecar to exist; a placeholder is enough for a check.
+          mkdir -p src-tauri/binaries
+          touch src-tauri/binaries/recursiond-x86_64-pc-windows-msvc.exe
+          cargo check -p recursion-app --message-format short 2>&1 | tee app-check.txt; exit ${PIPESTATUS[0]}
+
+      - name: Unit tests (recursiond)
+        id: tests
+        if: steps.daemon_check.outcome == 'success'
+        continue-on-error: true
+        run: cargo test -p recursiond 2>&1 | tee tests.txt; exit ${PIPESTATUS[0]}
+
+      - name: Daemon smoke test
+        id: smoke
+        if: steps.daemon_check.outcome == 'success'
+        continue-on-error: true
+        run: cargo build -p recursiond && node scripts/smoke.mjs 2>&1 | tee smoke.txt; exit ${PIPESTATUS[0]}
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Windows x86_64 probe"
+            echo "| step | outcome |"; echo "|---|---|"
+            echo "| daemon check | ${{ steps.daemon_check.outcome }} |"
+            echo "| app check | ${{ steps.app_check.outcome }} |"
+            echo "| unit tests | ${{ steps.tests.outcome }} |"
+            echo "| smoke | ${{ steps.smoke.outcome }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-probe-logs
+          path: "*.txt"
+          retention-days: 7

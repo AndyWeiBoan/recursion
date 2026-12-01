@@ -5,8 +5,9 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const bin = new URL("../target/debug/recursiond", import.meta.url).pathname;
+const bin = fileURLToPath(new URL(`../target/debug/recursiond${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "recursion-smoke-"));
 const env = { ...process.env, RECURSION_HOME: home, RUST_LOG: "warn" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
