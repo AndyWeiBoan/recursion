@@ -103,6 +103,10 @@ export async function connect() {
           home = { ...home, recent: m.chats };
           homeSubs.forEach((f) => f());
           break;
+        case "usage_report":
+          home = { ...home, report: m };
+          homeSubs.forEach((f) => f());
+          break;
         case "ws_thread":
           wsUpdate(m.panel, (w) => {
             const list = w.threads ?? [];
@@ -283,6 +287,34 @@ export async function connect() {
   }
 }
 
+/** Tokens and cost of some agent turns (see usage.rs). `unpriced`: tokens with no price (a subscription). */
+export interface UsageSum {
+  tokens: number;
+  input: number;
+  cached: number;
+  output: number;
+  cost: number;
+  unpriced: number;
+  turns: number;
+  cache_rate: number | null;
+}
+export type Why = "everyone" | "relay" | "cold" | "context" | "tools";
+/** Home's Dashboard: what the agents used over a span of days (see usage.rs). */
+export interface UsageReport {
+  days: number;
+  session: string | null;
+  now: number;
+  bucket: "hour" | "day";
+  total: UsageSum;
+  prev: UsageSum;
+  asked: number;
+  per_msg: number | null;
+  series: { at: number; by: Partial<Record<"claude" | "codex" | "other", number>> }[];
+  chats: { panel: string; title: string; place: string; open: boolean; asked: number; per_msg: number | null; context: number | null; why: Why[]; sum: UsageSum }[];
+  models: { model: string; turns: number; avg_in: number; avg_out: number; avg_ms: number | null; cost_per_turn: number | null; sum: UsageSum }[];
+  top: { panel: string; msg: string; text: string; title: string; place: string; open: boolean; to: string[]; turns: number; tokens: number; cost: number; unpriced: number; why: { k: Why; n?: number }[] }[];
+}
+
 /** A chat last talked in, for Home's Welcome. `who`: the agent's alias, "" for the human. */
 export interface RecentChat {
   panel: string;
@@ -293,7 +325,7 @@ export interface RecentChat {
 }
 /** Home's Welcome: a question on its way (until the chat is made, or it failed), how many
  * went through, and the chats last talked in. */
-let home: { sending: boolean; sent: number; recent: RecentChat[] | null } = { sending: false, sent: 0, recent: null };
+let home: { sending: boolean; sent: number; recent: RecentChat[] | null; report: UsageReport | null } = { sending: false, sent: 0, recent: null, report: null };
 const homeSubs = new Set<() => void>();
 /** `rid`: the same for the same question sent again, so the daemon makes its chat only once. */
 export function askFromHome(text: string, agents: { kind: AgentKind; alias: string; account?: string | null }[], rid: string) {

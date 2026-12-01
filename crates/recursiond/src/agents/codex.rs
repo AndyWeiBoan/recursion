@@ -374,19 +374,19 @@ impl Reader {
                         self.push(&id, Body::Text { text: item["text"].as_str().unwrap_or("").to_string() }, true);
                     }
                     "commandExecution" => {
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Shell".into(), summary: display_command(item), detail: item["command"].as_str().unwrap_or("").to_string(), result: None, is_error: false }, true);
+                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Shell".into(), summary: display_command(item), detail: item["command"].as_str().unwrap_or("").to_string(), result: None, is_error: false, size: None }, true);
                     }
                     "fileChange" => {
                         let (summary, detail) = file_changes(item, &self.cwd);
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Edit".into(), summary, detail, result: None, is_error: false }, true);
+                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Edit".into(), summary, detail, result: None, is_error: false, size: None }, true);
                     }
                     "mcpToolCall" => {
                         let name = format!("{}.{}", item["server"].as_str().unwrap_or("mcp"), item["tool"].as_str().unwrap_or("tool"));
                         let (summary, detail) = summarize_tool(&name, &item["arguments"], &self.cwd);
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false }, true);
+                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None }, true);
                     }
                     "webSearch" => {
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "WebSearch".into(), summary: item["query"].as_str().unwrap_or("").to_string(), detail: String::new(), result: None, is_error: false }, true);
+                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "WebSearch".into(), summary: item["query"].as_str().unwrap_or("").to_string(), detail: String::new(), result: None, is_error: false, size: None }, true);
                     }
                     _ => {}
                 }
@@ -426,7 +426,8 @@ impl Reader {
                         let status = item["status"].as_str().unwrap_or("");
                         hub.update_msg(&panel, &id, |m| {
                             m.streaming = false;
-                            if let Body::Tool { result, is_error, .. } = &mut m.body {
+                            if let Body::Tool { result, is_error, size, .. } = &mut m.body {
+                                *size = Some(out.chars().count() as u64);
                                 *result = Some(if out.is_empty() && status == "declined" { tr!("perm.denied") } else { out.chars().take(4000).collect() });
                                 *is_error = code.map(|c| c != 0).unwrap_or(false) || status == "failed" || status == "declined";
                             }
@@ -451,13 +452,15 @@ impl Reader {
                         // MCP results are {content: [{type: "text", text}]}; show the text, not the envelope.
                         let r = &item["result"];
                         let text = if r["content"].is_array() { tool_result_text(&r["content"]) } else if r.is_null() { item["error"]["message"].as_str().unwrap_or("").to_string() } else { r.to_string() };
+                        let full = text.chars().count() as u64;
                         let text: String = text.chars().take(2000).collect();
                         // Failed: the call itself (status / error) or the tool's own answer (isError).
                         let failed = matches!(item["status"].as_str(), Some("failed" | "declined")) || !item["error"].is_null() || r["isError"].as_bool().unwrap_or(false);
                         hub.update_msg(&panel, &id, |m| {
                             m.streaming = false;
-                            if let Body::Tool { result, is_error, .. } = &mut m.body {
+                            if let Body::Tool { result, is_error, size, .. } = &mut m.body {
                                 *result = Some(text);
+                                *size = Some(full);
                                 *is_error = failed;
                             }
                         });

@@ -1,0 +1,345 @@
+// Home's Dashboard: what the agents used over the last day, week or month, across every chat
+// (closed ones too), and which questions it went on. Numbers from the daemon (usage.rs).
+import { useEffect, useState } from "react";
+import { t } from "./i18n";
+import { send, useAccounts, useHome, useSnapshot, type UsageReport, type Why } from "./client";
+import { BrandMark, Icon } from "./icons";
+import { level, resetIn } from "./Usage";
+import { showInChat } from "./ThreadDrawer";
+
+const SPANS = [1, 7, 30] as const;
+const KEY = "recursion.dashboard";
+const COLORS = { claude: "var(--or)", codex: "var(--tl)", other: "var(--bl)" } as const;
+
+function tokens(n: number) {
+  return n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).toFixed(n < 1e4 ? 1 : 0)}k` : `${(n / 1e6).toFixed(1)}M`;
+}
+const money = (n: number) => (n < 0.01 && n > 0 ? "<$0.01" : `$${n.toFixed(2)}`);
+const pct = (n: number | null | undefined) => (n === null || n === undefined ? "—" : `${Math.round(n * 100)}%`);
+
+/** Cost, or what to say when part of it has no price. */
+function cost(s: { cost: number; unpriced: number; tokens?: number }) {
+  if (s.cost > 0) return money(s.cost);
+  return s.unpriced > 0 ? t("dash.subscription") : "—";
+}
+
+function load(): { days: number; session: string | null } {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    return { days: SPANS.includes(v.days) ? v.days : 7, session: v.session ?? null };
+  } catch {
+    return { days: 7, session: null };
+  }
+}
+
+/** Open a chat, and (when given) bring one of its messages into view. */
+function goTo(panel: string, msg?: string) {
+  send({ t: "panel_focus", panel });
+  if (msg) setTimeout(() => showInChat(msg), 400);
+}
+
+export function DashboardView() {
+  const [{ days, session }, setPick] = useState(load);
+  const pick = (p: Partial<{ days: number; session: string | null }>) =>
+    setPick((prev) => {
+      const next = { ...prev, ...p };
+      try {
+        localStorage.setItem(KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  const { report } = useHome();
+  const { state } = useSnapshot();
+  // Asked for again with each new pick, and every minute while it is on screen.
+  useEffect(() => {
+    const ask = () => send({ t: "usage_report", days, session, tz: -new Date().getTimezoneOffset() });
+    ask();
+    const id = setInterval(ask, 60_000);
+    return () => clearInterval(id);
+  }, [days, session]);
+  const r = report && report.days === days && (report.session ?? null) === session ? report : null;
+
+  return (
+    <div className="dash">
+      <div className="dash-head">
+        <h1>{t("kind.dashboard")}</h1>
+        <span className="dash-seg">
+          {SPANS.map((d) => (
+            <button key={d} className={d === days ? "on" : ""} onClick={() => pick({ days: d })}>
+              {t(`dash.span${d}`)}
+            </button>
+          ))}
+        </span>
+        <select className="dash-select" value={session ?? ""} onChange={(e) => pick({ session: e.target.value || null })}>
+          <option value="">{t("dash.allPlaces")}</option>
+          {state?.sessions.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <span className="dash-note">{t("dash.local")}</span>
+      </div>
+      {!r ? (
+        <div className="dash-empty dim">{t("dash.loading")}</div>
+      ) : r.total.turns === 0 ? (
+        <div className="dashboard-empty">
+          <Icon name="usage" size={30} />
+          <b>{t("dashboard.emptyTitle")}</b>
+          <span>{t("dashboard.emptyHint")}</span>
+        </div>
+      ) : (
+        <Report r={r} />
+      )}
+    </div>
+  );
+}
+
+function Delta({ now, before, points }: { now: number | null; before: number | null; points?: boolean }) {
+  if (now === null || before === null || before === 0) return <span className="dim">{t("dash.noBefore")}</span>;
+  const d = points ? (now - before) * 100 : ((now - before) / before) * 100;
+  const up = d >= 0;
+  return (
+    <span className={up === !points ? "dash-up" : "dash-down"}>
+      {up ? "▲" : "▼"} {points ? t("dash.points", { n: Math.abs(Math.round(d)) }) : `${Math.abs(Math.round(d))}%`}
+      <span className="dim"> {t("dash.vsBefore")}</span>
+    </span>
+  );
+}
+
+function Report({ r }: { r: UsageReport }) {
+  const s = r.total;
+  return (
+    <>
+      <div className="dash-kpis">
+        <div className="dash-card">
+          <span className="dim">{t("dash.tokens")}</span>
+          <b>{tokens(s.tokens)}</b>
+          <Delta now={s.tokens} before={r.prev.tokens} />
+        </div>
+        <div className="dash-card">
+          <span className="dim">{t("dash.cost")}</span>
+          <b>{money(s.cost)}</b>
+          <span className="dim">{s.unpriced > 0 ? t("dash.unpriced", { n: tokens(s.unpriced) }) : " "}</span>
+        </div>
+        <div className="dash-card">
+          <span className="dim">{t("dash.cache")}</span>
+          <b className={s.cache_rate !== null && s.cache_rate < 0.6 ? "dash-warn" : ""}>{pct(s.cache_rate)}</b>
+          <Delta now={s.cache_rate} before={r.prev.cache_rate} points />
+        </div>
+        <div className="dash-card">
+          <span className="dim">{t("dash.perMsg")}</span>
+          <b>{r.per_msg === null ? "—" : tokens(r.per_msg)}</b>
+          <span className="dim">{t("dash.asked", { n: r.asked, turns: s.turns })}</span>
+        </div>
+      </div>
+      <div className="dash-row">
+        <div className="dash-card dash-wide">
+          <h3>
+            {t(r.bucket === "hour" ? "dash.byHour" : "dash.byDay")}
+          </h3>
+          <Chart r={r} />
+        </div>
+        <Quotas />
+      </div>
+      <div className="dash-card">
+        <h3>
+          {t("dash.byChat")} <small>{t("dash.clickChat")}</small>
+        </h3>
+        <table className="dash-table">
+          <thead>
+            <tr>
+              <th>{t("kind.workspace")}</th>
+              <th>{t("dash.place")}</th>
+              <th className="n">tokens</th>
+              <th className="n">{t("dash.costCol")}</th>
+              <th className="n">{t("dash.askedCol")}</th>
+              <th className="n">{t("dash.perMsgCol")}</th>
+              <th className="n">Cache</th>
+              <th>{t("dash.context")}</th>
+              <th>{t("dash.why")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {r.chats.slice(0, 12).map((c) => (
+              <tr key={c.panel} className={c.open ? "" : "off"} onClick={() => c.open && goTo(c.panel)} title={c.open ? undefined : t("dash.closed")}>
+                <td className="dash-name">{c.title || t("kind.workspace")}</td>
+                <td className="dim">{c.place || "Home"}</td>
+                <td className="n">{tokens(c.sum.tokens)}</td>
+                <td className="n">{cost(c.sum)}</td>
+                <td className="n">{c.asked}</td>
+                <td className="n">{c.per_msg === null ? "—" : tokens(c.per_msg)}</td>
+                <td className={`n${c.sum.cache_rate !== null && c.sum.cache_rate < 0.5 ? " dash-bad" : ""}`}>{pct(c.sum.cache_rate)}</td>
+                <td>
+                  {c.context === null ? (
+                    <span className="dim">—</span>
+                  ) : (
+                    <span className="dash-ctx">
+                      <span className="ctx-bar">
+                        <i className={`ctx-fill ${level(c.context)}`} style={{ width: `${Math.min(1, c.context) * 100}%` }} />
+                      </span>
+                      <span className="mono">{pct(c.context)}</span>
+                    </span>
+                  )}
+                </td>
+                <td>{c.why.map((w) => <Tag key={w} k={w} />)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="dash-row">
+        <div className="dash-card dash-half">
+          <h3>{t("dash.byModel")}</h3>
+          <table className="dash-table">
+            <thead>
+              <tr>
+                <th>{t("dash.model")}</th>
+                <th className="n">{t("dash.turns")}</th>
+                <th className="n">{t("dash.avgIn")}</th>
+                <th className="n">{t("dash.avgOut")}</th>
+                <th className="n">{t("dash.avgTime")}</th>
+                <th className="n">{t("dash.perTurn")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {r.models.map((m) => (
+                <tr key={m.model}>
+                  <td className="mono">{m.model}</td>
+                  <td className="n">{m.turns}</td>
+                  <td className="n">{tokens(m.avg_in)}</td>
+                  <td className="n">{tokens(m.avg_out)}</td>
+                  <td className="n">{m.avg_ms === null ? "—" : `${Math.round(m.avg_ms / 1000)}s`}</td>
+                  <td className="n">{m.cost_per_turn === null ? t("dash.subscription") : money(m.cost_per_turn)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="dash-card dash-half">
+          <h3>
+            {t("dash.top")} <small>{t("dash.clickMsg")}</small>
+          </h3>
+          <table className="dash-table">
+            <thead>
+              <tr>
+                <th>{t("dash.msg")}</th>
+                <th>{t("dash.to")}</th>
+                <th className="n">tokens</th>
+                <th>{t("dash.why")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {r.top.map((m) => (
+                <tr key={m.msg} className={m.open ? "" : "off"} onClick={() => m.open && goTo(m.panel, m.msg)} title={`${m.title || t("kind.workspace")} · ${m.place || "Home"}`}>
+                  <td className="dash-msg">{m.text}</td>
+                  <td>{m.to.length ? m.to.map((a) => `@${a}`).join(" ") : "everyone"}</td>
+                  <td className="n">
+                    {tokens(m.tokens)}
+                    <span className="dim"> · {m.turns}</span>
+                  </td>
+                  <td>{m.why.map((w) => <Tag key={w.k} k={w.k} n={w.n} />)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function Tag({ k, n }: { k: Why; n?: number }) {
+  return (
+    <span className={`dash-tag dash-tag-${k}`} title={t(`dash.why.${k}.hint`)}>
+      {t(`dash.why.${k}`)}
+      {n ? ` ×${n}` : ""}
+    </span>
+  );
+}
+
+/** Stacked bars by agent kind, with the span's average as a dashed line. */
+function Chart({ r }: { r: UsageReport }) {
+  const W = 560, H = 170, L = 38, R = 6, T = 8, B = 20;
+  const sums = r.series.map((b) => (b.by.claude ?? 0) + (b.by.codex ?? 0) + (b.by.other ?? 0));
+  const max = Math.max(1, ...sums);
+  const bw = (W - L - R) / Math.max(1, r.series.length);
+  const y = (v: number) => T + (H - T - B) * (1 - v / max);
+  const avg = sums.reduce((a, b) => a + b, 0) / Math.max(1, sums.length);
+  const label = (at: number) => {
+    const d = new Date(at);
+    return r.bucket === "hour" ? `${d.getHours()}:00` : `${d.getMonth() + 1}/${d.getDate()}`;
+  };
+  const every = Math.ceil(r.series.length / 10);
+  return (
+    <>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} className="dash-chart">
+        {[0, 0.5, 1].map((f) => (
+          <g key={f}>
+            <line x1={L} x2={W - R} y1={y(max * f)} y2={y(max * f)} className="grid" />
+            <text x={L - 6} y={y(max * f) + 4} textAnchor="end">{tokens(Math.round(max * f))}</text>
+          </g>
+        ))}
+        {r.series.map((b, i) => {
+          let acc = 0;
+          const x = L + i * bw + bw * 0.18;
+          const w = bw * 0.64;
+          return (
+            <g key={b.at}>
+              {(["claude", "codex", "other"] as const).map((k) => {
+                const v = b.by[k] ?? 0;
+                if (!v) return null;
+                const top = y(acc + v);
+                const h = y(acc) - top;
+                acc += v;
+                return <rect key={k} x={x} y={top} width={w} height={Math.max(0, h - 1)} rx={2} fill={COLORS[k]}><title>{`${label(b.at)} · ${k} ${tokens(v)}`}</title></rect>;
+              })}
+              {i % every === 0 && (
+                <text x={x + w / 2} y={H - 5} textAnchor="middle">{label(b.at)}</text>
+              )}
+            </g>
+          );
+        })}
+        <line x1={L} x2={W - R} y1={y(avg)} y2={y(avg)} className="avg" />
+      </svg>
+      <div className="dash-legend">
+        <span style={{ "--c": COLORS.claude } as React.CSSProperties}>Claude</span>
+        <span style={{ "--c": COLORS.codex } as React.CSSProperties}>Codex</span>
+        <span className="avg">{t("dash.average")}</span>
+      </div>
+    </>
+  );
+}
+
+/** Each account's 5-hour and weekly limits, as the sidebar has them, in full. */
+function Quotas() {
+  const accounts = useAccounts().filter((a) => a.logged_in);
+  return (
+    <div className="dash-card dash-quota">
+      <h3>{t("dash.quota")}</h3>
+      {accounts.map((a) => (
+        <div key={a.id} className="dash-acct">
+          <span className="dash-acct-name">
+            <BrandMark kind={a.kind} size={14} /> {a.name || a.email || a.kind}
+          </span>
+          {(["five_hour", "seven_day"] as const).filter((k) => a.usage[k] !== undefined).map((k) => {
+            const v = Math.min(1, a.usage[k]);
+            const when = resetIn(a.resets?.[k]);
+            return (
+              <span key={k} className="dash-q">
+                <span className="dim">{t(k === "five_hour" ? "usage.5h" : "usage.7d")}</span>
+                <span className="ctx-bar">
+                  <i className={`ctx-fill ${level(v)}`} style={{ width: `${v * 100}%` }} />
+                </span>
+                <span className="mono">{Math.round(v * 100)}%</span>
+                <span className="dim">{when ? t("usage.resetsIn", { when }) : ""}</span>
+              </span>
+            );
+          })}
+          {Object.keys(a.usage).length === 0 && <span className="dim">{t("usage.unavailable")}</span>}
+        </div>
+      ))}
+      {!accounts.length && <span className="dim">{t("welcome.noAccounts")}</span>}
+    </div>
+  );
+}

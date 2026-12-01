@@ -164,7 +164,9 @@ pub enum PermState {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Body {
     Text { text: String },
-    Tool { tool_use_id: String, name: String, summary: String, #[serde(default)] detail: String, #[serde(default)] result: Option<String>, #[serde(default)] is_error: bool },
+    /// `size`: how long the tool's whole answer was (characters), before `result` was cut short:
+    /// what the agent took into its context, for the usage Dashboard.
+    Tool { tool_use_id: String, name: String, summary: String, #[serde(default)] detail: String, #[serde(default)] result: Option<String>, #[serde(default)] is_error: bool, #[serde(default, skip_serializing_if = "Option::is_none")] size: Option<u64> },
     Permission { request_id: String, tool: String, summary: String, detail: String, state: PermState },
     System { text: String },
     Error { text: String },
@@ -310,6 +312,16 @@ pub struct TurnUsage {
     /// Claude reports a price; Codex (subscription) does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// When the turn was handed to the agent and when it ended (ms since epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+    /// How full the agent's context was at the end of the turn, and how much it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

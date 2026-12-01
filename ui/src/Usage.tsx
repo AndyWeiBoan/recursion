@@ -14,10 +14,10 @@ const WINDOWS: [string, string][] = [
 ];
 const KIND = { claude: "Claude", codex: "Codex" };
 
-const level = (v: number) => (v > 0.9 ? "hi" : v > 0.7 ? "mid" : "lo");
+export const level = (v: number) => (v > 0.9 ? "hi" : v > 0.7 ? "mid" : "lo");
 
 /** How long until a window resets ("2 小時"), from a reset time in seconds. */
-function resetIn(at?: number) {
+export function resetIn(at?: number) {
   if (!at) return "";
   const m = Math.round((at * 1000 - Date.now()) / 60000);
   if (m <= 0) return "";

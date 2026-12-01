@@ -1,6 +1,5 @@
-// Home's own pages. Welcome: ask something (each question starts a chat of its own in Home),
-// go back to a recent chat, open a project, see what this version brought. Dashboard: the usage
-// across every project (its numbers come in a later change; for now it says so).
+// Home's Welcome: ask something (each question starts a chat of its own in Home), go back to a
+// recent chat, open a project, see what this version brought. The Dashboard is in Dashboard.tsx.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "./i18n";
 import { askFromHome, send, useAccounts, useHome, useSnapshot } from "./client";
@@ -207,16 +206,6 @@ export function WelcomeView({ focused }: { focused: boolean }) {
           </span>
         </div>
       </div>
-    </div>
-  );
-}
-
-export function DashboardView() {
-  return (
-    <div className="dashboard-empty">
-      <Icon name="usage" size={30} />
-      <b>{t("dashboard.emptyTitle")}</b>
-      <span>{t("dashboard.emptyHint")}</span>
     </div>
   );
 }

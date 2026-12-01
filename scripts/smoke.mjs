@@ -68,6 +68,11 @@ const afterFail = await c.until((m) => m.t === "state");
 check(homeKinds((afterFail ?? first).state).join() === "welcome,dashboard", "and leaves no chat behind in Home");
 c.msgs.length = 0;
 
+// Home's Dashboard: a report, even with nothing used yet.
+c.send({ t: "usage_report", days: 7, tz: 0 });
+const rep0 = await c.until((m) => m.t === "usage_report");
+check(rep0?.total?.turns === 0 && rep0.series.length === 8 && Array.isArray(rep0.chats), "usage report for the Dashboard");
+
 c.send({ t: "session_create", name: "demo", cwd: home });
 const s1 = await c.until((m) => m.t === "state" && m.state.sessions.filter((s) => !s.home).length === 1);
 check(!!s1, "session created");

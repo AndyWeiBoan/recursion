@@ -143,6 +143,8 @@ struct Runtime {
     roster_seen: HashMap<String, u64>,
     /// member → id of the first message of its turn in progress.
     turn_first: HashMap<String, String>,
+    /// member → when its turn in progress was handed to it (ms).
+    turn_start: HashMap<String, u64>,
     /// Bumped when the chat's rules change; each member gets them again once (see `deliver`).
     rules_version: u64,
     rules_seen: HashMap<String, u64>,
@@ -438,6 +440,11 @@ impl Hub {
         json!({ "t": "ws_roster", "panels": map })
     }
 
+    /// A chat's agents and messages as they are now, for the usage Dashboard.
+    pub fn chat_data(&self, panel: &str) -> (Vec<Member>, Vec<Message>) {
+        self.with_ws(panel, |ws| (ws.members.clone(), ws.messages.clone()))
+    }
+
     /// Each chat's last words, newest chat first, for Home's Welcome: when, who, the start of
     /// what was said, and who is in it. Chats with nothing said yet are left out.
     pub fn recent(&self, panels: &[String], limit: usize) -> Vec<Value> {
@@ -460,8 +467,15 @@ impl Hub {
 
     /// Close an agent's turn: record what it cost on the turn's first message.
     fn finish_turn(&self, panel: &str, member: &str, usage: Option<TurnUsage>) {
-        let first = self.rt(panel, |r| r.turn_first.remove(member));
-        if let (Some(id), Some(u)) = (first, usage) {
+        let (first, started) = self.rt(panel, |r| (r.turn_first.remove(member), r.turn_start.remove(member)));
+        if let (Some(id), Some(mut u)) = (first, usage) {
+            u.started = started;
+            u.ended = Some(crate::workspace::now_ms());
+            let ctx = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| (m.context_used, m.context_window)));
+            if let Some((used, window)) = ctx.filter(|c| c.0 > 0) {
+                u.context_used = Some(used);
+                u.context_window = (window > 0).then_some(window);
+            }
             self.update_msg(panel, &id, |m| m.usage = Some(u));
         }
     }
@@ -1844,7 +1858,10 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
             if !lost.is_empty() {
                 self.update_member(panel, &m.id, |x| x.bg_lost.clear());
             }
-            self.rt(panel, |r| r.held.insert(m.id.clone(), held));
+            self.rt(panel, |r| {
+                r.held.insert(m.id.clone(), held);
+                r.turn_start.insert(m.id.clone(), crate::workspace::now_ms());
+            });
             let turn = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone()).and_then(|rpc| rpc.turn_id.lock().unwrap().clone());
             self.turn_started(panel, &m.id, m.kind, upto.max(m.seen), turn);
         }
@@ -2095,7 +2112,7 @@ impl ClaudeReader {
                             "tool_use" => {
                                 let tid = block["id"].as_str().unwrap_or("").to_string();
                                 let name = display_tool_name(block["name"].as_str().unwrap_or("tool"));
-                                let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name, summary: String::new(), detail: String::new(), result: None, is_error: false }, true);
+                                let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name, summary: String::new(), detail: String::new(), result: None, is_error: false, size: None }, true);
                                 self.tools.insert(tid, id.clone());
                                 self.blocks.insert(idx, id);
                             }
@@ -2156,7 +2173,7 @@ impl ClaudeReader {
                                     }
                                 }),
                                 None => {
-                                    let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false }, false);
+                                    let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None }, false);
                                     self.tools.insert(tid, id);
                                 }
                             }
@@ -2180,7 +2197,8 @@ impl ClaudeReader {
                             let is_err = block["is_error"].as_bool().unwrap_or(false);
                             hub.update_msg(&panel, &id, |m| {
                                 m.streaming = false;
-                                if let Body::Tool { result, is_error, .. } = &mut m.body {
+                                if let Body::Tool { result, is_error, size, .. } = &mut m.body {
+                                    *size = Some(text.chars().count() as u64);
                                     *result = Some(text.chars().take(4000).collect());
                                     *is_error = is_err;
                                 }
@@ -2255,6 +2273,7 @@ impl ClaudeReader {
                     cached: n("cache_read_input_tokens"),
                     output: n("output_tokens"),
                     cost_usd: cost.map(|c| (c - self.last_cost).max(0.0)),
+                    ..Default::default()
                 };
                 if let Some(c) = cost {
                     self.last_cost = c;

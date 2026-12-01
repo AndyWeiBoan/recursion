@@ -16,6 +16,7 @@ mod mcp;
 mod model;
 mod pty;
 mod repos;
+mod usage;
 mod workspace;
 
 use crate::i18n::tr;
@@ -37,7 +38,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, Notify};
 
 /// Bump whenever the client↔daemon protocol changes; the app restarts an older daemon.
-pub const PROTOCOL: u32 = 29;
+pub const PROTOCOL: u32 = 30;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
@@ -259,6 +260,9 @@ enum In {
     WsRoster,
     /// The chats last talked in, across Home and every project, for Home's Welcome.
     RecentChats,
+    /// Home's Dashboard: what the agents used over the last `days` days, for one session or all
+    /// (`tz`: the human's minutes east of UTC, for where days begin).
+    UsageReport { days: u64, #[serde(default)] session: Option<String>, #[serde(default)] tz: i64 },
     ThreadOpen { panel: String, msg: String, quote: String, text: String },
     ThreadSend { panel: String, thread: String, text: String },
     /// Start a thread again from the human's message at index `at` (see `Hub::thread_rewind`).
@@ -827,6 +831,50 @@ impl App {
                     st.panels.values().filter(|p| p.kind == model::PanelKind::Workspace).map(|p| p.id.clone()).collect()
                 };
                 reply = Some(self.hub.roster(&panels).to_string());
+                changed = false;
+            }
+            UsageReport { days, session, tz } => {
+                // Every chat, the closed ones too: what they used stays used.
+                let list: Vec<(String, String, String, String, bool)> = {
+                    let st = self.state.lock().unwrap();
+                    let place = |s: &model::Session| if s.home { String::new() } else { s.name.clone() };
+                    let mut list = vec![];
+                    for s in &st.sessions {
+                        for p in st.chats_of(&s.id) {
+                            let title = st.panels.get(&p).map(|x| x.title.clone()).unwrap_or_default();
+                            list.push((p, title, place(s), s.id.clone(), true));
+                        }
+                    }
+                    for c in &st.closed {
+                        match &c.what {
+                            model::ClosedWhat::Chat { panel, session, session_name, .. } => {
+                                let home = st.sessions.iter().any(|s| s.id == *session && s.home);
+                                list.push((panel.id.clone(), panel.title.clone(), if home { String::new() } else { session_name.clone() }, session.clone(), false));
+                            }
+                            model::ClosedWhat::Session { session, panels } => {
+                                for p in panels.iter().filter(|p| p.kind == model::PanelKind::Workspace) {
+                                    list.push((p.id.clone(), p.title.clone(), session.name.clone(), session.id.clone(), false));
+                                }
+                            }
+                            model::ClosedWhat::Agents { .. } => {}
+                        }
+                    }
+                    list
+                };
+                let hub = self.hub.clone();
+                let report = tokio::task::spawn_blocking(move || {
+                    let chats: Vec<usage::Chat> = list
+                        .into_iter()
+                        .map(|(panel, title, place, session, open)| {
+                            let (members, messages) = if open { hub.chat_data(&panel) } else { let ws = workspace::Workspace::load(&panel); (ws.members, ws.messages) };
+                            usage::Chat { panel, title, place, session, open, members, messages }
+                        })
+                        .collect();
+                    usage::report(&chats, workspace::now_ms(), days, tz, session.as_deref())
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                reply = Some(report.to_string());
                 changed = false;
             }
             RecentChats => {

@@ -110,6 +110,7 @@ export type Cmd =
   | { t: "home_page"; kind: "welcome" | "dashboard" }
   | { t: "home_chat"; text: string; agents: { kind: AgentKind; alias: string; account?: string | null }[]; rid: string }
   | { t: "recent_chats" }
+  | { t: "usage_report"; days: number; session?: string | null; tz: number }
   | { t: "session_close"; session: string }
   | { t: "closed_reopen"; id: string }
   | { t: "mcp_list" }
