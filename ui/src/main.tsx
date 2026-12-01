@@ -3,12 +3,14 @@ import App from "./App";
 import { useLang } from "./i18n";
 import { installClipboardKeys } from "./clipboard";
 import { connect } from "./client";
+import { startBeat } from "./beat";
 import "./styles.css";
 // Before the first paint: the fonts chosen on this computer.
 import "./appearance";
 
 connect();
 installClipboardKeys();
+startBeat();
 // A new language re-renders everything: text is looked up while rendering.
 function Root() {
   return <App key={useLang()} />;
