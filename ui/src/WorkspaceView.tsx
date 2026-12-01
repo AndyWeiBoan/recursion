@@ -321,7 +321,7 @@ export function modelLabel(m: Member) {
 }
 
 /** An agent: its maker's mark (Claude's, or OpenAI's for Codex). Its @name says which one. */
-/** `running`: it is working on this (its mark moves; see BrandMark). */
+/** `running`: it is working on this (its badge wears a ring; see BrandMark). */
 export function Avatar({ m, size = 26, running = false }: { m?: Member; size?: number; running?: boolean }) {
   return <span className="avatar" style={{ width: size, height: size }}>{m ? <BrandMark kind={m.kind} size={size} running={running} /> : "?"}</span>;
 }

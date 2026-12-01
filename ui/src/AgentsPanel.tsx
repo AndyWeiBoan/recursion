@@ -1,6 +1,6 @@
 // The sidebar's Agents list: every agent of every chat, grouped by what it is doing — waiting for
 // the human first, then working, then idle — so one that is stuck in a folded project is still in
-// sight. Working ones' marks move (BrandMark), idle ones with a reply the human hasn't seen say so.
+// sight. Working ones' badges wear a ring (BrandMark), idle ones with a reply the human hasn't seen say so.
 // The three groups always show, empty or not, so a change of state moves an agent and nothing
 // else. It folds like Usage below it, remembered.
 import { useEffect, useState } from "react";

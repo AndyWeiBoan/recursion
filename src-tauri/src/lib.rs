@@ -176,6 +176,18 @@ fn undo_appimage_env(cmd: &mut std::process::Command, appdir: &str) {
     }
 }
 
+/// GTK 3 draws the window's shadow with the CPU (cairo), again on every frame the page
+/// changes: with it, one animated dot on the page kept half a core busy.
+#[cfg(target_os = "linux")]
+fn no_window_shadow() {
+    use gtk::prelude::CssProviderExt;
+    let css = gtk::CssProvider::new();
+    let Some(screen) = gtk::gdk::Screen::default() else { return };
+    if css.load_from_data(b"decoration, decoration:backdrop { box-shadow: none; }").is_ok() {
+        gtk::StyleContext::add_provider_for_screen(&screen, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+}
+
 /// The daemon to talk to, started (or replaced when outdated) if need be. Runs on a worker
 /// thread: it can wait several seconds, and the main thread must keep answering the window
 /// system meanwhile (on macOS a blocked main thread bounces in the Dock and ignores Quit).
@@ -354,6 +366,8 @@ pub fn run() {
             browser::browser_zoom
         ])
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            no_window_shadow();
             zoom_menu(app.handle())?;
             Ok(())
         })
