@@ -323,9 +323,9 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .chip-model { color: var(--dim); font-size: 11px; }
 .chip-wrap .menu { left: 0; }
 .ws-meta { margin-left: auto; font-family: var(--mono); font-size: 11.5px; color: var(--dim); }
-/* What shows work stays still (a ring, a lit dot); only the streaming caret blinks and spinners
-   turn, by the beat (beat.ts), not by CSS animations: on Linux each animation frame redraws the
-   whole window. */
+/* What shows work stays still (a ring, a lit dot), but in the sidebar (see .brand, .dots); the
+   streaming caret blinks and spinners turn by the beat (beat.ts), not by CSS animations: on Linux
+   each animation frame redraws the whole window. */
 
 .ws-log-wrap { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; }
 .to-latest { position: absolute; left: 50%; bottom: 12px; translate: -50% 0; z-index: 4; padding: 5px 14px; border-radius: 999px; background: var(--float); color: var(--fg); font-size: 12px; box-shadow: 0 6px 18px -4px color-mix(in srgb, #000 calc(73% * var(--shade)), transparent), 0 0 0 1px var(--line); white-space: nowrap; animation: to-latest-in .16s ease-out; }
@@ -853,7 +853,12 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 /* An agent at work in the sidebar: "思考中..." with the dots lighting up in turn; ■ stops just it. */
 /* The model gives way first; the name only shortens when the model is gone. */
 .tree-agent-name .tree-agent-model { flex: 0 1000 auto; }
-.dots i { font-style: normal; }
+.dots i { font-style: normal; animation: dot 1.2s infinite; opacity: .2; }
+.dots i:nth-child(2) { animation-delay: .2s; }
+.dots i:nth-child(3) { animation-delay: .4s; }
+body.page-hidden .dots i { animation: none; }
+@keyframes dot { 0%, 60%, 100% { opacity: .2; } 30% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .dots i { animation: none; opacity: 1; } }
 .tree-dots { flex: none; margin-left: -4px; color: var(--or); font-weight: 700; letter-spacing: 1px; }
 .tree-agent-waiting { flex: none; color: var(--warn); font-size: 11px; }
 .tree-stop { flex: none; width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; padding: 0; font-size: 9px; color: var(--or); border: 1px solid color-mix(in srgb, var(--or) 30%, var(--bg)); }
@@ -1011,7 +1016,6 @@ body.ref-dragging, body.ref-dragging * { cursor: grabbing !important; user-selec
 /* An agent's turn: several text messages as parts of one bubble. */
 .bubble-part + .bubble-part { margin-top: 8px; padding-top: 8px; border-top: 1px dashed color-mix(in srgb, var(--fg) 8%, transparent); }
 .ws-busy-row { flex: 0 0 100%; display: flex; align-items: center; gap: 8px; padding: 0 2px 2px; min-width: 0; font-size: 12.5px; color: var(--dim); }
-.ws-busy-row .spin { color: var(--or); flex: none; }
 .ws-busy-faces { display: flex; flex: none; }
 .ws-busy-faces > * + * { margin-left: -5px; }
 .ws-busy-faces > * { box-shadow: 0 0 0 2px var(--bg); border-radius: 50%; }
@@ -1335,10 +1339,16 @@ button.chat-face.expired:hover { opacity: 1; }
 /* Lucide icons (icons.tsx): sit on the text's baseline like the glyphs they replaced */
 .ic { flex: none; vertical-align: -0.16em; }
 /* an agent's maker's badge (icons.tsx BrandMark): while it works, a ring in the accent colour
-   stands around it, still (a blink looked restless, and moving costs a repaint per frame) */
+   stands around it, still; in the sidebar it blinks smoothly instead, only while on screen and
+   the page is shown (on Linux each animation frame redraws the whole window: ~13% of a core) */
 .ic.brand { display: inline-grid; place-items: center; border-radius: 50%; overflow: hidden; vertical-align: middle; }
 .brand-mark { display: block; }
 .brand.run { overflow: visible; outline: 1.5px solid var(--or); outline-offset: 1.5px; }
+.tree-agent .brand.run { outline: none; }
+.tree-agent .brand.run.on-screen { will-change: opacity; animation: brand-blink 1.1s ease-in-out infinite; }
+@keyframes brand-blink { 0%, 100% { opacity: 1; } 50% { opacity: .2; } }
+body.page-hidden .brand { animation: none !important; }
+@media (prefers-reduced-motion: reduce) { .brand { animation: none !important; } }
 
 /* the chat's materials: an icon at the right, its count in a corner */
 .chat-outputs.icon-only { position: relative; flex: none; margin-left: auto; width: 22px; height: 22px; padding: 0; border-radius: 5px; display: grid; place-items: center; color: var(--dim); }

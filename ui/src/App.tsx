@@ -163,6 +163,13 @@ export default function App() {
   useEffect(restoreZoom, []);
   useEffect(() => void listenZoomKeys(zoomBrowser), []);
   useEffect(() => void listenForDrops(), []);
+  // Nothing moves while the app is out of sight (see .brand and .dots in styles.css).
+  useEffect(() => {
+    const hidden = () => document.body.classList.toggle("page-hidden", document.hidden);
+    hidden();
+    document.addEventListener("visibilitychange", hidden);
+    return () => document.removeEventListener("visibilitychange", hidden);
+  }, []);
   // The webview's own menu (Back, Forward, Reload) means nothing here: keep it only where it
   // helps, on text being edited or selected (and in terminals, which have their own handling).
   useEffect(() => {

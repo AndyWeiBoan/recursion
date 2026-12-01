@@ -1,6 +1,6 @@
 // The sidebar's Agents list: every agent of every chat, grouped by what it is doing — waiting for
 // the human first, then working, then idle — so one that is stuck in a folded project is still in
-// sight. Working ones' badges wear a ring (BrandMark), idle ones with a reply the human hasn't seen say so.
+// sight. Working ones sit still under their heading, idle ones with a reply the human hasn't seen say so.
 // The three groups always show, empty or not, so a change of state moves an agent and nothing
 // else. It folds like Usage below it, remembered.
 import { useEffect, useState } from "react";
@@ -53,7 +53,7 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
     const fresh = kind === "idle" && (e.m.replied ?? 0) > (seen[e.panel] ?? Infinity);
     return (
       <button key={`${e.panel}/${e.m.id}`} className="agents-row" onClick={() => go(e)} title={`@${e.m.alias} · ${e.where}`}>
-        <Avatar m={e.m} size={16} running={kind === "run"} />
+        <Avatar m={e.m} size={16} />
         <span className="agents-who">
           <b>@{e.m.alias}</b>
           <span>{kind === "wait" && e.m.waiting_for ? `${e.where} · ${e.m.waiting_for}` : e.where}</span>

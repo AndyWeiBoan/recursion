@@ -80,7 +80,7 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
               @{m.alias}
             </b>
           )}
-          {/* Working: a ring stands around its badge and "..." follows; the line stays as when idle.
+          {/* Working: its badge blinks and three dots light in turn; the line stays as when idle.
               Waiting for the human says so: nothing moves then. */}
           {!editing && running && (
             <span className="dots tree-dots" aria-hidden="true">

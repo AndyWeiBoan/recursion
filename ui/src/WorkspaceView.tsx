@@ -731,7 +731,6 @@ function BusyLine({ busy }: { busy: Member[] }) {
   if (!busy.length) return null;
   return (
     <div className="ws-busy-row">
-      <Icon name="busy" size={13} />
       <span className="ws-busy-faces">
         {busy.map((b) => (
           <Avatar key={b.id} m={b} size={18} />
