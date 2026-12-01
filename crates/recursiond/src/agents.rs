@@ -351,7 +351,7 @@ impl Hub {
                 out[key] = Value::Null;
                 continue;
             };
-            let ver = Command::new(bin).arg("--version").env("PATH", &env.path).stdin(Stdio::null()).output();
+            let ver = Command::new(bin).arg("--version").env("PATH", &env.path).stdin(Stdio::null()).kill_on_drop(true).output();
             let ver = tokio::time::timeout(std::time::Duration::from_secs(10), ver).await.ok().and_then(|r| r.ok());
             let ver = ver.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
             out[key] = json!({ "path": bin, "version": ver.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).unwrap_or("") });

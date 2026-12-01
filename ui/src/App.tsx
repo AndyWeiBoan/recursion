@@ -306,7 +306,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                     // Right-click: the same menu as its ⋯.
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      setMenuAt(e.currentTarget.querySelector<HTMLElement>(".sess-more:not(.sess-add)"));
+                      setMenuAt(e.currentTarget.querySelector<HTMLElement>(".sess-more"));
                       setMenu(s.id);
                     }}
                     // Dragged up or down: the project, with what is open in it, to another place.
@@ -349,16 +349,6 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                       <span className="sess-name" onDoubleClick={() => !s.home && (clearTimeout(nameClick.current), setEditing(s.id))} title={s.home ? t("home.hint") : s.cwd}>
                         {s.name}
                       </span>
-                    )}
-                    {s.home && (
-                      <button
-                        className="sess-more sess-add"
-                        onClick={(e) => (e.stopPropagation(), send({ t: "home_page", kind: "welcome" }))}
-                        title={t("home.ask")}
-                        aria-label={t("home.ask")}
-                      >
-                        <Icon name="add" />
-                      </button>
                     )}
                     <button
                       className="sess-more"

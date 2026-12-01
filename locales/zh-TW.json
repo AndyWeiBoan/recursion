@@ -976,7 +976,6 @@
   "kind.welcome": "Welcome",
   "kind.dashboard": "Dashboard",
   "home.hint": "Home：不屬於任何專案的對話（在你的家目錄執行）",
-  "home.ask": "問個新問題",
   "welcome.title": "今天想做什麼？",
   "welcome.sub": "每個問題都會在 Home 開一個新的群聊",
   "welcome.placeholder": "問點什麼…",

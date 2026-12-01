@@ -993,7 +993,6 @@
   "kind.welcome": "Welcome",
   "kind.dashboard": "Dashboard",
   "home.hint": "Home: chats that belong to no project (they run in your home folder)",
-  "home.ask": "Ask something new",
   "welcome.title": "What shall we work on?",
   "welcome.sub": "Each question starts a new chat in Home",
   "welcome.placeholder": "Ask something…",

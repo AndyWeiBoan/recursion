@@ -304,7 +304,7 @@ pub async fn status(kind: AgentKind, id: &str, path: &str, claude: Option<&str>,
             c
         }
     };
-    cmd.env("PATH", path).stdin(std::process::Stdio::null());
+    cmd.env("PATH", path).stdin(std::process::Stdio::null()).kill_on_drop(true);
     if let Some(d) = dir(id) {
         cmd.env(env_var(kind), d);
     }

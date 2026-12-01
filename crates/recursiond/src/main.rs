@@ -914,7 +914,7 @@ impl App {
                 self.doc_action(&session, &doc, &action, &data).await?;
                 changed = false;
             }
-            BrowserHost => changed = false, // handled per connection in `client`
+            BrowserHost | ModelsList { .. } => changed = false, // handled per connection in `client`
             BrowseResult { id, ok, result, error } => {
                 let r = if ok { Ok(result.unwrap_or_default()) } else { Err(error.unwrap_or_else(|| "browser error".into())) };
                 self.browser.resolve(id, r);
@@ -922,14 +922,6 @@ impl App {
             }
             DocGet { session, doc } => {
                 reply = Some(serde_json::to_string(&Out::Doc { session: &session, doc: &doc, html: docs::read(&session, &doc) }).unwrap());
-                changed = false;
-            }
-            ModelsList { kind, refresh } => {
-                let (models, error) = match self.hub.models(kind, refresh).await {
-                    Ok(m) => (m, None),
-                    Err(err) => (vec![], Some(err)),
-                };
-                reply = Some(serde_json::to_string(&Out::Models { kind, models, error }).unwrap());
                 changed = false;
             }
             DaemonInfo => {
@@ -1321,6 +1313,23 @@ async fn client(socket: WebSocket, app: Arc<App>) {
         let reply = match serde_json::from_str::<In>(&text) {
             Ok(In::BrowserHost) => {
                 app.browser.add_host(me, out_tx.clone());
+                None
+            }
+            Ok(In::ModelsList { kind, refresh }) => {
+                // Opening the model picker must leave navigation on this socket responsive.
+                let (hub, out_tx) = (app.hub.clone(), out_tx.clone());
+                tokio::spawn(async move {
+                    let result = tokio::select! {
+                        result = hub.models(kind, refresh) => result,
+                        _ = out_tx.closed() => return,
+                    };
+                    let (models, error) = match result {
+                        Ok(models) => (models, None),
+                        Err(err) => (vec![], Some(err)),
+                    };
+                    let reply = serde_json::to_string(&Out::Models { kind, models, error }).unwrap();
+                    let _ = out_tx.send(reply);
+                });
                 None
             }
             Ok(cmd) => app.handle(cmd).await.unwrap_or_else(|e| Some(serde_json::to_string(&Out::Error { msg: e }).unwrap())),

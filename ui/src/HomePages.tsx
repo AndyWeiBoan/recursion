@@ -1,10 +1,12 @@
 // Home's Welcome: ask something (each question starts a chat of its own in Home), go back to a
 // recent chat, open a project, see what this version brought. The Dashboard is in Dashboard.tsx.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { version as buildVersion } from "../../package.json";
 import { t } from "./i18n";
 import { askFromHome, send, useAccounts, useHome, useSnapshot } from "./client";
 import { BrandMark, Icon } from "./icons";
 import { openSettings } from "./Settings";
+import { useAppVersion } from "./Update";
 import { WHATS_NEW, newsSeen, useNews } from "./whatsNew";
 import { openProject } from "./openProject";
 import { leaves, type Account, type AgentKind } from "./types";
@@ -50,6 +52,7 @@ export function WelcomeView({ focused }: { focused: boolean }) {
   const { sending, sent, recent } = useHome();
   const { state } = useSnapshot();
   const box = useRef<HTMLTextAreaElement>(null);
+  const version = useAppVersion() ?? buildVersion;
   const news = useNews();
   // Seen once it has been on screen: the "new" goes away the next time.
   useEffect(() => {
@@ -196,7 +199,7 @@ export function WelcomeView({ focused }: { focused: boolean }) {
         )}
 
         <div className={`welcome-news${news ? " fresh" : ""}`}>
-          <span className="welcome-ver">{WHATS_NEW.version}</span>
+          <span className="welcome-ver">{version}</span>
           <span className="welcome-news-items">
             {WHATS_NEW.items.map((n) => (
               <span key={n.title} title={n.hint}>

@@ -1,11 +1,12 @@
-// What this version brought, for the line at the bottom of Home's Welcome. Bump `version` with
-// each release that has something to tell; the Welcome page then says "new" once (see `useNews`).
+// The news at the bottom of Home's Welcome. Change NEWS_ID when the notice changes.
 import { useSyncExternalStore } from "react";
 import { t } from "./i18n";
 import type { IconName } from "./icons";
 
-export const WHATS_NEW: { version: string; items: { icon: IconName; get title(): string; get hint(): string }[] } = {
-  version: "0.1.35",
+// Keep the original ID so a build version change doesn't show the same notice again.
+const NEWS_ID = "0.1.35";
+
+export const WHATS_NEW: { items: { icon: IconName; get title(): string; get hint(): string }[] } = {
   items: [
     { icon: "home", get title() { return t("news.home"); }, get hint() { return t("news.home.hint"); } },
     { icon: "welcome", get title() { return t("news.welcome"); }, get hint() { return t("news.welcome.hint"); } },
@@ -22,17 +23,17 @@ let seen: string | null = (() => {
   }
 })();
 
-/** This version's news has not been looked at on this computer yet. */
+/** This notice has not been looked at on this computer yet. */
 export function useNews(): boolean {
   return useSyncExternalStore(
     (f) => (subs.add(f), () => subs.delete(f)),
-    () => seen !== WHATS_NEW.version,
+    () => seen !== NEWS_ID,
   );
 }
 
 export function newsSeen() {
-  if (seen === WHATS_NEW.version) return;
-  seen = WHATS_NEW.version;
+  if (seen === NEWS_ID) return;
+  seen = NEWS_ID;
   try {
     localStorage.setItem(KEY, seen);
   } catch {}

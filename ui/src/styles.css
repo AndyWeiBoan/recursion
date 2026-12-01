@@ -1697,7 +1697,6 @@ body.page-hidden .brand { animation: none !important; }
 
 /* Home: first in the sidebar, then "Open project…" at its level, a step below it. */
 .sess-block.home .sess-name { font-weight: 600; }
-.sess-add { margin-right: -4px; }
 .open-project { display: flex; align-items: center; gap: 8px; width: 100%; margin: 10px 0 8px; padding: 5px 8px; border: 1px dashed var(--line); border-radius: 8px; color: var(--dim); text-align: left; }
 .open-project:hover { color: var(--fg); border-color: var(--dim); }
 .open-project span:first-of-type { flex: 1; }
