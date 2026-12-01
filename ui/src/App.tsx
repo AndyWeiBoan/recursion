@@ -21,7 +21,7 @@ import { UsagePanel } from "./Usage";
 import { UpdateNotice } from "./Update";
 import { Onboarding, SetupTerminal } from "./Setup";
 import { closeThreads, useZoomed } from "./threadsUI";
-import { chatsOf, leaves, type Closed, type PanelKind, type Session, type State, type TermInfo } from "./types";
+import { chatsOf, isHomePage, leaves, type Closed, type PanelKind, type Session, type State, type TermInfo } from "./types";
 import { BrandMark, Icon } from "./icons";
 import { closeChecked } from "./closing";
 import { AgentsPanel } from "./AgentsPanel";
@@ -551,6 +551,8 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
             // Along the bar: the window to another place. Down into the layout (another window's
             // tab): its panels join the window on screen.
             onPointerDown={(e) => {
+              // Home's pages keep their places, first.
+              if (session.home && isHomePage(state.panels[w.focus]?.kind)) return;
               const bar = e.currentTarget.parentElement!;
               const down = { button: 0, clientX: e.clientX, clientY: e.clientY, target: e.target } as unknown as React.PointerEvent;
               const into = w.id !== session.active_window ? session.active_window : null;

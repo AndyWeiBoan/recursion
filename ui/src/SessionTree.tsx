@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { accountName, requestAddAgent, requestChatSettings, send, useAccounts, useModels, useRoster } from "./client";
 import { Avatar, isRunning, modelLabel, shownStatus, STATUS_LABEL } from "./WorkspaceView";
-import { isHomePage, leaves, PERM_MODES, type Doc, type Member, type Panel, type PanelKind, type Session, type State, type TermInfo } from "./types";
+import { isHomePage, leaves, PERM_MODES, type Window as Win, type Doc, type Member, type Panel, type PanelKind, type Session, type State, type TermInfo } from "./types";
 import { Icon, type IconName } from "./icons";
 import { openAgentInfo } from "./AgentInfo";
 import { effortsFor, openAgentSettings, saveAgent } from "./AgentSettings";
@@ -557,23 +557,40 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
   // Chats whose agent list is folded away, kept across restarts like folded sessions.
   const [folded, fold] = useFolded(FOLDED_KEY);
   const nth = panelNumbers(session, state.panels);
-  const openKinds = session.home ? new Set([...nth.keys()].map((id) => state.panels[id].kind)) : null;
+  // Home's pages keep their places at the top, Welcome then the Dashboard: open, their window;
+  // closed, a row that opens them again. They don't move.
+  const pageOf = (w: Win) => {
+    const kind = state.panels[w.focus]?.kind;
+    return kind === "welcome" || kind === "dashboard" ? kind : null;
+  };
+  const pages = session.home ? (["welcome", "dashboard"] as const) : [];
   // Windows go up and down among the project's; a window's panels only among themselves.
   const dragWindow = (w: string) => (e: React.PointerEvent, item: HTMLElement) =>
     startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-win")], onDrop: (to) => send({ t: "window_move", session: session.id, window: w, to }) });
   return (
     <div className="tree">
-      {openKinds && (["welcome", "dashboard"] as const).filter((kind) => !openKinds.has(kind)).map((kind) => (
-        <button key={kind} className="tree-row tree-page-shortcut" onClick={() => send({ t: "home_page", kind })}>
-          <span className="sess-fold-space tree-fold" />
-          <span className="tree-ic ic-home-page"><Icon name={ICON[kind]} size={16} /></span>
-          <span className="tree-label">{t(`kind.${kind}`)}</span>
-        </button>
-      ))}
-      {session.windows.map((w) => {
+      {pages.map((kind) => {
+        const w = session.windows.find((x) => pageOf(x) === kind);
+        return w ? (
+          windowRow(w)
+        ) : (
+          <button key={kind} className="tree-row tree-page-shortcut" onClick={() => send({ t: "home_page", kind })}>
+            <span className="sess-fold-space tree-fold" />
+            <span className="tree-ic ic-home-page"><Icon name={ICON[kind]} size={16} /></span>
+            <span className="tree-label">{t(`kind.${kind}`)}</span>
+          </button>
+        );
+      })}
+      {session.windows.filter((w) => !session.home || !pageOf(w)).map(windowRow)}
+    </div>
+  );
+
+  function windowRow(w: Win) {
         const ids = leaves(w.root);
         const solo = ids.length === 1;
+        const page = session.home && pageOf(w);
         const dragPanel = (id: string) => (e: React.PointerEvent, item: HTMLElement) => {
+          if (page) return;
           if (solo) return dragWindow(w.id)(e, item.closest<HTMLElement>(".tree-win")!);
           if (ids.some((x) => !state.panels[x])) return;
           startSort(e, {
@@ -596,7 +613,5 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
               ))}
           </WindowGroup>
         );
-      })}
-    </div>
-  );
+  }
 }

@@ -413,6 +413,18 @@ impl State {
         self.home()?.windows.iter().flat_map(|w| w.panel_ids()).find(|p| self.panels.get(p).is_some_and(|x| x.kind == kind))
     }
 
+    /// Home's pages keep their places, first among its windows: Welcome, then the Dashboard
+    /// (open or not, the sidebar shows them there too). The other windows keep their order.
+    fn pin_home_pages(&mut self) {
+        let panels = &self.panels;
+        let Some(s) = self.sessions.iter_mut().find(|s| s.home) else { return };
+        s.windows.sort_by_key(|w| match panels.get(&w.focus).map(|p| p.kind) {
+            Some(PanelKind::Welcome) => 0,
+            Some(PanelKind::Dashboard) => 1,
+            _ => 2,
+        });
+    }
+
     /// Keep Home first, opening Welcome and Dashboard the first time Home is created.
     /// Returns whether Home was just made.
     pub fn ensure_home(&mut self, cwd: String, name: String) -> bool {
@@ -420,6 +432,7 @@ impl State {
             Some(i) => {
                 let s = self.sessions.remove(i);
                 self.sessions.insert(0, s);
+                self.pin_home_pages();
                 false
             }
             None => {
@@ -449,6 +462,7 @@ impl State {
         s.active_window = Some(w.id.clone());
         s.windows.push(w);
         self.active_session = Some(home);
+        self.pin_home_pages();
         Ok(p)
     }
 
@@ -709,6 +723,7 @@ impl State {
         let i = s.windows.iter().position(|w| w.id == window).ok_or(ModelError::NotFound("window"))?;
         let w = s.windows.remove(i);
         s.windows.insert(to.min(s.windows.len()), w);
+        self.pin_home_pages();
         Ok(())
     }
 
@@ -1278,6 +1293,28 @@ mod tests {
         let id = st.create_session("tmp".into(), "/tmp".into(), PanelKind::Terminal);
         assert!(!st.sessions.iter().find(|s| s.id == id).unwrap().home);
         assert_eq!(st.sessions.len(), 2);
+    }
+
+    #[test]
+    fn home_pages_keep_their_places() {
+        let mut st = State::default();
+        st.ensure_home("/tmp/home".into(), "Home".into());
+        let home = st.home().unwrap().id.clone();
+        let chat = st.home_chat("q".into()).unwrap();
+        let kinds = |st: &State| st.home().unwrap().windows.iter().map(|w| st.panels[&w.focus].kind).collect::<Vec<_>>();
+        // Closed and opened again, the Welcome goes back first, not after the chat.
+        let welcome = st.home_page(PanelKind::Welcome).unwrap();
+        st.close_panel(&welcome).unwrap();
+        st.open_home_page(PanelKind::Welcome).unwrap();
+        assert_eq!(kinds(&st), [PanelKind::Welcome, PanelKind::Dashboard, PanelKind::Workspace]);
+        // Dragged before them, a chat stays after them; they can't be dragged away either.
+        let (si, wi) = st.locate_panel(&chat).unwrap();
+        let cw = st.sessions[si].windows[wi].id.clone();
+        st.move_window(&home, &cw, 0).unwrap();
+        assert_eq!(kinds(&st), [PanelKind::Welcome, PanelKind::Dashboard, PanelKind::Workspace]);
+        let dw = st.home().unwrap().windows[1].id.clone();
+        st.move_window(&home, &dw, 2).unwrap();
+        assert_eq!(kinds(&st), [PanelKind::Welcome, PanelKind::Dashboard, PanelKind::Workspace]);
     }
 
     #[test]
