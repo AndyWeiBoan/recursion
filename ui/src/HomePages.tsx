@@ -46,6 +46,8 @@ export function WelcomeView({ focused }: { focused: boolean }) {
   const [off, setOff] = useState(loadOff);
   const picked = agents.filter((a) => !off.has(a.account.id));
   const [text, setText] = useState("");
+  // One id per question: sending it again (after the line dropped) finds the chat it made.
+  const rid = useMemo(() => crypto.randomUUID(), [text]);
   const { sending, sent, recent } = useHome();
   const { state } = useSnapshot();
   const box = useRef<HTMLTextAreaElement>(null);
@@ -87,7 +89,7 @@ export function WelcomeView({ focused }: { focused: boolean }) {
     });
   const to = !picked.length ? t("welcome.pickOne") : picked.length === agents.length ? t("welcome.everyone", { n: picked.length }) : picked.map((a) => `@${a.alias}`).join(" ");
   const ready = !!text.trim() && picked.length > 0 && !sending;
-  const ask = () => ready && askFromHome(text.trim(), picked.map((a) => ({ kind: a.kind, alias: a.alias, account: a.account.id })));
+  const ask = () => ready && askFromHome(text.trim(), picked.map((a) => ({ kind: a.kind, alias: a.alias, account: a.account.id })), rid);
   const where = (panel: string) => {
     const s = state?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(panel)));
     return s ? (s.home ? "Home" : s.name) : "";

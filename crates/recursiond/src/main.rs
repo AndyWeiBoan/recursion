@@ -79,6 +79,9 @@ struct App {
     /// When this daemon started (ms since epoch).
     started: u64,
     usage_polled: Mutex<Option<std::time::Instant>>,
+    /// Welcome's questions by their request id → the chat each made: a question sent again
+    /// (the line dropped before the answer came) goes to its chat instead of making another.
+    home_asks: Mutex<HashMap<String, String>>,
 }
 
 /// An agent to add to a new chat (see `In::HomeChat`).
@@ -111,7 +114,7 @@ enum In {
     HomePage { kind: PanelKind },
     /// Home's Welcome sent a question: a new chat in Home with these agents, the question its
     /// first message. Answers `home_chat` with the chat's panel; nothing is left if it fails.
-    HomeChat { text: String, agents: Vec<NewAgent> },
+    HomeChat { text: String, agents: Vec<NewAgent>, #[serde(default)] rid: Option<String> },
     /// Close a session into the closed list.
     SessionClose { session: String },
     /// Open a closed session or chat again.
@@ -484,7 +487,14 @@ impl App {
             HomePage { kind } => {
                 self.state.lock().unwrap().open_home_page(kind).map_err(e)?;
             }
-            HomeChat { text, agents } => {
+            HomeChat { text, agents, rid } => {
+                // Sent before, by the same question: show its chat.
+                if let Some(panel) = rid.as_ref().and_then(|r| self.home_asks.lock().unwrap().get(r).cloned()) {
+                    if self.state.lock().unwrap().focus_panel(&panel).is_ok() {
+                        self.mark_changed();
+                        return Ok(Some(serde_json::json!({ "t": "home_chat", "panel": panel }).to_string()));
+                    }
+                }
                 let text = text.trim().to_string();
                 if text.is_empty() {
                     return Err(tr!("home.err.empty"));
@@ -499,6 +509,10 @@ impl App {
                     (panel, home.cwd.clone(), home.defaults.mode.unwrap_or(workspace::PermMode::Ask))
                 };
                 self.mark_changed();
+                // Known by its request id from now on: sent again, it finds this chat.
+                if let Some(r) = &rid {
+                    self.home_asks.lock().unwrap().insert(r.clone(), panel.clone());
+                }
                 self.hub.rename_chat(&panel, &title_from(&text));
                 let mut res = Ok(());
                 for a in agents {
@@ -514,6 +528,9 @@ impl App {
                     // Nothing half made: the chat goes, and its files with it.
                     let _ = self.state.lock().unwrap().close_panel(&panel);
                     self.hub.close_panel(&panel, true).await;
+                    if let Some(r) = &rid {
+                        self.home_asks.lock().unwrap().remove(r);
+                    }
                     self.mark_changed();
                     return Err(err);
                 }
@@ -1339,6 +1356,7 @@ async fn main() -> anyhow::Result<()> {
         pending_cmd: Default::default(),
         started: workspace::now_ms(),
         usage_polled: Default::default(),
+        home_asks: Default::default(),
     });
     // Who is logged in where (emails, plans), without holding up the start.
     {

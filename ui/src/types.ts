@@ -108,7 +108,7 @@ export interface TermInfo {
 export type Cmd =
   | { t: "session_create"; name: string; cwd: string; kind?: PanelKind }
   | { t: "home_page"; kind: "welcome" | "dashboard" }
-  | { t: "home_chat"; text: string; agents: { kind: AgentKind; alias: string; account?: string | null }[] }
+  | { t: "home_chat"; text: string; agents: { kind: AgentKind; alias: string; account?: string | null }[]; rid: string }
   | { t: "recent_chats" }
   | { t: "session_close"; session: string }
   | { t: "closed_reopen"; id: string }

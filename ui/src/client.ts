@@ -295,12 +295,13 @@ export interface RecentChat {
  * went through, and the chats last talked in. */
 let home: { sending: boolean; sent: number; recent: RecentChat[] | null } = { sending: false, sent: 0, recent: null };
 const homeSubs = new Set<() => void>();
-export function askFromHome(text: string, agents: { kind: AgentKind; alias: string; account?: string | null }[]) {
+/** `rid`: the same for the same question sent again, so the daemon makes its chat only once. */
+export function askFromHome(text: string, agents: { kind: AgentKind; alias: string; account?: string | null }[], rid: string) {
   // Not connected: nothing would go, so nothing waits for an answer.
   if (ws?.readyState !== WebSocket.OPEN) return toast(t("conn.lost"));
   home = { ...home, sending: true };
   homeSubs.forEach((f) => f());
-  send({ t: "home_chat", text, agents });
+  send({ t: "home_chat", text, agents, rid });
 }
 export function useHome() {
   return useSyncExternalStore(
