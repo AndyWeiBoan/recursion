@@ -52,7 +52,7 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
   const row = (e: Entry, kind: "wait" | "run" | "idle") => {
     const fresh = kind === "idle" && (e.m.replied ?? 0) > (seen[e.panel] ?? Infinity);
     return (
-      <button key={`${e.panel}/${e.m.id}`} className={`agents-row${kind === "idle" && !fresh ? " seen" : ""}`} onClick={() => go(e)} title={`@${e.m.alias} · ${e.where}`}>
+      <button key={`${e.panel}/${e.m.id}`} className="agents-row" onClick={() => go(e)} title={`@${e.m.alias} · ${e.where}`}>
         <Avatar m={e.m} size={16} running={kind === "run"} />
         <span className="agents-who">
           <b>@{e.m.alias}</b>
