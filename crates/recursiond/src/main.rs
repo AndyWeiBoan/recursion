@@ -526,7 +526,7 @@ impl App {
                     }
                 }
                 if res.is_ok() {
-                    res = self.hub.send(&panel, text, cwd, None, None, vec![], vec![], vec![]).await;
+                    res = self.hub.send(&panel, text, cwd, None, None, None, vec![], vec![], vec![]).await;
                 }
                 if let Err(err) = res {
                     // Nothing half made: the chat goes, and its files with it.
