@@ -2224,8 +2224,10 @@ fn group_prompt(alias: &str) -> String {
          sending only what the human picked or typed (e.g. `{{\"database\": \"SQLite\"}}`); your advice comes after, in the chat. \
          Never ask them to copy text back into the chat.\n\
          - You have your own browser panel next to the chat, which the human can watch: `browse_open` a URL (any site, or the \
-         project's dev server such as http://localhost:5173) to get the page as text with numbered links, buttons and fields, then \
-         `browse_click`, `browse_fill`, `browse_read` and `browse_screenshot`. It shares the human's logins, so never buy, post, \
+         project's dev server such as http://localhost:5173) to get the page as an outline where everything you can act on has a \
+         ref like [e12 button \"Save\"], then `browse_click`, `browse_fill`, `browse_key`, `browse_hover`, `browse_scroll`, \
+         `browse_go`, `browse_wait` and `browse_screenshot`. Actions answer with what changed; `browse_read` with `query` finds one \
+         thing on a long page. It shares the human's logins, so never buy, post, \
          send, delete or change settings there without the human's explicit go-ahead.\n\
          - The human may start a poll: vote with `poll_vote` (option letter and a one-sentence reason), then keep your reply \
          to a sentence. You don't see the others' votes until it closes; `poll_list` / `poll_read` show past results.\n\
