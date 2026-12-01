@@ -132,7 +132,11 @@ impl Terms {
         map.iter()
             .map(|(id, t)| {
                 let alive = t.alive.load(Ordering::Relaxed);
+                // Windows' ConPTY has no process group to ask about.
+                #[cfg(unix)]
                 let fg = if alive { t.master.process_group_leader().and_then(|pid| process_name(pid as i32)) } else { None };
+                #[cfg(not(unix))]
+                let fg = None;
                 (id.clone(), TermInfo { alive, fg })
             })
             .collect()
@@ -155,7 +159,7 @@ fn process_name(pid: i32) -> Option<String> {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 fn process_name(_pid: i32) -> Option<String> {
     None
 }
