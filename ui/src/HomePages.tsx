@@ -56,11 +56,16 @@ export function WelcomeView({ focused }: { focused: boolean }) {
     const id = setTimeout(newsSeen, 4000);
     return () => clearTimeout(id);
   }, [news]);
-  // The chats last talked in: asked for again when chats come and go.
+  // The chats last talked in: asked for again when chats come and go, each time the page comes
+  // back into focus, and every half minute while it is open (they go on talking meanwhile).
   const chatsKey = state ? Object.values(state.panels).filter((p) => p.kind === "workspace").map((p) => p.id).sort().join(",") : "";
   useEffect(() => {
     send({ t: "recent_chats" });
-  }, [chatsKey]);
+  }, [chatsKey, focused]);
+  useEffect(() => {
+    const id = setInterval(() => send({ t: "recent_chats" }), 30_000);
+    return () => clearInterval(id);
+  }, []);
   // Went through: the box is cleared for the next one. A failure leaves the question there.
   const lastSent = useRef(sent);
   useEffect(() => {

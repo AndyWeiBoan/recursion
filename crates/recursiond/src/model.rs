@@ -468,6 +468,8 @@ impl State {
 
     /// One session per folder: opening a folder that already has one goes to it.
     pub fn create_session(&mut self, name: String, cwd: String, kind: PanelKind) -> String {
+        // Home's pages stay in Home: a project starts with a terminal instead.
+        let kind = if kind.is_home_page() { PanelKind::Terminal } else { kind };
         if let Some(id) = self.session_at(&cwd).map(|s| s.id.clone()) {
             self.active_session = Some(id.clone());
             return id;
@@ -1296,6 +1298,9 @@ mod tests {
         let (mut st, sid) = one_session();
         st.ensure_home("/tmp/home".into(), "Home".into());
         assert!(matches!(st.create_window(&sid, PanelKind::Welcome), Err(ModelError::Home)));
+        let other = st.create_session("o".into(), "/tmp/other".into(), PanelKind::Dashboard);
+        let o = st.sessions.iter().find(|s| s.id == other).unwrap().windows[0].focus.clone();
+        assert_eq!(st.panels[&o].kind, PanelKind::Terminal, "a project never starts on a Home page");
         let a = st.sessions.iter().find(|s| s.id == sid).unwrap().windows[0].panel_ids()[0].clone();
         assert!(matches!(st.split_panel(&a, Dir::Row, PanelKind::Dashboard), Err(ModelError::Home)));
         assert!(matches!(st.set_panel_kind(&a, PanelKind::Welcome), Err(ModelError::Home)));

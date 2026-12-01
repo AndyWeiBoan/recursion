@@ -268,6 +268,12 @@ export async function connect() {
     };
     sock.onclose = () => {
       if (ws !== sock) return;
+      // A question on its way when the line dropped: the button comes back, the question stays
+      // in the box (it may have gone through: its chat then shows in Home and among the recent).
+      if (home.sending) {
+        home = { ...home, sending: false };
+        homeSubs.forEach((f) => f());
+      }
       set({ status: "closed" });
       setTimeout(connect, Math.min(4000, 300 * 2 ** retry++));
     };
@@ -290,6 +296,8 @@ export interface RecentChat {
 let home: { sending: boolean; sent: number; recent: RecentChat[] | null } = { sending: false, sent: 0, recent: null };
 const homeSubs = new Set<() => void>();
 export function askFromHome(text: string, agents: { kind: AgentKind; alias: string; account?: string | null }[]) {
+  // Not connected: nothing would go, so nothing waits for an answer.
+  if (ws?.readyState !== WebSocket.OPEN) return toast(t("conn.lost"));
   home = { ...home, sending: true };
   homeSubs.forEach((f) => f());
   send({ t: "home_chat", text, agents });
