@@ -1,15 +1,12 @@
-// What moves while an agent works (the streaming caret's blink, spinners) moves by this one slow
-// beat instead of CSS animations. On Linux, WebKitGTK repaints every frame of a running
+// The streaming caret blinks by this one slow beat instead of a CSS animation. On Linux, WebKitGTK repaints every frame of a running
 // CSS animation, steps() or not, and each frame redraws the whole GTK window (its shadow in
 // software): one pulsing 8px dot kept a third of a core busy. Here the page changes only when the
 // beat does, a few times a second, and not at all when nothing on it moves.
 //
-// The beat is on <html>: data-blink 0/1 (every 500ms), data-turn 0-7 (a spinner's eighth of a
-// turn, every 250ms). styles.css reads them.
+// The beat is on <html>: data-blink 0/1 (every 500ms). styles.css reads it.
 
 const TICK = 250;
 const BLINKS = ".caret";
-const TURNS = ".spin, .usage-refresh.spinning";
 
 let n = 0;
 function set(key: string, value: string) {
@@ -21,7 +18,6 @@ function tick() {
   if (document.hidden) return;
   n++;
   if (document.querySelector(BLINKS)) set("blink", String((n >> 1) & 1));
-  if (document.querySelector(TURNS)) set("turn", String(n % 8));
 }
 
 export function startBeat() {
