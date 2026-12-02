@@ -814,7 +814,7 @@ impl Hub {
         }
         let alias = self.check_alias(panel, &alias, None)?;
         let account = (account != crate::accounts::default_id(kind)).then_some(account);
-        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, replied_at: 0, status_at: 0, bg_tasks: Vec::new(), bg_lost: Vec::new() };
+        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, replied_at: 0, status_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new() };
         self.with_ws(panel, |ws| ws.members.push(member.clone()));
         self.rt(panel, |r| r.roster_version += 1);
         self.emit(json!({ "t": "ws_member", "panel": panel, "member": member }));
@@ -937,8 +937,16 @@ impl Hub {
     async fn compact_done(self: &Arc<Self>, panel: &str, member: &str, tokens: Option<(u64, u64)>, error: Option<String>) {
         let Some(cwd) = self.rt(panel, |r| r.compacting.remove(member)) else { return };
         // Claude's "after" count leaves out its system prompt and tools, so it reads far lower than
-        // the context really is; the real figure comes with the next reply.
-        self.update_member(panel, member, |m| m.status = MemberStatus::Idle);
+        // the context really is: what those took before (the context then, less the "before"
+        // count) is added back. Codex says nothing of the size after. Either way the real figure
+        // comes with the next reply; until then the sidebar says it's an estimate, or "compacted".
+        self.update_member(panel, member, |m| {
+            m.status = MemberStatus::Idle;
+            if error.is_none() {
+                m.context_used = tokens.map_or(0, |(before, after)| after + m.context_used.saturating_sub(before));
+                m.context_estimated = true;
+            }
+        });
         let alias = self.alias_of(panel, member).unwrap_or_default();
         match (error, tokens) {
             (Some(e), _) => self.system(panel, member, tr!("agent.compactFailed", alias = alias, error = e), true),
@@ -2180,7 +2188,10 @@ impl ClaudeReader {
                 let u = &v["message"]["usage"];
                 let used = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"].iter().map(|k| u[k].as_u64().unwrap_or(0)).sum::<u64>();
                 if used > 0 && v["parent_tool_use_id"].is_null() {
-                    hub.update_member(&panel, &member, |m| m.context_used = used);
+                    hub.update_member(&panel, &member, |m| {
+                        m.context_used = used;
+                        m.context_estimated = false;
+                    });
                 }
                 if let (true, Some(uuid)) = (v["parent_tool_use_id"].is_null(), v["uuid"].as_str()) {
                     self.last_uuid = Some(uuid.to_string());
@@ -2581,5 +2592,24 @@ mod order_tests {
         hub.turn_finished(&panel, "a");
         let m = hub.with_ws(&panel, |ws| ws.members[0].clone());
         assert_eq!((m.replied, m.replied_at), (said.seq, said.ts), "a reply is timed");
+    }
+}
+
+// #50: right after a compaction, Claude's context is estimated at once (Codex's: codex.rs).
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn claude_shows_an_estimate_at_once() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"a","alias":"a","kind":"claude","context_used":110_000,"context_window":1_000_000})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        hub.rt(&panel, |r| r.compacting.insert("a".into(), "/tmp".into()));
+        // 100k before (10k of system prompt and tools on top), 20k after.
+        hub.compact_done(&panel, "a", Some((100_000, 20_000)), None).await;
+        let m = hub.with_ws(&panel, |ws| ws.members[0].clone());
+        assert_eq!((m.context_used, m.context_estimated), (30_000, true));
     }
 }

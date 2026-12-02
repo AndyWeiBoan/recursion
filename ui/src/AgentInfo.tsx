@@ -109,7 +109,7 @@ function Body({ m, info }: { m: Member; info: NonNullable<ReturnType<typeof useA
             </>
           )}
           <dt>{t("info.context")}</dt>
-          <dd>{m.context_window ? `${k(m.context_used ?? 0)} / ${k(m.context_window)}` : "—"}</dd>
+          <dd>{!m.context_window ? "—" : m.context_estimated && !m.context_used ? t("ctx.compactedShort") : `${m.context_estimated ? t("ctx.about") : ""}${k(m.context_used ?? 0)} / ${k(m.context_window)}`}</dd>
           {m.cost_usd > 0 && (
             <>
               <dt>{t("info.cost")}</dt>

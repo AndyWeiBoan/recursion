@@ -34,12 +34,19 @@ function ContextBar({ m }: { m: Member }) {
   const max = m.context_window ?? 0;
   const pct = max ? Math.min(1, used / max) : 0;
   const level = pct > 0.9 ? "hi" : pct > 0.7 ? "mid" : "lo";
+  // Just compacted: an estimate ("約"), or not known yet (Codex doesn't say), until its next reply.
+  const unknown = m.context_estimated && !used;
+  const title = !max
+    ? t("ctx.none")
+    : unknown
+      ? t("ctx.compacted")
+      : t(m.context_estimated ? "ctx.estimated" : "ctx.title", { used: used.toLocaleString(), max: max.toLocaleString(), pct: Math.round(pct * 100) });
   return (
-    <span className="ctx" title={max ? t("ctx.title", { used: used.toLocaleString(), max: max.toLocaleString(), pct: Math.round(pct * 100) }) : t("ctx.none")}>
+    <span className="ctx" title={title}>
       <span className="ctx-bar">
         <i className={`ctx-fill ${level}`} style={{ width: `${pct * 100}%` }} />
       </span>
-      <span className="ctx-num">{max ? `${k(used)}/${k(max)}` : "—"}</span>
+      <span className="ctx-num">{!max ? "—" : unknown ? t("ctx.compactedShort") : `${m.context_estimated ? t("ctx.about") : ""}${k(used)}/${k(max)}`}</span>
     </span>
   );
 }

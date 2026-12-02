@@ -522,9 +522,13 @@ impl Reader {
                 let last = &params["tokenUsage"]["last"];
                 let n = |k: &str| last[k].as_u64().unwrap_or(0);
                 let (used, window) = (n("totalTokens"), params["tokenUsage"]["modelContextWindow"].as_u64());
+                // While compacting, this is the summarising call, which read the whole history:
+                // not the context it leaves (compact_done marks that as not known).
+                let compacting = hub.is_compacting(&panel, &member);
                 hub.update_member(&panel, &member, |m| {
-                    if used > 0 {
+                    if used > 0 && !compacting {
                         m.context_used = used;
+                        m.context_estimated = false;
                     }
                     if let Some(w) = window {
                         m.context_window = w;
@@ -645,6 +649,27 @@ mod issue_regressions {
     #[tokio::test]
     async fn mcp_result_error_is_marked_error() {
         check_mcp_failure(json!({"content":[{"type":"text","text":"document not found"}],"isError":true}), Value::Null).await;
+    }
+
+    // #50: the summarising call reads the whole history; the context after a compaction is not
+    // known until the next reply, and the sidebar says so instead of a figure higher than before.
+    #[tokio::test]
+    async fn compaction_shows_not_known_rather_than_the_summarising_call() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"a","alias":"a","kind":"codex","context_used":110_000,"context_window":1_000_000})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        hub.rt(&panel, |r| r.compacting.insert("a".into(), "/tmp".into()));
+        let mut reader = Reader::new(hub.clone(), panel.clone(), "a".into(), "/tmp".into(), Arc::new(Rpc::new()));
+        let usage = |n: u64| json!({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":n},"modelContextWindow":1_000_000}}});
+        reader.handle(usage(120_000)).await;
+        assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].context_used), 110_000);
+        hub.compact_done(&panel, "a", None, None).await;
+        let m = hub.with_ws(&panel, |ws| ws.members[0].clone());
+        assert_eq!((m.context_used, m.context_estimated), (0, true));
+        reader.handle(usage(40_000)).await;
+        let m = hub.with_ws(&panel, |ws| ws.members[0].clone());
+        assert_eq!((m.context_used, m.context_estimated), (40_000, false));
     }
 
     // Codex left `sleep 25` running in a background session and ended its turn; it reported the

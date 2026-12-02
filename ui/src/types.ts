@@ -271,6 +271,8 @@ export interface Member {
   status: MemberStatus;
   usage: Record<string, number>;
   context_used?: number;
+  /** Since a compaction, `context_used` is an estimate (0: not known) until its next reply. */
+  context_estimated?: boolean;
   context_window?: number;
   /** Claude's background work still running after its turn ended: it wakes itself when one finishes. */
   bg_tasks?: BgTask[];
