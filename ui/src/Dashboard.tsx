@@ -48,6 +48,13 @@ function cost(s: { cost: number; unpriced: number; tokens?: number }) {
   return s.unpriced > 0 ? t("dash.subscription") : "—";
 }
 
+/** A by-model row's name: turns from before the model was kept say which kind of agent ran them ("?claude"). */
+function modelName(model: string) {
+  if (!model.startsWith("?")) return model;
+  const agent = { claude: "Claude", codex: "Codex" }[model.slice(1)];
+  return agent ? t("dash.unknownModel", { agent }) : t("dash.unknownModel.any");
+}
+
 function load(): { days: number; session: string | null } {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? "{}");
@@ -227,21 +234,39 @@ function Report({ r }: { r: UsageReport }) {
               <tr>
                 <th>{t("dash.model")}</th>
                 <th className="n">{t("dash.turns")}</th>
-                <th className="n">{t("dash.avgIn")}</th>
-                <th className="n">{t("dash.avgOut")}</th>
-                <th className="n">{t("dash.avgTime")}</th>
+                <th className="n" title={t("dash.avgTokens.hint")}>{t("dash.avgIn")}</th>
+                <th className="n" title={t("dash.avgTokens.hint")}>{t("dash.avgOut")}</th>
+                <th className="n" title={t("dash.noTime.hint")}>{t("dash.avgTime")}</th>
                 <th className="n">{t("dash.perTurn")}</th>
               </tr>
             </thead>
             <tbody>
               {r.models.map((m) => (
                 <tr key={m.model}>
-                  <td className={m.model ? "mono" : "dim"} title={m.model ? undefined : t("dash.unknownModel.hint")}>{m.model || t("dash.unknownModel")}</td>
+                  <td className={m.model.startsWith("?") ? "dim" : "mono"} title={m.model.startsWith("?") ? t("dash.unknownModel.hint") : undefined}>
+                    {modelName(m.model)}
+                  </td>
                   <td className="n">{m.turns}</td>
                   <td className="n">{tokens(m.avg_in)}</td>
                   <td className="n">{tokens(m.avg_out)}</td>
-                  <td className="n">{m.avg_ms === null ? "—" : `${Math.round(m.avg_ms / 1000)}s`}</td>
-                  <td className="n">{m.cost_per_turn === null ? t("dash.subscription") : money(m.cost_per_turn)}</td>
+                  {m.avg_ms === null ? (
+                    <td className="n dim" title={t("dash.noTime.hint")}>
+                      —
+                    </td>
+                  ) : (
+                    <td className="n">{`${Math.round(m.avg_ms / 1000)}s`}</td>
+                  )}
+                  {m.cost_per_turn === null ? (
+                    <td className="n dim" title={t("dash.noPrice.hint")}>
+                      {t("dash.subscription")}
+                    </td>
+                  ) : m.priced < m.turns ? (
+                    <td className="n" title={t("dash.somePriced.hint", { n: m.priced, turns: m.turns })}>
+                      {money(m.cost_per_turn)} <span className="dim">{t("dash.somePriced")}</span>
+                    </td>
+                  ) : (
+                    <td className="n">{money(m.cost_per_turn)}</td>
+                  )}
                 </tr>
               ))}
             </tbody>

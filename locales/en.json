@@ -1058,8 +1058,8 @@
   "dash.byModel": "By model",
   "dash.model": "Model",
   "dash.turns": "Turns",
-  "dash.avgIn": "Avg in",
-  "dash.avgOut": "Avg out",
+  "dash.avgIn": "Avg in / turn",
+  "dash.avgOut": "Avg out / turn",
   "dash.avgTime": "Avg time",
   "dash.perTurn": "Per turn",
   "dash.subscription": "subscription",
@@ -1077,6 +1077,13 @@
   "dash.why.context.hint": "An agent's context was over 80% full: every turn sends all of it again",
   "dash.why.tools": "tools",
   "dash.why.tools.hint": "Many tool calls (reading files, searching), whose results go into the context",
-  "dash.unknownModel": "unknown",
-  "dash.unknownModel.hint": "Turns from before the model each turn ran on was kept"
+  "dash.unknownModel": "{agent} (model not recorded)",
+  "dash.unknownModel.hint": "Turns from before the model each turn ran on was kept. They still count in the totals; the agent's model now is not used in its place, since it may have changed",
+  "dash.avgTokens.hint": "Average input and output per turn. One turn can make several model calls (one after each tool call), each sending the whole context again, and input includes what was read from the cache",
+  "dash.noTime.hint": "—: no timing recorded. These turns are from before it was kept",
+  "dash.noPrice.hint": "No price for these turns: a subscription, or a local model",
+  "dash.somePriced": "(partial)",
+  "dash.somePriced.hint": "Price data is incomplete: only {n} of {turns} turns have a price, and this is their average",
+  "dash.somePriced.hint_one": "Price data is incomplete: only 1 of {turns} turns has a price, and this is its cost",
+  "dash.unknownModel.any": "Model not recorded"
 }

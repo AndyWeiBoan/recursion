@@ -1041,8 +1041,8 @@
   "dash.byModel": "依模型",
   "dash.model": "模型",
   "dash.turns": "回合",
-  "dash.avgIn": "平均 in",
-  "dash.avgOut": "平均 out",
+  "dash.avgIn": "每回合平均輸入",
+  "dash.avgOut": "每回合平均輸出",
   "dash.avgTime": "平均耗時",
   "dash.perTurn": "每回合",
   "dash.subscription": "訂閱",
@@ -1060,6 +1060,12 @@
   "dash.why.context.hint": "agent 的上下文超過 80%：每回合都要重送全部",
   "dash.why.tools": "工具",
   "dash.why.tools.hint": "工具呼叫很多（讀檔、搜尋），結果都進了上下文",
-  "dash.unknownModel": "未知",
-  "dash.unknownModel.hint": "還沒開始記錄每回合用的模型之前的回合"
+  "dash.unknownModel": "{agent}（未記錄模型）",
+  "dash.unknownModel.hint": "還沒開始記錄每回合用的模型之前的回合。仍計入總量；不拿 agent 現在的模型來補，因為可能換過",
+  "dash.avgTokens.hint": "每回合平均的輸入和輸出。一個回合可能呼叫模型好幾次（每次工具呼叫後一次），每次都重送整段上下文；輸入也包含從 cache 讀的部分",
+  "dash.noTime.hint": "—：沒有耗時資料。這些回合在開始記錄之前",
+  "dash.noPrice.hint": "這些回合沒有價格：訂閱，或本機模型",
+  "dash.somePriced": "（不完整）",
+  "dash.somePriced.hint": "價格資料不完整：{turns} 個回合裡只有 {n} 個有價格，這是它們的平均",
+  "dash.unknownModel.any": "未記錄模型"
 }

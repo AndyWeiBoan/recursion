@@ -35,6 +35,8 @@ struct Sum {
     /// Tokens of turns without a price (a subscription, or a local model).
     unpriced: u64,
     turns: u64,
+    /// Turns with a price.
+    priced: u64,
 }
 
 impl Sum {
@@ -46,7 +48,10 @@ impl Sum {
         self.cached += t.cached;
         self.output += t.output;
         match t.cost {
-            Some(c) => self.cost += c,
+            Some(c) => {
+                self.cost += c;
+                self.priced += 1;
+            }
             None => self.unpriced += t.input + t.output,
         }
         self.turns += 1;
@@ -159,10 +164,10 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
             }
         }
         // How long turns took, by model: from the turns that say when they started and ended.
-        let usages = c.messages.iter().filter_map(|m| m.usage.as_ref().map(|u| (m.ts, u))).chain(c.spent.iter().map(|s| (s.ts, &s.usage)));
-        for (_, u) in usages.filter(|(ts, _)| *ts >= since) {
+        let usages = c.messages.iter().filter_map(|m| m.usage.as_ref().map(|u| (m.ts, &m.from, u))).chain(c.spent.iter().map(|s| (s.ts, &s.from, &s.usage)));
+        for (_, from, u) in usages.filter(|(ts, _, _)| *ts >= since) {
             if let (Some(s), Some(e)) = (u.started, u.ended) {
-                let x = by_model.entry(model_of(u)).or_default();
+                let x = by_model.entry(model_of(u, members.get(from.as_str()).map(|m| m.kind))).or_default();
                 x.1 += e.saturating_sub(s);
                 x.2 += 1;
             }
@@ -235,7 +240,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
         .into_iter()
         .filter(|(_, (s, _, _))| s.turns > 0)
         .map(|(model, (s, ms, timed))| {
-            json!({ "model": model, "turns": s.turns, "avg_in": s.input / s.turns, "avg_out": s.output / s.turns, "avg_ms": (timed > 0).then(|| ms / timed), "cost_per_turn": (s.unpriced == 0).then(|| s.cost / s.turns as f64), "sum": s.json() })
+            json!({ "model": model, "turns": s.turns, "avg_in": s.input / s.turns, "avg_out": s.output / s.turns, "avg_ms": (timed > 0).then(|| ms / timed), "cost_per_turn": (s.priced > 0).then(|| s.cost / s.priced as f64), "priced": s.priced, "sum": s.json() })
         })
         .collect();
     let series: Vec<Value> = series.into_iter().enumerate().map(|(i, b)| json!({ "at": first_bucket + i as u64 * bucket, "by": b })).collect();
@@ -256,10 +261,18 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
     })
 }
 
-/// The model a turn ran on; "" for turns from before it was kept (not guessed from the agent's
-/// model now, which may have changed since).
-fn model_of(u: &TurnUsage) -> String {
-    u.model.clone().unwrap_or_default()
+/// The model a turn ran on. For turns from before it was kept, "?" and the kind of agent
+/// ("?claude", "?codex"; "?" when the agent is gone): not guessed from the agent's model now,
+/// which may have changed since.
+fn model_of(u: &TurnUsage, kind: Option<AgentKind>) -> String {
+    u.model.clone().unwrap_or_else(|| {
+        match kind {
+            Some(AgentKind::Claude) => "?claude",
+            Some(AgentKind::Codex) => "?codex",
+            None => "?",
+        }
+        .into()
+    })
 }
 
 /// The chat's agent turns, each with the question it answers: the human message it was given
@@ -294,7 +307,7 @@ fn turns_of(c: &Chat, members: &HashMap<&str, &Member>) -> Vec<Turn> {
                 !(asked && answered.entry(h).or_default().insert(m.from.as_str()))
             });
             let member = members.get(m.from.as_str()).copied();
-            out.push(Turn { at, kind: member.map(|x| x.kind), model: model_of(u), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger, relay, cold, full: full(u), tools: 0 });
+            out.push(Turn { at, kind: member.map(|x| x.kind), model: model_of(u, member.map(|x| x.kind)), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger, relay, cold, full: full(u), tools: 0 });
             open.insert(m.from.as_str(), out.len() - 1);
             last_turn.insert(m.from.as_str(), u.ended.unwrap_or(at));
         }
@@ -307,7 +320,7 @@ fn turns_of(c: &Chat, members: &HashMap<&str, &Member>) -> Vec<Turn> {
     for s in &c.spent {
         let u = &s.usage;
         let member = members.get(s.from.as_str()).copied();
-        out.push(Turn { at: u.started.unwrap_or(s.ts), kind: member.map(|x| x.kind), model: model_of(u), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger: None, relay: false, cold: false, full: full(u), tools: 0 });
+        out.push(Turn { at: u.started.unwrap_or(s.ts), kind: member.map(|x| x.kind), model: model_of(u, member.map(|x| x.kind)), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger: None, relay: false, cold: false, full: full(u), tools: 0 });
     }
     out
 }
@@ -426,10 +439,54 @@ mod tests {
         let r = report(&[c], NOW, 7, 0, None);
         assert_eq!(r["total"]["tokens"], 157);
         let models: Vec<&str> = r["models"].as_array().unwrap().iter().map(|m| m["model"].as_str().unwrap()).collect();
-        assert_eq!(models, ["", "opus", "sonnet"]);
+        assert_eq!(models, ["?codex", "opus", "sonnet"]);
         // The rewound turn counts in the total, not in the average per question.
         assert_eq!(r["asked"], 1);
         assert_eq!(r["per_msg"], 107);
         assert_eq!(r["chats"][0]["per_msg"], 107);
+    }
+
+    #[test]
+    fn turns_without_a_model_go_by_agent_and_the_price_per_turn_is_over_priced_turns() {
+        let t = NOW - HOUR_MS;
+        let mut timed = used(100, 50, 10, Some(0.2)).unwrap();
+        timed.model = Some("opus".into());
+        timed.started = Some(t + 10);
+        timed.ended = Some(t + 4010);
+        let c = chat(vec![
+            text("you", t, &[], None),
+            // From before the model was kept: Claude's with a price, Codex's on a subscription.
+            text("a", t + 1, &[], used(1000, 800, 100, Some(0.3))),
+            text("a", t + 2, &[], used(3000, 2000, 300, Some(0.5))),
+            text("a", t + 3, &[], used(2000, 0, 200, None)),
+            text("b", t + 4, &[], used(4000, 1000, 400, None)),
+            text("a", t + 5, &[], Some(timed)),
+        ]);
+        let r = report(&[c], NOW, 7, 0, None);
+        // Every turn is still in the totals.
+        assert_eq!(r["total"]["tokens"], 11110);
+        assert_eq!(r["total"]["turns"], 5);
+        assert_eq!(r["total"]["unpriced"], 6600);
+        let models = r["models"].as_array().unwrap();
+        let row = |m: &str| models.iter().find(|x| x["model"] == m).unwrap();
+        let names: Vec<&str> = models.iter().map(|m| m["model"].as_str().unwrap()).collect();
+        assert_eq!(names, ["?claude", "?codex", "opus"]);
+        // Claude's: two priced turns and one without, averaged over the two.
+        let claude = row("?claude");
+        assert_eq!(claude["turns"], 3);
+        assert_eq!(claude["priced"], 2);
+        assert_eq!(claude["avg_in"], 2000);
+        assert_eq!(claude["avg_out"], 200);
+        assert!((claude["cost_per_turn"].as_f64().unwrap() - 0.4).abs() < 1e-9);
+        assert!(claude["avg_ms"].is_null());
+        // Codex's: no price at all.
+        let codex = row("?codex");
+        assert_eq!(codex["priced"], 0);
+        assert!(codex["cost_per_turn"].is_null());
+        let opus = row("opus");
+        assert_eq!(opus["avg_ms"], 4000);
+        assert!((opus["cost_per_turn"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+        let sum: u64 = models.iter().map(|m| m["sum"]["tokens"].as_u64().unwrap()).sum();
+        assert_eq!(sum, 11110);
     }
 }

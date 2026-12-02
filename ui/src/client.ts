@@ -315,7 +315,7 @@ export interface UsageReport {
   per_msg: number | null;
   series: { at: number; by: Partial<Record<"claude" | "codex" | "other", number>> }[];
   chats: { panel: string; title: string; place: string; open: boolean; asked: number; per_msg: number | null; context: number | null; why: Why[]; sum: UsageSum }[];
-  models: { model: string; turns: number; avg_in: number; avg_out: number; avg_ms: number | null; cost_per_turn: number | null; sum: UsageSum }[];
+  models: { model: string; turns: number; avg_in: number; avg_out: number; avg_ms: number | null; cost_per_turn: number | null; priced: number; sum: UsageSum }[];
   top: { panel: string; msg: string; text: string; title: string; place: string; open: boolean; to: string[]; turns: number; tokens: number; cost: number; unpriced: number; why: { k: Why; n?: number }[] }[];
 }
 
