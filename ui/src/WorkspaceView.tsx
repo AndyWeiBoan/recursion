@@ -20,7 +20,7 @@ import { openThreadsFor, openWholeThread, previewInDrawer, showInChat, ThreadDra
 import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
 import { ModelRefresh } from "./ModelRefresh";
-import { accountName, isMac, onChatRequest, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useModels, useRoster, useSnapshot, useWorkspace } from "./client";
+import { accountName, isMac, onChatRequest, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace } from "./client";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
 import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Poll, type Round, type Thread, type TurnUsage } from "./types";
@@ -695,6 +695,20 @@ const ASKS: { id: Ask; icon: IconName; label: string; hint: string }[] = [
 const OTHER_PLAN: Partial<Record<Ask, Ask>> = { todo: "workflow", workflow: "todo" };
 
 /** One of them on a message (or, with `onRemove`, in the composer). */
+/** The Skill picked for a message, in the composer (removable) and on the sent bubble. */
+function SkillChip({ name, onRemove }: { name: string; onRemove?: () => void }) {
+  return (
+    <span className="ask-chip" title={tr("skill.button")}>
+      <Icon name="skill" size={12} />→ {tr("skill.chip", { name })}
+      {onRemove && (
+        <button onClick={onRemove} aria-label={tr("skill.remove", { name })}>
+          <Icon name="close" />
+        </button>
+      )}
+    </span>
+  );
+}
+
 function AskChip({ a, onRemove }: { a: Ask; onRemove?: () => void }) {
   const it = ASKS.find((x) => x.id === a);
   if (!it) return null;
@@ -1201,11 +1215,12 @@ const MessageView = memo(function MessageView({
             <div className="bubble you" data-msg={m.id}>
               {m.reply_to && <ReplyQuote r={m.reply_to} byId={byId} />}
               {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, true) }} />}
-              {!!(m.files?.length || m.refs?.length || m.asks?.length) && (
+              {!!(m.files?.length || m.refs?.length || m.asks?.length || m.skill) && (
                 <div className="bubble-files">
                   {m.asks?.map((a) => (
                     <AskChip key={a} a={a} />
                   ))}
+                  {m.skill && <SkillChip name={m.skill} />}
                   {m.files?.map((f) => (
                     <FileChip key={f} panel={panel} path={f} />
                   ))}
@@ -1500,6 +1515,10 @@ function Composer({
   // Asked of the agents from the composer's menu: a document, the todo list.
   const [asks, setAsks] = useState<Ask[]>([]);
   const [asking, setAsking] = useState<HTMLElement | null>(null);
+  // A Skill the agents are to use for this message (#49).
+  const [skill, setSkill] = useState<string | null>(null);
+  const [skillMenu, setSkillMenu] = useState<HTMLElement | null>(null);
+  const skills = useChatSkills(panel, !!skillMenu);
   const sameRef = (a: OutputRef, b: OutputRef) => a.kind === b.kind && a.id === b.id && a.item === b.item;
   useEffect(() => {
     if (disabled) return;
@@ -1631,13 +1650,14 @@ function Composer({
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
       leaveRewind(false);
-    } else send({ t: "ws_send", panel, text, reply_to: reply?.id, reply_quote: reply && replying?.quote ? replying.quote : undefined, files, refs, asks });
+    } else send({ t: "ws_send", panel, text, reply_to: reply?.id, reply_quote: reply && replying?.quote ? replying.quote : undefined, files, refs, asks, skill: skill ?? undefined });
     setReplying(panel, null);
     setText("");
     setHist(null);
     setFiles([]);
     setRefs([]);
     setAsks([]);
+    setSkill(null);
     setCaret(0);
   };
   const alias = (id: string) => "@" + (members.find((x) => x.id === id)?.alias ?? "?");
@@ -1646,7 +1666,8 @@ function Composer({
   const accounts = useAccounts();
   const named = [...text.replace(/```[\s\S]*?```|`[^`]*`/g, "").matchAll(/(?:^|[^\p{L}\p{N}])@([\p{L}\p{N}_.-]+)/gu)].map((x) => x[1].replace(/\.+$/, "").toLowerCase());
   const everyone = !named.length || named.some((n) => n === "all" || n === "全部" || n === "所有人");
-  const skipped = members.filter((m) => (everyone || named.includes(m.alias.toLowerCase())) && expiredAccount(m, accounts));
+  const to = members.filter((m) => everyone || named.includes(m.alias.toLowerCase()));
+  const skipped = to.filter((m) => expiredAccount(m, accounts));
   return (
     <div className="ws-input">
       <BusyLine busy={working} />
@@ -1741,6 +1762,36 @@ function Composer({
         <button className={`cmp-tool${asking || asks.length ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={(e) => setAsking(asking ? null : e.currentTarget)} disabled={disabled} title={tr("ask.button")} aria-label={tr("ask.button")} aria-expanded={!!asking}>
           <Icon name="asks" />
         </button>
+        <button className={`cmp-tool${skillMenu || skill ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={(e) => setSkillMenu(skillMenu ? null : e.currentTarget)} disabled={disabled} title={tr("skill.button")} aria-label={tr("skill.button")} aria-expanded={!!skillMenu}>
+          <Icon name="skill" />
+        </button>
+        {skillMenu && (
+          <FloatMenu anchor={skillMenu} onClose={() => setSkillMenu(null)}>
+            <span className="menu-label">{tr("skill.title")}</span>
+            {/* What this message's recipients have, and who among them has each. */}
+            {!skills ? (
+              <span className="menu-label dim">{tr("skill.loading")}</span>
+            ) : !skills.some((s) => s.members.some((id) => to.some((m) => m.id === id))) ? (
+              <span className="menu-label dim skill-none">{tr("skill.none")}</span>
+            ) : (
+              skills
+                .filter((s) => s.members.some((id) => to.some((m) => m.id === id)))
+                .map((s) => {
+                  const have = to.filter((m) => s.members.includes(m.id));
+                  return (
+                    <button key={s.name} className={`menu-check ask-item skill-item${skill === s.name ? " on" : ""}`} onClick={() => (setSkill(skill === s.name ? null : s.name), setSkillMenu(null), ref.current?.focus())}>
+                      <Icon name="skill" size={14} />
+                      <span className="ask-main">
+                        <b>{s.name}</b>
+                        <span className="dim">{s.description}</span>
+                      </span>
+                      {have.length < to.length && <span className="dim skill-only">{tr("skill.only", { who: have.map((m) => "@" + m.alias).join("、") })}</span>}
+                    </button>
+                  );
+                })
+            )}
+          </FloatMenu>
+        )}
         {asking && (
           <FloatMenu anchor={asking} onClose={() => setAsking(null)}>
             <span className="menu-label">{tr("ask.title")}</span>
@@ -1768,11 +1819,12 @@ function Composer({
           onClose={() => setPicking(false)}
         />
       )}
-      {files.length + refs.length + asks.length > 0 && (
+      {files.length + refs.length + asks.length > 0 || skill ? (
         <div className="cmp-files">
           {asks.map((a) => (
             <AskChip key={a} a={a} onRemove={() => setAsks((x) => x.filter((y) => y !== a))} />
           ))}
+          {skill && <SkillChip name={skill} onRemove={() => setSkill(null)} />}
           {files.map((f) => (
             <FileChip key={f} panel={panel} path={f} onRemove={() => setFiles((x) => x.filter((y) => y !== f))} />
           ))}
@@ -1780,7 +1832,7 @@ function Composer({
             <RefChip key={`${r.kind}/${r.id}/${r.item ?? ""}`} panel={panel} r={r} onRemove={() => setRefs((x) => x.filter((y) => !sameRef(y, r)))} />
           ))}
         </div>
-      )}
+      ) : null}
       <textarea
         ref={ref}
         rows={1}

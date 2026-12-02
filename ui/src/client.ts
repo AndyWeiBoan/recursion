@@ -4,7 +4,7 @@ import { syncTheme } from "./theme";
 import { useEffect, useSyncExternalStore } from "react";
 import { agentBrowse } from "./browsers";
 import { setThreadView } from "./threadsUI";
-import type { Account, AgentKind, Cmd, Member, Msg, State, TermInfo, Workspace } from "./types";
+import type { Account, AgentKind, ChatSkill, Cmd, Member, Msg, State, TermInfo, Workspace } from "./types";
 
 export type ConnStatus = "connecting" | "open" | "closed" | "error";
 
@@ -206,6 +206,10 @@ export async function connect() {
           break;
         case "files":
           projectFiles.set(m.panel, m.files);
+          fileSubs.forEach((f) => f());
+          break;
+        case "ws_skills":
+          chatSkills.set(m.panel, m.skills);
           fileSubs.forEach((f) => f());
           break;
         case "file":
@@ -525,6 +529,7 @@ export function refreshModels(kind: AgentKind) {
 // Document contents, fetched on demand and refetched when the doc's rev changes.
 // Project files (📎 picker) per panel, and the content of files open in viewers.
 const projectFiles = new Map<string, string[]>();
+const chatSkills = new Map<string, ChatSkill[]>();
 const fileContent = new Map<string, FileContent>();
 const fileSubs = new Set<() => void>();
 export interface FileContent {
@@ -584,6 +589,17 @@ export function useProjectFiles(panel: string, active: boolean): string[] | unde
   return useSyncExternalStore(
     (f) => (fileSubs.add(f), () => fileSubs.delete(f)),
     () => projectFiles.get(panel),
+  );
+}
+
+/** The Skills a chat's agents have, asked for when `active` turns on; undefined while loading. */
+export function useChatSkills(panel: string, active: boolean): ChatSkill[] | undefined {
+  useEffect(() => {
+    if (active) send({ t: "ws_skills", panel });
+  }, [panel, active]);
+  return useSyncExternalStore(
+    (f) => (fileSubs.add(f), () => fileSubs.delete(f)),
+    () => chatSkills.get(panel),
   );
 }
 

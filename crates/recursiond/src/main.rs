@@ -203,12 +203,14 @@ enum In {
     WsRemoveAllAgents { panel: String },
     WsRenameAgent { panel: String, member: String, alias: String },
     WsAgentSettings { panel: String, member: String, alias: String, model: Option<String>, effort: Option<String>, #[serde(default)] prompt: String, mode: workspace::PermMode, #[serde(default)] guides: workspace::Overrides, #[serde(default)] mcp: workspace::Overrides, #[serde(default)] skills: workspace::Overrides, #[serde(default)] rule_picks: workspace::Overrides },
-    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String> },
+    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String> },
     /// Start the chat again from the human's message `msg`: it and everything after are deleted,
     /// the agents' conversations go back to before it, and `text` is sent in its place.
     WsRewind { panel: String, msg: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef> },
     /// The project's files, for the 📎 picker.
     FilesList { panel: String },
+    /// The Skills this chat's agents have, for the composer's Skill menu.
+    WsSkills { panel: String },
     /// One project file's content, for the viewer.
     FileGet { panel: String, path: String },
     /// Show a project file next to a panel.
@@ -526,7 +528,7 @@ impl App {
                     }
                 }
                 if res.is_ok() {
-                    res = self.hub.send(&panel, text, cwd, None, None, None, vec![], vec![], vec![]).await;
+                    res = self.hub.send(&panel, text, cwd, None, None, None, vec![], vec![], vec![], None).await;
                 }
                 if let Err(err) = res {
                     // Nothing half made: the chat goes, and its files with it.
@@ -1095,14 +1097,18 @@ impl App {
                 }
                 self.keep_removed(&panel, gone);
             }
-            WsSend { panel, text, reply_to, reply_quote, files, refs, asks } => {
+            WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
-                self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks).await?;
+                self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks, skill).await?;
                 changed = false;
             }
             WsRewind { panel, msg, text, reply_to, files, refs } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 self.hub.rewind(&panel, &msg, text, cwd, reply_to.as_deref(), files, refs).await?;
+                changed = false;
+            }
+            WsSkills { panel } => {
+                reply = Some(serde_json::json!({ "t": "ws_skills", "panel": panel, "skills": self.hub.chat_skills(&panel) }).to_string());
                 changed = false;
             }
             FilesList { panel } => {

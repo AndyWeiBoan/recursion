@@ -286,7 +286,7 @@ fn mid() -> String {
 }
 
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
-    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, files: vec![], refs: vec![], asks: vec![], usage: None, body }
+    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, files: vec![], refs: vec![], asks: vec![], skill: None, usage: None, body }
 }
 
 impl Hub {
@@ -672,6 +672,20 @@ impl Hub {
         .into_iter()
         .filter(|s| have.contains(s))
         .collect()
+    }
+
+    /// The Skills this chat's agents have, for the composer's Skill menu: each with its
+    /// description and which agents have it.
+    pub fn chat_skills(&self, panel: &str) -> Vec<serde_json::Value> {
+        let members: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).collect());
+        let have: Vec<(String, Vec<String>)> = members.iter().map(|id| (id.clone(), self.member_skills(panel, id))).collect();
+        crate::library::list(crate::library::Kind::Skill)
+            .into_iter()
+            .filter_map(|i| {
+                let who: Vec<&String> = have.iter().filter(|(_, s)| s.contains(&i.name)).map(|(id, _)| id).collect();
+                (!who.is_empty()).then(|| json!({ "name": i.name, "description": i.description, "members": who }))
+            })
+            .collect()
     }
 
     /// A chat nobody has written in or joined: closing it keeps nothing.
@@ -1231,7 +1245,7 @@ impl Hub {
     /// A human message. It is shown right away and goes out once the human has been quiet for
     /// MERGE_WINDOW_MS and the agents it is for are free (see `Runtime`).
     #[allow(clippy::too_many_arguments)]
-    pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>) -> Result<(), String> {
+    pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>) -> Result<(), String> {
         let text = text.trim().to_string();
         // Only files in the project, or picked from the computer (granted).
         let files: Vec<String> = files.into_iter().filter(|f| self.usable_file(panel, &cwd, f).is_some()).collect();
@@ -1251,6 +1265,8 @@ impl Hub {
         m.files = files;
         m.refs = refs;
         m.asks = asks.into_iter().filter(|a| a == "doc" || a == "todo" || a == "workflow").collect();
+        // Only a Skill one of its agents has.
+        m.skill = skill.filter(|s| members.iter().any(|x| self.member_skills(panel, &x.id).contains(s)));
         m.via = via;
         // The part of it selected, if one was: what exactly is being answered.
         let quote: String = reply_quote.map(str::trim).unwrap_or("").chars().take(crate::workspace::REPLY_QUOTE).collect();
@@ -1649,6 +1665,7 @@ impl Hub {
         // Its human messages still waiting (and anything after) aren't its to answer yet; others'
         // answers still being written go next time, whole.
         let members: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|x| x.id.clone()).collect());
+        let skills = self.member_skills(panel, &m.id);
         let (waiting, answering, late) = self.rt(panel, |r| {
             let waiting = r.queue.iter().filter(|b| b.needs(&members).contains(&m.id)).flat_map(|b| b.msgs.iter().map(|x| x.1)).min();
             let answering: HashSet<String> = r.busy.iter().filter(|b| **b != m.id).cloned().collect();
@@ -1705,6 +1722,10 @@ impl Hub {
                                 "workflow" => "\n(the human asks for this as a workflow: unless another agent has already laid it out (check the plans first), lay it out in steps with `task_add`, kind \"workflow\" (tasks that can run alongside in one step; mark the ones nobody needs to wait for dont_wait; give each a goal, and how and references where useful), then take tasks with `task_claim` and finish them with `task_done`)",
                                 _ => "",
                             });
+                        }
+                        // A Skill picked for it: only to the agents that have it.
+                        if let Some(s) = x.skill.as_ref().filter(|s| skills.contains(s)) {
+                            files.push_str(&format!("\n(the human asks you to use the \"{s}\" Skill for this: load it before answering)"));
                         }
                         Some(format!("[#{} human → {to}{}]: {text}{files}", x.seq, re(x)))
                     }
