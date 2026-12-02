@@ -9,6 +9,7 @@ import { t } from "./i18n";
 import { Collapse } from "./Collapse";
 import { Icon } from "./icons";
 import { markSeen, seenBaseline, useSeen } from "./seen";
+import { ago } from "./Usage";
 import type { Chat, Member, State } from "./types";
 import { Avatar, bgList, inBackground, isRunning, shownStatus } from "./WorkspaceView";
 
@@ -26,6 +27,13 @@ const loadOpen = () => {
 export function AgentsPanel({ state, chats, roster }: { state: State; chats: Record<string, Chat[]>; roster: Record<string, Member[]> }) {
   const seen = useSeen();
   const [open, setOpen] = useState(loadOpen);
+  // Keeps the idle agents' "3 分鐘前" current.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const id = window.setInterval(() => tick((n) => n + 1), 30000);
+    return () => window.clearInterval(id);
+  }, [open]);
   const toggle = () =>
     setOpen((v) => {
       try {
@@ -64,6 +72,11 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
         </span>
         {kind === "wait" && <span className="agents-tag wait">{t("agents.approve")}</span>}
         {bg && <span className="bg-tag">{t("status.bgN", { n: e.m.bg_tasks!.length })}</span>}
+        {kind === "idle" && !!e.m.replied_at && (
+          <span className="agents-ago" title={new Date(e.m.replied_at).toLocaleString()}>
+            {ago(e.m.replied_at)}
+          </span>
+        )}
         {fresh && <span className="agents-dot" title={t("agents.new")} />}
       </button>
     );
