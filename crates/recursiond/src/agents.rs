@@ -743,7 +743,11 @@ impl Hub {
 
     fn update_member(&self, panel: &str, member: &str, f: impl FnOnce(&mut Member)) {
         let m = self.with_ws(panel, |ws| ws.member_mut(member).map(|m| {
+            let was = m.status;
             f(m);
+            if m.status != was {
+                m.status_at = crate::workspace::now_ms();
+            }
             if m.status != MemberStatus::WaitingPermission {
                 m.waiting_for = None;
             }
@@ -810,7 +814,7 @@ impl Hub {
         }
         let alias = self.check_alias(panel, &alias, None)?;
         let account = (account != crate::accounts::default_id(kind)).then_some(account);
-        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, bg_tasks: Vec::new(), bg_lost: Vec::new() };
+        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, replied_at: 0, status_at: 0, bg_tasks: Vec::new(), bg_lost: Vec::new() };
         self.with_ws(panel, |ws| ws.members.push(member.clone()));
         self.rt(panel, |r| r.roster_version += 1);
         self.emit(json!({ "t": "ws_member", "panel": panel, "member": member }));
@@ -2553,5 +2557,29 @@ mod lock_tests {
         say(&mut r, 1, &[]);
         assert_eq!(r.release(&members), ids(&["b"]));
         assert!(r.missed.contains("a"));
+    }
+}
+
+// #51: the Agents list orders each group by these times.
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn reply_and_status_change_are_timed() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"a","alias":"a","kind":"claude"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        hub.update_member(&panel, "a", |m| m.status = MemberStatus::Thinking);
+        let started = hub.with_ws(&panel, |ws| ws.members[0].status_at);
+        assert!(started > 0, "starting to work is timed");
+        hub.update_member(&panel, "a", |m| m.context_used = 5);
+        assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].status_at), started, "other changes keep the time");
+        hub.turn_started(&panel, "a", AgentKind::Claude, 0, None);
+        let said = hub.push_msg(&panel, msg("a", Body::Text { text: "done".into() }, false));
+        hub.turn_finished(&panel, "a");
+        let m = hub.with_ws(&panel, |ws| ws.members[0].clone());
+        assert_eq!((m.replied, m.replied_at), (said.seq, said.ts), "a reply is timed");
     }
 }

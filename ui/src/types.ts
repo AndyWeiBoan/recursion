@@ -258,6 +258,10 @@ export interface Member {
   waiting_for?: string | null;
   /** The `seq` of its latest reply (see seen.ts). */
   replied?: number;
+  /** When it last replied (ms). */
+  replied_at?: number;
+  /** When its status last changed (ms). */
+  status_at?: number;
   /** What the CLI says it runs: `model`, or its own default when none was picked. */
   running_model?: string | null;
   /** Account id; absent = the default account of its kind. */

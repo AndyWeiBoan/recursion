@@ -163,10 +163,13 @@ impl Hub {
                 .rev()
                 .take_while(|m| m.seq > from)
                 .find(|m| m.from == member && matches!(&m.body, crate::workspace::Body::Text { text } if !text.trim_start().starts_with("[PASS]")))
-                .map(|m| m.seq)
+                .map(|m| (m.seq, m.ts))
         });
-        if let Some(seq) = said {
-            self.update_member(panel, member, |m| m.replied = seq);
+        if let Some((seq, ts)) = said {
+            self.update_member(panel, member, |m| {
+                m.replied = seq;
+                m.replied_at = ts;
+            });
         }
         self.mark_dirty(panel);
     }

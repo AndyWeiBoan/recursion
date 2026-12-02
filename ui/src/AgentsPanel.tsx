@@ -42,9 +42,12 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
   }, [all.length]);
   if (!all.length) return null;
 
-  const waiting = all.filter((e) => e.m.status === "waiting_permission");
-  const running = all.filter((e) => isRunning(e.m));
-  const idle = all.filter((e) => shownStatus(e.m) === "idle");
+  // The latest first in each group: since it began to wait or to work, since it last replied.
+  // These change only when a turn starts or ends, so streaming text doesn't move anyone.
+  const latest = (key: (m: Member) => number | undefined) => (a: Entry, b: Entry) => (key(b.m) ?? 0) - (key(a.m) ?? 0);
+  const waiting = all.filter((e) => e.m.status === "waiting_permission").sort(latest((m) => m.status_at));
+  const running = all.filter((e) => isRunning(e.m)).sort(latest((m) => m.status_at));
+  const idle = all.filter((e) => shownStatus(e.m) === "idle").sort(latest((m) => m.replied_at));
   const go = (e: Entry) => {
     send({ t: "panel_focus", panel: e.panel });
     markSeen(e.panel, e.m.replied ?? 0);
