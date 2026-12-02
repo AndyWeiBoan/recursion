@@ -25,6 +25,22 @@ struct DaemonInfo {
     /// When the daemon started (ms since epoch); 0 from daemons older than this field.
     #[serde(default)]
     started: u64,
+    /// The app a dev daemon stops with (`--parent`); 0 for a daemon that outlives the app.
+    #[serde(default)]
+    parent: u32,
+}
+
+/// A dev app (debug build, or a RECURSION_HOME test profile) starts a daemon that stops when
+/// the app does, agents and all: test daemons left running piled up (#53). A release daemon
+/// outlives the app on purpose.
+fn dev() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("RECURSION_HOME").is_some()
+}
+
+/// Whether to keep using this daemon. A dev app keeps only the one it started itself (the
+/// UI reloading asks again), and replaces any other: left over from an earlier run or build.
+fn reusable(info: &DaemonInfo) -> bool {
+    current(info) && (!dev() || info.parent == std::process::id())
 }
 
 /// An update preserves the packaged binary's mtime, so a daemon from the old release can have
@@ -54,6 +70,7 @@ mod tests {
             version: "0.0.0".into(),
             pid: 0,
             started: u64::MAX,
+            parent: 0,
         };
         assert!(!current(&daemon));
 
@@ -126,6 +143,9 @@ fn spawn_daemon() -> std::io::Result<()> {
     std::fs::create_dir_all(home())?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(home().join("daemon.log"))?;
     let mut cmd = std::process::Command::new(daemon_binary());
+    if dev() {
+        cmd.arg("--parent").arg(std::process::id().to_string());
+    }
     cmd.stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
     if let Some(appdir) = std::env::var_os("APPDIR") {
         undo_appimage_env(&mut cmd, &appdir.to_string_lossy());
@@ -133,7 +153,8 @@ fn spawn_daemon() -> std::io::Result<()> {
     #[cfg(unix)]
     unsafe {
         use std::os::unix::process::CommandExt;
-        // New session: the daemon must outlive this app (that is the whole point of detach).
+        // New session: the daemon must outlive this app (that is the whole point of detach). A dev
+        // one still stops with it: it watches for being orphaned (`--parent`).
         cmd.pre_exec(|| {
             libc::setsid();
             Ok(())
@@ -198,16 +219,18 @@ async fn daemon_info() -> Result<DaemonInfo, String> {
 
 fn find_or_start_daemon() -> Result<DaemonInfo, String> {
     if let Some(info) = read_discovery().filter(healthy) {
-        if current(&info) {
+        if reusable(&info) {
             return Ok(info);
         }
-        // Outdated daemon (app upgraded, or its binary rebuilt): stop it; layout is persisted, so nothing is lost but running shells.
+        // Outdated daemon (app upgraded, or its binary rebuilt), or in dev one this app didn't
+        // start: stop it; layout is persisted, so nothing is lost but running shells.
         #[cfg(unix)]
         unsafe {
             libc::kill(info.pid as i32, libc::SIGTERM);
         }
         let start = Instant::now();
-        while healthy(&info) && start.elapsed() < Duration::from_secs(3) {
+        // Its agents get up to 3 seconds each (in parallel) to stop before it does.
+        while healthy(&info) && start.elapsed() < Duration::from_secs(6) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -215,7 +238,7 @@ fn find_or_start_daemon() -> Result<DaemonInfo, String> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(8) {
         std::thread::sleep(Duration::from_millis(150));
-        if let Some(info) = read_discovery().filter(current).filter(healthy) {
+        if let Some(info) = read_discovery().filter(reusable).filter(healthy) {
             return Ok(info);
         }
     }

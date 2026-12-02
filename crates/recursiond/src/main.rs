@@ -60,6 +60,38 @@ struct Discovery {
     /// When it started (ms since epoch): the app replaces it if its binary was rebuilt since.
     #[serde(default)]
     started: u64,
+    /// Dev only: the app this daemon lives and dies with (`--parent <pid>`); 0 when it outlives
+    /// the app, as a release daemon does.
+    #[serde(default)]
+    parent: u32,
+}
+
+/// `--parent <pid>`: a dev app (debug build, or a RECURSION_HOME test profile) asks the daemon
+/// to stop with it, agents and all, instead of staying behind like a release one.
+fn parent_arg() -> Option<u32> {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if a == "--parent" {
+            return args.next()?.parse().ok();
+        }
+    }
+    None
+}
+
+/// Resolves once the process `parent` is no longer our parent (it exited; we were reparented).
+async fn parent_gone(parent: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pid) = parent {
+        loop {
+            if unsafe { libc::getppid() } as u32 != pid {
+                tracing::info!(pid, "app exited; stopping");
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    }
+    let _ = parent;
+    std::future::pending::<()>().await
 }
 
 struct App {
@@ -1399,6 +1431,7 @@ async fn existing_daemon() -> bool {
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
     std::fs::create_dir_all(home())?;
+    let parent = parent_arg();
     if existing_daemon().await {
         tracing::info!("recursiond already running");
         return Ok(());
@@ -1478,7 +1511,7 @@ async fn main() -> anyhow::Result<()> {
     let port: u16 = std::env::var("RECURSION_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let port = listener.local_addr()?.port();
-    let disc = Discovery { port, token, pid: std::process::id(), version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL, started: app.started };
+    let disc = Discovery { port, token, pid: std::process::id(), version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL, started: app.started, parent: parent.unwrap_or(0) };
     let disc_path = home().join("daemon.json");
     std::fs::write(&disc_path, serde_json::to_vec_pretty(&disc)?)?;
     #[cfg(unix)]
@@ -1510,10 +1543,10 @@ async fn main() -> anyhow::Result<()> {
             #[cfg(unix)]
             {
                 let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
-                tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+                tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {}, _ = parent_gone(parent) => {} }
             }
             #[cfg(not(unix))]
-            let _ = tokio::signal::ctrl_c().await;
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = parent_gone(parent) => {} }
             app.save_now();
             app.terms.kill_all();
             app.hub.shutdown().await;
