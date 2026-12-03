@@ -27,6 +27,9 @@ pub(super) struct Pending {
     pub draft: Option<Draft>,
     /// Why no draft came, once the writer gave up.
     pub error: Option<String>,
+    /// Which try the writer is on (0 before it starts), and since when the recap is being made.
+    pub tries: u32,
+    pub since: u64,
 }
 
 impl Hub {
@@ -54,8 +57,8 @@ impl Hub {
             return Err(tr!("recap.err.where"));
         }
         let writer = writer.filter(|w| self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == *w)));
-        self.rt(panel, |r| r.recap = Some(Pending { from, to: upto, writer: writer.clone(), compact, draft: None, error: None }));
-        self.emit(json!({ "t": "recap_pending", "panel": panel, "from": from, "to": upto, "writer": writer, "compact": compact }));
+        self.rt(panel, |r| r.recap = Some(Pending { from, to: upto, writer: writer.clone(), compact, draft: None, error: None, tries: 0, since: crate::workspace::now_ms() }));
+        self.emit(json!({ "t": "recap_pending", "panel": panel, "from": from, "to": upto, "writer": writer, "compact": compact, "since": crate::workspace::now_ms() }));
         Ok((from, upto))
     }
 
@@ -176,6 +179,11 @@ impl Hub {
         let mut fork: Option<String> = None;
         let mut last = String::new();
         for tryn in 1..=WRITE_TRIES {
+            self.rt(panel, |r| {
+                if let Some(p) = r.recap.as_mut().filter(|p| p.from == from && p.to == to) {
+                    p.tries = tryn as u32;
+                }
+            });
             self.emit(json!({ "t": "recap_writing", "panel": panel, "by": m.alias, "try": tryn }));
             let (text, sid) = match m.kind {
                 AgentKind::Claude => super::threads::claude_turn(&env, &self.accounts, &m, fork.as_deref(), &dir, &ask).await?,
@@ -206,12 +214,14 @@ impl Hub {
     /// may have missed while it was away.
     pub fn recap_resend(&self, panel: &str) {
         let Some(p) = self.rt(panel, |r| r.recap.clone()) else { return };
-        self.emit(json!({ "t": "recap_pending", "panel": panel, "from": p.from, "to": p.to, "writer": p.writer, "compact": p.compact }));
+        self.emit(json!({ "t": "recap_pending", "panel": panel, "from": p.from, "to": p.to, "writer": p.writer, "compact": p.compact, "since": p.since }));
+        let by = p.writer.as_deref().and_then(|w| self.alias_of(panel, w)).unwrap_or_default();
         if let Some(d) = &p.draft {
-            let by = p.writer.as_deref().and_then(|w| self.alias_of(panel, w)).unwrap_or_default();
             self.emit(json!({ "t": "recap_draft", "panel": panel, "from": p.from, "to": p.to, "by": by, "draft": d }));
         } else if let Some(e) = &p.error {
             self.emit(json!({ "t": "recap_error", "panel": panel, "error": e }));
+        } else if p.tries > 0 {
+            self.emit(json!({ "t": "recap_writing", "panel": panel, "by": by, "try": p.tries }));
         }
     }
 

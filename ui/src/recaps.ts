@@ -17,7 +17,7 @@ export type Recap = RecapDraft & { id: number; chat: string; chat_label: string;
 export type RecapRef = { id: number; project: string; from: number; to: number; title: string };
 
 /** The recap being made in a chat: its range, then who is writing it, then its draft (or why not). */
-export type Making = { from: number; to: number; compact: boolean; writing?: { by: string; try: number }; draft?: RecapDraft; by?: string; error?: string; hidden?: boolean };
+export type Making = { from: number; to: number; compact: boolean; since?: number; writing?: { by: string; try: number }; draft?: RecapDraft; by?: string; error?: string; hidden?: boolean };
 
 const making = new Map<string, Making>();
 const lists = new Map<string, Recap[]>();
@@ -34,7 +34,7 @@ export function onRecapEvent(m: { t: string; panel: string; [k: string]: unknown
   switch (m.t) {
     case "recap_pending":
       if (m.from == null) making.delete(m.panel);
-      else making.set(m.panel, { from: m.from as number, to: m.to as number, compact: !!m.compact });
+      else making.set(m.panel, { ...(now?.from === m.from && now?.to === m.to ? now : {}), from: m.from as number, to: m.to as number, compact: !!m.compact, since: m.since as number | undefined });
       break;
     case "recap_writing":
       if (now) making.set(m.panel, { ...now, writing: { by: m.by as string, try: m.try as number }, error: undefined });
