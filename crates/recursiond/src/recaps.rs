@@ -166,6 +166,8 @@ pub fn known_terms(project: &str) -> Vec<String> {
 /// where the next starts (a gap or an overlap goes to the earlier one), the first from `from`, the
 /// last to `to`. Chapters left empty by that are dropped.
 pub fn settle_chapters(d: &mut Draft, from: u64, to: u64) {
+    // One starting past the end can't be anywhere in it.
+    d.chapters.retain(|c| c.from <= to);
     d.chapters.sort_by_key(|c| c.from);
     d.chapters.dedup_by(|b, a| b.from == a.from);
     for i in 1..d.chapters.len() {
@@ -343,6 +345,9 @@ mod tests {
         let mut d = Draft { title: "t".into(), summary: "s".into(), chapters: vec![ch(596, 660), ch(3, 575), ch(661, 700)], glossary: vec![] };
         settle_chapters(&mut d, 1, 690);
         assert_eq!(d.chapters.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>(), vec![(1, 595), (596, 660), (661, 690)]);
+        let mut past = Draft { title: "t".into(), summary: "s".into(), chapters: vec![ch(1, 50), ch(800, 900)], glossary: vec![] };
+        settle_chapters(&mut past, 1, 690);
+        assert_eq!(past.chapters.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>(), vec![(1, 690)], "one past the end goes");
     }
 
     use super::*;

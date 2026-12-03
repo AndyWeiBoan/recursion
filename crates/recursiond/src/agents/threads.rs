@@ -256,7 +256,10 @@ pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Acco
         Start::Fork => {
             cmd.args(["--resume", m.cli_session_id.as_deref().ok_or("no conversation to fork")?, "--fork-session"]);
         }
-        Start::Fresh => {}
+        // A new conversation only reads what it is given: no tools to wander off with (and pay for).
+        Start::Fresh => {
+            cmd.args(["--tools", ""]);
+        }
     }
     if let Some(model) = &m.model {
         cmd.args(["--model", model]);
