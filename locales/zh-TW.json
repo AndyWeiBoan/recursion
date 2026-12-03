@@ -1101,7 +1101,7 @@
   "recap.empty": "還沒有回顧。在訊息上按右鍵「壓縮到這裡」，或按上面的按鈕，把告一段落的對話收成回顧。",
   "recap.noneFound": "沒有符合的回顧",
   "recap.searchList": "搜尋回顧：標題、摘要、章節、名詞",
-  "recap.bar": "前面有 {n} 段回顧（到 #{to}）",
+  "recap.bar": "#{from}–#{to} 已收進回顧（{n} 段）",
   "recap.barHint": "在產出抽屜的「回顧」分頁看",
   "recap.menu": "壓縮到這裡",
   "recap.menuHint": "把上一段回顧之後到這則為止收成回顧；agent 的記憶不動，只會收到通知",

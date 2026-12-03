@@ -1119,7 +1119,7 @@
   "recap.empty": "No recaps yet. Right-click a message and pick \"Put away up to here\", or use the button above, to put a finished stretch of the chat into a recap.",
   "recap.noneFound": "No recaps match",
   "recap.searchList": "Search recaps: titles, summaries, chapters, terms",
-  "recap.bar": "{n} recap(s) before this (up to #{to})",
+  "recap.bar": "#{from}–#{to} are put away in {n} recap(s)",
   "recap.barHint": "See them in the drawer's Recaps tab",
   "recap.menu": "Put away up to here",
   "recap.menuHint": "Put everything after the last recap up to this message into a recap; agents keep what they remember and are told",

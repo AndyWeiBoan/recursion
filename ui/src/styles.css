@@ -330,6 +330,8 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
    spinners, which move smoothly; the streaming caret blinks by the beat (beat.ts). On Linux each
    animation frame redraws the whole window, so nothing else moves for long. */
 
+.ws-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.ws-main > .ws-log-wrap { flex: 1; }
 .ws-log-wrap { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; }
 .to-latest { position: absolute; left: 50%; bottom: 12px; translate: -50% 0; z-index: 4; padding: 5px 14px; border-radius: 999px; background: var(--float); color: var(--fg); font-size: 12px; box-shadow: 0 6px 18px -4px color-mix(in srgb, #000 calc(73% * var(--shade)), transparent), 0 0 0 1px var(--line); white-space: nowrap; animation: to-latest-in .16s ease-out; }
 .to-latest:hover { background: var(--float-hover); }
@@ -1856,6 +1858,7 @@ body.page-hidden .brand { animation: none !important; }
 /* Recaps (#55): the line above a chat that has some, the dialog that makes one, its read-only
    view (chapters left, messages right) and the drawer's list. */
 .recap-bar { align-self: center; margin: 8px auto 0; display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border: 1px solid var(--line-mid); border-radius: 99px; color: var(--dim); font-size: 12px; background: var(--raised); }
+.recap-bar-open { color: var(--blue); }
 .recap-bar:hover { color: var(--fg); border-color: var(--line-strong); }
 .modal-scrim:has(.recap-make) { background: transparent; }
 .modal.recap-make { box-shadow: 0 14px 40px rgba(0,0,0,.4); }
