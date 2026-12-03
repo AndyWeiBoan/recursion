@@ -1165,7 +1165,9 @@ button.link { padding: 0; border: 0; background: none; color: var(--or); text-de
 .todo-bar.full > span { background: var(--ok); }
 .todo-listrow { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
 .todo-listrow:hover { background: var(--hover); }
-.todo-listrow.open { background: var(--hover); }
+/* the row's 5px gap would stay under a folded-away plan and vanish at the end of the slide: the
+   fold takes it back, so it slides from and to nothing */
+.todo-listrow > .collapse { margin-top: -5px; }
 .todo-fold { flex: none; display: grid; place-items: center; width: 14px; color: var(--dim); }
 .todo-openplan { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; color: var(--dim); }
 .todo-openplan:hover { background: var(--sel); color: var(--fg); }
