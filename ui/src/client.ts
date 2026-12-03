@@ -194,6 +194,9 @@ export async function connect() {
             return { ...w, members };
           });
           break;
+        case "ws_unqueued":
+          unqueuedListeners.get(m.panel)?.(m.msg as Msg);
+          break;
         case "ws_round":
           wsUpdate(m.panel, (w) => ({ ...w, round: { active: m.active, waiting: m.waiting } }));
           break;
@@ -682,6 +685,14 @@ export function useRoster(chatsKey: string): Record<string, Member[]> {
 // A chat's add-agent form or its settings, asked for from outside the chat (a panel's menu).
 type ChatAsk = "addAgent" | "settings";
 const chatListeners = new Map<string, (what: ChatAsk) => void>();
+// A queued message taken back: the chat's box takes it in again.
+const unqueuedListeners = new Map<string, (m: Msg) => void>();
+export function onUnqueued(panel: string, f: (m: Msg) => void) {
+  unqueuedListeners.set(panel, f);
+  return () => {
+    if (unqueuedListeners.get(panel) === f) unqueuedListeners.delete(panel);
+  };
+}
 export function onChatRequest(panel: string, f: (what: ChatAsk) => void) {
   chatListeners.set(panel, f);
   return () => {

@@ -21,7 +21,7 @@ import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
 import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
-import { accountName, isMac, onChatRequest, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace } from "./client";
+import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace } from "./client";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
 import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Poll, type Round, type Thread, type TurnUsage } from "./types";
@@ -1286,7 +1286,19 @@ const MessageView = memo(function MessageView({
               )}
             </div>
           )}
-          <div className="meta">{queued ? <span className="queued">{tr("queue.queued")}</span> : <>→ {to} · {time(m.ts)}</>}</div>
+          <div className="meta">
+            {queued ? (
+              <>
+                <span className="queued">{tr("queue.queued")}</span>
+                {/* Not sent yet: it can come back to the box to be changed or dropped. */}
+                <button className="unqueue" onClick={() => send({ t: "ws_unqueue", panel, msg: m.id })} title={tr("queue.unqueueHint")}>
+                  {tr("queue.unqueue")}
+                </button>
+              </>
+            ) : (
+              <>→ {to} · {time(m.ts)}</>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -1656,6 +1668,22 @@ function Composer({
       ref.current?.focus();
     });
   }, [panel, disabled]);
+  // A queued message taken back: in the box again, before what was being written, with what it
+  // carried (files, references, asks, Skill, the message it answered).
+  useEffect(
+    () =>
+      onUnqueued(panel, (m) => {
+        if (m.kind !== "text") return;
+        setText((t) => (t.trim() ? `${m.text}\n${t}` : m.text));
+        setFiles((f) => [...new Set([...(m.files ?? []), ...f])]);
+        setRefs((r) => [...(m.refs ?? []).filter((x) => !r.some((y) => sameRef(x, y))), ...r]);
+        setAsks((a) => [...new Set([...(m.asks ?? []), ...a])]);
+        if (m.skill) setSkill((s) => s ?? m.skill!);
+        if (m.reply_to && !replyId) setReplying(panel, m.reply_to.msg, m.reply_to.quote);
+        ref.current?.focus();
+      }),
+    [panel, replyId],
+  );
   const reply = replyId ? messages.find((m) => m.id === replyId) : undefined;
   // Rewind mode: the box holds the target's text; cancelling brings back the draft from before
   // the first Rewind, however many times the target changed since.

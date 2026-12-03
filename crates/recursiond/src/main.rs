@@ -284,6 +284,8 @@ enum In {
     /// Stop one agent's reply; the rest of the round goes on.
     WsStopAgent { panel: String, member: String },
     WsSendNow { panel: String },
+    /// Take back a human message still waiting in the queue, to the human's box.
+    WsUnqueue { panel: String, msg: String },
     /// `refresh`: ask the CLI again rather than answer from what was asked lately.
     ModelsList { kind: AgentKind, #[serde(default)] refresh: bool },
     DocOpen { panel: String, doc: String },
@@ -1271,6 +1273,11 @@ impl App {
             WsSendNow { panel } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 self.hub.send_now(&panel, cwd).await;
+                changed = false;
+            }
+            WsUnqueue { panel, msg } => {
+                let m = self.hub.unqueue(&panel, &msg).await?;
+                reply = Some(serde_json::json!({ "t": "ws_unqueued", "panel": panel, "msg": m }).to_string());
                 changed = false;
             }
         }

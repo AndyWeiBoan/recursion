@@ -186,6 +186,7 @@ export type Cmd =
   | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string }
   | { t: "files_list"; panel: string }
   | { t: "ws_skills"; panel: string }
+  | { t: "ws_unqueue"; panel: string; msg: string }
   | { t: "file_get"; panel: string; path: string }
   | { t: "file_open"; panel: string; path: string }
   | { t: "file_open_window"; panel: string; path: string }

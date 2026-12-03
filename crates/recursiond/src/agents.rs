@@ -1325,6 +1325,30 @@ impl Hub {
         });
     }
 
+    /// Takes back a human message still waiting in the queue: it leaves the chat and comes back
+    /// to the human's box. One that has gone out to the agents can't be taken back.
+    pub async fn unqueue(self: &Arc<Self>, panel: &str, msg: &str) -> Result<Message, String> {
+        let (found, cwd) = self.rt(panel, |r| {
+            let at = r.queue.iter().position(|b| b.msgs.iter().any(|(id, _)| id == msg));
+            if let Some(i) = at {
+                r.queue[i].msgs.retain(|(id, _)| id != msg);
+                // Nothing of its own left to send: the batch goes too.
+                if r.queue[i].msgs.is_empty() {
+                    r.queue.remove(i);
+                }
+            }
+            (at.is_some(), r.cwd.clone())
+        });
+        if !found {
+            return Err(tr!("queue.alreadySent"));
+        }
+        let m = self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.id == msg).cloned()).ok_or_else(|| tr!("queue.alreadySent"))?;
+        self.remove_msgs(panel, &[msg.to_string()]);
+        // What waited behind it may go now.
+        self.pump(panel, &cwd).await;
+        Ok(m)
+    }
+
     /// "Interrupt and send now": everything waiting goes out at once, taking its agents' locks
     /// by force. Only those agents are interrupted; the others keep answering.
     pub async fn send_now(self: &Arc<Self>, panel: &str, cwd: String) {
@@ -2632,5 +2656,24 @@ mod compact_tests {
         hub.compact_done(&panel, "a", Some((100_000, 20_000)), None).await;
         let m = hub.with_ws(&panel, |ws| ws.members[0].clone());
         assert_eq!((m.context_used, m.context_estimated), (30_000, true));
+    }
+}
+
+// A human message still waiting can come back to the box; one that has gone out can't.
+#[cfg(test)]
+mod unqueue_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_waiting_message_comes_back_once() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let m = hub.push_msg(&panel, msg("you", Body::Text { text: "hold on".into() }, false));
+        hub.rt(&panel, |r| r.queue.push(Batch { to: None, msgs: vec![(m.id.clone(), m.seq)], open: false }));
+        let back = hub.unqueue(&panel, &m.id).await.unwrap();
+        assert!(matches!(back.body, Body::Text { ref text } if text == "hold on"));
+        assert!(hub.with_ws(&panel, |ws| ws.messages.is_empty()), "it left the chat");
+        assert!(hub.rt(&panel, |r| r.queue.is_empty()), "and the queue");
+        assert!(hub.unqueue(&panel, &m.id).await.is_err(), "taken back only once");
     }
 }
