@@ -22,7 +22,7 @@ import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
 import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
-import { openRecap, recapOf, startRecap } from "./recaps";
+import { askRecap, openRecap, recapOf } from "./recaps";
 import { RecapDialog, RecapMakingBar, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
@@ -1275,10 +1275,10 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
       {!m.streaming && (
         <>
           <div className="menu-sep" />
-          <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuHint")} onClick={act(() => startRecap(panel, m.seq, false))}>
+          <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuHint")} onClick={act(() => askRecap(panel, m.seq, false))}>
             <Icon name="recap" size={14} /> {tr("recap.menu")}
           </button>
-          <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuCompactHint")} onClick={act(() => startRecap(panel, m.seq, true))}>
+          <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuCompactHint")} onClick={act(() => askRecap(panel, m.seq, true))}>
             <Icon name="recap" size={14} /> {tr("recap.menuCompact")}
           </button>
         </>

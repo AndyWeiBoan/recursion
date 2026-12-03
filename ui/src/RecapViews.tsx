@@ -6,7 +6,7 @@ import { useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import { QuoteButton } from "./refs";
-import { cancelRecap, closeRecap, commitRecap, hideRecap, openRecap, startRecap, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
+import { askRecap, cancelRecap, closeRecap, commitRecap, hideRecap, openRecap, startRecap, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
 import type { Member, Msg, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
 import { renderMarkdown } from "./WorkspaceView";
@@ -27,6 +27,33 @@ export function recapBlocked(ws: Workspace | null): string | null {
 
 /** The last message a recap can end at: finished, and after the last recap. */
 export const lastFinished = (ws: Workspace | null) => [...(ws?.messages ?? [])].reverse().find((m) => !m.streaming)?.seq;
+
+/** "Put away #a–#b?" with OK and Cancel, no scrim: on OK the draft is written in the background, its card in the Recaps tab. */
+function RecapAsk({ panel }: { panel: string }) {
+  const a = useAsking(panel);
+  const ws = useWorkspace(panel);
+  if (!a || !ws) return null;
+  const to = a.upto ?? lastFinished(ws);
+  const from = ws.messages[0]?.seq;
+  if (to === undefined || from === undefined) return null;
+  const n = ws.messages.filter((m) => m.seq >= from && m.seq <= to).length;
+  const ok = () => {
+    unask(panel);
+    startRecap(panel, to, a.compact);
+    openThreads(panel, { filter: "recap", msg: null });
+  };
+  return (
+    <div className="recap-ask" role="alertdialog" aria-label={tr("recap.ask", { from, to, n })} onKeyDown={(e) => e.key === "Escape" && unask(panel)}>
+      <p>{tr(a.compact ? "recap.askCompact" : "recap.ask", { from, to, n })}</p>
+      <div className="recap-actions">
+        <button onClick={() => unask(panel)}>{tr("common.cancel")}</button>
+        <button className="primary" autoFocus onClick={ok}>
+          {tr("common.ok")}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 /** Making a recap: who is writing it, then the draft to look over and change. */
 /** How long ago `since` was, in minutes and seconds; it ticks. */
@@ -98,8 +125,7 @@ export function RecapDialog({ panel }: { panel: string }) {
   const m = useMaking(panel);
   const [draft, setDraft] = useState<RecapDraft | null>(null);
   useEffect(() => setDraft(m?.draft ? structuredClone(m.draft) : null), [m?.draft]);
-  if (!m) return null;
-  if (m.hidden) return null;
+  if (!m || m.hidden) return <RecapAsk panel={panel} />;
   const n = draft ? [...draft.summary.trim()].length : 0;
   const ok = !!draft && draft.title.trim() !== "" && n > 0 && n <= SUMMARY_MAX && draft.chapters.every((c) => c.title.trim());
   const edit = (f: (d: RecapDraft) => void) => setDraft((d) => (d ? (f(d), { ...d }) : d));
@@ -338,7 +364,7 @@ export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; 
   return (
     <div className="recap-pane">
       {making?.hidden && <MakingCard panel={panel} m={making} />}
-      <button className="recap-make-all" disabled={!!blocked || upto === undefined} title={blocked ?? tr("recap.makeAllHint")} onClick={() => upto !== undefined && startRecap(panel, upto, false)}>
+      <button className="recap-make-all" disabled={!!blocked || upto === undefined} title={blocked ?? tr("recap.makeAllHint")} onClick={() => askRecap(panel, upto, false)}>
         <Icon name="recap" size={14} /> {tr("recap.makeAll")}
       </button>
       {!recaps ? (

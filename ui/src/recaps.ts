@@ -34,7 +34,8 @@ export function onRecapEvent(m: { t: string; panel: string; [k: string]: unknown
   switch (m.t) {
     case "recap_pending":
       if (m.from == null) making.delete(m.panel);
-      else making.set(m.panel, { ...(now?.from === m.from && now?.to === m.to ? now : {}), from: m.from as number, to: m.to as number, compact: !!m.compact, since: m.since as number | undefined });
+      // A new one is written in the background: its card shows in the Recaps tab, the dialog only for the draft.
+      else making.set(m.panel, { hidden: true, ...(now?.from === m.from && now?.to === m.to ? now : {}), from: m.from as number, to: m.to as number, compact: !!m.compact, since: m.since as number | undefined });
       break;
     case "recap_writing":
       if (now) making.set(m.panel, { ...now, writing: { by: m.by as string, try: m.try as number }, error: undefined });
@@ -56,6 +57,20 @@ export function onRecapEvent(m: { t: string; panel: string; [k: string]: unknown
   }
   changed();
   return true;
+}
+
+/** A recap asked for and not yet confirmed: up to which message (undefined: all so far), and with every agent or not. */
+const asking = new Map<string, { upto?: number; compact: boolean }>();
+export function askRecap(panel: string, upto: number | undefined, compact: boolean) {
+  asking.set(panel, { upto, compact });
+  changed();
+}
+export function unask(panel: string) {
+  asking.delete(panel);
+  changed();
+}
+export function useAsking(panel: string) {
+  return useSyncExternalStore(subscribe, () => asking.get(panel));
 }
 
 /** Put the chat away up to message `upto`: an agent drafts it, the human looks it over. */
