@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
-import { QuoteButton } from "./refs";
+import { QuoteButton, startRefDrag } from "./refs";
 import { askRecap, cancelRecap, closeRecap, commitRecap, hideRecap, openRecap, startRecap, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
 import type { Member, Msg, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
@@ -412,7 +412,7 @@ export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; 
         list.map((r) => {
           const mine = r.chat === panel;
           return (
-            <div key={r.id} className="recap-card">
+            <div key={r.id} className={`recap-card${mine ? " draggable" : ""}`} onPointerDown={(e) => mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), title: r.title } }, r.title)}>
               <div className="recap-card-head">
                 <Icon name="recap" size={14} />
                 <b>{r.title}</b>
