@@ -33,7 +33,8 @@ function score(path: string, q: string) {
 }
 
 /** The 📎 picker: search the project's files, Enter or click adds one. */
-export function FilePicker({ panel, onPick, onClose }: { panel: string; onPick: (path: string) => void; onClose: () => void }) {
+/** `onClose(true)`: closed with Esc, so the chat box takes the keyboard back. */
+export function FilePicker({ panel, onPick, onClose }: { panel: string; onPick: (path: string) => void; onClose: (escaped?: boolean) => void }) {
   // The system dialog takes the focus; don't close on that blur.
   const choosing = useRef(false);
   const fromComputer = async () => {
@@ -74,7 +75,7 @@ export function FilePicker({ panel, onPick, onClose }: { panel: string; onPick: 
           if (e.key === "ArrowDown") return e.preventDefault(), setSel((s) => Math.min(s + 1, shown.length - 1));
           if (e.key === "ArrowUp") return e.preventDefault(), setSel((s) => Math.max(s - 1, 0));
           if (e.key === "Enter" && shown[sel]) return e.preventDefault(), onPick(shown[sel]);
-          if (e.key === "Escape") return e.preventDefault(), e.stopPropagation(), onClose();
+          if (e.key === "Escape") return e.preventDefault(), e.stopPropagation(), onClose(true);
         }}
       />
       <div className="fp-list" ref={list} role="listbox">

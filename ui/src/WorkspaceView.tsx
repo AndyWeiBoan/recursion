@@ -1514,7 +1514,7 @@ function ToolGroup({ tools }: { tools: Msg[] }) {
 
 /** The Skill picker, like the 📎 one: search by name or description, one line each, Enter or click
  *  picks. Lists what this message's recipients have, and who among them has it when not all do. */
-function SkillPicker({ panel, to, picked, onPick, onClose }: { panel: string; to: Member[]; picked: string | null; onPick: (name: string) => void; onClose: () => void }) {
+function SkillPicker({ panel, to, picked, onPick, onClose }: { panel: string; to: Member[]; picked: string | null; onPick: (name: string) => void; onClose: (escaped?: boolean) => void }) {
   const skills = useChatSkills(panel, true);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
@@ -1551,13 +1551,13 @@ function SkillPicker({ panel, to, picked, onPick, onClose }: { panel: string; to
         placeholder={tr("skill.search")}
         spellCheck={false}
         onChange={(e) => setQ(e.target.value)}
-        onBlur={onClose}
+        onBlur={() => onClose()}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
           if (e.key === "ArrowDown") return e.preventDefault(), setSel((s) => Math.min(s + 1, shown.length - 1));
           if (e.key === "ArrowUp") return e.preventDefault(), setSel((s) => Math.max(s - 1, 0));
           if (e.key === "Enter" && shown[sel]) return e.preventDefault(), onPick(shown[sel].name);
-          if (e.key === "Escape") return e.preventDefault(), e.stopPropagation(), onClose();
+          if (e.key === "Escape") return e.preventDefault(), e.stopPropagation(), onClose(true);
         }}
       />
       <div className="fp-list" ref={list} role="listbox">
@@ -1919,7 +1919,7 @@ function Composer({
             setSkillPicking(false);
             ref.current?.focus();
           }}
-          onClose={() => setSkillPicking(false)}
+          onClose={(escaped) => (setSkillPicking(false), escaped && ref.current?.focus())}
         />
       )}
       {picking && (
@@ -1930,7 +1930,7 @@ function Composer({
             setPicking(false);
             ref.current?.focus();
           }}
-          onClose={() => setPicking(false)}
+          onClose={(escaped) => (setPicking(false), escaped && ref.current?.focus())}
         />
       )}
       {files.length + refs.length + asks.length > 0 || skill ? (
