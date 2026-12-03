@@ -1140,6 +1140,7 @@
   "recap.ask": "Put away #{from}–#{to} ({n} messages)? The draft is written in the background; you look it over when it's ready.",
   "recap.askCompact": "Put away #{from}–#{to} ({n} messages), and have every agent compact its memory afterwards? The draft is written in the background; you look it over when it's ready.",
   "recap.marksShort": "marks",
+  "recap.chaptersFound": "{n} of {all} chapters",
   "recap.make.writing": "{who} is writing the draft…",
   "recap.make.fixing": "{who} is fixing the draft (try {n})…",
   "recap.make.retry": "Write again",

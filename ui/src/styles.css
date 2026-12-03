@@ -1922,7 +1922,7 @@ body.page-hidden .brand { animation: none !important; }
 .rv-bar { display: flex; align-items: center; gap: 8px; padding: 14px 54px 10px 18px; border-bottom: 1px solid var(--line-mid); }
 .rv-where { font-weight: 600; font-size: 13px; flex: 1 1 120px; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rv-all { white-space: nowrap; font-size: 12px; color: var(--dim); padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line-mid); }
-.rv-bar input { width: 180px; min-width: 90px; flex-shrink: 1; background: var(--sunken); border: 1px solid var(--line-mid); border-radius: 7px; padding: 5px 8px; color: var(--fg); font: inherit; font-size: 12.5px; }
+.rv-search { width: 100%; box-sizing: border-box; margin: 8px 0 2px; background: var(--sunken); border: 1px solid var(--line-mid); border-radius: 7px; padding: 5px 8px; color: var(--fg); font: inherit; font-size: 12.5px; }
 .rv-list { flex: 1; min-height: 0; overflow: auto; padding: 12px 18px 24px; display: flex; flex-direction: column; gap: 10px; user-select: text; -webkit-user-select: text; }
 .rv-msg { padding: 8px 10px; border-radius: 10px; border: 1px solid transparent; }
 .rv-msg.you { background: var(--bubble); }

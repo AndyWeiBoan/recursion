@@ -295,6 +295,14 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
     const c = chapter === null ? null : r.chapters[chapter];
     return c ? msgs.filter((m) => m.seq >= c.from && m.seq <= c.to) : msgs;
   }, [msgs, r, chapter, query]);
+  // The chapters a search finds: in their own words, or holding a message it finds.
+  const hits = useMemo(() => {
+    if (!r) return [];
+    const q = query.trim().toLowerCase();
+    return r.chapters.flatMap((c, i) =>
+      !q || [c.title, c.desc, ...(c.marks ?? []).map((m) => m.text)].some((x) => x.toLowerCase().includes(q)) || shown.some((m) => m.seq >= c.from && m.seq <= c.to) ? [i] : [],
+    );
+  }, [r, query, shown]);
   if (!v) return null;
   const go = (i: number | null, seqs: number[] = []) => (setQuery(""), setChapter(i), setLit(seqs), right.current?.scrollTo({ top: 0 }));
   const term = (sources: string[]) => {
@@ -319,9 +327,10 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
                 {r.by && ` · @${r.by}`}
               </p>
               <p className="rv-summary">{r.summary}</p>
-              <div className="recap-section">{tr("recap.chapters", { n: r.chapters.length })}</div>
+              <input className="rv-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tr("recap.search")} spellCheck={false} />
+              <div className="recap-section">{query ? tr("recap.chaptersFound", { n: hits.length, all: r.chapters.length }) : tr("recap.chapters", { n: r.chapters.length })}</div>
               <ol className="rv-chapters">
-                {r.chapters.map((c, i) => (
+                {r.chapters.map((c, i) => !hits.includes(i) ? null : (
                   <li key={i} className={chapter === i && !query ? "on" : ""}>
                     <button onClick={() => go(i)}>
                       <span className="rv-num">{i + 1}</span>
@@ -367,7 +376,6 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
                     {tr("recap.showAll")}
                   </button>
                 )}
-                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tr("recap.search")} spellCheck={false} />
               </div>
               <div className="rv-list" ref={right}>
                 {!msgs ? <p className="dim">{tr("common.loading")}</p> : shown.length ? grouped(shown).map(({ m, more }) => <RecapMsg key={m.id} m={m} more={more} byId={byId} lit={lit} />) : <p className="dim">{tr("recap.none")}</p>}
