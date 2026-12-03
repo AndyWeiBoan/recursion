@@ -220,8 +220,20 @@ export function RecapDialog({ panel }: { panel: string }) {
   );
 }
 
-/** One message of a recap, read-only: who, when, and its words (a tool call or a card in a line). */
-function RecapMsg({ m, byId, lit }: { m: Msg; byId: Map<string, Member>; lit: boolean }) {
+/** The messages to show, with runs of one agent's tool calls under one heading; permission asks left out (their tool call shows). */
+function grouped(msgs: Msg[]) {
+  const out: { m: Msg; more: Msg[] }[] = [];
+  for (const m of msgs) {
+    if (m.kind === "permission") continue;
+    const last = out[out.length - 1];
+    if (m.kind === "tool" && last && last.m.kind === "tool" && last.m.from === m.from) last.more.push(m);
+    else out.push({ m, more: [] });
+  }
+  return out;
+}
+
+/** One message of a recap, read-only: who, when, and its words (a tool call or a card in a line); `more`, tool calls after it. */
+function RecapMsg({ m, more, byId, lit }: { m: Msg; more: Msg[]; byId: Map<string, Member>; lit: number[] }) {
   const head = (
     <div className="rv-head">
       <b>#{m.seq}</b> {who(m.from, byId)} <span className="dim">{clock(m.ts)}</span>
@@ -229,12 +241,23 @@ function RecapMsg({ m, byId, lit }: { m: Msg; byId: Map<string, Member>; lit: bo
   );
   let body: React.ReactNode = null;
   if (m.kind === "text") body = <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, {}, m.from === "you") }} />;
-  else if (m.kind === "tool") body = <div className="rv-tool dim">› {m.name} {m.summary}</div>;
+  else if (m.kind === "tool")
+    body = [m, ...more].map((t) => (
+      <div key={t.id} id={t === m ? undefined : `rv-${t.seq}`} className="rv-tool dim">
+        › {t.kind === "tool" && `${t.name} ${t.summary}`}
+      </div>
+    ));
   else if (m.kind === "doc") body = <div className="rv-tool"><Icon name="doc" size={12} /> {m.title}</div>;
   else if ("text" in m && typeof m.text === "string") body = <div className="rv-tool dim">{m.text}</div>;
   return (
-    <div className={`rv-msg${m.from === "you" ? " you" : ""}${lit ? " lit" : ""}`} id={`rv-${m.seq}`}>
-      {head}
+    <div className={`rv-msg${m.from === "you" ? " you" : ""}${[m, ...more].some((x) => lit.includes(x.seq)) ? " lit" : ""}`} id={`rv-${m.seq}`}>
+      {more.length ? (
+        <div className="rv-head">
+          <b>#{m.seq}–#{more[more.length - 1].seq}</b> {who(m.from, byId)} <span className="dim">{clock(m.ts)}</span>
+        </div>
+      ) : (
+        head
+      )}
       {body}
     </div>
   );
@@ -301,18 +324,24 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
                 {r.chapters.map((c, i) => (
                   <li key={i} className={chapter === i && !query ? "on" : ""}>
                     <button onClick={() => go(i)}>
+                      <span className="rv-num">{i + 1}</span>
                       <span className="rv-ctitle">{c.title}</span>
-                      <span className="dim rv-range">#{c.from}–#{c.to}</span>
-                      {c.desc && <span className="dim rv-cdesc">{c.desc}</span>}
+                      <span className="dim rv-cmeta">
+                        #{c.from}–#{c.to}
+                        {!!c.marks?.length && chapter !== i && ` · ${c.marks.length} ${tr("recap.marksShort")}`}
+                      </span>
                     </button>
-                    {!!c.marks?.length && (
-                      <span className="recap-marks">
-                        {c.marks.map((mk, j) => (
-                          <button key={j} className={`recap-mark ${mk.kind}`} onClick={() => go(i, [mk.at])} title={`#${mk.at}`}>
-                            {tr(mk.kind === "decision" ? "recap.decision" : "recap.todo")} {mk.text}
+                    {chapter === i && !query && (
+                      <div className="rv-cmore">
+                        {c.desc && <p className="rv-cdesc">{c.desc}</p>}
+                        {c.marks?.map((mk, j) => (
+                          <button key={j} className={`rv-mark ${mk.kind}`} onClick={() => go(i, [mk.at])}>
+                            <span className="rv-kind">{tr(mk.kind === "decision" ? "recap.decision" : "recap.todo")}</span>
+                            <span className="rv-mtext">{mk.text}</span>
+                            <span className="dim rv-at">#{mk.at}</span>
                           </button>
                         ))}
-                      </span>
+                      </div>
                     )}
                   </li>
                 ))}
@@ -341,7 +370,7 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
                 <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tr("recap.search")} spellCheck={false} />
               </div>
               <div className="rv-list" ref={right}>
-                {!msgs ? <p className="dim">{tr("common.loading")}</p> : shown.length ? shown.map((m) => <RecapMsg key={m.id} m={m} byId={byId} lit={lit.includes(m.seq)} />) : <p className="dim">{tr("recap.none")}</p>}
+                {!msgs ? <p className="dim">{tr("common.loading")}</p> : shown.length ? grouped(shown).map(({ m, more }) => <RecapMsg key={m.id} m={m} more={more} byId={byId} lit={lit} />) : <p className="dim">{tr("recap.none")}</p>}
               </div>
             </section>
           </div>
