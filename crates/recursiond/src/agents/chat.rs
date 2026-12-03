@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 const MAX_MSGS: usize = 100;
 /// A message's text is cut here, unless it is the only one asked for.
 const MAX_TEXT: usize = 2000;
-/// The most characters one call returns, all messages together.
+/// The most characters one call returns, all messages together (characters, not bytes: Chinese
+/// would otherwise stop at a third of it).
 const MAX_TOTAL: usize = 60_000;
 /// `around` reads this many on each side unless told otherwise.
 const RADIUS: u64 = 10;
@@ -55,9 +56,11 @@ impl Hub {
         // The range: by number, around one, or the latest.
         let (mut shown, more): (Vec<&Message>, Option<String>) = if let Some(at) = num("around") {
             let r = num("radius").unwrap_or(RADIUS);
-            (picked.into_iter().filter(|m| m.seq + r >= at && m.seq <= at + r).collect(), None)
+            let all: Vec<&Message> = picked.into_iter().filter(|m| m.seq.saturating_add(r) >= at && m.seq <= at.saturating_add(r)).collect();
+            let more = (all.len() > MAX_MSGS).then(|| format!("(more up to #{}: continue with from={})", at.saturating_add(r), all[MAX_MSGS].seq));
+            (all.into_iter().take(MAX_MSGS).collect(), more)
         } else if let Some(from) = num("from") {
-            let to = num("to").unwrap_or(from + MAX_MSGS as u64 - 1);
+            let to = num("to").unwrap_or(from.saturating_add(MAX_MSGS as u64 - 1));
             let all: Vec<&Message> = picked.into_iter().filter(|m| m.seq >= from && m.seq <= to).collect();
             let more = (all.len() > MAX_MSGS).then(|| format!("(more up to #{to}: continue with from={})", all[MAX_MSGS].seq));
             (all.into_iter().take(MAX_MSGS).collect(), more)
@@ -72,12 +75,22 @@ impl Hub {
         }
         let whole = shown.len() == 1;
         let mut out = String::new();
-        for m in &shown {
+        let mut used = 0;
+        for (i, m) in shown.iter().enumerate() {
             let line = describe(m, &names, whole);
-            if out.len() + line.len() > MAX_TOTAL {
-                out.push_str(&format!("(stopped at #{}: too much for one call; continue with from={})\n", m.seq, m.seq));
-                return Ok(out);
+            let n = line.chars().count();
+            if used + n > MAX_TOTAL {
+                if i > 0 {
+                    out.push_str(&format!("(stopped at #{}: too much for one call; continue with from={})\n", m.seq, m.seq));
+                    return Ok(out);
+                }
+                // One message bigger than a call: as much of it as fits, never nothing.
+                let kept: String = line.chars().take(MAX_TOTAL).collect();
+                out.push_str(&format!("{kept}… ({} more characters not shown)\n", n - MAX_TOTAL));
+                used = MAX_TOTAL;
+                continue;
             }
+            used += n;
             out.push_str(&line);
             out.push('\n');
         }
@@ -160,5 +173,14 @@ mod tests {
         assert_eq!(read(json!({"query": "nothing like it"})), "No messages match.");
         let page = read(json!({"from": 1, "to": 500}));
         assert_eq!(page.lines().count(), 42, "everything there is, up to 100");
+        assert_eq!(read(json!({"around": u64::MAX, "radius": u64::MAX})).lines().count(), 42, "huge numbers don't overflow");
+        assert_eq!(read(json!({"from": u64::MAX})), "No messages match.");
+
+        // One message bigger than a whole call still comes, cut; Chinese counts by characters.
+        let big = hub.push_msg(&panel, msg("you", Body::Text { text: "字".repeat(MAX_TOTAL + 500) }, false));
+        let r = read(json!({"around": big.seq, "radius": 0}));
+        assert!(r.starts_with(&format!("#{} human: 字", big.seq)) && r.ends_with("more characters not shown)"), "{}", &r[..80]);
+        let zh: Vec<_> = (0..30).map(|_| hub.push_msg(&panel, msg("a", Body::Text { text: "長".repeat(1900) }, false)).seq).collect();
+        assert_eq!(read(json!({"from": zh[0]})).lines().count(), 30, "30 × 1,900 characters fit in 60,000 characters");
     }
 }
