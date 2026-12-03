@@ -175,7 +175,12 @@ export function renderMarkdown(text: string, mentions: Record<string, string>, b
 
 function renderUncached(text: string, mentions: Record<string, string>, breaks: boolean, quotes: boolean): string {
   // A quote's `> ↩#12 @who` line, outside code: a link to message 12 (the log's click handler goes there).
-  if (quotes) text = outsideCode(text, (t) => t.replace(/^(\s*>\s*)↩#(\d+)([^\n]*)$/gm, (_, q, n, rest) => `${q}[↩ #${n}${rest.replace(/[[\]]/g, "")}](#msg-${n})`));
+  // And a quote ends at the first line that isn't one: the answer typed right under it is not
+  // part of it (Markdown would carry the quote on until an empty line).
+  if (quotes)
+    text = outsideCode(text, (t) =>
+      t.replace(/^(\s*>\s*)↩#(\d+)([^\n]*)$/gm, (_, q, n, rest) => `${q}[↩ #${n}${rest.replace(/[[\]]/g, "")}](#msg-${n})`).replace(/^(\s*>.*)\n(?=[ \t]*[^\s>])/gm, "$1\n\n"),
+    );
   let html = DOMPurify.sanitize(marked.parse(text, { async: false, breaks }) as string);
   if (quotes) html = html.replace(/<a href="#msg-(\d+)">/g, '<a class="quote-src" href="#msg-$1">');
   // Every code block gets a copy button (handled by the click listener below).
@@ -1740,8 +1745,8 @@ function Composer({
       }),
     [panel],
   );
-  // A quote from the menus: written in at the caret on a line of its own, an empty line after it
-  // for the answer, the caret there.
+  // A quote from the menus: written in at the caret on lines of its own, the caret on the line
+  // right under it for the answer.
   useEffect(
     () =>
       takeQuotes(panel, ({ msg, quote }) => {
@@ -1751,7 +1756,7 @@ function Composer({
           const at = Math.min(caretAt.current, t.length);
           const before = t.slice(0, at), after = t.slice(at);
           const lead = !before || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
-          const block = lead + quoteBlock(m, quote, byIdRef.current) + "\n\n";
+          const block = lead + quoteBlock(m, quote, byIdRef.current) + "\n";
           const pos = before.length + block.length;
           caretAt.current = pos;
           requestAnimationFrame(() => {
