@@ -286,7 +286,7 @@ fn mid() -> String {
 }
 
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
-    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, files: vec![], refs: vec![], asks: vec![], skill: None, usage: None, body }
+    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, usage: None, body }
 }
 
 impl Hub {
@@ -1258,9 +1258,34 @@ impl Hub {
         if members.is_empty() {
             return Err(tr!("err.noAgents"));
         }
-        let targeted = mentions(&text, &members, None);
+        // What it quotes (`> ↩#12` blocks): each one answered in turn.
+        let replies: Vec<crate::workspace::ReplyRef> = self.with_ws(panel, |ws| {
+            crate::workspace::quote_blocks(&text)
+                .into_iter()
+                .filter_map(|(seq, quote)| {
+                    let x = ws.messages.iter().find(|x| x.seq == seq)?;
+                    let quote: String = quote.chars().take(crate::workspace::REPLY_QUOTE).collect();
+                    let text = match &x.body {
+                        Body::Text { text } => text.chars().take(crate::workspace::REPLY_EXCERPT).collect(),
+                        Body::Doc { doc, title, .. } => format!("[document \"{title}\", id {doc}]").chars().take(crate::workspace::REPLY_EXCERPT).collect(),
+                        _ => return None,
+                    };
+                    Some(crate::workspace::ReplyRef { msg: x.id.clone(), from: x.from.clone(), text, quote })
+                })
+                .collect()
+        });
+        // Named with @ (outside the quotes), or else whoever wrote what it quotes, or else everyone.
+        let mut targeted = mentions(&crate::workspace::without_quotes(&text), &members, None);
+        if targeted.is_empty() {
+            for r in &replies {
+                if members.iter().any(|x| x.id == r.from) && !targeted.contains(&r.from) {
+                    targeted.push(r.from.clone());
+                }
+            }
+        }
         let all = targeted.is_empty() || targeted.len() == members.len();
         let mut m = msg("you", Body::Text { text }, false);
+        m.replies = replies;
         m.to = if all { vec![] } else { targeted.clone() };
         m.files = files;
         m.refs = refs;
@@ -1708,6 +1733,19 @@ impl Hub {
             // What a message answers, for its header: `, replying to @x's message #12: "…"`, or
             // with a part of it selected, that part exactly.
             let re = |x: &Message| {
+                if !x.replies.is_empty() {
+                    // Several quoted: the text itself carries each quote, as a `> ↩#12` block.
+                    let each: Vec<String> = x
+                        .replies
+                        .iter()
+                        .map(|r| {
+                            let num = ws.messages.iter().find(|m| m.id == r.msg).map(|m| format!("#{}", m.seq)).unwrap_or_else(|| "a message".into());
+                            let who = if r.from == "you" { "the human".to_string() } else { format!("@{}", names.get(&r.from).cloned().unwrap_or_else(|| "agent".into())) };
+                            if r.text.starts_with("[document ") { format!("{num} ({who}'s {})", r.text) } else { format!("{num} ({who})") }
+                        })
+                        .collect();
+                    return format!(", answering {} part by part (each `> ↩#N` block quotes message N; the answer follows it)", each.join(", "));
+                }
                 x.reply_to.as_ref().map(|r| {
                     let who = if r.from == "you" { "the human's message".to_string() } else if r.from == x.from { "their own earlier message".to_string() } else { format!("@{}'s message", names.get(&r.from).cloned().unwrap_or_else(|| "agent".into())) };
                     let num = ws.messages.iter().find(|m| m.id == r.msg).map(|m| format!(" #{}", m.seq)).unwrap_or_default();
@@ -2675,5 +2713,32 @@ mod unqueue_tests {
         assert!(hub.with_ws(&panel, |ws| ws.messages.is_empty()), "it left the chat");
         assert!(hub.rt(&panel, |r| r.queue.is_empty()), "and the queue");
         assert!(hub.unqueue(&panel, &m.id).await.is_err(), "taken back only once");
+    }
+}
+
+// Several quotes in one message: each one recorded, and with no @ it goes to whoever wrote them.
+#[cfg(test)]
+mod quote_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn quotes_are_recorded_and_choose_who_hears_it() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        for (id, alias) in [("a", "claude"), ("b", "codex"), ("c", "opus")] {
+            let member: Member = serde_json::from_value(json!({"id":id,"alias":alias,"kind":"claude"})).unwrap();
+            hub.with_ws(&panel, |ws| ws.members.push(member));
+        }
+        let one = hub.push_msg(&panel, msg("a", Body::Text { text: "壓縮聊天的做法".into() }, false));
+        let two = hub.push_msg(&panel, msg("b", Body::Text { text: "輸入框可以排版".into() }, false));
+        let text = format!("> ↩#{} @claude\n> 壓縮\n\n先手動。\n\n> ↩#{} @codex\n> 排版\n\n用純文字。", one.seq, two.seq);
+        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None).await.unwrap();
+        let sent = hub.with_ws(&panel, |ws| ws.messages.last().cloned().unwrap());
+        assert_eq!(sent.replies.iter().map(|r| (r.msg.as_str(), r.quote.as_str())).collect::<Vec<_>>(), vec![(one.id.as_str(), "壓縮"), (two.id.as_str(), "排版")]);
+        assert_eq!(sent.to, vec!["a", "b"], "the authors of the quotes, not @opus");
+        assert!(sent.reply_to.is_none());
+        let text = format!("> ↩#{} @claude\n> 壓縮\n\n@opus 你覺得呢", one.seq);
+        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None).await.unwrap();
+        assert_eq!(hub.with_ws(&panel, |ws| ws.messages.last().unwrap().to.clone()), vec!["c"], "an @ outside the quotes decides");
     }
 }

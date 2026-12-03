@@ -218,6 +218,10 @@ pub struct Message {
     /// The message the human was answering (their "回覆").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<ReplyRef>,
+    /// The messages the human quoted in the text (`> ↩#12` blocks), in order: one message
+    /// answering several.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<ReplyRef>,
     /// Project files the human attached (paths relative to the session's folder).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
@@ -1151,7 +1155,7 @@ mod tests {
 
     #[test]
     fn message_roundtrip_flattens_body() {
-        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, files: vec![], refs: vec![], asks: vec![], skill: None, usage: None, body: Body::Text { text: "hi".into() } };
+        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, usage: None, body: Body::Text { text: "hi".into() } };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["kind"], "text");
         assert_eq!(v["text"], "hi");
@@ -1183,6 +1187,33 @@ fn strip_code(text: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// The quotes a human's message answers part by part: each `> ↩#12 …` line (the number of the
+/// message quoted; the rest of the line is who or what it is) and the quoted lines under it.
+pub fn quote_blocks(text: &str) -> Vec<(u64, String)> {
+    let mut out = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(num) = line.trim_start().strip_prefix('>').map(str::trim_start).and_then(|r| r.strip_prefix("↩#")) else { continue };
+        let digits: String = num.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let Ok(seq) = digits.parse::<u64>() else { continue };
+        let mut quote = Vec::new();
+        while let Some(q) = lines.peek().and_then(|l| l.trim_start().strip_prefix('>')) {
+            if q.trim_start().starts_with("↩#") {
+                break;
+            }
+            quote.push(q.strip_prefix(' ').unwrap_or(q).to_string());
+            lines.next();
+        }
+        out.push((seq, quote.join("\n").trim().to_string()));
+    }
+    out
+}
+
+/// The text without its quoted lines: an @name inside a quote is not the human calling them.
+pub fn without_quotes(text: &str) -> String {
+    text.lines().filter(|l| !l.trim_start().starts_with('>')).collect::<Vec<_>>().join("\n")
 }
 
 /// Member ids mentioned with @alias (case-insensitive). `@all` / `@全部` mean everyone.
@@ -1233,6 +1264,17 @@ mod mention_tests {
         assert_eq!(mentions("mail me at x@claude.com", &ms, None), Vec::<String>::new());
         assert_eq!(mentions("@all go", &ms, Some("a")), vec!["b"]);
         assert_eq!(mentions("@全部 開始", &ms, None), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn quote_blocks_are_read_in_order_and_their_names_are_not_mentions() {
+        let text = "> ↩#12 @claude\n> 怎麼壓縮聊天\n> 第二行\n\n先做手動的。\n\n> ↩#30 文件「計畫」\n> 拖曳\n試過了\n> just a quote, @opus\n";
+        assert_eq!(quote_blocks(text), vec![(12, "怎麼壓縮聊天\n第二行".to_string()), (30, "拖曳".to_string())]);
+        assert_eq!(quote_blocks("> ↩#7\n\nwhole message"), vec![(7, String::new())]);
+        assert_eq!(quote_blocks("no ↩#5 here\n> ↩#x"), vec![]);
+        let ms = vec![m("a", "claude"), m("b", "Opus")];
+        assert_eq!(mentions(&without_quotes(text), &ms, None), Vec::<String>::new());
+        assert_eq!(mentions(&without_quotes("> ↩#12 @claude\n> hi\n@opus 你看"), &ms, None), vec!["b"]);
     }
 
     #[test]

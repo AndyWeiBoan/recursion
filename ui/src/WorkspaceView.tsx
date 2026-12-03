@@ -172,7 +172,10 @@ export function renderMarkdown(text: string, mentions: Record<string, string>, b
 }
 
 function renderUncached(text: string, mentions: Record<string, string>, breaks: boolean): string {
+  // A quote's `> ↩#12 @who` line: a link to message 12 (the log's click handler goes there).
+  text = text.replace(/^(\s*>\s*)↩#(\d+)([^\n]*)$/gm, (_, q, n, rest) => `${q}[↩ #${n}${rest.replace(/[[\]]/g, "")}](#msg-${n})`);
   let html = DOMPurify.sanitize(marked.parse(text, { async: false, breaks }) as string);
+  html = html.replace(/<a href="#msg-(\d+)">/g, '<a class="quote-src" href="#msg-$1">');
   // Every code block gets a copy button (handled by the click listener below).
   html = html.replace(/<pre>/g, `<div class="code-wrap"><button class="code-copy" type="button" title="${tr("code.copy")}">${tr("code.copy")}</button><pre>`).replace(/<\/pre>/g, "</pre></div>");
   if (Object.keys(mentions).length) {
@@ -793,29 +796,45 @@ function useIsDiagram(doc: string | null) {
   return !!doc && !!state?.sessions.some((s) => s.docs?.some((d) => d.id === doc && d.kind === "diagram"));
 }
 
-// The message each chat's composer is replying to, and the part of it selected (empty: all of
-// it). Outside React: the menu sets it, the composer shows it.
-type Replying = { msg: string; quote: string };
-let replying: Record<string, Replying | null> = {};
-const replySubs = new Set<() => void>();
-function setReplying(panel: string, msg: string | null, quote = "") {
-  replying = { ...replying, [panel]: msg ? { msg, quote } : null };
-  replySubs.forEach((f) => f());
+// Quotes on their way into a chat's box (from the menus, or a document's page), the selected
+// part or the whole message: the composer writes each one in at its caret, so one message can
+// answer several. Outside React: the menus give them, the composer takes them.
+type QuoteAsk = { msg: string; quote: string };
+const quoteTakers = new Map<string, (q: QuoteAsk) => void>();
+const quoteWaiting = new Map<string, QuoteAsk[]>();
+function quoteInBox(panel: string, msg: string, quote = "") {
+  const take = quoteTakers.get(panel);
+  if (take) take({ msg, quote });
+  else quoteWaiting.set(panel, [...(quoteWaiting.get(panel) ?? []), { msg, quote }]);
 }
-/** Answer a part of a chat's document (picked in its page): a reply to the document's card in
- *  that chat, with the part quoted. False when the chat has no card for it. */
+function takeQuotes(panel: string, take: (q: QuoteAsk) => void) {
+  quoteTakers.set(panel, take);
+  for (const q of quoteWaiting.get(panel) ?? []) take(q);
+  quoteWaiting.delete(panel);
+  return () => {
+    if (quoteTakers.get(panel) === take) quoteTakers.delete(panel);
+  };
+}
+/** Answer a part of a chat's document (picked in its page): the part quoted in that chat's box,
+ *  under the document's card. False when the chat has no card for it. */
 export function replyToDocPart(panel: string, messages: Msg[], doc: string, quote: string) {
   const card = [...messages].reverse().find((m) => m.kind === "doc" && m.doc === doc);
   if (!card) return false;
-  setReplying(panel, card.id, quote);
+  quoteInBox(panel, card.id, quote);
   return true;
 }
-function useReplying(panel: string) {
-  return useSyncExternalStore(
-    (f) => (replySubs.add(f), () => replySubs.delete(f)),
-    () => replying[panel] ?? null,
-  );
+/** A message quoted in the box, as Markdown: `> ↩#12 @who` (the daemon reads the number), then
+ *  the words quoted, or the start of the message when none were picked. */
+function quoteBlock(m: Msg, quote: string, byId: Map<string, Member>): string {
+  const head = m.kind === "doc" ? `↩#${m.seq} ${tr("quote.doc", { title: m.title })}` : `↩#${m.seq} ${authorName(m.from, byId)}`;
+  const words = quote.slice(0, 2000) || (m.kind === "text" ? clip(excerpt(m.text), 160) : "");
+  return [head, ...(words ? words.split("\n") : [])].map((l) => (l.trim() ? `> ${l}` : ">")).join("\n");
 }
+/** A draft without its quoted lines: an @name in a quote is not the human calling them. */
+const withoutQuotes = (text: string) => text.split("\n").filter((l) => !/^\s*>/.test(l)).join("\n");
+const clip = (t: string, n: number) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
+/** The messages a draft quotes (its `> ↩#12` lines), by number. */
+const quotedSeqs = (text: string) => [...text.matchAll(/^\s*>\s*↩#(\d+)/gm)].map((x) => Number(x[1]));
 
 // Rewind mode: the human's message the chat will start again from, per chat. Nothing is deleted
 // until the new text is sent.
@@ -985,6 +1004,20 @@ function Transcript({
     document.addEventListener("selectionchange", onChange);
     return () => document.removeEventListener("selectionchange", onChange);
   }, []);
+  // R with words picked in a reply: quote them in the box (a key away from picking the next part).
+  useEffect(() => {
+    if (!pick) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target instanceof Element ? e.target : null;
+      if (e.key.toLowerCase() !== "r" || e.metaKey || e.ctrlKey || e.altKey || t?.closest("input, textarea, [contenteditable]")) return;
+      e.preventDefault();
+      quoteInBox(panel, pick.msg, pick.quote);
+      window.getSelection()?.removeAllRanges();
+      setPick(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pick, panel]);
 
   const view = (m: Msg, i: number) => {
     const turn = turns.get(m.id);
@@ -1048,6 +1081,13 @@ function Transcript({
       }}
       onClick={(e) => {
         const a = (e.target as HTMLElement).closest("a");
+        const n = /^#msg-(\d+)$/.exec(a?.getAttribute("href") ?? "")?.[1];
+        if (n) {
+          e.preventDefault();
+          const to = messages.find((x) => x.seq === Number(n));
+          if (to) showInChat(to.id);
+          return;
+        }
         if (a?.href) {
           e.preventDefault();
           openExternal(a.href);
@@ -1085,12 +1125,12 @@ function Transcript({
             <button
               role="menuitem"
               onClick={() => {
-                setReplying(panel, pick.msg, pick.quote);
+                quoteInBox(panel, pick.msg, pick.quote);
                 window.getSelection()?.removeAllRanges();
                 setPick(null);
               }}
             >
-              <Icon name="reply" size={14} /> {tr("menu.replyThis")}
+              <Icon name="reply" size={14} /> {tr("menu.replyThis")} <kbd>R</kbd>
             </button>
             <button
               role="menuitem"
@@ -1158,11 +1198,11 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
       }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <button role="menuitem" onClick={act(() => setReplying(panel, m.id))}>
+      <button role="menuitem" onClick={act(() => quoteInBox(panel, m.id))}>
         <Icon name="reply" size={14} /> {tr("menu.reply")}
       </button>
       {menu.quote && (
-        <button role="menuitem" onClick={act(() => (setReplying(panel, m.id, menu.quote), window.getSelection()?.removeAllRanges()))}>
+        <button role="menuitem" onClick={act(() => (quoteInBox(panel, m.id, menu.quote), window.getSelection()?.removeAllRanges()))}>
           <Icon name="reply" size={14} /> {tr("menu.replySelection")}
         </button>
       )}
@@ -1629,10 +1669,18 @@ function Composer({
     });
   const [sel, setSel] = useState(0);
   const [caret, setCaret] = useState(0);
+  // Where the caret was last in the box: picking words in the chat moves the page's selection
+  // away from it, and a quote still goes where the human left off.
+  const caretAt = useRef(0);
+  caretAt.current = caret;
   const [menuOff, setMenuOff] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  const replying = useReplying(panel);
-  const replyId = replying?.msg ?? null;
+  // Every message in it, for the quotes written into the box (who wrote what, by number).
+  const byIdRef = useRef(new Map<string, Member>());
+  byIdRef.current = new Map(members.map((x) => [x.id, x]));
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const [big, setBig] = useState(false);
   const [polling, setPolling] = useState(false);
   // Project files this message references (📎), and whether the picker is open.
   const [files, setFilesNow] = useState<string[]>(() => drafts.get(panel)?.files ?? []);
@@ -1679,12 +1727,36 @@ function Composer({
         setRefs((r) => [...(m.refs ?? []).filter((x) => !r.some((y) => sameRef(x, y))), ...r]);
         setAsks((a) => [...new Set([...(m.asks ?? []), ...a])]);
         if (m.skill) setSkill((s) => s ?? m.skill!);
-        if (m.reply_to && !replyId) setReplying(panel, m.reply_to.msg, m.reply_to.quote);
         ref.current?.focus();
       }),
-    [panel, replyId],
+    [panel],
   );
-  const reply = replyId ? messages.find((m) => m.id === replyId) : undefined;
+  // A quote from the menus: written in at the caret on a line of its own, an empty line after it
+  // for the answer, the caret there.
+  useEffect(
+    () =>
+      takeQuotes(panel, ({ msg, quote }) => {
+        const m = messagesRef.current.find((x) => x.id === msg);
+        if (!m || (m.kind !== "text" && m.kind !== "doc")) return;
+        setText((t) => {
+          const at = Math.min(caretAt.current, t.length);
+          const before = t.slice(0, at), after = t.slice(at);
+          const lead = !before || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+          const block = lead + quoteBlock(m, quote, byIdRef.current) + "\n\n";
+          const pos = before.length + block.length;
+          caretAt.current = pos;
+          requestAnimationFrame(() => {
+            const box = ref.current;
+            if (!box) return;
+            box.focus();
+            box.setSelectionRange(pos, pos);
+            setCaret(pos);
+          });
+          return before + block + after;
+        });
+      }),
+    [panel],
+  );
   // Rewind mode: the box holds the target's text; cancelling brings back the draft from before
   // the first Rewind, however many times the target changed since.
   const rewindId = useRewinding(panel);
@@ -1717,7 +1789,6 @@ function Composer({
     if (!m || m.kind !== "text") return;
     if (!shownRewind.current) draft.current = { text, files, refs };
     shownRewind.current = rewindId;
-    setReplying(panel, null);
     setHist(null);
     setFiles(m.files ?? []);
     setRefs(m.refs ?? []);
@@ -1749,8 +1820,8 @@ function Composer({
     });
   };
   useEffect(() => {
-    if ((focused || replyId) && !disabled) ref.current?.focus();
-  }, [focused, disabled, replyId]);
+    if (focused && !disabled) ref.current?.focus();
+  }, [focused, disabled]);
   // The box grows with the text (up to 200px). Dragging its top edge sets a height of its own
   // instead; double-clicking the edge goes back to growing.
   const AUTO = 200;
@@ -1760,10 +1831,12 @@ function Composer({
     const el = ref.current;
     if (!el) return;
     el.style.height = "auto";
-    const h = fixed ? tall.width : Math.min(el.scrollHeight + 2, AUTO);
+    // Quoting several messages wants room: up to half the window then. ⤢ makes it that tall.
+    const most = quotedSeqs(text).length ? Math.max(AUTO, window.innerHeight * 0.5) : AUTO;
+    const h = big ? Math.round(window.innerHeight * 0.55) : fixed ? tall.width : Math.min(el.scrollHeight + 2, most);
     el.style.height = h + "px";
     el.style.overflowY = el.scrollHeight > h ? "auto" : "hidden";
-  }, [text, tall.width, fixed]);
+  }, [text, tall.width, fixed, big]);
 
   // @mention autocomplete for the word under the caret.
   const token = /(^|\s)@([\w\-一-鿿]*)$/.exec(text.slice(0, caret));
@@ -1806,9 +1879,9 @@ function Composer({
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
       leaveRewind(false);
-    } else send({ t: "ws_send", panel, text, reply_to: reply?.id, reply_quote: reply && replying?.quote ? replying.quote : undefined, files, refs, asks, skill: skill ?? undefined });
-    setReplying(panel, null);
+    } else send({ t: "ws_send", panel, text, files, refs, asks, skill: skill ?? undefined });
     setText("");
+    setBig(false);
     setHist(null);
     setFiles([]);
     setRefs([]);
@@ -1820,9 +1893,11 @@ function Composer({
   // Who this would go to (as the daemon reads @mentions: none, or @all, means everyone) and
   // whose account needs logging in again: they would be skipped.
   const accounts = useAccounts();
-  const named = [...text.replace(/```[\s\S]*?```|`[^`]*`/g, "").matchAll(/(?:^|[^\p{L}\p{N}])@([\p{L}\p{N}_.-]+)/gu)].map((x) => x[1].replace(/\.+$/, "").toLowerCase());
-  const everyone = !named.length || named.some((n) => n === "all" || n === "全部" || n === "所有人");
-  const to = members.filter((m) => everyone || named.includes(m.alias.toLowerCase()));
+  const named = [...withoutQuotes(text).replace(/```[\s\S]*?```|`[^`]*`/g, "").matchAll(/(?:^|[^\p{L}\p{N}])@([\p{L}\p{N}_.-]+)/gu)].map((x) => x[1].replace(/\.+$/, "").toLowerCase());
+  // With no @, a draft that quotes goes to whoever wrote what it quotes (as the daemon decides).
+  const quotedAuthors = named.length ? [] : [...new Set(quotedSeqs(text).map((n) => messages.find((x) => x.seq === n)?.from))].filter((id): id is string => !!id && members.some((x) => x.id === id));
+  const everyone = !quotedAuthors.length && (!named.length || named.some((n) => n === "all" || n === "全部" || n === "所有人"));
+  const to = members.filter((m) => everyone || named.includes(m.alias.toLowerCase()) || quotedAuthors.includes(m.id));
   const skipped = to.filter((m) => expiredAccount(m, accounts));
   return (
     <div className="ws-input">
@@ -1854,26 +1929,9 @@ function Composer({
           </button>
         </div>
       )}
-      {reply && (reply.kind === "text" || reply.kind === "doc") && (
-        <div className="reply-bar">
-          <button className="reply-ref" onClick={() => showInChat(reply.id)} title={tr("reply.jump")}>
-            <span className="reply-who"><Icon name="reply" size={13} /> {tr("reply.to")} {authorName(reply.from, new Map(members.map((x) => [x.id, x])))}</span>
-            <span className="reply-text">
-              {reply.kind === "doc" ? (
-                <>
-                  <Icon name="doc" size={12} /> {reply.title}
-                  {replying?.quote && <q>{excerpt(replying.quote)}</q>}
-                </>
-              ) : replying?.quote ? (
-                <q>{excerpt(replying.quote)}</q>
-              ) : (
-                excerpt(reply.text)
-              )}
-            </span>
-          </button>
-          <button className="reply-x" onClick={() => setReplying(panel, null)} aria-label={tr("reply.cancel")} title={tr("reply.cancel") + "（Esc）"}>
-            <Icon name="close" />
-          </button>
+      {quotedAuthors.length > 0 && quotedAuthors.length < members.length && (
+        <div className="quote-to" title={tr("quote.toHint")}>
+          → {quotedAuthors.map((id) => "@" + (members.find((x) => x.id === id)?.alias ?? "?")).join(" ")}
         </div>
       )}
       {showMenu && (
@@ -1920,6 +1978,9 @@ function Composer({
         </button>
         <button className={`cmp-tool${skillPicking || skill ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setSkillPicking((v) => !v), setPicking(false))} disabled={disabled} title={tr("skill.button")} aria-label={tr("skill.button")} aria-expanded={skillPicking}>
           <Icon name="skill" />
+        </button>
+        <button className={`cmp-tool cmp-big${big ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setBig((v) => !v), ref.current?.focus())} title={tr(big ? "composer.small" : "composer.big")} aria-label={tr(big ? "composer.small" : "composer.big")} aria-pressed={big}>
+          <Icon name={big ? "zoomOut" : "zoomIn"} />
         </button>
         {asking && (
           <FloatMenu anchor={asking} onClose={() => setAsking(null)}>
@@ -2050,9 +2111,6 @@ function Composer({
           } else if (e.key === "Escape" && rewindId) {
             e.preventDefault();
             leaveRewind(true);
-          } else if (e.key === "Escape" && reply) {
-            e.preventDefault();
-            setReplying(panel, null);
           } else if (e.key === "Escape" && busy) {
             e.preventDefault();
             send({ t: "ws_stop", panel });
