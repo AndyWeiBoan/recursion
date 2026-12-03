@@ -14,9 +14,12 @@ import type { Member, PlanKind, Todo, TodoList } from "./types";
 import { Icon, type IconName } from "./icons";
 import { Avatar } from "./WorkspaceView";
 import { actor, labels, openStep, steps, stopper } from "./tasks";
+import { Collapse } from "./Collapse";
 
 // Which plan is open, per chat; outside React so it survives the drawer re-mounting.
 const openList = new Map<string, string>();
+// Which plans are folded out in the list, per chat (as a document folds out its preview).
+const peeking = new Map<string, Set<string>>();
 const openSubs = new Set<() => void>();
 
 /** Show one plan (a reference to it was clicked); the Tasks tab follows. */
@@ -232,7 +235,38 @@ function DeleteButton({ onDelete }: { onDelete: () => void }) {
   );
 }
 
-function Lists({ panel, lists, open }: { panel: string; lists: TodoList[]; open: (id: string) => void }) {
+/** A plan folded out in the list: its tasks, one line each (number, state, task, who); a task
+ *  opens its card. Changing the plan itself is in its own view (→). */
+function Peek({ panel, list, members }: { panel: string; list: TodoList; members: Member[] }) {
+  const items = list.items.filter((t) => !t.archived);
+  const lb = labels(list.items);
+  if (!items.length) return <p className="todo-peek-empty">{tr("todo.peekEmpty")}</p>;
+  return (
+    <ul className="todo-peek">
+      {items.map((t) => {
+        const by = actor(t);
+        return (
+          <li key={t.id} onClick={() => openTodoCard({ panel, list: list.id, item: t.id })} title={tr("todo.peekOpen")}>
+            <span className="task-num">{lb[list.items.indexOf(t)]}</span>
+            <StateMark t={t} />
+            <span className="todo-peek-text">{t.text}</span>
+            {by && <Who id={by} members={members} />}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function Lists({ panel, lists, members, open }: { panel: string; lists: TodoList[]; members: Member[]; open: (id: string) => void }) {
+  const [shown, setShown] = useState<Set<string>>(() => peeking.get(panel) ?? new Set());
+  const fold = (id: string) =>
+    setShown((s) => {
+      const n = new Set(s);
+      if (!n.delete(id)) n.add(id);
+      peeking.set(panel, n);
+      return n;
+    });
   return (
     <div className="todos">
       {lists.length === 0 && <p className="todo-empty">{tr("todo.noLists")}</p>}
@@ -242,18 +276,29 @@ function Lists({ panel, lists, open }: { panel: string; lists: TodoList[]; open:
           const ref: Payload = { ref: { kind: "todo", id: l.id, title: l.name } };
           const stop = stopper(l.items) >= 0;
           return (
-            <li key={l.id} className="todo-listrow" onClick={() => open(l.id)} onPointerDown={(e) => startRefDrag(e, panel, ref, l.name)}>
+            <li key={l.id} className={`todo-listrow${shown.has(l.id) ? " open" : ""}`} onClick={() => fold(l.id)} onPointerDown={(e) => startRefDrag(e, panel, ref, l.name)} aria-expanded={shown.has(l.id)}>
               <span className="todo-listmain">
+                <span className="todo-fold" aria-hidden="true">
+                  <Icon name={shown.has(l.id) ? "dropdown" : "expand"} size={12} />
+                </span>
                 <KindMark kind={l.kind} />
                 <Editable className="todo-listname" text={l.name} onSave={(name) => send({ t: "todo_list_rename", panel, list: l.id, name })} />
                 {stop && <span className="task-stopped-tag">{tr("task.stoppedTag")}</span>}
                 <span className="todo-count">
                   ({p.done}/{p.total})
                 </span>
+                <button className="todo-openplan" onClick={(e) => (e.stopPropagation(), open(l.id))} title={tr("todo.openPlan")} aria-label={tr("todo.openPlan")}>
+                  <Icon name="open" size={13} />
+                </button>
                 <QuoteButton panel={panel} p={ref} />
                 <DeleteButton onDelete={() => send({ t: "todo_list_remove", panel, list: l.id })} />
               </span>
               <Bar {...p} />
+              <Collapse open={shown.has(l.id)}>
+                <div onClick={(e) => e.stopPropagation()}>
+                  <Peek panel={panel} list={l} members={members} />
+                </div>
+              </Collapse>
             </li>
           );
         })}
@@ -716,5 +761,5 @@ export function TodoPane({ panel }: { panel: string }) {
   if (!ws) return null;
   const lists = ws.todo_lists ?? [];
   const list = open ? lists.find((l) => l.id === open) : undefined;
-  return list ? <Plan key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <Lists panel={panel} lists={lists} open={go} />;
+  return list ? <Plan key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <Lists panel={panel} lists={lists} members={ws.members} open={go} />;
 }
