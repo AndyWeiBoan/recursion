@@ -5,7 +5,7 @@
 // into place until anything starts. A failed task stops the plan until it is done after all or
 // someone ignores it. Numbers are the tasks' places (2.1), worked out, not kept. Agents take
 // tasks themselves; the human writes and arranges them, and can take one to do themselves.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { send, useWorkspace } from "./client";
 import { openTodoCard } from "./TodoCard";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
@@ -20,6 +20,8 @@ import { Collapse } from "./Collapse";
 const openList = new Map<string, string>();
 // Which plans are folded out in the list, per chat (as a document folds out its preview).
 const peeking = new Map<string, Set<string>>();
+// A plan the human just named in the list: it folds out once it arrives, ready for its tasks.
+const named = new Map<string, string>();
 const openSubs = new Set<() => void>();
 
 /** Show one plan (a reference to it was clicked); the Tasks tab follows. */
@@ -128,13 +130,14 @@ function Editable({ text, onSave, className, onOpen, locked }: { text: string; o
 }
 
 /** Type and Enter. With `detach`, a 射後不理 switch beside it, set before typing (it goes off after each add). */
-function AddBox({ placeholder, onAdd, detach }: { placeholder: string; onAdd: (t: string, detach: boolean) => void; detach?: boolean }) {
+function AddBox({ placeholder, onAdd, detach, focus }: { placeholder: string; onAdd: (t: string, detach: boolean) => void; detach?: boolean; focus?: boolean }) {
   const [v, setV] = useState("");
   const [ff, setFf] = useState(false);
   return (
     <div className="todo-add">
       <input
         className="todo-new"
+        autoFocus={focus}
         value={v}
         placeholder={placeholder}
         onChange={(e) => setV(e.target.value)}
@@ -235,13 +238,14 @@ function DeleteButton({ onDelete }: { onDelete: () => void }) {
   );
 }
 
-/** A plan folded out in the list: its tasks, one line each (number, state, task, who); a task
- *  opens its card. Changing the plan itself is in its own view (→). */
-function Peek({ panel, list, members }: { panel: string; list: TodoList; members: Member[] }) {
+/** A plan folded out in the list: its tasks, one line each (number, state, task, who), a task
+ *  opening its card, and a box to add more at the end. Ordering, selecting and the graph are in
+ *  its own view (↗). */
+function Peek({ panel, list, members, fresh }: { panel: string; list: TodoList; members: Member[]; fresh?: boolean }) {
   const items = list.items.filter((t) => !t.archived);
   const lb = labels(list.items);
-  if (!items.length) return <p className="todo-peek-empty">{tr("todo.peekEmpty")}</p>;
   return (
+    <>
     <ul className="todo-peek">
       {items.map((t) => {
         const by = actor(t);
@@ -255,6 +259,10 @@ function Peek({ panel, list, members }: { panel: string; list: TodoList; members
         );
       })}
     </ul>
+    <div className="todo-peek-add">
+      <AddBox focus={fresh} detach={list.kind === "workflow"} placeholder={tr(items.length ? "todo.addPlaceholder" : "task.firstPlaceholder")} onAdd={(text, detach) => send({ t: "todo_add", panel, list: list.id, text, detach })} />
+    </div>
+    </>
   );
 }
 
@@ -267,6 +275,21 @@ function Lists({ panel, lists, members, open }: { panel: string; lists: TodoList
       peeking.set(panel, n);
       return n;
     });
+  // The plan just named here: folded out, its box taking the first task.
+  const [fresh, setFresh] = useState<string | null>(null);
+  const known = useRef(new Set(lists.map((l) => l.id)));
+  useEffect(() => {
+    const made = lists.find((l) => !known.current.has(l.id) && l.name === named.get(panel));
+    known.current = new Set(lists.map((l) => l.id));
+    if (!made) return;
+    named.delete(panel);
+    setFresh(made.id);
+    setShown((s) => {
+      const n = new Set(s).add(made.id);
+      peeking.set(panel, n);
+      return n;
+    });
+  }, [lists]);
   return (
     <div className="todos">
       {lists.length === 0 && <p className="todo-empty">{tr("todo.noLists")}</p>}
@@ -296,7 +319,7 @@ function Lists({ panel, lists, members, open }: { panel: string; lists: TodoList
               <Bar {...p} />
               <Collapse open={shown.has(l.id)}>
                 <div onClick={(e) => e.stopPropagation()}>
-                  <Peek panel={panel} list={l} members={members} />
+                  <Peek panel={panel} list={l} members={members} fresh={fresh === l.id} />
                 </div>
               </Collapse>
             </li>
@@ -313,7 +336,7 @@ function NewPlan({ panel }: { panel: string }) {
   const [kind, setKind] = useState<PlanKind>("todo");
   return (
     <div className="task-new">
-      <AddBox placeholder={tr("todo.newList")} onAdd={(name) => send({ t: "todo_list_create", panel, name, kind })} />
+      <AddBox placeholder={tr("todo.newList")} onAdd={(name) => (named.set(panel, name), send({ t: "todo_list_create", panel, name, kind }))} />
       <div className="task-kinds" role="radiogroup" aria-label={tr("todo.kind")}>
         {(["todo", "workflow"] as const).map((k) => (
           <button key={k} role="radio" aria-checked={kind === k} className={kind === k ? "on" : ""} onClick={() => setKind(k)}>

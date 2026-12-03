@@ -1180,7 +1180,8 @@ button.link { padding: 0; border: 0; background: none; color: var(--or); text-de
 .todo-peek .task-num { flex: none; min-width: 26px; color: var(--dim); font: 11.5px var(--mono); }
 .todo-peek-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .todo-peek .task-who { flex: none; }
-.todo-peek-empty { margin: 4px 0 2px 28px; color: var(--dim); font-size: 12px; }
+.todo-peek:empty { display: none; }
+.todo-peek-add { margin: 4px 0 4px 22px; cursor: default; }
 .todo-listmain { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .todo-listname { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .todo-head .todo-listname { flex: none; }
