@@ -743,11 +743,11 @@ function AskChip({ a, onRemove }: { a: Ask; onRemove?: () => void }) {
 }
 
 /** The message a reply answers, quoted at the top of the reply's bubble; click to go to it. */
-function ReplyQuote({ r, byId }: { r: NonNullable<Msg["reply_to"]>; byId: Map<string, Member> }) {
+function ReplyQuote({ panel, r, byId }: { panel: string; r: NonNullable<Msg["reply_to"]>; byId: Map<string, Member> }) {
   // A reply to a document's card: the daemon quotes it for the agents as [document "title", id …].
   const doc = /^\[document "(.*)", id [\w-]+\]$/.exec(r.text)?.[1];
   return (
-    <button className="reply-quote" onClick={() => showInChat(r.msg)} title={tr("reply.jumpToOriginal")}>
+    <button className="reply-quote" onClick={() => showInChat(r.msg, panel)} title={tr("reply.jumpToOriginal")}>
       <span className="reply-who">{authorName(r.from, byId)}</span>
       <span className="reply-text">
         {doc ? (
@@ -1349,7 +1349,7 @@ const MessageView = memo(function MessageView({
             <DocSubmission via={m.via} panel={panel} />
           ) : (
             <div className="bubble you" data-msg={m.id}>
-              {m.reply_to && <ReplyQuote r={m.reply_to} byId={byId} />}
+              {m.reply_to && <ReplyQuote panel={panel} r={m.reply_to} byId={byId} />}
               {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, true, true) }} />}
               {!!(m.files?.length || m.refs?.length || m.asks?.length || m.skill) && (
                 <div className="bubble-files">
@@ -1520,7 +1520,7 @@ function TextPart({ panel, m, who, byId, aliases, threads }: { panel: string; m:
           <Icon name="bring" size={13} /> {tr("thread.conclusionOf", { num: m.from_thread.num })}
         </button>
       )}
-      {m.reply_to && <ReplyQuote r={m.reply_to} byId={byId} />}
+      {m.reply_to && <ReplyQuote panel={panel} r={m.reply_to} byId={byId} />}
       {/* While it streams, a reply's opening `↩#12` isn't turned into the quote yet: hide it. */}
       <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text, aliases, false, true) + (m.streaming ? '<span class="caret"></span>' : "") }} />
       {!m.streaming && who && threads > 0 && (

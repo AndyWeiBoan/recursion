@@ -219,6 +219,7 @@ export async function connect() {
         case "recap_error":
         case "recap_index":
         case "recap_messages":
+        case "recap_found":
           onRecapEvent(m);
           break;
         case "ws_skills":

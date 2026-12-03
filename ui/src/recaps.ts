@@ -2,7 +2,8 @@
 // What the daemon says about the one being made, each chat's list, a recap's messages, and the
 // read-only view that shows them. Outside React: the menus start things, the views show them.
 import { useEffect, useSyncExternalStore } from "react";
-import { send } from "./client";
+import { send, toast } from "./client";
+import { t as tr } from "./i18n";
 import type { Msg } from "./types";
 
 /** At most this many characters in a summary (as the daemon checks). */
@@ -52,6 +53,10 @@ export function onRecapEvent(m: { t: string; panel: string; [k: string]: unknown
     case "recap_messages":
       messages.set(`${m.panel}/${m.id}`, m.messages as Msg[]);
       break;
+    case "recap_found":
+      if (m.id == null) toast(tr("recap.notFound"));
+      else openRecap(m.panel, m.id as number, m.seq as number);
+      return true;
     default:
       return false;
   }
@@ -112,6 +117,11 @@ export function useRecapMessages(panel: string, id: number | null): Msg[] | unde
     if (id !== null && !messages.has(key)) send({ t: "recap_messages", panel, id });
   }, [panel, id, key]);
   return useSyncExternalStore(subscribe, () => (id === null ? undefined : messages.get(key)));
+}
+
+/** Show a message that left the chat, by id, in the recap it went into. */
+export function findInRecaps(panel: string, msg: string) {
+  send({ t: "recap_find", panel, msg });
 }
 
 export function openRecap(panel: string, id: number, seq?: number) {

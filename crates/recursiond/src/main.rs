@@ -238,6 +238,8 @@ enum In {
     RecapIndex { panel: String },
     /// One recap's messages, whole, for the read-only view.
     RecapMessages { panel: String, id: u64 },
+    /// Which recap a message (by id) went into, to show it there: a side thread's original, an old link.
+    RecapFind { panel: String, msg: String },
     /// The human's language; `None` follows the system.
     SetLang { lang: Option<String> },
     SetTheme { theme: Option<String> },
@@ -1140,6 +1142,15 @@ impl App {
                 let project = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()).ok_or("panel not found")?;
                 let messages = recaps::messages(&project, id)?;
                 reply = Some(serde_json::json!({ "t": "recap_messages", "panel": panel, "id": id, "messages": &*messages }).to_string());
+                changed = false;
+            }
+            RecapFind { panel, msg } => {
+                let project = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()).ok_or("panel not found")?;
+                let at = recaps::index(&project).iter().rev().find_map(|r| recaps::messages(&project, r.id).ok()?.iter().find(|m| m.id == msg).map(|m| (r.id, m.seq)));
+                reply = Some(match at {
+                    Some((id, seq)) => serde_json::json!({ "t": "recap_found", "panel": panel, "msg": msg, "id": id, "seq": seq }),
+                    None => serde_json::json!({ "t": "recap_found", "panel": panel, "msg": msg, "id": null }),
+                }.to_string());
                 changed = false;
             }
             SetLang { lang } => {

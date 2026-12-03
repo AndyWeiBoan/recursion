@@ -254,7 +254,7 @@ export function PollRow({ panel, p }: { panel: string; p: Poll }) {
         </span>
       </button>
       <QuoteButton panel={panel} p={ref} />
-      <button className="td-goto" onClick={() => showInChat(p.msg)} title={t("poll.findInChat")} aria-label={t("poll.cardOf", { num: p.num })}>
+      <button className="td-goto" onClick={() => showInChat(p.msg, panel)} title={t("poll.findInChat")} aria-label={t("poll.cardOf", { num: p.num })}>
         <Icon name="find" />
       </button>
       <RemoveButton panel={panel} id={p.id} name={t("poll.name", { num: p.num })} />
@@ -278,7 +278,7 @@ export function PollView({ panel, p, byId }: { panel: string; p: Poll; byId: Map
       </header>
       <div className="td-body">
         <PollCard panel={panel} p={p} byId={byId} full />
-        <button className="td-find" onClick={() => showInChat(p.msg)}>
+        <button className="td-find" onClick={() => showInChat(p.msg, panel)}>
           <Icon name="find" size={14} /> {t("common.findInChat")}
         </button>
       </div>

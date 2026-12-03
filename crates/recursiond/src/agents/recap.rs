@@ -13,6 +13,8 @@ use std::sync::Arc;
 /// Tries a writer gets to hand in a draft that fits, told what to fix after each.
 const WRITE_TRIES: usize = 3;
 /// At most this many of the project's glossary names are shown to the writer to reuse.
+/// The most of one side-thread message the writer is handed.
+const THREAD_SAID: usize = 1000;
 const KNOWN_MAX: usize = 200;
 
 /// A recap being made: the messages it will take, and its draft once written.
@@ -169,7 +171,17 @@ impl Hub {
         }
         let transcript = self.with_ws(panel, |ws| {
             let names = ws.names();
-            ws.messages.iter().filter(|x| x.seq >= from && x.seq <= to && !x.streaming).map(|x| super::chat::describe(x, &names, false)).collect::<Vec<_>>().join("\n")
+            // Side threads go in under the message they are about: what was said there is part of the stretch.
+            let thread = |x: &crate::workspace::Message| {
+                ws.threads.iter().filter(|t| t.msg == x.id && !t.messages.is_empty()).map(|t| {
+                    let said = t.messages.iter().filter(|m| m.from != "system").map(|m| {
+                        let who = if m.from == "you" { "human".to_string() } else { format!("@{}", names.get(&m.from).cloned().unwrap_or_default()) };
+                        format!("    {who}: {}", m.text.chars().take(THREAD_SAID).collect::<String>())
+                    });
+                    format!("  [side thread #{} on \"{}\"]\n{}", t.num, t.quote.chars().take(200).collect::<String>(), said.collect::<Vec<_>>().join("\n"))
+                }).collect::<Vec<_>>()
+            };
+            ws.messages.iter().filter(|x| x.seq >= from && x.seq <= to && !x.streaming).flat_map(|x| std::iter::once(super::chat::describe(x, &names, false)).chain(thread(x))).collect::<Vec<_>>().join("\n")
         });
         let mut known = recaps::known_terms(project);
         known.truncate(KNOWN_MAX);
@@ -382,11 +394,12 @@ Rules:
 at #{to}. One chapter per thing that happened; merge small ones rather than go over {chapters}. desc: one or two sentences.
 - marks: only what was decided (\"decision\") and what was left to do (\"todo\"), each at the message where it was decided or asked \
 for, inside its chapter. None is fine.
-- glossary: names worth finding later (features, parts of the code, issues, versions, tools, ideas); desc: one line; sources: messages \
-that name it, as \"{chat}:N\". Use the exact words the messages use as the name (not a translation, not a phrase of your own): each \
+- glossary: names worth finding later: ideas, features, parts of the code, tools and designs talked over, first; issue numbers and \
+versions only when much turned on them. desc: one line; sources: messages that name it, as \"{chat}:N\". Use the exact words the messages use as the name (not a translation, not a phrase of your own): each \
 source is checked to contain the name as you write it.
 {known}
-The messages (#N author: text; a tool call is one line):
+The messages (#N author: text; a tool call is one line; an indented [side thread #n] under a message is a side discussion of it, \
+part of that message: cite the message's own number for it):
 {transcript}",
         max = recaps::SUMMARY_MAX,
         chapters = recaps::CHAPTERS_MAX,

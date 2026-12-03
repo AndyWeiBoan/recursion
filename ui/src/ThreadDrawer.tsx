@@ -19,6 +19,7 @@ import { FloatMenu } from "./SessionTree";
 import { Collapse } from "./Collapse";
 import { chatsOf, leaves, type Artifact, type Member, type Poll, type Thread, type Workspace } from "./types";
 import { Icon } from "./icons";
+import { findInRecaps } from "./recaps";
 import { revealInChat } from "./reveal";
 
 const STATUS: Record<Thread["status"], string> = {
@@ -54,11 +55,16 @@ function matches(t: Thread, query: string, alias: string) {
 
 /** Scroll the main chat to a message and flash it: false when no chat on screen has it. One the
  *  chat hasn't drawn (it draws only its latest) is drawn first. */
-export function showInChat(msg: string, reveal = true): boolean {
+export function showInChat(msg: string, panel?: string, reveal = true): boolean {
   const found = document.querySelector<HTMLElement>(`[data-msg="${msg}"]`);
   if (!found) {
-    if (!reveal || !revealInChat(msg)) return false;
-    requestAnimationFrame(() => requestAnimationFrame(() => showInChat(msg, false)));
+    if (reveal && revealInChat(msg)) {
+      requestAnimationFrame(() => requestAnimationFrame(() => showInChat(msg, panel, false)));
+      return true;
+    }
+    // Not in the chat any more: put away in a recap, which opens there (or says it is gone).
+    if (!panel) return false;
+    findInRecaps(panel, msg);
     return true;
   }
   // A message alone in its bubble: the bubble rings, not its text edge to edge.
@@ -401,7 +407,7 @@ function ThreadRow({ panel, t, who }: { panel: string; t: Thread; who?: Member }
           </span>
         </span>
       </button>
-      <button className="td-goto" onClick={() => showInChat(t.msg)} title={tr("thread.findOriginal")} aria-label={tr("thread.originalOf", { num: t.num })}>
+      <button className="td-goto" onClick={() => showInChat(t.msg, panel)} title={tr("thread.findOriginal")} aria-label={tr("thread.originalOf", { num: t.num })}>
         <Icon name="find" />
       </button>
       <QuoteButton panel={panel} p={ref} />
@@ -518,7 +524,7 @@ function ImageRow({ panel, path, msg, at, file, selected }: { panel: string; pat
         </span>
       </button>
       {!file && <QuoteButton panel={panel} p={{ image: path }} />}
-      <button className="td-goto" onClick={() => showInChat(msg)} title={tr("outputs.findMessage")} aria-label={tr("outputs.findMessage")}>
+      <button className="td-goto" onClick={() => showInChat(msg, panel)} title={tr("outputs.findMessage")} aria-label={tr("outputs.findMessage")}>
         <Icon name="open" />
       </button>
       {menu && (
@@ -746,13 +752,13 @@ function Kind({ whole }: { whole: boolean }) {
   );
 }
 
-function Quote({ text, msg, whole }: { text: string; msg: string; whole: boolean }) {
+function Quote({ panel, text, msg, whole }: { panel: string; text: string; msg: string; whole: boolean }) {
   return (
     <>
       <span className="td-quote-label">
         <Kind whole={whole} />
       </span>
-      <button className="td-quote-block" onClick={() => showInChat(msg)} title={tr("thread.showInChat")}>
+      <button className="td-quote-block" onClick={() => showInChat(msg, panel)} title={tr("thread.showInChat")}>
         {text}
       </button>
     </>
@@ -816,7 +822,7 @@ function NewThread({ panel, msg, quote, who }: { panel: string; msg: string; quo
       </header>
       <div className="td-body">
         <p className="td-hint">{tr("thread.newHint", { alias: who?.alias ?? "agent" })}</p>
-        {quote ? <Quote text={quote} msg={msg} whole={false} /> : <span className="td-quote-label"><Kind whole /></span>}
+        {quote ? <Quote panel={panel} text={quote} msg={msg} whole={false} /> : <span className="td-quote-label"><Kind whole /></span>}
       </div>
       <Composer
         placeholder={sent ? tr("thread.opening") : tr("thread.askPlaceholder", { alias: who?.alias ?? "agent" })}
@@ -881,7 +887,7 @@ function ThreadView({ panel, t, byId }: { panel: string; t: Thread; byId: Map<st
         </button>
       </header>
       <div className="td-body" ref={box}>
-        <Quote text={t.quote} msg={t.msg} whole={!!t.whole} />
+        <Quote panel={panel} text={t.quote} msg={t.msg} whole={!!t.whole} />
         {t.messages.map((m, i) => {
           const cut = i === rewindAt ? <div key="rewind-cut" className="rewind-cut">{tr("rewind.cut")}</div> : null;
           const faded = rewindAt !== null && i >= rewindAt ? " rewound" : "";

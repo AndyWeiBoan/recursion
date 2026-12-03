@@ -191,6 +191,7 @@ export type Cmd =
   | { t: "recap_cancel"; panel: string }
   | { t: "recap_index"; panel: string }
   | { t: "recap_messages"; panel: string; id: number }
+  | { t: "recap_find"; panel: string; msg: string }
   | { t: "ws_unqueue"; panel: string; msg: string }
   | { t: "file_get"; panel: string; path: string }
   | { t: "file_open"; panel: string; path: string }
