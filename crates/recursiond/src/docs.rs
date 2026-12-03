@@ -59,6 +59,7 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::browse::tools());
     all.as_array_mut().unwrap().extend(crate::agents::poll_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::todo_tools().as_array().unwrap().clone());
+    all.as_array_mut().unwrap().extend(crate::agents::chat_tools().as_array().unwrap().clone());
     all
 }
 
@@ -143,6 +144,12 @@ impl App {
         }
         if name.starts_with("task_") {
             return match self.hub.todo_tool(panel, member, name, args) {
+                Ok(t) => text(t, false),
+                Err(e) => text(e, true),
+            };
+        }
+        if name == "chat_read" {
+            return match self.hub.chat_tool(panel, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };

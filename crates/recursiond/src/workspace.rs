@@ -1041,6 +1041,7 @@ pub fn display_tool_name(name: &str) -> String {
         Some("diagram_write") => format!("📐 {}", tr!("tool.diagramWrite")),
         Some("doc_read") => tr!("tool.docRead"),
         Some("doc_list") => tr!("tool.docList"),
+        Some("chat_read") => format!("💬 {}", tr!("tool.chatRead")),
         Some("browse_open") => format!("🌐 {}", tr!("tool.browseOpen")),
         Some("browse_read") => format!("🌐 {}", tr!("tool.browseRead")),
         Some("browse_click") => format!("🌐 {}", tr!("tool.browseClick")),

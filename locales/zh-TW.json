@@ -1086,5 +1086,6 @@
   "quote.doc": "文件「{title}」",
   "quote.toHint": "沒有 @ 時，訊息給被引用的 agent",
   "composer.big": "放大輸入框",
-  "composer.small": "縮回輸入框"
+  "composer.small": "縮回輸入框",
+  "tool.chatRead": "讀聊天紀錄"
 }

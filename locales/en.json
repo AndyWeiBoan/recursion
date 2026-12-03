@@ -1104,5 +1104,6 @@
   "quote.doc": "document “{title}”",
   "quote.toHint": "With no @, it goes to the agents it quotes",
   "composer.big": "Enlarge the box",
-  "composer.small": "Shrink the box"
+  "composer.small": "Shrink the box",
+  "tool.chatRead": "Read the chat"
 }

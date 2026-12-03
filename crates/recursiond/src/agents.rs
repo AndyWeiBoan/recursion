@@ -14,6 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::broadcast;
 
+mod chat;
 mod codex;
 mod info;
 mod models;
@@ -23,6 +24,7 @@ mod threads;
 mod todos;
 pub use todos::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
+pub use chat::tools as chat_tools;
 
 pub use models::ModelOption;
 
@@ -1824,8 +1826,13 @@ impl Hub {
         // Trim very long history (e.g. an agent joining late).
         let mut batch = batch;
         let mut omitted = 0;
+        // Which numbers were left out: the agent can read them with chat_read.
+        let num = |l: &str| l.strip_prefix("[#").and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse::<u64>().ok());
+        let (mut first_out, mut last_out) = (None, None);
         while batch.len() > HISTORY_MSGS || (batch.len() > 1 && batch.iter().map(|l| l.len()).sum::<usize>() > HISTORY_CHARS) {
-            batch.remove(0);
+            let gone = batch.remove(0);
+            first_out = first_out.or_else(|| num(&gone));
+            last_out = num(&gone).or(last_out);
             omitted += 1;
         }
         if batch.is_empty() {
@@ -1889,7 +1896,12 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
             self.rt(panel, |r| r.todos_seen.insert(m.id.clone(), todos.clone()));
         }
         if omitted > 0 {
-            text.push_str(&format!("[Recursion] ({omitted} earlier messages omitted)\n"));
+            let range = match (first_out, last_out) {
+                (Some(a), Some(b)) if a != b => format!(": #{a}–#{b}"),
+                (Some(a), _) => format!(": #{a}"),
+                _ => String::new(),
+            };
+            text.push_str(&format!("[Recursion] ({omitted} earlier messages omitted{range}; read them with the chat_read tool if you need them)\n"));
         }
         text.push_str(&batch.join("\n\n"));
 
