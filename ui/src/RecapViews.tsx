@@ -392,6 +392,7 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
 export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; query: string }) {
   const recaps = useRecaps(panel, true, ws.recaps?.length ?? 0);
   const making = useMaking(panel);
+  const [open, setOpen] = useState<number[]>([]);
   const blocked = recapBlocked(ws);
   const upto = lastFinished(ws);
   const q = query.trim().toLowerCase();
@@ -432,6 +433,26 @@ export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; 
                   ))}
                   {r.glossary.length > 8 && <span className="dim">+{r.glossary.length - 8}</span>}
                 </div>
+              )}
+              <button className="recap-toggle" onClick={() => setOpen((o) => (o.includes(r.id) ? o.filter((x) => x !== r.id) : [...o, r.id]))}>
+                <Icon name={open.includes(r.id) ? "dropdown" : "expand"} size={12} /> {tr("recap.chapters", { n: r.chapters.length })}
+              </button>
+              {open.includes(r.id) && (
+                <ol className="recap-card-chapters">
+                  {r.chapters.map((c, i) => (
+                    <li
+                      key={i}
+                      className={mine ? "draggable" : ""}
+                      onPointerDown={(e) => (e.stopPropagation(), mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), item: `${c.from}-${c.to}`, title: c.title } }, c.title))}
+                      onClick={() => openRecap(panel, r.id, c.from)}
+                      title={c.desc}
+                    >
+                      <span className="rv-num">{i + 1}</span>
+                      <span className="rc-title">{c.title}</span>
+                      <span className="dim rc-range">#{c.from}–#{c.to}</span>
+                    </li>
+                  ))}
+                </ol>
               )}
               <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
                 {tr("recap.open")}

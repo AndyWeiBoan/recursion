@@ -45,7 +45,7 @@ function look(ws: Workspace | null, r: OutputRef): { title: string; gone: boolea
     case "thread":
       return found((ws.threads ?? []).find((t) => t.id === r.id && !t.removed)?.quote);
     case "recap":
-      return found((ws.recaps ?? []).find((x) => String(x.id) === r.id)?.title);
+      return found(r.item ? ((ws.recaps ?? []).some((x) => String(x.id) === r.id) ? r.title : undefined) : (ws.recaps ?? []).find((x) => String(x.id) === r.id)?.title);
     case "todo": {
       const list = (ws.todo_lists ?? []).find((l) => l.id === r.id);
       return found(r.item ? list?.items.find((t) => t.id === r.item)?.text : list?.name);
@@ -67,7 +67,7 @@ function openRef(panel: string, r: OutputRef) {
     case "thread":
       return openThreads(panel, { view: { kind: "thread", id: r.id }, msg: null });
     case "recap":
-      return openRecap(panel, Number(r.id));
+      return openRecap(panel, Number(r.id), r.item ? Number(r.item.split("-")[0]) : undefined);
     case "todo":
       showTodoList(panel, r.id);
       return openThreads(panel, { view: { kind: "list" }, filter: "todo", msg: null });

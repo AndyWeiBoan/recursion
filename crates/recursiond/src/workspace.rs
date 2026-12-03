@@ -796,6 +796,12 @@ pub struct FormerMember {
     pub kind: AgentKind,
 }
 
+/// A recap chapter's messages, from a reference's item ("41-45").
+fn chapter_span(item: &str) -> Option<(u64, u64)> {
+    let (a, b) = item.split_once('-')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
 impl Workspace {
     /// A reference as sent by the UI, checked against this chat and titled from it; None if
     /// the chat has no such thing.
@@ -804,7 +810,17 @@ impl Workspace {
             RefKind::Doc | RefKind::Diagram | RefKind::Page | RefKind::File => self.artifacts.iter().find(|a| a.id == r.id && !a.removed).map(|a| a.title.clone())?,
             RefKind::Poll => self.polls.iter().find(|p| p.id == r.id && !p.removed).map(|p| p.question.clone())?,
             RefKind::Thread => self.threads.iter().find(|t| t.id == r.id && !t.removed).map(|t| t.quote.clone())?,
-            RefKind::Recap => self.recaps.iter().find(|x| x.id.to_string() == r.id).map(|x| x.title.clone())?,
+            RefKind::Recap => {
+                let x = self.recaps.iter().find(|x| x.id.to_string() == r.id)?;
+                match &r.item {
+                    // One chapter of it, as "from-to": the title it was sent with, if the range is its.
+                    Some(i) => {
+                        let (a, b) = chapter_span(i)?;
+                        (a >= x.from && b <= x.to && a <= b).then(|| r.title.clone())?
+                    }
+                    None => x.title.clone(),
+                }
+            }
             RefKind::Todo => {
                 let list = self.todo_lists.iter().find(|l| l.id == r.id)?;
                 match &r.item {
@@ -828,6 +844,10 @@ impl Workspace {
                 None => gone(),
             },
             RefKind::Recap => match self.recaps.iter().find(|x| x.id.to_string() == r.id) {
+                Some(x) if r.item.as_deref().and_then(chapter_span).is_some() => {
+                    let (a, b) = r.item.as_deref().and_then(chapter_span).unwrap();
+                    format!("(reference: chapter \"{}\" of recap {} \"{}\" — messages #{a}–#{b}, put away; read them with chat_read from {a} to {b})", r.title, x.id, x.title)
+                }
                 Some(x) => format!("(reference: recap {} \"{}\" — messages #{}–#{} put away; you were told its summary and chapters, and chat_read reads its messages)", x.id, x.title, x.from, x.to),
                 None => gone(),
             },
