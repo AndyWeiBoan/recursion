@@ -660,6 +660,9 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 @media (prefers-reduced-motion: reduce) { .thread-drawer { transition: none; } }
 @container (max-width: 720px) {
   .thread-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(var(--td-w, 380px), 92%); box-shadow: -18px 0 40px -18px color-mix(in srgb, #000 calc(80% * var(--shade)), transparent); z-index: 5; }
+  /* Away by as much as it is wide here (over the chat), not as beside it: it slid only part of
+     the way out and then vanished (a split's narrow chat). */
+  .thread-drawer.away { margin-right: calc(-1 * min(var(--td-w, 380px), 92%) - 1px); }
 }
 .td-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .td-head .dim { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
