@@ -257,7 +257,7 @@ pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Acco
         return Err(if text.is_empty() { "claude reported an error".into() } else { text });
     }
     let sid = v["session_id"].as_str().ok_or("claude returned no session id")?.to_string();
-    eprintln!("claude_turn {}: cost_usd={} duration_ms={} usage={}", m.alias, v["total_cost_usd"], v["duration_ms"], v["usage"]);
+    tracing::info!(alias = m.alias, cost_usd = %v["total_cost_usd"], duration_ms = %v["duration_ms"], usage = %v["usage"], "claude fork turn");
     Ok((text, sid))
 }
 

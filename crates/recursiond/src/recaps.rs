@@ -7,7 +7,7 @@
 //! - `<id>.md`: the words of the messages, for agents to grep and read.
 //! - `<id>.jsonl.zst`: the messages whole, one a line, for the read-only view and `chat_read`.
 
-use crate::workspace::{Body, Message};
+use crate::workspace::{Body, Message, Thread};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -116,6 +116,22 @@ pub fn known_terms(project: &str) -> Vec<String> {
     names
 }
 
+/// Each decision or to-do under the chapter its message is in (writers sometimes file one a
+/// chapter early or late). Marks outside every chapter stay put, for `validate` to catch.
+pub fn settle_marks(d: &mut Draft) {
+    let marks: Vec<Mark> = d.chapters.iter_mut().flat_map(|c| std::mem::take(&mut c.marks)).collect();
+    let mut stray = Vec::new();
+    for m in marks {
+        match d.chapters.iter_mut().find(|c| m.at >= c.from && m.at <= c.to) {
+            Some(c) => c.marks.push(m),
+            None => stray.push(m),
+        }
+    }
+    if let Some(c) = d.chapters.first_mut() {
+        c.marks.extend(stray);
+    }
+}
+
 /// Whether a draft fits the messages `from`–`to` of `chat`. The error says what to fix.
 pub fn validate(d: &Draft, chat: &str, from: u64, to: u64) -> Result<(), String> {
     if d.title.trim().is_empty() {
@@ -165,7 +181,7 @@ pub fn validate(d: &Draft, chat: &str, from: u64, to: u64) -> Result<(), String>
 }
 
 /// Write a recap's files and add it to the index. `names`: member id → alias.
-pub fn store(r: &Recap, msgs: &[Message], names: &HashMap<String, String>) -> Result<(), String> {
+pub fn store(r: &Recap, msgs: &[Message], threads: &[Thread], names: &HashMap<String, String>) -> Result<(), String> {
     let d = dir(&r.project);
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     let mut lines = Vec::with_capacity(msgs.len());
@@ -174,7 +190,7 @@ pub fn store(r: &Recap, msgs: &[Message], names: &HashMap<String, String>) -> Re
     }
     let packed = zstd::encode_all(lines.join("\n").as_bytes(), 9).map_err(|e| e.to_string())?;
     write(&d.join(format!("{}.jsonl.zst", r.id)), &packed)?;
-    write(&d.join(format!("{}.md", r.id)), markdown(r, msgs, names).as_bytes())?;
+    write(&d.join(format!("{}.md", r.id)), markdown(r, msgs, threads, names).as_bytes())?;
     // Last: a recap is in the index only once its messages are safe.
     let mut index = std::fs::read_to_string(d.join("index.jsonl")).unwrap_or_default();
     index.push_str(&serde_json::to_string(r).map_err(|e| e.to_string())?);
@@ -205,8 +221,9 @@ pub fn messages(project: &str, id: u64) -> Result<Arc<Vec<Message>>, String> {
     Ok(msgs)
 }
 
-/// The words of a recap's messages, by chapter: what an agent greps. Tool calls are one line.
-pub fn markdown(r: &Recap, msgs: &[Message], names: &HashMap<String, String>) -> String {
+/// The words of a recap's messages, by chapter: what an agent greps. Tool calls are one line; a
+/// side thread goes under the message it is about, as it was when the recap was made.
+pub fn markdown(r: &Recap, msgs: &[Message], threads: &[Thread], names: &HashMap<String, String>) -> String {
     let who = |m: &Message| if m.from == "you" { "human".to_string() } else if m.from == "system" { "system".to_string() } else { format!("@{}", names.get(&m.from).cloned().unwrap_or_else(|| "agent".into())) };
     let mut out = format!("# 回顧 {}：{}\n{} · #{}–#{} · {}–{}\n\n{}\n", r.id, r.draft.title, r.chat_label, r.from, r.to, clock(r.start), clock(r.end), r.draft.summary);
     for (i, c) in r.draft.chapters.iter().enumerate() {
@@ -223,6 +240,13 @@ pub fn markdown(r: &Recap, msgs: &[Message], names: &HashMap<String, String>) ->
             };
             if let Some(line) = line.filter(|l| !l.is_empty()) {
                 out.push_str(&format!("\n### #{} {} · {}\n{line}\n", m.seq, who(m), clock(m.ts)));
+            }
+            for t in threads.iter().filter(|t| t.msg == m.id && !t.messages.is_empty()) {
+                out.push_str(&format!("\n#### 討論串 #{}（關於 #{}）\n> {}\n", t.num, m.seq, t.quote.lines().next().unwrap_or("")));
+                for x in t.messages.iter().filter(|x| x.from != "system") {
+                    let by = if x.from == "you" { "human".to_string() } else { format!("@{}", names.get(&x.from).cloned().unwrap_or_else(|| "agent".into())) };
+                    out.push_str(&format!("- {by} · {}: {}\n", clock(x.ts), x.text.trim().replace('\n', "\n  ")));
+                }
             }
         }
     }
@@ -265,6 +289,16 @@ mod tests {
         assert!(validate(&draft(vec![ch(10, 18)]), "c", 10, 20).unwrap_err().contains("end at #20"));
         assert!(validate(&draft(vec![ch(11, 20)]), "c", 10, 20).is_err(), "from the start");
         assert!(validate(&draft((0..21).map(|i| ch(i, i)).collect()), "c", 0, 20).unwrap_err().contains("1–20"));
+    }
+
+    #[test]
+    fn a_mark_filed_under_the_wrong_chapter_moves() {
+        let mut d = draft(vec![ch(1, 4), ch(5, 9)]);
+        d.chapters[0].marks = vec![Mark { kind: "decision".into(), text: "a".into(), at: 7 }, Mark { kind: "todo".into(), text: "b".into(), at: 2 }];
+        settle_marks(&mut d);
+        assert_eq!(d.chapters[0].marks.iter().map(|m| m.at).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(d.chapters[1].marks.iter().map(|m| m.at).collect::<Vec<_>>(), vec![7]);
+        assert!(validate(&d, "c", 1, 9).is_ok());
     }
 
     #[test]

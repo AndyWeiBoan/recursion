@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 /// Tries a writer gets to hand in a draft that fits, told what to fix after each.
 const WRITE_TRIES: usize = 3;
-/// At most this many of the project's glossary names are shown to the writer to reuse.
 /// The most of one side-thread message the writer is handed.
 const THREAD_SAID: usize = 1000;
+/// At most this many of the project's glossary names are shown to the writer to reuse.
 const KNOWN_MAX: usize = 200;
 
 /// A recap being made: the messages it will take, and its draft once written.
@@ -107,11 +107,15 @@ impl Hub {
                 let name = t.name.to_lowercase();
                 for src in &t.sources {
                     let seq = src.rsplit(':').next().and_then(|n| n.parse::<u64>().ok());
-                    let says = seq.and_then(|n| ws.messages.iter().find(|m| m.seq == n)).is_some_and(|m| match &m.body {
-                        Body::Text { text } => text.to_lowercase().contains(&name),
-                        Body::Tool { summary, .. } => summary.to_lowercase().contains(&name),
-                        Body::Doc { title, .. } => title.to_lowercase().contains(&name),
-                        _ => false,
+                    // The writer cites a side thread by the message it is about: what was said there counts too.
+                    let says = seq.and_then(|n| ws.messages.iter().find(|m| m.seq == n)).is_some_and(|m| {
+                        let own = match &m.body {
+                            Body::Text { text } => text.to_lowercase().contains(&name),
+                            Body::Tool { summary, .. } => summary.to_lowercase().contains(&name),
+                            Body::Doc { title, .. } => title.to_lowercase().contains(&name),
+                            _ => false,
+                        };
+                        own || ws.threads.iter().filter(|t| t.msg == m.id).any(|t| t.quote.to_lowercase().contains(&name) || t.messages.iter().any(|x| x.text.to_lowercase().contains(&name)))
                     });
                     if !says {
                         bad.push((t.name.clone(), src.clone()));
@@ -208,19 +212,22 @@ impl Hub {
             }
             last = match parse_draft(&text) {
                 Err(e) => format!("That was not the JSON object asked for ({e})."),
-                Ok(d) => {
-                    // The last try: rather than nothing, keep it without the sources it made up.
-                    let d = if tryn == WRITE_TRIES { self.recap_drop_unsaid(panel, d) } else { d };
+                Ok(mut d) => {
+                    // What can be set right without asking again is: a mark filed under the wrong
+                    // chapter, and glossary sources that don't name their term (a try costs a
+                    // minute and a re-read of everything).
+                    recaps::settle_marks(&mut d);
+                    let d = self.recap_drop_unsaid(panel, d);
                     match self.recap_draft(panel, &m.id, d) {
                         Ok(()) => {
-                            eprintln!("recap {panel} try {tryn}: draft accepted");
+                            tracing::info!(panel, attempt = tryn, "recap draft accepted");
                             return Ok(());
                         }
                         Err(e) => format!("The draft doesn't fit: {e}."),
                     }
                 }
             };
-            eprintln!("recap {panel} try {tryn}: {last}");
+            tracing::info!(panel, attempt = tryn, why = last, "recap draft sent back");
             ask = format!("{last} Fix it and answer again with the whole JSON object only.");
         }
         Err(tr!("recap.err.draft", why = last))
@@ -258,6 +265,7 @@ impl Hub {
         recaps::validate(&draft, panel, from, to)?;
         self.recap_quiet(panel)?;
         let (msgs, names) = self.with_ws(panel, |ws| (ws.messages.iter().filter(|m| m.seq >= from && m.seq <= to).cloned().collect::<Vec<_>>(), ws.names()));
+        let threads: Vec<crate::workspace::Thread> = self.with_ws(panel, |ws| ws.threads.iter().filter(|t| msgs.iter().any(|m| m.id == t.msg)).cloned().collect());
         if msgs.is_empty() {
             return Err(tr!("recap.err.where"));
         }
@@ -279,7 +287,7 @@ impl Hub {
             by,
             draft,
         };
-        recaps::store(&recap, &msgs, &names)?;
+        recaps::store(&recap, &msgs, &threads, &names)?;
         let r = RecapRef { id, project: project.into(), from, to, title: recap.draft.title.clone() };
         self.with_ws(panel, |ws| {
             ws.messages.retain(|m| m.seq > to);
@@ -454,6 +462,14 @@ mod tests {
         both.glossary[0].sources = vec![format!("{panel}:5"), format!("{panel}:6")];
         let kept = hub.recap_drop_unsaid(&panel, both);
         assert_eq!(kept.glossary[0].sources, vec![format!("{panel}:6")], "the last try keeps what holds");
+        // A side thread on #6 counts as #6 for the glossary; it goes into the file under it.
+        let six = hub.with_ws(&panel, |ws| ws.messages.iter().find(|m| m.seq == 6).unwrap().id.clone());
+        let thread: crate::workspace::Thread = serde_json::from_value(json!({"id":"t1","num":1,"msg":six,"quote":"第 6 則","agent":"a","updated":0,
+            "messages":[{"from":"you","text":"要不要學 Graphiti？","ts":0},{"from":"a","text":"先學它的資料模型","ts":0}]})).unwrap();
+        hub.with_ws(&panel, |ws| ws.threads.push(thread));
+        let mut via_thread = draft(8);
+        via_thread.glossary.push(Term { name: "Graphiti".into(), desc: "時間軸知識圖譜".into(), sources: vec![format!("{panel}:6")] });
+        hub.recap_draft(&panel, "a", via_thread).unwrap();
         hub.recap_draft(&panel, "a", draft(8)).unwrap();
         let r = hub.recap_commit(&panel, &project, "主聊天", draft(8), "/tmp".into()).await.unwrap();
         assert_eq!((r.from, r.to), (1, 8));
@@ -471,6 +487,7 @@ mod tests {
         assert_eq!((index.len(), index[0].count, index[0].by.as_str()), (1, 8, "claude"));
         let md = std::fs::read_to_string(recaps::dir(&project).join(format!("{}.md", r.id))).unwrap();
         assert!(md.contains("## 2. 決定（#5–#8）") && md.contains("### #6 @claude") && md.contains("第 6 則"), "{md}");
+        assert!(md.contains("#### 討論串 #1（關於 #6）") && md.contains("- human · ") && md.contains("要不要學 Graphiti？"), "{md}");
         assert_eq!(recaps::messages(&project, r.id).unwrap().len(), 8);
 
         // chat_read reads them as before; the latest stay where they are.
