@@ -261,7 +261,9 @@ function Peek({ panel, list, members, fresh, query }: { panel: string; list: Tod
             key={t.id}
             data-state={t.state}
             // Dragged: this task, as in the plan's own view (not the whole plan, its row's).
-            onPointerDown={(e) => (e.stopPropagation(), startRefDrag(e, panel, { ref: { kind: "todo", id: list.id, item: t.id, title: t.text } }, `${lb[list.items.indexOf(t)]} ${t.text}`))}
+            onPointerDown={(e) => (e.stopPropagation(), pin(box.current), startRefDrag(e, panel, { ref: { kind: "todo", id: list.id, item: t.id, title: t.text } }, `${lb[list.items.indexOf(t)]} ${t.text}`))}
+            // WebKit reads a press and drag as selecting text, and scrolls the list along.
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => openTodoCard({ panel, list: list.id, item: t.id })} title={tr("todo.peekOpen")}>
             <span className="task-num">{lb[list.items.indexOf(t)]}</span>
             <StateMark t={t} />
@@ -276,6 +278,24 @@ function Peek({ panel, list, members, fresh, query }: { panel: string; list: Tod
     </div>}
     </>
   );
+}
+
+/** Keeps a list where it is until the pointer is let go: dragging a task out of it, the engine
+ *  would scroll it along toward the pointer (WebKit does, however the drag is started). */
+function pin(el: HTMLElement | null) {
+  if (!el) return;
+  const top = el.scrollTop;
+  const hold = () => {
+    if (el.scrollTop !== top) el.scrollTop = top;
+  };
+  const done = () => {
+    el.removeEventListener("scroll", hold);
+    window.removeEventListener("pointerup", done);
+    window.removeEventListener("pointercancel", done);
+  };
+  el.addEventListener("scroll", hold);
+  window.addEventListener("pointerup", done);
+  window.addEventListener("pointercancel", done);
 }
 
 /** Every word of the search in `text` (any case); no search: yes. */
