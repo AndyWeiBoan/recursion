@@ -186,7 +186,7 @@ export type Cmd =
   | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string }
   | { t: "files_list"; panel: string }
   | { t: "ws_skills"; panel: string }
-  | { t: "recap_start"; panel: string; upto: number; writer?: string; compact?: boolean }
+  | { t: "recap_start"; panel: string; upto?: number; writer?: string; compact?: boolean }
   | { t: "recap_commit"; panel: string; draft: import("./recaps").RecapDraft }
   | { t: "recap_cancel"; panel: string }
   | { t: "recap_index"; panel: string }

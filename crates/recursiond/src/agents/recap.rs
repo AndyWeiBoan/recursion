@@ -132,7 +132,12 @@ impl Hub {
     /// of the chat in mind. It writes in a fork of its own conversation, so it remembers these
     /// messages and the chat's conversation is left as it was; it answers with the draft as JSON
     /// and is told what to fix until the draft fits.
-    pub async fn recap_begin(self: &Arc<Self>, panel: &str, project: &str, upto: u64, writer: Option<String>, compact: bool, cwd: String) -> Result<(), String> {
+    pub async fn recap_begin(self: &Arc<Self>, panel: &str, project: &str, upto: Option<u64>, writer: Option<String>, compact: bool, cwd: String) -> Result<(), String> {
+        // No message given: everything so far (the latest finished message).
+        let upto = match upto {
+            Some(n) => n,
+            None => self.with_ws(panel, |ws| ws.messages.iter().rev().find(|m| !m.streaming).map(|m| m.seq)).ok_or_else(|| tr!("recap.err.where"))?,
+        };
         let writer = writer.or_else(|| {
             self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.cli_session_id.is_some()).max_by_key(|m| m.context_used).map(|m| m.id.clone()))
         });

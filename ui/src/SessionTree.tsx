@@ -1,5 +1,6 @@
 // Sidebar tree under each session: its windows, what each window holds, and the agents of each chat.
 import { overlay, viewerPath } from "./browsers";
+import { startRecap } from "./recaps";
 import { t } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -287,15 +288,27 @@ function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; o
   const agents = members.length;
   // Compacting all: the agents free and with a conversation; the busy ones are left as they are.
   const compactable = members.filter((m) => m.status === "idle" && m.cli_session_id);
+  const working = members.filter((m) => m.status !== "idle");
+  const busy = working.length ? t("recap.busyHint", { who: working.map((m) => "@" + m.alias).join(" ") }) : "";
   return (
     <>
       {p.kind === "workspace" && <button onClick={() => (close(), requestAddAgent(p.id))}>{t("agent.addToChat")}</button>}
       {p.kind === "workspace" && <button onClick={() => (close(), requestChatSettings(p.id))}>{t("scope.chat")}…</button>}
       {!isHomePage(p.kind) && <button onClick={() => (close(), onRename())}>{t("common.rename")}</button>}
+      {/* Put the chat away so far as a recap (#55), with or without every agent compacting too:
+          the chat comes to the front, where the dialog shows. */}
       {p.kind === "workspace" && (
-        <button disabled={!compactable.length} title={t("chat.compactAllHint")} onClick={() => (close(), compactable.forEach((m) => send({ t: "ws_compact", panel: p.id, member: m.id })))}>
-          {t("chat.compactAll")}
-        </button>
+        <>
+          <button disabled={!agents || !!busy} title={busy || t("recap.chatHint")} onClick={() => (close(), send({ t: "panel_focus", panel: p.id }), startRecap(p.id, undefined, false))}>
+            {t("recap.chat")}
+          </button>
+          <button disabled={!agents || !!busy} title={busy || t("recap.chatCompactHint")} onClick={() => (close(), send({ t: "panel_focus", panel: p.id }), startRecap(p.id, undefined, true))}>
+            {t("recap.chatCompact")}
+          </button>
+          <button disabled={!compactable.length} title={t("chat.compactAllHint")} onClick={() => (close(), compactable.forEach((m) => send({ t: "ws_compact", panel: p.id, member: m.id })))}>
+            {t("chat.compactAll")}
+          </button>
+        </>
       )}
       {/* They can come back from the recently closed list. */}
       {p.kind === "workspace" && (

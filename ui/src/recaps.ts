@@ -59,7 +59,7 @@ export function onRecapEvent(m: { t: string; panel: string; [k: string]: unknown
 }
 
 /** Put the chat away up to message `upto`: an agent drafts it, the human looks it over. */
-export function startRecap(panel: string, upto: number, compact: boolean) {
+export function startRecap(panel: string, upto: number | undefined, compact: boolean) {
   send({ t: "recap_start", panel, upto, compact });
 }
 export function commitRecap(panel: string, draft: RecapDraft) {

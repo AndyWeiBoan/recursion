@@ -1021,8 +1021,8 @@
   "task.event.unarchive": "taken out",
   "task.markDoneMany": "Mark done",
   "task.isAway": "Put away; nothing waits for it",
-  "chat.compactAll": "Compact all agents",
-  "chat.compactAllHint": "Each agent sums up its conversation so far to free context. Busy ones are skipped",
+  "chat.compactAll": "Compact agents only",
+  "chat.compactAllHint": "The chat stays; every agent sums up its conversation so far to free context. Busy ones are skipped",
   "agent.refreshModels": "Fetch the model list again (an upgraded CLI may offer new models)",
   "home.err.locked": "Home cannot be closed, renamed or moved, and its pages stay in it",
   "home.err.empty": "Type a question first",
@@ -1157,5 +1157,10 @@
   "recap.makeAll": "Put away everything so far",
   "recap.makeAllHint": "Put everything after the last recap up to the latest message into a recap",
   "recap.open": "Chapters and messages",
-  "common.remove": "Remove"
+  "common.remove": "Remove",
+  "recap.chat": "Put the chat away",
+  "recap.chatHint": "Put everything after the last recap up to the latest message into a recap; agents keep what they remember and are told",
+  "recap.chatCompact": "Put the chat away (all agents too)",
+  "recap.chatCompactHint": "The same, and every agent also compacts its own conversation",
+  "conn.oldDaemon": "This recursiond is older than the screen and doesn't have this yet. Restart the app or update the daemon"
 }

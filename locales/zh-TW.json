@@ -1004,8 +1004,8 @@
   "task.event.unarchive": "拿出完成區",
   "task.markDoneMany": "標成完成",
   "task.isAway": "收在完成區，後面的不等它",
-  "chat.compactAll": "壓縮全部 agent 的對話",
-  "chat.compactAllHint": "每個 agent 都把前面的對話整理成摘要，騰出 context 空間。正在忙的會跳過",
+  "chat.compactAll": "只壓縮 agent 的記憶",
+  "chat.compactAllHint": "聊天不動；每個 agent 都把前面的對話整理成摘要，騰出 context 空間。正在忙的會跳過",
   "agent.refreshModels": "重新抓模型清單（Codex、Claude 升級後會有新模型）",
   "home.err.locked": "Home 不能關閉、改名或移動，它的頁面也只能留在 Home",
   "home.err.empty": "先輸入問題",
@@ -1139,5 +1139,10 @@
   "recap.makeAll": "壓縮到目前為止",
   "recap.makeAllHint": "把上一段回顧之後到最新一則收成回顧",
   "recap.open": "看章節和原文",
-  "common.remove": "移除"
+  "common.remove": "移除",
+  "recap.chat": "壓縮聊天",
+  "recap.chatHint": "把上一段回顧之後到最新一則收成回顧；agent 的記憶不動，只會收到通知",
+  "recap.chatCompact": "壓縮聊天（包含所有 agent）",
+  "recap.chatCompactHint": "同上，另外每個 agent 也壓縮一次自己的記憶",
+  "conn.oldDaemon": "這個 recursiond 比介面舊，還沒有這個功能。請重開 app 或更新 daemon"
 }

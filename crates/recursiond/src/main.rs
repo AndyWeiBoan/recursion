@@ -230,7 +230,7 @@ enum In {
     WsCompact { panel: String, member: String },
     /// Start a recap of the chat up to message `upto` (#55); `writer` is asked to draft it, and
     /// with `compact` every agent compacts its own conversation once it is made.
-    RecapStart { panel: String, upto: u64, #[serde(default)] writer: Option<String>, #[serde(default)] compact: bool },
+    RecapStart { panel: String, #[serde(default)] upto: Option<u64>, #[serde(default)] writer: Option<String>, #[serde(default)] compact: bool },
     /// Make the recap being started, with the human's final draft: its messages leave the chat.
     RecapCommit { panel: String, draft: recaps::Draft },
     RecapCancel { panel: String },

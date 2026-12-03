@@ -92,7 +92,8 @@ export async function connect() {
         case "error":
           lastError = m.msg;
           console.warn("recursiond:", m.msg);
-          toast(m.msg);
+          // A daemon older than this screen (a dev setup out of step): say so, not its parse error.
+          toast(/unknown variant `[a-z_]+`/.test(m.msg ?? "") ? t("conn.oldDaemon") : m.msg);
           home = { ...home, sending: false };
           homeSubs.forEach((f) => f());
           break;
