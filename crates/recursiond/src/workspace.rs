@@ -129,6 +129,9 @@ pub struct Member {
     /// When its status last changed (ms): blocked and working agents, the latest first.
     #[serde(default)]
     pub status_at: u64,
+    /// When it last went from idle to busy (ms): how long this turn has taken, approvals included.
+    #[serde(default)]
+    pub busy_at: u64,
     /// Since a compaction, `context_used` is an estimate (0: not known); its next reply brings
     /// the real figure.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1262,7 +1265,7 @@ mod mention_tests {
     use super::*;
 
     fn m(id: &str, alias: &str) -> Member {
-        Member { id: id.into(), kind: AgentKind::Claude, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, replied_at: 0, status_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new() }
+        Member { id: id.into(), kind: AgentKind::Claude, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new() }
     }
 
     #[test]
@@ -1338,7 +1341,7 @@ mod former_tests {
     #[test]
     fn departed_members_keep_their_names() {
         let mut ws = Workspace::default();
-        ws.members.push(Member { id: "a".into(), kind: AgentKind::Codex, alias: "codex".into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, replied_at: 0, status_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new() });
+        ws.members.push(Member { id: "a".into(), kind: AgentKind::Codex, alias: "codex".into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new() });
         ws.former.insert("b".into(), FormerMember { alias: "claude".into(), kind: AgentKind::Claude });
         let n = ws.names();
         assert_eq!(n.get("a").map(String::as_str), Some("codex"));

@@ -72,6 +72,8 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
         </span>
         {kind === "wait" && <span className="agents-tag wait">{t("agents.approve")}</span>}
         {bg && <span className="bg-tag">{t("status.bgN", { n: e.m.bg_tasks!.length })}</span>}
+        {kind === "wait" && !!e.m.status_at && <Elapsed since={e.m.status_at} />}
+        {kind === "run" && !!(e.m.busy_at || e.m.status_at) && <Elapsed since={e.m.busy_at || e.m.status_at!} />}
         {kind === "idle" && !!e.m.replied_at && (
           <span className="agents-ago" title={new Date(e.m.replied_at).toLocaleString()}>
             {ago(e.m.replied_at)}
@@ -104,5 +106,21 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
         </div>
       </Collapse>
     </section>
+  );
+}
+
+/** How long an agent has been working, or waiting for approval: 0:42, 12:05, 1:03:20. Ticks each second. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const s = Math.max(0, Math.floor((now - since) / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = String(s % 60).padStart(2, "0");
+  return (
+    <span className="agents-ago agents-elapsed" title={t("agents.since", { time: new Date(since).toLocaleTimeString() })}>
+      {h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`}
+    </span>
   );
 }

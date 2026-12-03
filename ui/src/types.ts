@@ -264,6 +264,8 @@ export interface Member {
   replied_at?: number;
   /** When its status last changed (ms). */
   status_at?: number;
+  /** When it last went from idle to busy (ms). */
+  busy_at?: number;
   /** What the CLI says it runs: `model`, or its own default when none was picked. */
   running_model?: string | null;
   /** Account id; absent = the default account of its kind. */

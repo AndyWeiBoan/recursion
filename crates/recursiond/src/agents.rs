@@ -763,6 +763,9 @@ impl Hub {
             f(m);
             if m.status != was {
                 m.status_at = crate::workspace::now_ms();
+                if was == MemberStatus::Idle {
+                    m.busy_at = m.status_at;
+                }
             }
             if m.status != MemberStatus::WaitingPermission {
                 m.waiting_for = None;
@@ -830,7 +833,7 @@ impl Hub {
         }
         let alias = self.check_alias(panel, &alias, None)?;
         let account = (account != crate::accounts::default_id(kind)).then_some(account);
-        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, replied_at: 0, status_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new() };
+        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new() };
         self.with_ws(panel, |ws| ws.members.push(member.clone()));
         self.rt(panel, |r| r.roster_version += 1);
         self.emit(json!({ "t": "ws_member", "panel": panel, "member": member }));
@@ -2682,6 +2685,13 @@ mod order_tests {
         assert!(started > 0, "starting to work is timed");
         hub.update_member(&panel, "a", |m| m.context_used = 5);
         assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].status_at), started, "other changes keep the time");
+        assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].busy_at), started, "the turn starts when it leaves idle");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        hub.update_member(&panel, "a", |m| m.status = MemberStatus::WaitingPermission);
+        hub.update_member(&panel, "a", |m| m.status = MemberStatus::Thinking);
+        let m = hub.with_ws(&panel, |ws| ws.members[0].clone());
+        assert!(m.status_at > started, "waiting for approval changes the status time");
+        assert_eq!(m.busy_at, started, "but not when the turn began");
         hub.turn_started(&panel, "a", AgentKind::Claude, 0, None);
         let said = hub.push_msg(&panel, msg("a", Body::Text { text: "done".into() }, false));
         hub.turn_finished(&panel, "a");

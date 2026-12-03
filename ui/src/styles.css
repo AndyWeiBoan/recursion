@@ -1411,6 +1411,7 @@ body.page-hidden .brand { animation: none !important; }
 .agents-row { width: 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 4px 8px 4px 24px; border-radius: 7px; text-align: left; }
 .agents-row:hover { background: var(--hover); }
 .agents-ago { color: var(--dim); font-size: 11px; white-space: nowrap; }
+.agents-elapsed { font-variant-numeric: tabular-nums; }
 .agents-who { display: grid; min-width: 0; }
 .agents-who b { font-weight: 500; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agents-who span { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

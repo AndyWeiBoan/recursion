@@ -114,6 +114,7 @@
   "info.codexLess": "Codex 不回報它的工具、skills 或 plugins，只回報模型、核准和 sandbox 設定。",
   "agents.title": "Agents",
   "agents.waiting": "等你",
+  "agents.since": "從 {time} 開始",
   "agents.running": "執行中",
   "agents.idle": "閒置",
   "agents.approve": "批准？",
