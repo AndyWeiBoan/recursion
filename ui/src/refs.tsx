@@ -9,6 +9,7 @@ import { showTodoList } from "./Todos";
 import type { OutputRef, Workspace } from "./types";
 import { Icon, type IconName } from "./icons";
 import { previewInDrawer } from "./ThreadDrawer";
+import { openRecap } from "./recaps";
 
 /** What can go in the box from the drawer. */
 export type Payload = { ref: OutputRef } | { image: string };
@@ -27,7 +28,7 @@ export function addToChat(panel: string, p: Payload) {
   takers.get(panel)?.(p);
 }
 
-export const REF_ICON: Record<OutputRef["kind"], IconName> = { doc: "doc", diagram: "diagram", page: "page", file: "file", poll: "poll", todo: "todo", thread: "thread" };
+export const REF_ICON: Record<OutputRef["kind"], IconName> = { doc: "doc", diagram: "diagram", page: "page", file: "file", poll: "poll", todo: "todo", thread: "thread", recap: "recap" };
 
 /** Its current title, or that it is gone (taken off the 產出 list, or deleted). */
 function look(ws: Workspace | null, r: OutputRef): { title: string; gone: boolean } {
@@ -43,6 +44,8 @@ function look(ws: Workspace | null, r: OutputRef): { title: string; gone: boolea
       return found((ws.polls ?? []).find((p) => p.id === r.id && !p.removed)?.question);
     case "thread":
       return found((ws.threads ?? []).find((t) => t.id === r.id && !t.removed)?.quote);
+    case "recap":
+      return found((ws.recaps ?? []).find((x) => String(x.id) === r.id)?.title);
     case "todo": {
       const list = (ws.todo_lists ?? []).find((l) => l.id === r.id);
       return found(r.item ? list?.items.find((t) => t.id === r.item)?.text : list?.name);
@@ -63,6 +66,8 @@ function openRef(panel: string, r: OutputRef) {
       return openThreads(panel, { view: { kind: "poll", id: r.id }, msg: null });
     case "thread":
       return openThreads(panel, { view: { kind: "thread", id: r.id }, msg: null });
+    case "recap":
+      return openRecap(panel, Number(r.id));
     case "todo":
       showTodoList(panel, r.id);
       return openThreads(panel, { view: { kind: "list" }, filter: "todo", msg: null });

@@ -845,6 +845,7 @@ impl App {
                 let docs: Vec<model::Doc> = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.docs.iter().filter(|d| d.chat == panel).cloned().collect()).unwrap_or_default();
                 self.hub.adopt_docs(&panel, &docs);
                 reply = Some(self.hub.snapshot(&panel).to_string());
+                self.hub.recap_resend(&panel);
                 changed = false;
             }
             ThreadOpen { panel, msg, quote, text } => {

@@ -21,7 +21,9 @@ import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
 import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
-import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace } from "./client";
+import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
+import { openRecap, recapOf, startRecap } from "./recaps";
+import { RecapDialog, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
 import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Poll, type Round, type Thread, type TurnUsage } from "./types";
@@ -314,11 +316,20 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
             <AddAgent panel={panel} big />
           </div>
         ) : (
-          <Transcript panel={panel} messages={ws.messages} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? []} polls={ws.polls ?? []} waiting={ws.round?.waiting} />
+          <>
+            {!!ws.recaps?.length && (
+              <button className="recap-bar" onClick={() => openThreads(panel, { filter: "recap", msg: null })} title={tr("recap.barHint")}>
+                <Icon name="recap" size={13} /> {tr("recap.bar", { n: ws.recaps.length, to: ws.recaps[ws.recaps.length - 1].to })}
+              </button>
+            )}
+            <Transcript panel={panel} messages={ws.messages} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? []} polls={ws.polls ?? []} waiting={ws.round?.waiting} />
+          </>
         )}
         <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
       </div>
       {slide.mounted && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} away={slide.away} onSlid={slide.onEnd} />}
+      <RecapDialog panel={panel} />
+      <RecapViewer panel={panel} byId={byId} />
     </div>
   );
 }
@@ -1102,6 +1113,11 @@ function Transcript({
           e.preventDefault();
           const to = messages.find((x) => x.seq === Number(n));
           if (to) showInChat(to.id);
+          else {
+            // Put away in a recap: its read-only view, at that message.
+            const r = recapOf(getWorkspace(panel)?.recaps, Number(n));
+            if (r) openRecap(panel, r.id, Number(n));
+          }
           return;
         }
         if (a?.href) {
@@ -1201,6 +1217,8 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
   const text = m.kind === "text" ? m.text : "";
   const hasWhole = threads.some((t) => t.msg === m.id && t.whole);
   const act = (f: () => void) => () => (f(), onClose());
+  // Put the chat away up to here (#55): only when everyone is idle and nothing waits.
+  const blocked = recapBlocked(useWorkspace(panel));
   return createPortal(
     <div
       className="menu ctx-menu"
@@ -1252,6 +1270,17 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
         <button role="menuitem" onClick={act(() => void copyText(menu.quote || text))}>
           <Icon name="copy" size={14} /> {menu.quote ? tr("menu.copySelection") : tr("menu.copyWhole")}
         </button>
+      )}
+      {!m.streaming && (
+        <>
+          <div className="menu-sep" />
+          <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuHint")} onClick={act(() => startRecap(panel, m.seq, false))}>
+            <Icon name="recap" size={14} /> {tr("recap.menu")}
+          </button>
+          <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuCompactHint")} onClick={act(() => startRecap(panel, m.seq, true))}>
+            <Icon name="recap" size={14} /> {tr("recap.menuCompact")}
+          </button>
+        </>
       )}
     </div>,
     document.body,

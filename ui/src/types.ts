@@ -186,6 +186,11 @@ export type Cmd =
   | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string }
   | { t: "files_list"; panel: string }
   | { t: "ws_skills"; panel: string }
+  | { t: "recap_start"; panel: string; upto: number; writer?: string; compact?: boolean }
+  | { t: "recap_commit"; panel: string; draft: import("./recaps").RecapDraft }
+  | { t: "recap_cancel"; panel: string }
+  | { t: "recap_index"; panel: string }
+  | { t: "recap_messages"; panel: string; id: number }
   | { t: "ws_unqueue"; panel: string; msg: string }
   | { t: "file_get"; panel: string; path: string }
   | { t: "file_open"; panel: string; path: string }
@@ -325,7 +330,7 @@ export interface DocVia {
 /** The message a human message answers, as it read when sent. `from` is "you" or a member id. */
 /** One of the chat's outputs a human message points at. */
 export interface OutputRef {
-  kind: "doc" | "diagram" | "page" | "file" | "poll" | "todo" | "thread";
+  kind: "doc" | "diagram" | "page" | "file" | "poll" | "todo" | "thread" | "recap";
   /** The artifact's, poll's, thread's or todo list's id. */
   id: string;
   /** A todo item's id, when it is one item of the list. */
@@ -482,6 +487,8 @@ export interface Workspace {
   settings?: ChatSettings;
   /** Agents that left, by member id, so their messages and votes keep their names. */
   former?: Record<string, { alias: string; kind: AgentKind }>;
+  /** Stretches of it put away as recaps (#55), oldest first. */
+  recaps?: import("./recaps").RecapRef[];
 }
 
 export interface Artifact {

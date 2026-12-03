@@ -25,6 +25,8 @@ pub(super) struct Pending {
     /// Every agent compacts its own conversation afterwards.
     pub compact: bool,
     pub draft: Option<Draft>,
+    /// Why no draft came, once the writer gave up.
+    pub error: Option<String>,
 }
 
 impl Hub {
@@ -52,7 +54,7 @@ impl Hub {
             return Err(tr!("recap.err.where"));
         }
         let writer = writer.filter(|w| self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == *w)));
-        self.rt(panel, |r| r.recap = Some(Pending { from, to: upto, writer: writer.clone(), compact, draft: None }));
+        self.rt(panel, |r| r.recap = Some(Pending { from, to: upto, writer: writer.clone(), compact, draft: None, error: None }));
         self.emit(json!({ "t": "recap_pending", "panel": panel, "from": from, "to": upto, "writer": writer, "compact": compact }));
         Ok((from, upto))
     }
@@ -78,9 +80,24 @@ impl Hub {
     }
 
     /// Each glossary name is in the messages given as its sources (as written, any case): a
-    /// source that doesn't mention it was made up.
+    /// source that doesn't mention it was made up. All that don't, in one error.
     fn recap_sources_say(&self, panel: &str, draft: &Draft) -> Result<(), String> {
+        let bad = self.recap_unsaid(panel, draft);
+        if bad.is_empty() {
+            return Ok(());
+        }
+        let list: Vec<String> = bad.iter().take(12).map(|(t, src)| format!("\"{t}\" is not in {src}")).collect();
+        Err(format!(
+            "these glossary sources don't contain the name as written: {}{}. Name each term with the exact words the messages use, and give only messages that contain them",
+            list.join("; "),
+            if bad.len() > 12 { format!(" (and {} more)", bad.len() - 12) } else { String::new() }
+        ))
+    }
+
+    /// (term, source) pairs whose message doesn't contain the term's name.
+    fn recap_unsaid(&self, panel: &str, draft: &Draft) -> Vec<(String, String)> {
         self.with_ws(panel, |ws| {
+            let mut bad = Vec::new();
             for t in &draft.glossary {
                 let name = t.name.to_lowercase();
                 for src in &t.sources {
@@ -92,12 +109,23 @@ impl Hub {
                         _ => false,
                     });
                     if !says {
-                        return Err(format!("glossary \"{}\": message {src} doesn't mention it; give only messages that name it", t.name));
+                        bad.push((t.name.clone(), src.clone()));
                     }
                 }
             }
-            Ok(())
+            bad
         })
+    }
+
+    /// The draft without the sources that don't name their term, and without terms left with none:
+    /// what is kept of a writer's last try rather than nothing.
+    fn recap_drop_unsaid(&self, panel: &str, mut draft: Draft) -> Draft {
+        let bad = self.recap_unsaid(panel, &draft);
+        for t in &mut draft.glossary {
+            t.sources.retain(|s| !bad.iter().any(|(n, b)| n == &t.name && b == s));
+        }
+        draft.glossary.retain(|t| !t.sources.is_empty());
+        draft
     }
 
     /// Start a recap and have its draft written: by `writer`, or else the agent that has the most
@@ -114,6 +142,11 @@ impl Hub {
         let (panel, project) = (panel.to_string(), project.to_string());
         tokio::spawn(async move {
             if let Err(e) = hub.recap_write_draft(&panel, &project, &cwd).await {
+                hub.rt(&panel, |r| {
+                    if let Some(p) = r.recap.as_mut() {
+                        p.error = Some(e.clone());
+                    }
+                });
                 hub.emit(json!({ "t": "recap_error", "panel": panel, "error": e }));
             }
         });
@@ -150,14 +183,31 @@ impl Hub {
             }
             last = match parse_draft(&text) {
                 Err(e) => format!("That was not the JSON object asked for ({e})."),
-                Ok(d) => match self.recap_draft(panel, &m.id, d) {
-                    Ok(()) => return Ok(()),
-                    Err(e) => format!("The draft doesn't fit: {e}."),
-                },
+                Ok(d) => {
+                    // The last try: rather than nothing, keep it without the sources it made up.
+                    let d = if tryn == WRITE_TRIES { self.recap_drop_unsaid(panel, d) } else { d };
+                    match self.recap_draft(panel, &m.id, d) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => format!("The draft doesn't fit: {e}."),
+                    }
+                }
             };
             ask = format!("{last} Fix it and answer again with the whole JSON object only.");
         }
         Err(tr!("recap.err.draft", why = last))
+    }
+
+    /// A screen opening the chat (again): what it should show of the recap being made, which it
+    /// may have missed while it was away.
+    pub fn recap_resend(&self, panel: &str) {
+        let Some(p) = self.rt(panel, |r| r.recap.clone()) else { return };
+        self.emit(json!({ "t": "recap_pending", "panel": panel, "from": p.from, "to": p.to, "writer": p.writer, "compact": p.compact }));
+        if let Some(d) = &p.draft {
+            let by = p.writer.as_deref().and_then(|w| self.alias_of(panel, w)).unwrap_or_default();
+            self.emit(json!({ "t": "recap_draft", "panel": panel, "from": p.from, "to": p.to, "by": by, "draft": d }));
+        } else if let Some(e) = &p.error {
+            self.emit(json!({ "t": "recap_error", "panel": panel, "error": e }));
+        }
     }
 
     pub fn recap_cancel(&self, panel: &str) {
@@ -310,7 +360,8 @@ at #{to}. One chapter per thing that happened; merge small ones rather than go o
 - marks: only what was decided (\"decision\") and what was left to do (\"todo\"), each at the message where it was decided or asked \
 for, inside its chapter. None is fine.
 - glossary: names worth finding later (features, parts of the code, issues, versions, tools, ideas); desc: one line; sources: messages \
-that name it, as \"{chat}:N\". Each source must contain the name as you write it.
+that name it, as \"{chat}:N\". Use the exact words the messages use as the name (not a translation, not a phrase of your own): each \
+source is checked to contain the name as you write it.
 {known}
 The messages (#N author: text; a tool call is one line):
 {transcript}",
@@ -361,10 +412,21 @@ mod tests {
         made_up.glossary[0].name = "第 6 則".into();
         made_up.glossary[0].sources = vec![format!("{panel}:5")];
         let e = hub.recap_draft(&panel, "a", made_up).unwrap_err();
-        assert!(e.contains("doesn't mention it"), "a source has to name it: {e}");
+        assert!(e.contains("\"第 6 則\" is not in"), "a source has to name it: {e}");
+        let mut both = draft(8);
+        both.glossary[0].name = "第 6 則".into();
+        both.glossary[0].sources = vec![format!("{panel}:5"), format!("{panel}:6")];
+        let kept = hub.recap_drop_unsaid(&panel, both);
+        assert_eq!(kept.glossary[0].sources, vec![format!("{panel}:6")], "the last try keeps what holds");
         hub.recap_draft(&panel, "a", draft(8)).unwrap();
         let r = hub.recap_commit(&panel, &project, "主聊天", draft(8), "/tmp".into()).await.unwrap();
         assert_eq!((r.from, r.to), (1, 8));
+
+        // It can be referenced in a message: the agents are told what it is and how to read it.
+        let r_ref = crate::workspace::OutputRef { kind: crate::workspace::RefKind::Recap, id: r.id.to_string(), item: None, title: String::new() };
+        let (resolved, line) = hub.with_ws(&panel, |ws| (ws.resolve_ref(&r_ref), ws.ref_line(&r_ref)));
+        assert_eq!(resolved.map(|x| x.title), Some("Starlark 討論".to_string()));
+        assert!(line.contains("recap 1") && line.contains("#1–#8") && line.contains("chat_read"), "{line}");
 
         // Out of the chat, into the files.
         let left: Vec<u64> = hub.with_ws(&panel, |ws| ws.messages.iter().map(|m| m.seq).collect());

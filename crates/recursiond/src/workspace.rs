@@ -277,6 +277,8 @@ pub enum RefKind {
     Poll,
     Todo,
     Thread,
+    /// One of this chat's recaps (#55), by its id.
+    Recap,
 }
 
 impl RefKind {
@@ -289,6 +291,7 @@ impl RefKind {
             RefKind::Poll => "poll",
             RefKind::Todo => "plan",
             RefKind::Thread => "side thread",
+            RefKind::Recap => "recap",
         }
     }
 }
@@ -801,6 +804,7 @@ impl Workspace {
             RefKind::Doc | RefKind::Diagram | RefKind::Page | RefKind::File => self.artifacts.iter().find(|a| a.id == r.id && !a.removed).map(|a| a.title.clone())?,
             RefKind::Poll => self.polls.iter().find(|p| p.id == r.id && !p.removed).map(|p| p.question.clone())?,
             RefKind::Thread => self.threads.iter().find(|t| t.id == r.id && !t.removed).map(|t| t.quote.clone())?,
+            RefKind::Recap => self.recaps.iter().find(|x| x.id.to_string() == r.id).map(|x| x.title.clone())?,
             RefKind::Todo => {
                 let list = self.todo_lists.iter().find(|l| l.id == r.id)?;
                 match &r.item {
@@ -821,6 +825,10 @@ impl Workspace {
                 Some(a) if r.kind == RefKind::Page => format!("(reference: web page \"{}\" {})", a.title, a.target),
                 Some(a) if r.kind == RefKind::File => format!("(reference: file `{}` \"{}\" — read it yourself)", a.target, a.title),
                 Some(a) => format!("(reference: {} `{}` \"{}\" — read it with doc_read, id \"{}\")", r.kind.word(), a.target, a.title, a.target),
+                None => gone(),
+            },
+            RefKind::Recap => match self.recaps.iter().find(|x| x.id.to_string() == r.id) {
+                Some(x) => format!("(reference: recap {} \"{}\" — messages #{}–#{} put away; you were told its summary and chapters, and chat_read reads its messages)", x.id, x.title, x.from, x.to),
                 None => gone(),
             },
             RefKind::Poll => match self.polls.iter().find(|p| p.id == r.id && !p.removed) {

@@ -1,0 +1,312 @@
+// Recaps (#55) on screen: the dialog where a recap is made (the agent's draft, which the human
+// can change before the messages are put away), the read-only view of a recap (its chapters on the
+// left, the messages of the one picked on the right), and the list in the 產出 drawer.
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useWorkspace } from "./client";
+import { t as tr } from "./i18n";
+import { Icon } from "./icons";
+import { QuoteButton } from "./refs";
+import { cancelRecap, closeRecap, commitRecap, openRecap, startRecap, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Recap, type RecapDraft } from "./recaps";
+import type { Member, Msg, Workspace } from "./types";
+import { renderMarkdown } from "./WorkspaceView";
+
+const day = (ts: number) => new Date(ts).toLocaleDateString([], { month: "numeric", day: "numeric" });
+const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const span = (r: Recap) => (day(r.start) === day(r.end) ? `${day(r.start)} ${clock(r.start)}–${clock(r.end)}` : `${day(r.start)} – ${day(r.end)}`);
+const who = (from: string, byId: Map<string, Member>) => (from === "you" ? tr("common.you") : "@" + (byId.get(from)?.alias ?? tr("agent.gone")));
+
+/** Whether a recap can be made now: everyone idle and nothing waiting (as the daemon requires). */
+export function recapBlocked(ws: Workspace | null): string | null {
+  if (!ws) return null;
+  const busy = ws.members.filter((m) => m.status !== "idle");
+  if (busy.length) return tr("recap.busyHint", { who: busy.map((m) => "@" + m.alias).join(" ") });
+  if (ws.round?.waiting?.length) return tr("recap.queuedHint");
+  return null;
+}
+
+/** The last message a recap can end at: finished, and after the last recap. */
+export const lastFinished = (ws: Workspace | null) => [...(ws?.messages ?? [])].reverse().find((m) => !m.streaming)?.seq;
+
+/** Making a recap: who is writing it, then the draft to look over and change. */
+export function RecapDialog({ panel }: { panel: string }) {
+  const m = useMaking(panel);
+  const [draft, setDraft] = useState<RecapDraft | null>(null);
+  useEffect(() => setDraft(m?.draft ? structuredClone(m.draft) : null), [m?.draft]);
+  if (!m) return null;
+  const n = draft ? [...draft.summary.trim()].length : 0;
+  const ok = !!draft && draft.title.trim() !== "" && n > 0 && n <= SUMMARY_MAX && draft.chapters.every((c) => c.title.trim());
+  const edit = (f: (d: RecapDraft) => void) => setDraft((d) => (d ? (f(d), { ...d }) : d));
+  return (
+    <div className="modal-scrim">
+      <div className="modal recap-make" role="dialog" aria-modal="true" aria-label={tr("recap.make.title", { from: m.from, to: m.to })}>
+        <button className="modal-x" onClick={() => cancelRecap(panel)} aria-label={tr("common.cancel")}>
+          <Icon name="close" />
+        </button>
+        <h3>{tr("recap.make.title", { from: m.from, to: m.to })}</h3>
+        <p className="dim recap-note">{tr(m.compact ? "recap.make.noteCompact" : "recap.make.note")}</p>
+        {!draft ? (
+          m.error ? (
+            <div className="recap-wait">
+              <p className="recap-error">{m.error}</p>
+              <div className="recap-actions">
+                <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
+                <button className="primary" onClick={() => startRecap(panel, m.to, m.compact)}>{tr("recap.make.retry")}</button>
+              </div>
+            </div>
+          ) : (
+            <div className="recap-wait">
+              <Icon name="busy" /> {m.writing?.by ? tr(m.writing.try > 1 ? "recap.make.fixing" : "recap.make.writing", { who: "@" + m.writing.by, n: m.writing.try }) : tr("recap.make.starting")}
+              <div className="recap-actions">
+                <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
+              </div>
+            </div>
+          )
+        ) : (
+          <div className="recap-form">
+            {m.by && <p className="dim">{tr("recap.make.by", { who: "@" + m.by })}</p>}
+            <label>
+              <span>{tr("recap.title")}</span>
+              <input value={draft.title} onChange={(e) => edit((d) => (d.title = e.target.value))} />
+            </label>
+            <label>
+              <span>
+                {tr("recap.summary")} <span className={n > SUMMARY_MAX ? "recap-over" : "dim"}>{n}/{SUMMARY_MAX}</span>
+              </span>
+              <textarea rows={2} value={draft.summary} onChange={(e) => edit((d) => (d.summary = e.target.value))} />
+            </label>
+            <div className="recap-section">{tr("recap.chapters", { n: draft.chapters.length })}</div>
+            <ol className="recap-chapters-edit">
+              {draft.chapters.map((c, i) => (
+                <li key={i}>
+                  <span className="recap-range dim">#{c.from}–#{c.to}</span>
+                  <input value={c.title} onChange={(e) => edit((d) => (d.chapters[i].title = e.target.value))} aria-label={tr("recap.chapterTitle")} />
+                  <input className="recap-desc" value={c.desc} onChange={(e) => edit((d) => (d.chapters[i].desc = e.target.value))} aria-label={tr("recap.chapterDesc")} />
+                  {!!c.marks?.length && (
+                    <span className="recap-marks">
+                      {c.marks.map((mk, j) => (
+                        <span key={j} className={`recap-mark ${mk.kind}`}>
+                          {tr(mk.kind === "decision" ? "recap.decision" : "recap.todo")} {mk.text}
+                          <button onClick={() => edit((d) => d.chapters[i].marks!.splice(j, 1))} aria-label={tr("common.remove")}>
+                            <Icon name="close" size={11} />
+                          </button>
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ol>
+            {draft.glossary.length > 0 && (
+              <>
+                <div className="recap-section">{tr("recap.glossary", { n: draft.glossary.length })}</div>
+                <ul className="recap-terms-edit">
+                  {draft.glossary.map((t, i) => (
+                    <li key={i}>
+                      <input value={t.name} onChange={(e) => edit((d) => (d.glossary[i].name = e.target.value))} aria-label={tr("recap.termName")} />
+                      <input className="recap-desc" value={t.desc} onChange={(e) => edit((d) => (d.glossary[i].desc = e.target.value))} aria-label={tr("recap.termDesc")} />
+                      <span className="dim">{tr("recap.sources", { n: t.sources.length })}</span>
+                      <button className="recap-x" onClick={() => edit((d) => d.glossary.splice(i, 1))} aria-label={tr("common.remove")}>
+                        <Icon name="close" size={12} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            <div className="recap-actions">
+              <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
+              <button className="primary" disabled={!ok} onClick={() => draft && commitRecap(panel, draft)} title={tr("recap.make.commitHint")}>
+                {tr("recap.make.commit", { count: m.to - m.from + 1 })}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** One message of a recap, read-only: who, when, and its words (a tool call or a card in a line). */
+function RecapMsg({ m, byId, lit }: { m: Msg; byId: Map<string, Member>; lit: boolean }) {
+  const head = (
+    <div className="rv-head">
+      <b>#{m.seq}</b> {who(m.from, byId)} <span className="dim">{clock(m.ts)}</span>
+    </div>
+  );
+  let body: React.ReactNode = null;
+  if (m.kind === "text") body = <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, {}, m.from === "you") }} />;
+  else if (m.kind === "tool") body = <div className="rv-tool dim">› {m.name} {m.summary}</div>;
+  else if (m.kind === "doc") body = <div className="rv-tool"><Icon name="doc" size={12} /> {m.title}</div>;
+  else if ("text" in m && typeof m.text === "string") body = <div className="rv-tool dim">{m.text}</div>;
+  return (
+    <div className={`rv-msg${m.from === "you" ? " you" : ""}${lit ? " lit" : ""}`} id={`rv-${m.seq}`}>
+      {head}
+      {body}
+    </div>
+  );
+}
+
+/** A recap, read-only: its summary, chapters and glossary on the left; the messages of the chapter
+ *  picked (or all of them, or those matching a search) on the right. */
+export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, Member> }) {
+  const v = useViewing(panel);
+  const ws = useWorkspace(panel);
+  const recaps = useRecaps(panel, !!v, ws?.recaps?.length ?? 0);
+  const msgs = useRecapMessages(panel, v?.id ?? null);
+  const r = recaps?.find((x) => x.id === v?.id);
+  const [chapter, setChapter] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  const [lit, setLit] = useState<number[]>([]);
+  const right = useRef<HTMLDivElement>(null);
+  // Opened at a message (a link to it): its chapter, scrolled to it and lit.
+  useEffect(() => {
+    if (!r) return;
+    const seq = v?.seq;
+    const at = seq === undefined ? -1 : r.chapters.findIndex((c) => seq >= c.from && seq <= c.to);
+    setChapter(at >= 0 ? at : null);
+    setLit(seq === undefined ? [] : [seq]);
+    setQuery("");
+  }, [r?.id, v?.seq]);
+  useEffect(() => {
+    if (!lit.length || !msgs) return;
+    requestAnimationFrame(() => document.getElementById(`rv-${lit[0]}`)?.scrollIntoView({ block: "center" }));
+  }, [lit, msgs, chapter]);
+  const shown = useMemo(() => {
+    if (!msgs || !r) return [];
+    const q = query.trim().toLowerCase();
+    if (q) return msgs.filter((m) => ("text" in m && typeof m.text === "string" && m.text.toLowerCase().includes(q)) || (m.kind === "tool" && m.summary.toLowerCase().includes(q)));
+    const c = chapter === null ? null : r.chapters[chapter];
+    return c ? msgs.filter((m) => m.seq >= c.from && m.seq <= c.to) : msgs;
+  }, [msgs, r, chapter, query]);
+  if (!v) return null;
+  const go = (i: number | null, seqs: number[] = []) => (setQuery(""), setChapter(i), setLit(seqs), right.current?.scrollTo({ top: 0 }));
+  const term = (sources: string[]) => {
+    const seqs = sources.map((s) => Number(s.split(":").pop())).filter((n) => !Number.isNaN(n));
+    const at = r?.chapters.findIndex((c) => seqs[0] >= c.from && seqs[0] <= c.to) ?? -1;
+    go(at >= 0 ? at : null, seqs);
+  };
+  return (
+    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && closeRecap(panel)}>
+      <div className="modal recap-view" role="dialog" aria-modal="true" aria-label={r?.title ?? tr("recap.name")}>
+        <button className="modal-x" onClick={() => closeRecap(panel)} aria-label={tr("common.close")}>
+          <Icon name="close" />
+        </button>
+        {!r ? (
+          <p className="dim recap-wait">{recaps ? tr("recap.gone") : tr("common.loading")}</p>
+        ) : (
+          <div className="rv-cols">
+            <aside className="rv-index">
+              <h3>{r.title}</h3>
+              <p className="dim rv-meta">
+                {span(r)} · #{r.from}–#{r.to} · {tr("recap.count", { n: r.count })}
+                {r.by && ` · @${r.by}`}
+              </p>
+              <p className="rv-summary">{r.summary}</p>
+              <div className="recap-section">{tr("recap.chapters", { n: r.chapters.length })}</div>
+              <ol className="rv-chapters">
+                {r.chapters.map((c, i) => (
+                  <li key={i} className={chapter === i && !query ? "on" : ""}>
+                    <button onClick={() => go(i)}>
+                      <span className="rv-ctitle">{c.title}</span>
+                      <span className="dim rv-range">#{c.from}–#{c.to}</span>
+                      {c.desc && <span className="dim rv-cdesc">{c.desc}</span>}
+                    </button>
+                    {!!c.marks?.length && (
+                      <span className="recap-marks">
+                        {c.marks.map((mk, j) => (
+                          <button key={j} className={`recap-mark ${mk.kind}`} onClick={() => go(i, [mk.at])} title={`#${mk.at}`}>
+                            {tr(mk.kind === "decision" ? "recap.decision" : "recap.todo")} {mk.text}
+                          </button>
+                        ))}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ol>
+              {r.glossary.length > 0 && (
+                <>
+                  <div className="recap-section">{tr("recap.glossary", { n: r.glossary.length })}</div>
+                  <div className="rv-terms">
+                    {r.glossary.map((t, i) => (
+                      <button key={i} className="rv-term" onClick={() => term(t.sources)} title={t.desc}>
+                        {t.name} <span className="dim">{t.sources.length}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </aside>
+            <section className="rv-messages">
+              <div className="rv-bar">
+                <span className="rv-where">{query ? tr("recap.found", { n: shown.length }) : chapter === null ? tr("recap.all", { n: r.count }) : `${chapter + 1}. ${r.chapters[chapter].title}`}</span>
+                {(chapter !== null || query) && (
+                  <button onClick={() => go(null)} className="rv-all">
+                    {tr("recap.showAll")}
+                  </button>
+                )}
+                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tr("recap.search")} spellCheck={false} />
+              </div>
+              <div className="rv-list" ref={right}>
+                {!msgs ? <p className="dim">{tr("common.loading")}</p> : shown.length ? shown.map((m) => <RecapMsg key={m.id} m={m} byId={byId} lit={lit.includes(m.seq)} />) : <p className="dim">{tr("recap.none")}</p>}
+              </div>
+            </section>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The 產出 drawer's 回顧 tab: this project's recaps, newest first; make one of everything so far. */
+export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; query: string }) {
+  const recaps = useRecaps(panel, true, ws.recaps?.length ?? 0);
+  const blocked = recapBlocked(ws);
+  const upto = lastFinished(ws);
+  const q = query.trim().toLowerCase();
+  const list = (recaps ?? [])
+    .filter((r) => !q || [r.title, r.summary, ...r.chapters.map((c) => c.title), ...r.glossary.map((t) => t.name)].some((s) => s.toLowerCase().includes(q)))
+    .sort((a, b) => b.end - a.end);
+  return (
+    <div className="recap-pane">
+      <button className="recap-make-all" disabled={!!blocked || upto === undefined} title={blocked ?? tr("recap.makeAllHint")} onClick={() => upto !== undefined && startRecap(panel, upto, false)}>
+        <Icon name="recap" size={14} /> {tr("recap.makeAll")}
+      </button>
+      {!recaps ? (
+        <p className="dim td-empty">{tr("common.loading")}</p>
+      ) : !list.length ? (
+        <p className="dim td-empty">{tr(q ? "recap.noneFound" : "recap.empty")}</p>
+      ) : (
+        list.map((r) => {
+          const mine = r.chat === panel;
+          return (
+            <div key={r.id} className="recap-card">
+              <div className="recap-card-head">
+                <Icon name="recap" size={14} />
+                <b>{r.title}</b>
+                {mine && <QuoteButton panel={panel} p={{ ref: { kind: "recap", id: String(r.id), title: r.title } }} />}
+              </div>
+              <div className="dim recap-card-meta">
+                {span(r)} · #{r.from}–#{r.to} · {tr("recap.count", { n: r.count })} · {tr("recap.chapters", { n: r.chapters.length })}
+                {!mine && r.chat_label && ` · ${r.chat_label}`}
+              </div>
+              <p className="recap-card-summary">{r.summary}</p>
+              {r.glossary.length > 0 && (
+                <div className="rv-terms">
+                  {r.glossary.slice(0, 8).map((t, i) => (
+                    <span key={i} className="rv-term static" title={t.desc}>
+                      {t.name}
+                    </span>
+                  ))}
+                  {r.glossary.length > 8 && <span className="dim">+{r.glossary.length - 8}</span>}
+                </div>
+              )}
+              <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
+                {tr("recap.open")}
+              </button>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+}

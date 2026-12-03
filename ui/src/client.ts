@@ -2,6 +2,7 @@
 import { syncLang, t } from "./i18n";
 import { syncTheme } from "./theme";
 import { useEffect, useSyncExternalStore } from "react";
+import { onRecapEvent } from "./recaps";
 import { agentBrowse } from "./browsers";
 import { setThreadView } from "./threadsUI";
 import type { Account, AgentKind, ChatSkill, Cmd, Member, Msg, State, TermInfo, Workspace } from "./types";
@@ -210,6 +211,14 @@ export async function connect() {
         case "files":
           projectFiles.set(m.panel, m.files);
           fileSubs.forEach((f) => f());
+          break;
+        case "recap_pending":
+        case "recap_writing":
+        case "recap_draft":
+        case "recap_error":
+        case "recap_index":
+        case "recap_messages":
+          onRecapEvent(m);
           break;
         case "ws_skills":
           chatSkills.set(m.panel, m.skills);

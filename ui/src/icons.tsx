@@ -28,6 +28,7 @@ import {
   Hand,
   House,
   History,
+  ScrollText,
   Image,
   Info,
   Italic,
@@ -155,6 +156,7 @@ const ICONS = {
   expand: ChevronRight,
   dropdown: ChevronDown,
   recent: History,
+  recap: ScrollText,
   // state
   busy: LoaderCircle,
   key: KeyRound,

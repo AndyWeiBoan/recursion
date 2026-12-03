@@ -1,0 +1,110 @@
+// Recaps (#55): a stretch of a chat put away for good, with a summary, chapters and a glossary.
+// What the daemon says about the one being made, each chat's list, a recap's messages, and the
+// read-only view that shows them. Outside React: the menus start things, the views show them.
+import { useEffect, useSyncExternalStore } from "react";
+import { send } from "./client";
+import type { Msg } from "./types";
+
+/** At most this many characters in a summary (as the daemon checks). */
+export const SUMMARY_MAX = 100;
+
+export type RecapMark = { kind: "decision" | "todo"; text: string; at: number };
+export type RecapChapter = { title: string; desc: string; from: number; to: number; marks?: RecapMark[] };
+export type RecapTerm = { name: string; desc: string; sources: string[] };
+export type RecapDraft = { title: string; summary: string; chapters: RecapChapter[]; glossary: RecapTerm[] };
+export type Recap = RecapDraft & { id: number; chat: string; chat_label: string; from: number; to: number; count: number; start: number; end: number; created: number; by: string };
+/** What a chat keeps of a recap of its own. */
+export type RecapRef = { id: number; project: string; from: number; to: number; title: string };
+
+/** The recap being made in a chat: its range, then who is writing it, then its draft (or why not). */
+export type Making = { from: number; to: number; compact: boolean; writing?: { by: string; try: number }; draft?: RecapDraft; by?: string; error?: string };
+
+const making = new Map<string, Making>();
+const lists = new Map<string, Recap[]>();
+const messages = new Map<string, Msg[]>();
+/** The recap open in a chat's read-only view, and the message to bring into view. */
+const viewing = new Map<string, { id: number; seq?: number }>();
+const subs = new Set<() => void>();
+const changed = () => subs.forEach((f) => f());
+const subscribe = (f: () => void) => (subs.add(f), () => subs.delete(f));
+
+/** The daemon's recap_* messages; false for anything else. */
+export function onRecapEvent(m: { t: string; panel: string; [k: string]: unknown }): boolean {
+  const now = making.get(m.panel);
+  switch (m.t) {
+    case "recap_pending":
+      if (m.from == null) making.delete(m.panel);
+      else making.set(m.panel, { from: m.from as number, to: m.to as number, compact: !!m.compact });
+      break;
+    case "recap_writing":
+      if (now) making.set(m.panel, { ...now, writing: { by: m.by as string, try: m.try as number }, error: undefined });
+      break;
+    case "recap_draft":
+      making.set(m.panel, { ...(now ?? { from: m.from as number, to: m.to as number, compact: false }), draft: m.draft as RecapDraft, by: m.by as string, writing: undefined, error: undefined });
+      break;
+    case "recap_error":
+      if (now) making.set(m.panel, { ...now, writing: undefined, error: m.error as string });
+      break;
+    case "recap_index":
+      lists.set(m.panel, m.recaps as Recap[]);
+      break;
+    case "recap_messages":
+      messages.set(`${m.panel}/${m.id}`, m.messages as Msg[]);
+      break;
+    default:
+      return false;
+  }
+  changed();
+  return true;
+}
+
+/** Put the chat away up to message `upto`: an agent drafts it, the human looks it over. */
+export function startRecap(panel: string, upto: number, compact: boolean) {
+  send({ t: "recap_start", panel, upto, compact });
+}
+export function commitRecap(panel: string, draft: RecapDraft) {
+  send({ t: "recap_commit", panel, draft });
+}
+export function cancelRecap(panel: string) {
+  making.delete(panel);
+  changed();
+  send({ t: "recap_cancel", panel });
+}
+
+export function useMaking(panel: string) {
+  return useSyncExternalStore(subscribe, () => making.get(panel));
+}
+
+/** The recaps of a chat's project, asked for while `active` (again when the chat has `n` of its own). */
+export function useRecaps(panel: string, active: boolean, n: number): Recap[] | undefined {
+  useEffect(() => {
+    if (active) send({ t: "recap_index", panel });
+  }, [panel, active, n]);
+  return useSyncExternalStore(subscribe, () => lists.get(panel));
+}
+
+/** One recap's messages, whole; undefined while they load. */
+export function useRecapMessages(panel: string, id: number | null): Msg[] | undefined {
+  const key = `${panel}/${id}`;
+  useEffect(() => {
+    if (id !== null && !messages.has(key)) send({ t: "recap_messages", panel, id });
+  }, [panel, id, key]);
+  return useSyncExternalStore(subscribe, () => (id === null ? undefined : messages.get(key)));
+}
+
+export function openRecap(panel: string, id: number, seq?: number) {
+  viewing.set(panel, { id, seq });
+  changed();
+}
+export function closeRecap(panel: string) {
+  viewing.delete(panel);
+  changed();
+}
+export function useViewing(panel: string) {
+  return useSyncExternalStore(subscribe, () => viewing.get(panel));
+}
+
+/** The recap of the chat a message number went into, if it did: a link to it opens the view. */
+export function recapOf(recaps: RecapRef[] | undefined, seq: number) {
+  return recaps?.find((r) => seq >= r.from && seq <= r.to);
+}

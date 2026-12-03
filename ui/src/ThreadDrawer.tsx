@@ -1,6 +1,7 @@
 // 產出 drawer on the right of a chat panel: one searchable list of its threads, documents and pages
 // → one thread (its quote, talk, reply box), or the document / page opened in its panel.
 import { useDragWidth } from "./Layout";
+import { RecapPane } from "./RecapViews";
 import { t as tr } from "./i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
@@ -133,6 +134,7 @@ const KINDS: { id: ArtifactFilter; label: string }[] = [
   // The chat's todo list took the place of pages the agents opened (nearly always empty).
   { id: "todo", get label() { return tr("todo.title"); } },
   { id: "poll", get label() { return tr("outputs.polls"); } },
+  { id: "recap", get label() { return tr("recap.tab"); } },
 ];
 /** Within Docs: files (the agents' pages among them) and pictures, or one of the two. */
 type DocsOf = "all" | "file" | "image";
@@ -219,6 +221,8 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
             ? images.length
             : k === "todo"
               ? (ws.todo_lists ?? []).length
+              : k === "recap"
+                ? (ws.recaps ?? []).length
               : k === "doc"
                 ? docs.length + nFiles + images.length
                 : artifacts.filter((a) => a.kind === k).length;
@@ -278,6 +282,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
     todo: tr("todo.empty"),
     poll: tr("outputs.emptyPolls"),
     image: tr("outputs.emptyImages"),
+    recap: tr("recap.empty"),
   }[filter];
   return (
     <>
@@ -292,7 +297,14 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
       {!anchor && (
         <Tabs filter={filter} count={count} pick={(id) => setThreadSearch(panel, { filter: id })} disabled={pinned} />
       )}
-      {filter === "todo" ? (
+      {filter === "recap" ? (
+        <>
+          <div className="td-search">
+            <input autoFocus value={ui.query} onChange={(e) => setThreadSearch(panel, { query: e.target.value })} placeholder={tr("recap.searchList")} spellCheck={false} />
+          </div>
+          <RecapPane panel={panel} ws={ws} query={ui.query} />
+        </>
+      ) : filter === "todo" ? (
         <>
           <div className="td-search">
             <input autoFocus value={ui.query} onChange={(e) => setThreadSearch(panel, { query: e.target.value })} placeholder={tr("todo.search")} spellCheck={false} />
