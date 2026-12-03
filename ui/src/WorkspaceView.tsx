@@ -831,10 +831,12 @@ export function replyToDocPart(panel: string, messages: Msg[], doc: string, quot
   return true;
 }
 /** A message quoted in the box, as Markdown: `> ↩#12 @who` (the daemon reads the number), then
- *  the words quoted, or the start of the message when none were picked. */
+ *  the words picked in it, cut short. The whole message: just that line, a label; the number is
+ *  enough for the agents to know which, and a long message copied in would bury the answer. */
+const QUOTE_MAX = 300;
 function quoteBlock(m: Msg, quote: string, byId: Map<string, Member>): string {
   const head = m.kind === "doc" ? `↩#${m.seq} ${tr("quote.doc", { title: m.title })}` : `↩#${m.seq} ${authorName(m.from, byId)}`;
-  const words = quote.slice(0, 2000) || (m.kind === "text" ? clip(excerpt(m.text), 160) : "");
+  const words = clip(quote.trim(), QUOTE_MAX);
   return [head, ...(words ? words.split("\n") : [])].map((l) => (l.trim() ? `> ${l}` : ">")).join("\n");
 }
 /** A draft without its quoted lines: an @name in a quote is not the human calling them. */
