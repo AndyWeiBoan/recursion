@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { send, useSnapshot } from "./client";
 import { copyText } from "./clipboard";
 import { overlay } from "./browsers";
-import { closeThreads, drawerOpen, openThreads, setThreadSearch, setThreadView, unzoom, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
+import { closeThreads, drawerOpen, openThreads, setThreadSearch, setThreadView, toggleZoom, unzoom, useZoomed, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
 import { Avatar, renderMarkdown } from "./WorkspaceView";
 import { PollRow, PollView } from "./Polls";
 import { ImageThumb, isImagePath } from "./Files";
@@ -16,7 +16,7 @@ import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
 import { copyPreview, Preview, savePreview, type PreviewItem } from "./Preview";
 import { FloatMenu } from "./SessionTree";
 import { Collapse } from "./Collapse";
-import { chatsOf, type Artifact, type Member, type Poll, type Thread, type Workspace } from "./types";
+import { chatsOf, leaves, type Artifact, type Member, type Poll, type Thread, type Workspace } from "./types";
 import { Icon } from "./icons";
 import { revealInChat } from "./reveal";
 
@@ -68,6 +68,21 @@ export function showInChat(msg: string, reveal = true): boolean {
   void el.offsetWidth;
   el.classList.add("flash");
   return true;
+}
+
+/** ⤢ in the drawer's head when the chat shares its window with splits: the chat and its drawer
+ *  take the whole window (the splits hidden, not closed), or give it back. */
+function ZoomButton({ panel }: { panel: string }) {
+  const { state } = useSnapshot();
+  const zoomed = useZoomed() === panel;
+  const split = !!state?.sessions.some((s) => s.windows.some((w) => leaves(w.root).length > 1 && leaves(w.root).includes(panel)));
+  if (!split && !zoomed) return null;
+  const label = tr(zoomed ? "outputs.unzoom" : "outputs.zoom");
+  return (
+    <button className="td-x td-zoom" onClick={() => toggleZoom(panel)} aria-label={label} title={label}>
+      <Icon name={zoomed ? "zoomOut" : "zoomIn"} />
+    </button>
+  );
 }
 
 /** `away`: off to the right, sliding in or out (see useSlide in WorkspaceView); `onSlid` when it has. */
@@ -269,6 +284,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
       <header className="td-head">
         <b>{tr("outputs.title")}</b>
         <span className="dim">{count("all")}</span>
+        <ZoomButton panel={panel} />
         <button className="td-x" onClick={() => (setActivePreview(panel, null), closeThreads(panel))} aria-label={tr("outputs.close")} title={tr("common.close")}>
           <Icon name="close" />
         </button>

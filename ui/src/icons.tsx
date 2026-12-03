@@ -65,6 +65,8 @@ import {
   CircleX,
   ListTodo,
   SquareSlash,
+  Maximize2,
+  Minimize2,
   WandSparkles,
   SquareCode,
   SquareTerminal,
@@ -111,6 +113,9 @@ const ICONS = {
   todoList: ListTodo,
   asks: SquareSlash,
   skill: WandSparkles,
+  // the 產出 drawer: its chat alone in the window, or beside its splits again
+  zoomIn: Maximize2,
+  zoomOut: Minimize2,
   thread: MessageSquare,
   image: Image,
   note: NotebookText,

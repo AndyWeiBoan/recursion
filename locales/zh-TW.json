@@ -270,6 +270,8 @@
   "outputs.emptyPolls": "還沒有投票。按輸入框左邊的 📊 發起一個。",
   "outputs.title": "素材",
   "outputs.new": "{n} 個新的，還沒看過",
+  "outputs.zoom": "放大到整個視窗（旁邊的分割先藏起來）",
+  "outputs.unzoom": "還原，旁邊的分割回來",
   "outputs.close": "關閉素材",
   "outputs.anchorHint": "只看這則回覆的討論串",
   "outputs.anchor": "回覆 {time} @{alias}",

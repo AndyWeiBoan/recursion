@@ -663,6 +663,7 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .td-head .dim { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .td-x { margin-left: auto; width: 24px; height: 24px; border-radius: 6px; color: var(--dim); flex: none; }
 .td-x:hover, .td-back:hover { background: var(--sel); color: var(--fg); }
+.td-zoom + .td-x { margin-left: 0; }
 .td-back { padding: 2px 8px; border-radius: 6px; color: var(--dim); font-size: 12.5px; }
 .td-search { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 12px 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--side); }
 .td-search:focus-within { border-color: var(--or); }

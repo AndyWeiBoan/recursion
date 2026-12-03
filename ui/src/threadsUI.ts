@@ -1,4 +1,5 @@
-// 產出 drawer (threads, documents, pages) state per chat panel, plus the panel the layout is zoomed to while a drawer is open.
+// 產出 drawer (threads, documents, pages) state per chat panel, plus the chat panel the layout is zoomed to
+// (shown alone, its splits hidden) when its drawer asks for the whole window.
 // Kept outside React: zooming re-mounts the chat panel, and the drawer must survive that.
 import { useSyncExternalStore } from "react";
 
@@ -36,11 +37,17 @@ export function useZoomed(): string | null {
   return useSyncExternalStore(subscribe, () => zoomed);
 }
 
+/** Opens a chat's drawer in the chat's own place: the splits beside it (a browser, say) stay. */
 export function openThreads(panel: string, patch: Partial<ThreadsUI>) {
-  // One drawer at a time: it owns the zoom.
-  if (zoomed && zoomed !== panel) state = { ...state, [zoomed]: { ...(state[zoomed] ?? CLOSED), open: false } };
+  // Another chat shown alone would hide this one.
+  if (zoomed && zoomed !== panel) zoomed = null;
   state = { ...state, [panel]: { ...(state[panel] ?? CLOSED), ...patch, open: true } };
-  zoomed = panel;
+  notify();
+}
+
+/** The drawer's ⤢: the chat (and its drawer) take the whole window, or give it back. */
+export function toggleZoom(panel: string) {
+  zoomed = zoomed === panel ? null : panel;
   notify();
 }
 

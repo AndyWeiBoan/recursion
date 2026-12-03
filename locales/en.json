@@ -280,6 +280,8 @@
   "outputs.emptyPolls": "No polls yet. Press 📊 left of the message box to start one.",
   "outputs.title": "Materials",
   "outputs.new": "{n} new, not seen yet",
+  "outputs.zoom": "Take the whole window (the splits beside it hide)",
+  "outputs.unzoom": "Give the window back to the splits",
   "outputs.close": "Close materials",
   "outputs.anchorHint": "Only this reply's threads",
   "outputs.anchor": "Reply {time} @{alias}",
