@@ -160,22 +160,24 @@ const RENDERED_MAX = 3000;
 
 /** `breaks`: a single newline is a line break too (what the human typed, Shift+Enter and all);
  *  otherwise Markdown's own rule, a blank line between paragraphs (what agents write). */
-export function renderMarkdown(text: string, mentions: Record<string, string>, breaks = false): string {
-  const key = (breaks ? "b" : "") + Object.entries(mentions).flat().join(" ") + "\0" + text;
+/** `quotes`: a quote's `> ↩#12` line links to message 12. Only where a click on it is handled
+ *  (the chat's log); elsewhere it stays text. */
+export function renderMarkdown(text: string, mentions: Record<string, string>, breaks = false, quotes = false): string {
+  const key = (breaks ? "b" : "") + (quotes ? "q" : "") + Object.entries(mentions).flat().join(" ") + "\0" + text;
   let html = rendered.get(key);
   if (html === undefined) {
-    html = renderUncached(text, mentions, breaks);
+    html = renderUncached(text, mentions, breaks, quotes);
     if (rendered.size >= RENDERED_MAX) rendered.delete(rendered.keys().next().value!);
     rendered.set(key, html);
   }
   return html;
 }
 
-function renderUncached(text: string, mentions: Record<string, string>, breaks: boolean): string {
-  // A quote's `> ↩#12 @who` line: a link to message 12 (the log's click handler goes there).
-  text = text.replace(/^(\s*>\s*)↩#(\d+)([^\n]*)$/gm, (_, q, n, rest) => `${q}[↩ #${n}${rest.replace(/[[\]]/g, "")}](#msg-${n})`);
+function renderUncached(text: string, mentions: Record<string, string>, breaks: boolean, quotes: boolean): string {
+  // A quote's `> ↩#12 @who` line, outside code: a link to message 12 (the log's click handler goes there).
+  if (quotes) text = outsideCode(text, (t) => t.replace(/^(\s*>\s*)↩#(\d+)([^\n]*)$/gm, (_, q, n, rest) => `${q}[↩ #${n}${rest.replace(/[[\]]/g, "")}](#msg-${n})`));
   let html = DOMPurify.sanitize(marked.parse(text, { async: false, breaks }) as string);
-  html = html.replace(/<a href="#msg-(\d+)">/g, '<a class="quote-src" href="#msg-$1">');
+  if (quotes) html = html.replace(/<a href="#msg-(\d+)">/g, '<a class="quote-src" href="#msg-$1">');
   // Every code block gets a copy button (handled by the click listener below).
   html = html.replace(/<pre>/g, `<div class="code-wrap"><button class="code-copy" type="button" title="${tr("code.copy")}">${tr("code.copy")}</button><pre>`).replace(/<\/pre>/g, "</pre></div>");
   if (Object.keys(mentions).length) {
@@ -185,8 +187,8 @@ function renderUncached(text: string, mentions: Record<string, string>, breaks: 
       .split(/(<[^>]+>)/)
       .map((part) => {
         if (part.startsWith("<")) {
-          if (/^<(code|pre)\b/i.test(part)) inCode++;
-          else if (/^<\/(code|pre)>/i.test(part)) inCode = Math.max(0, inCode - 1);
+          if (/^<(code|pre)\b|^<a class="quote-src"/i.test(part)) inCode++;
+          else if (/^<\/(code|pre)>/i.test(part) || (inCode && /^<\/a>/i.test(part))) inCode = Math.max(0, inCode - 1);
           return part;
         }
         if (inCode) return part;
@@ -831,10 +833,17 @@ function quoteBlock(m: Msg, quote: string, byId: Map<string, Member>): string {
   return [head, ...(words ? words.split("\n") : [])].map((l) => (l.trim() ? `> ${l}` : ">")).join("\n");
 }
 /** A draft without its quoted lines: an @name in a quote is not the human calling them. */
-const withoutQuotes = (text: string) => text.split("\n").filter((l) => !/^\s*>/.test(l)).join("\n");
+const withoutQuotes = (text: string) => outsideCode(text, (t) => t.split("\n").filter((l) => !/^\s*>/.test(l)).join("\n"));
 const clip = (t: string, n: number) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
 /** The messages a draft quotes (its `> ↩#12` lines), by number. */
-const quotedSeqs = (text: string) => [...text.matchAll(/^\s*>\s*↩#(\d+)/gm)].map((x) => Number(x[1]));
+const quotedSeqs = (text: string) => [...text.replace(/```[\s\S]*?(?:```|$)/g, "").matchAll(/^\s*>\s*↩#(\d+)/gm)].map((x) => Number(x[1]));
+/** `f` on the text outside its ``` blocks, the blocks kept as they are. */
+function outsideCode(text: string, f: (t: string) => string): string {
+  return text
+    .split(/(```[\s\S]*?(?:```|$))/)
+    .map((part, i) => (i % 2 ? part : f(part)))
+    .join("");
+}
 
 // Rewind mode: the human's message the chat will start again from, per chat. Nothing is deleted
 // until the new text is sent.
@@ -1309,7 +1318,7 @@ const MessageView = memo(function MessageView({
           ) : (
             <div className="bubble you" data-msg={m.id}>
               {m.reply_to && <ReplyQuote r={m.reply_to} byId={byId} />}
-              {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, true) }} />}
+              {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, true, true) }} />}
               {!!(m.files?.length || m.refs?.length || m.asks?.length || m.skill) && (
                 <div className="bubble-files">
                   {m.asks?.map((a) => (
@@ -1481,7 +1490,7 @@ function TextPart({ panel, m, who, byId, aliases, threads }: { panel: string; m:
       )}
       {m.reply_to && <ReplyQuote r={m.reply_to} byId={byId} />}
       {/* While it streams, a reply's opening `↩#12` isn't turned into the quote yet: hide it. */}
-      <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text, aliases) + (m.streaming ? '<span class="caret"></span>' : "") }} />
+      <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text, aliases, false, true) + (m.streaming ? '<span class="caret"></span>' : "") }} />
       {!m.streaming && who && threads > 0 && (
         <button
           className="thread-btn has"

@@ -1194,7 +1194,15 @@ fn strip_code(text: &str) -> String {
 pub fn quote_blocks(text: &str) -> Vec<(u64, String)> {
     let mut out = Vec::new();
     let mut lines = text.lines().peekable();
+    let mut code = false;
     while let Some(line) = lines.next() {
+        // A ``` block (a pasted log, say) quotes nothing.
+        if line.trim_start().starts_with("```") {
+            code = !code;
+        }
+        if code {
+            continue;
+        }
         let Some(num) = line.trim_start().strip_prefix('>').map(str::trim_start).and_then(|r| r.strip_prefix("↩#")) else { continue };
         let digits: String = num.chars().take_while(|c| c.is_ascii_digit()).collect();
         let Ok(seq) = digits.parse::<u64>() else { continue };
@@ -1272,6 +1280,7 @@ mod mention_tests {
         assert_eq!(quote_blocks(text), vec![(12, "怎麼壓縮聊天\n第二行".to_string()), (30, "拖曳".to_string())]);
         assert_eq!(quote_blocks("> ↩#7\n\nwhole message"), vec![(7, String::new())]);
         assert_eq!(quote_blocks("no ↩#5 here\n> ↩#x"), vec![]);
+        assert_eq!(quote_blocks("```\n> ↩#9 @claude\n> log line\n```\n> ↩#4\n> real"), vec![(4, "real".to_string())], "not in a code block");
         let ms = vec![m("a", "claude"), m("b", "Opus")];
         assert_eq!(mentions(&without_quotes(text), &ms, None), Vec::<String>::new());
         assert_eq!(mentions(&without_quotes("> ↩#12 @claude\n> hi\n@opus 你看"), &ms, None), vec!["b"]);
