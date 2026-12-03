@@ -43,16 +43,17 @@ function b64(data: string): Uint8Array {
 }
 
 async function daemonAddress(): Promise<{ port: number; token: string }> {
+  // Given in the address (http://localhost:1420/?port=…&token=…): a browser, or the app's own
+  // browser panel, which carries Tauri's bridge too but may not ask the app for its daemon.
+  const q = new URLSearchParams(location.search);
+  const port = Number(q.get("port"));
+  const token = q.get("token") ?? "";
+  if (port && token) return { port, token };
   if (isTauri) {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("daemon_info");
   }
-  // Browser dev mode: http://localhost:1420/?port=…&token=…
-  const q = new URLSearchParams(location.search);
-  const port = Number(q.get("port"));
-  const token = q.get("token") ?? "";
-  if (!port || !token) throw new Error(t("conn.browserNeedsToken"));
-  return { port, token };
+  throw new Error(t("conn.browserNeedsToken"));
 }
 
 let retry = 0;
