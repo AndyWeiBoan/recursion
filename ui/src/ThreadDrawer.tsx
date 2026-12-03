@@ -293,7 +293,12 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
         <Tabs filter={filter} count={count} pick={(id) => setThreadSearch(panel, { filter: id })} disabled={pinned} />
       )}
       {filter === "todo" ? (
-        <TodoPane panel={panel} />
+        <>
+          <div className="td-search">
+            <input autoFocus value={ui.query} onChange={(e) => setThreadSearch(panel, { query: e.target.value })} placeholder={tr("todo.search")} spellCheck={false} />
+          </div>
+          <TodoPane panel={panel} query={ui.query} />
+        </>
       ) : (
       <>
       <div className="td-search">

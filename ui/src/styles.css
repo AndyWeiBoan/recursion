@@ -1174,7 +1174,7 @@ button.link { padding: 0; border: 0; background: none; color: var(--or); text-de
 .todo-fold { flex: none; display: grid; place-items: center; width: 14px; color: var(--dim); }
 .todo-openplan { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; color: var(--dim); }
 .todo-openplan:hover { background: var(--sel); color: var(--fg); }
-.todo-peek { list-style: none; margin: 4px 0 2px; padding: 0 0 0 22px; display: grid; gap: 1px; cursor: default; }
+.todo-peek { list-style: none; margin: 4px 0 2px; padding: 0 0 0 22px; display: grid; gap: 1px; cursor: default; max-height: 268px; overflow-y: auto; overscroll-behavior: contain; }
 .todo-peek li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 6px; border-radius: 6px; font-size: 12.5px; cursor: pointer; }
 .todo-peek li:hover { background: var(--sel); }
 .todo-peek .task-num { flex: none; min-width: 26px; color: var(--dim); font: 11.5px var(--mono); }

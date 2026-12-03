@@ -745,6 +745,8 @@
   "todo.defaultList": "待辦",
   "todo.openPlan": "打開這份計畫（排序、新增、選取、看圖）",
   "todo.peekOpen": "打開這個任務的卡片",
+  "todo.search": "搜尋計畫和任務…",
+  "todo.searchNone": "沒有符合的計畫或任務",
   "todo.noLists": "還沒有計畫。在下面輸入名字、選類型建立一份，或在輸入框的按鈕選 /todo、/workflow 請 agent 排。",
   "todo.newList": "新計畫的名字，Enter 建立",
   "todo.allLists": "所有計畫",

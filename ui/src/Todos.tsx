@@ -5,7 +5,7 @@
 // into place until anything starts. A failed task stops the plan until it is done after all or
 // someone ignores it. Numbers are the tasks' places (2.1), worked out, not kept. Agents take
 // tasks themselves; the human writes and arranges them, and can take one to do themselves.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { send, useWorkspace } from "./client";
 import { openTodoCard } from "./TodoCard";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
@@ -241,16 +241,23 @@ function DeleteButton({ onDelete }: { onDelete: () => void }) {
 /** A plan folded out in the list: its tasks, one line each (number, state, task, who), a task
  *  opening its card, and a box to add more at the end. Ordering, selecting and the graph are in
  *  its own view (↗). */
-function Peek({ panel, list, members, fresh }: { panel: string; list: TodoList; members: Member[]; fresh?: boolean }) {
-  const items = list.items.filter((t) => !t.archived);
+function Peek({ panel, list, members, fresh, query }: { panel: string; list: TodoList; members: Member[]; fresh?: boolean; query: string }) {
+  const items = list.items.filter((t) => !t.archived && hit(t.text, query));
   const lb = labels(list.items);
+  // A long plan shows about ten lines and scrolls; it opens at its first task not done yet.
+  const box = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => {
+    const ul = box.current;
+    const next = ul?.querySelector<HTMLElement>("li:not([data-state=done])");
+    if (ul && next && !query) ul.scrollTop += next.getBoundingClientRect().top - ul.getBoundingClientRect().top - 4;
+  }, []);
   return (
     <>
-    <ul className="todo-peek">
+    <ul className="todo-peek" ref={box}>
       {items.map((t) => {
         const by = actor(t);
         return (
-          <li key={t.id} onClick={() => openTodoCard({ panel, list: list.id, item: t.id })} title={tr("todo.peekOpen")}>
+          <li key={t.id} data-state={t.state} onClick={() => openTodoCard({ panel, list: list.id, item: t.id })} title={tr("todo.peekOpen")}>
             <span className="task-num">{lb[list.items.indexOf(t)]}</span>
             <StateMark t={t} />
             <span className="todo-peek-text">{t.text}</span>
@@ -259,14 +266,20 @@ function Peek({ panel, list, members, fresh }: { panel: string; list: TodoList; 
         );
       })}
     </ul>
-    <div className="todo-peek-add">
+    {!query && <div className="todo-peek-add">
       <AddBox focus={fresh} detach={list.kind === "workflow"} placeholder={tr(items.length ? "todo.addPlaceholder" : "task.firstPlaceholder")} onAdd={(text, detach) => send({ t: "todo_add", panel, list: list.id, text, detach })} />
-    </div>
+    </div>}
     </>
   );
 }
 
-function Lists({ panel, lists, members, open }: { panel: string; lists: TodoList[]; members: Member[]; open: (id: string) => void }) {
+/** Every word of the search in `text` (any case); no search: yes. */
+const hit = (text: string, query: string) => {
+  const t = text.toLowerCase();
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => t.includes(w));
+};
+
+function Lists({ panel, lists, members, open, query }: { panel: string; lists: TodoList[]; members: Member[]; open: (id: string) => void; query: string }) {
   const [shown, setShown] = useState<Set<string>>(() => peeking.get(panel) ?? new Set());
   const fold = (id: string) =>
     setShown((s) => {
@@ -290,19 +303,26 @@ function Lists({ panel, lists, members, open }: { panel: string; lists: TodoList
       return n;
     });
   }, [lists]);
+  // Searching: a plan whose name matches stays as it was; one with matching tasks folds out to
+  // show just those.
+  const q = query.trim();
+  const tasksHit = (l: TodoList) => !!q && l.items.some((t) => !t.archived && hit(t.text, q));
+  const seen = lists.filter((l) => !q || hit(l.name, q) || tasksHit(l));
   return (
     <div className="todos">
       {lists.length === 0 && <p className="todo-empty">{tr("todo.noLists")}</p>}
+      {lists.length > 0 && seen.length === 0 && <p className="todo-empty">{tr("todo.searchNone")}</p>}
       <ul className="todo-lists">
-        {lists.map((l) => {
+        {seen.map((l) => {
+          const unfolded = shown.has(l.id) || tasksHit(l);
           const p = progress(l);
           const ref: Payload = { ref: { kind: "todo", id: l.id, title: l.name } };
           const stop = stopper(l.items) >= 0;
           return (
-            <li key={l.id} className={`todo-listrow${shown.has(l.id) ? " open" : ""}`} onClick={() => fold(l.id)} onPointerDown={(e) => startRefDrag(e, panel, ref, l.name)} aria-expanded={shown.has(l.id)}>
+            <li key={l.id} className="todo-listrow" onClick={() => fold(l.id)} onPointerDown={(e) => startRefDrag(e, panel, ref, l.name)} aria-expanded={unfolded}>
               <span className="todo-listmain">
                 <span className="todo-fold" aria-hidden="true">
-                  <Icon name={shown.has(l.id) ? "dropdown" : "expand"} size={12} />
+                  <Icon name={unfolded ? "dropdown" : "expand"} size={12} />
                 </span>
                 <KindMark kind={l.kind} />
                 <Editable className="todo-listname" text={l.name} onSave={(name) => send({ t: "todo_list_rename", panel, list: l.id, name })} />
@@ -317,9 +337,9 @@ function Lists({ panel, lists, members, open }: { panel: string; lists: TodoList
                 <DeleteButton onDelete={() => send({ t: "todo_list_remove", panel, list: l.id })} />
               </span>
               <Bar {...p} />
-              <Collapse open={shown.has(l.id)}>
+              <Collapse open={unfolded}>
                 <div onClick={(e) => e.stopPropagation()}>
-                  <Peek panel={panel} list={l} members={members} fresh={fresh === l.id} />
+                  <Peek panel={panel} list={l} members={members} fresh={fresh === l.id} query={tasksHit(l) ? q : ""} />
                 </div>
               </Collapse>
             </li>
@@ -768,7 +788,7 @@ function TaskGraph({ panel, list, members }: { panel: string; list: TodoList; me
 }
 
 /** The Tasks tab: every plan, or the one that's open. */
-export function TodoPane({ panel }: { panel: string }) {
+export function TodoPane({ panel, query = "" }: { panel: string; query?: string }) {
   const ws = useWorkspace(panel);
   const [open, setOpen] = useState<string | null>(openList.get(panel) ?? null);
   useEffect(() => {
@@ -784,5 +804,5 @@ export function TodoPane({ panel }: { panel: string }) {
   if (!ws) return null;
   const lists = ws.todo_lists ?? [];
   const list = open ? lists.find((l) => l.id === open) : undefined;
-  return list ? <Plan key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <Lists panel={panel} lists={lists} members={ws.members} open={go} />;
+  return list ? <Plan key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <Lists panel={panel} lists={lists} members={ws.members} open={go} query={query} />;
 }
