@@ -317,11 +317,6 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
           </div>
         ) : (
           <div className="ws-main">
-            {!!ws.recaps?.length && (
-              <button className="recap-bar" onClick={() => openThreads(panel, { filter: "recap", msg: null })} title={tr("recap.barHint")}>
-                <Icon name="recap" size={13} /> {tr("recap.bar", { n: ws.recaps.length, from: ws.recaps[0].from, to: ws.recaps[ws.recaps.length - 1].to })} <span className="recap-bar-open">{tr("recap.chip.open")}</span>
-              </button>
-            )}
             <RecapMakingBar panel={panel} />
             <Transcript panel={panel} messages={ws.messages} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? []} polls={ws.polls ?? []} waiting={ws.round?.waiting} />
           </div>
