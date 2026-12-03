@@ -26,7 +26,11 @@ impl Hub {
 
     async fn rewind_to(self: &Arc<Self>, panel: &str, target: &str, cwd: &str) -> Result<(), String> {
         let seq_of = || self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.id == target && m.from == "you").map(|m| m.seq));
-        seq_of().ok_or_else(|| tr!("chat.err.rewindGone"))?;
+        let at = seq_of().ok_or_else(|| tr!("chat.err.rewindGone"))?;
+        // Going back takes away everything from there on: not what a recap being made still needs.
+        if let Some((from, to)) = self.making(panel, |p| p.as_ref().map(|p| (p.from, p.to))).filter(|(_, to)| at <= *to) {
+            return Err(tr!("recap.err.rewind", from = from, to = to));
+        }
         // Stop whatever runs and drop what waits, then let the answers wind down: nothing they
         // still write may land after the cut.
         self.interrupt_all(panel).await;

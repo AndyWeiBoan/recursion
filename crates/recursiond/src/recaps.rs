@@ -58,6 +58,52 @@ pub struct Draft {
     pub glossary: Vec<Term>,
 }
 
+/// A recap being made in a chat: the messages it will take, and its draft once written. Saved
+/// with the chat, so a restart keeps a written draft (a draft cut short says so; see `settle`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Making {
+    pub from: u64,
+    pub to: u64,
+    /// The project it goes into.
+    #[serde(default)]
+    pub project: String,
+    /// The member asked to write the draft.
+    #[serde(default)]
+    pub writer: Option<String>,
+    /// Every agent compacts its own conversation afterwards.
+    #[serde(default)]
+    pub compact: bool,
+    #[serde(default)]
+    pub draft: Option<Draft>,
+    /// Why no draft came.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Which try the writer is on (0 before it starts), and since when the recap is being made.
+    #[serde(default)]
+    pub tries: u32,
+    #[serde(default)]
+    pub since: u64,
+}
+
+/// A chat read back from disk with a recap still being made: finish what a restart cut short.
+/// - Its files and index line were written but the chat wasn't saved after: the messages leave now.
+/// - Its writer was still at work: it is gone with the old daemon; the human is told and can retry.
+pub fn settle(chat: &str, ws: &mut crate::workspace::Workspace) {
+    let Some(m) = ws.recap_making.clone() else { return };
+    if !m.project.is_empty() {
+        let done = index(&m.project).into_iter().find(|r| r.chat == chat && r.from == m.from && r.to == m.to);
+        if let Some(r) = done.filter(|r| !ws.recaps.iter().any(|x| x.id == r.id)) {
+            ws.messages.retain(|x| x.seq > r.to);
+            ws.recaps.push(RecapRef { id: r.id, project: r.project.clone(), from: r.from, to: r.to, title: r.draft.title.clone() });
+            ws.recap_making = None;
+            return;
+        }
+    }
+    if m.draft.is_none() && m.error.is_none() {
+        ws.recap_making.as_mut().unwrap().error = Some(crate::tr!("recap.err.interrupted"));
+    }
+}
+
 /// One line of `index.jsonl`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Recap {

@@ -17,24 +17,40 @@ const THREAD_SAID: usize = 1000;
 /// At most this many of the project's glossary names are shown to the writer to reuse.
 const KNOWN_MAX: usize = 200;
 
-/// A recap being made: the messages it will take, and its draft once written.
-#[derive(Debug, Clone, Default)]
-pub(super) struct Pending {
-    pub from: u64,
-    pub to: u64,
-    /// The member asked to write the draft.
-    pub writer: Option<String>,
-    /// Every agent compacts its own conversation afterwards.
-    pub compact: bool,
-    pub draft: Option<Draft>,
-    /// Why no draft came, once the writer gave up.
-    pub error: Option<String>,
-    /// Which try the writer is on (0 before it starts), and since when the recap is being made.
-    pub tries: u32,
-    pub since: u64,
+use crate::recaps::Making as Pending;
+
+/// Longest a writer may take over one try before it is stopped.
+const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// A writer's failure as the human should read it: the usual causes said plainly, the rest as is.
+fn writer_error(e: &str) -> String {
+    let l = e.to_lowercase();
+    if l.contains("429") || l.contains("rate limit") || l.contains("usage limit") || l.contains("limit reached") {
+        tr!("recap.err.limited")
+    } else if l.contains("prompt is too long") || l.contains("too long") || l.contains("context length") || l.contains("context window") {
+        tr!("recap.err.tooLong")
+    } else if l.contains("401") || l.contains("authentication") || l.contains("not logged in") || l.contains("/login") {
+        tr!("recap.err.login")
+    } else {
+        e.to_string()
+    }
 }
 
 impl Hub {
+    /// The recap being made in a chat, kept with the chat (a draft costs minutes and money: it
+    /// must outlive a restart of the daemon).
+    pub(super) fn making<R>(&self, panel: &str, f: impl FnOnce(&mut Option<Pending>) -> R) -> R {
+        let (r, changed) = self.with_ws(panel, |ws| {
+            let before = ws.recap_making.clone();
+            let r = f(&mut ws.recap_making);
+            (r, before != ws.recap_making)
+        });
+        if changed {
+            self.mark_dirty(panel);
+        }
+        r
+    }
+
     /// Whether everyone is idle and nothing waits: a recap can't take messages still in play.
     fn recap_quiet(&self, panel: &str) -> Result<(), String> {
         let busy: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.status != MemberStatus::Idle).map(|m| format!("@{}", m.alias)).collect());
@@ -59,14 +75,14 @@ impl Hub {
             return Err(tr!("recap.err.where"));
         }
         let writer = writer.filter(|w| self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == *w)));
-        self.rt(panel, |r| r.recap = Some(Pending { from, to: upto, writer: writer.clone(), compact, draft: None, error: None, tries: 0, since: crate::workspace::now_ms() }));
+        self.making(panel, |p| *p = Some(Pending { from, to: upto, writer: writer.clone(), compact, since: crate::workspace::now_ms(), ..Default::default() }));
         self.emit(json!({ "t": "recap_pending", "panel": panel, "from": from, "to": upto, "writer": writer, "compact": compact, "since": crate::workspace::now_ms() }));
         Ok((from, upto))
     }
 
     /// The recap being made, if any: its range and who was asked to write it.
     pub fn recap_pending(&self, panel: &str) -> Option<(u64, u64, Option<String>)> {
-        self.rt(panel, |r| r.recap.as_ref().map(|p| (p.from, p.to, p.writer.clone())))
+        self.making(panel, |p| p.as_ref().map(|p| (p.from, p.to, p.writer.clone())))
     }
 
     /// A draft for the recap being made (an agent's `recap_write`): checked, kept, shown to the human.
@@ -74,9 +90,10 @@ impl Hub {
         let (from, to, _) = self.recap_pending(panel).ok_or_else(|| tr!("recap.err.none"))?;
         recaps::validate(&draft, panel, from, to)?;
         self.recap_sources_say(panel, &draft)?;
-        self.rt(panel, |r| {
-            if let Some(p) = r.recap.as_mut() {
+        self.making(panel, |p| {
+            if let Some(p) = p.as_mut() {
                 p.draft = Some(draft.clone());
+                p.error = None;
             }
         });
         let alias = self.alias_of(panel, by).unwrap_or_default();
@@ -142,6 +159,7 @@ impl Hub {
     /// messages and the chat's conversation is left as it was; it answers with the draft as JSON
     /// and is told what to fix until the draft fits.
     pub async fn recap_begin(self: &Arc<Self>, panel: &str, project: &str, upto: Option<u64>, writer: Option<String>, compact: bool, cwd: String) -> Result<(), String> {
+        let task_panel = panel.to_string();
         // No message given: everything so far (the latest finished message).
         let upto = match upto {
             Some(n) => n,
@@ -152,18 +170,28 @@ impl Hub {
         });
         let writer = writer.ok_or_else(|| tr!("recap.err.noWriter"))?;
         self.recap_start(panel, upto, Some(writer), compact)?;
+        self.making(panel, |p| {
+            if let Some(p) = p.as_mut() {
+                p.project = project.to_string();
+            }
+        });
         let hub = self.clone();
         let (panel, project) = (panel.to_string(), project.to_string());
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             if let Err(e) = hub.recap_write_draft(&panel, &project, &cwd).await {
-                hub.rt(&panel, |r| {
-                    if let Some(p) = r.recap.as_mut() {
+                let e = writer_error(&e);
+                hub.making(&panel, |p| {
+                    if let Some(p) = p.as_mut() {
                         p.error = Some(e.clone());
                     }
                 });
                 hub.emit(json!({ "t": "recap_error", "panel": panel, "error": e }));
             }
         });
+        // Cancelling stops the writer (its process goes with the task), not just its answer.
+        if let Some(old) = self.rt(&task_panel, |r| r.recap_task.replace(task.abort_handle())) {
+            old.abort();
+        }
         Ok(())
     }
 
@@ -195,16 +223,19 @@ impl Hub {
         let mut fork: Option<String> = None;
         let mut last = String::new();
         for tryn in 1..=WRITE_TRIES {
-            self.rt(panel, |r| {
-                if let Some(p) = r.recap.as_mut().filter(|p| p.from == from && p.to == to) {
+            self.making(panel, |p| {
+                if let Some(p) = p.as_mut().filter(|p| p.from == from && p.to == to) {
                     p.tries = tryn as u32;
                 }
             });
             self.emit(json!({ "t": "recap_writing", "panel": panel, "by": m.alias, "try": tryn }));
-            let (text, sid) = match m.kind {
-                AgentKind::Claude => super::threads::claude_turn(&env, &self.accounts, &m, fork.as_deref(), &dir, &ask).await?,
-                AgentKind::Codex => super::threads::codex_turn(&env, &self.accounts, &m, fork.as_deref(), &dir, &ask).await?,
+            let turn = async {
+                match m.kind {
+                    AgentKind::Claude => super::threads::claude_turn(&env, &self.accounts, &m, fork.as_deref(), &dir, &ask).await,
+                    AgentKind::Codex => super::threads::codex_turn(&env, &self.accounts, &m, fork.as_deref(), &dir, &ask).await,
+                }
             };
+            let (text, sid) = tokio::time::timeout(WRITE_TIMEOUT, turn).await.map_err(|_| tr!("recap.err.timeout", min = WRITE_TIMEOUT.as_secs() / 60))??;
             fork = Some(sid);
             // Cancelled, or started again over another stretch, meanwhile.
             if self.recap_pending(panel).map(|(a, b, _)| (a, b)) != Some((from, to)) {
@@ -237,7 +268,7 @@ impl Hub {
     /// may have missed while it was away.
     pub fn recap_resend(&self, panel: &str) {
         // None (a restart forgets it): a screen still showing one drops it.
-        let Some(p) = self.rt(panel, |r| r.recap.clone()) else {
+        let Some(p) = self.making(panel, |p| p.clone()) else {
             self.emit(json!({ "t": "recap_pending", "panel": panel, "from": null, "to": null }));
             return;
         };
@@ -253,14 +284,17 @@ impl Hub {
     }
 
     pub fn recap_cancel(&self, panel: &str) {
-        if self.rt(panel, |r| r.recap.take()).is_some() {
+        if let Some(task) = self.rt(panel, |r| r.recap_task.take()) {
+            task.abort();
+        }
+        if self.making(panel, |p| p.take()).is_some() {
             self.emit(json!({ "t": "recap_pending", "panel": panel, "from": null, "to": null }));
         }
     }
 
     /// Put the messages away with the human's final draft: files first, then out of the chat.
     pub async fn recap_commit(self: &Arc<Self>, panel: &str, project: &str, chat_label: &str, draft: Draft, cwd: String) -> Result<RecapRef, String> {
-        let pending = self.rt(panel, |r| r.recap.clone()).ok_or_else(|| tr!("recap.err.none"))?;
+        let pending = self.making(panel, |p| p.clone()).ok_or_else(|| tr!("recap.err.none"))?;
         let (from, to) = (pending.from, pending.to);
         recaps::validate(&draft, panel, from, to)?;
         self.recap_quiet(panel)?;
@@ -293,7 +327,7 @@ impl Hub {
             ws.messages.retain(|m| m.seq > to);
             ws.recaps.push(r.clone());
         });
-        self.rt(panel, |rt| rt.recap = None);
+        self.making(panel, |p| *p = None);
         self.mark_dirty(panel);
         self.emit(self.snapshot(panel));
         self.emit(json!({ "t": "recap_pending", "panel": panel, "from": null, "to": null }));
@@ -508,6 +542,54 @@ mod tests {
         hub.recap_cancel(&panel);
         assert!(hub.recap_pending(&panel).is_none());
         let _ = std::fs::remove_dir_all(recaps::dir(&project));
+    }
+
+    #[tokio::test]
+    async fn a_recap_being_made_outlives_a_restart_and_holds_its_messages() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let project = crate::model::new_id();
+        for i in 1..=6 {
+            hub.push_msg(&panel, msg("you", Body::Text { text: format!("第 {i} 則") }, false));
+        }
+        hub.recap_start(&panel, 4, None, false).unwrap();
+        hub.making(&panel, |p| p.as_mut().unwrap().project = project.clone());
+
+        // Going back to a message it takes would take it away under the writer.
+        let third = hub.with_ws(&panel, |ws| ws.messages[2].id.clone());
+        let e = hub.rewind(&panel, &third, "again".into(), "/tmp".into(), None, vec![], vec![]).await.unwrap_err();
+        assert!(e.contains("#1") && e.contains("#4"), "{e}");
+
+        // Saved with the chat: read back, a writer cut short says so; a written draft stays.
+        let saved: crate::workspace::Workspace = serde_json::from_value(hub.with_ws(&panel, |ws| serde_json::to_value(&*ws).unwrap())).unwrap();
+        let mut back = saved.clone();
+        recaps::settle(&panel, &mut back);
+        let m = back.recap_making.clone().unwrap();
+        assert_eq!((m.from, m.to), (1, 4));
+        assert!(m.error.is_some() && m.draft.is_none(), "cut short: {m:?}");
+        let mut with_draft = saved.clone();
+        with_draft.recap_making.as_mut().unwrap().draft = Some(Draft { title: "t".into(), summary: "s".into(), chapters: vec![], glossary: vec![] });
+        recaps::settle(&panel, &mut with_draft);
+        assert!(with_draft.recap_making.unwrap().error.is_none(), "a written draft is kept as it was");
+
+        // Its files were written but the chat wasn't saved after: the messages leave on the way back.
+        let r = Recap { v: 1, id: 1, kind: "recap".into(), project: project.clone(), chat: panel.clone(), chat_label: String::new(), from: 1, to: 4, count: 4, start: 0, end: 0, created: 0, by: String::new(), draft: Draft { title: "t".into(), summary: "s".into(), chapters: vec![], glossary: vec![] } };
+        let msgs: Vec<_> = saved.messages.iter().filter(|m| m.seq <= 4).cloned().collect();
+        recaps::store(&r, &msgs, &[], &Default::default()).unwrap();
+        let mut half = saved.clone();
+        recaps::settle(&panel, &mut half);
+        assert!(half.recap_making.is_none());
+        assert_eq!(half.messages.iter().map(|m| m.seq).collect::<Vec<_>>(), vec![5, 6]);
+        assert_eq!(half.recaps.len(), 1);
+        let _ = std::fs::remove_dir_all(recaps::dir(&project));
+    }
+
+    #[test]
+    fn a_writers_failure_is_said_plainly() {
+        assert_eq!(writer_error("API Error: 429 Too Many Requests"), tr!("recap.err.limited"));
+        assert_eq!(writer_error("Prompt is too long"), tr!("recap.err.tooLong"));
+        assert_eq!(writer_error("Invalid API key · Please run /login"), tr!("recap.err.login"));
+        assert_eq!(writer_error("something else"), "something else");
     }
 
     #[test]
