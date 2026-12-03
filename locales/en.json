@@ -1110,5 +1110,7 @@
   "quote.toHint": "With no @, it goes to the agents it quotes",
   "composer.big": "Enlarge the box",
   "composer.small": "Shrink the box",
-  "tool.chatRead": "Read the chat"
+  "tool.chatRead": "Read the chat",
+  "recap.err.noWriter": "No agent here has these messages in mind to write the recap; talk with one first",
+  "recap.err.draft": "The recap's draft didn't come out right: {why}"
 }

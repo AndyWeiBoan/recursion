@@ -136,7 +136,7 @@ fn searchable(m: &Message) -> String {
 }
 
 /// One message as the tool returns it: `#12 @who: …`, a tool call on one line.
-fn describe(m: &Message, names: &std::collections::HashMap<String, String>, whole: bool) -> String {
+pub(super) fn describe(m: &Message, names: &std::collections::HashMap<String, String>, whole: bool) -> String {
     let who = if m.from == "you" { "human".to_string() } else { format!("@{}", names.get(&m.from).cloned().unwrap_or_else(|| "agent".into())) };
     let cut = |t: &str| {
         let n = t.chars().count();

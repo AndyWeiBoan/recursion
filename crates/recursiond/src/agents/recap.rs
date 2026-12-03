@@ -5,10 +5,15 @@
 
 use super::{Hub, MemberStatus};
 use crate::recaps::{self, Draft, Recap, RecapRef};
-use crate::workspace::now_ms;
+use crate::workspace::{now_ms, AgentKind, Body};
 use crate::tr;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Arc;
+
+/// Tries a writer gets to hand in a draft that fits, told what to fix after each.
+const WRITE_TRIES: usize = 3;
+/// At most this many of the project's glossary names are shown to the writer to reuse.
+const KNOWN_MAX: usize = 200;
 
 /// A recap being made: the messages it will take, and its draft once written.
 #[derive(Debug, Clone, Default)]
@@ -61,6 +66,7 @@ impl Hub {
     pub fn recap_draft(&self, panel: &str, by: &str, draft: Draft) -> Result<(), String> {
         let (from, to, _) = self.recap_pending(panel).ok_or_else(|| tr!("recap.err.none"))?;
         recaps::validate(&draft, panel, from, to)?;
+        self.recap_sources_say(panel, &draft)?;
         self.rt(panel, |r| {
             if let Some(p) = r.recap.as_mut() {
                 p.draft = Some(draft.clone());
@@ -69,6 +75,89 @@ impl Hub {
         let alias = self.alias_of(panel, by).unwrap_or_default();
         self.emit(json!({ "t": "recap_draft", "panel": panel, "from": from, "to": to, "by": alias, "draft": draft }));
         Ok(())
+    }
+
+    /// Each glossary name is in the messages given as its sources (as written, any case): a
+    /// source that doesn't mention it was made up.
+    fn recap_sources_say(&self, panel: &str, draft: &Draft) -> Result<(), String> {
+        self.with_ws(panel, |ws| {
+            for t in &draft.glossary {
+                let name = t.name.to_lowercase();
+                for src in &t.sources {
+                    let seq = src.rsplit(':').next().and_then(|n| n.parse::<u64>().ok());
+                    let says = seq.and_then(|n| ws.messages.iter().find(|m| m.seq == n)).is_some_and(|m| match &m.body {
+                        Body::Text { text } => text.to_lowercase().contains(&name),
+                        Body::Tool { summary, .. } => summary.to_lowercase().contains(&name),
+                        Body::Doc { title, .. } => title.to_lowercase().contains(&name),
+                        _ => false,
+                    });
+                    if !says {
+                        return Err(format!("glossary \"{}\": message {src} doesn't mention it; give only messages that name it", t.name));
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Start a recap and have its draft written: by `writer`, or else the agent that has the most
+    /// of the chat in mind. It writes in a fork of its own conversation, so it remembers these
+    /// messages and the chat's conversation is left as it was; it answers with the draft as JSON
+    /// and is told what to fix until the draft fits.
+    pub async fn recap_begin(self: &Arc<Self>, panel: &str, project: &str, upto: u64, writer: Option<String>, compact: bool, cwd: String) -> Result<(), String> {
+        let writer = writer.or_else(|| {
+            self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.cli_session_id.is_some()).max_by_key(|m| m.context_used).map(|m| m.id.clone()))
+        });
+        let writer = writer.ok_or_else(|| tr!("recap.err.noWriter"))?;
+        self.recap_start(panel, upto, Some(writer), compact)?;
+        let hub = self.clone();
+        let (panel, project) = (panel.to_string(), project.to_string());
+        tokio::spawn(async move {
+            if let Err(e) = hub.recap_write_draft(&panel, &project, &cwd).await {
+                hub.emit(json!({ "t": "recap_error", "panel": panel, "error": e }));
+            }
+        });
+        Ok(())
+    }
+
+    async fn recap_write_draft(self: &Arc<Self>, panel: &str, project: &str, cwd: &str) -> Result<(), String> {
+        let (from, to, writer) = self.recap_pending(panel).ok_or_else(|| tr!("recap.err.none"))?;
+        let m = writer.and_then(|w| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == w).cloned())).ok_or_else(|| tr!("recap.err.noWriter"))?;
+        if m.cli_session_id.is_none() {
+            return Err(tr!("recap.err.noWriter"));
+        }
+        let transcript = self.with_ws(panel, |ws| {
+            let names = ws.names();
+            ws.messages.iter().filter(|x| x.seq >= from && x.seq <= to && !x.streaming).map(|x| super::chat::describe(x, &names, false)).collect::<Vec<_>>().join("\n")
+        });
+        let mut known = recaps::known_terms(project);
+        known.truncate(KNOWN_MAX);
+        let mut ask = write_prompt(panel, from, to, &known, &transcript);
+        let env = self.env().await;
+        let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
+        let mut fork: Option<String> = None;
+        let mut last = String::new();
+        for tryn in 1..=WRITE_TRIES {
+            self.emit(json!({ "t": "recap_writing", "panel": panel, "by": m.alias, "try": tryn }));
+            let (text, sid) = match m.kind {
+                AgentKind::Claude => super::threads::claude_turn(&env, &self.accounts, &m, fork.as_deref(), &dir, &ask).await?,
+                AgentKind::Codex => super::threads::codex_turn(&env, &self.accounts, &m, fork.as_deref(), &dir, &ask).await?,
+            };
+            fork = Some(sid);
+            // Cancelled, or started again over another stretch, meanwhile.
+            if self.recap_pending(panel).map(|(a, b, _)| (a, b)) != Some((from, to)) {
+                return Ok(());
+            }
+            last = match parse_draft(&text) {
+                Err(e) => format!("That was not the JSON object asked for ({e})."),
+                Ok(d) => match self.recap_draft(panel, &m.id, d) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => format!("The draft doesn't fit: {e}."),
+                },
+            };
+            ask = format!("{last} Fix it and answer again with the whole JSON object only.");
+        }
+        Err(tr!("recap.err.draft", why = last))
     }
 
     pub fn recap_cancel(&self, panel: &str) {
@@ -126,6 +215,14 @@ impl Hub {
         Ok(r)
     }
 
+    /// The `recap_write` MCP tool: an agent hands in (or rewrites) the draft of the recap being made.
+    pub fn recap_tool(&self, panel: &str, member: &str, args: &Value) -> Result<String, String> {
+        let (from, to, _) = self.recap_pending(panel).ok_or_else(|| tr!("recap.err.none"))?;
+        let draft: Draft = serde_json::from_value(args.clone()).map_err(|e| format!("not a draft: {e}"))?;
+        self.recap_draft(panel, member, draft)?;
+        Ok(format!("Draft for #{from}–#{to} handed in; the human looks it over before the messages are put away."))
+    }
+
     /// What an agent hasn't been told yet about recaps of this chat, for the top of its next turn,
     /// and the last recap's id (to mark it told once the turn is delivered).
     pub(super) fn recap_news(&self, panel: &str, member: &str) -> Option<(String, u64)> {
@@ -174,6 +271,60 @@ impl Hub {
     }
 }
 
+/// The `recap_write` MCP tool.
+pub fn tools() -> Value {
+    json!([{
+        "name": "recap_write",
+        "description": "Hand in the draft of the recap being made of this chat (only while the human is making one): the same JSON \
+the human's request describes. It is checked (chapters end to end over the range, summary at most 100 characters, every glossary \
+source a message that names it); the error says what to fix.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": { "type": "string" },
+                "summary": { "type": "string", "description": "At most 100 characters" },
+                "chapters": { "type": "array", "items": { "type": "object" }, "description": "{title, desc, from, to, marks: [{kind: decision|todo, text, at}]}, end to end" },
+                "glossary": { "type": "array", "items": { "type": "object" }, "description": "{name, desc, sources: [\"<chat>:<seq>\"]}" }
+            },
+            "required": ["title", "summary", "chapters"]
+        }
+    }])
+}
+
+/// What the writer is asked: the rules, the names to reuse, and the messages.
+fn write_prompt(chat: &str, from: u64, to: u64, known: &[String], transcript: &str) -> String {
+    let known = if known.is_empty() { String::new() } else { format!("\nNames this project already uses (reuse them when you mean the same thing): {}\n", known.join(", ")) };
+    format!(
+        "The human is putting messages #{from}–#{to} of this chat away as a recap: they leave the chat, and what you write here is what \
+stays of them, for the human and the agents to find their way back. You remember these messages; they are also below.
+
+Answer with only a JSON object, nothing around it:
+{{\"title\": \"…\", \"summary\": \"…\", \"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"sources\": [\"{chat}:N\"]}}]}}
+
+Rules:
+- Write in the language the human writes in.
+- title: a few words for the whole stretch.
+- summary: at most {max} characters: what happened and what came of it.
+- chapters: 1–{chapters}, in order and end to end: the first starts at #{from}, each starts right after the one before ends, the last ends \
+at #{to}. One chapter per thing that happened; merge small ones rather than go over {chapters}. desc: one or two sentences.
+- marks: only what was decided (\"decision\") and what was left to do (\"todo\"), each at the message where it was decided or asked \
+for, inside its chapter. None is fine.
+- glossary: names worth finding later (features, parts of the code, issues, versions, tools, ideas); desc: one line; sources: messages \
+that name it, as \"{chat}:N\". Each source must contain the name as you write it.
+{known}
+The messages (#N author: text; a tool call is one line):
+{transcript}",
+        max = recaps::SUMMARY_MAX,
+        chapters = recaps::CHAPTERS_MAX,
+    )
+}
+
+/// The JSON object in the writer's answer (it may come in a code block).
+fn parse_draft(text: &str) -> Result<Draft, String> {
+    let (a, b) = (text.find('{').ok_or("no JSON object")?, text.rfind('}').ok_or("no JSON object")?);
+    serde_json::from_str(&text[a..=b]).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +357,11 @@ mod tests {
             glossary: vec![Term { name: "Starlark".into(), desc: "範本語言".into(), sources: vec![format!("{panel}:6")] }],
         };
         assert!(hub.recap_draft(&panel, "a", draft(7)).is_err(), "must cover up to #8");
+        let mut made_up = draft(8);
+        made_up.glossary[0].name = "第 6 則".into();
+        made_up.glossary[0].sources = vec![format!("{panel}:5")];
+        let e = hub.recap_draft(&panel, "a", made_up).unwrap_err();
+        assert!(e.contains("doesn't mention it"), "a source has to name it: {e}");
         hub.recap_draft(&panel, "a", draft(8)).unwrap();
         let r = hub.recap_commit(&panel, &project, "主聊天", draft(8), "/tmp".into()).await.unwrap();
         assert_eq!((r.from, r.to), (1, 8));
@@ -237,5 +393,14 @@ mod tests {
         hub.recap_cancel(&panel);
         assert!(hub.recap_pending(&panel).is_none());
         let _ = std::fs::remove_dir_all(recaps::dir(&project));
+    }
+
+    #[test]
+    fn the_writers_answer_is_read_even_in_a_code_block() {
+        let d = parse_draft("Here it is:\n```json\n{\"title\":\"t\",\"summary\":\"s\",\"chapters\":[{\"title\":\"c\",\"from\":1,\"to\":2}]}\n```").unwrap();
+        assert_eq!((d.title.as_str(), d.chapters[0].to), ("t", 2));
+        assert!(parse_draft("no json here").is_err());
+        let p = write_prompt("chat1", 3, 9, &["Starlark".into()], "#3 human: hi");
+        assert!(p.contains("#3–#9") && p.contains("chat1:N") && p.contains("Starlark") && p.contains("#3 human: hi"));
     }
 }

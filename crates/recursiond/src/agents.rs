@@ -26,6 +26,7 @@ mod todos;
 pub use todos::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;
+pub use recap::tools as recap_tools;
 
 pub use models::ModelOption;
 

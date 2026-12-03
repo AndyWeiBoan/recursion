@@ -1109,7 +1109,11 @@ impl App {
                 changed = false;
             }
             RecapStart { panel, upto, writer, compact } => {
-                self.hub.recap_start(&panel, upto, writer, compact)?;
+                let (project, cwd) = {
+                    let st = self.state.lock().unwrap();
+                    (st.session_of_panel(&panel).map(|s| s.id.clone()).ok_or("panel not found")?, st.panel_cwd(&panel).unwrap_or_default())
+                };
+                self.hub.recap_begin(&panel, &project, upto, writer, compact, cwd).await?;
                 changed = false;
             }
             RecapCommit { panel, draft } => {

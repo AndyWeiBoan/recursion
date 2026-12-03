@@ -228,7 +228,7 @@ fn earlier(messages: &[ThreadMsg], agent: &str) -> String {
 }
 
 /// One Claude reply in the fork. Returns (text, session id to resume next time).
-async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, fork: Option<&str>, dir: &str, prompt: &str) -> Result<(String, String), String> {
+pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, fork: Option<&str>, dir: &str, prompt: &str) -> Result<(String, String), String> {
     let bin = env.claude.clone().ok_or_else(|| tr!("err.noCli", cli = "claude"))?;
     let mut cmd = Command::new(bin);
     cmd.env(crate::guides::CLAUDE_DISABLE.0, crate::guides::CLAUDE_DISABLE.1);
@@ -261,7 +261,7 @@ async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &M
 }
 
 /// One Codex reply in the fork, through a short-lived app-server. Returns (text, thread id).
-async fn codex_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, fork: Option<&str>, dir: &str, prompt: &str) -> Result<(String, String), String> {
+pub(super) async fn codex_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, fork: Option<&str>, dir: &str, prompt: &str) -> Result<(String, String), String> {
     let bin = env.codex.clone().ok_or_else(|| tr!("err.noCli", cli = "codex"))?;
     let mut cmd = Command::new(bin);
     cmd.args(["-c", crate::guides::CODEX_NO_DOCS, "app-server"]).current_dir(dir).env("PATH", &env.path);
