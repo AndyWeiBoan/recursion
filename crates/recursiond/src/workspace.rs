@@ -410,6 +410,9 @@ pub struct Workspace {
     /// `messages` but in `~/.recursion/recaps/<project>/` (see recaps.rs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recaps: Vec<crate::recaps::RecapRef>,
+    /// The recap being made, if any (see recaps.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap_making: Option<crate::recaps::Making>,
     /// member id → the last recap it was told about.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub recaps_told: std::collections::BTreeMap<String, u64>,
@@ -978,6 +981,7 @@ impl Workspace {
             .ok()
             .and_then(|b| serde_json::from_slice::<Workspace>(&b).ok())
             .map(|mut w| {
+                crate::recaps::settle(panel, &mut w);
                 // Older files had no seq: number messages in order.
                 if w.messages.iter().any(|m| m.seq == 0) {
                     for (i, m) in w.messages.iter_mut().enumerate() {

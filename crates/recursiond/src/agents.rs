@@ -130,8 +130,8 @@ const MERGE_WINDOW_MS: u64 = 1500;
 /// that are free answer right away, and each agent gets the human's messages in the order sent.
 #[derive(Default)]
 struct Runtime {
-    /// A recap being made (see recap.rs).
-    recap: Option<recap::Pending>,
+    /// The writer of the recap being made, to stop it on cancel (see recap.rs).
+    recap_task: Option<tokio::task::AbortHandle>,
     /// Members answering now: the locks taken.
     busy: HashSet<String>,
     /// Human messages not delivered yet, oldest first.
