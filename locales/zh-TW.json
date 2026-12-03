@@ -1094,7 +1094,7 @@
   "composer.big": "放大輸入框",
   "composer.small": "縮回輸入框",
   "tool.chatRead": "讀聊天紀錄",
-  "recap.err.noWriter": "這個聊天沒有記得這段內容的 agent 可以寫回顧，請先跟一個 agent 對話過",
+  "recap.err.noWriter": "這個聊天沒有 agent 可以寫回顧，請先加一個 agent",
   "recap.err.draft": "回顧的草稿沒有寫好：{why}",
   "recap.name": "回顧",
   "recap.tab": "回顧",

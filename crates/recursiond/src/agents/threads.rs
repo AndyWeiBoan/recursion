@@ -174,8 +174,8 @@ impl Hub {
                 let dir = if std::path::Path::new(&cwd).is_dir() { cwd.clone() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
                 let run = async {
                     match m.kind {
-                        AgentKind::Claude => claude_turn(&env, &self.accounts, &m, t.fork.as_deref(), &dir, &prompt).await,
-                        AgentKind::Codex => codex_turn(&env, &self.accounts, &m, t.fork.as_deref(), &dir, &prompt).await,
+                        AgentKind::Claude => claude_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt).await,
+                        AgentKind::Codex => codex_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt).await,
                     }
                 };
                 tokio::time::timeout(TURN_TIMEOUT, run).await.unwrap_or_else(|_| Err(tr!("err.timeout"))).map(|r| (r, m))
@@ -228,15 +228,36 @@ fn earlier(messages: &[ThreadMsg], agent: &str) -> String {
 }
 
 /// One Claude reply in the fork. Returns (text, session id to resume next time).
-pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, fork: Option<&str>, dir: &str, prompt: &str) -> Result<(String, String), String> {
+/// Where a one-off turn starts: a fork of the member's conversation, a conversation it forked
+/// before, or a new one that knows nothing.
+#[derive(Clone, Copy)]
+pub(super) enum Start<'a> {
+    Fork,
+    Resume(&'a str),
+    Fresh,
+}
+
+impl<'a> Start<'a> {
+    /// A thread's: its fork once it has one, the member's conversation forked before that.
+    fn of(fork: Option<&'a str>) -> Self {
+        fork.map_or(Start::Fork, Start::Resume)
+    }
+}
+
+pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, start: Start<'_>, dir: &str, prompt: &str) -> Result<(String, String), String> {
     let bin = env.claude.clone().ok_or_else(|| tr!("err.noCli", cli = "claude"))?;
     let mut cmd = Command::new(bin);
     cmd.env(crate::guides::CLAUDE_DISABLE.0, crate::guides::CLAUDE_DISABLE.1);
     cmd.args(["-p", "--output-format", "json", "--permission-mode", "default", "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit"]);
-    match fork {
-        Some(sid) => cmd.args(["--resume", sid]),
-        None => cmd.args(["--resume", m.cli_session_id.as_deref().ok_or("no conversation to fork")?, "--fork-session"]),
-    };
+    match start {
+        Start::Resume(sid) => {
+            cmd.args(["--resume", sid]);
+        }
+        Start::Fork => {
+            cmd.args(["--resume", m.cli_session_id.as_deref().ok_or("no conversation to fork")?, "--fork-session"]);
+        }
+        Start::Fresh => {}
+    }
     if let Some(model) = &m.model {
         cmd.args(["--model", model]);
     }
@@ -262,7 +283,7 @@ pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Acco
 }
 
 /// One Codex reply in the fork, through a short-lived app-server. Returns (text, thread id).
-pub(super) async fn codex_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, fork: Option<&str>, dir: &str, prompt: &str) -> Result<(String, String), String> {
+pub(super) async fn codex_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, start: Start<'_>, dir: &str, prompt: &str) -> Result<(String, String), String> {
     let bin = env.codex.clone().ok_or_else(|| tr!("err.noCli", cli = "codex"))?;
     let mut cmd = Command::new(bin);
     cmd.args(["-c", crate::guides::CODEX_NO_DOCS, "app-server"]).current_dir(dir).env("PATH", &env.path);
@@ -301,17 +322,18 @@ pub(super) async fn codex_turn(env: &AgentEnv, accounts: &crate::accounts::Accou
     if let Some(model) = &m.model {
         params["model"] = json!(model);
     }
-    let started = match fork {
-        Some(tid) => {
+    let started = match start {
+        Start::Resume(tid) => {
             params["threadId"] = json!(tid);
             params["excludeTurns"] = json!(true);
             call!("thread/resume", params)?
         }
-        None => {
+        Start::Fork => {
             params["threadId"] = json!(m.cli_session_id.as_deref().ok_or("no conversation to fork")?);
             params["excludeTurns"] = json!(true);
             call!("thread/fork", params)?
         }
+        Start::Fresh => call!("thread/start", params)?,
     };
     let tid = started["thread"]["id"].as_str().ok_or("codex returned no thread id")?.to_string();
     call!("turn/start", json!({ "threadId": tid, "input": [{ "type": "text", "text": prompt, "text_elements": [] }] }))?;

@@ -116,6 +116,24 @@ pub fn known_terms(project: &str) -> Vec<String> {
     names
 }
 
+/// Chapters end to end over `from`–`to`, as the writer meant them: in order, each running up to
+/// where the next starts (a gap or an overlap goes to the earlier one), the first from `from`, the
+/// last to `to`. Chapters left empty by that are dropped.
+pub fn settle_chapters(d: &mut Draft, from: u64, to: u64) {
+    d.chapters.sort_by_key(|c| c.from);
+    d.chapters.dedup_by(|b, a| b.from == a.from);
+    for i in 1..d.chapters.len() {
+        d.chapters[i - 1].to = d.chapters[i].from.saturating_sub(1);
+    }
+    if let Some(c) = d.chapters.first_mut() {
+        c.from = from;
+    }
+    if let Some(c) = d.chapters.last_mut() {
+        c.to = to;
+    }
+    d.chapters.retain(|c| c.from <= c.to);
+}
+
 /// Each decision or to-do under the chapter its message is in (writers sometimes file one a
 /// chapter early or late). Marks outside every chapter stay put, for `validate` to catch.
 pub fn settle_marks(d: &mut Draft) {
@@ -272,6 +290,15 @@ fn clock(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn chapters_settle_end_to_end() {
+        let ch = |from, to| Chapter { title: "t".into(), desc: String::new(), from, to, marks: vec![] };
+        let mut d = Draft { title: "t".into(), summary: "s".into(), chapters: vec![ch(596, 660), ch(3, 575), ch(661, 700)], glossary: vec![] };
+        settle_chapters(&mut d, 1, 690);
+        assert_eq!(d.chapters.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>(), vec![(1, 595), (596, 660), (661, 690)]);
+    }
+
     use super::*;
 
     fn ch(from: u64, to: u64) -> Chapter {

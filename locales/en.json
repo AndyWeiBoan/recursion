@@ -1112,7 +1112,7 @@
   "composer.big": "Enlarge the box",
   "composer.small": "Shrink the box",
   "tool.chatRead": "Read the chat",
-  "recap.err.noWriter": "No agent here has these messages in mind to write the recap; talk with one first",
+  "recap.err.noWriter": "No agent here to write the recap; add one first",
   "recap.err.draft": "The recap's draft didn't come out right: {why}",
   "recap.name": "Recap",
   "recap.tab": "Recaps",

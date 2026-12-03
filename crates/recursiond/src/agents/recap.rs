@@ -3,6 +3,7 @@
 //! messages leave the chat for good. Agents keep what they remember; each is told once, at its next
 //! turn, what was put away and where to read it.
 
+use super::threads::Start;
 use super::{Hub, MemberStatus};
 use crate::recaps::{self, Draft, Recap, RecapRef};
 use crate::workspace::{now_ms, AgentKind, Body};
@@ -12,6 +13,10 @@ use std::sync::Arc;
 
 /// Tries a writer gets to hand in a draft that fits, told what to fix after each.
 const WRITE_TRIES: usize = 3;
+/// The model a Claude writer runs on, whatever the agent's own: the draft is a read and a summary.
+const WRITER_MODEL: &str = "sonnet";
+/// The most of one message the writer is handed; the rest is cut.
+const SAID_MAX: usize = 800;
 /// The most of one side-thread message the writer is handed.
 const THREAD_SAID: usize = 1000;
 /// At most this many of the project's glossary names are shown to the writer to reuse.
@@ -147,9 +152,8 @@ impl Hub {
             Some(n) => n,
             None => self.with_ws(panel, |ws| ws.messages.iter().rev().find(|m| !m.streaming).map(|m| m.seq)).ok_or_else(|| tr!("recap.err.where"))?,
         };
-        let writer = writer.or_else(|| {
-            self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.cli_session_id.is_some()).max_by_key(|m| m.context_used).map(|m| m.id.clone()))
-        });
+        // It starts afresh and reads the messages, so any agent will do: a Claude one first (on WRITER_MODEL).
+        let writer = writer.or_else(|| self.with_ws(panel, |ws| ws.members.iter().max_by_key(|m| m.kind == AgentKind::Claude).map(|m| m.id.clone())));
         let writer = writer.ok_or_else(|| tr!("recap.err.noWriter"))?;
         self.recap_start(panel, upto, Some(writer), compact)?;
         let hub = self.clone();
@@ -169,9 +173,9 @@ impl Hub {
 
     async fn recap_write_draft(self: &Arc<Self>, panel: &str, project: &str, cwd: &str) -> Result<(), String> {
         let (from, to, writer) = self.recap_pending(panel).ok_or_else(|| tr!("recap.err.none"))?;
-        let m = writer.and_then(|w| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == w).cloned())).ok_or_else(|| tr!("recap.err.noWriter"))?;
-        if m.cli_session_id.is_none() {
-            return Err(tr!("recap.err.noWriter"));
+        let mut m = writer.and_then(|w| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == w).cloned())).ok_or_else(|| tr!("recap.err.noWriter"))?;
+        if m.kind == AgentKind::Claude {
+            m.model = Some(WRITER_MODEL.into());
         }
         let transcript = self.with_ws(panel, |ws| {
             let names = ws.names();
@@ -185,7 +189,7 @@ impl Hub {
                     format!("  [side thread #{} on \"{}\"]\n{}", t.num, t.quote.chars().take(200).collect::<String>(), said.collect::<Vec<_>>().join("\n"))
                 }).collect::<Vec<_>>()
             };
-            ws.messages.iter().filter(|x| x.seq >= from && x.seq <= to && !x.streaming).flat_map(|x| std::iter::once(super::chat::describe(x, &names, false)).chain(thread(x))).collect::<Vec<_>>().join("\n")
+            ws.messages.iter().filter(|x| x.seq >= from && x.seq <= to && !x.streaming).flat_map(|x| said(x, &names).into_iter().chain(thread(x))).collect::<Vec<_>>().join("\n")
         });
         let mut known = recaps::known_terms(project);
         known.truncate(KNOWN_MAX);
@@ -201,9 +205,11 @@ impl Hub {
                 }
             });
             self.emit(json!({ "t": "recap_writing", "panel": panel, "by": m.alias, "try": tryn }));
+            // A new conversation, not a fork of the writer's: its own memory would be read again at full price.
+            let start = fork.as_deref().map_or(Start::Fresh, Start::Resume);
             let (text, sid) = match m.kind {
-                AgentKind::Claude => super::threads::claude_turn(&env, &self.accounts, &m, fork.as_deref(), &dir, &ask).await?,
-                AgentKind::Codex => super::threads::codex_turn(&env, &self.accounts, &m, fork.as_deref(), &dir, &ask).await?,
+                AgentKind::Claude => super::threads::claude_turn(&env, &self.accounts, &m, start, &dir, &ask).await?,
+                AgentKind::Codex => super::threads::codex_turn(&env, &self.accounts, &m, start, &dir, &ask).await?,
             };
             fork = Some(sid);
             // Cancelled, or started again over another stretch, meanwhile.
@@ -213,9 +219,11 @@ impl Hub {
             last = match parse_draft(&text) {
                 Err(e) => format!("That was not the JSON object asked for ({e})."),
                 Ok(mut d) => {
-                    // What can be set right without asking again is: a mark filed under the wrong
+                    // What can be set right without asking again is: chapters with a gap or an overlap
+                    // between them, a mark filed under the wrong
                     // chapter, and glossary sources that don't name their term (a try costs a
                     // minute and a re-read of everything).
+                    recaps::settle_chapters(&mut d, from, to);
                     recaps::settle_marks(&mut d);
                     let d = self.recap_drop_unsaid(panel, d);
                     match self.recap_draft(panel, &m.id, d) {
@@ -389,7 +397,7 @@ fn write_prompt(chat: &str, from: u64, to: u64, known: &[String], transcript: &s
     let known = if known.is_empty() { String::new() } else { format!("\nNames this project already uses (reuse them when you mean the same thing): {}\n", known.join(", ")) };
     format!(
         "The human is putting messages #{from}–#{to} of this chat away as a recap: they leave the chat, and what you write here is what \
-stays of them, for the human and the agents to find their way back. You remember these messages; they are also below.
+stays of them, for the human and the agents to find their way back. The messages are below.
 
 Answer with only a JSON object, nothing around it:
 {{\"title\": \"…\", \"summary\": \"…\", \"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"sources\": [\"{chat}:N\"]}}]}}
@@ -399,19 +407,36 @@ Rules:
 - title: a few words for the whole stretch.
 - summary: at most {max} characters: what happened and what came of it.
 - chapters: 1–{chapters}, in order and end to end: the first starts at #{from}, each starts right after the one before ends, the last ends \
-at #{to}. One chapter per thing that happened; merge small ones rather than go over {chapters}. desc: one or two sentences.
+at #{to}. One chapter per thing that happened, so the human can find each again: a long stretch with many topics wants many \
+chapters (a few hundred messages often hold 10 or more); merge small ones rather than go over {chapters}. desc: one or two sentences.
 - marks: only what was decided (\"decision\") and what was left to do (\"todo\"), each at the message where it was decided or asked \
 for, inside its chapter. None is fine.
-- glossary: names worth finding later: ideas, features, parts of the code, tools and designs talked over, first; issue numbers and \
+- glossary: every name worth finding later (a long stretch usually has 10–30): ideas, features, parts of the code, tools and designs talked over, first; issue numbers and \
 versions only when much turned on them. desc: one line; sources: messages that name it, as \"{chat}:N\". Use the exact words the messages use as the name (not a translation, not a phrase of your own): each \
 source is checked to contain the name as you write it.
 {known}
-The messages (#N author: text; a tool call is one line; an indented [side thread #n] under a message is a side discussion of it, \
+The messages (#N author: text; long ones cut, tool calls left out, so numbers skip; an indented [side thread #n] under a message is a side discussion of it, \
 part of that message: cite the message's own number for it):
 {transcript}",
         max = recaps::SUMMARY_MAX,
         chapters = recaps::CHAPTERS_MAX,
     )
+}
+
+/// A message as the writer reads it: who said what, cut at SAID_MAX; tool calls, permission asks
+/// and the like left out, the words carry what happened.
+fn said(m: &crate::workspace::Message, names: &std::collections::HashMap<String, String>) -> Option<String> {
+    use crate::workspace::Body;
+    let who = if m.from == "you" { "human".to_string() } else { format!("@{}", names.get(&m.from).cloned().unwrap_or_else(|| "agent".into())) };
+    match &m.body {
+        Body::Text { text } => {
+            let n = text.chars().count();
+            let text = if n > SAID_MAX { format!("{}… ({} more)", text.chars().take(SAID_MAX).collect::<String>(), n - SAID_MAX) } else { text.clone() };
+            Some(format!("#{} {who}: {text}", m.seq))
+        }
+        Body::Doc { title, .. } => Some(format!("#{} {who} [document] \"{title}\"", m.seq)),
+        _ => None,
+    }
 }
 
 /// The JSON object in the writer's answer (it may come in a code block).
