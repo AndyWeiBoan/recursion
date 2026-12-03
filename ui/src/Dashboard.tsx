@@ -70,7 +70,7 @@ function goTo(panel: string, msg?: string) {
   if (!msg) return;
   const until = Date.now() + 5000;
   const look = () => {
-    if (document.querySelector(`[data-msg="${CSS.escape(msg)}"]`)) return showInChat(msg);
+    if (showInChat(msg)) return;
     if (Date.now() < until) setTimeout(look, 100);
   };
   look();

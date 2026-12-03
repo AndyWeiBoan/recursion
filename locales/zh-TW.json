@@ -315,6 +315,7 @@
   "agent.new": "新增 agent",
   "outputs.buttonHint": "素材：討論串、文件、網頁、投票（打開時會暫時收起旁邊的 split）",
   "chat.newMessages": "有 {n} 則新訊息",
+  "chat.earlier": "更早的 {n} 則訊息，往上捲或點這裡載入",
   "chat.toLatest": "回到最新",
   "chat.costHint": "這個群聊到目前花的錢（帳號用量在側欄下面）",
   "agent.kindHint": "用你登入的 {cli} 帳號",

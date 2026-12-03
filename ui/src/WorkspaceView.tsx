@@ -19,6 +19,7 @@ import { overlay } from "./browsers";
 import { openThreadsFor, openWholeThread, previewInDrawer, showInChat, ThreadDrawer } from "./ThreadDrawer";
 import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
+import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace } from "./client";
 import { takeDrops } from "./drop";
@@ -838,6 +839,9 @@ const excerpt = (text: string) => text.replace(/[#>*_`|\-]+/g, " ").replace(/\s+
 
 type CtxMenu = { x: number; y: number; msg: Msg; threadable: boolean; quote: string };
 
+/** How many of a chat's latest messages are drawn, and drawn more at a time scrolling up. */
+const SHOWN = 60;
+
 function Transcript({
   panel,
   messages,
@@ -910,6 +914,47 @@ function Transcript({
     }
     return { turns, inTurn };
   }, [messages]);
+  // Only the latest messages are drawn (a long chat drew them all: switching to it, every bit of a
+  // streamed reply and every change of the log's width laid out all of them, #40). Scrolled near
+  // the top, earlier ones are drawn too, the view kept where it was. At the bottom it follows the
+  // end; scrolled up it stays put. `start` null: follow the end.
+  const [start, setStart] = useState<number | null>(null);
+  // Never between an agent's turn and the messages folded into it.
+  const align = (i: number) => {
+    let j = Math.max(0, Math.min(i, messages.length));
+    while (j > 0 && inTurn.has(messages[j]?.id)) j--;
+    return j;
+  };
+  const from = start === null ? align(messages.length - SHOWN) : align(start);
+  const anchor = useRef<{ height: number; top: number } | null>(null);
+  const earlier = () => {
+    const el = box.current;
+    if (!el || from === 0 || anchor.current) return;
+    anchor.current = { height: el.scrollHeight, top: el.scrollTop };
+    stick.current = false;
+    setStart(align(from - SHOWN));
+  };
+  // What was drawn above pushes the view down by its height: take it back (WebKit doesn't).
+  useLayoutEffect(() => {
+    const el = box.current, a = anchor.current;
+    if (!el || !a) return;
+    el.scrollTop = a.top + el.scrollHeight - a.height;
+    anchor.current = null;
+  }, [from]);
+  // Jumping to a message not drawn yet: draw back to a little before it.
+  const latest = useRef({ messages, from });
+  latest.current = { messages, from };
+  useEffect(
+    () =>
+      onReveal((msg) => {
+        const i = latest.current.messages.findIndex((m) => m.id === msg);
+        if (i < 0 || i >= latest.current.from) return false;
+        stick.current = false;
+        setStart(align(i - 10));
+        return true;
+      }),
+    [inTurn],
+  );
   // New messages since leaving the bottom, as the log shows them (an agent's turn is one).
   const unseen = away === null ? 0 : messages.slice(away).filter((m) => m.from !== "you" && !inTurn.has(m.id)).length;
   // Text selected inside one agent reply → a "discuss this" button next to it.
@@ -993,7 +1038,11 @@ function Transcript({
           stick.current = bottom;
           if (bottom) setAway(null);
           else if (away === null) setAway(messages.length);
+          // Back at the bottom it follows the end again (drawing only the latest); up, it stays put.
+          if (bottom && start !== null) setStart(null);
+          else if (!bottom && start === null) setStart(from);
         }
+        if (el.scrollTop < 400) earlier();
         setPick(null);
         setMenu(null);
       }}
@@ -1005,7 +1054,13 @@ function Transcript({
         }
       }}
     >
-      {messages.map((m, i) => {
+      {from > 0 && (
+        <button className="log-earlier" onClick={earlier}>
+          {tr("chat.earlier", { n: from })}
+        </button>
+      )}
+      {messages.slice(from).map((m, k) => {
+        const i = from + k;
         if (inTurn.has(m.id)) return null;
         // Rewinding: this message and everything after it fade (see .rewind-cut).
         if (m.id === cut) return [<div key="rewind-cut" className="rewind-cut">{tr("rewind.cut")}</div>, view(m, i)];

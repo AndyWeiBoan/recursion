@@ -18,6 +18,7 @@ import { FloatMenu } from "./SessionTree";
 import { Collapse } from "./Collapse";
 import { chatsOf, type Artifact, type Member, type Poll, type Thread, type Workspace } from "./types";
 import { Icon } from "./icons";
+import { revealInChat } from "./reveal";
 
 const STATUS: Record<Thread["status"], string> = {
   get replying() { return tr("thread.replying"); },
@@ -50,10 +51,15 @@ function matches(t: Thread, query: string, alias: string) {
     });
 }
 
-/** Scroll the main chat to a message and flash it. */
-export function showInChat(msg: string) {
+/** Scroll the main chat to a message and flash it: false when no chat on screen has it. One the
+ *  chat hasn't drawn (it draws only its latest) is drawn first. */
+export function showInChat(msg: string, reveal = true): boolean {
   const found = document.querySelector<HTMLElement>(`[data-msg="${msg}"]`);
-  if (!found) return;
+  if (!found) {
+    if (!reveal || !revealInChat(msg)) return false;
+    requestAnimationFrame(() => requestAnimationFrame(() => showInChat(msg, false)));
+    return true;
+  }
   // A message alone in its bubble: the bubble rings, not its text edge to edge.
   const bubble = found.classList.contains("bubble-part") ? found.closest<HTMLElement>(".bubble") : null;
   const el = bubble && bubble.querySelectorAll(".bubble-part").length === 1 ? bubble : found;
@@ -61,6 +67,7 @@ export function showInChat(msg: string) {
   el.classList.remove("flash");
   void el.offsetWidth;
   el.classList.add("flash");
+  return true;
 }
 
 /** `away`: off to the right, sliding in or out (see useSlide in WorkspaceView); `onSlid` when it has. */

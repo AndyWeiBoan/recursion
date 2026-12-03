@@ -326,6 +326,7 @@
   "agent.new": "Add agent",
   "outputs.buttonHint": "Materials: threads, documents, pages, polls (hides the other splits while open)",
   "chat.newMessages": "{n} new",
+  "chat.earlier": "{n} earlier messages: scroll up or click to load",
   "chat.toLatest": "Jump to latest",
   "chat.costHint": "What this chat has cost so far (account usage is at the bottom of the sidebar)",
   "agent.kindHint": "Uses your logged-in {cli} account",
