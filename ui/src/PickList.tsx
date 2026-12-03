@@ -80,6 +80,18 @@ export function PickList({ items, picked = [], onChange, onOpen, search, empty, 
     const { [id]: _, ...rest } = layer.own;
     layer.onOwn(on === layer.base.includes(id) ? rest : { ...rest, [id]: on });
   };
+  // 全選／全不選: every row in sight (the filter narrows it). A layer below a project keeps only
+  // what differs from the one above as its own; the layer below keeps what it set itself.
+  const all = (on: boolean) => {
+    const ids = shown.map((f) => f.id);
+    if (!layer) return onChange?.(on ? [...picked.filter((p) => !ids.includes(p)), ...ids] : picked.filter((p) => !ids.includes(p)));
+    const own = { ...layer.own };
+    for (const id of ids) {
+      if (on === layer.base.includes(id)) delete own[id];
+      else own[id] = on;
+    }
+    layer.onOwn(own);
+  };
   const reset = (id: string) => {
     const { [id]: _, ...rest } = layer!.own;
     layer!.onOwn(rest);
@@ -106,6 +118,16 @@ export function PickList({ items, picked = [], onChange, onOpen, search, empty, 
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={search} spellCheck={false} />
         </label>
         <span className="dim">{t("pick.picked", { n: items.filter((f) => isOn(f.id)).length })}</span>
+        {(layer || onChange) && items.length > 1 && (
+          <span className="picks-bulk">
+            <button type="button" onClick={() => all(true)} disabled={!shown.length || shown.every((f) => isOn(f.id))} title={t(q.trim() ? "pick.allShownHint" : "pick.allHint")}>
+              {t("pick.all")}
+            </button>
+            <button type="button" onClick={() => all(false)} disabled={!shown.some((f) => isOn(f.id))} title={t(q.trim() ? "pick.noneShownHint" : "pick.noneHint")}>
+              {t("pick.none")}
+            </button>
+          </span>
+        )}
         {action}
       </div>
       <div className="picks-list" role="list">

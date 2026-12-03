@@ -1432,6 +1432,10 @@ body.page-hidden .brand { animation: none !important; }
 .picks-none { height: calc(var(--tools) + var(--row) * 5 + 2px); display: grid; place-content: center; justify-items: center; gap: 10px; color: var(--dim); font-size: 12.5px; border-style: dashed; }
 .picks-action { flex: none; padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: 12px; color: var(--fg); white-space: nowrap; }
 .picks-action:hover { background: var(--hover); }
+.picks-bulk { flex: none; display: inline-flex; gap: 2px; }
+.picks-bulk button { padding: 3px 8px; border-radius: 6px; font-size: 12px; color: var(--dim); white-space: nowrap; }
+.picks-bulk button:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.picks-bulk button:disabled { opacity: .4; }
 /* the tab's explanation takes the same room in every tab */
 .pick-hint { min-height: calc(1.5em * 3); }
 .guide-title { font-family: var(--mono); font-size: 12.5px; }
