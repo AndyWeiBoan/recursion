@@ -378,6 +378,15 @@ const DOC_BRIDGE = `<script>(function () {
   } catch (e) {}
 })();</script>`;
 
+/** What a doc page asked of the app through its bridge, wherever the page is shown (its own
+ *  window, or a preview in the 產出 drawer): an answer or prompt to the chat in the human's name,
+ *  a copy, a download. */
+export function docAction(session: string, doc: string, d: { action?: string; data?: unknown; name?: unknown }) {
+  if ((d.action === "reply" || d.action === "prompt") && typeof d.data === "string") send({ t: "doc_action", session, doc, action: d.action, data: d.data });
+  else if (d.action === "copy" && typeof d.data === "string") void copyText(d.data);
+  else if (d.action === "download" && d.data instanceof ArrayBuffer) void saveDownload(String(d.name), d.data);
+}
+
 /** Put the bridge first thing in <head>, keeping a leading doctype (standards mode) intact. */
 export function withBridge(html: string) {
   const head = /<head[^>]*>/i.exec(html);
@@ -397,10 +406,7 @@ function DocBody({ session, doc, rev, diagram, title, chat }: { session: string;
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.source !== frame.current?.contentWindow || e.data?.recursion !== 1) return;
-      const { action, data } = e.data;
-      if ((action === "reply" || action === "prompt") && typeof data === "string") send({ t: "doc_action", session, doc, action, data });
-      else if (action === "copy" && typeof data === "string") void copyText(data);
-      else if (action === "download" && data instanceof ArrayBuffer) void saveDownload(String(e.data.name), data);
+      docAction(session, doc, e.data);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);

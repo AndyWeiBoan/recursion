@@ -9,7 +9,7 @@ import { isTablePath } from "./csv";
 import { CsvTable } from "./Files";
 import { t } from "./i18n";
 import { Icon } from "./icons";
-import { withBridge } from "./Layout";
+import { docAction, withBridge } from "./Layout";
 import { renderMarkdown, replyToDocPart } from "./WorkspaceView";
 import { prepareSource } from "./sourcePreview";
 
@@ -124,7 +124,10 @@ function DocPreview({ panel, session, item, raw, fill }: { panel: string; sessio
   const src = useMemo(() => (html && item.kind === "doc" ? withBridge(html) : null), [html, item.kind]);
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
-      if (e.source !== frame.current?.contentWindow || e.data?.recursion !== 1 || e.data.action !== "height") return;
+      if (e.source !== frame.current?.contentWindow || e.data?.recursion !== 1) return;
+      // A form's answer, a prompt, a copy or a download: as in the doc's own window (they used to
+      // be dropped here, so a form filled in the drawer sent nothing).
+      if (e.data.action !== "height") return docAction(session, item.doc, e.data);
       const measured = Number(e.data.data);
       if (!Number.isFinite(measured) || measured < 1) return;
       // A viewport-height layout can report the 1px probe itself. Keep that layout at the
@@ -133,7 +136,7 @@ function DocPreview({ panel, session, item, raw, fill }: { panel: string; sessio
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, []);
+  }, [session, item.doc]);
   if (html === undefined) return <p className="pv-note dim">{t("common.loading")}</p>;
   if (html === null) return <p className="pv-note">{t("preview.gone")}</p>;
   if (raw) return <SourcePreview text={html} name={item.kind === "diagram" ? "diagram.svg" : "document.html"} />;
