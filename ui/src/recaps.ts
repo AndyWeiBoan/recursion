@@ -17,7 +17,7 @@ export type Recap = RecapDraft & { id: number; chat: string; chat_label: string;
 export type RecapRef = { id: number; project: string; from: number; to: number; title: string };
 
 /** The recap being made in a chat: its range, then who is writing it, then its draft (or why not). */
-export type Making = { from: number; to: number; compact: boolean; writing?: { by: string; try: number }; draft?: RecapDraft; by?: string; error?: string };
+export type Making = { from: number; to: number; compact: boolean; writing?: { by: string; try: number }; draft?: RecapDraft; by?: string; error?: string; hidden?: boolean };
 
 const making = new Map<string, Making>();
 const lists = new Map<string, Recap[]>();
@@ -69,6 +69,13 @@ export function cancelRecap(panel: string) {
   making.delete(panel);
   changed();
   send({ t: "recap_cancel", panel });
+}
+
+/** Tuck the dialog away while the draft is written (the chat stays usable), or bring it back. */
+export function hideRecap(panel: string, hidden: boolean) {
+  const now = making.get(panel);
+  if (now) making.set(panel, { ...now, hidden });
+  changed();
 }
 
 export function useMaking(panel: string) {

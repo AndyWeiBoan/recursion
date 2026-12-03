@@ -6,7 +6,7 @@ import { useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import { QuoteButton } from "./refs";
-import { cancelRecap, closeRecap, commitRecap, openRecap, startRecap, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Recap, type RecapDraft } from "./recaps";
+import { cancelRecap, closeRecap, commitRecap, hideRecap, openRecap, startRecap, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
 import type { Member, Msg, Workspace } from "./types";
 import { renderMarkdown } from "./WorkspaceView";
 
@@ -28,18 +28,34 @@ export function recapBlocked(ws: Workspace | null): string | null {
 export const lastFinished = (ws: Workspace | null) => [...(ws?.messages ?? [])].reverse().find((m) => !m.streaming)?.seq;
 
 /** Making a recap: who is writing it, then the draft to look over and change. */
+/** The recap being made, tucked away: a chip over the chat that says how it goes and opens it again. */
+function RecapChip({ panel, m }: { panel: string; m: Making }) {
+  const text = m.draft
+    ? tr("recap.chip.ready", { from: m.from, to: m.to })
+    : m.error
+      ? tr("recap.chip.error")
+      : tr("recap.chip.writing", { who: m.writing?.by ? "@" + m.writing.by : "", from: m.from, to: m.to });
+  return (
+    <button className={`recap-chip${m.draft ? " ready" : m.error ? " error" : ""}`} onClick={() => hideRecap(panel, false)}>
+      {!m.draft && !m.error && <Icon name="busy" size={13} />}
+      <Icon name="recap" size={13} /> {text} <span className="dim">{tr("recap.chip.open")}</span>
+    </button>
+  );
+}
+
 export function RecapDialog({ panel }: { panel: string }) {
   const m = useMaking(panel);
   const [draft, setDraft] = useState<RecapDraft | null>(null);
   useEffect(() => setDraft(m?.draft ? structuredClone(m.draft) : null), [m?.draft]);
   if (!m) return null;
+  if (m.hidden) return <RecapChip panel={panel} m={m} />;
   const n = draft ? [...draft.summary.trim()].length : 0;
   const ok = !!draft && draft.title.trim() !== "" && n > 0 && n <= SUMMARY_MAX && draft.chapters.every((c) => c.title.trim());
   const edit = (f: (d: RecapDraft) => void) => setDraft((d) => (d ? (f(d), { ...d }) : d));
   return (
     <div className="modal-scrim">
       <div className="modal recap-make" role="dialog" aria-modal="true" aria-label={tr("recap.make.title", { from: m.from, to: m.to })}>
-        <button className="modal-x" onClick={() => cancelRecap(panel)} aria-label={tr("common.cancel")}>
+        <button className="modal-x" onClick={() => (draft ? cancelRecap(panel) : hideRecap(panel, true))} aria-label={tr(draft ? "common.cancel" : "recap.make.hide")}>
           <Icon name="close" />
         </button>
         <h3>{tr("recap.make.title", { from: m.from, to: m.to })}</h3>
@@ -58,6 +74,7 @@ export function RecapDialog({ panel }: { panel: string }) {
               <Icon name="busy" /> {m.writing?.by ? tr(m.writing.try > 1 ? "recap.make.fixing" : "recap.make.writing", { who: "@" + m.writing.by, n: m.writing.try }) : tr("recap.make.starting")}
               <div className="recap-actions">
                 <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
+                <button className="primary" onClick={() => hideRecap(panel, true)}>{tr("recap.make.hide")}</button>
               </div>
             </div>
           )
