@@ -200,11 +200,15 @@ impl Hub {
                     // The last try: rather than nothing, keep it without the sources it made up.
                     let d = if tryn == WRITE_TRIES { self.recap_drop_unsaid(panel, d) } else { d };
                     match self.recap_draft(panel, &m.id, d) {
-                        Ok(()) => return Ok(()),
+                        Ok(()) => {
+                            eprintln!("recap {panel} try {tryn}: draft accepted");
+                            return Ok(());
+                        }
                         Err(e) => format!("The draft doesn't fit: {e}."),
                     }
                 }
             };
+            eprintln!("recap {panel} try {tryn}: {last}");
             ask = format!("{last} Fix it and answer again with the whole JSON object only.");
         }
         Err(tr!("recap.err.draft", why = last))
@@ -213,7 +217,11 @@ impl Hub {
     /// A screen opening the chat (again): what it should show of the recap being made, which it
     /// may have missed while it was away.
     pub fn recap_resend(&self, panel: &str) {
-        let Some(p) = self.rt(panel, |r| r.recap.clone()) else { return };
+        // None (a restart forgets it): a screen still showing one drops it.
+        let Some(p) = self.rt(panel, |r| r.recap.clone()) else {
+            self.emit(json!({ "t": "recap_pending", "panel": panel, "from": null, "to": null }));
+            return;
+        };
         self.emit(json!({ "t": "recap_pending", "panel": panel, "from": p.from, "to": p.to, "writer": p.writer, "compact": p.compact, "since": p.since }));
         let by = p.writer.as_deref().and_then(|w| self.alias_of(panel, w)).unwrap_or_default();
         if let Some(d) = &p.draft {
