@@ -41,8 +41,32 @@ alone with around=N, radius=0. Use it when a turn says earlier messages were omi
 impl Hub {
     /// The `chat_read` MCP tool.
     pub fn chat_tool(&self, panel: &str, args: &Value) -> Result<String, String> {
-        let (msgs, names) = self.with_ws(panel, |ws| (ws.messages.clone(), ws.names()));
+        let (live, names, put_away) = self.with_ws(panel, |ws| (ws.messages.clone(), ws.names(), ws.recaps.last().map(|r| r.to)));
         let num = |k: &str| args[k].as_u64();
+        // Messages put away in recaps read as before, from their files, when the call may reach
+        // them: `Some(range)` to read them (`None`: all of them).
+        let reach: Option<Option<(u64, u64)>> = match put_away {
+            None => None,
+            Some(_) if args["query"].is_string() || args["who"].is_string() => Some(None),
+            Some(end) => {
+                if let Some(at) = num("around") {
+                    let r = num("radius").unwrap_or(RADIUS);
+                    (at.saturating_sub(r) <= end).then_some(Some((at.saturating_sub(r), at.saturating_add(r))))
+                } else if let Some(from) = num("from") {
+                    (from <= end).then_some(Some((from, num("to").unwrap_or(from.saturating_add(MAX_MSGS as u64 - 1)))))
+                } else {
+                    (num("last").unwrap_or(30) as usize > live.len()).then_some(None)
+                }
+            }
+        };
+        let msgs = match reach {
+            Some(range) => {
+                let mut all = self.recap_messages(panel, range);
+                all.extend(live);
+                all
+            }
+            None => live,
+        };
         let who = args["who"].as_str().map(|w| w.trim().trim_start_matches('@').to_lowercase()).filter(|w| !w.is_empty());
         let query = args["query"].as_str().map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
         let by = |m: &Message| match who.as_deref() {

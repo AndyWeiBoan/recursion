@@ -403,6 +403,13 @@ pub struct Workspace {
     /// to go back to (Claude: the message to resume at; Codex: the first turn to drop).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub rewinds: std::collections::BTreeMap<String, String>,
+    /// Stretches of this chat put away as recaps, oldest first: their messages are no longer in
+    /// `messages` but in `~/.recursion/recaps/<project>/` (see recaps.rs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recaps: Vec<crate::recaps::RecapRef>,
+    /// member id → the last recap it was told about.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub recaps_told: std::collections::BTreeMap<String, u64>,
     /// Turns a rewind took out of the chat, kept for the usage they cost.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spent: Vec<Spent>,

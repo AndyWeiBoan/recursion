@@ -15,6 +15,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::broadcast;
 
 mod chat;
+mod recap;
 mod codex;
 mod info;
 mod models;
@@ -128,6 +129,8 @@ const MERGE_WINDOW_MS: u64 = 1500;
 /// that are free answer right away, and each agent gets the human's messages in the order sent.
 #[derive(Default)]
 struct Runtime {
+    /// A recap being made (see recap.rs).
+    recap: Option<recap::Pending>,
     /// Members answering now: the locks taken.
     busy: HashSet<String>,
     /// Human messages not delivered yet, oldest first.
@@ -1883,6 +1886,10 @@ impl Hub {
             }
             self.rt(panel, |r| r.agent_seen.insert(m.id.clone(), own.clone()));
         }
+        let recap_told = self.recap_news(panel, &m.id).map(|(news, last)| {
+            text.push_str(&news);
+            last
+        });
         let todos = self.todo_text(panel);
         let tseen = self.rt(panel, |r| r.todos_seen.get(&m.id).cloned());
         if tseen.as_ref() != Some(&todos) && !(todos.is_empty() && tseen.is_none()) {
@@ -1957,6 +1964,9 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
             x.status = MemberStatus::Thinking;
             x.seen = upto.max(m.seen);
         });
+        if let Some(last) = recap_told {
+            self.with_ws(panel, |ws| ws.recaps_told.insert(m.id.clone(), last));
+        }
         let sent = if m.kind == AgentKind::Codex {
             let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone());
             match rpc {

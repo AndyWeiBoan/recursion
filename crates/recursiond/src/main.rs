@@ -15,6 +15,7 @@ mod i18n;
 mod mcp;
 mod model;
 mod pty;
+mod recaps;
 mod repos;
 mod usage;
 mod workspace;
@@ -227,6 +228,16 @@ enum In {
     WsSetMode { panel: String, member: String, mode: workspace::PermMode },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
+    /// Start a recap of the chat up to message `upto` (#55); `writer` is asked to draft it, and
+    /// with `compact` every agent compacts its own conversation once it is made.
+    RecapStart { panel: String, upto: u64, #[serde(default)] writer: Option<String>, #[serde(default)] compact: bool },
+    /// Make the recap being started, with the human's final draft: its messages leave the chat.
+    RecapCommit { panel: String, draft: recaps::Draft },
+    RecapCancel { panel: String },
+    /// The recaps of this chat's project, oldest first (Materials, the read-only view).
+    RecapIndex { panel: String },
+    /// One recap's messages, whole, for the read-only view.
+    RecapMessages { panel: String, id: u64 },
     /// The human's language; `None` follows the system.
     SetLang { lang: Option<String> },
     SetTheme { theme: Option<String> },
@@ -1095,6 +1106,35 @@ impl App {
             WsCompact { panel, member } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 self.hub.compact(&panel, &member, cwd).await?;
+                changed = false;
+            }
+            RecapStart { panel, upto, writer, compact } => {
+                self.hub.recap_start(&panel, upto, writer, compact)?;
+                changed = false;
+            }
+            RecapCommit { panel, draft } => {
+                let (project, label, cwd) = {
+                    let st = self.state.lock().unwrap();
+                    let s = st.session_of_panel(&panel).ok_or("panel not found")?;
+                    let label = s.windows.iter().find(|w| w.panel_ids().iter().any(|p| *p == panel)).map(|w| w.name.clone()).unwrap_or_default();
+                    (s.id.clone(), label, st.panel_cwd(&panel).unwrap_or_default())
+                };
+                self.hub.recap_commit(&panel, &project, &label, draft, cwd).await?;
+                changed = false;
+            }
+            RecapCancel { panel } => {
+                self.hub.recap_cancel(&panel);
+                changed = false;
+            }
+            RecapIndex { panel } => {
+                let project = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()).ok_or("panel not found")?;
+                reply = Some(serde_json::json!({ "t": "recap_index", "panel": panel, "recaps": recaps::index(&project) }).to_string());
+                changed = false;
+            }
+            RecapMessages { panel, id } => {
+                let project = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()).ok_or("panel not found")?;
+                let messages = recaps::messages(&project, id)?;
+                reply = Some(serde_json::json!({ "t": "recap_messages", "panel": panel, "id": id, "messages": &*messages }).to_string());
                 changed = false;
             }
             SetLang { lang } => {
