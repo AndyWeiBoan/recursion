@@ -257,7 +257,12 @@ function Peek({ panel, list, members, fresh, query }: { panel: string; list: Tod
       {items.map((t) => {
         const by = actor(t);
         return (
-          <li key={t.id} data-state={t.state} onClick={() => openTodoCard({ panel, list: list.id, item: t.id })} title={tr("todo.peekOpen")}>
+          <li
+            key={t.id}
+            data-state={t.state}
+            // Dragged: this task, as in the plan's own view (not the whole plan, its row's).
+            onPointerDown={(e) => (e.stopPropagation(), startRefDrag(e, panel, { ref: { kind: "todo", id: list.id, item: t.id, title: t.text } }, `${lb[list.items.indexOf(t)]} ${t.text}`))}
+            onClick={() => openTodoCard({ panel, list: list.id, item: t.id })} title={tr("todo.peekOpen")}>
             <span className="task-num">{lb[list.items.indexOf(t)]}</span>
             <StateMark t={t} />
             <span className="todo-peek-text">{t.text}</span>
@@ -338,7 +343,7 @@ function Lists({ panel, lists, members, open, query }: { panel: string; lists: T
               </span>
               <Bar {...p} />
               <Collapse open={unfolded}>
-                <div onClick={(e) => e.stopPropagation()}>
+                <div onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
                   <Peek panel={panel} list={l} members={members} fresh={fresh === l.id} query={tasksHit(l) ? q : ""} />
                 </div>
               </Collapse>
