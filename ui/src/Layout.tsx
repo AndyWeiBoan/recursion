@@ -358,6 +358,23 @@ const DOC_BRIDGE = `<script>(function () {
     if (a) { e.preventDefault(); save(a); }
   }, true);
   var copy = function (t) { parent.postMessage({ recursion: 1, action: "copy", data: String(t) }, "*"); return Promise.resolve(); };
+  // ⌘C / Ctrl+C on selected words: the sandboxed page's own copy can come to nothing, so the app
+  // copies them. The macOS menu's Copy fires "copy" with no keydown; the keydown covers a page
+  // where the copy command never runs. Either one, once.
+  var copiedAt = 0, copiedText = "";
+  function copySelection() {
+    var el = document.activeElement, text = "";
+    if (el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT") && typeof el.selectionStart === "number") text = String(el.value || "").slice(el.selectionStart, el.selectionEnd);
+    else text = String(getSelection() || "");
+    if (!text || (text === copiedText && Date.now() - copiedAt < 300)) return;
+    copiedAt = Date.now();
+    copiedText = text;
+    copy(text);
+  }
+  document.addEventListener("copy", copySelection, true);
+  document.addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === "c" || e.key === "C")) copySelection();
+  }, true);
   // Right-click on selected words or on a picture: the app offers to answer exactly that.
   document.addEventListener("contextmenu", function (e) {
     var text = String(getSelection() || "").trim();
