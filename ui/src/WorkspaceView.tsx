@@ -24,7 +24,7 @@ import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace } from "./client";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
-import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Poll, type Round, type Thread, type TurnUsage } from "./types";
+import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Poll, type Round, type Thread, type TurnUsage } from "./types";
 import { markSeen } from "./seen";
 
 // Code blocks get colours: the fence's language when it names one, otherwise a confident guess.
@@ -1512,6 +1512,80 @@ function ToolGroup({ tools }: { tools: Msg[] }) {
   );
 }
 
+/** The Skill picker, like the 📎 one: search by name or description, one line each, Enter or click
+ *  picks. Lists what this message's recipients have, and who among them has it when not all do. */
+function SkillPicker({ panel, to, picked, onPick, onClose }: { panel: string; to: Member[]; picked: string | null; onPick: (name: string) => void; onClose: () => void }) {
+  const skills = useChatSkills(panel, true);
+  const [q, setQ] = useState("");
+  const [sel, setSel] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  const shown = useMemo(() => {
+    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return (skills ?? [])
+      .filter((s) => s.members.some((id) => to.some((m) => m.id === id)))
+      .map((s) => {
+        const name = s.name.toLowerCase(), desc = (s.description ?? "").toLowerCase();
+        // Every word must be in the name or the description; hits in the name count more.
+        let score = 0;
+        for (const w of words) {
+          if (name.startsWith(w)) score += 30;
+          else if (name.includes(w)) score += 20;
+          else if (desc.includes(w)) score += 1;
+          else return null;
+        }
+        return { s, score };
+      })
+      .filter((x): x is { s: ChatSkill; score: number } => !!x)
+      .sort((a, b) => b.score - a.score || a.s.name.localeCompare(b.s.name))
+      .map((x) => x.s);
+  }, [skills, q, to]);
+  useEffect(() => setSel(0), [q]);
+  useEffect(() => {
+    list.current?.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+  }, [sel]);
+  return (
+    <div className="fp" onMouseDown={(e) => e.stopPropagation()}>
+      <input
+        autoFocus
+        value={q}
+        placeholder={tr("skill.search")}
+        spellCheck={false}
+        onChange={(e) => setQ(e.target.value)}
+        onBlur={onClose}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "ArrowDown") return e.preventDefault(), setSel((s) => Math.min(s + 1, shown.length - 1));
+          if (e.key === "ArrowUp") return e.preventDefault(), setSel((s) => Math.max(s - 1, 0));
+          if (e.key === "Enter" && shown[sel]) return e.preventDefault(), onPick(shown[sel].name);
+          if (e.key === "Escape") return e.preventDefault(), e.stopPropagation(), onClose();
+        }}
+      />
+      <div className="fp-list" ref={list} role="listbox">
+        {skills === undefined && <div className="fp-empty">{tr("skill.loading")}</div>}
+        {skills !== undefined && shown.length === 0 && <div className="fp-empty">{q.trim() ? tr("skill.noMatch") : tr("skill.none")}</div>}
+        {shown.map((s, i) => {
+          const have = to.filter((m) => s.members.includes(m.id));
+          return (
+            <button
+              key={s.name}
+              role="option"
+              aria-selected={i === sel}
+              className={`sp-row${i === sel ? " on" : ""}${picked === s.name ? " picked" : ""}`}
+              title={s.description}
+              onMouseDown={(e) => (e.preventDefault(), onPick(s.name))}
+              onMouseEnter={() => setSel(i)}
+            >
+              <b>{s.name}</b>
+              <span className="sp-desc">{s.description}</span>
+              {have.length < to.length && <em className="sp-only">{tr("skill.only", { who: have.map((m) => "@" + m.alias).join("、") })}</em>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function Composer({
   panel,
   members,
@@ -1572,8 +1646,7 @@ function Composer({
   const [asking, setAsking] = useState<HTMLElement | null>(null);
   // A Skill the agents are to use for this message (#49).
   const [skill, setSkill] = useState<string | null>(null);
-  const [skillMenu, setSkillMenu] = useState<HTMLElement | null>(null);
-  const skills = useChatSkills(panel, !!skillMenu);
+  const [skillPicking, setSkillPicking] = useState(false);
   const sameRef = (a: OutputRef, b: OutputRef) => a.kind === b.kind && a.id === b.id && a.item === b.item;
   useEffect(() => {
     if (disabled) return;
@@ -1808,7 +1881,7 @@ function Composer({
           </button>
         ))}
         <span className="cmp-sep" />
-        <button className={`cmp-tool${picking ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => setPicking((v) => !v)} disabled={disabled} title={tr("file.attach")} aria-label={tr("file.attach")}>
+        <button className={`cmp-tool${picking ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setPicking((v) => !v), setSkillPicking(false))} disabled={disabled} title={tr("file.attach")} aria-label={tr("file.attach")}>
           <Icon name="attach" />
         </button>
         <button className="cmp-tool" onClick={() => setPolling(true)} disabled={disabled} title={tr("poll.buttonHint")} aria-label={tr("poll.start")}>
@@ -1817,36 +1890,9 @@ function Composer({
         <button className={`cmp-tool${asking || asks.length ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={(e) => setAsking(asking ? null : e.currentTarget)} disabled={disabled} title={tr("ask.button")} aria-label={tr("ask.button")} aria-expanded={!!asking}>
           <Icon name="asks" />
         </button>
-        <button className={`cmp-tool${skillMenu || skill ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={(e) => setSkillMenu(skillMenu ? null : e.currentTarget)} disabled={disabled} title={tr("skill.button")} aria-label={tr("skill.button")} aria-expanded={!!skillMenu}>
+        <button className={`cmp-tool${skillPicking || skill ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setSkillPicking((v) => !v), setPicking(false))} disabled={disabled} title={tr("skill.button")} aria-label={tr("skill.button")} aria-expanded={skillPicking}>
           <Icon name="skill" />
         </button>
-        {skillMenu && (
-          <FloatMenu anchor={skillMenu} onClose={() => setSkillMenu(null)}>
-            <span className="menu-label">{tr("skill.title")}</span>
-            {/* What this message's recipients have, and who among them has each. */}
-            {!skills ? (
-              <span className="menu-label dim">{tr("skill.loading")}</span>
-            ) : !skills.some((s) => s.members.some((id) => to.some((m) => m.id === id))) ? (
-              <span className="menu-label dim skill-none">{tr("skill.none")}</span>
-            ) : (
-              skills
-                .filter((s) => s.members.some((id) => to.some((m) => m.id === id)))
-                .map((s) => {
-                  const have = to.filter((m) => s.members.includes(m.id));
-                  return (
-                    <button key={s.name} className={`menu-check ask-item skill-item${skill === s.name ? " on" : ""}`} onClick={() => (setSkill(skill === s.name ? null : s.name), setSkillMenu(null), ref.current?.focus())}>
-                      <Icon name="skill" size={14} />
-                      <span className="ask-main">
-                        <b>{s.name}</b>
-                        <span className="dim">{s.description}</span>
-                      </span>
-                      {have.length < to.length && <span className="dim skill-only">{tr("skill.only", { who: have.map((m) => "@" + m.alias).join("、") })}</span>}
-                    </button>
-                  );
-                })
-            )}
-          </FloatMenu>
-        )}
         {asking && (
           <FloatMenu anchor={asking} onClose={() => setAsking(null)}>
             <span className="menu-label">{tr("ask.title")}</span>
@@ -1863,6 +1909,19 @@ function Composer({
           </FloatMenu>
         )}
       </div>
+      {skillPicking && (
+        <SkillPicker
+          panel={panel}
+          to={to}
+          picked={skill}
+          onPick={(name) => {
+            setSkill(skill === name ? null : name);
+            setSkillPicking(false);
+            ref.current?.focus();
+          }}
+          onClose={() => setSkillPicking(false)}
+        />
+      )}
       {picking && (
         <FilePicker
           panel={panel}

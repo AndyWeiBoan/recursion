@@ -971,6 +971,9 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .fp-list button.on { background: var(--sel); }
 .fp-list b { flex: none; font-weight: 500; font-size: 12.5px; color: var(--fg); }
 .fp-list span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--dim); direction: rtl; text-align: left; }
+.fp-list .sp-desc { flex: 1; direction: ltr; }
+.fp-list .sp-only { flex: none; font-style: normal; font-size: 11px; color: var(--dim); white-space: nowrap; }
+.fp-list .sp-row.picked b { color: var(--or); }
 .fp-empty { padding: 10px 12px; font-size: 12px; color: var(--dim); }
 .cmp-tool.on { background: var(--line); color: var(--fg); }
 /* file chips: in the chat box (removable) and in your bubble */
@@ -1684,8 +1687,6 @@ body.page-hidden .brand { animation: none !important; }
 .ask-main b { font-weight: 500; }
 .ask-main .dim { font-size: 11.5px; white-space: normal; }
 .ask-item code { font: 11px var(--mono); color: var(--dim); }
-.skill-only { font-size: 11px; white-space: nowrap; }
-.menu .skill-none { white-space: normal; max-width: 280px; }
 .ask-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--or) 33%, transparent); background: color-mix(in srgb, var(--or) 8%, transparent); color: var(--or-soft); border-radius: 12px; font-size: 12px; }
 .ask-chip button { display: grid; place-items: center; width: 16px; height: 16px; margin-right: -4px; border-radius: 50%; color: inherit; }
 .ask-chip button:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
