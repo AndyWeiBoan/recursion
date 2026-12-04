@@ -101,14 +101,43 @@ function MakingProgress({ m, count }: { m: Making; count: number }) {
   );
 }
 
-/** Over the chat while the draft is written in the background: a line that opens its card. */
+/** Notices closed, by recap and stage: closing "writing" still lets "ready" show. */
+const closed = new Set<string>();
+
+/** Over the chat while the draft is written in the background: how it goes, then that it is ready (or why not), with
+ *  the way to it and a ×. Closed, it stays on the recap's card. */
 export function RecapMakingBar({ panel }: { panel: string }) {
   const m = useMaking(panel);
+  const [, redraw] = useState(0);
+  const took = useElapsed(m && !m.draft && !m.error ? m.since : undefined);
   if (!m?.hidden) return null;
+  const stage = m.draft ? "ready" : m.error ? "error" : "writing";
+  const key = `${panel}/${m.id}/${stage}`;
+  if (closed.has(key)) return null;
+  const close = () => (closed.add(key), redraw((n) => n + 1));
+  const range = `#${m.from}–#${m.to}`;
   return (
-    <button className={`recap-bar${m.draft ? " ready" : m.error ? " error" : ""}`} onClick={() => openThreads(panel, { filter: "recap", msg: null })}>
-      <Icon name={m.draft || m.error ? "recap" : "busy"} size={13} /> {makingText(m)}
-    </button>
+    <div className={`recap-notice ${stage}`} role="status">
+      <span className="recap-notice-icon">
+        <Icon name={stage === "writing" ? "busy" : "recap"} size={16} />
+      </span>
+      <div className="recap-notice-text">
+        <b>{tr(stage === "ready" ? "recap.notice.ready" : stage === "error" ? "recap.chip.error" : "recap.notice.writing", { range })}</b>
+        <span className="dim">
+          {stage === "ready" ? tr("recap.notice.readySub", { range }) : stage === "error" ? m.error : makingText(m)}
+          {took && ` · ${took}`}
+        </span>
+        {stage === "writing" && <MakingProgress m={m} count={m.to - m.from + 1} />}
+      </div>
+      {stage !== "writing" && (
+        <button className={stage === "ready" ? "primary" : ""} onClick={() => (close(), hideRecap(panel, false))}>
+          {tr(stage === "ready" ? "recap.chip.look" : "recap.chip.open")}
+        </button>
+      )}
+      <button className="recap-notice-x" aria-label={tr("common.close")} title={tr("recap.notice.close")} onClick={close}>
+        <Icon name="close" size={14} />
+      </button>
+    </div>
   );
 }
 
