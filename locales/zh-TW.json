@@ -417,6 +417,8 @@
   "tool.noOutput": "（沒有輸出）",
   "tool.expandEach": "展開每一個工具",
   "tool.nth": "第 {n} 個",
+  "tool.showAll": "… 前面還有 {n} 個（顯示全部 {all} 個）",
+  "tool.hide": "收起",
   "tool.used": "用了 {n} 個工具：{names}",
   "tool.failed": "{n} 個失敗",
   "mention.all": "所有 agent",

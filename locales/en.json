@@ -431,6 +431,8 @@
   "tool.noOutput": "(no output)",
   "tool.expandEach": "Show each tool",
   "tool.nth": "#{n}",
+  "tool.showAll": "… {n} earlier (show all {all})",
+  "tool.hide": "Hide",
   "tool.used": "Used {n} tools: {names}",
   "tool.used_one": "Used 1 tool: {names}",
   "tool.failed": "{n} failed",

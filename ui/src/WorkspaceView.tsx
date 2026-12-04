@@ -1593,8 +1593,13 @@ function ToolView({ m }: { m: Msg }) {
 }
 
 /** Several tool calls in a row, as one line: what's running now, or how many and which. Click to list them. */
+/** How many of a turn's tool calls show when it is opened, the latest; the rest one click away. */
+const TOOLS_SHOWN = 5;
+
 function ToolGroup({ tools }: { tools: Msg[] }) {
-  const [open, setOpen] = useState(false);
+  // Shut (one line), open (the latest TOOLS_SHOWN), or all of them.
+  const [view, setView] = useState<"shut" | "some" | "all">("shut");
+  const open = view !== "shut";
   const ts = tools as ToolMsg[];
   const running = ts.find((t) => t.result == null);
   const failed = ts.filter((t) => t.is_error).length;
@@ -1603,7 +1608,7 @@ function ToolGroup({ tools }: { tools: Msg[] }) {
   const names = [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join("、");
   return (
     <div className={`m-tools${failed ? " err" : ""}${running ? " live" : ""}`}>
-      <button className="m-tool-head" onClick={() => setOpen((v) => !v)} aria-expanded={open} title={open ? tr("common.collapse") : tr("tool.expandEach")}>
+      <button className="m-tool-head" onClick={() => setView(open ? "shut" : "some")} aria-expanded={open} title={open ? tr("common.collapse") : tr("tool.expandEach")}>
         <span className="tool-ic"><Icon name={open ? "dropdown" : "expand"} size={12} /></span>
         {running && !open ? (
           <>
@@ -1621,9 +1626,17 @@ function ToolGroup({ tools }: { tools: Msg[] }) {
       </button>
       {open && (
         <div className="m-tools-list">
-          {ts.map((t) => (
+          {view === "some" && ts.length > TOOLS_SHOWN && (
+            <button className="m-tools-more" onClick={() => setView("all")}>
+              {tr("tool.showAll", { n: ts.length - TOOLS_SHOWN, all: ts.length })}
+            </button>
+          )}
+          {(view === "all" ? ts : ts.slice(-TOOLS_SHOWN)).map((t) => (
             <ToolView key={t.id} m={t} />
           ))}
+          <button className="m-tools-more" onClick={() => setView("shut")}>
+            {tr("tool.hide")}
+          </button>
         </div>
       )}
     </div>
