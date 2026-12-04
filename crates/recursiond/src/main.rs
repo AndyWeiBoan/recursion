@@ -228,11 +228,17 @@ enum In {
     WsSetMode { panel: String, member: String, mode: workspace::PermMode },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
-    /// Start a recap of the chat up to message `upto` (#55); `writer` is asked to draft it, and
-    /// with `compact` every agent compacts its own conversation once it is made.
-    RecapStart { panel: String, #[serde(default)] upto: Option<u64>, #[serde(default)] writer: Option<String>, #[serde(default)] compact: bool },
-    /// Make the recap being started, with the human's final draft: its messages leave the chat.
-    RecapCommit { panel: String, draft: recaps::Draft },
+    /// Put the chat away up to message `upto` (everything so far without one), at once, as a
+    /// recap with no summary yet (#55); with `compact` every agent compacts its own conversation too.
+    RecapClear { panel: String, #[serde(default)] upto: Option<u64>, #[serde(default)] compact: bool },
+    /// Have a recap summed up by an agent (`writer`, or one picked), in the background.
+    RecapSummarize { panel: String, id: u64, #[serde(default)] writer: Option<String> },
+    /// Save the human's final draft as a recap's summary.
+    RecapSave { panel: String, id: u64, draft: recaps::Draft },
+    /// Take a recap off the list (`hidden`) or put it back; its messages stay readable.
+    RecapHide { panel: String, id: u64, hidden: bool },
+    /// Delete a recap for good, messages and all.
+    RecapDelete { panel: String, id: u64 },
     RecapCancel { panel: String },
     /// The recaps of this chat's project, oldest first (Materials, the read-only view).
     RecapIndex { panel: String },
@@ -1111,22 +1117,31 @@ impl App {
                 self.hub.compact(&panel, &member, cwd).await?;
                 changed = false;
             }
-            RecapStart { panel, upto, writer, compact } => {
-                let (project, cwd) = {
-                    let st = self.state.lock().unwrap();
-                    (st.session_of_panel(&panel).map(|s| s.id.clone()).ok_or("panel not found")?, st.panel_cwd(&panel).unwrap_or_default())
-                };
-                self.hub.recap_begin(&panel, &project, upto, writer, compact, cwd).await?;
-                changed = false;
-            }
-            RecapCommit { panel, draft } => {
+            RecapClear { panel, upto, compact } => {
                 let (project, label, cwd) = {
                     let st = self.state.lock().unwrap();
                     let s = st.session_of_panel(&panel).ok_or("panel not found")?;
                     let label = s.windows.iter().find(|w| w.panel_ids().iter().any(|p| *p == panel)).map(|w| w.name.clone()).unwrap_or_default();
                     (s.id.clone(), label, st.panel_cwd(&panel).unwrap_or_default())
                 };
-                self.hub.recap_commit(&panel, &project, &label, draft, cwd).await?;
+                self.hub.recap_clear(&panel, &project, &label, upto, compact, cwd).await?;
+                changed = false;
+            }
+            RecapSummarize { panel, id, writer } => {
+                let cwd = self.state.lock().unwrap().panel_cwd(&panel).unwrap_or_default();
+                self.hub.recap_summarize(&panel, id, writer, cwd)?;
+                changed = false;
+            }
+            RecapSave { panel, id, draft } => {
+                self.hub.recap_save(&panel, id, draft)?;
+                changed = false;
+            }
+            RecapHide { panel, id, hidden } => {
+                self.hub.recap_hide(&panel, id, hidden)?;
+                changed = false;
+            }
+            RecapDelete { panel, id } => {
+                self.hub.recap_delete(&panel, id)?;
                 changed = false;
             }
             RecapCancel { panel } => {

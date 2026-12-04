@@ -51,8 +51,11 @@ pub struct Term {
 /// What an agent writes (and the human may change) before the messages are put away.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Draft {
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
     pub summary: String,
+    #[serde(default)]
     pub chapters: Vec<Chapter>,
     #[serde(default)]
     pub glossary: Vec<Term>,
@@ -62,6 +65,9 @@ pub struct Draft {
 /// with the chat, so a restart keeps a written draft (a draft cut short says so; see `settle`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Making {
+    /// The recap being summed up.
+    #[serde(default)]
+    pub id: u64,
     pub from: u64,
     pub to: u64,
     /// The project it goes into.
@@ -85,24 +91,60 @@ pub struct Making {
     pub since: u64,
 }
 
-/// A chat read back from disk with a recap still being made: finish what a restart cut short.
-/// - Its files and index line were written but the chat wasn't saved after: the messages leave now.
-/// - Its writer was still at work: it is gone with the old daemon; the human is told and can retry.
+/// A chat read back from disk: finish what a restart cut short.
+/// - A recap whose messages left the chat but whose index line wasn't written: written now, from its file.
+/// - A summary whose writer was still at work: it is gone with the old daemon; the human is told and can retry.
 pub fn settle(chat: &str, ws: &mut crate::workspace::Workspace) {
-    let Some(m) = ws.recap_making.clone() else { return };
-    if !m.project.is_empty() {
-        let done = index(&m.project).into_iter().find(|r| r.chat == chat && r.from == m.from && r.to == m.to);
-        if let Some(r) = done.filter(|r| !ws.recaps.iter().any(|x| x.id == r.id)) {
-            ws.messages.retain(|x| x.seq > r.to);
-            ws.recaps.push(RecapRef { id: r.id, project: r.project.clone(), from: r.from, to: r.to, title: r.draft.title.clone() });
-            ws.recap_making = None;
-            return;
+    for r in ws.recaps.iter().filter(|r| !r.deleted) {
+        if index(&r.project).iter().any(|x| x.id == r.id) {
+            continue;
+        }
+        if let Ok(msgs) = messages(&r.project, r.id) {
+            let line = made(r.id, &r.project, chat, "", r.from, r.to, &msgs);
+            let _ = append(&line);
         }
     }
-    if m.draft.is_none() && m.error.is_none() {
-        ws.recap_making.as_mut().unwrap().error = Some(crate::tr!("recap.err.interrupted"));
+    if let Some(m) = ws.recap_making.as_mut().filter(|m| m.draft.is_none() && m.error.is_none()) {
+        m.error = Some(crate::tr!("recap.err.interrupted"));
     }
 }
+
+/// A new recap of `msgs` (#from–#to), not summed up yet.
+pub fn made(id: u64, project: &str, chat: &str, label: &str, from: u64, to: u64, msgs: &[Message]) -> Recap {
+    let words = |m: Option<&Message>| {
+        m.map(|m| match &m.body {
+            Body::Text { text } => text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(OPENING).collect(),
+            _ => String::new(),
+        })
+        .unwrap_or_default()
+    };
+    let said = |rev: bool| {
+        let text = |m: &&Message| matches!(m.body, Body::Text { .. });
+        if rev { words(msgs.iter().rev().find(text)) } else { words(msgs.iter().find(text)) }
+    };
+    Recap {
+        v: 1,
+        id,
+        kind: "recap".into(),
+        project: project.into(),
+        chat: chat.into(),
+        chat_label: label.into(),
+        from,
+        to,
+        count: msgs.len(),
+        start: msgs.first().map(|m| m.ts).unwrap_or(0),
+        end: msgs.last().map(|m| m.ts).unwrap_or(0),
+        created: crate::workspace::now_ms(),
+        by: String::new(),
+        opening: said(false),
+        closing: said(true),
+        hidden: false,
+        draft: Draft::default(),
+    }
+}
+
+/// How much of a recap's first and last messages its card shows.
+const OPENING: usize = 80;
 
 /// One line of `index.jsonl`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -122,11 +164,27 @@ pub struct Recap {
     pub start: u64,
     pub end: u64,
     pub created: u64,
-    /// The alias of the agent that wrote it.
+    /// The alias of the agent that wrote its summary.
     #[serde(default)]
     pub by: String,
+    /// How its first and last messages begin: what tells one recap from another before it has a summary.
+    #[serde(default)]
+    pub opening: String,
+    #[serde(default)]
+    pub closing: String,
+    /// Taken off the list by the human: its messages are still there to read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Its summary, chapters and glossary: empty until one is written (a recap is made at once,
+    /// summed up later if the human asks).
     #[serde(flatten)]
     pub draft: Draft,
+}
+
+impl Recap {
+    pub fn summarized(&self) -> bool {
+        !self.draft.chapters.is_empty()
+    }
 }
 
 /// What a chat keeps of a recap of its own: enough to send `chat_read` and the view to the files.
@@ -137,6 +195,9 @@ pub struct RecapRef {
     pub from: u64,
     pub to: u64,
     pub title: String,
+    /// Deleted for good with its messages: links into it say so rather than lead nowhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 pub fn dir(project: &str) -> PathBuf {
@@ -246,7 +307,8 @@ pub fn validate(d: &Draft, chat: &str, from: u64, to: u64) -> Result<(), String>
     Ok(())
 }
 
-/// Write a recap's files and add it to the index. `names`: member id → alias.
+/// Write a recap's files: its messages whole, and their words for agents. Its index line is
+/// written apart (`append`), once the chat no longer holds the messages.
 pub fn store(r: &Recap, msgs: &[Message], threads: &[Thread], names: &HashMap<String, String>) -> Result<(), String> {
     let d = dir(&r.project);
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
@@ -256,12 +318,53 @@ pub fn store(r: &Recap, msgs: &[Message], threads: &[Thread], names: &HashMap<St
     }
     let packed = zstd::encode_all(lines.join("\n").as_bytes(), 9).map_err(|e| e.to_string())?;
     write(&d.join(format!("{}.jsonl.zst", r.id)), &packed)?;
-    write(&d.join(format!("{}.md", r.id)), markdown(r, msgs, threads, names).as_bytes())?;
-    // Last: a recap is in the index only once its messages are safe.
-    let mut index = std::fs::read_to_string(d.join("index.jsonl")).unwrap_or_default();
-    index.push_str(&serde_json::to_string(r).map_err(|e| e.to_string())?);
-    index.push('\n');
-    write(&d.join("index.jsonl"), index.as_bytes())
+    forget(&r.project, r.id);
+    write_md(r, msgs, threads, names)
+}
+
+/// (Re)write a recap's words for agents: by chapter once it has a summary.
+pub fn write_md(r: &Recap, msgs: &[Message], threads: &[Thread], names: &HashMap<String, String>) -> Result<(), String> {
+    write(&dir(&r.project).join(format!("{}.md", r.id)), markdown(r, msgs, threads, names).as_bytes())
+}
+
+/// Add a recap to its project's index.
+pub fn append(r: &Recap) -> Result<(), String> {
+    let mut all = index(&r.project);
+    all.retain(|x| x.id != r.id);
+    all.push(r.clone());
+    save_index(&r.project, &all)
+}
+
+/// Change one recap in its project's index; the recap as it is now.
+pub fn update(project: &str, id: u64, f: impl FnOnce(&mut Recap)) -> Result<Recap, String> {
+    let mut all = index(project);
+    let r = all.iter_mut().find(|r| r.id == id).ok_or_else(|| crate::tr!("recap.err.gone"))?;
+    f(r);
+    let r = r.clone();
+    save_index(project, &all)?;
+    Ok(r)
+}
+
+/// Delete a recap for good: its files and its index line.
+pub fn remove(project: &str, id: u64) -> Result<(), String> {
+    let mut all = index(project);
+    all.retain(|r| r.id != id);
+    save_index(project, &all)?;
+    for ext in ["md", "jsonl.zst"] {
+        let _ = std::fs::remove_file(dir(project).join(format!("{id}.{ext}")));
+    }
+    forget(project, id);
+    Ok(())
+}
+
+fn save_index(project: &str, all: &[Recap]) -> Result<(), String> {
+    let mut text = String::new();
+    for r in all {
+        text.push_str(&serde_json::to_string(r).map_err(|e| e.to_string())?);
+        text.push('\n');
+    }
+    std::fs::create_dir_all(dir(project)).map_err(|e| e.to_string())?;
+    write(&dir(project).join("index.jsonl"), text.as_bytes())
 }
 
 fn write(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
@@ -270,9 +373,18 @@ fn write(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// A recap's messages, read back (the last few are kept in memory).
+type Cache = Mutex<Vec<((String, u64), Arc<Vec<Message>>)>>;
+fn cache() -> &'static Cache {
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn forget(project: &str, id: u64) {
+    cache().lock().unwrap().retain(|((p, i), _)| !(p == project && *i == id));
+}
+
 pub fn messages(project: &str, id: u64) -> Result<Arc<Vec<Message>>, String> {
-    static CACHE: OnceLock<Mutex<Vec<((String, u64), Arc<Vec<Message>>)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
+    let cache = cache();
     let key = (project.to_string(), id);
     if let Some((_, m)) = cache.lock().unwrap().iter().find(|(k, _)| *k == key) {
         return Ok(m.clone());
@@ -291,8 +403,12 @@ pub fn messages(project: &str, id: u64) -> Result<Arc<Vec<Message>>, String> {
 /// side thread goes under the message it is about, as it was when the recap was made.
 pub fn markdown(r: &Recap, msgs: &[Message], threads: &[Thread], names: &HashMap<String, String>) -> String {
     let who = |m: &Message| if m.from == "you" { "human".to_string() } else if m.from == "system" { "system".to_string() } else { format!("@{}", names.get(&m.from).cloned().unwrap_or_else(|| "agent".into())) };
-    let mut out = format!("# 回顧 {}：{}\n{} · #{}–#{} · {}–{}\n\n{}\n", r.id, r.draft.title, r.chat_label, r.from, r.to, clock(r.start), clock(r.end), r.draft.summary);
-    for (i, c) in r.draft.chapters.iter().enumerate() {
+    let title = if r.draft.title.is_empty() { "（還沒總結）" } else { r.draft.title.as_str() };
+    let mut out = format!("# 回顧 {}：{title}\n{} · #{}–#{} · {}–{}\n\n{}\n", r.id, r.chat_label, r.from, r.to, clock(r.start), clock(r.end), r.draft.summary);
+    // Not summed up yet: the whole stretch as one.
+    let whole = [Chapter { title: "全部".into(), desc: String::new(), from: r.from, to: r.to, marks: vec![] }];
+    let chapters = if r.draft.chapters.is_empty() { &whole[..] } else { &r.draft.chapters[..] };
+    for (i, c) in chapters.iter().enumerate() {
         out.push_str(&format!("\n## {}. {}（#{}–#{}）\n", i + 1, c.title, c.from, c.to));
         if !c.desc.is_empty() {
             out.push_str(&format!("{}\n", c.desc));

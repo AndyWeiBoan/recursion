@@ -814,13 +814,15 @@ impl Workspace {
             RefKind::Poll => self.polls.iter().find(|p| p.id == r.id && !p.removed).map(|p| p.question.clone())?,
             RefKind::Thread => self.threads.iter().find(|t| t.id == r.id && !t.removed).map(|t| t.quote.clone())?,
             RefKind::Recap => {
-                let x = self.recaps.iter().find(|x| x.id.to_string() == r.id)?;
+                let x = self.recaps.iter().find(|x| x.id.to_string() == r.id && !x.deleted)?;
                 match &r.item {
                     // One chapter of it, as "from-to": the title it was sent with, if the range is its.
                     Some(i) => {
                         let (a, b) = chapter_span(i)?;
                         (a >= x.from && b <= x.to && a <= b).then(|| r.title.clone())?
                     }
+                    // Not summed up yet: its range.
+                    None if x.title.is_empty() => format!("#{}–#{}", x.from, x.to),
                     None => x.title.clone(),
                 }
             }
@@ -846,12 +848,12 @@ impl Workspace {
                 Some(a) => format!("(reference: {} `{}` \"{}\" — read it with doc_read, id \"{}\")", r.kind.word(), a.target, a.title, a.target),
                 None => gone(),
             },
-            RefKind::Recap => match self.recaps.iter().find(|x| x.id.to_string() == r.id) {
+            RefKind::Recap => match self.recaps.iter().find(|x| x.id.to_string() == r.id && !x.deleted) {
                 Some(x) if r.item.as_deref().and_then(chapter_span).is_some() => {
                     let (a, b) = r.item.as_deref().and_then(chapter_span).unwrap();
                     format!("(reference: chapter \"{}\" of recap {} \"{}\" — messages #{a}–#{b}, put away; read them with chat_read from {a} to {b})", r.title, x.id, x.title)
                 }
-                Some(x) => format!("(reference: recap {} \"{}\" — messages #{}–#{} put away; you were told its summary and chapters, and chat_read reads its messages)", x.id, x.title, x.from, x.to),
+                Some(x) => format!("(reference: recap {} \"{}\" — messages #{}–#{} put away; you were told what is known of it, and chat_read reads its messages)", x.id, x.title, x.from, x.to),
                 None => gone(),
             },
             RefKind::Poll => match self.polls.iter().find(|p| p.id == r.id && !p.removed) {

@@ -5,7 +5,7 @@
 
 use super::threads::Start;
 use super::{Hub, MemberStatus};
-use crate::recaps::{self, Draft, Recap, RecapRef};
+use crate::recaps::{self, Draft, RecapRef};
 use crate::workspace::{now_ms, AgentKind, Body};
 use crate::tr;
 use serde_json::{json, Value};
@@ -42,7 +42,7 @@ fn writer_error(e: &str) -> String {
 }
 
 impl Hub {
-    /// The recap being made in a chat, kept with the chat (a draft costs minutes and money: it
+    /// The summary being written in a chat, kept with the chat (a draft costs minutes and money: it
     /// must outlive a restart of the daemon).
     pub(super) fn making<R>(&self, panel: &str, f: impl FnOnce(&mut Option<Pending>) -> R) -> R {
         let (r, changed) = self.with_ws(panel, |ws| {
@@ -68,33 +68,67 @@ impl Hub {
         Ok(())
     }
 
-    /// Start a recap of everything after the last one up to message `upto`.
-    pub fn recap_start(&self, panel: &str, upto: u64, writer: Option<String>, compact: bool) -> Result<(u64, u64), String> {
-        self.recap_quiet(panel)?;
-        let (from, ok) = self.with_ws(panel, |ws| {
-            let after = ws.recaps.last().map(|r| r.to + 1).unwrap_or(0);
-            let from = ws.messages.iter().map(|m| m.seq).filter(|s| *s >= after).min().unwrap_or(after);
-            (from, ws.messages.iter().any(|m| m.seq == upto && !m.streaming))
-        });
-        if !ok || upto < from {
-            return Err(tr!("recap.err.where"));
-        }
-        let writer = writer.filter(|w| self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == *w)));
-        self.making(panel, |p| *p = Some(Pending { from, to: upto, writer: writer.clone(), compact, since: crate::workspace::now_ms(), ..Default::default() }));
-        self.emit(json!({ "t": "recap_pending", "panel": panel, "from": from, "to": upto, "writer": writer, "compact": compact, "since": crate::workspace::now_ms() }));
-        Ok((from, upto))
+    /// The chat's recap `id`, as the chat keeps it.
+    fn recap_ref(&self, panel: &str, id: u64) -> Result<RecapRef, String> {
+        self.with_ws(panel, |ws| ws.recaps.iter().find(|r| r.id == id && !r.deleted).cloned()).ok_or_else(|| tr!("recap.err.gone"))
     }
 
-    /// The recap being made, if any: its range and who was asked to write it.
+    /// Put the chat away up to message `upto` (everything so far without one), at once: its
+    /// messages go to a recap with no summary yet, and leave the chat. With `compact`, every
+    /// agent then compacts its own conversation too.
+    pub async fn recap_clear(self: &Arc<Self>, panel: &str, project: &str, label: &str, upto: Option<u64>, compact: bool, cwd: String) -> Result<RecapRef, String> {
+        self.recap_quiet(panel)?;
+        if self.making(panel, |p| p.is_some()) {
+            return Err(tr!("recap.err.summing"));
+        }
+        let (from, to, msgs, threads, names) = self.with_ws(panel, |ws| {
+            let after = ws.recaps.last().map(|r| r.to + 1).unwrap_or(0);
+            let to = upto.or_else(|| ws.messages.iter().rev().find(|m| !m.streaming).map(|m| m.seq));
+            let msgs: Vec<_> = ws.messages.iter().filter(|m| m.seq >= after && to.is_some_and(|t| m.seq <= t)).cloned().collect();
+            let threads: Vec<_> = ws.threads.iter().filter(|t| msgs.iter().any(|m| m.id == t.msg)).cloned().collect();
+            (msgs.first().map(|m| m.seq), to, msgs, threads, ws.names())
+        });
+        let (Some(from), Some(to)) = (from, to) else { return Err(tr!("recap.err.where")) };
+        if msgs.iter().any(|m| m.streaming) || !msgs.iter().any(|m| m.seq == to) {
+            return Err(tr!("recap.err.where"));
+        }
+        let id = recaps::index(project).iter().map(|r| r.id).max().unwrap_or(0).max(self.with_ws(panel, |ws| ws.recaps.iter().map(|r| r.id).max().unwrap_or(0))) + 1;
+        let recap = recaps::made(id, project, panel, label, from, to, &msgs);
+        // Files, then out of the chat (saved right away), then the index: a restart in between
+        // finds the recap in the chat and writes its index line then (recaps::settle).
+        recaps::store(&recap, &msgs, &threads, &names)?;
+        let r = RecapRef { id, project: project.into(), from, to, title: String::new(), deleted: false };
+        self.with_ws(panel, |ws| {
+            ws.messages.retain(|m| m.seq > to);
+            ws.recaps.push(r.clone());
+            ws.save(panel);
+        });
+        recaps::append(&recap)?;
+        self.emit(self.snapshot(panel));
+        self.emit(json!({ "t": "recap_changed", "panel": panel }));
+        if compact {
+            let ids: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.cli_session_id.is_some()).map(|m| m.id.clone()).collect());
+            for m in ids {
+                if let Err(e) = self.compact(panel, &m, cwd.clone()).await {
+                    tracing::warn!(panel, member = m, error = e, "compact after recap");
+                }
+            }
+        }
+        Ok(r)
+    }
+
+    /// The summary being written, if any: its recap's range and who writes it.
     pub fn recap_pending(&self, panel: &str) -> Option<(u64, u64, Option<String>)> {
         self.making(panel, |p| p.as_ref().map(|p| (p.from, p.to, p.writer.clone())))
     }
 
-    /// A draft for the recap being made (an agent's `recap_write`): checked, kept, shown to the human.
+    /// A draft for the summary being written (the writer's answer, or `recap_write`): checked,
+    /// kept, shown to the human.
     pub fn recap_draft(&self, panel: &str, by: &str, draft: Draft) -> Result<(), String> {
-        let (from, to, _) = self.recap_pending(panel).ok_or_else(|| tr!("recap.err.none"))?;
-        recaps::validate(&draft, panel, from, to)?;
-        self.recap_sources_say(panel, &draft)?;
+        let p = self.making(panel, |p| p.clone()).ok_or_else(|| tr!("recap.err.none"))?;
+        recaps::validate(&draft, panel, p.from, p.to)?;
+        let r = self.recap_ref(panel, p.id)?;
+        self.recap_sources_say(panel, &r, &draft)?;
         self.making(panel, |p| {
             if let Some(p) = p.as_mut() {
                 p.draft = Some(draft.clone());
@@ -102,14 +136,14 @@ impl Hub {
             }
         });
         let alias = self.alias_of(panel, by).unwrap_or_default();
-        self.emit(json!({ "t": "recap_draft", "panel": panel, "from": from, "to": to, "by": alias, "draft": draft }));
+        self.emit(json!({ "t": "recap_draft", "panel": panel, "id": p.id, "from": p.from, "to": p.to, "by": alias, "draft": draft }));
         Ok(())
     }
 
     /// Each glossary name is in the messages given as its sources (as written, any case): a
     /// source that doesn't mention it was made up. All that don't, in one error.
-    fn recap_sources_say(&self, panel: &str, draft: &Draft) -> Result<(), String> {
-        let bad = self.recap_unsaid(panel, draft);
+    fn recap_sources_say(&self, panel: &str, r: &RecapRef, draft: &Draft) -> Result<(), String> {
+        let bad = self.recap_unsaid(panel, r, draft);
         if bad.is_empty() {
             return Ok(());
         }
@@ -121,8 +155,9 @@ impl Hub {
         ))
     }
 
-    /// (term, source) pairs whose message doesn't contain the term's name.
-    fn recap_unsaid(&self, panel: &str, draft: &Draft) -> Vec<(String, String)> {
+    /// (term, source) pairs whose message (in the recap's file) doesn't contain the term's name.
+    fn recap_unsaid(&self, panel: &str, r: &RecapRef, draft: &Draft) -> Vec<(String, String)> {
+        let msgs = recaps::messages(&r.project, r.id).unwrap_or_default();
         self.with_ws(panel, |ws| {
             let mut bad = Vec::new();
             for t in &draft.glossary {
@@ -130,7 +165,7 @@ impl Hub {
                 for src in &t.sources {
                     let seq = src.rsplit(':').next().and_then(|n| n.parse::<u64>().ok());
                     // The writer cites a side thread by the message it is about: what was said there counts too.
-                    let says = seq.and_then(|n| ws.messages.iter().find(|m| m.seq == n)).is_some_and(|m| {
+                    let says = seq.and_then(|n| msgs.iter().find(|m| m.seq == n)).is_some_and(|m| {
                         let own = match &m.body {
                             Body::Text { text } => text.to_lowercase().contains(&name),
                             Body::Tool { summary, .. } => summary.to_lowercase().contains(&name),
@@ -148,10 +183,9 @@ impl Hub {
         })
     }
 
-    /// The draft without the sources that don't name their term, and without terms left with none:
-    /// what is kept of a writer's last try rather than nothing.
-    fn recap_drop_unsaid(&self, panel: &str, mut draft: Draft) -> Draft {
-        let bad = self.recap_unsaid(panel, &draft);
+    /// The draft without the sources that don't name their term, and without terms left with none.
+    fn recap_drop_unsaid(&self, panel: &str, r: &RecapRef, mut draft: Draft) -> Draft {
+        let bad = self.recap_unsaid(panel, r, &draft);
         for t in &mut draft.glossary {
             t.sources.retain(|s| !bad.iter().any(|(n, b)| n == &t.name && b == s));
         }
@@ -159,52 +193,49 @@ impl Hub {
         draft
     }
 
-    /// Start a recap and have its draft written: by `writer`, or else the agent that has the most
-    /// of the chat in mind. It writes in a fork of its own conversation, so it remembers these
-    /// messages and the chat's conversation is left as it was; it answers with the draft as JSON
-    /// and is told what to fix until the draft fits.
-    pub async fn recap_begin(self: &Arc<Self>, panel: &str, project: &str, upto: Option<u64>, writer: Option<String>, compact: bool, cwd: String) -> Result<(), String> {
-        let task_panel = panel.to_string();
-        // No message given: everything so far (the latest finished message).
-        let upto = match upto {
-            Some(n) => n,
-            None => self.with_ws(panel, |ws| ws.messages.iter().rev().find(|m| !m.streaming).map(|m| m.seq)).ok_or_else(|| tr!("recap.err.where"))?,
-        };
-        // It starts afresh and reads the messages, so any agent will do: a Claude one first (on WRITER_MODEL).
-        let writer = writer.or_else(|| self.with_ws(panel, |ws| ws.members.iter().max_by_key(|m| m.kind == AgentKind::Claude).map(|m| m.id.clone())));
-        let writer = writer.ok_or_else(|| tr!("recap.err.noWriter"))?;
-        self.recap_start(panel, upto, Some(writer), compact)?;
-        self.making(panel, |p| {
-            if let Some(p) = p.as_mut() {
-                p.project = project.to_string();
-            }
-        });
+    /// Have recap `id` summed up: an agent (a Claude one first, on WRITER_MODEL) reads its messages
+    /// in a new conversation and answers with the draft as JSON, told what to fix until it fits.
+    /// Written in the background; the human looks the draft over and saves it (`recap_save`).
+    pub fn recap_summarize(self: &Arc<Self>, panel: &str, id: u64, writer: Option<String>, cwd: String) -> Result<(), String> {
+        let r = self.recap_ref(panel, id)?;
+        if self.making(panel, |p| p.is_some()) {
+            return Err(tr!("recap.err.summing"));
+        }
+        let writer = writer
+            .filter(|w| self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == *w)))
+            .or_else(|| self.with_ws(panel, |ws| ws.members.iter().max_by_key(|m| m.kind == AgentKind::Claude).map(|m| m.id.clone())))
+            .ok_or_else(|| tr!("recap.err.noWriter"))?;
+        let since = now_ms();
+        self.making(panel, |p| *p = Some(Pending { id, from: r.from, to: r.to, project: r.project.clone(), writer: Some(writer.clone()), since, ..Default::default() }));
+        self.emit(json!({ "t": "recap_pending", "panel": panel, "id": id, "from": r.from, "to": r.to, "writer": writer, "since": since }));
         let hub = self.clone();
-        let (panel, project) = (panel.to_string(), project.to_string());
+        let p = panel.to_string();
         let task = tokio::spawn(async move {
-            if let Err(e) = hub.recap_write_draft(&panel, &project, &cwd).await {
+            if let Err(e) = hub.recap_write_draft(&p, &r, &cwd).await {
                 let e = writer_error(&e);
-                hub.making(&panel, |p| {
-                    if let Some(p) = p.as_mut() {
-                        p.error = Some(e.clone());
+                hub.making(&p, |m| {
+                    if let Some(m) = m.as_mut() {
+                        m.error = Some(e.clone());
                     }
                 });
-                hub.emit(json!({ "t": "recap_error", "panel": panel, "error": e }));
+                hub.emit(json!({ "t": "recap_error", "panel": p, "id": id, "error": e }));
             }
         });
         // Cancelling stops the writer (its process goes with the task), not just its answer.
-        if let Some(old) = self.rt(&task_panel, |r| r.recap_task.replace(task.abort_handle())) {
+        if let Some(old) = self.rt(panel, |rt| rt.recap_task.replace(task.abort_handle())) {
             old.abort();
         }
         Ok(())
     }
 
-    async fn recap_write_draft(self: &Arc<Self>, panel: &str, project: &str, cwd: &str) -> Result<(), String> {
-        let (from, to, writer) = self.recap_pending(panel).ok_or_else(|| tr!("recap.err.none"))?;
+    async fn recap_write_draft(self: &Arc<Self>, panel: &str, r: &RecapRef, cwd: &str) -> Result<(), String> {
+        let (from, to) = (r.from, r.to);
+        let writer = self.recap_pending(panel).and_then(|(_, _, w)| w);
         let mut m = writer.and_then(|w| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == w).cloned())).ok_or_else(|| tr!("recap.err.noWriter"))?;
         if m.kind == AgentKind::Claude {
             m.model = Some(WRITER_MODEL.into());
         }
+        let msgs = recaps::messages(&r.project, r.id)?;
         let transcript = self.with_ws(panel, |ws| {
             let names = ws.names();
             // Side threads go in under the message they are about: what was said there is part of the stretch.
@@ -217,9 +248,9 @@ impl Hub {
                     format!("  [side thread #{} on \"{}\"]\n{}", t.num, t.quote.chars().take(200).collect::<String>(), said.collect::<Vec<_>>().join("\n"))
                 }).collect::<Vec<_>>()
             };
-            ws.messages.iter().filter(|x| x.seq >= from && x.seq <= to && !x.streaming).flat_map(|x| said(x, &names).into_iter().chain(thread(x))).collect::<Vec<_>>().join("\n")
+            msgs.iter().filter(|x| !x.streaming).flat_map(|x| said(x, &names).into_iter().chain(thread(x))).collect::<Vec<_>>().join("\n")
         });
-        let mut known = recaps::known_terms(project);
+        let mut known = recaps::known_terms(&r.project);
         known.truncate(KNOWN_MAX);
         let mut ask = write_prompt(panel, from, to, &known, &transcript);
         let env = self.env().await;
@@ -228,11 +259,11 @@ impl Hub {
         let mut last = String::new();
         for tryn in 1..=WRITE_TRIES {
             self.making(panel, |p| {
-                if let Some(p) = p.as_mut().filter(|p| p.from == from && p.to == to) {
+                if let Some(p) = p.as_mut().filter(|p| p.id == r.id) {
                     p.tries = tryn as u32;
                 }
             });
-            self.emit(json!({ "t": "recap_writing", "panel": panel, "by": m.alias, "try": tryn }));
+            self.emit(json!({ "t": "recap_writing", "panel": panel, "id": r.id, "by": m.alias, "try": tryn }));
             // A new conversation, not a fork of the writer's: its own memory would be read again at full price.
             let start = fork.as_deref().map_or(Start::Fresh, Start::Resume);
             let turn = async {
@@ -243,20 +274,19 @@ impl Hub {
             };
             let (text, sid) = tokio::time::timeout(WRITE_TIMEOUT, turn).await.map_err(|_| tr!("recap.err.timeout", min = WRITE_TIMEOUT.as_secs() / 60))??;
             fork = Some(sid);
-            // Cancelled, or started again over another stretch, meanwhile.
-            if self.recap_pending(panel).map(|(a, b, _)| (a, b)) != Some((from, to)) {
+            // Cancelled meanwhile.
+            if self.making(panel, |p| p.as_ref().map(|p| p.id)) != Some(r.id) {
                 return Ok(());
             }
             last = match parse_draft(&text) {
                 Err(e) => format!("That was not the JSON object asked for ({e})."),
                 Ok(mut d) => {
-                    // What can be set right without asking again is: chapters with a gap or an overlap
-                    // between them, a mark filed under the wrong
-                    // chapter, and glossary sources that don't name their term (a try costs a
-                    // minute and a re-read of everything).
+                    // What can be set right without asking again is: chapters with a gap or an
+                    // overlap between them, a mark filed under the wrong chapter, and glossary
+                    // sources that don't name their term (a try costs a minute and a re-read).
                     recaps::settle_chapters(&mut d, from, to);
                     recaps::settle_marks(&mut d);
-                    let d = self.recap_drop_unsaid(panel, d);
+                    let d = self.recap_drop_unsaid(panel, r, d);
                     match self.recap_draft(panel, &m.id, d) {
                         Ok(()) => {
                             tracing::info!(panel, attempt = tryn, "recap draft accepted");
@@ -272,120 +302,123 @@ impl Hub {
         Err(tr!("recap.err.draft", why = last))
     }
 
-    /// A screen opening the chat (again): what it should show of the recap being made, which it
-    /// may have missed while it was away.
+    /// A screen opening the chat (again): what it should show of the summary being written, which
+    /// it may have missed while it was away.
     pub fn recap_resend(&self, panel: &str) {
-        // None (a restart forgets it): a screen still showing one drops it.
         let Some(p) = self.making(panel, |p| p.clone()) else {
-            self.emit(json!({ "t": "recap_pending", "panel": panel, "from": null, "to": null }));
+            self.emit(json!({ "t": "recap_pending", "panel": panel, "id": null, "from": null, "to": null }));
             return;
         };
-        self.emit(json!({ "t": "recap_pending", "panel": panel, "from": p.from, "to": p.to, "writer": p.writer, "compact": p.compact, "since": p.since }));
+        self.emit(json!({ "t": "recap_pending", "panel": panel, "id": p.id, "from": p.from, "to": p.to, "writer": p.writer, "since": p.since }));
         let by = p.writer.as_deref().and_then(|w| self.alias_of(panel, w)).unwrap_or_default();
         if let Some(d) = &p.draft {
-            self.emit(json!({ "t": "recap_draft", "panel": panel, "from": p.from, "to": p.to, "by": by, "draft": d }));
+            self.emit(json!({ "t": "recap_draft", "panel": panel, "id": p.id, "from": p.from, "to": p.to, "by": by, "draft": d }));
         } else if let Some(e) = &p.error {
-            self.emit(json!({ "t": "recap_error", "panel": panel, "error": e }));
+            self.emit(json!({ "t": "recap_error", "panel": panel, "id": p.id, "error": e }));
         } else if p.tries > 0 {
-            self.emit(json!({ "t": "recap_writing", "panel": panel, "by": by, "try": p.tries }));
+            self.emit(json!({ "t": "recap_writing", "panel": panel, "id": p.id, "by": by, "try": p.tries }));
         }
     }
 
+    /// Stop the summary being written (its writer too) and drop its draft.
     pub fn recap_cancel(&self, panel: &str) {
         if let Some(task) = self.rt(panel, |r| r.recap_task.take()) {
             task.abort();
         }
         if self.making(panel, |p| p.take()).is_some() {
-            self.emit(json!({ "t": "recap_pending", "panel": panel, "from": null, "to": null }));
+            self.emit(json!({ "t": "recap_pending", "panel": panel, "id": null, "from": null, "to": null }));
         }
     }
 
-    /// Put the messages away with the human's final draft: files first, then out of the chat.
-    pub async fn recap_commit(self: &Arc<Self>, panel: &str, project: &str, chat_label: &str, draft: Draft, cwd: String) -> Result<RecapRef, String> {
-        let pending = self.making(panel, |p| p.clone()).ok_or_else(|| tr!("recap.err.none"))?;
-        let (from, to) = (pending.from, pending.to);
-        recaps::validate(&draft, panel, from, to)?;
-        self.recap_quiet(panel)?;
-        let (msgs, names) = self.with_ws(panel, |ws| (ws.messages.iter().filter(|m| m.seq >= from && m.seq <= to).cloned().collect::<Vec<_>>(), ws.names()));
-        let threads: Vec<crate::workspace::Thread> = self.with_ws(panel, |ws| ws.threads.iter().filter(|t| msgs.iter().any(|m| m.id == t.msg)).cloned().collect());
-        if msgs.is_empty() {
-            return Err(tr!("recap.err.where"));
-        }
-        let by = pending.draft.as_ref().and(pending.writer.as_deref()).and_then(|w| self.alias_of(panel, w)).unwrap_or_default();
-        let id = recaps::index(project).iter().map(|r| r.id).max().unwrap_or(0) + 1;
-        let recap = Recap {
-            v: 1,
-            id,
-            kind: "recap".into(),
-            project: project.into(),
-            chat: panel.into(),
-            chat_label: chat_label.into(),
-            from,
-            to,
-            count: msgs.len(),
-            start: msgs.first().map(|m| m.ts).unwrap_or(0),
-            end: msgs.last().map(|m| m.ts).unwrap_or(0),
-            created: now_ms(),
-            by,
-            draft,
-        };
-        recaps::store(&recap, &msgs, &threads, &names)?;
-        let r = RecapRef { id, project: project.into(), from, to, title: recap.draft.title.clone() };
+    /// Save the human's final draft as recap `id`'s summary (replacing any it had).
+    pub fn recap_save(&self, panel: &str, id: u64, draft: Draft) -> Result<(), String> {
+        let r = self.recap_ref(panel, id)?;
+        recaps::validate(&draft, panel, r.from, r.to)?;
+        let by = self.making(panel, |p| p.as_ref().filter(|p| p.id == id).and_then(|p| p.writer.clone())).and_then(|w| self.alias_of(panel, &w)).unwrap_or_default();
+        let saved = recaps::update(&r.project, id, |x| {
+            x.draft = draft.clone();
+            x.by = by;
+        })?;
+        let msgs = recaps::messages(&r.project, id)?;
+        let (threads, names) = self.with_ws(panel, |ws| (ws.threads.iter().filter(|t| msgs.iter().any(|m| m.id == t.msg)).cloned().collect::<Vec<_>>(), ws.names()));
+        recaps::write_md(&saved, &msgs, &threads, &names)?;
         self.with_ws(panel, |ws| {
-            ws.messages.retain(|m| m.seq > to);
-            ws.recaps.push(r.clone());
+            if let Some(x) = ws.recaps.iter_mut().find(|x| x.id == id) {
+                x.title = draft.title.clone();
+            }
         });
-        self.making(panel, |p| *p = None);
+        self.making(panel, |p| {
+            if p.as_ref().is_some_and(|p| p.id == id) {
+                *p = None;
+            }
+        });
         self.mark_dirty(panel);
         self.emit(self.snapshot(panel));
-        self.emit(json!({ "t": "recap_pending", "panel": panel, "from": null, "to": null }));
-        if pending.compact {
-            let ids: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.cli_session_id.is_some()).map(|m| m.id.clone()).collect());
-            for m in ids {
-                if let Err(e) = self.compact(panel, &m, cwd.clone()).await {
-                    tracing::warn!(panel, member = m, error = e, "compact after recap");
-                }
-            }
-        }
-        Ok(r)
+        self.emit(json!({ "t": "recap_pending", "panel": panel, "id": null, "from": null, "to": null }));
+        self.emit(json!({ "t": "recap_changed", "panel": panel }));
+        Ok(())
     }
 
-    /// The `recap_write` MCP tool: an agent hands in (or rewrites) the draft of the recap being made.
+    /// Take recap `id` off the list (`hidden`), or put it back: its messages stay readable.
+    pub fn recap_hide(&self, panel: &str, id: u64, hidden: bool) -> Result<(), String> {
+        let r = self.recap_ref(panel, id)?;
+        recaps::update(&r.project, id, |x| x.hidden = hidden)?;
+        self.emit(json!({ "t": "recap_changed", "panel": panel }));
+        Ok(())
+    }
+
+    /// Delete recap `id` for good, messages and all. The chat keeps a mark of it, so that links
+    /// into it and `chat_read` say it was deleted.
+    pub fn recap_delete(&self, panel: &str, id: u64) -> Result<(), String> {
+        let r = self.recap_ref(panel, id)?;
+        if self.making(panel, |p| p.as_ref().is_some_and(|p| p.id == id)) {
+            self.recap_cancel(panel);
+        }
+        recaps::remove(&r.project, id)?;
+        self.with_ws(panel, |ws| {
+            if let Some(x) = ws.recaps.iter_mut().find(|x| x.id == id) {
+                x.deleted = true;
+            }
+        });
+        self.mark_dirty(panel);
+        self.emit(self.snapshot(panel));
+        self.emit(json!({ "t": "recap_changed", "panel": panel }));
+        Ok(())
+    }
+
+    /// The `recap_write` MCP tool: an agent hands in (or rewrites) the draft of the summary being written.
     pub fn recap_tool(&self, panel: &str, member: &str, args: &Value) -> Result<String, String> {
         let (from, to, _) = self.recap_pending(panel).ok_or_else(|| tr!("recap.err.none"))?;
         let draft: Draft = serde_json::from_value(args.clone()).map_err(|e| format!("not a draft: {e}"))?;
         self.recap_draft(panel, member, draft)?;
-        Ok(format!("Draft for #{from}–#{to} handed in; the human looks it over before the messages are put away."))
+        Ok(format!("Draft for #{from}–#{to} handed in; the human looks it over before it is saved."))
     }
 
     /// What an agent hasn't been told yet about recaps of this chat, for the top of its next turn,
     /// and the last recap's id (to mark it told once the turn is delivered).
     pub(super) fn recap_news(&self, panel: &str, member: &str) -> Option<(String, u64)> {
         let (refs, told) = self.with_ws(panel, |ws| (ws.recaps.clone(), ws.recaps_told.get(member).copied().unwrap_or(0)));
-        let new: Vec<&RecapRef> = refs.iter().filter(|r| r.id > told).collect();
+        let new: Vec<&RecapRef> = refs.iter().filter(|r| r.id > told && !r.deleted).collect();
         let last = new.last()?.id;
         let mut text = String::new();
         for r in new {
-            let full = recaps::index(&r.project).into_iter().find(|x| x.id == r.id);
             text.push_str(&format!(
-                "[Recursion] Messages #{}–#{} of this chat were put away as recap {} \"{}\": they are no longer in the chat and the human no longer sees them there. What you remember of them still holds. Read them with chat_read (their numbers work as before), or the file {}.\n",
+                "[Recursion] Messages #{}–#{} of this chat were put away as recap {}: they are no longer in the chat and the human no longer sees them there. What you remember of them still holds. Read them with chat_read (their numbers work as before), or the file {}.\n",
                 r.from,
                 r.to,
                 r.id,
-                r.title,
                 recaps::dir(&r.project).join(format!("{}.md", r.id)).display()
             ));
-            if let Some(full) = full {
-                text.push_str(&format!("Summary: {}\nChapters:\n", full.draft.summary));
-                for c in &full.draft.chapters {
-                    let marks: Vec<String> = c.marks.iter().map(|m| format!("[{}] {} (#{})", m.kind, m.text, m.at)).collect();
-                    let marks = if marks.is_empty() { String::new() } else { format!(" — {}", marks.join("; ")) };
-                    text.push_str(&format!("- #{}–#{} {}: {}{marks}\n", c.from, c.to, c.title, c.desc));
-                }
-                if !full.draft.glossary.is_empty() {
-                    let terms: Vec<String> = full.draft.glossary.iter().map(|t| format!("{} ({})", t.name, t.desc)).collect();
-                    text.push_str(&format!("Glossary: {}\n", terms.join("; ")));
-                }
+            let Some(full) = recaps::index(&r.project).into_iter().find(|x| x.id == r.id).filter(|x| x.summarized()) else { continue };
+            text.push_str(&format!("\"{}\": {}\nChapters:\n", full.draft.title, full.draft.summary));
+            for c in &full.draft.chapters {
+                let marks: Vec<String> = c.marks.iter().map(|m| format!("[{}] {} (#{})", m.kind, m.text, m.at)).collect();
+                let marks = if marks.is_empty() { String::new() } else { format!(" — {}", marks.join("; ")) };
+                text.push_str(&format!("- #{}–#{} {}: {}{marks}\n", c.from, c.to, c.title, c.desc));
+            }
+            if !full.draft.glossary.is_empty() {
+                let terms: Vec<String> = full.draft.glossary.iter().map(|t| format!("{} ({})", t.name, t.desc)).collect();
+                text.push_str(&format!("Glossary: {}\n", terms.join("; ")));
             }
         }
         Some((text, last))
@@ -396,7 +429,7 @@ impl Hub {
     pub(super) fn recap_messages(&self, panel: &str, range: Option<(u64, u64)>) -> Vec<crate::workspace::Message> {
         let refs = self.with_ws(panel, |ws| ws.recaps.clone());
         let mut out = Vec::new();
-        for r in refs.iter().filter(|r| range.is_none_or(|(a, b)| r.to >= a && r.from <= b)) {
+        for r in refs.iter().filter(|r| !r.deleted && range.is_none_or(|(a, b)| r.to >= a && r.from <= b)) {
             match recaps::messages(&r.project, r.id) {
                 Ok(msgs) => out.extend(msgs.iter().cloned()),
                 Err(e) => tracing::warn!(panel, recap = r.id, error = e, "recap unreadable"),
@@ -487,20 +520,47 @@ mod tests {
     use crate::workspace::{Body, Member};
     use serde_json::Value;
 
+    fn chat(hub: &Hub, panel: &str, n: u64) {
+        let member: Member = serde_json::from_value(json!({"id":"a","alias":"claude","kind":"claude"})).unwrap();
+        hub.with_ws(panel, |ws| ws.members.push(member));
+        for i in 1..=n {
+            let from = if i % 2 == 0 { "a" } else { "you" };
+            hub.push_msg(panel, msg(from, Body::Text { text: format!("第 {i} 則 Starlark") }, false));
+        }
+    }
+
     #[tokio::test]
-    async fn a_recap_puts_messages_away_and_they_still_read() {
+    async fn a_chat_is_put_away_at_once_summed_up_later_and_can_go_for_good() {
         let hub = Hub::new();
         let panel = crate::model::new_id();
         let project = crate::model::new_id();
-        let member: Member = serde_json::from_value(json!({"id":"a","alias":"claude","kind":"claude"})).unwrap();
-        hub.with_ws(&panel, |ws| ws.members.push(member));
-        for i in 1..=12 {
-            let from = if i % 2 == 0 { "a" } else { "you" };
-            hub.push_msg(&panel, msg(from, Body::Text { text: format!("第 {i} 則 Starlark") }, false));
-        }
+        chat(&hub, &panel, 12);
 
-        assert!(hub.recap_start(&panel, 99, None, false).is_err(), "not a message");
-        assert_eq!(hub.recap_start(&panel, 8, Some("a".into()), false).unwrap(), (1, 8));
+        // At once, no summary: out of the chat, into the files, on the list.
+        assert!(hub.recap_clear(&panel, &project, "主聊天", Some(99), false, "/tmp".into()).await.is_err(), "not a message");
+        let r = hub.recap_clear(&panel, &project, "主聊天", Some(8), false, "/tmp".into()).await.unwrap();
+        assert_eq!((r.from, r.to, r.title.as_str()), (1, 8, ""));
+        assert_eq!(hub.with_ws(&panel, |ws| ws.messages.iter().map(|m| m.seq).collect::<Vec<_>>()), vec![9, 10, 11, 12]);
+        let x = recaps::index(&project).remove(0);
+        assert!(!x.summarized());
+        assert_eq!((x.count, x.opening.as_str(), x.closing.as_str()), (8, "第 1 則 Starlark", "第 8 則 Starlark"));
+        let md = std::fs::read_to_string(recaps::dir(&project).join("1.md")).unwrap();
+        assert!(md.contains("（還沒總結）") && md.contains("## 1. 全部（#1–#8）") && md.contains("### #6 @claude"), "{md}");
+
+        // chat_read reads them as before; agents are told, with what is known so far.
+        let read = |a: Value| hub.chat_tool(&panel, &a).unwrap();
+        assert!(read(json!({"around": 3, "radius": 0})).starts_with("#3 human: 第 3 則"));
+        assert_eq!(read(json!({"from": 6, "to": 10})).lines().count(), 5, "across the recap's end");
+        let (news, last) = hub.recap_news(&panel, "a").unwrap();
+        assert!(news.contains("#1–#8") && news.contains("recap 1") && !news.contains("Chapters"), "{news}");
+        hub.with_ws(&panel, |ws| ws.recaps_told.insert("a".into(), last));
+        let line = hub.with_ws(&panel, |ws| ws.ref_line(&crate::workspace::OutputRef { kind: crate::workspace::RefKind::Recap, id: "1".into(), item: None, title: String::new() }));
+        assert!(line.contains("#1–#8") && line.contains("chat_read"), "{line}");
+
+        // Summed up later: the draft is checked against the recap's own messages (and their threads).
+        assert!(hub.recap_draft(&panel, "a", Draft::default()).is_err(), "nothing being written");
+        hub.making(&panel, |p| *p = Some(Pending { id: 1, from: 1, to: 8, project: project.clone(), writer: Some("a".into()), ..Default::default() }));
+        assert!(hub.recap_summarize(&panel, 1, None, "/tmp".into()).is_err(), "one at a time");
         let draft = |to: u64| Draft {
             title: "Starlark 討論".into(),
             summary: "決定第一版就用 Starlark。".into(),
@@ -512,100 +572,73 @@ mod tests {
         };
         assert!(hub.recap_draft(&panel, "a", draft(7)).is_err(), "must cover up to #8");
         let mut made_up = draft(8);
-        made_up.glossary[0].name = "第 6 則".into();
-        made_up.glossary[0].sources = vec![format!("{panel}:5")];
-        let e = hub.recap_draft(&panel, "a", made_up).unwrap_err();
-        assert!(e.contains("\"第 6 則\" is not in"), "a source has to name it: {e}");
-        let mut both = draft(8);
-        both.glossary[0].name = "第 6 則".into();
-        both.glossary[0].sources = vec![format!("{panel}:5"), format!("{panel}:6")];
-        let kept = hub.recap_drop_unsaid(&panel, both);
-        assert_eq!(kept.glossary[0].sources, vec![format!("{panel}:6")], "the last try keeps what holds");
-        // A side thread on #6 counts as #6 for the glossary; it goes into the file under it.
-        let six = hub.with_ws(&panel, |ws| ws.messages.iter().find(|m| m.seq == 6).unwrap().id.clone());
+        made_up.glossary[0].name = "Graphiti".into();
+        assert!(hub.recap_draft(&panel, "a", made_up.clone()).unwrap_err().contains("\"Graphiti\" is not in"));
+        let six = recaps::messages(&project, 1).unwrap().iter().find(|m| m.seq == 6).unwrap().id.clone();
         let thread: crate::workspace::Thread = serde_json::from_value(json!({"id":"t1","num":1,"msg":six,"quote":"第 6 則","agent":"a","updated":0,
             "messages":[{"from":"you","text":"要不要學 Graphiti？","ts":0},{"from":"a","text":"先學它的資料模型","ts":0}]})).unwrap();
         hub.with_ws(&panel, |ws| ws.threads.push(thread));
-        let mut via_thread = draft(8);
-        via_thread.glossary.push(Term { name: "Graphiti".into(), desc: "時間軸知識圖譜".into(), sources: vec![format!("{panel}:6")] });
-        hub.recap_draft(&panel, "a", via_thread).unwrap();
-        hub.recap_draft(&panel, "a", draft(8)).unwrap();
-        let r = hub.recap_commit(&panel, &project, "主聊天", draft(8), "/tmp".into()).await.unwrap();
-        assert_eq!((r.from, r.to), (1, 8));
+        hub.recap_draft(&panel, "a", made_up).unwrap();
+        hub.recap_save(&panel, 1, draft(8)).unwrap();
+        assert!(hub.making(&panel, |p| p.is_none()));
+        let x = recaps::index(&project).remove(0);
+        assert!(x.summarized() && x.draft.title == "Starlark 討論" && x.by == "claude");
+        assert_eq!(hub.with_ws(&panel, |ws| ws.recaps[0].title.clone()), "Starlark 討論");
+        let md = std::fs::read_to_string(recaps::dir(&project).join("1.md")).unwrap();
+        assert!(md.contains("## 2. 決定（#5–#8）") && md.contains("#### 討論串 #1（關於 #6）") && md.contains("要不要學 Graphiti？"), "{md}");
+        // Summed up again: the new one replaces it.
+        let mut again = draft(8);
+        again.title = "第二版".into();
+        hub.recap_save(&panel, 1, again).unwrap();
+        assert_eq!(recaps::index(&project).len(), 1);
+        assert_eq!(recaps::index(&project)[0].draft.title, "第二版");
 
-        // It can be referenced in a message: the agents are told what it is and how to read it.
-        let r_ref = crate::workspace::OutputRef { kind: crate::workspace::RefKind::Recap, id: r.id.to_string(), item: None, title: String::new() };
-        let (resolved, line) = hub.with_ws(&panel, |ws| (ws.resolve_ref(&r_ref), ws.ref_line(&r_ref)));
-        assert_eq!(resolved.map(|x| x.title), Some("Starlark 討論".to_string()));
-        assert!(line.contains("recap 1") && line.contains("#1–#8") && line.contains("chat_read"), "{line}");
-
-        // Out of the chat, into the files.
-        let left: Vec<u64> = hub.with_ws(&panel, |ws| ws.messages.iter().map(|m| m.seq).collect());
-        assert_eq!(left, vec![9, 10, 11, 12]);
-        let index = recaps::index(&project);
-        assert_eq!((index.len(), index[0].count, index[0].by.as_str()), (1, 8, "claude"));
-        let md = std::fs::read_to_string(recaps::dir(&project).join(format!("{}.md", r.id))).unwrap();
-        assert!(md.contains("## 2. 決定（#5–#8）") && md.contains("### #6 @claude") && md.contains("第 6 則"), "{md}");
-        assert!(md.contains("#### 討論串 #1（關於 #6）") && md.contains("- human · ") && md.contains("要不要學 Graphiti？"), "{md}");
-        assert_eq!(recaps::messages(&project, r.id).unwrap().len(), 8);
-
-        // chat_read reads them as before; the latest stay where they are.
-        let read = |a: Value| hub.chat_tool(&panel, &a).unwrap();
-        assert!(read(json!({"around": 3, "radius": 0})).starts_with("#3 human: 第 3 則"));
-        assert_eq!(read(json!({"from": 6, "to": 10})).lines().count(), 5, "across the recap's end");
-        assert_eq!(read(json!({"query": "第 1"})).lines().count(), 4, "1, 10, 11, 12");
-        assert_eq!(read(json!({"last": 2})).lines().count(), 2);
-
-        // Told once, at the next turn.
-        let (news, last) = hub.recap_news(&panel, "a").unwrap();
-        assert!(news.contains("#1–#8") && news.contains("Starlark 討論") && news.contains("[decision] 用 Starlark (#6)"), "{news}");
-        hub.with_ws(&panel, |ws| ws.recaps_told.insert("a".into(), last));
-        assert!(hub.recap_news(&panel, "a").is_none());
+        // Off the list, and back; the messages read all along.
+        hub.recap_hide(&panel, 1, true).unwrap();
+        assert!(recaps::index(&project)[0].hidden);
+        assert!(read(json!({"around": 3, "radius": 0})).starts_with("#3 human"));
+        hub.recap_hide(&panel, 1, false).unwrap();
 
         // The next one starts where this one ended.
-        assert_eq!(hub.recap_start(&panel, 10, None, false).unwrap(), (9, 10));
-        hub.recap_cancel(&panel);
-        assert!(hub.recap_pending(&panel).is_none());
+        let r2 = hub.recap_clear(&panel, &project, "主聊天", None, false, "/tmp".into()).await.unwrap();
+        assert_eq!((r2.id, r2.from, r2.to), (2, 9, 12));
+
+        // Gone for good: files, index line; links and chat_read know it was deleted.
+        hub.recap_delete(&panel, 1).unwrap();
+        assert!(!recaps::dir(&project).join("1.jsonl.zst").exists());
+        assert_eq!(recaps::index(&project).iter().map(|x| x.id).collect::<Vec<_>>(), vec![2]);
+        assert!(hub.with_ws(&panel, |ws| ws.recaps[0].deleted));
+        assert!(read(json!({"around": 3, "radius": 0})).contains("No messages"), "deleted");
+        let gone = hub.with_ws(&panel, |ws| ws.resolve_ref(&crate::workspace::OutputRef { kind: crate::workspace::RefKind::Recap, id: "1".into(), item: None, title: String::new() }));
+        assert!(gone.is_none());
+        assert!(hub.recap_summarize(&panel, 1, None, "/tmp".into()).is_err());
         let _ = std::fs::remove_dir_all(recaps::dir(&project));
     }
 
     #[tokio::test]
-    async fn a_recap_being_made_outlives_a_restart_and_holds_its_messages() {
+    async fn what_a_restart_cut_short_is_finished_or_said() {
         let hub = Hub::new();
         let panel = crate::model::new_id();
         let project = crate::model::new_id();
-        for i in 1..=6 {
-            hub.push_msg(&panel, msg("you", Body::Text { text: format!("第 {i} 則") }, false));
-        }
-        hub.recap_start(&panel, 4, None, false).unwrap();
-        hub.making(&panel, |p| p.as_mut().unwrap().project = project.clone());
+        chat(&hub, &panel, 6);
+        hub.recap_clear(&panel, &project, "", Some(4), false, "/tmp".into()).await.unwrap();
 
-        // Going back to a message it takes would take it away under the writer.
-        let third = hub.with_ws(&panel, |ws| ws.messages[2].id.clone());
-        let e = hub.rewind(&panel, &third, "again".into(), "/tmp".into(), None, vec![], vec![]).await.unwrap_err();
-        assert!(e.contains("#1") && e.contains("#4"), "{e}");
-
-        // Saved with the chat: read back, a writer cut short says so; a written draft stays.
-        let saved: crate::workspace::Workspace = serde_json::from_value(hub.with_ws(&panel, |ws| serde_json::to_value(&*ws).unwrap())).unwrap();
-        let mut back = saved.clone();
+        // The chat was saved without the messages but the index line never written: written on the way back.
+        std::fs::remove_file(recaps::dir(&project).join("index.jsonl")).unwrap();
+        let mut back: crate::workspace::Workspace = serde_json::from_value(hub.with_ws(&panel, |ws| serde_json::to_value(&*ws).unwrap())).unwrap();
         recaps::settle(&panel, &mut back);
-        let m = back.recap_making.clone().unwrap();
-        assert_eq!((m.from, m.to), (1, 4));
-        assert!(m.error.is_some() && m.draft.is_none(), "cut short: {m:?}");
-        let mut with_draft = saved.clone();
-        with_draft.recap_making.as_mut().unwrap().draft = Some(Draft { title: "t".into(), summary: "s".into(), chapters: vec![], glossary: vec![] });
-        recaps::settle(&panel, &mut with_draft);
-        assert!(with_draft.recap_making.unwrap().error.is_none(), "a written draft is kept as it was");
+        let x = recaps::index(&project);
+        assert_eq!((x.len(), x[0].from, x[0].to, x[0].count), (1, 1, 4, 4));
 
-        // Its files were written but the chat wasn't saved after: the messages leave on the way back.
-        let r = Recap { v: 1, id: 1, kind: "recap".into(), project: project.clone(), chat: panel.clone(), chat_label: String::new(), from: 1, to: 4, count: 4, start: 0, end: 0, created: 0, by: String::new(), draft: Draft { title: "t".into(), summary: "s".into(), chapters: vec![], glossary: vec![] } };
-        let msgs: Vec<_> = saved.messages.iter().filter(|m| m.seq <= 4).cloned().collect();
-        recaps::store(&r, &msgs, &[], &Default::default()).unwrap();
-        let mut half = saved.clone();
-        recaps::settle(&panel, &mut half);
-        assert!(half.recap_making.is_none());
-        assert_eq!(half.messages.iter().map(|m| m.seq).collect::<Vec<_>>(), vec![5, 6]);
-        assert_eq!(half.recaps.len(), 1);
+        // A summary being written when the daemon went: said so, to be written again; a written draft stays.
+        back.recap_making = Some(Pending { id: 1, from: 1, to: 4, project: project.clone(), ..Default::default() });
+        let mut cut = back.clone();
+        recaps::settle(&panel, &mut cut);
+        assert!(cut.recap_making.unwrap().error.is_some());
+        let mut kept = back.clone();
+        kept.recap_making.as_mut().unwrap().draft = Some(Draft::default());
+        recaps::settle(&panel, &mut kept);
+        assert!(kept.recap_making.unwrap().error.is_none());
         let _ = std::fs::remove_dir_all(recaps::dir(&project));
     }
 
