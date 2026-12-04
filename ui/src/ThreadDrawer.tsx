@@ -177,6 +177,25 @@ function host(url: string) {
 
 type Item = { kind: "thread"; at: number; t: Thread } | { kind: Artifact["kind"]; at: number; a: Artifact } | { kind: "poll"; at: number; p: Poll } | { kind: "image" | "attached"; at: number; path: string; msg: string };
 
+/** A row's key in the list, and for picking. */
+function itemKey(it: Item) {
+  return it.kind === "thread" ? it.t.id : it.kind === "poll" ? it.p.id : "path" in it ? `img:${it.msg}/${it.path}` : it.a.id;
+}
+
+/** What a row puts in the message box, quoted; files attached to messages have none. */
+function payloadOf(it: Item): Payload | null {
+  if (it.kind === "thread") return { ref: { kind: "thread", id: it.t.id, title: it.t.quote } };
+  if (it.kind === "poll") return { ref: { kind: "poll", id: it.p.id, title: it.p.question } };
+  if (it.kind === "image") return { image: it.path };
+  if ("path" in it) return null;
+  return { ref: { kind: it.a.kind, id: it.a.id, title: it.a.title || tr("doc.untitled") } };
+}
+
+/** The id 從清單移除 takes; pictures and files attached to messages belong to the messages. */
+function removeId(it: Item) {
+  return it.kind === "thread" ? it.t.id : it.kind === "poll" ? it.p.id : "path" in it ? null : it.a.id;
+}
+
 /** `#n` → poll number, `@x` → nobody (polls have no author), else fuzzy over 投票, question, options. */
 function pollMatches(p: Poll, query: string) {
   return query
@@ -247,6 +266,53 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
       for (const f of attached) if (imageMatches(f.path, ui.query)) items.push({ kind: "attached", ...f });
     return items.sort((x, y) => y.at - x.at);
   }, [threads, artifacts, polls, images, attached, filter, docsOf, anchor, ui.msg, ui.query, byId]);
+  // Picking several at once (like a photo library): 選取, or ⌘/Ctrl-click a row; Shift-click picks a run.
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const lastPicked = useRef<string | null>(null);
+  const keys = shown.map(itemKey);
+  const endPicking = () => {
+    setPicking(false);
+    setPicked(new Set());
+    lastPicked.current = null;
+  };
+  useEffect(endPicking, [filter, docsOf, anchor?.id]);
+  // Only what is still on the list stays picked (a search narrowed it, something was taken off).
+  const pickedShown = keys.filter((k) => picked.has(k));
+  const allPicked = keys.length > 0 && pickedShown.length === keys.length;
+  const pick = (k: string, run: boolean) => {
+    setPicking(true);
+    setPicked((was) => {
+      const next = new Set(was);
+      const from = run && lastPicked.current ? keys.indexOf(lastPicked.current) : -1;
+      if (from >= 0) for (const x of keys.slice(Math.min(from, keys.indexOf(k)), Math.max(from, keys.indexOf(k)) + 1)) next.add(x);
+      else if (next.has(k)) next.delete(k);
+      else next.add(k);
+      return next;
+    });
+    lastPicked.current = k;
+  };
+  useEffect(() => {
+    if (!picking) return;
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && endPicking();
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [picking]);
+  const pickedItems = shown.filter((it) => picked.has(itemKey(it)));
+  const quotable = pickedItems.flatMap((it) => (payloadOf(it) ? [payloadOf(it)!] : []));
+  const removable = pickedItems.flatMap((it) => (removeId(it) ? [removeId(it)!] : []));
+  // In picking, a row is a checkbox: its own buttons and dragging wait; outside it, ⌘/Ctrl or Shift starts picking.
+  const rowPick = (k: string) => ({
+    onPointerDownCapture: (e: React.PointerEvent) => {
+      if (picking || e.metaKey || e.ctrlKey || e.shiftKey) e.stopPropagation();
+    },
+    onClickCapture: (e: React.MouseEvent) => {
+      if (!picking && !e.metaKey && !e.ctrlKey && !(e.shiftKey && lastPicked.current)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pick(k, e.shiftKey);
+    },
+  });
   const pinned = activePreview !== null && shown.some((item) =>
     "a" in item ? item.a.id === activePreview : "path" in item && `img:${item.msg}/${item.path}` === activePreview,
   );
@@ -336,7 +402,21 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
           placeholder={anchor ? tr("outputs.searchThese") : tr("outputs.search")}
           spellCheck={false}
         />
+        {!picking && shown.length > 0 && (
+          <button className="td-pick-start" disabled={pinned} onClick={() => setPicking(true)} title={tr("outputs.pickHint")}>
+            {tr("outputs.pick")}
+          </button>
+        )}
       </div>
+      {picking && (
+        <div className="td-pickbar">
+          <b>{tr("outputs.picked", { n: pickedShown.length })}</b>
+          <button onClick={() => setPicked(allPicked ? new Set() : new Set(keys))}>{tr(allPicked ? "outputs.pickNone" : "outputs.pickAll")}</button>
+          <button className="td-pick-done" onClick={endPicking}>
+            {tr("outputs.pickDone")}
+          </button>
+        </div>
+      )}
       {/* Docs holds the documents and the pictures: a chip each, with how many. */}
       {filter === "doc" && (
         <div className="td-chips" role="radiogroup" aria-label={tr("outputs.docs")}>
@@ -354,11 +434,13 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
           ))}
         </div>
       )}
-      <div ref={list} data-materials-panel={panel} className={`td-list${pinned ? " previewing" : ""}`} onScroll={(e) => {
+      <div ref={list} data-materials-panel={panel} className={`td-list${pinned ? " previewing" : ""}${picking ? " picking" : ""}`} onScroll={(e) => {
         if (!pinned) previousScroll.current = e.currentTarget.scrollTop;
       }}>
-        {shown.map((it) =>
-          it.kind === "thread" ? (
+        {shown.map((it) => (
+          <div key={itemKey(it)} className={`td-pickable${picked.has(itemKey(it)) ? " picked" : ""}`} {...rowPick(itemKey(it))}>
+          {picking && <span className="td-check" aria-hidden />}
+          {it.kind === "thread" ? (
             <ThreadRow key={it.t.id} panel={panel} t={it.t} who={byId.get(it.t.agent)} />
           ) : it.kind === "poll" ? (
             <PollRow key={it.p.id} panel={panel} p={it.p} />
@@ -366,10 +448,25 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
             <ImageRow key={`${it.msg}/${it.path}`} panel={panel} path={it.path} msg={it.msg} at={it.at} file={it.kind === "attached"} selected={selectedPreview === `img:${it.msg}/${it.path}`} />
           ) : (
             <ArtifactRow key={it.a.id} panel={panel} a={it.a} who={byId.get(it.a.by)} selected={selectedPreview === it.a.id} />
-          ),
-        )}
+          )}
+          </div>
+        ))}
         {shown.length === 0 && <div className="td-empty">{count("all") > 0 && ui.query ? tr("outputs.noMatch") : empty}</div>}
       </div>
+      {picking && (
+        <div className="td-pickacts">
+          <button disabled={!quotable.length} onClick={() => (quotable.forEach((p) => addToChat(panel, p)), endPicking())}>
+            <Icon name="quote" size={13} /> {tr("outputs.pickQuote", { n: quotable.length })}
+          </button>
+          <button
+            disabled={!removable.length}
+            title={removable.length < pickedShown.length ? tr("outputs.pickRemoveSome") : undefined}
+            onClick={() => (removable.forEach((id) => send({ t: "output_remove", panel, id })), endPicking())}
+          >
+            {tr("outputs.pickRemove", { n: removable.length })}
+          </button>
+        </div>
+      )}
       </>
       )}
       {anchor && (

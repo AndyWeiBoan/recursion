@@ -1689,6 +1689,25 @@ body.page-hidden .brand { animation: none !important; }
 .pick-why.own { color: var(--or-soft); }
 .pick-has { font-size: 11px; }
 /* the drawer's Docs: documents and pictures, a chip each */
+/* Picking several rows: a round check before each, the rows' own buttons out of the way. */
+.td-pick-start { font-size: 12px; color: var(--or); white-space: nowrap; padding: 0 2px; }
+.td-pick-start:disabled { opacity: .4; }
+.td-pickbar { display: flex; align-items: center; gap: 12px; margin: 0 12px 6px; padding: 6px 10px; border-radius: 8px; background: var(--sel); font-size: 12.5px; }
+.td-pickbar button { color: var(--or); font-size: 12.5px; }
+.td-pickbar .td-pick-done { margin-left: auto; }
+.td-pickable { display: flex; align-items: center; border-radius: 8px; }
+.td-pickable > :last-child { flex: 1; min-width: 0; }
+.td-list.picking .td-pickable { cursor: pointer; }
+.td-list.picking .td-pickable:hover { background: var(--hover); }
+.td-pickable.picked { background: var(--sel); }
+.td-list.picking .td-row > :not(.td-open) { display: none; }
+.td-list.picking .td-open { pointer-events: none; }
+.td-check { flex: none; width: 17px; height: 17px; margin: 0 2px 0 8px; border-radius: 50%; border: 1.5px solid var(--line-strong); display: grid; place-items: center; }
+.picked .td-check { background: var(--or); border-color: var(--or); }
+.picked .td-check::after { content: ""; width: 8px; height: 4px; border: solid var(--on-accent); border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); }
+.td-pickacts { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--raised); }
+.td-pickacts button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; border: 1px solid var(--line-mid); border-radius: 7px; font-size: 12.5px; }
+.td-pickacts button:disabled { opacity: .4; }
 .td-chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 12px 8px; }
 .td-chips button { display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 14px; font-size: 12px; color: var(--dim); }
 .td-chips button:hover { color: var(--fg); }
