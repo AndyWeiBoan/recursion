@@ -1137,7 +1137,7 @@
   "recap.make.reading": "{who} 正在讀 {n} 則…",
   "recap.make.account": "用 {who} 的帳號",
   "settings.recapModel": "回顧總結的模型",
-  "settings.recapModelHint": "封存的聊天要總結時用哪個模型來寫。Sonnet 夠用又快；Opus 寫得較細，但比較貴、比較慢；Haiku 最便宜。",
+  "settings.recapModelHint": "封存的聊天要總結時用哪個模型來寫，用的是 agent 的 Claude 帳號。Sonnet 夠用又快；Opus 寫得較細，但比較貴、比較慢。",
   "settings.recapSonnet": "Sonnet（預設）",
   "recap.make.draftTitle": "總結草稿 · #{from}–#{to}",
   "recap.make.editHint": "{who} 寫的草稿。點任何文字就能直接改，滑過決定、待辦或名詞可以刪掉。",

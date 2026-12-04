@@ -2,7 +2,9 @@
 // to add one or log in again (the CLI's own login runs in a setup terminal, see Setup.tsx).
 import { t } from "./i18n";
 import { useEffect, useState } from "react";
-import { detectLogins, send, useAccounts } from "./client";
+import { detectLogins, send, useAccounts, useModels, useSnapshot } from "./client";
+import { ModelRefresh } from "./ModelRefresh";
+import { setRecapModel } from "./recaps";
 import { accountDetail, accountLabel, AddAccountChoices, KINDS } from "./Setup";
 import type { Account, AgentKind } from "./types";
 import { Icon } from "./icons";
@@ -90,6 +92,38 @@ function Row({ a, onLogin }: { a: Account; onLogin: () => void }) {
 }
 
 /** The accounts page of the settings. */
+/** The model archived chats are summed up on: one the Claude CLI offers (Sonnet unless picked). */
+function RecapModel() {
+  const { state } = useSnapshot();
+  const list = useModels("claude");
+  const saved = state?.recap_model ?? "";
+  // The CLI's own default is no pick here: unpicked is Sonnet. One picked that the CLI no longer lists still shows.
+  const offered = list.models.filter((x) => x.value);
+  const options = !saved || offered.some((x) => x.value === saved) ? offered : [...offered, { value: saved, label: saved, description: "", efforts: [] }];
+  return (
+    <label className="field acct-recap">
+      <span className="field-label-row">
+        <span className="field-label">{t("settings.recapModel")}</span>
+        <ModelRefresh kind="claude" />
+      </span>
+      <div className="select-wrap">
+        <select value={saved} onChange={(e) => setRecapModel(e.target.value || null)}>
+          <option value="">{t("settings.recapSonnet")}</option>
+          {options.map((x) => (
+            <option key={x.value} value={x.value} title={x.description}>
+              {x.label}
+            </option>
+          ))}
+        </select>
+        <span className="chev" aria-hidden="true">
+          <Icon name="dropdown" size={14} />
+        </span>
+      </div>
+      <span className="field-hint">{list.error ? list.error : t("settings.recapModelHint")}</span>
+    </label>
+  );
+}
+
 export function AccountsPane() {
   const accounts = useAccounts();
   const [adding, setAdding] = useState<AgentKind | null>(null);
@@ -113,6 +147,7 @@ export function AccountsPane() {
               {t("acct.add", { name })}
             </button>
           )}
+          {kind === "claude" && <RecapModel />}
         </section>
       ))}
     </div>

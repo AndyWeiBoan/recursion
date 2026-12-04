@@ -166,7 +166,7 @@ pub struct State {
     /// `None` is Recursion's own, following the system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
-    /// The model recaps are summed up on (agents::recap::WRITER_MODELS); `None` is Sonnet.
+    /// The model recaps are summed up on (one the Claude CLI offers); `None` is Sonnet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap_model: Option<String>,
     /// Sessions and chats the human closed, newest last: they can be opened again until deleted.

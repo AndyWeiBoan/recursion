@@ -17,12 +17,20 @@ const WRITE_TRIES: usize = 3;
 /// Settings can pick another (`set_writer_model`).
 const WRITER_MODEL: &str = "sonnet";
 static WRITER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
-/// The models a writer may be set to run on.
-pub const WRITER_MODELS: [&str; 3] = ["sonnet", "opus", "haiku"];
+/// A model a writer may be set to run on: one the CLI offers ("opus", "claude-opus-5-5[1m]"), nothing that could
+/// pass for an option.
+pub fn writer_model_ok(m: &str) -> bool {
+    !m.is_empty() && m.len() <= 80 && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._[]".contains(c))
+}
 
 /// The human's pick of the writer's model (`None`: WRITER_MODEL).
 pub fn set_writer_model(model: Option<&str>) {
-    *WRITER.write().unwrap() = model.filter(|m| WRITER_MODELS.contains(m)).map(str::to_string);
+    *WRITER.write().unwrap() = model.filter(|m| writer_model_ok(m)).map(str::to_string);
+}
+
+/// A model as shown while it writes: its family ("Sonnet"), else as named.
+fn model_name(id: &str) -> String {
+    ["opus", "sonnet", "haiku", "fable"].iter().find(|f| id.contains(*f)).map(|f| f[..1].to_uppercase() + &f[1..]).unwrap_or_else(|| id.to_string())
 }
 fn writer_model() -> String {
     WRITER.read().unwrap().clone().unwrap_or_else(|| WRITER_MODEL.into())
@@ -255,7 +263,7 @@ impl Hub {
         }
         // Shown while it writes: Sonnet, Opus, Haiku, or a Codex writer's own.
         let model = match m.kind {
-            AgentKind::Claude => { let x = writer_model(); x[..1].to_uppercase() + &x[1..] }
+            AgentKind::Claude => model_name(&writer_model()),
             AgentKind::Codex => m.model.clone().unwrap_or_else(|| "Codex".into()),
         };
         let msgs = recaps::messages(&r.project, r.id)?;

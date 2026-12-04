@@ -1182,7 +1182,7 @@ impl App {
                 self.state.lock().unwrap().lang = lang;
             }
             SetRecapModel { model } => {
-                let model = model.filter(|m| agents::recap::WRITER_MODELS.contains(&m.as_str()));
+                let model = model.filter(|m| agents::recap::writer_model_ok(m));
                 agents::recap::set_writer_model(model.as_deref());
                 self.state.lock().unwrap().recap_model = model;
             }
