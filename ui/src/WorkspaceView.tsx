@@ -928,7 +928,7 @@ const Transcript = memo(function Transcript({
           </>
         ) : (
           <>
-            <Icon name="recap" size={12} /> {tr(r.title && !/^#\d+–#\d+$/.test(r.title) ? "recap.noteTitled" : "recap.note", { from: r.from, to: r.to, n: r.to - r.from + 1, title: r.title })}
+            <Icon name="recap" size={12} /> {tr("recap.note", { from: r.from, to: r.to })}
             {" · "}
             <button onClick={() => openRecap(panel, r.id)}>{tr("recap.noteOpen")}</button>
           </>
@@ -1327,9 +1327,6 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
           <div className="menu-sep" />
           <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuHint")} onClick={act(() => askRecap(panel, m.seq, false))}>
             <Icon name="recap" size={14} /> {tr("recap.menu")}
-          </button>
-          <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuSumHint")} onClick={act(() => askRecap(panel, m.seq, true))}>
-            <Icon name="recap" size={14} /> {tr("recap.menuSum")}
           </button>
         </>
       )}
