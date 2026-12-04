@@ -1136,6 +1136,7 @@
   "recap.make.noteCompact": "確認後這些訊息會從聊天移除，不能恢復；原文可以在回顧裡唯讀查看。之後每個 agent 也會壓縮一次自己的記憶。",
   "recap.make.reading": "{who} 正在讀 {n} 則…",
   "recap.make.account": "用 {who} 的帳號",
+  "settings.recapGroup": "回顧總結",
   "settings.recapModel": "回顧總結的模型",
   "settings.recapModelHint": "封存的聊天要總結時用哪個模型來寫，用的是 agent 的 Claude 帳號。Sonnet 夠用又快；Opus 寫得較細，但比較貴、比較慢。",
   "settings.recapSonnet": "Sonnet（預設）",

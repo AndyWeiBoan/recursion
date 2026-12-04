@@ -1154,6 +1154,7 @@
   "recap.make.noteCompact": "Once made, these messages leave the chat for good; the recap shows them read-only. Then every agent compacts its own conversation.",
   "recap.make.reading": "{who} is reading {n} messages…",
   "recap.make.account": "On {who}'s account",
+  "settings.recapGroup": "Recap summaries",
   "settings.recapModel": "Model for recap summaries",
   "settings.recapModelHint": "Which model writes the summary of an archived chat, on an agent's Claude account. Sonnet is quick and enough; Opus is more thorough but costs more and takes longer.",
   "settings.recapSonnet": "Sonnet (default)",

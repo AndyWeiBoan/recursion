@@ -147,9 +147,12 @@ export function AccountsPane() {
               {t("acct.add", { name })}
             </button>
           )}
-          {kind === "claude" && <RecapModel />}
         </section>
       ))}
+      <section className="acct-group">
+        <h3>{t("settings.recapGroup")}</h3>
+        <RecapModel />
+      </section>
     </div>
   );
 }
