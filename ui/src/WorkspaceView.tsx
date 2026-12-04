@@ -272,6 +272,10 @@ function DocSubmission({ via, panel }: { via: DocVia; panel: string }) {
   );
 }
 
+// The same empty list each time, so the memoized log sees nothing changed.
+const NO_THREADS: Thread[] = [];
+const NO_POLLS: Poll[] = [];
+
 export function WorkspaceView({ panel, focused }: { panel: string; focused: boolean }) {
   const ws = useWorkspace(panel);
   useEffect(() => {
@@ -317,7 +321,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
           </div>
         ) : (
           <div className="ws-main">
-            <Transcript panel={panel} messages={ws.messages} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? []} polls={ws.polls ?? []} waiting={ws.round?.waiting} />
+            <Transcript panel={panel} messages={ws.messages} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} />
           </div>
         )}
         <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
@@ -881,10 +885,11 @@ const excerpt = (text: string) => text.replace(/[#>*_`|\-]+/g, " ").replace(/\s+
 
 type CtxMenu = { x: number; y: number; msg: Msg; threadable: boolean; quote: string };
 
-/** How many of a chat's latest messages are drawn, and drawn more at a time scrolling up. */
+/** How many of a chat's latest blocks (a message, or an agent's whole turn) are drawn, and drawn more at a time scrolling up. */
 const SHOWN = 60;
 
-function Transcript({
+// Memoized: a change elsewhere in the chat (Materials, a todo list) doesn't redraw the whole log.
+const Transcript = memo(function Transcript({
   panel,
   messages,
   byId,
@@ -915,16 +920,26 @@ function Transcript({
   const aliases = useMemo(() => Object.fromEntries([...byId.values()].map((m) => [m.alias.toLowerCase(), colorFor(m.id)])), [byId]);
   const last = messages[messages.length - 1];
 
+  const followed = useRef<number | null>(null); // the end last followed to, see below
   // Sending something brings you to it.
   const sent = useRef(messages.length);
   if (messages.length !== sent.current) {
-    if (messages.length > sent.current && last?.from === "you") stick.current = true;
+    if (messages.length > sent.current && last?.from === "you") {
+      stick.current = true;
+      followed.current = null;
+    }
     sent.current = messages.length;
   }
-  // Any change (also a reply still being written further up) keeps the bottom in view.
+  // Content that grows (also a reply still being written further up) keeps the bottom in view. Only
+  // when the end moved: writing scrollTop on every render fought a smooth jump or the trackpad's
+  // momentum at the edge, a small shake.
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (el) {
+      const end = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (stick.current && followed.current !== end) el.scrollTop = end;
+      followed.current = end;
+    }
     if (stick.current && away !== null) setAway(null);
   });
   const toLatest = () => {
@@ -967,14 +982,21 @@ function Transcript({
     while (j > 0 && inTurn.has(messages[j]?.id)) j--;
     return j;
   };
-  const from = start === null ? align(messages.length - SHOWN) : align(start);
+  // SHOWN counts what is drawn, not messages: one agent turn can fold dozens of tool calls into one
+  // block, and 60 messages of that could be shorter than the view.
+  const back = (i: number, n: number) => {
+    let j = Math.min(i, messages.length);
+    for (let c = 0; j > 0 && c < n; ) if (!inTurn.has(messages[--j].id)) c++;
+    return align(j);
+  };
+  const from = start === null ? back(messages.length, SHOWN) : align(start);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const earlier = () => {
     const el = box.current;
     if (!el || from === 0 || anchor.current) return;
     anchor.current = { height: el.scrollHeight, top: el.scrollTop };
     stick.current = false;
-    setStart(align(from - SHOWN));
+    setStart(back(from, SHOWN));
   };
   // What was drawn above pushes the view down by its height: take it back (WebKit doesn't).
   useLayoutEffect(() => {
@@ -1098,7 +1120,10 @@ function Transcript({
           if (bottom && start !== null) setStart(null);
           else if (!bottom && start === null) setStart(from);
         }
-        if (el.scrollTop < 400) earlier();
+        // Not at the bottom: there, following the end draws only the latest again, and if those are
+        // shorter than 400px above the view, drawing earlier ones and dropping them would take turns
+        // without end, the log flickering between the two.
+        if (el.scrollTop < 400 && !bottom) earlier();
         setPick(null);
         setMenu(null);
       }}
@@ -1183,7 +1208,7 @@ function Transcript({
       )}
     </div>
   );
-}
+});
 
 function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: CtxMenu; threads: Thread[]; onClose: () => void }) {
   const close = useRef(onClose);

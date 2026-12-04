@@ -493,7 +493,7 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .picker-foot { font-size: 11px; color: var(--dim); padding: 6px 8px 2px; border-top: 1px solid var(--line-mid); margin-top: 4px; }
 
 /* ---------- chat layout: you on the right, agents on the left ---------- */
-.ws-log { gap: 6px; }
+.ws-log { gap: 6px; overscroll-behavior-y: none; } /* no rubber band: at the bottom it shook the log */
 .row { display: flex; gap: 10px; min-width: 0; }
 .row.first { margin-top: 10px; }
 .row.you { justify-content: flex-end; margin-top: 10px; }
