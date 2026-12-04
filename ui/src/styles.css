@@ -1878,15 +1878,16 @@ body.page-hidden .brand { animation: none !important; }
 .recap-bar.error { color: var(--err); }
 .recap-card.making { border-style: dashed; }
 .recap-card.making.ready { border-style: solid; border-color: var(--or); }
-.recap-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
-.recap-card-actions .recap-open { margin-right: auto; }
-.recap-card-more { display: flex; width: 100%; justify-content: flex-end; gap: 2px; }
+/* One row: the main thing to do as a button, reading as a link, taking off and deleting small at the end. */
+.recap-card-actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.recap-card-actions .recap-open { margin: 0; padding: 0; border: 0; align-self: center; }
+.recap-card-more { display: flex; gap: 2px; margin-left: auto; }
 .recap-card-actions .recap-card-more button { border: 0; padding: 2px 6px; font-size: 11.5px; color: var(--dim); }
 .recap-card-actions .recap-card-more button:hover { color: var(--fg); }
 .recap-card-actions .recap-card-more button.danger { color: var(--err); }
 .recap-card-actions button.danger { color: var(--err-soft); border-color: color-mix(in srgb, var(--err) 47%, transparent); }
 .recap-card.unlisted { opacity: .6; }
-.recap-badge { font-size: 11px; padding: 0 6px; border-radius: 4px; color: var(--dim); border: 1px solid var(--line); white-space: nowrap; }
+.recap-badge { font-size: 11px; padding: 0 6px; margin-left: 6px; border-radius: 4px; color: var(--dim); border: 1px solid var(--line); white-space: nowrap; }
 .recap-card-ends p { margin: 2px 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rv-summary button { margin-left: 8px; }
 .recap-card-actions button { padding: 4px 10px; border-radius: 7px; border: 1px solid var(--line-mid); font-size: 12px; }

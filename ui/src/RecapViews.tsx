@@ -408,7 +408,6 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
       <div className="recap-card-head">
         <Icon name={summing && !making?.draft && !making?.error ? "busy" : "recap"} size={14} />
         <b>{name}</b>
-        {!summed(r) && <span className="recap-badge">{tr("recap.notSummed")}</span>}
         {mine && <QuoteButton panel={panel} p={{ ref: { kind: "recap", id: String(r.id), title: name } }} />}
       </div>
       <div className="dim recap-card-meta">
@@ -416,6 +415,7 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
         {tr("recap.count", { n: r.count })}
         {summed(r) && ` · ${tr("recap.chapters", { n: r.chapters.length })}`}
         {!mine && r.chat_label && ` · ${r.chat_label}`}
+        {!summed(r) && <span className="recap-badge">{tr("recap.notSummed")}</span>}
       </div>
       {summed(r) ? (
         <p className="recap-card-summary">{r.summary}</p>
@@ -464,21 +464,21 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
         </p>
       )}
       <div className="recap-card-actions" onPointerDown={(e) => e.stopPropagation()}>
-        <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
-          {tr(summed(r) ? "recap.open" : "recap.openRaw")}
-        </button>
         {mine && (summing ? (
           <>
-            <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
             {(making?.draft || making?.error) && (
               <button className="primary" onClick={() => hideRecap(panel, false)}>
                 {tr(making?.draft ? "recap.chip.look" : "recap.chip.open")}
               </button>
             )}
+            <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
           </>
         ) : (
           <SumUp panel={panel} r={r} />
         ))}
+        <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
+          {tr(summed(r) ? "recap.open" : "recap.openRaw")}
+        </button>
         {mine && (
           <span className="recap-card-more">
             <button title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => listRecap(panel, r.id, !r.hidden)}>
