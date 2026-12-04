@@ -1110,6 +1110,7 @@
   "recap.unlist": "從清單移除",
   "recap.unlistHint": "卡片不顯示；原文還在，agent 照樣讀得到，之後可以放回來",
   "recap.relist": "放回清單",
+  "recap.more": "更多",
   "recap.delete": "永久刪除",
   "recap.deleteHint": "連原文一起刪掉，不能復原",
   "recap.deleteSure": "確定刪除？",

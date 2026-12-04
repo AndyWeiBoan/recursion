@@ -1128,6 +1128,7 @@
   "recap.unlist": "Take off the list",
   "recap.unlistHint": "The card goes; its messages stay, agents still read them, and it can come back",
   "recap.relist": "Put back",
+  "recap.more": "More",
   "recap.delete": "Delete for good",
   "recap.deleteHint": "Its messages go too; this can't be undone",
   "recap.deleteSure": "Delete it?",

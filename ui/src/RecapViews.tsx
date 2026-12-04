@@ -10,6 +10,7 @@ import { askRecap, cancelRecap, clearChat, closeRecap, deleteRecap, hideRecap, l
 import type { Member, Msg, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
 import { renderMarkdown } from "./WorkspaceView";
+import { FloatMenu } from "./SessionTree";
 
 const day = (ts: number) => new Date(ts).toLocaleDateString([], { month: "numeric", day: "numeric" });
 const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -379,18 +380,29 @@ function SumUp({ panel, r }: { panel: string; r: Recap }) {
   );
 }
 
-/** Delete for good, asked once more on the button itself. */
-function DeleteButton({ panel, r }: { panel: string; r: Recap }) {
+/** A card's ⋯: take it off the list (or back on), or delete it for good, asked once more in place. */
+function CardMenu({ panel, r }: { panel: string; r: Recap }) {
+  const btn = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
   const [sure, setSure] = useState(false);
-  useEffect(() => {
-    if (!sure) return;
-    const t = setTimeout(() => setSure(false), 4000);
-    return () => clearTimeout(t);
-  }, [sure]);
+  const close = () => (setOpen(false), setSure(false));
   return (
-    <button className={sure ? "danger" : ""} title={tr("recap.deleteHint")} onClick={() => (sure ? deleteRecap(panel, r.id) : setSure(true))}>
-      {tr(sure ? "recap.deleteSure" : "recap.delete")}
-    </button>
+    <>
+      <button ref={btn} className="recap-card-dots" aria-label={tr("recap.more")} onClick={() => (setOpen((v) => !v), setSure(false))}>
+        <Icon name="more" size={14} />
+      </button>
+      {open && (
+        <FloatMenu anchor={btn.current} onClose={close}>
+          <button title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => (close(), listRecap(panel, r.id, !r.hidden))}>
+            {tr(r.hidden ? "recap.relist" : "recap.unlist")}
+          </button>
+          <div className="menu-sep" />
+          <button className="danger" title={tr("recap.deleteHint")} onClick={() => (sure ? (close(), deleteRecap(panel, r.id)) : setSure(true))}>
+            {tr(sure ? "recap.deleteSure" : "recap.delete")}
+          </button>
+        </FloatMenu>
+      )}
+    </>
   );
 }
 
@@ -409,6 +421,7 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
         <Icon name={summing && !making?.draft && !making?.error ? "busy" : "recap"} size={14} />
         <b>{name}</b>
         {mine && <QuoteButton panel={panel} p={{ ref: { kind: "recap", id: String(r.id), title: name } }} />}
+        {mine && <span onPointerDown={(e) => e.stopPropagation()}><CardMenu panel={panel} r={r} /></span>}
       </div>
       <div className="dim recap-card-meta">
         {span(r)} · {summed(r) && `#${r.from}–#${r.to} · `}
@@ -479,14 +492,6 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
         <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
           {tr(summed(r) ? "recap.open" : "recap.openRaw")}
         </button>
-        {mine && (
-          <span className="recap-card-more">
-            <button title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => listRecap(panel, r.id, !r.hidden)}>
-              {tr(r.hidden ? "recap.relist" : "recap.unlist")}
-            </button>
-            <DeleteButton panel={panel} r={r} />
-          </span>
-        )}
       </div>
     </div>
   );
