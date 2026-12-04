@@ -1950,6 +1950,8 @@ body.page-hidden .brand { animation: none !important; }
 .rv-ctitle { font-size: 13px; font-weight: 600; line-height: 1.4; }
 .rv-cmeta { font-size: 11px; }
 .rv-cmore { padding: 0 10px 10px 34px; display: flex; flex-direction: column; gap: 2px; }
+.rv-cite { font: 11px var(--mono); color: var(--or); padding: 0 2px; vertical-align: baseline; }
+.rv-cite:hover { text-decoration: underline; }
 .rv-cdesc { margin: 0 0 6px; font-size: 12.5px; line-height: 1.55; color: var(--dim); }
 .rv-mark { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: baseline; text-align: left; padding: 4px 6px; margin: 0 -6px; border-radius: 6px; font-size: 12.5px; line-height: 1.45; }
 .rv-mark:hover { background: var(--hover); }

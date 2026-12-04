@@ -355,7 +355,9 @@ impl Hub {
                     // A chapter made of two, written again as one.
                     for w in head.rewrite {
                         if let Some(c) = w.chapter.checked_sub(1).filter(|k| merged.contains(k)).and_then(|k| chapters.get_mut(k)) {
-                            if !w.title.trim().is_empty() && !w.desc.trim().is_empty() {
+                            // Only from its own messages: a number outside it keeps the two descriptions as they were.
+                            let inside = cites(&w.desc).iter().all(|n| (c.from..=c.to).contains(n));
+                            if !w.title.trim().is_empty() && !w.desc.trim().is_empty() && inside {
                                 (c.title, c.desc) = (w.title.trim().into(), w.desc.trim().into());
                             }
                         }
@@ -453,9 +455,10 @@ Answer with only a JSON object, nothing around it: {{\"title\": \"…\", \"summa
 \"terms\": [{{\"name\": \"…\", \"desc\": \"…\"}}]}}. Write in the language the chapters are in.
 - title: a few words for the whole. summary: at most {} characters: what happened and what came of it.
 - rewrite: each chapter marked [two chapters made one], by its number: one title that names what it covers (both things, if they \
-are two), and one or two short sentences, not the two descriptions put side by side.
+are two), and one or two short sentences made only from its own description (nothing from other chapters), keeping the [N] message \
+numbers it has. Leave every other chapter as it is.
 - terms: the {}–{} names from the list (as written there) most worth finding later: the ideas, features, parts of the code and designs \
-the stretch is about, from all of it, not only its start; not everyday words (main, Home), nor the words on a button. desc: one \
+the stretch is about, from all of it, not only its start; not everyday words (main, Home), nor the words on a button or a state shown on screen (永久刪除, 還沒總結). desc: one \
 line, as things stand at the end of the stretch (\"#40 slow switching, fixed in 0.1.48\", not \"still slow\").\n\nChapters:\n{list}\n\nTerms, the most \
 talked about first:\n{terms}",
             r.from,
@@ -856,6 +859,11 @@ fn merge_terms(terms: Vec<recaps::Term>, ms: &[&crate::workspace::Message], max:
 /// The most terms a recap keeps.
 const GLOSSARY_MAX: usize = 30;
 
+/// The messages a chapter's desc cites, as [N].
+fn cites(desc: &str) -> Vec<u64> {
+    desc.split('[').skip(1).filter_map(|x| x.split(']').next()?.trim().parse().ok()).collect()
+}
+
 /// The versions (0.1.48) a text names.
 fn versions(t: &str) -> Vec<String> {
     t.split(|c: char| !(c.is_ascii_digit() || c == '.'))
@@ -884,6 +892,16 @@ fn chapter_text(transcript: &str, from: u64, to: u64) -> String {
 /// What a part must be besides fitting its range: no more chapters than it gets, none too long,
 /// enough terms.
 fn part_fits(d: &Draft, job: &Part) -> Result<(), String> {
+    // What a chapter tells, it tells with where in it each thing happens.
+    for (k, c) in d.chapters.iter().enumerate() {
+        let cited = cites(&c.desc);
+        if cited.is_empty() {
+            return Err(format!("chapter {} (#{}–#{}): its desc names no message: put the number of the message where each thing happens after it, as [N]", k + 1, c.from, c.to));
+        }
+        if let Some(n) = cited.iter().find(|n| !(c.from..=c.to).contains(*n)) {
+            return Err(format!("chapter {} (#{}–#{}) tells of [{n}], which is not in it: tell each thing in the chapter its message falls in", k + 1, c.from, c.to));
+        }
+    }
     // A version in a chapter's title is one its own messages speak of.
     for (k, c) in d.chapters.iter().enumerate() {
         let said = chapter_text(&job.transcript, c.from, c.to);
@@ -932,13 +950,15 @@ Rules:
 {head}- chapters: about {n}, in order and end to end: the first starts at #{a}, each starts right after the one before ends, the last ends \
 at #{b}. One chapter per thing that happened, so the human can find each again; a chapter over about {len} messages usually holds \
 several things: split it. title: what that one thing is, not a list of several. desc: one or two short sentences (about 60 \
-characters in Chinese, 30 words in English).
+characters in Chinese, 30 words in English), each thing it tells followed by the number of the message where it happens, as [N] \
+(\"合併並發佈 0.1.48 [1646]\"); every [N] must be inside the chapter: a thing that happens in a later chapter is told there.
 - A chapter tells only what happens within its own messages. Something settled later goes in the chapter where it is settled, not where \
 it was first talked over.
 - marks: only what was decided (\"decision\") and what was left to do (\"todo\"), each at the message where it was settled (the \
 answer, not the question) or asked for, inside its chapter. None is fine.
 - glossary: about {terms} names worth finding later: ideas, features, parts of the code, branches, tools and designs talked over, \
-first; issue numbers and versions only when much turned on them; not commit hashes, file paths, or the words on a button. A name \
+first; issue numbers and versions only when much turned on them; not commit hashes, file paths, or the words on a button or a \
+state shown on screen. A name \
 that comes up in many messages belongs here. desc: one line; \
 sources: messages that name it, as \"{chat}:N\". Use the exact words the messages use as the name (not a translation, not a phrase of \
 your own): each source is checked to contain the name as you write it.
@@ -1166,12 +1186,19 @@ mod tests {
         let t = "#10 human: 發 0.1.45\n#11 @a: 好\n  [side thread #1 on \"x\"]\n#20 @a: 0.1.46 發好了";
         assert_eq!(chapter_text(t, 10, 11).contains("0.1.45"), true);
         assert!(!chapter_text(t, 10, 11).contains("0.1.46"));
-        let ch = |from, to, t: &str| Chapter { title: t.into(), desc: "d".into(), from, to, marks: vec![] };
         let job = Part { a: 10, b: 20, chapters: 2, terms_min: 0, transcript: t.into(), cands: vec![], len: 3 };
+        let ch = |from, to, t: &str| Chapter { title: t.into(), desc: format!("d [{from}]"), from, to, marks: vec![] };
         let ok = Draft { title: String::new(), summary: String::new(), chapters: vec![ch(10, 19, "0.1.45 發版"), ch(20, 20, "0.1.46")], glossary: vec![] };
         assert!(part_fits(&ok, &job).is_ok());
-        let bad = Draft { chapters: vec![ch(10, 19, "0.1.44/0.1.45 發版"), ch(20, 20, "0.1.46")], ..ok };
+        let bad = Draft { chapters: vec![ch(10, 19, "0.1.44/0.1.45 發版"), ch(20, 20, "0.1.46")], ..ok.clone() };
         assert!(part_fits(&bad, &job).unwrap_err().contains("0.1.44"));
+        // A desc that tells of a later chapter's message, or of none.
+        let mut later = ok.clone();
+        later.chapters[0].desc = "發 0.1.46 [20]".into();
+        assert!(part_fits(&later, &job).unwrap_err().contains("[20]"));
+        later.chapters[0].desc = "發 0.1.45".into();
+        assert!(part_fits(&later, &job).unwrap_err().contains("names no message"));
+        assert_eq!(cites("合併 [1611]、發 0.1.48 [1646]；#40"), vec![1611, 1646]);
     }
 
     #[test]

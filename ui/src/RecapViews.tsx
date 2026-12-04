@@ -274,6 +274,23 @@ function grouped(msgs: Msg[]) {
   return out;
 }
 
+/** A chapter's description, its [N] message numbers as links to them; elsewhere they are left out. */
+function withCites(desc: string, show: (seq: number) => void) {
+  return desc.split(/(\[\d+\])/).map((part, k) => {
+    const n = /^\[(\d+)\]$/.exec(part)?.[1];
+    return n ? (
+      <button key={k} className="rv-cite" onClick={(e) => (e.stopPropagation(), show(Number(n)))} title={`#${n}`}>
+        #{n}
+      </button>
+    ) : (
+      part
+    );
+  });
+}
+
+/** A description without its [N] message numbers, where they can't be followed (a tooltip). */
+export const uncited = (desc: string) => desc.replace(/\s*\[\d+\]/g, "");
+
 /** One message of a recap, read-only: who, when, and its words (a tool call or a card in a line); `more`, tool calls after it. */
 function RecapMsg({ m, more, byId, lit }: { m: Msg; more: Msg[]; byId: Map<string, Member>; lit: number[] }) {
   const head = (
@@ -391,7 +408,7 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
                     </button>
                     {chapter === i && !query && (
                       <div className="rv-cmore">
-                        {c.desc && <p className="rv-cdesc">{c.desc}</p>}
+                        {c.desc && <p className="rv-cdesc">{withCites(c.desc, (n) => go(i, [n]))}</p>}
                         {c.marks?.map((mk, j) => (
                           <button key={j} className={`rv-mark ${mk.kind}`} onClick={() => go(i, [mk.at])}>
                             <span className="rv-kind">{tr(mk.kind === "decision" ? "recap.decision" : "recap.todo")}</span>
@@ -543,7 +560,7 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
                 className={mine ? "draggable" : ""}
                 onPointerDown={(e) => (e.stopPropagation(), mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), item: `${c.from}-${c.to}`, title: c.title } }, c.title))}
                 onClick={() => openRecap(panel, r.id, c.from)}
-                title={c.desc}
+                title={uncited(c.desc)}
               >
                 <span className="rv-num">{i + 1}</span>
                 <span className="rc-title">{c.title}</span>
