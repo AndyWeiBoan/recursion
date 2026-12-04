@@ -1878,7 +1878,12 @@ body.page-hidden .brand { animation: none !important; }
 .recap-bar.error { color: var(--err); }
 .recap-card.making { border-style: dashed; }
 .recap-card.making.ready { border-style: solid; border-color: var(--or); }
-.recap-card-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.recap-card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.recap-card-actions button.danger { color: var(--err-soft); border-color: color-mix(in srgb, var(--err) 47%, transparent); }
+.recap-card.unlisted { opacity: .6; }
+.recap-badge { font-size: 11px; padding: 0 6px; border-radius: 4px; color: var(--dim); border: 1px solid var(--line); white-space: nowrap; }
+.recap-card-ends p { margin: 2px 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-summary button { margin-left: 8px; }
 .recap-card-actions button { padding: 4px 10px; border-radius: 7px; border: 1px solid var(--line-mid); font-size: 12px; }
 .recap-card-actions .primary { margin-top: 0; border-color: transparent; }
 .modal.recap-make { width: min(720px, 100%); padding: 24px 26px; }

@@ -13,12 +13,17 @@ export type RecapMark = { kind: "decision" | "todo"; text: string; at: number };
 export type RecapChapter = { title: string; desc: string; from: number; to: number; marks?: RecapMark[] };
 export type RecapTerm = { name: string; desc: string; sources: string[] };
 export type RecapDraft = { title: string; summary: string; chapters: RecapChapter[]; glossary: RecapTerm[] };
-export type Recap = RecapDraft & { id: number; chat: string; chat_label: string; from: number; to: number; count: number; start: number; end: number; created: number; by: string };
+export type Recap = RecapDraft & { id: number; chat: string; chat_label: string; from: number; to: number; count: number; start: number; end: number; created: number; by: string; opening?: string; closing?: string; hidden?: boolean };
 /** What a chat keeps of a recap of its own. */
-export type RecapRef = { id: number; project: string; from: number; to: number; title: string };
+export type RecapRef = { id: number; project: string; from: number; to: number; title: string; deleted?: boolean };
 
-/** The recap being made in a chat: its range, then who is writing it, then its draft (or why not). */
-export type Making = { from: number; to: number; compact: boolean; since?: number; writing?: { by: string; try: number }; draft?: RecapDraft; by?: string; error?: string; hidden?: boolean };
+/** Whether a recap has been summed up (a recap is made at once, summed up later if asked). */
+export const summed = (r: Recap) => r.chapters.length > 0;
+/** A recap's name: its title, or its range before it has one. */
+export const recapName = (r: { title: string; from: number; to: number }) => r.title || `#${r.from}–#${r.to}`;
+
+/** The summary being written in a chat: its recap and range, then who is writing it, then its draft (or why not). */
+export type Making = { id: number; from: number; to: number; compact: boolean; since?: number; writing?: { by: string; try: number }; draft?: RecapDraft; by?: string; error?: string; hidden?: boolean };
 
 const making = new Map<string, Making>();
 const lists = new Map<string, Recap[]>();
@@ -34,15 +39,19 @@ export function onRecapEvent(m: { t: string; panel: string; [k: string]: unknown
   const now = making.get(m.panel);
   switch (m.t) {
     case "recap_pending":
-      if (m.from == null) making.delete(m.panel);
-      // A new one is written in the background: its card shows in the Recaps tab, the dialog only for the draft.
-      else making.set(m.panel, { hidden: true, ...(now?.from === m.from && now?.to === m.to ? now : {}), from: m.from as number, to: m.to as number, compact: !!m.compact, since: m.since as number | undefined });
+      if (m.id == null) making.delete(m.panel);
+      // Written in the background: its card shows in the Recaps tab, the dialog only for the draft.
+      else making.set(m.panel, { hidden: true, ...(now?.id === m.id ? now : {}), id: m.id as number, from: m.from as number, to: m.to as number, compact: false, since: m.since as number | undefined });
       break;
+    case "recap_changed":
+      // Made, summed up, taken off the list or deleted: the list again.
+      send({ t: "recap_index", panel: m.panel });
+      return true;
     case "recap_writing":
       if (now) making.set(m.panel, { ...now, writing: { by: m.by as string, try: m.try as number }, error: undefined });
       break;
     case "recap_draft":
-      making.set(m.panel, { ...(now ?? { from: m.from as number, to: m.to as number, compact: false }), draft: m.draft as RecapDraft, by: m.by as string, writing: undefined, error: undefined });
+      making.set(m.panel, { ...(now ?? { id: m.id as number, from: m.from as number, to: m.to as number, compact: false }), draft: m.draft as RecapDraft, by: m.by as string, writing: undefined, error: undefined });
       break;
     case "recap_error":
       if (now) making.set(m.panel, { ...now, writing: undefined, error: m.error as string });
@@ -78,12 +87,26 @@ export function useAsking(panel: string) {
   return useSyncExternalStore(subscribe, () => asking.get(panel));
 }
 
-/** Put the chat away up to message `upto`: an agent drafts it, the human looks it over. */
-export function startRecap(panel: string, upto: number | undefined, compact: boolean) {
-  send({ t: "recap_start", panel, upto, compact });
+/** Put the chat away up to message `upto` (everything so far without one), at once: a recap with no summary yet. */
+export function clearChat(panel: string, upto: number | undefined, compact: boolean) {
+  send({ t: "recap_clear", panel, upto, compact });
 }
-export function commitRecap(panel: string, draft: RecapDraft) {
-  send({ t: "recap_commit", panel, draft });
+/** Have recap `id` summed up by an agent, in the background; the draft comes back to look over. */
+export function summarizeRecap(panel: string, id: number) {
+  send({ t: "recap_summarize", panel, id });
+}
+/** Save the draft as recap `id`'s summary (over any it had). */
+export function saveRecap(panel: string, id: number, draft: RecapDraft) {
+  send({ t: "recap_save", panel, id, draft });
+}
+/** Take a recap off the list (its messages stay readable), or put it back. */
+export function listRecap(panel: string, id: number, hidden: boolean) {
+  send({ t: "recap_hide", panel, id, hidden });
+}
+/** Delete a recap for good, messages and all. */
+export function deleteRecap(panel: string, id: number) {
+  messages.delete(`${panel}/${id}`);
+  send({ t: "recap_delete", panel, id });
 }
 export function cancelRecap(panel: string) {
   making.delete(panel);

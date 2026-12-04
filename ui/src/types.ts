@@ -186,8 +186,11 @@ export type Cmd =
   | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string }
   | { t: "files_list"; panel: string }
   | { t: "ws_skills"; panel: string }
-  | { t: "recap_start"; panel: string; upto?: number; writer?: string; compact?: boolean }
-  | { t: "recap_commit"; panel: string; draft: import("./recaps").RecapDraft }
+  | { t: "recap_clear"; panel: string; upto?: number; compact?: boolean }
+  | { t: "recap_summarize"; panel: string; id: number; writer?: string }
+  | { t: "recap_save"; panel: string; id: number; draft: import("./recaps").RecapDraft }
+  | { t: "recap_hide"; panel: string; id: number; hidden: boolean }
+  | { t: "recap_delete"; panel: string; id: number }
   | { t: "recap_cancel"; panel: string }
   | { t: "recap_index"; panel: string }
   | { t: "recap_messages"; panel: string; id: number }

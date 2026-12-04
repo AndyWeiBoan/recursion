@@ -6,7 +6,7 @@ import { useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import { QuoteButton, startRefDrag } from "./refs";
-import { askRecap, cancelRecap, closeRecap, commitRecap, hideRecap, openRecap, startRecap, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
+import { askRecap, cancelRecap, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, recapName, saveRecap, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
 import type { Member, Msg, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
 import { renderMarkdown } from "./WorkspaceView";
@@ -28,7 +28,7 @@ export function recapBlocked(ws: Workspace | null): string | null {
 /** The last message a recap can end at: finished, and after the last recap. */
 export const lastFinished = (ws: Workspace | null) => [...(ws?.messages ?? [])].reverse().find((m) => !m.streaming)?.seq;
 
-/** "Put away #a–#b?" with OK and Cancel, no scrim: on OK the draft is written in the background, its card in the Recaps tab. */
+/** "Put away #a–#b?" with OK and Cancel, no scrim: on OK it is done at once, its card in the Recaps tab (summed up later, if asked). */
 function RecapAsk({ panel }: { panel: string }) {
   const a = useAsking(panel);
   const ws = useWorkspace(panel);
@@ -39,7 +39,7 @@ function RecapAsk({ panel }: { panel: string }) {
   const n = ws.messages.filter((m) => m.seq >= from && m.seq <= to).length;
   const ok = () => {
     unask(panel);
-    startRecap(panel, to, a.compact);
+    clearChat(panel, to, a.compact);
     openThreads(panel, { filter: "recap", msg: null });
   };
   return (
@@ -75,33 +75,6 @@ function makingText(m: Making) {
   if (m.error) return tr("recap.chip.error");
   if (!m.writing) return tr("recap.make.starting");
   return tr(m.writing.try > 1 ? "recap.make.fixing" : "recap.make.writing", { who: "@" + m.writing.by, n: m.writing.try });
-}
-
-/** The recap being made, as a card at the top of the Recaps tab while the dialog is tucked away. */
-function MakingCard({ panel, m }: { panel: string; m: Making }) {
-  const took = useElapsed(m.draft || m.error ? undefined : m.since);
-  return (
-    <div className={`recap-card making${m.draft ? " ready" : m.error ? " error" : ""}`}>
-      <div className="recap-card-head">
-        <Icon name={m.draft || m.error ? "recap" : "busy"} size={14} />
-        <b>{tr("recap.make.title", { from: m.from, to: m.to })}</b>
-      </div>
-      <div className="dim recap-card-meta">
-        {tr("recap.count", { n: m.to - m.from + 1 })}
-        {m.compact && ` · ${tr("recap.withAgents")}`}
-        {took && ` · ${took}`}
-      </div>
-      <p className="recap-card-summary">{makingText(m)}</p>
-      <div className="recap-card-actions">
-        <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
-        {(m.draft || m.error) && (
-          <button className="primary" onClick={() => hideRecap(panel, false)}>
-            {tr(m.draft ? "recap.chip.look" : "recap.chip.open")}
-          </button>
-        )}
-      </div>
-    </div>
-  );
 }
 
 /** Over the chat while the draft is written in the background: a line that opens its card. */
@@ -143,7 +116,7 @@ export function RecapDialog({ panel }: { panel: string }) {
               <p className="recap-error">{m.error}</p>
               <div className="recap-actions">
                 <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
-                <button className="primary" onClick={() => startRecap(panel, m.to, m.compact)}>{tr("recap.make.retry")}</button>
+                <button className="primary" onClick={() => summarizeRecap(panel, m.id)}>{tr("recap.make.retry")}</button>
               </div>
             </div>
           ) : (
@@ -209,8 +182,8 @@ export function RecapDialog({ panel }: { panel: string }) {
             )}
             <div className="recap-actions">
               <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
-              <button className="primary" disabled={!ok} onClick={() => draft && commitRecap(panel, draft)} title={tr("recap.make.commitHint")}>
-                {tr("recap.make.commit", { count: m.to - m.from + 1 })}
+              <button className="primary" disabled={!ok} onClick={() => draft && saveRecap(panel, m.id, draft)} title={tr("recap.make.commitHint")}>
+                {tr("recap.make.commit")}
               </button>
             </div>
           </div>
@@ -312,7 +285,7 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
   };
   return (
     <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && closeRecap(panel)}>
-      <div className="modal recap-view" role="dialog" aria-modal="true" aria-label={r?.title ?? tr("recap.name")}>
+      <div className="modal recap-view" role="dialog" aria-modal="true" aria-label={r ? recapName(r) : tr("recap.name")}>
         <button className="modal-x" onClick={() => closeRecap(panel)} aria-label={tr("common.close")}>
           <Icon name="close" />
         </button>
@@ -321,12 +294,19 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
         ) : (
           <div className="rv-cols">
             <aside className="rv-index">
-              <h3>{r.title}</h3>
+              <h3>{recapName(r)}</h3>
               <p className="dim rv-meta">
                 {span(r)} · #{r.from}–#{r.to} · {tr("recap.count", { n: r.count })}
                 {r.by && ` · @${r.by}`}
               </p>
-              <p className="rv-summary">{r.summary}</p>
+              {summed(r) ? (
+                <p className="rv-summary">{r.summary}</p>
+              ) : (
+                <div className="rv-summary dim">
+                  {tr("recap.notSummedView")}
+                  <SumUp panel={panel} r={r} />
+                </div>
+              )}
               <input className="rv-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tr("recap.search")} spellCheck={false} />
               <div className="recap-section">{query ? tr("recap.chaptersFound", { n: hits.length, all: r.chapters.length }) : tr("recap.chapters", { n: r.chapters.length })}</div>
               <ol className="rv-chapters">
@@ -388,78 +368,156 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
   );
 }
 
-/** The 產出 drawer's 回顧 tab: this project's recaps, newest first; make one of everything so far. */
+/** Sum a recap up (again): an agent writes the draft in the background; one at a time per chat. */
+function SumUp({ panel, r }: { panel: string; r: Recap }) {
+  const making = useMaking(panel);
+  const busy = !!making;
+  return (
+    <button disabled={busy} title={busy ? tr("recap.err.summing") : tr("recap.summarizeHint")} onClick={() => summarizeRecap(panel, r.id)}>
+      {tr(summed(r) ? "recap.resummarize" : "recap.summarize")}
+    </button>
+  );
+}
+
+/** Delete for good, asked once more on the button itself. */
+function DeleteButton({ panel, r }: { panel: string; r: Recap }) {
+  const [sure, setSure] = useState(false);
+  useEffect(() => {
+    if (!sure) return;
+    const t = setTimeout(() => setSure(false), 4000);
+    return () => clearTimeout(t);
+  }, [sure]);
+  return (
+    <button className={sure ? "danger" : ""} title={tr("recap.deleteHint")} onClick={() => (sure ? deleteRecap(panel, r.id) : setSure(true))}>
+      {tr(sure ? "recap.deleteSure" : "recap.delete")}
+    </button>
+  );
+}
+
+/** One recap's card: summed up (title, summary, terms, chapters) or not yet (its range and how it
+ *  starts and ends); what can be done with it. */
+function RecapCard({ panel, r }: { panel: string; r: Recap }) {
+  const making = useMaking(panel);
+  const [open, setOpen] = useState(false);
+  const mine = r.chat === panel;
+  const name = recapName(r);
+  const summing = making?.id === r.id && mine;
+  const took = useElapsed(summing && !making?.draft && !making?.error ? making?.since : undefined);
+  return (
+    <div className={`recap-card${mine ? " draggable" : ""}${r.hidden ? " unlisted" : ""}`} onPointerDown={(e) => mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), title: name } }, name)}>
+      <div className="recap-card-head">
+        <Icon name={summing && !making?.draft && !making?.error ? "busy" : "recap"} size={14} />
+        <b>{name}</b>
+        {!summed(r) && <span className="recap-badge">{tr("recap.notSummed")}</span>}
+        {mine && <QuoteButton panel={panel} p={{ ref: { kind: "recap", id: String(r.id), title: name } }} />}
+      </div>
+      <div className="dim recap-card-meta">
+        {span(r)} · {summed(r) && `#${r.from}–#${r.to} · `}
+        {tr("recap.count", { n: r.count })}
+        {summed(r) && ` · ${tr("recap.chapters", { n: r.chapters.length })}`}
+        {!mine && r.chat_label && ` · ${r.chat_label}`}
+      </div>
+      {summed(r) ? (
+        <p className="recap-card-summary">{r.summary}</p>
+      ) : (
+        <div className="recap-card-ends dim">
+          {r.opening && <p>「{r.opening}」</p>}
+          {r.closing && r.closing !== r.opening && <p>⋯「{r.closing}」</p>}
+        </div>
+      )}
+      {r.glossary.length > 0 && (
+        <div className="rv-terms">
+          {r.glossary.slice(0, 8).map((t, i) => (
+            <span key={i} className="rv-term static" title={t.desc}>
+              {t.name}
+            </span>
+          ))}
+          {r.glossary.length > 8 && <span className="dim">+{r.glossary.length - 8}</span>}
+        </div>
+      )}
+      {summed(r) && (
+        <button className="recap-toggle" onClick={() => setOpen((o) => !o)}>
+          <Icon name={open ? "dropdown" : "expand"} size={12} /> {tr("recap.chapters", { n: r.chapters.length })}
+        </button>
+      )}
+      {open && (
+        <ol className="recap-card-chapters">
+          {r.chapters.map((c, i) => (
+            <li
+              key={i}
+              className={mine ? "draggable" : ""}
+              onPointerDown={(e) => (e.stopPropagation(), mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), item: `${c.from}-${c.to}`, title: c.title } }, c.title))}
+              onClick={() => openRecap(panel, r.id, c.from)}
+              title={c.desc}
+            >
+              <span className="rv-num">{i + 1}</span>
+              <span className="rc-title">{c.title}</span>
+              <span className="dim rc-range">#{c.from}–#{c.to}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {summing && making && (
+        <p className="recap-card-summary">
+          {makingText(making)}
+          {took && <span className="dim"> · {took}</span>}
+        </p>
+      )}
+      <div className="recap-card-actions" onPointerDown={(e) => e.stopPropagation()}>
+        <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
+          {tr("recap.open")}
+        </button>
+        {mine && (summing ? (
+          <>
+            <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
+            {(making?.draft || making?.error) && (
+              <button className="primary" onClick={() => hideRecap(panel, false)}>
+                {tr(making?.draft ? "recap.chip.look" : "recap.chip.open")}
+              </button>
+            )}
+          </>
+        ) : (
+          <SumUp panel={panel} r={r} />
+        ))}
+        {mine && (
+          <button title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => listRecap(panel, r.id, !r.hidden)}>
+            {tr(r.hidden ? "recap.relist" : "recap.unlist")}
+          </button>
+        )}
+        {mine && <DeleteButton panel={panel} r={r} />}
+      </div>
+    </div>
+  );
+}
+
+/** The 產出 drawer's 回顧 tab: this project's recaps, newest first; put away everything so far. */
 export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; query: string }) {
   const recaps = useRecaps(panel, true, ws.recaps?.length ?? 0);
-  const making = useMaking(panel);
-  const [open, setOpen] = useState<number[]>([]);
+  const [showUnlisted, setShowUnlisted] = useState(false);
   const blocked = recapBlocked(ws);
   const upto = lastFinished(ws);
   const q = query.trim().toLowerCase();
-  const list = (recaps ?? [])
-    .filter((r) => !q || [r.title, r.summary, ...r.chapters.map((c) => c.title), ...r.glossary.map((t) => t.name)].some((s) => s.toLowerCase().includes(q)))
+  const found = (recaps ?? [])
+    .filter((r) => !q || [r.title, r.summary, r.opening ?? "", r.closing ?? "", ...r.chapters.map((c) => c.title), ...r.glossary.map((t) => t.name)].some((s) => s.toLowerCase().includes(q)))
     .sort((a, b) => b.end - a.end);
+  const unlisted = found.filter((r) => r.hidden).length;
+  const list = found.filter((r) => showUnlisted || !r.hidden);
   return (
     <div className="recap-pane">
-      {making?.hidden && <MakingCard panel={panel} m={making} />}
       <button className="recap-make-all" disabled={!!blocked || upto === undefined} title={blocked ?? tr("recap.makeAllHint")} onClick={() => askRecap(panel, upto, false)}>
         <Icon name="recap" size={14} /> {tr("recap.makeAll")}
       </button>
       {!recaps ? (
         <p className="dim td-empty">{tr("common.loading")}</p>
-      ) : !list.length ? (
+      ) : !list.length && !unlisted ? (
         <p className="dim td-empty">{tr(q ? "recap.noneFound" : "recap.empty")}</p>
       ) : (
-        list.map((r) => {
-          const mine = r.chat === panel;
-          return (
-            <div key={r.id} className={`recap-card${mine ? " draggable" : ""}`} onPointerDown={(e) => mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), title: r.title } }, r.title)}>
-              <div className="recap-card-head">
-                <Icon name="recap" size={14} />
-                <b>{r.title}</b>
-                {mine && <QuoteButton panel={panel} p={{ ref: { kind: "recap", id: String(r.id), title: r.title } }} />}
-              </div>
-              <div className="dim recap-card-meta">
-                {span(r)} · #{r.from}–#{r.to} · {tr("recap.count", { n: r.count })} · {tr("recap.chapters", { n: r.chapters.length })}
-                {!mine && r.chat_label && ` · ${r.chat_label}`}
-              </div>
-              <p className="recap-card-summary">{r.summary}</p>
-              {r.glossary.length > 0 && (
-                <div className="rv-terms">
-                  {r.glossary.slice(0, 8).map((t, i) => (
-                    <span key={i} className="rv-term static" title={t.desc}>
-                      {t.name}
-                    </span>
-                  ))}
-                  {r.glossary.length > 8 && <span className="dim">+{r.glossary.length - 8}</span>}
-                </div>
-              )}
-              <button className="recap-toggle" onClick={() => setOpen((o) => (o.includes(r.id) ? o.filter((x) => x !== r.id) : [...o, r.id]))}>
-                <Icon name={open.includes(r.id) ? "dropdown" : "expand"} size={12} /> {tr("recap.chapters", { n: r.chapters.length })}
-              </button>
-              {open.includes(r.id) && (
-                <ol className="recap-card-chapters">
-                  {r.chapters.map((c, i) => (
-                    <li
-                      key={i}
-                      className={mine ? "draggable" : ""}
-                      onPointerDown={(e) => (e.stopPropagation(), mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), item: `${c.from}-${c.to}`, title: c.title } }, c.title))}
-                      onClick={() => openRecap(panel, r.id, c.from)}
-                      title={c.desc}
-                    >
-                      <span className="rv-num">{i + 1}</span>
-                      <span className="rc-title">{c.title}</span>
-                      <span className="dim rc-range">#{c.from}–#{c.to}</span>
-                    </li>
-                  ))}
-                </ol>
-              )}
-              <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
-                {tr("recap.open")}
-              </button>
-            </div>
-          );
-        })
+        list.map((r) => <RecapCard key={r.id} panel={panel} r={r} />)
+      )}
+      {unlisted > 0 && (
+        <button className="recap-toggle" onClick={() => setShowUnlisted((v) => !v)}>
+          <Icon name={showUnlisted ? "dropdown" : "expand"} size={12} /> {tr("recap.unlisted", { n: unlisted })}
+        </button>
       )}
     </div>
   );
