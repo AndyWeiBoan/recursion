@@ -135,6 +135,15 @@ export function hideRecap(panel: string, hidden: boolean) {
   changed();
 }
 
+/** Change the draft being looked over (kept here: closing it and coming back keeps the changes). */
+export function editDraft(panel: string, f: (d: RecapDraft) => void) {
+  const now = making.get(panel);
+  if (!now?.draft) return;
+  const d = structuredClone(now.draft);
+  f(d);
+  making.set(panel, { ...now, draft: d });
+  changed();
+}
 export function useMaking(panel: string) {
   return useSyncExternalStore(subscribe, () => making.get(panel));
 }

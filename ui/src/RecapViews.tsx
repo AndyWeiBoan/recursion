@@ -6,7 +6,7 @@ import { useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import { QuoteButton, startRefDrag } from "./refs";
-import { askRecap, cancelRecap, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, restoreRecap, recapName, saveRecap, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
+import { askRecap, cancelRecap, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, restoreRecap, recapName, saveRecap, editDraft, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
 import type { Member, Msg, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
 import { renderMarkdown } from "./WorkspaceView";
@@ -102,15 +102,16 @@ function MakingProgress({ m, count }: { m: Making; count: number }) {
 }
 
 /** In the chat's head, after its agents, while a summary is written in the background: a quiet line of how it goes,
- *  then that the draft is ready (or why not), which opens it; gone once it is saved or dropped. */
+ *  then that the draft is ready (or why not), which opens it on its card; gone once it is saved or dropped. */
 export function RecapStatus({ panel }: { panel: string }) {
   const m = useMaking(panel);
   const took = useElapsed(m && !m.draft && !m.error ? m.since : undefined);
-  if (!m?.hidden) return null;
+  // A draft waits here until it is saved or dropped, opened or not.
+  if (!m || (!m.hidden && !m.draft)) return null;
   const range = `#${m.from}–#${m.to}`;
   if (m.draft || m.error)
     return (
-      <button className={`recap-status ${m.draft ? "ready" : "error"}`} onClick={() => hideRecap(panel, false)}>
+      <button className={`recap-status ${m.draft ? "ready" : "error"}`} onClick={() => (m.draft && openThreads(panel, { filter: "recap", msg: null }), hideRecap(panel, false))}>
         <Icon name="recap" size={13} /> {tr(m.draft ? "recap.notice.ready" : "recap.chip.error")} · <u>{tr(m.draft ? "recap.chip.look" : "recap.chip.open")}</u>
       </button>
     );
@@ -144,98 +145,100 @@ function Ed({ value, onChange, label, className = "" }: { value: string; onChang
   return <textarea ref={ref} rows={1} className={`ed ${className}`} value={value} aria-label={label} spellCheck={false} onChange={(e) => onChange(e.target.value.replace(/\n/g, " "))} />;
 }
 
-export function RecapDialog({ panel }: { panel: string }) {
-  const m = useMaking(panel);
-  const [draft, setDraft] = useState<RecapDraft | null>(null);
-  useEffect(() => setDraft(m?.draft ? structuredClone(m.draft) : null), [m?.draft]);
-  if (!m || m.hidden) return <RecapAsk panel={panel} />;
-  const n = draft ? [...draft.summary.trim()].length : 0;
-  const ok = !!draft && draft.title.trim() !== "" && n > 0 && n <= SUMMARY_MAX && draft.chapters.every((c) => c.title.trim());
-  const edit = (f: (d: RecapDraft) => void) => setDraft((d) => (d ? (f(d), { ...d }) : d));
+/** Whether a draft can be saved as it is. */
+const savable = (d: RecapDraft) => {
+  const n = [...d.summary.trim()].length;
+  return d.title.trim() !== "" && n > 0 && n <= SUMMARY_MAX && d.chapters.every((c) => c.title.trim());
+};
+
+/** The draft, opened on its card: reads as a laid-out recap, any text changed in place (kept while it is closed and
+ *  opened again); the card's buttons under it save or drop it. */
+function DraftForm({ panel, m }: { panel: string; m: Making }) {
+  const d = m.draft!;
+  const n = [...d.summary.trim()].length;
+  const edit = (f: (x: RecapDraft) => void) => editDraft(panel, f);
   return (
-    <div className="modal-scrim">
-      <div className="modal recap-make" role="dialog" aria-modal="true" aria-label={tr("recap.make.title", { from: m.from, to: m.to })}>
-        <button className="modal-x" onClick={() => (draft ? cancelRecap(panel) : tuck(panel))} aria-label={tr(draft ? "common.cancel" : "recap.make.hide")}>
-          <Icon name="close" />
-        </button>
-        <h3>{tr(draft ? "recap.make.draftTitle" : "recap.make.title", { from: m.from, to: m.to })}</h3>
-        {!draft && <p className="dim recap-note">{tr(m.compact ? "recap.make.noteCompact" : "recap.make.note")}</p>}
-        {!draft ? (
-          m.error ? (
-            <div className="recap-wait">
-              <p className="recap-error">{m.error}</p>
-              <div className="recap-actions">
-                <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
-                <button className="primary" onClick={() => summarizeRecap(panel, m.id)}>{tr("recap.make.retry")}</button>
+    <div className="recap-form">
+      <p className="dim recap-draft-by">{tr("recap.make.editHint", { who: m.by ? "@" + m.by : "" })}</p>
+      <Ed className="ed-title" value={d.title} onChange={(v) => edit((x) => (x.title = v))} label={tr("recap.title")} />
+      <div className="recap-draft-summary">
+        <Ed value={d.summary} onChange={(v) => edit((x) => (x.summary = v))} label={tr("recap.summary")} />
+        <span className={n > SUMMARY_MAX ? "recap-over" : "dim"}>{n}/{SUMMARY_MAX}</span>
+      </div>
+      <div className="recap-section">{tr("recap.chapters", { n: d.chapters.length })}</div>
+      <ol className="recap-draft-chapters">
+        {d.chapters.map((c, i) => (
+          <li key={i}>
+            <span className="rv-num">{i + 1}</span>
+            <div>
+              <div className="recap-draft-head">
+                <Ed className="ed-ch" value={c.title} onChange={(v) => edit((x) => (x.chapters[i].title = v))} label={tr("recap.chapterTitle")} />
+                <span className="rc-range dim">#{c.from}–#{c.to}</span>
               </div>
-            </div>
-          ) : (
-            <div className="recap-wait">
-              <Icon name="busy" /> {m.writing?.by ? tr(m.writing.try > 1 ? "recap.make.fixing" : "recap.make.writing", { who: "@" + m.writing.by, n: m.writing.try }) : tr("recap.make.starting")}
-              <div className="recap-actions">
-                <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
-                <button className="primary" onClick={() => tuck(panel)}>{tr("recap.make.hide")}</button>
-              </div>
-            </div>
-          )
-        ) : (
-          <div className="recap-form">
-            <p className="dim recap-draft-by">{tr("recap.make.editHint", { who: m.by ? "@" + m.by : "" })}</p>
-            <Ed className="ed-title" value={draft.title} onChange={(v) => edit((d) => (d.title = v))} label={tr("recap.title")} />
-            <div className="recap-draft-summary">
-              <Ed value={draft.summary} onChange={(v) => edit((d) => (d.summary = v))} label={tr("recap.summary")} />
-              <span className={n > SUMMARY_MAX ? "recap-over" : "dim"}>{n}/{SUMMARY_MAX}</span>
-            </div>
-            <div className="recap-section">{tr("recap.chapters", { n: draft.chapters.length })}</div>
-            <ol className="recap-draft-chapters">
-              {draft.chapters.map((c, i) => (
-                <li key={i}>
-                  <span className="rv-num">{i + 1}</span>
-                  <div>
-                    <div className="recap-draft-head">
-                      <Ed className="ed-ch" value={c.title} onChange={(v) => edit((d) => (d.chapters[i].title = v))} label={tr("recap.chapterTitle")} />
-                      <span className="rc-range dim">#{c.from}–#{c.to}</span>
-                    </div>
-                    <Ed className="ed-desc" value={c.desc} onChange={(v) => edit((d) => (d.chapters[i].desc = v))} label={tr("recap.chapterDesc")} />
-                    {!!c.marks?.length && (
-                      <ul className="recap-draft-marks">
-                        {c.marks.map((mk, j) => (
-                          <li key={j} className={`k-${mk.kind}`}>
-                            <span className="recap-kind">{tr(mk.kind === "decision" ? "recap.decision" : "recap.todo")}</span>
-                            <span>{mk.text}</span>
-                            <button className="recap-x" onClick={() => edit((d) => d.chapters[i].marks!.splice(j, 1))} aria-label={tr("common.remove")}>
-                              <Icon name="close" size={11} />
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ol>
-            {draft.glossary.length > 0 && (
-              <>
-                <div className="recap-section">{tr("recap.glossary", { n: draft.glossary.length })}</div>
-                <ul className="recap-draft-terms">
-                  {draft.glossary.map((t, i) => (
-                    <li key={i}>
-                      <Ed className="ed-term" value={t.name} onChange={(v) => edit((d) => (d.glossary[i].name = v))} label={tr("recap.termName")} />
-                      <Ed className="ed-desc" value={t.desc} onChange={(v) => edit((d) => (d.glossary[i].desc = v))} label={tr("recap.termDesc")} />
-                      <button className="recap-x" onClick={() => edit((d) => d.glossary.splice(i, 1))} aria-label={tr("common.remove")}>
+              <Ed className="ed-desc" value={c.desc} onChange={(v) => edit((x) => (x.chapters[i].desc = v))} label={tr("recap.chapterDesc")} />
+              {!!c.marks?.length && (
+                <ul className="recap-draft-marks">
+                  {c.marks.map((mk, j) => (
+                    <li key={j} className={`k-${mk.kind}`}>
+                      <span className="recap-kind">{tr(mk.kind === "decision" ? "recap.decision" : "recap.todo")}</span>
+                      <span>{mk.text}</span>
+                      <button className="recap-x" onClick={() => edit((x) => x.chapters[i].marks!.splice(j, 1))} aria-label={tr("common.remove")}>
                         <Icon name="close" size={11} />
                       </button>
                     </li>
                   ))}
                 </ul>
-              </>
-            )}
-            <div className="recap-draft-foot">
-              <button className="quiet" onClick={() => cancelRecap(panel)}>{tr("recap.discard")}</button>
-              <span className="dim">{tr(m.compact ? "recap.make.saveNoteCompact" : "recap.make.saveNote")}</span>
-              <button className="primary" disabled={!ok} onClick={() => draft && saveRecap(panel, m.id, draft)} title={tr("recap.make.commitHint")}>
-                {tr("recap.make.commit")}
-              </button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ol>
+      {d.glossary.length > 0 && (
+        <>
+          <div className="recap-section">{tr("recap.glossary", { n: d.glossary.length })}</div>
+          <ul className="recap-draft-terms">
+            {d.glossary.map((t, i) => (
+              <li key={i}>
+                <Ed className="ed-term" value={t.name} onChange={(v) => edit((x) => (x.glossary[i].name = v))} label={tr("recap.termName")} />
+                <Ed className="ed-desc" value={t.desc} onChange={(v) => edit((x) => (x.glossary[i].desc = v))} label={tr("recap.termDesc")} />
+                <button className="recap-x" onClick={() => edit((x) => x.glossary.splice(i, 1))} aria-label={tr("common.remove")}>
+                  <Icon name="close" size={11} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function RecapDialog({ panel }: { panel: string }) {
+  const m = useMaking(panel);
+  // A draft is looked over on its card, not here.
+  if (!m || m.hidden || m.draft) return <RecapAsk panel={panel} />;
+  return (
+    <div className="modal-scrim">
+      <div className="modal recap-make" role="dialog" aria-modal="true" aria-label={tr("recap.make.title", { from: m.from, to: m.to })}>
+        <button className="modal-x" onClick={() => tuck(panel)} aria-label={tr("recap.make.hide")}>
+          <Icon name="close" />
+        </button>
+        <h3>{tr("recap.make.title", { from: m.from, to: m.to })}</h3>
+        <p className="dim recap-note">{tr(m.compact ? "recap.make.noteCompact" : "recap.make.note")}</p>
+        {m.error ? (
+          <div className="recap-wait">
+            <p className="recap-error">{m.error}</p>
+            <div className="recap-actions">
+              <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
+              <button className="primary" onClick={() => summarizeRecap(panel, m.id)}>{tr("recap.make.retry")}</button>
+            </div>
+          </div>
+        ) : (
+          <div className="recap-wait">
+            <Icon name="busy" /> {m.writing?.by ? tr(m.writing.try > 1 ? "recap.make.fixing" : "recap.make.writing", { who: "@" + m.writing.by, n: m.writing.try }) : tr("recap.make.starting")}
+            <div className="recap-actions">
+              <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
+              <button className="primary" onClick={() => tuck(panel)}>{tr("recap.make.hide")}</button>
             </div>
           </div>
         )}
@@ -535,13 +538,27 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
           <MakingProgress m={making} count={r.count} />
         </>
       )}
+      {summing && making?.draft && !making.hidden && (
+        <div className="recap-card-draft" onPointerDown={(e) => e.stopPropagation()}>
+          <DraftForm panel={panel} m={making} />
+        </div>
+      )}
       <div className="recap-card-actions" onPointerDown={(e) => e.stopPropagation()}>
         {mine && (summing ? (
           <>
-            {(making?.draft || making?.error) && (
-              <button className="primary" onClick={() => hideRecap(panel, false)}>
-                {tr(making?.draft ? "recap.chip.look" : "recap.chip.open")}
-              </button>
+            {making?.draft ? (
+              <>
+                <button className="primary" disabled={!savable(making.draft)} title={tr(making.compact ? "recap.make.saveNoteCompact" : "recap.make.saveNote")} onClick={() => saveRecap(panel, making.id, making.draft!)}>
+                  {tr("recap.make.commit")}
+                </button>
+                <button onClick={() => hideRecap(panel, !making.hidden)}>{tr(making.hidden ? "recap.chip.look" : "recap.fold")}</button>
+              </>
+            ) : (
+              making?.error && (
+                <button className="primary" onClick={() => hideRecap(panel, false)}>
+                  {tr("recap.chip.open")}
+                </button>
+              )
             )}
             <button onClick={() => cancelRecap(panel)}>{tr(making?.draft ? "recap.discard" : "common.cancel")}</button>
           </>

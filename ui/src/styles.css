@@ -2006,3 +2006,5 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .recap-draft-foot button.quiet:hover { color: var(--err); background: var(--hover); }
 .recap-draft-foot .primary { margin-top: 0; padding: 6px 16px; }
 .acct-recap { margin-top: 2px; }
+.recap-card-draft { margin: 6px -12px 0; padding: 10px 12px 0; border-top: 1px solid var(--line); }
+.recap-card-draft .recap-draft-terms { grid-template-columns: minmax(70px, 120px) 1fr auto; }

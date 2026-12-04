@@ -1111,6 +1111,7 @@
   "recap.unlist": "從清單移除",
   "recap.unlistHint": "卡片不顯示；原文還在，agent 照樣讀得到，之後可以放回來",
   "recap.relist": "放回清單",
+  "recap.fold": "收起草稿",
   "recap.discard": "捨棄草稿",
   "recap.restore": "還原到聊天",
   "recap.restoreHint": "把這段訊息放回聊天，卡片會拿掉（總結也一起拿掉）",
