@@ -229,8 +229,9 @@ enum In {
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
-    /// recap with no summary yet (#55); with `compact` every agent compacts its own conversation too.
-    RecapClear { panel: String, #[serde(default)] upto: Option<u64>, #[serde(default)] compact: bool },
+    /// recap with no summary yet (#55); with `summarize` one is written for it right away, with
+    /// `compact` every agent compacts its own conversation too.
+    RecapClear { panel: String, #[serde(default)] upto: Option<u64>, #[serde(default)] summarize: bool, #[serde(default)] compact: bool },
     /// Have a recap summed up by an agent (`writer`, or one picked), in the background.
     RecapSummarize { panel: String, id: u64, #[serde(default)] writer: Option<String> },
     /// Save the human's final draft as a recap's summary.
@@ -1117,14 +1118,14 @@ impl App {
                 self.hub.compact(&panel, &member, cwd).await?;
                 changed = false;
             }
-            RecapClear { panel, upto, compact } => {
+            RecapClear { panel, upto, summarize, compact } => {
                 let (project, label, cwd) = {
                     let st = self.state.lock().unwrap();
                     let s = st.session_of_panel(&panel).ok_or("panel not found")?;
                     let label = s.windows.iter().find(|w| w.panel_ids().iter().any(|p| *p == panel)).map(|w| w.name.clone()).unwrap_or_default();
                     (s.id.clone(), label, st.panel_cwd(&panel).unwrap_or_default())
                 };
-                self.hub.recap_clear(&panel, &project, &label, upto, compact, cwd).await?;
+                self.hub.recap_clear(&panel, &project, &label, upto, summarize, compact, cwd).await?;
                 changed = false;
             }
             RecapSummarize { panel, id, writer } => {

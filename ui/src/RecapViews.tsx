@@ -29,10 +29,13 @@ export function recapBlocked(ws: Workspace | null): string | null {
 /** The last message a recap can end at: finished, and after the last recap. */
 export const lastFinished = (ws: Workspace | null) => [...(ws?.messages ?? [])].reverse().find((m) => !m.streaming)?.seq;
 
-/** "Put away #a–#b?" with OK and Cancel, no scrim: on OK it is done at once, its card in the Recaps tab (summed up later, if asked). */
+/** "Put away #a–#b?" with OK and Cancel, no scrim: on OK it is done at once, its card in the Recaps tab, summed up
+ *  right away if asked; then whether every agent compacts too. */
 function RecapAsk({ panel }: { panel: string }) {
   const a = useAsking(panel);
   const ws = useWorkspace(panel);
+  const [compact, setCompact] = useState(false);
+  useEffect(() => setCompact(false), [a]);
   if (!a || !ws) return null;
   const to = a.upto ?? lastFinished(ws);
   const from = ws.messages[0]?.seq;
@@ -40,12 +43,17 @@ function RecapAsk({ panel }: { panel: string }) {
   const n = ws.messages.filter((m) => m.seq >= from && m.seq <= to).length;
   const ok = () => {
     unask(panel);
-    clearChat(panel, to, a.compact);
+    clearChat(panel, to, a.summarize, a.summarize && compact);
     openThreads(panel, { filter: "recap", msg: null });
   };
   return (
     <div className="recap-ask" role="alertdialog" aria-label={tr("recap.ask", { from, to, n })} onKeyDown={(e) => e.key === "Escape" && unask(panel)}>
-      <p>{tr(a.compact ? "recap.askCompact" : "recap.ask", { from, to, n })}</p>
+      <p>{tr(a.summarize ? "recap.askSum" : "recap.ask", { from, to, n })}</p>
+      {a.summarize && (
+        <label className="recap-ask-check">
+          <input type="checkbox" checked={compact} onChange={(e) => setCompact(e.target.checked)} /> {tr("recap.askCompact")}
+        </label>
+      )}
       <div className="recap-actions">
         <button onClick={() => unask(panel)}>{tr("common.cancel")}</button>
         <button className="primary" autoFocus onClick={ok}>

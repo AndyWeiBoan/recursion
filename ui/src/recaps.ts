@@ -73,10 +73,10 @@ export function onRecapEvent(m: { t: string; panel: string; [k: string]: unknown
   return true;
 }
 
-/** A recap asked for and not yet confirmed: up to which message (undefined: all so far), and with every agent or not. */
-const asking = new Map<string, { upto?: number; compact: boolean }>();
-export function askRecap(panel: string, upto: number | undefined, compact: boolean) {
-  asking.set(panel, { upto, compact });
+/** A recap asked for and not yet confirmed: up to which message (undefined: all so far), and summed up right away or not. */
+const asking = new Map<string, { upto?: number; summarize: boolean }>();
+export function askRecap(panel: string, upto: number | undefined, summarize: boolean) {
+  asking.set(panel, { upto, summarize });
   changed();
 }
 export function unask(panel: string) {
@@ -87,9 +87,10 @@ export function useAsking(panel: string) {
   return useSyncExternalStore(subscribe, () => asking.get(panel));
 }
 
-/** Put the chat away up to message `upto` (everything so far without one), at once: a recap with no summary yet. */
-export function clearChat(panel: string, upto: number | undefined, compact: boolean) {
-  send({ t: "recap_clear", panel, upto, compact });
+/** Put the chat away up to message `upto` (everything so far without one), at once: a recap with no summary yet,
+ *  or one being summed up (`summarize`); with `compact` every agent compacts its own conversation too. */
+export function clearChat(panel: string, upto: number | undefined, summarize: boolean, compact: boolean) {
+  send({ t: "recap_clear", panel, upto, summarize, compact });
 }
 /** Have recap `id` summed up by an agent, in the background; the draft comes back to look over. */
 export function summarizeRecap(panel: string, id: number) {

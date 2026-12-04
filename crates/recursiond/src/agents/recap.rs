@@ -76,7 +76,7 @@ impl Hub {
     /// Put the chat away up to message `upto` (everything so far without one), at once: its
     /// messages go to a recap with no summary yet, and leave the chat. With `compact`, every
     /// agent then compacts its own conversation too.
-    pub async fn recap_clear(self: &Arc<Self>, panel: &str, project: &str, label: &str, upto: Option<u64>, compact: bool, cwd: String) -> Result<RecapRef, String> {
+    pub async fn recap_clear(self: &Arc<Self>, panel: &str, project: &str, label: &str, upto: Option<u64>, summarize: bool, compact: bool, cwd: String) -> Result<RecapRef, String> {
         self.recap_quiet(panel)?;
         if self.making(panel, |p| p.is_some()) {
             return Err(tr!("recap.err.summing"));
@@ -106,6 +106,12 @@ impl Hub {
         recaps::append(&recap)?;
         self.emit(self.snapshot(panel));
         self.emit(json!({ "t": "recap_changed", "panel": panel }));
+        // Put away and summed up in one go: the writer starts on it now, while the agents compact.
+        if summarize {
+            if let Err(e) = self.recap_summarize(panel, id, None, cwd.clone()) {
+                tracing::warn!(panel, error = e, "summarize after recap");
+            }
+        }
         if compact {
             let ids: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.cli_session_id.is_some()).map(|m| m.id.clone()).collect());
             for m in ids {
@@ -537,8 +543,8 @@ mod tests {
         chat(&hub, &panel, 12);
 
         // At once, no summary: out of the chat, into the files, on the list.
-        assert!(hub.recap_clear(&panel, &project, "主聊天", Some(99), false, "/tmp".into()).await.is_err(), "not a message");
-        let r = hub.recap_clear(&panel, &project, "主聊天", Some(8), false, "/tmp".into()).await.unwrap();
+        assert!(hub.recap_clear(&panel, &project, "主聊天", Some(99), false, false, "/tmp".into()).await.is_err(), "not a message");
+        let r = hub.recap_clear(&panel, &project, "主聊天", Some(8), false, false, "/tmp".into()).await.unwrap();
         assert_eq!((r.from, r.to, r.title.as_str()), (1, 8, ""));
         assert_eq!(hub.with_ws(&panel, |ws| ws.messages.iter().map(|m| m.seq).collect::<Vec<_>>()), vec![9, 10, 11, 12]);
         let x = recaps::index(&project).remove(0);
@@ -600,7 +606,7 @@ mod tests {
         hub.recap_hide(&panel, 1, false).unwrap();
 
         // The next one starts where this one ended.
-        let r2 = hub.recap_clear(&panel, &project, "主聊天", None, false, "/tmp".into()).await.unwrap();
+        let r2 = hub.recap_clear(&panel, &project, "主聊天", None, false, false, "/tmp".into()).await.unwrap();
         assert_eq!((r2.id, r2.from, r2.to), (2, 9, 12));
 
         // Gone for good: files, index line; links and chat_read know it was deleted.
@@ -621,7 +627,7 @@ mod tests {
         let panel = crate::model::new_id();
         let project = crate::model::new_id();
         chat(&hub, &panel, 6);
-        hub.recap_clear(&panel, &project, "", Some(4), false, "/tmp".into()).await.unwrap();
+        hub.recap_clear(&panel, &project, "", Some(4), false, false, "/tmp".into()).await.unwrap();
 
         // The chat was saved without the messages but the index line never written: written on the way back.
         std::fs::remove_file(recaps::dir(&project).join("index.jsonl")).unwrap();

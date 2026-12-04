@@ -1273,8 +1273,8 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
           <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuHint")} onClick={act(() => askRecap(panel, m.seq, false))}>
             <Icon name="recap" size={14} /> {tr("recap.menu")}
           </button>
-          <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuCompactHint")} onClick={act(() => askRecap(panel, m.seq, true))}>
-            <Icon name="recap" size={14} /> {tr("recap.menuCompact")}
+          <button role="menuitem" disabled={!!blocked} title={blocked ?? tr("recap.menuSumHint")} onClick={act(() => askRecap(panel, m.seq, true))}>
+            <Icon name="recap" size={14} /> {tr("recap.menuSum")}
           </button>
         </>
       )}
