@@ -113,6 +113,14 @@ export function startRefDrag(e: React.PointerEvent, panel: string, p: Payload, l
   let ghost: HTMLDivElement | null = null;
   let restore: (() => void) | null = null;
   let over: HTMLElement | null = null;
+  // Held still while dragging: the lists it started in. The press began a text selection, and WebKit keeps scrolling
+  // its list toward the pointer once it is out of it, even with the selection cleared.
+  const held: [HTMLElement, number, number][] = [];
+  for (let el = (e.target as HTMLElement).parentElement; el; el = el.parentElement) {
+    const o = getComputedStyle(el).overflowY + getComputedStyle(el).overflowX;
+    if (/auto|scroll/.test(o)) held.push([el, el.scrollTop, el.scrollLeft]);
+  }
+  const hold = () => held.forEach(([el, top, left]) => ((el.scrollTop = top), (el.scrollLeft = left)));
   const mark = (el: HTMLElement | null) => {
     if (el === over) return;
     over?.classList.remove("ref-over", "ref-wrong");
@@ -129,6 +137,8 @@ export function startRefDrag(e: React.PointerEvent, panel: string, p: Payload, l
       document.body.classList.add("ref-dragging");
       restore = overlay(); // native browser panels would draw over it
       window.getSelection()?.removeAllRanges();
+      hold();
+      window.addEventListener("scroll", hold, true);
     }
     ghost.style.translate = `${ev.clientX + 12}px ${ev.clientY + 10}px`;
     mark(box(ev.clientX, ev.clientY));
@@ -137,6 +147,7 @@ export function startRefDrag(e: React.PointerEvent, panel: string, p: Payload, l
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", end);
     window.removeEventListener("pointercancel", end);
+    window.removeEventListener("scroll", hold, true);
     if (!ghost) return;
     ghost.remove();
     restore?.();
