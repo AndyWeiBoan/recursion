@@ -1113,7 +1113,6 @@
   "recap.relist": "放回清單",
   "recap.restore": "還原到聊天",
   "recap.restoreHint": "把這段訊息放回聊天，卡片會拿掉（總結也一起拿掉）",
-  "recap.more": "更多",
   "recap.delete": "永久刪除",
   "recap.deleteHint": "連原文一起刪掉，不能復原",
   "recap.deleteSure": "確定刪除？",

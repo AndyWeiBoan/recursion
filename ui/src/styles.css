@@ -1879,11 +1879,14 @@ body.page-hidden .brand { animation: none !important; }
 .recap-card.making { border-style: dashed; }
 .recap-card.making.ready { border-style: solid; border-color: var(--or); }
 /* One row: the main thing to do as a button, reading as a link, taking off and deleting small at the end. */
-.recap-card-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.recap-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin-top: 8px; }
 .recap-card-actions .recap-open { margin: 0; border-color: transparent; color: var(--dim); }
 .recap-card-actions .recap-open:hover { color: var(--fg); background: var(--hover); }
-.recap-card-dots { border: 0; padding: 2px 4px; border-radius: 5px; color: var(--dim); display: inline-flex; }
-.recap-card-dots:hover { color: var(--fg); background: var(--hover); }
+.recap-card-actions button.quiet { border-color: transparent; color: var(--dim); padding: 4px 8px; }
+.recap-card-actions button.quiet:hover:not(:disabled) { color: var(--fg); background: var(--hover); }
+.recap-card-actions button.quiet:disabled { opacity: .4; cursor: default; }
+.recap-card-actions button.quiet.danger { color: var(--dim); }
+.recap-card-actions button.quiet.danger:hover, .recap-card-actions button.quiet.danger.sure { color: var(--err); }
 .recap-card-actions button.danger { color: var(--err-soft); border-color: color-mix(in srgb, var(--err) 47%, transparent); }
 .recap-card.unlisted { opacity: .6; }
 .recap-badge { font-size: 11px; padding: 0 6px; margin-left: 6px; border-radius: 4px; color: var(--dim); border: 1px solid var(--line); white-space: nowrap; }

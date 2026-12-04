@@ -10,7 +10,6 @@ import { askRecap, cancelRecap, clearChat, closeRecap, deleteRecap, hideRecap, l
 import type { Member, Msg, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
 import { renderMarkdown } from "./WorkspaceView";
-import { FloatMenu } from "./SessionTree";
 
 const day = (ts: number) => new Date(ts).toLocaleDateString([], { month: "numeric", day: "numeric" });
 const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -388,36 +387,30 @@ function SumUp({ panel, r }: { panel: string; r: Recap }) {
   );
 }
 
-/** A card's ⋯: read its messages, put it back into the chat (only the latest: the chat goes on from it), take it off
- *  the list (or back on), or delete it for good, asked once more in place. */
-function CardMenu({ panel, r }: { panel: string; r: Recap }) {
+/** A card's buttons after 總結, all in sight: read its messages, put it back into the chat (only the latest: the chat
+ *  goes on from it), take it off the list (or back on), or delete it for good, asked once more in place. */
+function CardButtons({ panel, r }: { panel: string; r: Recap }) {
   const ws = useWorkspace(panel);
   const latest = [...(ws?.recaps ?? [])].reverse().find((x) => !x.deleted)?.id === r.id;
   const making = useMaking(panel);
-  const btn = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
   const [sure, setSure] = useState(false);
-  const close = () => (setOpen(false), setSure(false));
+  useEffect(() => {
+    if (!sure) return;
+    const t = setTimeout(() => setSure(false), 4000);
+    return () => clearTimeout(t);
+  }, [sure]);
   return (
     <>
-      <button ref={btn} className="recap-card-dots" aria-label={tr("recap.more")} onClick={() => (setOpen((v) => !v), setSure(false))}>
-        <Icon name="more" size={14} />
+      <button className="quiet" onClick={() => openRecap(panel, r.id)}>{tr(summed(r) ? "recap.open" : "recap.openRaw")}</button>
+      <button className="quiet" disabled={!latest || making?.id === r.id} title={tr(latest ? "recap.restoreHint" : "recap.err.notLast")} onClick={() => restoreRecap(panel, r.id)}>
+        {tr("recap.restore")}
       </button>
-      {open && (
-        <FloatMenu anchor={btn.current} onClose={close}>
-          <button onClick={() => (close(), openRecap(panel, r.id))}>{tr(summed(r) ? "recap.open" : "recap.openRaw")}</button>
-          <button disabled={!latest || making?.id === r.id} title={tr(latest ? "recap.restoreHint" : "recap.err.notLast")} onClick={() => (close(), restoreRecap(panel, r.id))}>
-            {tr("recap.restore")}
-          </button>
-          <button title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => (close(), listRecap(panel, r.id, !r.hidden))}>
-            {tr(r.hidden ? "recap.relist" : "recap.unlist")}
-          </button>
-          <div className="menu-sep" />
-          <button className="danger" title={tr("recap.deleteHint")} onClick={() => (sure ? (close(), deleteRecap(panel, r.id)) : setSure(true))}>
-            {tr(sure ? "recap.deleteSure" : "recap.delete")}
-          </button>
-        </FloatMenu>
-      )}
+      <button className="quiet" title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => listRecap(panel, r.id, !r.hidden)}>
+        {tr(r.hidden ? "recap.relist" : "recap.unlist")}
+      </button>
+      <button className={`quiet danger${sure ? " sure" : ""}`} title={tr("recap.deleteHint")} onClick={() => (sure ? deleteRecap(panel, r.id) : setSure(true))}>
+        {tr(sure ? "recap.deleteSure" : "recap.delete")}
+      </button>
     </>
   );
 }
@@ -505,7 +498,7 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
           <SumUp panel={panel} r={r} />
         ))}
         {mine ? (
-          <CardMenu panel={panel} r={r} />
+          <CardButtons panel={panel} r={r} />
         ) : (
           <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
             {tr(summed(r) ? "recap.open" : "recap.openRaw")}
