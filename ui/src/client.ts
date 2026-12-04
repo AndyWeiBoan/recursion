@@ -220,6 +220,7 @@ export async function connect() {
         case "recap_index":
         case "recap_messages":
         case "recap_found":
+        case "recap_changed":
           onRecapEvent(m);
           break;
         case "ws_skills":

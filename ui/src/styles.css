@@ -1878,7 +1878,12 @@ body.page-hidden .brand { animation: none !important; }
 .recap-bar.error { color: var(--err); }
 .recap-card.making { border-style: dashed; }
 .recap-card.making.ready { border-style: solid; border-color: var(--or); }
-.recap-card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.recap-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.recap-card-actions .recap-open { margin-right: auto; }
+.recap-card-more { display: flex; width: 100%; justify-content: flex-end; gap: 2px; }
+.recap-card-actions .recap-card-more button { border: 0; padding: 2px 6px; font-size: 11.5px; color: var(--dim); }
+.recap-card-actions .recap-card-more button:hover { color: var(--fg); }
+.recap-card-actions .recap-card-more button.danger { color: var(--err); }
 .recap-card-actions button.danger { color: var(--err-soft); border-color: color-mix(in srgb, var(--err) 47%, transparent); }
 .recap-card.unlisted { opacity: .6; }
 .recap-badge { font-size: 11px; padding: 0 6px; border-radius: 4px; color: var(--dim); border: 1px solid var(--line); white-space: nowrap; }
@@ -1903,13 +1908,14 @@ body.page-hidden .brand { animation: none !important; }
 .recap-chapters-edit, .recap-terms-edit { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .recap-chapters-edit li { display: grid; grid-template-columns: 92px 1fr; gap: 4px 8px; align-items: center; }
 .recap-chapters-edit .recap-desc, .recap-chapters-edit .recap-marks { grid-column: 2; }
+.recap-chapters-edit textarea.recap-desc { resize: vertical; line-height: 1.5; }
 .recap-range { font: 11.5px var(--mono); }
 .recap-terms-edit li { display: grid; grid-template-columns: 160px 1fr auto auto; gap: 6px; align-items: center; font-size: 12px; }
 .recap-x { color: var(--dim); padding: 4px; border-radius: 6px; }
 .recap-x:hover { background: var(--sel); color: var(--fg); }
-.recap-marks { display: flex; flex-wrap: wrap; gap: 4px; }
-.recap-mark { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 1px 8px; border-radius: 99px; background: var(--or-soft); color: var(--fg); border: 0; }
-.recap-mark.todo { background: var(--ok-soft); }
+.recap-marks { display: flex; flex-direction: column; gap: 2px; }
+.recap-mark { display: flex; align-items: baseline; gap: 6px; font-size: 12px; line-height: 1.45; color: var(--fg); }
+.recap-mark.todo .rv-kind { color: var(--or); }
 .recap-mark button { color: var(--dim); display: inline-flex; }
 .modal.recap-view { width: min(1100px, 100%); height: min(760px, calc(100vh - 32px)); padding: 0; overflow: hidden; }
 .rv-cols { display: grid; grid-template-columns: minmax(240px, 340px) 1fr; height: 100%; }

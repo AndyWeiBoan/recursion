@@ -1188,6 +1188,7 @@
   "recap.none": "No messages",
   "recap.makeAll": "Put away everything so far",
   "recap.makeAllHint": "Put everything after the last recap into one (at once, nothing spent)",
+  "recap.openRaw": "Read the messages",
   "recap.open": "Chapters and messages",
   "common.remove": "Remove",
   "recap.chat": "Put the chat away",

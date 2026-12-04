@@ -147,12 +147,12 @@ export function RecapDialog({ panel }: { panel: string }) {
                 <li key={i}>
                   <span className="recap-range dim">#{c.from}–#{c.to}</span>
                   <input value={c.title} onChange={(e) => edit((d) => (d.chapters[i].title = e.target.value))} aria-label={tr("recap.chapterTitle")} />
-                  <input className="recap-desc" value={c.desc} onChange={(e) => edit((d) => (d.chapters[i].desc = e.target.value))} aria-label={tr("recap.chapterDesc")} />
+                  <textarea className="recap-desc" rows={2} value={c.desc} onChange={(e) => edit((d) => (d.chapters[i].desc = e.target.value))} aria-label={tr("recap.chapterDesc")} />
                   {!!c.marks?.length && (
                     <span className="recap-marks">
                       {c.marks.map((mk, j) => (
                         <span key={j} className={`recap-mark ${mk.kind}`}>
-                          {tr(mk.kind === "decision" ? "recap.decision" : "recap.todo")} {mk.text}
+                          <span className="rv-kind">{tr(mk.kind === "decision" ? "recap.decision" : "recap.todo")}</span> <span>{mk.text}</span>
                           <button onClick={() => edit((d) => d.chapters[i].marks!.splice(j, 1))} aria-label={tr("common.remove")}>
                             <Icon name="close" size={11} />
                           </button>
@@ -465,7 +465,7 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
       )}
       <div className="recap-card-actions" onPointerDown={(e) => e.stopPropagation()}>
         <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
-          {tr("recap.open")}
+          {tr(summed(r) ? "recap.open" : "recap.openRaw")}
         </button>
         {mine && (summing ? (
           <>
@@ -480,11 +480,13 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
           <SumUp panel={panel} r={r} />
         ))}
         {mine && (
-          <button title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => listRecap(panel, r.id, !r.hidden)}>
-            {tr(r.hidden ? "recap.relist" : "recap.unlist")}
-          </button>
+          <span className="recap-card-more">
+            <button title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => listRecap(panel, r.id, !r.hidden)}>
+              {tr(r.hidden ? "recap.relist" : "recap.unlist")}
+            </button>
+            <DeleteButton panel={panel} r={r} />
+          </span>
         )}
-        {mine && <DeleteButton panel={panel} r={r} />}
       </div>
     </div>
   );

@@ -1170,6 +1170,7 @@
   "recap.none": "沒有訊息",
   "recap.makeAll": "壓縮到目前為止",
   "recap.makeAllHint": "把上一段回顧之後到最新一則收進回顧（馬上完成，不花錢）",
+  "recap.openRaw": "看原文",
   "recap.open": "看章節和原文",
   "common.remove": "移除",
   "recap.chat": "壓縮聊天",
