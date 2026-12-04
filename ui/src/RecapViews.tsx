@@ -519,7 +519,7 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
       </div>
       <div className="recap-card-body">
         {summed(r) ? (
-          <p className="recap-card-summary">{r.summary}</p>
+          <p className="recap-card-summary" title={r.summary}>{r.summary}</p>
         ) : (
           <div className="recap-card-ends dim">
             {r.opening && <p>「{r.opening}」</p>}
