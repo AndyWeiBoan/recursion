@@ -306,7 +306,6 @@
   "outputs.pickDone": "Done",
   "outputs.pickQuote": "Quote {n}",
   "outputs.pickRemove": "Take {n} off the list",
-  "outputs.pickRemoveSome": "Pictures and files attached to messages can't be taken off the list",
   "outputs.remove": "Remove from the list (stays in the chat)",
   "outputs.removeNamed": "Remove {name} from the list",
   "doc.untitled": "Untitled document",

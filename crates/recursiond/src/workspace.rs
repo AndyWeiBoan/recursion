@@ -384,6 +384,10 @@ pub struct Workspace {
     /// chat's agents read it (and the viewer show it). Absolute, canonical paths.
     #[serde(default)]
     pub grants: Vec<String>,
+    /// Pictures and files attached to messages, taken off the 產出 list (`<message id>/<path>`):
+    /// the messages keep them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_removed: Vec<String>,
     #[serde(default)]
     pub next_poll: u64,
     /// The chat's todo lists, kept by the human and the agents alike.

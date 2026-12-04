@@ -295,7 +295,6 @@
   "outputs.pickDone": "完成",
   "outputs.pickQuote": "引用 {n} 項",
   "outputs.pickRemove": "從清單移除 {n} 項",
-  "outputs.pickRemoveSome": "附在訊息上的圖片和檔案不能從清單移除",
   "outputs.remove": "從清單移除（對話裡還在）",
   "outputs.removeNamed": "從清單移除{name}",
   "doc.untitled": "未命名文件",

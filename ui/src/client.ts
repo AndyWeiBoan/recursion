@@ -127,6 +127,9 @@ export async function connect() {
             return { ...w, polls: i >= 0 ? list.map((x, k) => (k === i ? m.poll : x)) : [...list, m.poll] };
           });
           break;
+        case "ws_files_removed":
+          wsUpdate(m.panel, (w) => ({ ...w, files_removed: m.removed }));
+          break;
         case "ws_todos":
           wsUpdate(m.panel, (w) => ({ ...w, todo_lists: m.lists }));
           break;

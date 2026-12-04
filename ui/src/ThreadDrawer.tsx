@@ -191,9 +191,9 @@ function payloadOf(it: Item): Payload | null {
   return { ref: { kind: it.a.kind, id: it.a.id, title: it.a.title || tr("doc.untitled") } };
 }
 
-/** The id 從清單移除 takes; pictures and files attached to messages belong to the messages. */
+/** The id 從清單移除 takes. A picture or file attached to a message stays in the message. */
 function removeId(it: Item) {
-  return it.kind === "thread" ? it.t.id : it.kind === "poll" ? it.p.id : "path" in it ? null : it.a.id;
+  return it.kind === "thread" ? it.t.id : it.kind === "poll" ? it.p.id : "path" in it ? `file:${it.msg}/${it.path}` : it.a.id;
 }
 
 /** `#n` → poll number, `@x` → nobody (polls have no author), else fuzzy over 投票, question, options. */
@@ -224,8 +224,10 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
   const artifacts = useMemo(() => (ws.artifacts ?? []).filter((a) => !a.removed && a.kind !== "page"), [ws.artifacts]);
   const polls = useMemo(() => (ws.polls ?? []).filter((p) => !p.removed), [ws.polls]);
   // Pictures and other files the human attached to messages in this chat.
-  const images = useMemo(() => ws.messages.flatMap((m) => (m.from === "you" ? (m.files ?? []).filter(isImagePath).map((path) => ({ path, msg: m.id, at: m.ts })) : [])), [ws.messages]);
-  const attached = useMemo(() => ws.messages.flatMap((m) => (m.from === "you" ? (m.files ?? []).filter((f) => !isImagePath(f)).map((path) => ({ path, msg: m.id, at: m.ts })) : [])), [ws.messages]);
+  const gone = useMemo(() => new Set(ws.files_removed ?? []), [ws.files_removed]);
+  const attachedOf = (image: boolean) => ws.messages.flatMap((m) => (m.from === "you" ? (m.files ?? []).filter((f) => isImagePath(f) === image && !gone.has(`${m.id}/${f}`)).map((path) => ({ path, msg: m.id, at: m.ts })) : []));
+  const images = useMemo(() => attachedOf(true), [ws.messages, gone]);
+  const attached = useMemo(() => attachedOf(false), [ws.messages, gone]);
   const anchor = ui.msg ? ws.messages.find((m) => m.id === ui.msg) : undefined;
   // A message's 💬 badge asks for its threads only. Pictures are among the Docs now.
   const filter = anchor ? "thread" : ui.filter === "image" ? "doc" : ui.filter;
@@ -460,7 +462,6 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
           </button>
           <button
             disabled={!removable.length}
-            title={removable.length < pickedShown.length ? tr("outputs.pickRemoveSome") : undefined}
             onClick={() => (removable.forEach((id) => send({ t: "output_remove", panel, id })), endPicking())}
           >
             {tr("outputs.pickRemove", { n: removable.length })}
@@ -624,6 +625,7 @@ function ImageRow({ panel, path, msg, at, file, selected }: { panel: string; pat
       <button className="td-goto" onClick={() => showInChat(msg, panel)} title={tr("outputs.findMessage")} aria-label={tr("outputs.findMessage")}>
         <Icon name="open" />
       </button>
+      <RemoveButton panel={panel} id={`file:${msg}/${path}`} name={name} />
       {menu && (
         <RowMenu
           at={menu}
@@ -635,6 +637,7 @@ function ImageRow({ panel, path, msg, at, file, selected }: { panel: string; pat
           copy={() => void copyPreview(panel, "", item)}
           save={() => void savePreview(panel, "", item)}
           quote={file ? undefined : () => addToChat(panel, { image: path })}
+          remove={() => send({ t: "output_remove", panel, id: `file:${msg}/${path}` })}
         />
       )}
     </div>

@@ -489,6 +489,8 @@ export interface Workspace {
   messages: Msg[];
   threads?: Thread[];
   polls?: Poll[];
+  /** Pictures and files attached to messages, taken off the 產出 list (`<message id>/<path>`). */
+  files_removed?: string[];
   todo_lists?: TodoList[];
   /** Documents and pages the agents made for this chat. */
   artifacts?: Artifact[];
