@@ -145,6 +145,9 @@ function Ed({ value, onChange, label, className = "" }: { value: string; onChang
   return <textarea ref={ref} rows={1} className={`ed ${className}`} value={value} aria-label={label} spellCheck={false} onChange={(e) => onChange(e.target.value.replace(/\n/g, " "))} />;
 }
 
+/** Chapters of a draft drawn at a time. */
+const CHAPTERS_AT_ONCE = 4;
+
 /** Whether a draft can be saved as it is. */
 const savable = (d: RecapDraft) => {
   const n = [...d.summary.trim()].length;
@@ -157,6 +160,17 @@ function DraftForm({ panel, m }: { panel: string; m: Making }) {
   const d = m.draft!;
   const n = [...d.summary.trim()].length;
   const edit = (f: (x: RecapDraft) => void) => editDraft(panel, f);
+  // A long draft is drawn a few chapters at a time, more as it is scrolled to its end; its terms after the last.
+  const [upto, setUpto] = useState(CHAPTERS_AT_ONCE);
+  const more = useRef<HTMLDivElement>(null);
+  const all = upto >= d.chapters.length;
+  useEffect(() => {
+    const el = more.current;
+    if (!el || all) return;
+    const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setUpto((n) => n + CHAPTERS_AT_ONCE), { root: el.closest(".recap-card-draft"), rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [all, upto]);
   return (
     <div className="recap-form">
       <p className="dim recap-draft-by">{tr("recap.make.editHint", { who: m.by ? "@" + m.by : "" })}</p>
@@ -167,7 +181,7 @@ function DraftForm({ panel, m }: { panel: string; m: Making }) {
       </div>
       <div className="recap-section">{tr("recap.chapters", { n: d.chapters.length })}</div>
       <ol className="recap-draft-chapters">
-        {d.chapters.map((c, i) => (
+        {d.chapters.slice(0, upto).map((c, i) => (
           <li key={i}>
             <span className="rv-num">{i + 1}</span>
             <div>
@@ -193,7 +207,8 @@ function DraftForm({ panel, m }: { panel: string; m: Making }) {
           </li>
         ))}
       </ol>
-      {d.glossary.length > 0 && (
+      {!all && <div ref={more} className="dim recap-more">{tr("common.loading")}</div>}
+      {all && d.glossary.length > 0 && (
         <>
           <div className="recap-section">{tr("recap.glossary", { n: d.glossary.length })}</div>
           <ul className="recap-draft-terms">
@@ -475,9 +490,21 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
   const name = recapName(r);
   const summing = making?.id === r.id && mine;
   const took = useElapsed(summing && !making?.draft && !making?.error ? making?.since : undefined);
+  // Opened like a folder: its draft while there is one, else its chapters.
+  const drafting = summing && !!making?.draft;
+  const expandable = drafting || summed(r);
+  const expanded = drafting ? !making!.hidden : open;
+  const toggle = () => (drafting ? hideRecap(panel, !making!.hidden) : setOpen((o) => !o));
   return (
     <div className={`recap-card${mine ? " draggable" : ""}${r.hidden ? " unlisted" : ""}`} onPointerDown={(e) => mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), title: name } }, name)}>
-      <div className="recap-card-head">
+      <div className={`recap-card-head${expandable ? " foldable" : ""}`} onClick={(e) => expandable && !(e.target as HTMLElement).closest("button:not(.recap-fold)") && toggle()}>
+        {expandable ? (
+          <button className="recap-fold" aria-expanded={expanded} aria-label={tr(expanded ? "recap.fold" : "recap.unfold")}>
+            <Icon name={expanded ? "dropdown" : "expand"} size={12} />
+          </button>
+        ) : (
+          <span className="recap-fold-space" />
+        )}
         <Icon name={summing && !making?.draft && !making?.error ? "busy" : "recap"} size={14} />
         <b>{name}</b>
         {mine && <QuoteButton panel={panel} p={{ ref: { kind: "recap", id: String(r.id), title: name } }} />}
@@ -507,12 +534,7 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
           {r.glossary.length > 8 && <span className="dim">+{r.glossary.length - 8}</span>}
         </div>
       )}
-      {summed(r) && (
-        <button className="recap-toggle" onClick={() => setOpen((o) => !o)}>
-          <Icon name={open ? "dropdown" : "expand"} size={12} /> {tr("recap.chapters", { n: r.chapters.length })}
-        </button>
-      )}
-      {open && (
+      {open && !drafting && (
         <ol className="recap-card-chapters">
           {r.chapters.map((c, i) => (
             <li
@@ -551,7 +573,6 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
                 <button className="primary" disabled={!savable(making.draft)} title={tr(making.compact ? "recap.make.saveNoteCompact" : "recap.make.saveNote")} onClick={() => saveRecap(panel, making.id, making.draft!)}>
                   {tr("recap.make.commit")}
                 </button>
-                <button onClick={() => hideRecap(panel, !making.hidden)}>{tr(making.hidden ? "recap.chip.look" : "recap.fold")}</button>
               </>
             ) : (
               making?.error && (
