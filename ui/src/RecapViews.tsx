@@ -514,7 +514,7 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
         ) : (
           <span className="recap-fold" />
         )}
-        <b>{name}</b>
+        <b title={name}>{name}</b>
         {mine && <QuoteButton panel={panel} p={{ ref: { kind: "recap", id: String(r.id), title: name } }} />}
       </div>
       <div className="recap-card-body">

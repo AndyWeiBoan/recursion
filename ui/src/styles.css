@@ -2016,7 +2016,7 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 /* A recap card: the head folds it; body and foot line up with the title, past the fold (12px + 6px gap). */
 .recap-card { gap: 0; padding: 10px 12px 0; }
 .recap-card-head { align-items: flex-start; gap: 6px; }
-.recap-card-head b { font-size: 13.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.recap-card-head b { flex: 1; min-width: 0; font-size: 13.5px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .recap-card-head .recap-fold { width: 12px; height: 19px; flex: none; display: inline-flex; align-items: center; padding: 0; color: var(--dim); }
 .recap-card-body { padding-left: 18px; display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
 .recap-card-body .recap-card-summary { margin: 0; font-size: 13px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
