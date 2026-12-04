@@ -22,7 +22,7 @@ import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
 import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
-import { askRecap, openRecap, recapOf } from "./recaps";
+import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
@@ -275,6 +275,7 @@ function DocSubmission({ via, panel }: { via: DocVia; panel: string }) {
 // The same empty list each time, so the memoized log sees nothing changed.
 const NO_THREADS: Thread[] = [];
 const NO_POLLS: Poll[] = [];
+const NO_RECAPS: RecapRef[] = [];
 
 export function WorkspaceView({ panel, focused }: { panel: string; focused: boolean }) {
   const ws = useWorkspace(panel);
@@ -321,7 +322,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
           </div>
         ) : (
           <div className="ws-main">
-            <Transcript panel={panel} messages={ws.messages} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} />
+            <Transcript panel={panel} messages={ws.messages} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} />
           </div>
         )}
         <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
@@ -897,6 +898,7 @@ const Transcript = memo(function Transcript({
   threads,
   polls,
   waiting,
+  recaps,
 }: {
   panel: string;
   messages: Msg[];
@@ -905,7 +907,32 @@ const Transcript = memo(function Transcript({
   threads: Thread[];
   polls: Poll[];
   waiting?: Round["waiting"];
+  recaps: RecapRef[];
 }) {
+  // Where each stretch put away was: a line before the first message after it (or at the end).
+  const putAway = useMemo(() => {
+    const at = new Map<number, RecapRef[]>();
+    for (const r of recaps) {
+      const i = messages.findIndex((m) => m.seq > r.to);
+      const k = i < 0 ? messages.length : i;
+      at.set(k, [...(at.get(k) ?? []), r]);
+    }
+    return at;
+  }, [recaps, messages]);
+  const notes = (i: number) =>
+    (putAway.get(i) ?? []).map((r) => (
+      <div key={`recap-${r.id}`} className="m-sys recap-note">
+        {r.deleted ? (
+          tr("recap.noteDeleted", { from: r.from, to: r.to })
+        ) : (
+          <>
+            {tr(r.title && !/^#\d+–#\d+$/.test(r.title) ? "recap.noteTitled" : "recap.note", { from: r.from, to: r.to, n: r.to - r.from + 1, title: r.title })}
+            {" · "}
+            <button onClick={() => openRecap(panel, r.id)}>{tr("recap.noteOpen")}</button>
+          </>
+        )}
+      </div>
+    ));
   const queued = useMemo(() => new Set((waiting ?? []).flatMap((w) => w.msgs)), [waiting]);
   const cut = useRewinding(panel);
   const pollById = useMemo(() => new Map(polls.map((p) => [p.id, p])), [polls]);
@@ -1156,9 +1183,10 @@ const Transcript = memo(function Transcript({
         const i = from + k;
         if (inTurn.has(m.id)) return null;
         // Rewinding: this message and everything after it fade (see .rewind-cut).
-        if (m.id === cut) return [<div key="rewind-cut" className="rewind-cut">{tr("rewind.cut")}</div>, view(m, i)];
-        return view(m, i);
+        if (m.id === cut) return [...notes(i), <div key="rewind-cut" className="rewind-cut">{tr("rewind.cut")}</div>, view(m, i)];
+        return [...notes(i), view(m, i)];
       })}
+      {notes(messages.length)}
       {pick &&
         createPortal(
           <div
