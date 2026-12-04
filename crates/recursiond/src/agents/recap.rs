@@ -392,6 +392,30 @@ impl Hub {
         Ok(())
     }
 
+    /// Put recap `id` back into the chat, messages and all, and drop the card. Only the latest one
+    /// still kept: the chat goes on from it, so restoring an earlier one would leave a hole.
+    pub fn recap_restore(&self, panel: &str, id: u64) -> Result<(), String> {
+        let r = self.recap_ref(panel, id)?;
+        if self.with_ws(panel, |ws| ws.recaps.iter().rev().find(|x| !x.deleted).map(|x| x.id)) != Some(id) {
+            return Err(tr!("recap.err.notLast"));
+        }
+        if self.making(panel, |p| p.as_ref().is_some_and(|p| p.id == id)) {
+            return Err(tr!("recap.err.summing"));
+        }
+        let msgs = recaps::messages(&r.project, id)?;
+        self.with_ws(panel, |ws| {
+            let have: std::collections::HashSet<u64> = ws.messages.iter().map(|m| m.seq).collect();
+            ws.messages.extend(msgs.iter().filter(|m| !have.contains(&m.seq)).cloned());
+            ws.messages.sort_by_key(|m| m.seq);
+            ws.recaps.retain(|x| x.id != id);
+            ws.save(panel);
+        });
+        recaps::remove(&r.project, id)?;
+        self.emit(self.snapshot(panel));
+        self.emit(json!({ "t": "recap_changed", "panel": panel }));
+        Ok(())
+    }
+
     /// The `recap_write` MCP tool: an agent hands in (or rewrites) the draft of the summary being written.
     pub fn recap_tool(&self, panel: &str, member: &str, args: &Value) -> Result<String, String> {
         let (from, to, _) = self.recap_pending(panel).ok_or_else(|| tr!("recap.err.none"))?;
@@ -663,5 +687,21 @@ mod tests {
         assert!(parse_draft("no json here").is_err());
         let p = write_prompt("chat1", 3, 9, &["Starlark".into()], "#3 human: hi");
         assert!(p.contains("#3–#9") && p.contains("chat1:N") && p.contains("Starlark") && p.contains("#3 human: hi"));
+    }
+
+    #[tokio::test]
+    async fn only_the_latest_recap_goes_back_into_the_chat() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let project = crate::model::new_id();
+        chat(&hub, &panel, 10);
+        let a = hub.recap_clear(&panel, &project, "", Some(4), false, false, "/tmp".into()).await.unwrap();
+        let b = hub.recap_clear(&panel, &project, "", Some(8), false, false, "/tmp".into()).await.unwrap();
+        assert!(hub.recap_restore(&panel, a.id).is_err(), "a later one is still put away");
+        hub.recap_restore(&panel, b.id).unwrap();
+        hub.recap_restore(&panel, a.id).unwrap();
+        assert_eq!(hub.with_ws(&panel, |ws| ws.messages.iter().map(|m| m.seq).collect::<Vec<_>>()), (1..=10).collect::<Vec<_>>());
+        assert!(hub.with_ws(&panel, |ws| ws.recaps.is_empty()));
+        assert!(recaps::index(&project).is_empty());
     }
 }

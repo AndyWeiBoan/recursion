@@ -6,7 +6,7 @@ import { useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import { QuoteButton, startRefDrag } from "./refs";
-import { askRecap, cancelRecap, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, recapName, saveRecap, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
+import { askRecap, cancelRecap, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, restoreRecap, recapName, saveRecap, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
 import type { Member, Msg, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
 import { renderMarkdown } from "./WorkspaceView";
@@ -388,8 +388,12 @@ function SumUp({ panel, r }: { panel: string; r: Recap }) {
   );
 }
 
-/** A card's ⋯: take it off the list (or back on), or delete it for good, asked once more in place. */
+/** A card's ⋯: read its messages, put it back into the chat (only the latest: the chat goes on from it), take it off
+ *  the list (or back on), or delete it for good, asked once more in place. */
 function CardMenu({ panel, r }: { panel: string; r: Recap }) {
+  const ws = useWorkspace(panel);
+  const latest = [...(ws?.recaps ?? [])].reverse().find((x) => !x.deleted)?.id === r.id;
+  const making = useMaking(panel);
   const btn = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [sure, setSure] = useState(false);
@@ -401,6 +405,10 @@ function CardMenu({ panel, r }: { panel: string; r: Recap }) {
       </button>
       {open && (
         <FloatMenu anchor={btn.current} onClose={close}>
+          <button onClick={() => (close(), openRecap(panel, r.id))}>{tr(summed(r) ? "recap.open" : "recap.openRaw")}</button>
+          <button disabled={!latest || making?.id === r.id} title={tr(latest ? "recap.restoreHint" : "recap.err.notLast")} onClick={() => (close(), restoreRecap(panel, r.id))}>
+            {tr("recap.restore")}
+          </button>
           <button title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => (close(), listRecap(panel, r.id, !r.hidden))}>
             {tr(r.hidden ? "recap.relist" : "recap.unlist")}
           </button>
@@ -429,7 +437,6 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
         <Icon name={summing && !making?.draft && !making?.error ? "busy" : "recap"} size={14} />
         <b>{name}</b>
         {mine && <QuoteButton panel={panel} p={{ ref: { kind: "recap", id: String(r.id), title: name } }} />}
-        {mine && <span onPointerDown={(e) => e.stopPropagation()}><CardMenu panel={panel} r={r} /></span>}
       </div>
       <div className="dim recap-card-meta">
         {span(r)} · {summed(r) && `#${r.from}–#${r.to} · `}
@@ -497,9 +504,13 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
         ) : (
           <SumUp panel={panel} r={r} />
         ))}
-        <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
-          {tr(summed(r) ? "recap.open" : "recap.openRaw")}
-        </button>
+        {mine ? (
+          <CardMenu panel={panel} r={r} />
+        ) : (
+          <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
+            {tr(summed(r) ? "recap.open" : "recap.openRaw")}
+          </button>
+        )}
       </div>
     </div>
   );

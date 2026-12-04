@@ -240,6 +240,8 @@ enum In {
     RecapHide { panel: String, id: u64, hidden: bool },
     /// Delete a recap for good, messages and all.
     RecapDelete { panel: String, id: u64 },
+    /// Put the latest recap back into the chat and drop its card.
+    RecapRestore { panel: String, id: u64 },
     RecapCancel { panel: String },
     /// The recaps of this chat's project, oldest first (Materials, the read-only view).
     RecapIndex { panel: String },
@@ -1143,6 +1145,10 @@ impl App {
             }
             RecapDelete { panel, id } => {
                 self.hub.recap_delete(&panel, id)?;
+                changed = false;
+            }
+            RecapRestore { panel, id } => {
+                self.hub.recap_restore(&panel, id)?;
                 changed = false;
             }
             RecapCancel { panel } => {

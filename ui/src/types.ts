@@ -191,6 +191,7 @@ export type Cmd =
   | { t: "recap_save"; panel: string; id: number; draft: import("./recaps").RecapDraft }
   | { t: "recap_hide"; panel: string; id: number; hidden: boolean }
   | { t: "recap_delete"; panel: string; id: number }
+  | { t: "recap_restore"; panel: string; id: number }
   | { t: "recap_cancel"; panel: string }
   | { t: "recap_index"; panel: string }
   | { t: "recap_messages"; panel: string; id: number }

@@ -104,6 +104,11 @@ export function saveRecap(panel: string, id: number, draft: RecapDraft) {
 export function listRecap(panel: string, id: number, hidden: boolean) {
   send({ t: "recap_hide", panel, id, hidden });
 }
+/** Put the latest recap back into the chat; its card goes. */
+export function restoreRecap(panel: string, id: number) {
+  messages.delete(`${panel}/${id}`);
+  send({ t: "recap_restore", panel, id });
+}
 /** Delete a recap for good, messages and all. */
 export function deleteRecap(panel: string, id: number) {
   messages.delete(`${panel}/${id}`);
