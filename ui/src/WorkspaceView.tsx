@@ -874,7 +874,7 @@ const excerpt = (text: string) => text.replace(/[#>*_`|\-]+/g, " ").replace(/\s+
 
 type CtxMenu = { x: number; y: number; msg: Msg; threadable: boolean; quote: string };
 
-/** How many of a chat's latest messages are drawn, and drawn more at a time scrolling up. */
+/** How many of a chat's latest blocks (a message, or an agent's whole turn) are drawn, and drawn more at a time scrolling up. */
 const SHOWN = 60;
 
 function Transcript({
@@ -960,14 +960,21 @@ function Transcript({
     while (j > 0 && inTurn.has(messages[j]?.id)) j--;
     return j;
   };
-  const from = start === null ? align(messages.length - SHOWN) : align(start);
+  // SHOWN counts what is drawn, not messages: one agent turn can fold dozens of tool calls into one
+  // block, and 60 messages of that could be shorter than the view.
+  const back = (i: number, n: number) => {
+    let j = Math.min(i, messages.length);
+    for (let c = 0; j > 0 && c < n; ) if (!inTurn.has(messages[--j].id)) c++;
+    return align(j);
+  };
+  const from = start === null ? back(messages.length, SHOWN) : align(start);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const earlier = () => {
     const el = box.current;
     if (!el || from === 0 || anchor.current) return;
     anchor.current = { height: el.scrollHeight, top: el.scrollTop };
     stick.current = false;
-    setStart(align(from - SHOWN));
+    setStart(back(from, SHOWN));
   };
   // What was drawn above pushes the view down by its height: take it back (WebKit doesn't).
   useLayoutEffect(() => {
@@ -1091,7 +1098,10 @@ function Transcript({
           if (bottom && start !== null) setStart(null);
           else if (!bottom && start === null) setStart(from);
         }
-        if (el.scrollTop < 400) earlier();
+        // Not at the bottom: there, following the end draws only the latest again, and if those are
+        // shorter than 400px above the view, drawing earlier ones and dropping them would take turns
+        // without end, the log flickering between the two.
+        if (el.scrollTop < 400 && !bottom) earlier();
         setPick(null);
         setMenu(null);
       }}
