@@ -5,7 +5,7 @@ import { RecapPane } from "./RecapViews";
 import { t as tr } from "./i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { send, useSnapshot } from "./client";
+import { send, useSelect, useSnapshot } from "./client";
 import { copyText } from "./clipboard";
 import { overlay } from "./browsers";
 import { closeThreads, drawerOpen, openThreads, setThreadSearch, setThreadView, toggleZoom, unzoom, useZoomed, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
@@ -792,8 +792,8 @@ function usePreviewOpen(panel: string, id: string) {
 
 /** The session a chat is in, for its docs. */
 function useSessionOf(panel: string) {
-  const { state } = useSnapshot();
-  return (state && state.sessions.find((s) => chatsOf(s, state).some((c) => c.panel === panel))?.id) ?? "";
+  // Only the id: a row doesn't redraw with every change elsewhere in the app (an agent typing).
+  return useSelect(({ state }) => (state && state.sessions.find((s) => chatsOf(s, state).some((c) => c.panel === panel))?.id) ?? "");
 }
 
 /** A row's right-click menu: what its buttons do, and more. Absent ones aren't there. */

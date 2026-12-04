@@ -269,6 +269,8 @@ enum In {
     WsSkills { panel: String },
     /// One project file's content, for the viewer.
     FileGet { panel: String, path: String },
+    /// A picture made small for a list's thumbnail (`px` on its longer side): answers `file_thumb`.
+    FileThumb { panel: String, path: String, px: u32 },
     /// Show a project file next to a panel.
     FileOpen { panel: String, path: String },
     /// A file in a new window (tab) of its own.
@@ -975,7 +977,7 @@ impl App {
                 self.doc_action(&session, &doc, &action, &data).await?;
                 changed = false;
             }
-            BrowserHost | ModelsList { .. } => changed = false, // handled per connection in `client`
+            BrowserHost | ModelsList { .. } | FileThumb { .. } => changed = false, // handled per connection in `client`
             BrowseResult { id, ok, result, error } => {
                 let r = if ok { Ok(result.unwrap_or_default()) } else { Err(error.unwrap_or_else(|| "browser error".into())) };
                 self.browser.resolve(id, r);
@@ -1462,6 +1464,15 @@ async fn client(socket: WebSocket, app: Arc<App>) {
                     };
                     let reply = serde_json::to_string(&Out::Models { kind, models, error }).unwrap();
                     let _ = out_tx.send(reply);
+                });
+                None
+            }
+            Ok(In::FileThumb { panel, path, px }) => {
+                // Decoding a big picture takes a while: the socket goes on meanwhile.
+                let (file, out_tx) = (app.usable_file(&panel, &path), out_tx.clone());
+                tokio::spawn(async move {
+                    let thumb = tokio::task::spawn_blocking(move || files::thumb(file, px.clamp(16, 512))).await.ok().flatten();
+                    let _ = out_tx.send(serde_json::json!({ "t": "file_thumb", "panel": panel, "path": path, "thumb": thumb }).to_string());
                 });
                 None
             }
