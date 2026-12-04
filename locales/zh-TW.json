@@ -671,6 +671,7 @@
   "setup.loginHint": "照著下面的指示登入，通常會打開瀏覽器。",
   "setup.loginDone": "登入成功 ✓ {email}",
   "setup.finish": "完成",
+  "acct.sameAs": "與「{name}」是同一個帳號，用量是同一份",
   "acct.newAccount": "新帳號",
   "acct.remove": "移除",
   "acct.removeKeepsLogin": "只從 Recursion 移除，這台電腦上的登入不受影響",

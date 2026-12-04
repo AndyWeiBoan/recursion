@@ -688,6 +688,7 @@
   "setup.loginHint": "Follow the steps below; it usually opens your browser.",
   "setup.loginDone": "Logged in ✓ {email}",
   "setup.finish": "Done",
+  "acct.sameAs": "Same login as “{name}”: the same usage, not more",
   "acct.newAccount": "New account",
   "acct.remove": "Remove",
   "acct.removeKeepsLogin": "Removes it from Recursion only; the login on this computer stays",
