@@ -15,7 +15,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::broadcast;
 
 mod chat;
-mod recap;
+pub mod recap;
 mod codex;
 mod info;
 mod models;

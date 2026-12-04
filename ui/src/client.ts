@@ -215,6 +215,7 @@ export async function connect() {
           break;
         case "recap_pending":
         case "recap_writing":
+        case "recap_progress":
         case "recap_draft":
         case "recap_error":
         case "recap_index":

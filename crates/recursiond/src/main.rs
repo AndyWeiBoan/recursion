@@ -252,6 +252,8 @@ enum In {
     /// The human's language; `None` follows the system.
     SetLang { lang: Option<String> },
     SetTheme { theme: Option<String> },
+    /// The model recaps are summed up on (`None`: the default, Sonnet).
+    SetRecapModel { model: Option<String> },
     WsRemoveAgent { panel: String, member: String },
     /// Every agent out of the chat at once; they can come back together from the closed list.
     WsRemoveAllAgents { panel: String },
@@ -1179,6 +1181,11 @@ impl App {
                 i18n::set_lang(lang.as_deref());
                 self.state.lock().unwrap().lang = lang;
             }
+            SetRecapModel { model } => {
+                let model = model.filter(|m| agents::recap::WRITER_MODELS.contains(&m.as_str()));
+                agents::recap::set_writer_model(model.as_deref());
+                self.state.lock().unwrap().recap_model = model;
+            }
             SetTheme { theme } => {
                 // A theme's id or a family ("fam:<id>"), as the UI names them (themes.ts).
                 self.state.lock().unwrap().theme = theme.filter(|t| !t.is_empty() && t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ':'));
@@ -1476,6 +1483,7 @@ fn load_state() -> State {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     i18n::set_lang(st.lang.as_deref());
+    agents::recap::set_writer_model(st.recap_model.as_deref());
     // Home is always there, first: older states get it too.
     let had = st.active_session.is_some();
     let cwd = dirs::home_dir().unwrap_or_default().to_string_lossy().to_string();

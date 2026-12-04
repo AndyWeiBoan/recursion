@@ -1,5 +1,6 @@
 // Settings window (⌘, / Ctrl+,): pages on the left, the page on the right.
 import { useState, useSyncExternalStore } from "react";
+import { setRecapModel } from "./recaps";
 import { AccountsPane } from "./Accounts";
 import { isMac, send, useDaemonInfo, useSnapshot } from "./client";
 import { languages, pick, t } from "./i18n";
@@ -171,6 +172,20 @@ function General() {
         <span className="field-hint">{t("settings.languageHint")}</span>
       </label>
       <ThemePick />
+      <label className="field">
+        <span className="field-label">{t("settings.recapModel")}</span>
+        <div className="select-wrap">
+          <select value={state?.recap_model ?? ""} onChange={(e) => setRecapModel(e.target.value || null)}>
+            <option value="">{t("settings.recapSonnet")}</option>
+            <option value="opus">Opus</option>
+            <option value="haiku">Haiku</option>
+          </select>
+          <span className="chev" aria-hidden="true">
+            <Icon name="dropdown" size={14} />
+          </span>
+        </div>
+        <span className="field-hint">{t("settings.recapModelHint")}</span>
+      </label>
       <div className="field">
         <span className="field-label">{t("settings.terminal")}</span>
         <div className="seg" role="radiogroup" aria-label={t("settings.terminal")}>

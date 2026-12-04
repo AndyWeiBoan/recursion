@@ -14,7 +14,19 @@ use std::sync::Arc;
 /// Tries a writer gets to hand in a draft that fits, told what to fix after each.
 const WRITE_TRIES: usize = 3;
 /// The model a Claude writer runs on, whatever the agent's own: the draft is a read and a summary.
+/// Settings can pick another (`set_writer_model`).
 const WRITER_MODEL: &str = "sonnet";
+static WRITER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+/// The models a writer may be set to run on.
+pub const WRITER_MODELS: [&str; 3] = ["sonnet", "opus", "haiku"];
+
+/// The human's pick of the writer's model (`None`: WRITER_MODEL).
+pub fn set_writer_model(model: Option<&str>) {
+    *WRITER.write().unwrap() = model.filter(|m| WRITER_MODELS.contains(m)).map(str::to_string);
+}
+fn writer_model() -> String {
+    WRITER.read().unwrap().clone().unwrap_or_else(|| WRITER_MODEL.into())
+}
 /// The most of one message the writer is handed; the rest is cut.
 const SAID_MAX: usize = 800;
 /// The most of one side-thread message the writer is handed.
@@ -239,8 +251,13 @@ impl Hub {
         let writer = self.recap_pending(panel).and_then(|(_, _, w)| w);
         let mut m = writer.and_then(|w| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == w).cloned())).ok_or_else(|| tr!("recap.err.noWriter"))?;
         if m.kind == AgentKind::Claude {
-            m.model = Some(WRITER_MODEL.into());
+            m.model = Some(writer_model());
         }
+        // Shown while it writes: Sonnet, Opus, Haiku, or a Codex writer's own.
+        let model = match m.kind {
+            AgentKind::Claude => { let x = writer_model(); x[..1].to_uppercase() + &x[1..] }
+            AgentKind::Codex => m.model.clone().unwrap_or_else(|| "Codex".into()),
+        };
         let msgs = recaps::messages(&r.project, r.id)?;
         let transcript = self.with_ws(panel, |ws| {
             let names = ws.names();
@@ -269,12 +286,26 @@ impl Hub {
                     p.tries = tryn as u32;
                 }
             });
-            self.emit(json!({ "t": "recap_writing", "panel": panel, "id": r.id, "by": m.alias, "try": tryn }));
+            self.making(panel, |p| {
+                if let Some(p) = p.as_mut().filter(|p| p.id == r.id) {
+                    p.model = Some(model.clone());
+                }
+            });
+            self.emit(json!({ "t": "recap_writing", "panel": panel, "id": r.id, "by": m.alias, "try": tryn, "model": model }));
+            // How far the answer has come, a few times a second at most.
+            let said = std::sync::Mutex::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
+            let progress = |n: usize| {
+                let mut at = said.lock().unwrap();
+                if at.elapsed() >= std::time::Duration::from_millis(300) {
+                    *at = std::time::Instant::now();
+                    self.emit(json!({ "t": "recap_progress", "panel": panel, "id": r.id, "chars": n }));
+                }
+            };
             // A new conversation, not a fork of the writer's: its own memory would be read again at full price.
             let start = fork.as_deref().map_or(Start::Fresh, Start::Resume);
             let turn = async {
                 match m.kind {
-                    AgentKind::Claude => super::threads::claude_turn(&env, &self.accounts, &m, start, &dir, &ask).await,
+                    AgentKind::Claude => super::threads::claude_turn(&env, &self.accounts, &m, start, &dir, &ask, Some(&progress)).await,
                     AgentKind::Codex => super::threads::codex_turn(&env, &self.accounts, &m, start, &dir, &ask).await,
                 }
             };
@@ -322,7 +353,7 @@ impl Hub {
         } else if let Some(e) = &p.error {
             self.emit(json!({ "t": "recap_error", "panel": panel, "id": p.id, "error": e }));
         } else if p.tries > 0 {
-            self.emit(json!({ "t": "recap_writing", "panel": panel, "id": p.id, "by": by, "try": p.tries }));
+            self.emit(json!({ "t": "recap_writing", "panel": panel, "id": p.id, "by": by, "try": p.tries, "model": p.model }));
         }
     }
 

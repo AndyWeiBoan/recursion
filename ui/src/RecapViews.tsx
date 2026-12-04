@@ -82,7 +82,23 @@ function makingText(m: Making) {
   if (m.draft) return tr("recap.chip.ready", { from: m.from, to: m.to });
   if (m.error) return tr("recap.chip.error");
   if (!m.writing) return tr("recap.make.starting");
-  return tr(m.writing.try > 1 ? "recap.make.fixing" : "recap.make.writing", { who: "@" + m.writing.by, n: m.writing.try });
+  const who = m.writing.model ?? "@" + m.writing.by;
+  if (m.writing.try > 1) return tr("recap.make.fixing", { who, n: m.writing.try });
+  return m.writing.chars ? tr("recap.make.writing", { who, n: m.writing.chars.toLocaleString() }) : tr("recap.make.reading", { who, n: (m.to - m.from + 1).toLocaleString() });
+}
+
+/** How far the draft has come: a sweep while the writer reads, then what it has written against
+ *  about what a draft of this many messages comes to (a guess; it stops short until it is in). */
+function MakingProgress({ m, count }: { m: Making; count: number }) {
+  if (m.draft || m.error) return null;
+  const chars = m.writing?.chars ?? 0;
+  const expect = Math.min(10000, Math.max(2500, 1500 + count * 2.5));
+  const done = m.writing && m.writing.try > 1 ? 0 : Math.min(0.95, chars / expect);
+  return (
+    <div className={`recap-progress${done ? "" : " sweep"}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={done ? Math.round(done * 100) : undefined}>
+      <span style={done ? { width: `${done * 100}%` } : undefined} />
+    </div>
+  );
 }
 
 /** Over the chat while the draft is written in the background: a line that opens its card. */
@@ -479,10 +495,13 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
         </ol>
       )}
       {summing && making && (
-        <p className="recap-card-summary">
-          {makingText(making)}
-          {took && <span className="dim"> · {took}</span>}
-        </p>
+        <>
+          <p className="recap-card-summary" title={making.writing ? tr("recap.make.account", { who: "@" + making.writing.by }) : undefined}>
+            {makingText(making)}
+            {took && <span className="dim"> · {took}</span>}
+          </p>
+          <MakingProgress m={making} count={r.count} />
+        </>
       )}
       <div className="recap-card-actions" onPointerDown={(e) => e.stopPropagation()}>
         {mine && (summing ? (

@@ -89,6 +89,8 @@ export interface State {
   lang?: string | null;
   /** The color theme (themes.ts); absent: Recursion's own, following the system. */
   theme?: string | null;
+  /** The model recaps are summed up on; absent: Sonnet. */
+  recap_model?: string | null;
   /** Sessions and chats the human closed, newest last; they can be opened again. */
   closed?: Closed[];
 }
@@ -192,6 +194,7 @@ export type Cmd =
   | { t: "recap_hide"; panel: string; id: number; hidden: boolean }
   | { t: "recap_delete"; panel: string; id: number }
   | { t: "recap_restore"; panel: string; id: number }
+  | { t: "set_recap_model"; model: string | null }
   | { t: "recap_cancel"; panel: string }
   | { t: "recap_index"; panel: string }
   | { t: "recap_messages"; panel: string; id: number }

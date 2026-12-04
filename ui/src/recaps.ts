@@ -23,7 +23,7 @@ export const summed = (r: Recap) => r.chapters.length > 0;
 export const recapName = (r: { title: string; from: number; to: number }) => r.title || `#${r.from}–#${r.to}`;
 
 /** The summary being written in a chat: its recap and range, then who is writing it, then its draft (or why not). */
-export type Making = { id: number; from: number; to: number; compact: boolean; since?: number; writing?: { by: string; try: number }; draft?: RecapDraft; by?: string; error?: string; hidden?: boolean };
+export type Making = { id: number; from: number; to: number; compact: boolean; since?: number; writing?: { by: string; try: number; model?: string; chars?: number }; draft?: RecapDraft; by?: string; error?: string; hidden?: boolean };
 
 const making = new Map<string, Making>();
 const lists = new Map<string, Recap[]>();
@@ -48,7 +48,11 @@ export function onRecapEvent(m: { t: string; panel: string; [k: string]: unknown
       send({ t: "recap_index", panel: m.panel });
       return true;
     case "recap_writing":
-      if (now) making.set(m.panel, { ...now, writing: { by: m.by as string, try: m.try as number }, error: undefined });
+      if (now) making.set(m.panel, { ...now, writing: { by: m.by as string, try: m.try as number, model: m.model as string | undefined }, error: undefined });
+      break;
+    case "recap_progress":
+      // How much of the draft has come in so far, as it is written.
+      if (now?.writing && now.id === m.id) making.set(m.panel, { ...now, writing: { ...now.writing, chars: m.chars as number } });
       break;
     case "recap_draft":
       making.set(m.panel, { ...(now ?? { id: m.id as number, from: m.from as number, to: m.to as number, compact: false }), draft: m.draft as RecapDraft, by: m.by as string, writing: undefined, error: undefined });
@@ -110,6 +114,10 @@ export function restoreRecap(panel: string, id: number) {
   send({ t: "recap_restore", panel, id });
 }
 /** Delete a recap for good, messages and all. */
+/** The model recaps are summed up on (null: the default, Sonnet). */
+export function setRecapModel(model: string | null) {
+  send({ t: "set_recap_model", model });
+}
 export function deleteRecap(panel: string, id: number) {
   messages.delete(`${panel}/${id}`);
   send({ t: "recap_delete", panel, id });

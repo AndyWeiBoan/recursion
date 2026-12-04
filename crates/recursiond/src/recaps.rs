@@ -76,6 +76,9 @@ pub struct Making {
     /// The member asked to write the draft.
     #[serde(default)]
     pub writer: Option<String>,
+    /// The model it writes on, as shown ("Sonnet").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// Every agent compacts its own conversation afterwards.
     #[serde(default)]
     pub compact: bool,

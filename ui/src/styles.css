@@ -1969,3 +1969,9 @@ body.page-hidden .brand { animation: none !important; }
 .recap-open:hover { text-decoration: underline; }
 @media (max-width: 720px) { .rv-cols { grid-template-columns: 1fr; grid-template-rows: minmax(0, 42%) minmax(0, 1fr); } .rv-index { border-right: 0; border-bottom: 1px solid var(--line-mid); } }
 .recap-ask-check { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12.5px; color: var(--dim); cursor: pointer; }
+.recap-progress { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin: 2px 0 4px; }
+.recap-progress > span { display: block; height: 100%; border-radius: 2px; background: var(--or); transition: width .3s ease; }
+.recap-progress.sweep > span { width: 30%; animation: recap-sweep 1.4s ease-in-out infinite; }
+@keyframes recap-sweep { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+body.page-hidden .recap-progress.sweep > span { animation: none; }
+.recap-card-actions button.quiet.danger { border-color: transparent; }

@@ -174,7 +174,7 @@ impl Hub {
                 let dir = if std::path::Path::new(&cwd).is_dir() { cwd.clone() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
                 let run = async {
                     match m.kind {
-                        AgentKind::Claude => claude_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt).await,
+                        AgentKind::Claude => claude_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt, None).await,
                         AgentKind::Codex => codex_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt).await,
                     }
                 };
@@ -244,11 +244,17 @@ impl<'a> Start<'a> {
     }
 }
 
-pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, start: Start<'_>, dir: &str, prompt: &str) -> Result<(String, String), String> {
+/// `progress`, if given, is told how much of the answer has come in so far (in characters), as it streams.
+pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, start: Start<'_>, dir: &str, prompt: &str, progress: Option<&(dyn Fn(usize) + Send + Sync)>) -> Result<(String, String), String> {
     let bin = env.claude.clone().ok_or_else(|| tr!("err.noCli", cli = "claude"))?;
     let mut cmd = Command::new(bin);
     cmd.env(crate::guides::CLAUDE_DISABLE.0, crate::guides::CLAUDE_DISABLE.1);
-    cmd.args(["-p", "--output-format", "json", "--permission-mode", "default", "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit"]);
+    cmd.args(["-p", "--permission-mode", "default", "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit"]);
+    if progress.is_some() {
+        cmd.args(["--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+    } else {
+        cmd.args(["--output-format", "json"]);
+    }
     match start {
         Start::Resume(sid) => {
             cmd.args(["--resume", sid]);
@@ -271,11 +277,34 @@ pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Acco
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(prompt.as_bytes()).await.map_err(|e| e.to_string())?;
     drop(stdin);
-    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| {
-        let err = String::from_utf8_lossy(&out.stderr);
-        format!("claude returned no result{}", if err.trim().is_empty() { String::new() } else { format!(": {}", err.trim().chars().take(400).collect::<String>()) })
-    })?;
+    let v: Value = if let Some(progress) = progress {
+        // Streamed: the answer's text as it is written, then the same result line as `json` gives.
+        let mut err = child.stderr.take().unwrap();
+        let errs = tokio::spawn(async move {
+            let mut b = Vec::new();
+            let _ = tokio::io::AsyncReadExt::read_to_end(&mut err, &mut b).await;
+            b
+        });
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let (mut got, mut result) = (0usize, None);
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(e) = serde_json::from_str::<Value>(&line) else { continue };
+            match e["type"].as_str() {
+                Some("stream_event") if e["event"]["delta"]["type"] == "text_delta" => {
+                    got += e["event"]["delta"]["text"].as_str().map_or(0, |t| t.chars().count());
+                    progress(got);
+                }
+                Some("result") => result = Some(e),
+                _ => {}
+            }
+        }
+        let _ = child.wait().await;
+        let errs = errs.await.unwrap_or_default();
+        result.ok_or_else(|| no_result(&errs))?
+    } else {
+        let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+        serde_json::from_slice(&out.stdout).map_err(|_| no_result(&out.stderr))?
+    };
     let text = v["result"].as_str().unwrap_or("").to_string();
     if v["is_error"].as_bool().unwrap_or(false) {
         return Err(if text.is_empty() { "claude reported an error".into() } else { text });
@@ -283,6 +312,11 @@ pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Acco
     let sid = v["session_id"].as_str().ok_or("claude returned no session id")?.to_string();
     tracing::info!(alias = m.alias, cost_usd = %v["total_cost_usd"], duration_ms = %v["duration_ms"], usage = %v["usage"], "claude fork turn");
     Ok((text, sid))
+}
+
+fn no_result(stderr: &[u8]) -> String {
+    let err = String::from_utf8_lossy(stderr);
+    format!("claude returned no result{}", if err.trim().is_empty() { String::new() } else { format!(": {}", err.trim().chars().take(400).collect::<String>()) })
 }
 
 /// One Codex reply in the fork, through a short-lived app-server. Returns (text, thread id).
