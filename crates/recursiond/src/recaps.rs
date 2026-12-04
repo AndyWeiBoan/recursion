@@ -262,6 +262,13 @@ pub fn settle_marks(d: &mut Draft) {
     }
 }
 
+/// Whether one part of a draft written in parts fits its messages `from`–`to`: its chapters and
+/// terms, as `validate`, without a title or summary of its own.
+pub fn validate_part(d: &Draft, chat: &str, from: u64, to: u64) -> Result<(), String> {
+    let whole = Draft { title: "-".into(), summary: "-".into(), chapters: d.chapters.clone(), glossary: d.glossary.clone() };
+    validate(&whole, chat, from, to)
+}
+
 /// Whether a draft fits the messages `from`–`to` of `chat`. The error says what to fix.
 pub fn validate(d: &Draft, chat: &str, from: u64, to: u64) -> Result<(), String> {
     if d.title.trim().is_empty() {
