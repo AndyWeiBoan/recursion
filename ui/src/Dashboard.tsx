@@ -294,7 +294,7 @@ function Report({ r }: { r: UsageReport }) {
                     {tokens(m.tokens)}
                     <span className="dim"> · {m.turns}</span>
                   </td>
-                  <td>{m.why.map((w) => <Tag key={w.k} k={w.k} n={w.n} />)}</td>
+                  <td className="dash-why">{m.why.map((w) => <Tag key={w.k} k={w.k} n={w.n} />)}</td>
                 </tr>
               ))}
             </tbody>
