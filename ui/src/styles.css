@@ -404,6 +404,7 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .m-perm-acts .no { color: var(--pk); }
 .m-perm-state { font-size: 12px; color: var(--dim); }
 .m-sys { color: var(--dim); font-size: 12px; text-align: center; }
+.recap-note { display: flex; align-items: center; justify-content: center; gap: 5px; }
 .recap-note button { color: var(--or); font-size: 12px; }
 .recap-note button:hover { text-decoration: underline; }
 .m-err { color: var(--err-soft); background: color-mix(in srgb, var(--err) 7%, var(--bg)); border: 1px solid color-mix(in srgb, var(--err) 28%, var(--bg)); border-radius: 8px; padding: 8px 12px; }

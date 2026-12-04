@@ -923,10 +923,12 @@ const Transcript = memo(function Transcript({
     (putAway.get(i) ?? []).map((r) => (
       <div key={`recap-${r.id}`} className="m-sys recap-note">
         {r.deleted ? (
-          tr("recap.noteDeleted", { from: r.from, to: r.to })
+          <>
+            <Icon name="trash" size={12} /> {tr("recap.noteDeleted", { from: r.from, to: r.to })}
+          </>
         ) : (
           <>
-            {tr(r.title && !/^#\d+–#\d+$/.test(r.title) ? "recap.noteTitled" : "recap.note", { from: r.from, to: r.to, n: r.to - r.from + 1, title: r.title })}
+            <Icon name="recap" size={12} /> {tr(r.title && !/^#\d+–#\d+$/.test(r.title) ? "recap.noteTitled" : "recap.note", { from: r.from, to: r.to, n: r.to - r.from + 1, title: r.title })}
             {" · "}
             <button onClick={() => openRecap(panel, r.id)}>{tr("recap.noteOpen")}</button>
           </>
