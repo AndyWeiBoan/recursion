@@ -1468,9 +1468,12 @@ async fn client(socket: WebSocket, app: Arc<App>) {
                 None
             }
             Ok(In::FileThumb { panel, path, px }) => {
-                // Decoding a big picture takes a while: the socket goes on meanwhile.
+                // Decoding a big picture takes a while: the socket goes on meanwhile. A few at a
+                // time, so scrolling past many pictures doesn't hold them all decoded at once.
+                static DECODING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
                 let (file, out_tx) = (app.usable_file(&panel, &path), out_tx.clone());
                 tokio::spawn(async move {
+                    let Ok(_turn) = DECODING.acquire().await else { return };
                     let thumb = tokio::task::spawn_blocking(move || files::thumb(file, px.clamp(16, 512))).await.ok().flatten();
                     let _ = out_tx.send(serde_json::json!({ "t": "file_thumb", "panel": panel, "path": path, "thumb": thumb }).to_string());
                 });

@@ -238,7 +238,9 @@ export async function connect() {
           fileSubs.forEach((f) => f());
           break;
         case "file_thumb":
-          thumbs.set(`${m.panel}/${m.path}`, m.thumb);
+          // None made (unreadable just now): asked again the next time it is shown.
+          if (m.thumb) thumbs.set(`${m.panel}/${m.path}`, m.thumb);
+          else thumbs.delete(`${m.panel}/${m.path}`);
           tell(thumbWatch, `${m.panel}/${m.path}`);
           break;
         case "guides":

@@ -109,7 +109,12 @@ pub fn thumb(path: Option<PathBuf>, px: u32) -> Option<String> {
     }
     let b64 = |mime: &str, b: &[u8]| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b));
     let bytes = std::fs::read(&path).ok()?;
-    let out = match image::load_from_memory(&bytes) {
+    // A picture decodes whole before it shrinks: past this it isn't made small here.
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let out = match reader.decode() {
         Ok(img) if img.width() > px || img.height() > px => {
             let mut png = std::io::Cursor::new(Vec::new());
             img.thumbnail(px, px).write_to(&mut png, image::ImageFormat::Png).ok()?;
