@@ -6,6 +6,7 @@ import { openSettings } from "./Settings";
 import type { Account } from "./types";
 import { Collapse } from "./Collapse";
 import { BrandMark, Icon } from "./icons";
+import { accountLabel, sameLogin } from "./Setup";
 
 const KEY = "recursion.usageOpen";
 const WINDOWS: [string, string][] = [
@@ -85,6 +86,7 @@ export function UsagePanel() {
                 {label(a)}
               </span>
               {a.email && a.email !== a.name && <span className="usage-email">{a.email}</span>}
+              {sameLogin(a, all) && <span className="usage-email">{t("acct.sameAs", { name: accountLabel(sameLogin(a, all)!) })}</span>}
               {!hasData(a) && <span className="usage-none">{a.logged_in ? t("usage.unavailable") : t("acct.notLoggedIn")}</span>}
               {hasData(a) && a.logged_in && a.expired && <span className="usage-none"><Icon name="key" size={12} /> {t("usage.stale")}</span>}
               {WINDOWS.filter(([k]) => a.usage[k] !== undefined).map(([k, name]) => {

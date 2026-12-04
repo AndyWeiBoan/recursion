@@ -1,7 +1,7 @@
 // Connection to recursiond plus a tiny external store for React.
 import { syncLang, t } from "./i18n";
 import { syncTheme } from "./theme";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { onRecapEvent } from "./recaps";
 import { onKnowledgeEvent } from "./knowledge";
 import { agentBrowse } from "./browsers";
@@ -128,6 +128,9 @@ export async function connect() {
             return { ...w, polls: i >= 0 ? list.map((x, k) => (k === i ? m.poll : x)) : [...list, m.poll] };
           });
           break;
+        case "ws_files_removed":
+          wsUpdate(m.panel, (w) => ({ ...w, files_removed: m.removed }));
+          break;
         case "ws_todos":
           wsUpdate(m.panel, (w) => ({ ...w, todo_lists: m.lists }));
           break;
@@ -239,7 +242,14 @@ export async function connect() {
           break;
         case "file":
           fileContent.set(`${m.panel}/${m.path}`, m.file);
+          tell(fileWatch, `${m.panel}/${m.path}`);
           fileSubs.forEach((f) => f());
+          break;
+        case "file_thumb":
+          // None made (unreadable just now): asked again the next time it is shown.
+          if (m.thumb) thumbs.set(`${m.panel}/${m.path}`, m.thumb);
+          else thumbs.delete(`${m.panel}/${m.path}`);
+          tell(thumbWatch, `${m.panel}/${m.path}`);
           break;
         case "guides":
           guideLists.set(m.session, { found: m.found, picks: m.picks });
@@ -386,6 +396,17 @@ export function onTerm(panel: string, l: TermListener) {
 export function onReconnect(f: () => void) {
   reconnectHooks.add(f);
   return () => reconnectHooks.delete(f);
+}
+
+/** One value out of the snapshot: redraws only when it changes (a string or number, not a new object). */
+export function useSelect<T>(pick: (s: Snapshot) => T): T {
+  return useSyncExternalStore(
+    (f) => {
+      subs.add(f);
+      return () => subs.delete(f);
+    },
+    () => pick(snap),
+  );
 }
 
 export function useSnapshot(): Snapshot {
@@ -557,6 +578,21 @@ const projectFiles = new Map<string, string[]>();
 const chatSkills = new Map<string, ChatSkill[]>();
 const fileContent = new Map<string, FileContent>();
 const fileSubs = new Set<() => void>();
+// Each file's (and thumbnail's) own listeners: one arriving redraws what shows it, not every viewer.
+const fileWatch = new Map<string, Set<() => void>>();
+const thumbs = new Map<string, string | null>();
+const thumbWatch = new Map<string, Set<() => void>>();
+function watch(subs: Map<string, Set<() => void>>, key: string) {
+  return (f: () => void) => {
+    const set = subs.get(key) ?? new Set();
+    subs.set(key, set.add(f));
+    return () => {
+      set.delete(f);
+      if (!set.size) subs.delete(key);
+    };
+  };
+}
+const tell = (subs: Map<string, Set<() => void>>, key: string) => subs.get(key)?.forEach((f) => f());
 export interface FileContent {
   text?: string;
   image?: string;
@@ -633,10 +669,20 @@ export function useProjectFile(panel: string, path: string, rev: number): FileCo
   useEffect(() => {
     send({ t: "file_get", panel, path });
   }, [panel, path, rev]);
-  return useSyncExternalStore(
-    (f) => (fileSubs.add(f), () => fileSubs.delete(f)),
-    () => fileContent.get(`${panel}/${path}`),
-  );
+  const key = `${panel}/${path}`;
+  const subscribe = useMemo(() => watch(fileWatch, key), [key]);
+  return useSyncExternalStore(subscribe, () => fileContent.get(key));
+}
+
+/** A picture made small enough for any chip or list row on a 2× screen, asked for once `visible`;
+ * undefined while loading, null when there is none. */
+export function useThumb(panel: string, path: string, visible: boolean): string | null | undefined {
+  const key = `${panel}/${path}`;
+  useEffect(() => {
+    if (visible && !thumbs.has(key)) send({ t: "file_thumb", panel, path, px: 160 });
+  }, [key, visible]);
+  const subscribe = useMemo(() => watch(thumbWatch, key), [key]);
+  return useSyncExternalStore(subscribe, () => thumbs.get(key));
 }
 
 const docHtml = new Map<string, string | null>();

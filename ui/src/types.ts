@@ -211,6 +211,7 @@ export type Cmd =
   | { t: "recap_find"; panel: string; msg: string }
   | { t: "ws_unqueue"; panel: string; msg: string }
   | { t: "file_get"; panel: string; path: string }
+  | { t: "file_thumb"; panel: string; path: string; px: number }
   | { t: "file_open"; panel: string; path: string }
   | { t: "file_open_window"; panel: string; path: string }
   | { t: "files_grant"; panel: string; paths: string[] }
@@ -498,6 +499,8 @@ export interface Workspace {
   messages: Msg[];
   threads?: Thread[];
   polls?: Poll[];
+  /** Pictures and files attached to messages, taken off the 產出 list (`<message id>/<path>`). */
+  files_removed?: string[];
   todo_lists?: TodoList[];
   /** Documents and pages the agents made for this chat. */
   artifacts?: Artifact[];

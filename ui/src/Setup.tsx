@@ -24,6 +24,11 @@ export function accountDetail(a: Account) {
   return [a.email !== accountLabel(a) ? a.email : null, a.plan].filter(Boolean).join(" · ");
 }
 
+/** Another account logged in as the same one (its usage is the same numbers, not more). */
+export function sameLogin(a: Account, all: Account[]) {
+  return a.logged_in && a.email ? all.find((b) => b.id !== a.id && b.kind === a.kind && b.logged_in && b.email === a.email) : undefined;
+}
+
 /** The terminal a CLI installer or login runs in, over everything else. */
 export function SetupTerminal() {
   const { panel, cli } = useSetup();

@@ -92,6 +92,46 @@ pub fn image_type(path: &Path) -> Option<&'static str> {
     }
 }
 
+/// A picture made small for a list (`px` on its longer side), as a data: URL: a list of pictures
+/// then holds a few kilobytes each, not every picture whole. Kept by path and change time. What
+/// doesn't decode here (SVG, icons) comes whole if it is small; None: not a picture, or unreadable.
+pub fn thumb(path: Option<PathBuf>, px: u32) -> Option<String> {
+    use base64::Engine;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static MADE: Mutex<Option<HashMap<(PathBuf, std::time::SystemTime, u32), String>>> = Mutex::new(None);
+    let path = path?;
+    let mime = image_type(&path)?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let key = (path.clone(), meta.modified().ok()?, px);
+    if let Some(t) = MADE.lock().unwrap().as_ref().and_then(|m| m.get(&key)) {
+        return Some(t.clone());
+    }
+    let b64 = |mime: &str, b: &[u8]| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b));
+    let bytes = std::fs::read(&path).ok()?;
+    // A picture decodes whole before it shrinks: past this it isn't made small here.
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let out = match reader.decode() {
+        Ok(img) if img.width() > px || img.height() > px => {
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.thumbnail(px, px).write_to(&mut png, image::ImageFormat::Png).ok()?;
+            b64("image/png", png.get_ref())
+        }
+        _ if meta.len() <= 256 * 1024 => b64(mime, &bytes),
+        _ => return None,
+    };
+    let mut made = MADE.lock().unwrap();
+    let m = made.get_or_insert_with(HashMap::new);
+    if m.len() > 500 {
+        m.clear();
+    }
+    m.insert(key, out.clone());
+    Some(out)
+}
+
 /// What the viewer shows for a file: its text, an image, or why neither. `path` is one
 /// `resolve` (or a grant) allowed; None says it isn't.
 pub fn read(path: Option<PathBuf>) -> Content {
@@ -123,6 +163,21 @@ pub fn read(path: Option<PathBuf>) -> Content {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_picture_comes_small() {
+        use base64::Engine;
+        let dir = std::env::temp_dir().join(format!("recursiond-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.png");
+        image::RgbImage::new(800, 400).save(&big).unwrap();
+        let t = thumb(Some(big), 160).unwrap();
+        let png = base64::engine::general_purpose::STANDARD.decode(t.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+        let small = image::load_from_memory(&png).unwrap();
+        assert_eq!((small.width(), small.height()), (160, 80));
+        assert!(thumb(Some(dir.join("notes.txt")), 160).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn stays_inside_the_project() {

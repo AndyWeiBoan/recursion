@@ -2,7 +2,7 @@
 // references, and the viewer a chip opens next to the chat.
 import hljs from "highlight.js/lib/common";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { pickComputerFiles, send, useProjectFile, useProjectFiles } from "./client";
+import { pickComputerFiles, send, useProjectFile, useProjectFiles, useThumb } from "./client";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { isNumber, isTablePath, parseCsv, separatorOf, sortRows } from "./csv";
@@ -104,8 +104,17 @@ export const isImagePath = (path: string) => /\.(png|jpe?g|gif|webp)$/i.test(pat
 
 /** A small preview of an attached picture. */
 export function ImageThumb({ panel, path, size }: { panel: string; path: string; size: number }) {
-  const file = useProjectFile(panel, path, 0);
-  return file?.image ? <img className="img-thumb" src={file.image} alt="" style={{ maxHeight: size, maxWidth: size * 1.6 }} /> : <Icon name="file" size={13} />;
+  // Asked for once it scrolls into view: a long list doesn't load every picture at once.
+  const [el, setEl] = useState<HTMLElement | null>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    if (!el || seen) return;
+    const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setSeen(true), { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [el, seen]);
+  const thumb = useThumb(panel, path, seen);
+  return thumb ? <img className="img-thumb" src={thumb} alt="" style={{ maxHeight: size, maxWidth: size * 1.6 }} /> : <span ref={setEl} className="img-thumb-wait"><Icon name="file" size={13} /></span>;
 }
 
 export function FileChip({ panel, path, onRemove }: { panel: string; path: string; onRemove?: () => void }) {

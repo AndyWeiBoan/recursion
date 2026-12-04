@@ -577,9 +577,18 @@ impl Hub {
         }
     }
 
-    /// Takes a thread, document, page or poll off the 產出 list. The chat keeps showing it.
+    /// Takes a thread, document, page, poll, or a picture or file attached to a message
+    /// (`file:<message id>/<path>`), off the 產出 list. The chat keeps showing it.
     pub fn output_remove(&self, panel: &str, id: &str) -> Result<(), String> {
         let ev = self.with_ws(panel, |ws| {
+            if let Some(key) = id.strip_prefix("file:") {
+                let (msg, path) = key.split_once('/')?;
+                ws.messages.iter().find(|m| m.id == msg && m.files.iter().any(|f| f == path))?;
+                if !ws.files_removed.iter().any(|k| k == key) {
+                    ws.files_removed.push(key.to_string());
+                }
+                return Some(json!({ "t": "ws_files_removed", "panel": panel, "removed": ws.files_removed }));
+            }
             if let Some(t) = ws.threads.iter_mut().find(|t| t.id == id) {
                 t.removed = true;
                 return Some(json!({ "t": "ws_thread", "panel": panel, "thread": t }));

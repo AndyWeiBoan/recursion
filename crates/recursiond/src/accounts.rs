@@ -283,11 +283,11 @@ impl Accounts {
         if logged_in {
             a.email = email;
             a.plan = plan;
-            if a.name.is_empty() {
-                if let Some(e) = &a.email {
-                    a.name = e.clone();
-                    changed = true;
-                }
+            // A name that is an email was filled in from the login: logged in as someone else
+            // now (`/login` again in the account's folder), it follows. A name of one's own stays.
+            if let Some(e) = a.email.clone().filter(|e| follows_email(&a.name) && a.name != *e) {
+                a.name = e;
+                changed = true;
             }
         }
         drop(list);
@@ -571,9 +571,21 @@ pub fn is_auth_error(text: &str) -> bool {
         .any(|p| t.contains(p))
 }
 
+/// Whether an account's name is just the email it was logged in as (or none yet).
+fn follows_email(name: &str) -> bool {
+    name.is_empty() || name.contains('@')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_from_the_login_follows_it() {
+        assert!(follows_email(""));
+        assert!(follows_email("andyweiboan@gmail.com"));
+        assert!(!follows_email("公司"));
+    }
 
     #[test]
     fn login_errors_are_recognised() {
