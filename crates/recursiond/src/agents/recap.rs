@@ -343,13 +343,22 @@ impl Hub {
         }
         let mut draft = if whole {
             let mut d = done.pop().unwrap();
-            d.glossary = merge_terms(std::mem::take(&mut d.glossary), &shown);
+            d.glossary = merge_terms(std::mem::take(&mut d.glossary), &shown, GLOSSARY_MAX);
             d
         } else {
             let chapters = fewer_chapters(done.iter().flat_map(|d| d.chapters.clone()).collect(), recaps::CHAPTERS_MAX);
-            let glossary = merge_terms(done.into_iter().flat_map(|d| d.glossary).collect(), &shown);
-            match self.write_head(panel, r, &m, &env, &dir, &chapters).await? {
-                Some((title, summary)) => Draft { title, summary, chapters, glossary },
+            // The parts' terms, the most talked about first; the last turn picks those worth keeping.
+            let pool = merge_terms(done.into_iter().flat_map(|d| d.glossary).collect(), &shown, GLOSSARY_MAX * 2);
+            match self.write_head(panel, r, &m, &env, &dir, &chapters, &pool).await? {
+                Some((title, summary, picked)) => {
+                    let mut glossary: Vec<recaps::Term> = picked.iter().filter_map(|n| pool.iter().find(|t| t.name.to_lowercase() == n.to_lowercase()).cloned()).collect();
+                    glossary.dedup_by(|a, b| a.name == b.name);
+                    glossary.truncate(GLOSSARY_MAX);
+                    if glossary.len() < GLOSSARY_MAX / 3 {
+                        glossary = pool.into_iter().take(GLOSSARY_MAX).collect();
+                    }
+                    Draft { title, summary, chapters, glossary }
+                }
                 None => return Ok(()),
             }
         };
@@ -406,16 +415,24 @@ impl Hub {
         Err(tr!("recap.err.draft", why = last))
     }
 
-    /// The title and summary of a recap written in parts, from the parts' chapters. None: cancelled.
-    async fn write_head(&self, panel: &str, r: &RecapRef, m: &crate::workspace::Member, env: &AgentEnv, dir: &str, chapters: &[recaps::Chapter]) -> Result<Option<(String, String)>, String> {
+    /// The title and summary of a recap written in parts, from the parts' chapters, and which of
+    /// the parts' terms the glossary keeps. None: cancelled.
+    #[allow(clippy::too_many_arguments)]
+    async fn write_head(&self, panel: &str, r: &RecapRef, m: &crate::workspace::Member, env: &AgentEnv, dir: &str, chapters: &[recaps::Chapter], pool: &[recaps::Term]) -> Result<Option<(String, String, Vec<String>)>, String> {
         let list = chapters.iter().map(|c| format!("#{}–#{} {}: {}", c.from, c.to, c.title, c.desc)).collect::<Vec<_>>().join("\n");
+        let terms = pool.iter().map(|t| format!("{}: {}", t.name, t.desc)).collect::<Vec<_>>().join("\n");
         let mut ask = format!(
-            "Messages #{}–#{} of a chat were put away as a recap; its chapters are below. Answer with only a JSON object, nothing around it: \
-{{\"title\": \"…\", \"summary\": \"…\"}}. Write in the language the chapters are in. title: a few words for the whole. summary: at most {} \
-characters: what happened and what came of it.\n\n{list}",
+            "Messages #{}–#{} of a chat were put away as a recap, written in parts; its chapters and the terms the parts found are below. \
+Answer with only a JSON object, nothing around it: {{\"title\": \"…\", \"summary\": \"…\", \"terms\": [\"…\"]}}. Write in the language the \
+chapters are in. title: a few words for the whole. summary: at most {} characters: what happened and what came of it. terms: the \
+{}–{} names from the list (as written there) most worth finding later: the ideas, features, parts of the code and designs the stretch \
+is about, from all of it, not only its start; not everyday words (main, Home), nor the words on a button.\n\nChapters:\n{list}\n\nTerms, the most \
+talked about first:\n{terms}",
             r.from,
             r.to,
-            recaps::SUMMARY_MAX
+            recaps::SUMMARY_MAX,
+            GLOSSARY_MAX / 2,
+            GLOSSARY_MAX
         );
         let mut fork: Option<String> = None;
         let mut last = String::new();
@@ -433,10 +450,12 @@ characters: what happened and what came of it.\n\n{list}",
             struct Head {
                 title: String,
                 summary: String,
+                #[serde(default)]
+                terms: Vec<String>,
             }
             let head = text.find('{').zip(text.rfind('}')).and_then(|(a, b)| serde_json::from_str::<Head>(&text[a..=b]).ok());
             last = match head {
-                Some(h) if !h.title.trim().is_empty() && (1..=recaps::SUMMARY_MAX).contains(&h.summary.trim().chars().count()) => return Ok(Some((h.title.trim().into(), h.summary.trim().into()))),
+                Some(h) if !h.title.trim().is_empty() && (1..=recaps::SUMMARY_MAX).contains(&h.summary.trim().chars().count()) => return Ok(Some((h.title.trim().into(), h.summary.trim().into(), h.terms))),
                 Some(h) => format!("title must not be empty and the summary 1–{} characters (it is {}).", recaps::SUMMARY_MAX, h.summary.trim().chars().count()),
                 None => "That was not the JSON object asked for.".into(),
             };
@@ -755,7 +774,7 @@ fn fewer_chapters(mut cs: Vec<recaps::Chapter>, max: usize) -> Vec<recaps::Chapt
 }
 
 /// The parts' terms as one glossary: the same name once, its sources together; the most cited first.
-fn merge_terms(terms: Vec<recaps::Term>, ms: &[&crate::workspace::Message]) -> Vec<recaps::Term> {
+fn merge_terms(terms: Vec<recaps::Term>, ms: &[&crate::workspace::Message], max: usize) -> Vec<recaps::Term> {
     let mut out: Vec<recaps::Term> = Vec::new();
     for t in terms.into_iter().filter(|t| is_name(&t.name)) {
         match out.iter_mut().find(|o| o.name.to_lowercase() == t.name.to_lowercase()) {
@@ -773,7 +792,7 @@ fn merge_terms(terms: Vec<recaps::Term>, ms: &[&crate::workspace::Message]) -> V
     let texts: Vec<String> = ms.iter().filter_map(|m| if let Body::Text { text } = &m.body { Some(text.to_lowercase()) } else { None }).collect();
     let mut ranked: Vec<(usize, recaps::Term)> = out.into_iter().map(|t| (texts.iter().filter(|x| x.contains(&t.name.to_lowercase())).count(), t)).collect();
     ranked.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
-    ranked.into_iter().take(GLOSSARY_MAX).map(|(_, t)| t).collect()
+    ranked.into_iter().take(max).map(|(_, t)| t).collect()
 }
 
 /// The most terms a recap keeps.
@@ -1056,7 +1075,7 @@ mod tests {
         let t = |n: &str, s: &[&str]| Term { name: n.into(), desc: "d".into(), sources: s.iter().map(|x| x.to_string()).collect() };
         let ms = [text(1, "you", 1, "GPUI chat_read"), text(2, "a", 2, "chat_read"), text(3, "a", 3, "see c71c402")];
         let refs: Vec<&crate::workspace::Message> = ms.iter().collect();
-        let g = merge_terms(vec![t("GPUI", &["c:1"]), t("chat_read", &["c:2", "c:3"]), t("gpui", &["c:9", "c:1"]), t("c71c402", &["c:3"])], &refs);
+        let g = merge_terms(vec![t("GPUI", &["c:1"]), t("chat_read", &["c:2", "c:3"]), t("gpui", &["c:9", "c:1"]), t("c71c402", &["c:3"])], &refs, 30);
         assert_eq!(g.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["chat_read", "GPUI"], "most talked about first, no hashes");
         let gpui = g.iter().find(|x| x.name == "GPUI").unwrap();
         assert_eq!(gpui.sources, vec!["c:1", "c:9"]);
