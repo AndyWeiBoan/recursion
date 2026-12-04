@@ -1858,21 +1858,11 @@ body.page-hidden .brand { animation: none !important; }
 /* Recaps (#55): the line above a chat that has some, the dialog that makes one, its read-only
    view (chapters left, messages right) and the drawer's list. */
 .ws-main { position: relative; }
-.recap-notice { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 6; width: min(440px, calc(100% - 32px)); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; border: 1px solid var(--line-mid); border-left: 3px solid var(--blue); border-radius: 10px; background: var(--raised); box-shadow: 0 10px 30px -8px color-mix(in srgb, #000 calc(60% * var(--shade)), transparent); animation: recap-notice-in .18s ease-out; }
-.recap-notice.ready { border-left-color: var(--or); }
-.recap-notice.error { border-left-color: var(--err); }
-.recap-notice-icon { display: inline-flex; color: var(--blue); }
-.recap-notice.ready .recap-notice-icon { color: var(--or); }
-.recap-notice.error .recap-notice-icon { color: var(--err); }
-.recap-notice-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.recap-notice-text b { font-size: 13px; font-weight: 600; }
-.recap-notice-text > span { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recap-notice-text .recap-progress { margin: 4px 0 0; }
-.recap-notice > button:not(.recap-notice-x) { padding: 4px 12px; border-radius: 7px; border: 1px solid var(--line-mid); font-size: 12px; white-space: nowrap; }
-.recap-notice > button.primary { margin-top: 0; border-color: transparent; }
-.recap-notice-x { display: inline-flex; padding: 4px; border-radius: 6px; color: var(--dim); }
-.recap-notice-x:hover { color: var(--fg); background: var(--hover); }
-@keyframes recap-notice-in { from { opacity: 0; transform: translate(-50%, -6px); } }
+.recap-status { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: 2px 6px; border-radius: 6px; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recap-status:hover { color: var(--fg); background: var(--hover); }
+.recap-status.ready { color: var(--or); }
+.recap-status.error { color: var(--err); }
+.recap-status u { text-decoration: none; font-weight: 600; }
 .recap-card.draggable { cursor: grab; }
 .recap-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dim); margin-top: 8px; padding: 2px 0; }
 .recap-toggle:hover { color: var(--fg); }

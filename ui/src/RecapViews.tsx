@@ -101,43 +101,27 @@ function MakingProgress({ m, count }: { m: Making; count: number }) {
   );
 }
 
-/** Notices closed, by recap and stage: closing "writing" still lets "ready" show. */
-const closed = new Set<string>();
-
-/** Over the chat while the draft is written in the background: how it goes, then that it is ready (or why not), with
- *  the way to it and a ×. Closed, it stays on the recap's card. */
-export function RecapMakingBar({ panel }: { panel: string }) {
+/** In the chat's head, after its agents, while a summary is written in the background: a quiet line of how it goes,
+ *  then that the draft is ready (or why not), which opens it; gone once it is saved or dropped. */
+export function RecapStatus({ panel }: { panel: string }) {
   const m = useMaking(panel);
-  const [, redraw] = useState(0);
   const took = useElapsed(m && !m.draft && !m.error ? m.since : undefined);
   if (!m?.hidden) return null;
-  const stage = m.draft ? "ready" : m.error ? "error" : "writing";
-  const key = `${panel}/${m.id}/${stage}`;
-  if (closed.has(key)) return null;
-  const close = () => (closed.add(key), redraw((n) => n + 1));
   const range = `#${m.from}–#${m.to}`;
-  return (
-    <div className={`recap-notice ${stage}`} role="status">
-      <span className="recap-notice-icon">
-        <Icon name={stage === "writing" ? "busy" : "recap"} size={16} />
-      </span>
-      <div className="recap-notice-text">
-        <b>{tr(stage === "ready" ? "recap.notice.ready" : stage === "error" ? "recap.chip.error" : "recap.notice.writing", { range })}</b>
-        <span className="dim">
-          {stage === "ready" ? tr("recap.notice.readySub", { range }) : stage === "error" ? m.error : makingText(m)}
-          {took && ` · ${took}`}
-        </span>
-        {stage === "writing" && <MakingProgress m={m} count={m.to - m.from + 1} />}
-      </div>
-      {stage !== "writing" && (
-        <button className={stage === "ready" ? "primary" : ""} onClick={() => (close(), hideRecap(panel, false))}>
-          {tr(stage === "ready" ? "recap.chip.look" : "recap.chip.open")}
-        </button>
-      )}
-      <button className="recap-notice-x" aria-label={tr("common.close")} title={tr("recap.notice.close")} onClick={close}>
-        <Icon name="close" size={14} />
+  if (m.draft || m.error)
+    return (
+      <button className={`recap-status ${m.draft ? "ready" : "error"}`} onClick={() => hideRecap(panel, false)}>
+        <Icon name="recap" size={13} /> {tr(m.draft ? "recap.notice.ready" : "recap.chip.error")} · <u>{tr(m.draft ? "recap.chip.look" : "recap.chip.open")}</u>
       </button>
-    </div>
+    );
+  const who = m.writing?.model ?? (m.writing ? "@" + m.writing.by : "");
+  const chars = m.writing?.chars;
+  return (
+    <button className="recap-status" onClick={() => openThreads(panel, { filter: "recap", msg: null })} title={m.writing ? tr("recap.make.account", { who: "@" + m.writing.by }) : undefined}>
+      <Icon name="busy" size={13} /> {tr("recap.notice.writing", { range, who })}
+      {chars ? ` · ${tr("recap.notice.chars", { n: chars.toLocaleString() })}` : ""}
+      {took && ` · ${took}`}
+    </button>
   );
 }
 

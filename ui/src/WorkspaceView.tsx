@@ -23,7 +23,7 @@ import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
 import { askRecap, openRecap, recapOf } from "./recaps";
-import { RecapDialog, RecapMakingBar, RecapViewer, recapBlocked } from "./RecapViews";
+import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
 import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Poll, type Round, type Thread, type TurnUsage } from "./types";
@@ -317,7 +317,6 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
           </div>
         ) : (
           <div className="ws-main">
-            <RecapMakingBar panel={panel} />
             <Transcript panel={panel} messages={ws.messages} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? []} polls={ws.polls ?? []} waiting={ws.round?.waiting} />
           </div>
         )}
@@ -459,6 +458,7 @@ export function ChatHead({ panel }: { panel: string }) {
           <Icon name="add" />
         </button>
       </span>
+      <RecapStatus panel={panel} />
       {adding && (
         <Modal title={tr("agent.new")} onClose={() => setAdding(false)}>
           <AddAgent panel={panel} onDone={() => setAdding(false)} />
