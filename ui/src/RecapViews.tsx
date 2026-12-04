@@ -403,9 +403,9 @@ function SumUp({ panel, r }: { panel: string; r: Recap }) {
   );
 }
 
-/** A card's buttons after 總結, all in sight: read its messages, put it back into the chat (only the latest: the chat
+/** A card's buttons after 總結, all in sight (only "read" while it is being summed up): read its messages, put it back into the chat (only the latest: the chat
  *  goes on from it), take it off the list (or back on), or delete it for good, asked once more in place. */
-function CardButtons({ panel, r }: { panel: string; r: Recap }) {
+function CardButtons({ panel, r, summing }: { panel: string; r: Recap; summing: boolean }) {
   const ws = useWorkspace(panel);
   const latest = [...(ws?.recaps ?? [])].reverse().find((x) => !x.deleted)?.id === r.id;
   const making = useMaking(panel);
@@ -418,15 +418,20 @@ function CardButtons({ panel, r }: { panel: string; r: Recap }) {
   return (
     <>
       <button className="quiet" onClick={() => openRecap(panel, r.id)}>{tr(summed(r) ? "recap.open" : "recap.openRaw")}</button>
-      <button className="quiet" disabled={!latest || making?.id === r.id} title={tr(latest ? "recap.restoreHint" : "recap.err.notLast")} onClick={() => restoreRecap(panel, r.id)}>
-        {tr("recap.restore")}
-      </button>
-      <button className="quiet" title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => listRecap(panel, r.id, !r.hidden)}>
-        {tr(r.hidden ? "recap.relist" : "recap.unlist")}
-      </button>
-      <button className={`quiet danger${sure ? " sure" : ""}`} title={tr("recap.deleteHint")} onClick={() => (sure ? deleteRecap(panel, r.id) : setSure(true))}>
-        {tr(sure ? "recap.deleteSure" : "recap.delete")}
-      </button>
+      {/* While it is summed up, only that: the rest waits until the draft is saved or dropped. */}
+      {!summing && (
+        <>
+          <button className="quiet" disabled={!latest || making?.id === r.id} title={tr(latest ? "recap.restoreHint" : "recap.err.notLast")} onClick={() => restoreRecap(panel, r.id)}>
+            {tr("recap.restore")}
+          </button>
+          <button className="quiet" title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => listRecap(panel, r.id, !r.hidden)}>
+            {tr(r.hidden ? "recap.relist" : "recap.unlist")}
+          </button>
+          <button className={`quiet danger${sure ? " sure" : ""}`} title={tr("recap.deleteHint")} onClick={() => (sure ? deleteRecap(panel, r.id) : setSure(true))}>
+            {tr(sure ? "recap.deleteSure" : "recap.delete")}
+          </button>
+        </>
+      )}
     </>
   );
 }
@@ -511,13 +516,13 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
                 {tr(making?.draft ? "recap.chip.look" : "recap.chip.open")}
               </button>
             )}
-            <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
+            <button onClick={() => cancelRecap(panel)}>{tr(making?.draft ? "recap.discard" : "common.cancel")}</button>
           </>
         ) : (
           <SumUp panel={panel} r={r} />
         ))}
         {mine ? (
-          <CardButtons panel={panel} r={r} />
+          <CardButtons panel={panel} r={r} summing={summing} />
         ) : (
           <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
             {tr(summed(r) ? "recap.open" : "recap.openRaw")}
