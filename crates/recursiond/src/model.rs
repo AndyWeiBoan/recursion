@@ -17,12 +17,14 @@ pub enum PanelKind {
     /// Home only, one of each.
     Welcome,
     Dashboard,
+    /// Everything the agents should know, across projects (knowledge.rs).
+    Knowledge,
 }
 
 impl PanelKind {
     /// One of Home's own pages, not something a project opens.
     pub fn is_home_page(self) -> bool {
-        matches!(self, PanelKind::Welcome | PanelKind::Dashboard)
+        matches!(self, PanelKind::Welcome | PanelKind::Dashboard | PanelKind::Knowledge)
     }
 }
 
@@ -424,7 +426,8 @@ impl State {
         s.windows.sort_by_key(|w| match panels.get(&w.focus).map(|p| p.kind) {
             Some(PanelKind::Welcome) => 0,
             Some(PanelKind::Dashboard) => 1,
-            _ => 2,
+            Some(PanelKind::Knowledge) => 2,
+            _ => 3,
         });
     }
 

@@ -151,16 +151,21 @@ export function useMaking(panel: string) {
 /** The recaps of a chat's project, asked for while `active` (again when the chat has `n` of its own). */
 export function useRecaps(panel: string, active: boolean, n: number): Recap[] | undefined {
   useEffect(() => {
-    if (active) send({ t: "recap_index", panel });
+    if (active && !foreign.has(panel)) send({ t: "recap_index", panel });
   }, [panel, active, n]);
   return useSyncExternalStore(subscribe, () => lists.get(panel));
 }
 
 /** One recap's messages, whole; undefined while they load. */
 export function useRecapMessages(panel: string, id: number | null): Msg[] | undefined {
-  const key = `${panel}/${id}`;
+  // Another project's recap (shown in Knowledge) is asked for by its project, kept apart by it.
+  const project = foreign.get(panel);
+  const at = project ? `${panel}@${project}` : panel;
+  const key = `${at}/${id}`;
   useEffect(() => {
-    if (id !== null && !messages.has(key)) send({ t: "recap_messages", panel, id });
+    if (id === null || messages.has(key)) return;
+    if (project) send({ t: "knowledge_recap_messages", panel: at, project, id });
+    else send({ t: "recap_messages", panel, id });
   }, [panel, id, key]);
   return useSyncExternalStore(subscribe, () => (id === null ? undefined : messages.get(key)));
 }
@@ -174,6 +179,15 @@ export function openRecap(panel: string, id: number, seq?: number) {
   viewing.set(panel, { id, seq });
   changed();
 }
+/** Open a recap of any project in the read-only view of a page that isn't its chat (Knowledge). */
+const foreign = new Map<string, string>();
+export function openForeignRecap(panel: string, project: string, list: Recap[], id: number, seq?: number) {
+  foreign.set(panel, project);
+  lists.set(panel, list);
+  openRecap(panel, id, seq);
+}
+/** Whether a page's view shows another project's recap: nothing to sum up from there. */
+export const isForeign = (panel: string) => foreign.has(panel);
 export function closeRecap(panel: string) {
   viewing.delete(panel);
   changed();

@@ -1,9 +1,9 @@
 import { t } from "./i18n";
 
-/** `welcome` and `dashboard` are Home's own pages: only in Home, one of each. */
-export type PanelKind = "workspace" | "terminal" | "browser" | "welcome" | "dashboard";
+/** `welcome`, `dashboard` and `knowledge` are Home's own pages: only in Home, one of each. */
+export type PanelKind = "workspace" | "terminal" | "browser" | "welcome" | "dashboard" | "knowledge";
 
-export const isHomePage = (k: PanelKind | undefined) => k === "welcome" || k === "dashboard";
+export const isHomePage = (k: PanelKind | undefined) => k === "welcome" || k === "dashboard" || k === "knowledge";
 export type Dir = "row" | "column";
 
 export type Node =
@@ -109,7 +109,7 @@ export interface TermInfo {
 
 export type Cmd =
   | { t: "session_create"; name: string; cwd: string; kind?: PanelKind }
-  | { t: "home_page"; kind: "welcome" | "dashboard" }
+  | { t: "home_page"; kind: "welcome" | "dashboard" | "knowledge" }
   | { t: "home_chat"; text: string; agents: { kind: AgentKind; alias: string; account?: string | null }[]; rid: string }
   | { t: "recent_chats" }
   | { t: "usage_report"; days: number; session?: string | null; tz: number }
@@ -198,6 +198,16 @@ export type Cmd =
   | { t: "recap_cancel"; panel: string }
   | { t: "recap_index"; panel: string }
   | { t: "recap_messages"; panel: string; id: number }
+  | { t: "knowledge_list" }
+  | { t: "knowledge_save"; item: import("./knowledge").KItem }
+  | { t: "knowledge_move"; ids: string[]; group: string }
+  | { t: "knowledge_archive"; ids: string[]; archived: boolean }
+  | { t: "knowledge_delete"; ids: string[] }
+  | { t: "knowledge_verify"; id: string }
+  | { t: "knowledge_scope"; project: string; groups: string[] }
+  | { t: "knowledge_refs"; panel: string; add?: { id: string; v: number }[]; remove?: string[] }
+  | { t: "knowledge_history"; id: string }
+  | { t: "knowledge_recap_messages"; panel: string; project: string; id: number }
   | { t: "recap_find"; panel: string; msg: string }
   | { t: "ws_unqueue"; panel: string; msg: string }
   | { t: "file_get"; panel: string; path: string }
@@ -338,7 +348,7 @@ export interface DocVia {
 /** The message a human message answers, as it read when sent. `from` is "you" or a member id. */
 /** One of the chat's outputs a human message points at. */
 export interface OutputRef {
-  kind: "doc" | "diagram" | "page" | "file" | "poll" | "todo" | "thread" | "recap";
+  kind: "doc" | "diagram" | "page" | "file" | "poll" | "todo" | "thread" | "recap" | "knowledge";
   /** The artifact's, poll's, thread's or todo list's id. */
   id: string;
   /** A todo item's id, when it is one item of the list. */

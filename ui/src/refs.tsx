@@ -10,6 +10,7 @@ import type { OutputRef, Workspace } from "./types";
 import { Icon, type IconName } from "./icons";
 import { previewInDrawer } from "./ThreadDrawer";
 import { openRecap } from "./recaps";
+import { openInHome } from "./knowledge";
 
 /** What can go in the box from the drawer. */
 export type Payload = { ref: OutputRef } | { image: string };
@@ -28,7 +29,7 @@ export function addToChat(panel: string, p: Payload) {
   takers.get(panel)?.(p);
 }
 
-export const REF_ICON: Record<OutputRef["kind"], IconName> = { doc: "doc", diagram: "diagram", page: "page", file: "file", poll: "poll", todo: "todo", thread: "thread", recap: "recap" };
+export const REF_ICON: Record<OutputRef["kind"], IconName> = { doc: "doc", diagram: "diagram", page: "page", file: "file", poll: "poll", todo: "todo", thread: "thread", recap: "recap", knowledge: "knowledge" };
 
 /** Its current title, or that it is gone (taken off the 產出 list, or deleted). */
 function look(ws: Workspace | null, r: OutputRef): { title: string; gone: boolean } {
@@ -46,6 +47,9 @@ function look(ws: Workspace | null, r: OutputRef): { title: string; gone: boolea
       return found((ws.threads ?? []).find((t) => t.id === r.id && !t.removed)?.quote);
     case "recap":
       return found(r.item ? ((ws.recaps ?? []).some((x) => String(x.id) === r.id) ? r.title : undefined) : (ws.recaps ?? []).find((x) => String(x.id) === r.id)?.title);
+    case "knowledge":
+      // Kept in Knowledge, not the chat: as it was named when sent (the agents are told if it is gone).
+      return { title: r.title, gone: false };
     case "todo": {
       const list = (ws.todo_lists ?? []).find((l) => l.id === r.id);
       return found(r.item ? list?.items.find((t) => t.id === r.item)?.text : list?.name);
@@ -68,6 +72,8 @@ function openRef(panel: string, r: OutputRef) {
       return openThreads(panel, { view: { kind: "thread", id: r.id }, msg: null });
     case "recap":
       return openRecap(panel, Number(r.id), r.item ? Number(r.item.split("-")[0]) : undefined);
+    case "knowledge":
+      return openInHome(r.id.startsWith("g:") ? "" : r.id);
     case "todo":
       showTodoList(panel, r.id);
       return openThreads(panel, { view: { kind: "list" }, filter: "todo", msg: null });
@@ -107,7 +113,7 @@ const panelOf = (el: HTMLElement) => el.closest<HTMLElement>("[data-panel]")?.da
 
 /** Drag a drawer row by pointer (HTML drag and drop differs between the platforms' webviews). */
 export function startRefDrag(e: React.PointerEvent, panel: string, p: Payload, label: string) {
-  if (e.button !== 0 || (e.target as HTMLElement).closest("input, textarea, button:not(.td-open), .todo-grip")) return;
+  if (e.button !== 0 || (e.target as HTMLElement).closest("input, textarea, button:not(.td-open):not(.kp-open), .todo-grip")) return;
   const x0 = e.clientX,
     y0 = e.clientY;
   let ghost: HTMLDivElement | null = null;

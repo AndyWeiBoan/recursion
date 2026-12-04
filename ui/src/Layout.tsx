@@ -17,6 +17,7 @@ import { movable, PanelDragLayer, startPanelDrag, useDraggedPanel } from "./pane
 import { leaves, type Doc, type Node, type Panel, type TermInfo, type Window } from "./types";
 import { Icon } from "./icons";
 import { WelcomeView } from "./HomePages";
+import { KnowledgeView } from "./Knowledge";
 import { DashboardView } from "./Dashboard";
 import { describe, InlineEdit, PanelContextMenu, panelNumbers } from "./SessionTree";
 import { closeChecked } from "./closing";
@@ -237,7 +238,7 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
           ? file
           : panel.kind === "browser"
           ? panel.url || t("browser.newTab")
-          : panel.kind === "welcome" || panel.kind === "dashboard"
+          : panel.kind === "welcome" || panel.kind === "dashboard" || panel.kind === "knowledge"
             ? me.label
             : "";
 
@@ -293,6 +294,7 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
         {panel.kind === "workspace" && <WorkspaceView panel={panel.id} focused={focused} />}
         {panel.kind === "welcome" && <WelcomeView focused={focused} />}
         {panel.kind === "dashboard" && <DashboardView />}
+        {panel.kind === "knowledge" && <KnowledgeView panel={panel.id} />}
         {file !== null ? (
           <FileBody panel={panel.id} path={file} />
         ) : docId ? (

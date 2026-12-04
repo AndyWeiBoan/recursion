@@ -142,6 +142,7 @@ pub fn made(id: u64, project: &str, chat: &str, label: &str, from: u64, to: u64,
         opening: said(false),
         closing: said(true),
         hidden: false,
+        group: None,
         draft: Draft::default(),
     }
 }
@@ -178,6 +179,9 @@ pub struct Recap {
     /// Taken off the list by the human: its messages are still there to read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Its group in Knowledge, once moved ("" is none); until then its project's (knowledge.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Its summary, chapters and glossary: empty until one is written (a recap is made at once,
     /// summed up later if the human asks).
     #[serde(flatten)]

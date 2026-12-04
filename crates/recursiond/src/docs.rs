@@ -61,6 +61,7 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::agents::todo_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::chat_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::recap_tools().as_array().unwrap().clone());
+    all.as_array_mut().unwrap().extend(crate::knowledge::tools().as_array().unwrap().clone());
     all
 }
 
@@ -157,6 +158,12 @@ impl App {
         }
         if name == "chat_read" {
             return match self.hub.chat_tool(panel, args) {
+                Ok(t) => text(t, false),
+                Err(e) => text(e, true),
+            };
+        }
+        if name.starts_with("knowledge_") {
+            return match self.knowledge_tool(panel, name, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };

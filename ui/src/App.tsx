@@ -379,6 +379,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                           <>
                             <button onClick={() => (setMenu(null), send({ t: "home_page", kind: "welcome" }))}>{t("kind.welcome")}</button>
                             <button onClick={() => (setMenu(null), send({ t: "home_page", kind: "dashboard" }))}>{t("kind.dashboard")}</button>
+                            <button onClick={() => (setMenu(null), send({ t: "home_page", kind: "knowledge" }))}>{t("kind.knowledge")}</button>
                           </>
                         ) : (
                           <>
@@ -625,6 +626,7 @@ function EmptyProject({ session }: { session: Session }) {
             <>
               <button onClick={() => open("welcome")}>{t("kind.welcome")}</button>
               <button onClick={() => open("dashboard")}>{t("kind.dashboard")}</button>
+              <button onClick={() => open("knowledge")}>{t("kind.knowledge")}</button>
             </>
           )}
           <button className="primary" onClick={() => open("workspace")}>{t("kind.workspace")}</button>

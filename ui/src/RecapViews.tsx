@@ -6,7 +6,7 @@ import { useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import { QuoteButton, startRefDrag } from "./refs";
-import { askRecap, cancelRecap, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, restoreRecap, recapName, saveRecap, editDraft, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
+import { askRecap, cancelRecap, isForeign, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, restoreRecap, recapName, saveRecap, editDraft, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
 import type { Member, Msg, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
 import { renderMarkdown } from "./WorkspaceView";
@@ -390,7 +390,7 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
               ) : (
                 <div className="rv-summary dim">
                   {tr("recap.notSummedView")}
-                  <SumUp panel={panel} r={r} />
+                  {!isForeign(panel) && <SumUp panel={panel} r={r} />}
                 </div>
               )}
               <input className="rv-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tr("recap.search")} spellCheck={false} />

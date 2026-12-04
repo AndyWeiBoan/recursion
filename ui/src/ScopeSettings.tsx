@@ -17,14 +17,19 @@ import { StatusDot, statusLine } from "./Mcp";
 import { PickList, PickTabs, layered, type Below, type Layer, type Overrides } from "./PickList";
 import { openSettings } from "./Settings";
 import { Icon } from "./icons";
+import { cleanGroup, groupsOf, rowsOf, useKnowledge } from "./knowledge";
 
 // Which session's settings are open; outside React so the sidebar menu can open them.
 let openId: string | null = null;
+/** The tab to open on (Knowledge, from a chat's Materials). */
+let openTab: SessionTab | null = null;
 const subs = new Set<() => void>();
-export function openSessionSettings(id: string | null) {
+export function openSessionSettings(id: string | null, tab?: SessionTab) {
   openId = id;
+  openTab = tab ?? null;
   subs.forEach((f) => f());
 }
+type SessionTab = "guides" | "mcp" | "skill" | "rule" | "knowledge";
 
 export function SessionSettingsModal() {
   const id = useSyncExternalStore(
@@ -50,7 +55,9 @@ function SessionForm({ id, name, cwd, prompt: initialPrompt, mcp: initialMcp, sk
   const guides = useGuides(id);
   const [picks, setPicks] = useState<string[] | null>(null);
   const picked = picks ?? guides?.picks ?? [];
-  const [tab, setTab] = useState<"guides" | "mcp" | "skill" | "rule">("guides");
+  const [tab, setTab] = useState<SessionTab>(() => openTab ?? "guides");
+  const know = useKnowledge();
+  const [scope, setScope] = useState<string[] | null>(null);
   const [skills, setSkills] = useState(initialSkills);
   const [rules, setRules] = useState(initialRules);
   // The project's chats, each following it but for what it set itself.
@@ -67,6 +74,7 @@ function SessionForm({ id, name, cwd, prompt: initialPrompt, mcp: initialMcp, sk
   const save = () => {
     send({ t: "session_settings", session: id, cwd, defaults: {}, mcp, skills, rules, prompt: prompt.trim(), ...(picks ? { guides: picks } : {}) });
     sendClears((panel) => ({ panel }), clears);
+    if (scope) send({ t: "knowledge_scope", project: id, groups: scope });
     onDone();
   };
   return (
@@ -91,11 +99,14 @@ function SessionForm({ id, name, cwd, prompt: initialPrompt, mcp: initialMcp, sk
           { id: "mcp", label: "MCP", n: mcp.length },
           { id: "skill", label: "Skills", n: skills.length },
           { id: "rule", label: t("lib.rules"), n: rules.length },
+          { id: "knowledge", label: t("kind.knowledge"), n: (scope ?? know?.scopes[id] ?? []).length },
         ]}
         on={tab}
         pick={setTab}
       />
-      {tab === "guides" ? (
+      {tab === "knowledge" ? (
+        <ScopePicker name={name} groups={know ? groupsOf(rowsOf(know)) : []} value={scope ?? know?.scopes[id] ?? [cleanGroup(name)]} onChange={setScope} />
+      ) : tab === "guides" ? (
         <GuidePicker session={id} found={guides?.found} picked={picked} onChange={setPicks} below={below("guides")} />
       ) : tab === "mcp" ? (
         <McpPicker value={mcp} onChange={setMcp} below={below("mcp")} onManage={() => (onDone(), openSettings("mcp", "mcp"))} />
@@ -106,6 +117,27 @@ function SessionForm({ id, name, cwd, prompt: initialPrompt, mcp: initialMcp, sk
         {t("scope.save")}
       </button>
     </form>
+  );
+}
+
+/** The groups of Knowledge a project's agents see by themselves (others are referenced by hand in a chat). */
+function ScopePicker({ name, groups, value, onChange }: { name: string; groups: string[]; value: string[]; onChange: (v: string[]) => void }) {
+  const own = cleanGroup(name);
+  const all = [...new Set([own, ...groups.filter((g) => !g.includes("/")), ...value.filter((g) => g)])];
+  const flip = (g: string) => onChange(value.includes(g) ? value.filter((x) => x !== g) : [...value, g]);
+  return (
+    <div className="kn-scope">
+      <p className="field-hint">{t("know.scopeAbout")}</p>
+      {[...all, ""].map((g) => (
+        <label key={g || "-"} className="kn-scope-row">
+          <input type="checkbox" checked={value.includes(g)} onChange={() => flip(g)} />
+          <Icon name="folder" size={14} />
+          <b>{g || t("know.noGroup")}</b>
+          {g === own && <span className="dim">{t("know.ownGroup")}</span>}
+          {g && groups.some((x) => x.startsWith(g + "/")) && <span className="dim">{t("know.withSub", { names: groups.filter((x) => x.startsWith(g + "/")).join("、") })}</span>}
+        </label>
+      ))}
+    </div>
   );
 }
 

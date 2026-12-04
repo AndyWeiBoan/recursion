@@ -198,7 +198,7 @@ export function InlineEdit({ value, prefix, onSave, onDone }: { value: string; p
   );
 }
 
-const ICON: Record<PanelKind, IconName> = { terminal: "terminal", workspace: "chat", browser: "browser", welcome: "welcome", dashboard: "usage" };
+const ICON: Record<PanelKind, IconName> = { terminal: "terminal", workspace: "chat", browser: "browser", welcome: "welcome", dashboard: "usage", knowledge: "knowledge" };
 
 function host(url: string) {
   try {
@@ -228,6 +228,7 @@ export function describe(p: Panel, n: number, docs: Doc[], terms: Record<string,
   if (p.kind === "workspace") return { icon: ICON.workspace, cls: "workspace", label: named("kind.workspace"), detail: "" };
   if (p.kind === "welcome") return { icon: ICON.welcome, cls: "home-page", label: t("kind.welcome"), detail: "" };
   if (p.kind === "dashboard") return { icon: ICON.dashboard, cls: "home-page", label: t("kind.dashboard"), detail: "" };
+  if (p.kind === "knowledge") return { icon: ICON.knowledge, cls: "home-page", label: t("kind.knowledge"), detail: "" };
   if (p.url?.startsWith("doc:")) {
     const d = docs.find((x) => x.id === p.url!.slice(4));
     // Named after the document it shows (unless renamed): "Document 1" says nothing.
@@ -575,9 +576,9 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
   // closed, a row that opens them again. They don't move.
   const pageOf = (w: Win) => {
     const kind = state.panels[w.focus]?.kind;
-    return kind === "welcome" || kind === "dashboard" ? kind : null;
+    return kind === "welcome" || kind === "dashboard" || kind === "knowledge" ? kind : null;
   };
-  const pages = session.home ? (["welcome", "dashboard"] as const) : [];
+  const pages = session.home ? (["welcome", "dashboard", "knowledge"] as const) : [];
   // Windows go up and down among the project's; a window's panels only among themselves.
   const dragWindow = (w: string) => (e: React.PointerEvent, item: HTMLElement) =>
     startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-win")], onDrop: (to) => send({ t: "window_move", session: session.id, window: w, to }) });

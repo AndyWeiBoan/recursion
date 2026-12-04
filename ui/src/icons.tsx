@@ -2,6 +2,19 @@
 // read as one family. Use them by name; Claude's and Codex's own marks are not icons and stay
 // as they are (see KIND in WorkspaceView).
 import {
+  Library,
+  Database,
+  Server,
+  NotebookPen,
+  SlidersHorizontal,
+  Tag,
+  FolderInput,
+  Lock,
+  Link,
+  GitCompare,
+  Pencil,
+  BadgeCheck,
+  ChevronUp,
   Archive,
   ArchiveRestore,
   ArrowDown,
@@ -183,6 +196,19 @@ const ICONS = {
   plug: Plug,
   keyboard: Keyboard,
   info: Info,
+  knowledge: Library,
+  source: Database,
+  conn: Server,
+  noteKind: NotebookPen,
+  custom: SlidersHorizontal,
+  tag: Tag,
+  move: FolderInput,
+  lock: Lock,
+  link: Link,
+  compare: GitCompare,
+  edit: Pencil,
+  verified: BadgeCheck,
+  sortUp: ChevronUp,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof ICONS;

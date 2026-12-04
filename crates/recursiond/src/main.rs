@@ -12,6 +12,7 @@ mod files;
 mod guides;
 mod library;
 mod i18n;
+mod knowledge;
 mod mcp;
 mod model;
 mod pty;
@@ -249,6 +250,24 @@ enum In {
     RecapMessages { panel: String, id: u64 },
     /// Which recap a message (by id) went into, to show it there: a side thread's original, an old link.
     RecapFind { panel: String, msg: String },
+    /// Knowledge (knowledge.rs): every item and recap, the groups each project sees, what chats reference.
+    KnowledgeList,
+    /// Save an item (new without an id).
+    KnowledgeSave { item: knowledge::Item },
+    /// Move items and recaps into a group ("" is none): a new name makes the group.
+    KnowledgeMove { ids: Vec<String>, group: String },
+    KnowledgeArchive { ids: Vec<String>, archived: bool },
+    /// Delete items and recaps for good.
+    KnowledgeDelete { ids: Vec<String> },
+    /// Mark a data source or connection as checked just now.
+    KnowledgeVerify { id: String },
+    /// The groups a project's agents see.
+    KnowledgeScope { project: String, groups: Vec<String> },
+    /// Reference more in a chat (an item, a recap, `g:<group>`), or stop referencing some.
+    KnowledgeRefs { panel: String, #[serde(default)] add: Vec<knowledge::Ref>, #[serde(default)] remove: Vec<String> },
+    KnowledgeHistory { id: String },
+    /// One recap's messages by its project, for Knowledge's read-only view (answers `recap_messages` to `panel`).
+    KnowledgeRecapMessages { panel: String, project: String, id: u64 },
     /// The human's language; `None` follows the system.
     SetLang { lang: Option<String> },
     SetTheme { theme: Option<String> },
@@ -377,6 +396,58 @@ impl App {
         let st = self.state.lock().unwrap();
         let infos = self.term_infos.lock().unwrap();
         serde_json::to_string(&Out::State { state: &st, terms: &infos }).unwrap()
+    }
+
+    /// Each project's name, by id.
+    fn project_names(&self) -> HashMap<String, String> {
+        self.state.lock().unwrap().sessions.iter().map(|s| (s.id.clone(), s.name.clone())).collect()
+    }
+
+    /// Everything Knowledge shows.
+    fn knowledge_list(&self) -> serde_json::Value {
+        let names = self.project_names();
+        let recaps: Vec<serde_json::Value> = knowledge::recap_projects()
+            .into_iter()
+            .flat_map(|p| {
+                let pname = names.get(&p).cloned().unwrap_or_default();
+                recaps::index(&p).into_iter().map(move |r| serde_json::json!({ "key": knowledge::recap_id(&p, r.id), "project": p, "project_name": pname, "group": knowledge::recap_group(&r, &pname), "recap": r }))
+            })
+            .collect();
+        let projects: Vec<serde_json::Value> = {
+            let st = self.state.lock().unwrap();
+            st.sessions.iter().map(|s| serde_json::json!({ "id": s.id, "name": s.name, "home": s.home })).collect()
+        };
+        let scopes: HashMap<String, Vec<String>> = names.iter().map(|(id, name)| (id.clone(), knowledge::scope(id, name))).collect();
+        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs() })
+    }
+
+    /// Recaps changed from Knowledge: their chats' lists, and Knowledge itself.
+    fn knowledge_recaps_changed(&self, ids: &[String]) {
+        for (project, id) in ids.iter().filter_map(|i| knowledge::parse_recap_id(i)) {
+            if let Some(r) = recaps::index(&project).into_iter().find(|r| r.id == id) {
+                self.hub.broadcast(serde_json::json!({ "t": "recap_changed", "panel": r.chat }));
+            }
+        }
+        self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+    }
+
+    /// `knowledge_search` and `knowledge_read`, for an agent in `panel`.
+    pub fn knowledge_tool(&self, panel: &str, name: &str, args: &serde_json::Value) -> Result<String, String> {
+        let (project, pname) = self.state.lock().unwrap().session_of_panel(panel).map(|s| (s.id.clone(), s.name.clone())).ok_or("This chat is no longer open.")?;
+        let names = self.project_names();
+        let seen = knowledge::visible(knowledge::entries(&names), &knowledge::scope(&project, &pname), &knowledge::refs(panel));
+        match name {
+            "knowledge_search" => Ok(knowledge::search(seen, args["query"].as_str().unwrap_or(""), args["kind"].as_str().filter(|k| !k.is_empty()))),
+            _ => {
+                let id = args["id"].as_str().unwrap_or("").trim();
+                let e = seen.into_iter().find(|e| e.id == id).ok_or_else(|| format!("No knowledge `{id}` this chat can see. Find ids with knowledge_search."))?;
+                Ok(match (e.recap, e.item) {
+                    (Some((p, r)), _) => knowledge::recap_for_agent(&p, &r),
+                    (_, Some(it)) => it.for_agent(),
+                    _ => String::new(),
+                })
+            }
+        }
     }
 
     fn mark_changed(&self) {
@@ -636,7 +707,15 @@ impl App {
                     model::ClosedWhat::Agents { .. } => {}
                 }
             }
-            SessionRename { session, name } => self.state.lock().unwrap().rename_session(&session, name).map_err(e)?,
+            SessionRename { session, name } => {
+                let old = self.state.lock().unwrap().sessions.iter().find(|s| s.id == session).map(|s| s.name.clone());
+                self.state.lock().unwrap().rename_session(&session, name.clone()).map_err(e)?;
+                // Its group in Knowledge goes along (its recaps, the projects that tick it).
+                if let Some(old) = old.filter(|o| *o != name) {
+                    knowledge::rename_group(&old, &name)?;
+                    self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                }
+            }
             SessionGroup { session, group } => self.state.lock().unwrap().set_group(&session, group).map_err(e)?,
             SessionSettings { session, cwd, defaults, mcp, prompt, guides, skills, rules } => {
                 let cwd = cwd.trim().to_string();
@@ -1177,6 +1256,62 @@ impl App {
                 }.to_string());
                 changed = false;
             }
+            KnowledgeList => {
+                reply = Some(self.knowledge_list().to_string());
+                changed = false;
+            }
+            KnowledgeSave { item } => {
+                let item = knowledge::save(item, "")?;
+                reply = Some(serde_json::json!({ "t": "knowledge_saved", "item": item }).to_string());
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgeMove { ids, group } => {
+                knowledge::move_to(&ids, &group)?;
+                self.knowledge_recaps_changed(&ids);
+                changed = false;
+            }
+            KnowledgeArchive { ids, archived } => {
+                knowledge::archive(&ids, archived)?;
+                self.knowledge_recaps_changed(&ids);
+                changed = false;
+            }
+            KnowledgeDelete { ids } => {
+                knowledge::remove(&ids)?;
+                for (project, id) in ids.iter().filter_map(|i| knowledge::parse_recap_id(i)) {
+                    // Through its chat when it has one, so the chat marks it deleted too.
+                    let chat = recaps::index(&project).into_iter().find(|r| r.id == id).map(|r| r.chat);
+                    if chat.is_none_or(|c| self.hub.recap_delete(&c, id).is_err()) {
+                        recaps::remove(&project, id)?;
+                    }
+                }
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgeVerify { id } => {
+                knowledge::verify(&id)?;
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgeScope { project, groups } => {
+                knowledge::set_scope(&project, groups)?;
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgeRefs { panel, add, remove } => {
+                knowledge::set_refs(&panel, add, &remove)?;
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgeHistory { id } => {
+                reply = Some(serde_json::json!({ "t": "knowledge_history", "id": id, "versions": knowledge::history(&id) }).to_string());
+                changed = false;
+            }
+            KnowledgeRecapMessages { panel, project, id } => {
+                let messages = recaps::messages(&project, id)?;
+                reply = Some(serde_json::json!({ "t": "recap_messages", "panel": panel, "id": id, "messages": &*messages }).to_string());
+                changed = false;
+            }
             SetLang { lang } => {
                 i18n::set_lang(lang.as_deref());
                 self.state.lock().unwrap().lang = lang;
@@ -1218,6 +1353,13 @@ impl App {
             }
             WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
+                // Knowledge put in a message is referenced by the chat from then on: its agents may read what they were pointed at.
+                let know: Vec<knowledge::Ref> = refs.iter().filter(|r| r.kind == workspace::RefKind::Knowledge).map(|r| knowledge::Ref { id: r.id.clone(), v: knowledge::items().iter().find(|x| x.id == r.id).map(|x| x.version).unwrap_or(0) }).collect();
+                let fresh: Vec<knowledge::Ref> = { let have = knowledge::refs(&panel); know.into_iter().filter(|k| !have.iter().any(|h| h.id == k.id)).collect() };
+                if !fresh.is_empty() {
+                    knowledge::set_refs(&panel, fresh, &[])?;
+                    self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                }
                 self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks, skill).await?;
                 changed = false;
             }

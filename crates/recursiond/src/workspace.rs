@@ -279,6 +279,8 @@ pub enum RefKind {
     Thread,
     /// One of this chat's recaps (#55), by its id.
     Recap,
+    /// Something in Knowledge (knowledge.rs): an item, a recap (`r:<project>:<id>`) or a group (`g:<group>`).
+    Knowledge,
 }
 
 impl RefKind {
@@ -292,6 +294,7 @@ impl RefKind {
             RefKind::Todo => "plan",
             RefKind::Thread => "side thread",
             RefKind::Recap => "recap",
+            RefKind::Knowledge => "knowledge",
         }
     }
 }
@@ -826,6 +829,7 @@ impl Workspace {
                     None => x.title.clone(),
                 }
             }
+            RefKind::Knowledge => crate::knowledge::title_of(&r.id)?,
             RefKind::Todo => {
                 let list = self.todo_lists.iter().find(|l| l.id == r.id)?;
                 match &r.item {
@@ -854,6 +858,13 @@ impl Workspace {
                     format!("(reference: chapter \"{}\" of recap {} \"{}\" — messages #{a}–#{b}, put away; read them with chat_read from {a} to {b})", r.title, x.id, x.title)
                 }
                 Some(x) => format!("(reference: recap {} \"{}\" — messages #{}–#{} put away; you were told what is known of it, and chat_read reads its messages)", x.id, x.title, x.from, x.to),
+                None => gone(),
+            },
+            RefKind::Knowledge => match crate::knowledge::title_of(&r.id) {
+                Some(title) => match r.id.strip_prefix("g:") {
+                    Some(g) => format!("(reference: the knowledge group \"{g}\" — find what is in it with knowledge_search, read each with knowledge_read)"),
+                    None => format!("(reference: knowledge \"{title}\" — read it with knowledge_read, id \"{}\")", r.id),
+                },
                 None => gone(),
             },
             RefKind::Poll => match self.polls.iter().find(|p| p.id == r.id && !p.removed) {
@@ -1086,6 +1097,8 @@ pub fn display_tool_name(name: &str) -> String {
         Some("doc_read") => tr!("tool.docRead"),
         Some("doc_list") => tr!("tool.docList"),
         Some("chat_read") => format!("💬 {}", tr!("tool.chatRead")),
+        Some("knowledge_search") => format!("📚 {}", tr!("tool.knowledgeSearch")),
+        Some("knowledge_read") => format!("📚 {}", tr!("tool.knowledgeRead")),
         Some("browse_open") => format!("🌐 {}", tr!("tool.browseOpen")),
         Some("browse_read") => format!("🌐 {}", tr!("tool.browseRead")),
         Some("browse_click") => format!("🌐 {}", tr!("tool.browseClick")),

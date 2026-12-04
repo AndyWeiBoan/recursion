@@ -1,0 +1,653 @@
+//! Knowledge: one library of what the agents should know, across projects. Recaps (recaps.rs)
+//! are one kind; the rest are items the human (or an agent, with the human's yes) writes: a data
+//! source, a connection (a database, cache, queue or API), a note, or fields of their own.
+//!
+//! Organised by groups only, never by project: a group is a name (`BBU/連線`, `/` nests), made by
+//! moving something into it and gone when nothing is left in it. A project's agents see the groups
+//! its settings tick (by default the group named after the project, where its recaps go), and
+//! whatever a chat references by hand (an item, a recap, or a whole group).
+//!
+//! Secrets are never kept here: a secret field holds a link into the human's vault (1Password,
+//! Bitwarden), and agents are only told one exists.
+//!
+//! `~/.recursion/knowledge/`:
+//! - `items.json`: every item but recaps.
+//! - `history/<id>.jsonl`: each version an item had, oldest first.
+//! - `scopes.json`: project → the groups its agents see (absent: the project's own group).
+//! - `refs.json`: chat → what it references by hand.
+
+use crate::recaps::{self, Recap};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// The most hits `knowledge_search` returns.
+const SEARCH_MAX: usize = 30;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Field {
+    pub key: String,
+    #[serde(default)]
+    pub label: String,
+    /// text, multiline, url, code, select, date, secret.
+    #[serde(default, rename = "type")]
+    pub ty: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Item {
+    #[serde(default)]
+    pub id: String,
+    /// source, conn, note, custom.
+    pub kind: String,
+    pub name: String,
+    /// "" is no group.
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub fields: Vec<Field>,
+    /// A note's Markdown; the usage (an example query, how to connect) for the others.
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub created: u64,
+    #[serde(default)]
+    pub updated: u64,
+    /// Who last changed it: "" is the human, else an agent's alias.
+    #[serde(default)]
+    pub by: String,
+    /// When it was last checked to still be right (ms; 0: never).
+    #[serde(default)]
+    pub verified: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+}
+
+impl Item {
+    /// What an agent may read of it: secret fields only say they exist.
+    pub fn for_agent(&self) -> String {
+        let mut out = format!("# {}\nid: {} · kind: {} · version {}", self.name, self.id, self.kind, self.version);
+        if !self.group.is_empty() {
+            out.push_str(&format!(" · group: {}", self.group));
+        }
+        if !self.tags.is_empty() {
+            out.push_str(&format!(" · tags: {}", self.tags.join(", ")));
+        }
+        if self.archived {
+            out.push_str(" · archived");
+        }
+        out.push('\n');
+        for f in self.fields.iter().filter(|f| !f.value.trim().is_empty()) {
+            let label = if f.label.is_empty() { &f.key } else { &f.label };
+            if f.ty == "secret" {
+                out.push_str(&format!("- {label}: (secret, kept in the human's vault; not available to agents)\n"));
+            } else if f.value.contains('\n') || f.ty == "code" || f.ty == "multiline" {
+                out.push_str(&format!("- {label}:\n```\n{}\n```\n", f.value.trim_end()));
+            } else {
+                out.push_str(&format!("- {label}: {}\n", f.value));
+            }
+        }
+        if !self.body.trim().is_empty() {
+            out.push('\n');
+            out.push_str(self.body.trim_end());
+            out.push('\n');
+        }
+        out
+    }
+
+    fn words(&self) -> String {
+        let mut s = format!("{} {} {} {}", self.name, self.group, self.tags.join(" "), self.body);
+        for f in self.fields.iter().filter(|f| f.ty != "secret") {
+            s.push(' ');
+            s.push_str(&f.value);
+        }
+        s.to_lowercase()
+    }
+}
+
+/// One saved version of an item.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Version {
+    pub item: Item,
+    /// The fields (and name, group, tags, body) changed from the version before.
+    #[serde(default)]
+    pub changed: Vec<String>,
+}
+
+/// What a chat references by hand: an item (`<id>`), a recap (`r:<project>:<id>`) or a group
+/// (`g:<group>`, with what is put in it later), and the version it saw.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Ref {
+    pub id: String,
+    #[serde(default)]
+    pub v: u32,
+}
+
+fn dir() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("recursiond-test-knowledge-{}", std::process::id()));
+    }
+    crate::home().join("knowledge")
+}
+
+/// One writer at a time: reads and writes of the files below go through it.
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn read<T: for<'de> Deserialize<'de> + Default>(name: &str) -> T {
+    std::fs::read_to_string(dir().join(name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn write<T: Serialize>(name: &str, v: &T) -> Result<(), String> {
+    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+    let path = dir().join(name);
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+pub fn items() -> Vec<Item> {
+    let _l = lock();
+    read("items.json")
+}
+
+fn changed(old: Option<&Item>, new: &Item) -> Vec<String> {
+    let Some(old) = old else { return vec![] };
+    let mut out = vec![];
+    for (k, a, b) in [("name", &old.name, &new.name), ("group", &old.group, &new.group), ("body", &old.body, &new.body)] {
+        if a != b {
+            out.push(k.to_string());
+        }
+    }
+    if old.tags != new.tags {
+        out.push("tags".into());
+    }
+    if old.kind != new.kind {
+        out.push("kind".into());
+    }
+    // A field changed: its value, or what it is (a text field made a secret must not read as unchanged).
+    let val = |fs: &[Field], k: &str| fs.iter().find(|f| f.key == k).map(|f| (f.value.clone(), f.ty.clone(), f.label.clone()));
+    let mut keys: Vec<&str> = old.fields.iter().chain(&new.fields).map(|f| f.key.as_str()).collect();
+    keys.dedup();
+    for k in keys {
+        if val(&old.fields, k) != val(&new.fields, k) && !out.iter().any(|x| x == k) {
+            out.push(k.to_string());
+        }
+    }
+    out
+}
+
+/// Save an item (new without an id): a new version, kept in its history.
+pub fn save(mut item: Item, by: &str) -> Result<Item, String> {
+    if item.name.trim().is_empty() {
+        return Err(crate::tr!("knowledge.err.noName"));
+    }
+    if !matches!(item.kind.as_str(), "source" | "conn" | "note" | "custom") {
+        return Err(format!("unknown kind: {}", item.kind));
+    }
+    if !item.id.is_empty() && !item.id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!("bad id: {}", item.id));
+    }
+    // Never the secret itself, only where the vault keeps it: it would be kept in the clear, in every version.
+    for f in item.fields.iter_mut().filter(|f| f.ty == "secret") {
+        f.value = f.value.trim().to_string();
+        if !f.value.is_empty() && !vault_link(&f.value) {
+            return Err(crate::tr!("knowledge.err.secret", field = if f.label.is_empty() { f.key.clone() } else { f.label.clone() }));
+        }
+    }
+    item.name = item.name.trim().to_string();
+    item.group = clean_group(&item.group);
+    item.tags = item.tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    let _l = lock();
+    let mut all: Vec<Item> = read("items.json");
+    let now = crate::workspace::now_ms();
+    let old = all.iter().position(|x| !item.id.is_empty() && x.id == item.id);
+    let before = old.map(|i| all[i].clone());
+    if let Some(b) = &before {
+        if changed(Some(b), &item).is_empty() && b.archived == item.archived && b.verified == item.verified {
+            return Ok(b.clone());
+        }
+    }
+    if item.id.is_empty() {
+        item.id = format!("k{}", crate::model::new_id());
+    }
+    item.version = before.as_ref().map(|b| b.version).unwrap_or(0) + 1;
+    item.created = before.as_ref().map(|b| b.created).unwrap_or(now);
+    item.updated = now;
+    item.by = by.to_string();
+    let v = Version { changed: changed(before.as_ref(), &item), item: item.clone() };
+    match old {
+        Some(i) => all[i] = item.clone(),
+        None => all.push(item.clone()),
+    }
+    write("items.json", &all)?;
+    let hist = dir().join("history");
+    std::fs::create_dir_all(&hist).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(hist.join(format!("{}.jsonl", item.id))).map_err(|e| e.to_string())?;
+    writeln!(f, "{}", serde_json::to_string(&v).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    Ok(item)
+}
+
+/// A link into a vault (`op://…`, `bitwarden://…`, an https page of it): `scheme://` and no spaces.
+pub fn vault_link(v: &str) -> bool {
+    match v.split_once("://") {
+        Some((scheme, rest)) => !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)) && !rest.is_empty() && !rest.contains(char::is_whitespace),
+        None => false,
+    }
+}
+
+/// A project renamed: its group (where its recaps go) takes the new name, with what is in it,
+/// the groups inside it, the projects that tick it and the chats that reference it. Recaps that
+/// never moved follow their project's name by themselves.
+pub fn rename_group(old: &str, new: &str) -> Result<(), String> {
+    let (old, new) = (clean_group(old), clean_group(new));
+    if old.is_empty() || new.is_empty() || old == new {
+        return Ok(());
+    }
+    let to = |g: &str| if within(g, &old) { Some(format!("{new}{}", &g[old.len()..])) } else { None };
+    let _l = lock();
+    let mut all: Vec<Item> = read("items.json");
+    if all.iter().any(|it| within(&it.group, &old)) {
+        for it in all.iter_mut() {
+            if let Some(g) = to(&it.group) {
+                it.group = g;
+            }
+        }
+        write("items.json", &all)?;
+    }
+    let mut scopes: BTreeMap<String, Vec<String>> = read("scopes.json");
+    for gs in scopes.values_mut() {
+        for g in gs.iter_mut() {
+            if let Some(n) = to(g) {
+                *g = n;
+            }
+        }
+    }
+    write("scopes.json", &scopes)?;
+    let mut refs: BTreeMap<String, Vec<Ref>> = read("refs.json");
+    for list in refs.values_mut() {
+        for r in list.iter_mut() {
+            if let Some(n) = r.id.strip_prefix("g:").and_then(|g| to(g)) {
+                r.id = format!("g:{n}");
+            }
+        }
+    }
+    write("refs.json", &refs)?;
+    drop(_l);
+    for p in recap_projects() {
+        for r in recaps::index(&p) {
+            if let Some(n) = r.group.as_deref().and_then(|g| to(g)) {
+                recaps::update(&p, r.id, |x| x.group = Some(n.clone()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An item's versions, oldest first.
+pub fn history(id: &str) -> Vec<Version> {
+    if !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return vec![];
+    }
+    std::fs::read_to_string(dir().join("history").join(format!("{id}.jsonl")))
+        .map(|s| s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+        .unwrap_or_default()
+}
+
+/// Change some items in place (moved, archived, verified): not a new version of what they say.
+fn touch(ids: &[String], f: impl Fn(&mut Item)) -> Result<(), String> {
+    let _l = lock();
+    let mut all: Vec<Item> = read("items.json");
+    for it in all.iter_mut().filter(|x| ids.contains(&x.id)) {
+        f(it);
+    }
+    write("items.json", &all)
+}
+
+pub fn remove(ids: &[String]) -> Result<(), String> {
+    let _l = lock();
+    let mut all: Vec<Item> = read("items.json");
+    all.retain(|x| !ids.contains(&x.id));
+    write("items.json", &all)?;
+    for id in ids.iter().filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric())) {
+        let _ = std::fs::remove_file(dir().join("history").join(format!("{id}.jsonl")));
+    }
+    let mut refs: BTreeMap<String, Vec<Ref>> = read("refs.json");
+    for r in refs.values_mut() {
+        r.retain(|x| !ids.contains(&x.id));
+    }
+    write("refs.json", &refs)
+}
+
+/// `a / b/ c ` → `a/b/c`.
+pub fn clean_group(g: &str) -> String {
+    g.split('/').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/")
+}
+
+/// Whether `group` is `scope` or inside it.
+pub fn within(group: &str, scope: &str) -> bool {
+    group == scope || group.strip_prefix(scope).is_some_and(|r| r.starts_with('/'))
+}
+
+/// A recap's id in Knowledge.
+pub fn recap_id(project: &str, id: u64) -> String {
+    format!("r:{project}:{id}")
+}
+
+pub fn parse_recap_id(id: &str) -> Option<(String, u64)> {
+    let rest = id.strip_prefix("r:")?;
+    let (p, n) = rest.rsplit_once(':')?;
+    Some((p.to_string(), n.parse().ok()?))
+}
+
+/// A recap's group: the one it was moved to, else its project's.
+pub fn recap_group(r: &Recap, project_name: &str) -> String {
+    r.group.clone().unwrap_or_else(|| clean_group(project_name))
+}
+
+/// What a reference to Knowledge is called now (an item, a recap, a group); None once it is gone.
+pub fn title_of(id: &str) -> Option<String> {
+    if let Some(g) = id.strip_prefix("g:") {
+        return Some(g.to_string());
+    }
+    if let Some((project, n)) = parse_recap_id(id) {
+        let r = recaps::index(&project).into_iter().find(|r| r.id == n)?;
+        return Some(if r.draft.title.is_empty() { format!("#{}–#{}", r.from, r.to) } else { r.draft.title });
+    }
+    items().into_iter().find(|x| x.id == id).map(|x| x.name)
+}
+
+/// Every project that has recaps (their ids).
+pub fn recap_projects() -> Vec<String> {
+    let base = recaps::dir("x");
+    let base = base.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let mut out: Vec<String> = std::fs::read_dir(base).map(|d| d.flatten().filter(|e| e.path().join("index.jsonl").is_file()).map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// Move some items and recaps into `group` ("" is none).
+pub fn move_to(ids: &[String], group: &str) -> Result<(), String> {
+    let g = clean_group(group);
+    touch(ids, |it| it.group = g.clone())?;
+    for (project, id) in ids.iter().filter_map(|i| parse_recap_id(i)) {
+        recaps::update(&project, id, |r| r.group = Some(g.clone()))?;
+    }
+    Ok(())
+}
+
+/// Archive (or bring back) some items and recaps. A recap archived is the one taken off its chat's list.
+pub fn archive(ids: &[String], archived: bool) -> Result<(), String> {
+    touch(ids, |it| it.archived = archived)?;
+    for (project, id) in ids.iter().filter_map(|i| parse_recap_id(i)) {
+        recaps::update(&project, id, |r| r.hidden = archived)?;
+    }
+    Ok(())
+}
+
+pub fn verify(id: &str) -> Result<(), String> {
+    let now = crate::workspace::now_ms();
+    touch(&[id.to_string()], |it| it.verified = now)
+}
+
+pub fn scopes() -> BTreeMap<String, Vec<String>> {
+    let _l = lock();
+    read("scopes.json")
+}
+
+/// The groups a project's agents see: what its settings tick, else its own group.
+pub fn scope(project: &str, name: &str) -> Vec<String> {
+    scopes().get(project).cloned().unwrap_or_else(|| vec![clean_group(name)])
+}
+
+pub fn set_scope(project: &str, groups: Vec<String>) -> Result<(), String> {
+    let _l = lock();
+    let mut all: BTreeMap<String, Vec<String>> = read("scopes.json");
+    all.insert(project.to_string(), groups.iter().map(|g| clean_group(g)).collect());
+    write("scopes.json", &all)
+}
+
+pub fn all_refs() -> BTreeMap<String, Vec<Ref>> {
+    let _l = lock();
+    read("refs.json")
+}
+
+pub fn refs(chat: &str) -> Vec<Ref> {
+    all_refs().remove(chat).unwrap_or_default()
+}
+
+/// Reference more in a chat, or stop referencing some.
+pub fn set_refs(chat: &str, add: Vec<Ref>, remove: &[String]) -> Result<Vec<Ref>, String> {
+    let _l = lock();
+    let mut all: BTreeMap<String, Vec<Ref>> = read("refs.json");
+    let list = all.entry(chat.to_string()).or_default();
+    list.retain(|r| !remove.contains(&r.id));
+    for a in add {
+        match list.iter_mut().find(|r| r.id == a.id) {
+            Some(r) => r.v = a.v,
+            None => list.push(a),
+        }
+    }
+    let out = list.clone();
+    if out.is_empty() {
+        all.remove(chat);
+    }
+    write("refs.json", &all)?;
+    Ok(out)
+}
+
+/// Everything in Knowledge as one list entry, for the agents' tools.
+pub struct Entry {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub group: String,
+    pub archived: bool,
+    pub words: String,
+    pub updated: u64,
+    pub recap: Option<(String, Recap)>,
+    pub item: Option<Item>,
+}
+
+/// Every item and recap; `names` gives each project's name (its recaps' group).
+pub fn entries(names: &HashMap<String, String>) -> Vec<Entry> {
+    let mut out: Vec<Entry> = items()
+        .into_iter()
+        .map(|it| Entry { id: it.id.clone(), kind: it.kind.clone(), name: it.name.clone(), group: it.group.clone(), archived: it.archived, words: it.words(), updated: it.updated, recap: None, item: Some(it) })
+        .collect();
+    for p in recap_projects() {
+        let pname = names.get(&p).cloned().unwrap_or_default();
+        for r in recaps::index(&p) {
+            let name = if r.draft.title.is_empty() { format!("#{}–#{}", r.from, r.to) } else { r.draft.title.clone() };
+            let words = [r.draft.title.clone(), r.draft.summary.clone(), r.opening.clone(), r.closing.clone()]
+                .into_iter()
+                .chain(r.draft.chapters.iter().flat_map(|c| [c.title.clone(), c.desc.clone()]))
+                .chain(r.draft.glossary.iter().map(|t| t.name.clone()))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            out.push(Entry { id: recap_id(&p, r.id), kind: "recap".into(), name, group: recap_group(&r, &pname), archived: r.hidden, words, updated: r.created, recap: Some((p.clone(), r)), item: None });
+        }
+    }
+    out
+}
+
+/// What a chat's agents may see: the groups its project ticks (archived left out), and what the
+/// chat references by hand (archived or not).
+pub fn visible(entries: Vec<Entry>, scope: &[String], refs: &[Ref]) -> Vec<Entry> {
+    entries
+        .into_iter()
+        .filter(|e| {
+            let by_ref = refs.iter().any(|r| r.id == e.id || r.id.strip_prefix("g:").is_some_and(|g| within(&e.group, g)));
+            let by_scope = !e.archived && scope.iter().any(|s| if s.is_empty() { e.group.is_empty() } else { within(&e.group, s) });
+            by_ref || by_scope
+        })
+        .collect()
+}
+
+/// `knowledge_search`: what matches every word of `query` (all, newest first, without one).
+pub fn search(found: Vec<Entry>, query: &str, kind: Option<&str>) -> String {
+    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let mut hits: Vec<Entry> = found.into_iter().filter(|e| kind.is_none_or(|k| e.kind == k) && words.iter().all(|w| e.words.contains(w))).collect();
+    if hits.is_empty() {
+        return "Nothing in this chat's knowledge matches.".into();
+    }
+    hits.sort_by(|a, b| b.updated.cmp(&a.updated));
+    let more = hits.len().saturating_sub(SEARCH_MAX);
+    let mut out: String = hits
+        .iter()
+        .take(SEARCH_MAX)
+        .map(|e| {
+            let what = match (&e.recap, &e.item) {
+                (Some((_, r)), _) => r.draft.summary.clone(),
+                (_, Some(it)) => it.fields.iter().filter(|f| f.ty != "secret" && !f.value.is_empty()).take(2).map(|f| f.value.lines().next().unwrap_or("").to_string()).collect::<Vec<_>>().join(" · "),
+                _ => String::new(),
+            };
+            let what: String = what.chars().take(120).collect();
+            format!("{} · {} · {}{}{}{}", e.id, e.kind, e.name, if e.group.is_empty() { String::new() } else { format!(" · [{}]", e.group) }, if e.archived { " · archived" } else { "" }, if what.is_empty() { String::new() } else { format!(" — {what}") })
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if more > 0 {
+        out.push_str(&format!("\n({more} more: narrow the query)"));
+    }
+    out.push_str("\nRead one whole with knowledge_read.");
+    out
+}
+
+/// `knowledge_read` of a recap: its summary, chapters and glossary, and where its messages are.
+pub fn recap_for_agent(project: &str, r: &Recap) -> String {
+    let mut out = format!("# Recap {} — {}\nid: {} · messages #{}–#{} ({}) of chat {}\n", r.id, if r.draft.title.is_empty() { "(not summed up yet)" } else { &r.draft.title }, recap_id(project, r.id), r.from, r.to, r.count, r.chat);
+    if !r.draft.summary.is_empty() {
+        out.push_str(&format!("\n{}\n", r.draft.summary));
+    }
+    for (i, c) in r.draft.chapters.iter().enumerate() {
+        out.push_str(&format!("\n{}. {} (#{}–#{})\n", i + 1, c.title, c.from, c.to));
+        if !c.desc.is_empty() {
+            out.push_str(&format!("   {}\n", c.desc));
+        }
+        for m in &c.marks {
+            out.push_str(&format!("   - {}: {} (#{})\n", m.kind, m.text, m.at));
+        }
+    }
+    if !r.draft.glossary.is_empty() {
+        out.push_str("\nGlossary:\n");
+        for t in &r.draft.glossary {
+            out.push_str(&format!("- {}: {}\n", t.name, t.desc));
+        }
+    }
+    out.push_str(&format!("\nIts messages, word for word: {}\n", recaps::dir(project).join(format!("{}.md", r.id)).display()));
+    out
+}
+
+pub fn tools() -> serde_json::Value {
+    serde_json::json!([
+        {
+            "name": "knowledge_search",
+            "description": "Search the knowledge this chat can see: recaps of earlier chats (summaries, chapters, glossary), data sources, \
+connections (databases, caches, queues, APIs), notes, and the like, from the groups this project uses and what the human referenced in this chat. \
+Every word of `query` must match; with no query, the newest. Returns one line each (id, kind, name, group); read one with knowledge_read. \
+Look here before asking the human where data lives, how to connect to something, or what was decided before.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Words to look for (any case)" },
+                    "kind": { "type": "string", "enum": ["recap", "source", "conn", "note", "custom"], "description": "Only this kind" }
+                }
+            }
+        },
+        {
+            "name": "knowledge_read",
+            "description": "Read one knowledge item whole, by the id knowledge_search gave. Secrets (passwords, keys) are never given: they stay in the human's vault.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string" } },
+                "required": ["id"]
+            }
+        }
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, group: &str, archived: bool) -> Entry {
+        Entry { id: id.into(), kind: "note".into(), name: id.into(), group: group.into(), archived, words: id.into(), updated: 0, recap: None, item: None }
+    }
+
+    #[test]
+    fn groups_nest_and_clean() {
+        assert_eq!(clean_group(" BBU / 連線/ "), "BBU/連線");
+        assert!(within("BBU/連線", "BBU"));
+        assert!(within("BBU", "BBU"));
+        assert!(!within("BBUX", "BBU"));
+        assert_eq!(parse_recap_id(&recap_id("abc", 7)), Some(("abc".into(), 7)));
+    }
+
+    #[test]
+    fn a_chat_sees_its_groups_and_its_references() {
+        let all = vec![entry("a", "BBU/連線", false), entry("b", "other", false), entry("c", "BBU", true), entry("d", "", false), entry("e", "x/y", false)];
+        let ids = |v: Vec<Entry>| v.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(visible(all, &["BBU".into()], &[])), ["a"], "archived left out of the project's groups");
+        let all = vec![entry("a", "BBU/連線", false), entry("b", "other", false), entry("c", "BBU", true), entry("d", "", false), entry("e", "x/y", false)];
+        let refs = [Ref { id: "c".into(), v: 1 }, Ref { id: "g:x".into(), v: 0 }];
+        assert_eq!(ids(visible(all, &["".into()], &refs)), ["c", "d", "e"], "ungrouped ticked; a referenced group brings what is in it");
+    }
+
+    #[test]
+    fn secrets_are_vault_links_and_a_changed_field_type_is_a_change() {
+        assert!(vault_link("op://Infra/redis/password") && vault_link("bitwarden://item/1") && vault_link("https://vault.example/x"));
+        assert!(!vault_link("hunter2") && !vault_link("pass word://x") && !vault_link("op://"));
+        let f = |ty: &str, value: &str| Field { key: "password".into(), ty: ty.into(), value: value.into(), ..Default::default() };
+        let plain = Item { kind: "conn".into(), name: "db".into(), fields: vec![f("secret", "hunter2")], ..Default::default() };
+        assert!(save(plain, "").is_err(), "a password itself is refused");
+        let a = save(Item { kind: "conn".into(), name: "db".into(), fields: vec![f("text", "op://v/db")], ..Default::default() }, "").unwrap();
+        let mut b = a.clone();
+        b.fields[0].ty = "secret".into();
+        assert_eq!(save(b, "").unwrap().version, 2, "made a secret: a new version");
+        assert!(save(Item { id: "../x".into(), kind: "note".into(), name: "n".into(), ..Default::default() }, "").is_err());
+        remove(&[a.id]).unwrap();
+    }
+
+    #[test]
+    fn a_project_renamed_takes_its_group_along() {
+        let it = save(Item { kind: "note".into(), name: "n".into(), group: "oldproj/sub".into(), ..Default::default() }, "").unwrap();
+        set_scope("p1", vec!["oldproj".into(), "other".into()]).unwrap();
+        set_refs("chat1", vec![Ref { id: "g:oldproj/sub".into(), v: 0 }], &[]).unwrap();
+        rename_group("oldproj", "newproj").unwrap();
+        assert_eq!(items().into_iter().find(|x| x.id == it.id).unwrap().group, "newproj/sub");
+        assert_eq!(scopes()["p1"], ["newproj", "other"]);
+        assert_eq!(refs("chat1")[0].id, "g:newproj/sub");
+        remove(&[it.id]).unwrap();
+    }
+
+    #[test]
+    fn saving_keeps_versions_and_secrets_stay_out() {
+        let item = Item { kind: "conn".into(), name: "redis".into(), fields: vec![Field { key: "host".into(), value: "r:6379".into(), ..Default::default() }, Field { key: "password".into(), ty: "secret".into(), value: "op://vault/redis".into(), ..Default::default() }], ..Default::default() };
+        let a = save(item, "").unwrap();
+        assert_eq!(a.version, 1);
+        let mut b = a.clone();
+        b.fields[0].value = "r2:6379".into();
+        let b = save(b, "claude").unwrap();
+        assert_eq!((b.version, b.by.as_str()), (2, "claude"));
+        let h = history(&b.id);
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[1].changed, ["host"]);
+        let text = b.for_agent();
+        assert!(text.contains("r2:6379") && !text.contains("op://"), "{text}");
+        assert_eq!(save(b.clone(), "").unwrap().version, 2, "saved unchanged: no new version");
+        remove(&[b.id.clone()]).unwrap();
+        assert!(history(&b.id).is_empty());
+    }
+}
