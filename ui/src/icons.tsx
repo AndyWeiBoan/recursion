@@ -2,6 +2,8 @@
 // read as one family. Use them by name; Claude's and Codex's own marks are not icons and stay
 // as they are (see KIND in WorkspaceView).
 import {
+  Archive,
+  ArchiveRestore,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
@@ -55,6 +57,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  Trash2,
   Square,
   SquareCheck,
   GitFork,
@@ -149,6 +152,11 @@ const ICONS = {
   find: LocateFixed,
   search: Search,
   preview: Eye,
+  // a recap card's tools
+  archive: Archive,
+  unarchive: ArchiveRestore,
+  trash: Trash2,
+  summarize: Sparkles,
   back: ArrowLeft,
   up: ArrowUp,
   down: ArrowDown,

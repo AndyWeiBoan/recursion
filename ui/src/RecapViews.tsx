@@ -448,41 +448,49 @@ function SumUp({ panel, r }: { panel: string; r: Recap }) {
   );
 }
 
-/** A card's buttons after 總結, all in sight (only "read" while it is being summed up): read its messages, put it back into the chat (only the latest: the chat
- *  goes on from it), take it off the list (or back on), or delete it for good, asked once more in place. */
-function CardButtons({ panel, r, summing }: { panel: string; r: Recap; summing: boolean }) {
+/** A recap card's tools, as icons at the end of its foot: read its messages, sum it up again, put it back into the chat
+ *  (only the latest: the chat goes on from it), take it off the list (or back on), delete it for good (asked once more
+ *  in place). While it is summed up, only reading. */
+function CardTools({ panel, r, summing }: { panel: string; r: Recap; summing: boolean }) {
   const ws = useWorkspace(panel);
-  const latest = [...(ws?.recaps ?? [])].reverse().find((x) => !x.deleted)?.id === r.id;
   const making = useMaking(panel);
+  const latest = [...(ws?.recaps ?? [])].reverse().find((x) => !x.deleted)?.id === r.id;
+  const mine = r.chat === panel;
   const [sure, setSure] = useState(false);
   useEffect(() => {
     if (!sure) return;
     const t = setTimeout(() => setSure(false), 4000);
     return () => clearTimeout(t);
   }, [sure]);
+  const tool = (icon: Parameters<typeof Icon>[0]["name"], label: string, act: () => void, opt: { disabled?: boolean; hint?: string; cls?: string } = {}) => (
+    <button className={`recap-tool${opt.cls ? " " + opt.cls : ""}`} disabled={opt.disabled} title={opt.hint ?? label} aria-label={label} onClick={act}>
+      <Icon name={icon} size={15} />
+    </button>
+  );
   return (
-    <>
-      <button className="quiet" onClick={() => openRecap(panel, r.id)}>{tr(summed(r) ? "recap.open" : "recap.openRaw")}</button>
-      {/* While it is summed up, only that: the rest waits until the draft is saved or dropped. */}
-      {!summing && (
+    <span className="recap-tools">
+      {tool("preview", tr(summed(r) ? "recap.open" : "recap.openRaw"), () => openRecap(panel, r.id))}
+      {mine && !summing && (
         <>
-          <button className="quiet" disabled={!latest || making?.id === r.id} title={tr(latest ? "recap.restoreHint" : "recap.err.notLast")} onClick={() => restoreRecap(panel, r.id)}>
-            {tr("recap.restore")}
-          </button>
-          <button className="quiet" title={r.hidden ? undefined : tr("recap.unlistHint")} onClick={() => listRecap(panel, r.id, !r.hidden)}>
-            {tr(r.hidden ? "recap.relist" : "recap.unlist")}
-          </button>
-          <button className={`quiet danger${sure ? " sure" : ""}`} title={tr("recap.deleteHint")} onClick={() => (sure ? deleteRecap(panel, r.id) : setSure(true))}>
-            {tr(sure ? "recap.deleteSure" : "recap.delete")}
-          </button>
+          {summed(r) && tool("summarize", tr("recap.resummarize"), () => summarizeRecap(panel, r.id), { disabled: !!making, hint: making ? tr("recap.err.summing") : tr("recap.summarizeHint") })}
+          {tool("rewind", tr("recap.restore"), () => restoreRecap(panel, r.id), { disabled: !latest, hint: tr(latest ? "recap.restoreHint" : "recap.err.notLast") })}
+          {tool(r.hidden ? "unarchive" : "archive", tr(r.hidden ? "recap.relist" : "recap.unlist"), () => listRecap(panel, r.id, !r.hidden), { hint: r.hidden ? undefined : tr("recap.unlistHint") })}
+          {sure ? (
+            <button className="recap-tool-sure" onClick={() => deleteRecap(panel, r.id)}>
+              {tr("recap.deleteSure")}
+            </button>
+          ) : (
+            tool("trash", tr("recap.delete"), () => setSure(true), { cls: "danger", hint: tr("recap.deleteHint") })
+          )}
         </>
       )}
-    </>
+    </span>
   );
 }
 
-/** One recap's card: summed up (title, summary, terms, chapters) or not yet (its range and how it
- *  starts and ends); what can be done with it. */
+/** One recap's card: a head that folds it open (its draft while there is one, else its chapters), what it holds
+ *  (summary and terms, or how it starts and ends), how a summary being written goes, and a foot with its dates and
+ *  counts, the step it is waiting for, and its tools. All but the head line up with the title, past the fold. */
 function RecapCard({ panel, r }: { panel: string; r: Recap }) {
   const making = useMaking(panel);
   const [open, setOpen] = useState(false);
@@ -490,113 +498,113 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
   const name = recapName(r);
   const summing = making?.id === r.id && mine;
   const took = useElapsed(summing && !making?.draft && !making?.error ? making?.since : undefined);
-  // Opened like a folder: its draft while there is one, else its chapters.
   const drafting = summing && !!making?.draft;
   const expandable = drafting || summed(r);
   const expanded = drafting ? !making!.hidden : open;
   const toggle = () => (drafting ? hideRecap(panel, !making!.hidden) : setOpen((o) => !o));
+  // As many as fit on one line, fading out at its end; all of them in the read-only view.
+  const terms = r.glossary.slice(0, TERMS_SHOWN);
   return (
-    <div className={`recap-card${mine ? " draggable" : ""}${r.hidden ? " unlisted" : ""}`} onPointerDown={(e) => mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), title: name } }, name)}>
+    <div className={`recap-card${mine ? " draggable" : ""}${r.hidden ? " unlisted" : ""}${drafting ? " drafted" : ""}`} onPointerDown={(e) => mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), title: name } }, name)}>
       <div className={`recap-card-head${expandable ? " foldable" : ""}`} onClick={(e) => expandable && !(e.target as HTMLElement).closest("button:not(.recap-fold)") && toggle()}>
         {expandable ? (
           <button className="recap-fold" aria-expanded={expanded} aria-label={tr(expanded ? "recap.fold" : "recap.unfold")}>
             <Icon name={expanded ? "dropdown" : "expand"} size={12} />
           </button>
         ) : (
-          <span className="recap-fold-space" />
+          <span className="recap-fold" />
         )}
-        <Icon name={summing && !making?.draft && !making?.error ? "busy" : "recap"} size={14} />
         <b>{name}</b>
         {mine && <QuoteButton panel={panel} p={{ ref: { kind: "recap", id: String(r.id), title: name } }} />}
       </div>
-      <div className="dim recap-card-meta">
-        {span(r)} · {summed(r) && `#${r.from}–#${r.to} · `}
-        {tr("recap.count", { n: r.count })}
-        {summed(r) && ` · ${tr("recap.chapters", { n: r.chapters.length })}`}
-        {!mine && r.chat_label && ` · ${r.chat_label}`}
-        {!summed(r) && <span className="recap-badge">{tr("recap.notSummed")}</span>}
-      </div>
-      {summed(r) ? (
-        <p className="recap-card-summary">{r.summary}</p>
-      ) : (
-        <div className="recap-card-ends dim">
-          {r.opening && <p>「{r.opening}」</p>}
-          {r.closing && r.closing !== r.opening && <p>⋯「{r.closing}」</p>}
-        </div>
-      )}
-      {r.glossary.length > 0 && (
-        <div className="rv-terms">
-          {r.glossary.slice(0, 8).map((t, i) => (
-            <span key={i} className="rv-term static" title={t.desc}>
-              {t.name}
-            </span>
-          ))}
-          {r.glossary.length > 8 && <span className="dim">+{r.glossary.length - 8}</span>}
-        </div>
-      )}
-      {open && !drafting && (
-        <ol className="recap-card-chapters">
-          {r.chapters.map((c, i) => (
-            <li
-              key={i}
-              className={mine ? "draggable" : ""}
-              onPointerDown={(e) => (e.stopPropagation(), mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), item: `${c.from}-${c.to}`, title: c.title } }, c.title))}
-              onClick={() => openRecap(panel, r.id, c.from)}
-              title={c.desc}
-            >
-              <span className="rv-num">{i + 1}</span>
-              <span className="rc-title">{c.title}</span>
-              <span className="dim rc-range">#{c.from}–#{c.to}</span>
-            </li>
-          ))}
-        </ol>
-      )}
-      {summing && making && (
-        <>
-          <p className="recap-card-summary" title={making.writing ? tr("recap.make.account", { who: "@" + making.writing.by }) : undefined}>
-            {makingText(making)}
-            {took && <span className="dim"> · {took}</span>}
-          </p>
-          <MakingProgress m={making} count={r.count} />
-        </>
-      )}
-      {summing && making?.draft && !making.hidden && (
-        <div className="recap-card-draft" onPointerDown={(e) => e.stopPropagation()}>
-          <DraftForm panel={panel} m={making} />
-        </div>
-      )}
-      <div className="recap-card-actions" onPointerDown={(e) => e.stopPropagation()}>
-        {mine && (summing ? (
+      <div className="recap-card-body">
+        {summed(r) ? (
+          <p className="recap-card-summary">{r.summary}</p>
+        ) : (
+          <div className="recap-card-ends dim">
+            {r.opening && <p>「{r.opening}」</p>}
+            {r.closing && r.closing !== r.opening && <p>⋯「{r.closing}」</p>}
+          </div>
+        )}
+        {terms.length > 0 && (
+          <div className="recap-card-terms">
+            {terms.map((t, i) => (
+              <span key={i} title={t.desc}>
+                {t.name}
+              </span>
+            ))}
+          </div>
+        )}
+        {open && !drafting && (
+          <ol className="recap-card-chapters">
+            {r.chapters.map((c, i) => (
+              <li
+                key={i}
+                className={mine ? "draggable" : ""}
+                onPointerDown={(e) => (e.stopPropagation(), mine && startRefDrag(e, panel, { ref: { kind: "recap", id: String(r.id), item: `${c.from}-${c.to}`, title: c.title } }, c.title))}
+                onClick={() => openRecap(panel, r.id, c.from)}
+                title={c.desc}
+              >
+                <span className="rv-num">{i + 1}</span>
+                <span className="rc-title">{c.title}</span>
+                <span className="dim rc-range">#{c.from}–#{c.to}</span>
+              </li>
+            ))}
+          </ol>
+        )}
+        {summing && making && !making.draft && (
           <>
-            {making?.draft ? (
+            <p className="recap-card-making" title={making.writing ? tr("recap.make.account", { who: "@" + making.writing.by }) : undefined}>
+              {makingText(making)}
+              {took && <span className="dim"> · {took}</span>}
+            </p>
+            <MakingProgress m={making} count={r.count} />
+          </>
+        )}
+        {drafting && !making!.hidden && (
+          <div className="recap-card-draft" onPointerDown={(e) => e.stopPropagation()}>
+            <DraftForm panel={panel} m={making!} />
+          </div>
+        )}
+      </div>
+      <div className="recap-card-foot" onPointerDown={(e) => e.stopPropagation()}>
+        <span className="dim recap-card-meta">
+          {span(r)} · {tr("recap.count", { n: r.count })}
+          {summed(r) && ` · ${tr("recap.chapters", { n: r.chapters.length })}`}
+          {!mine && r.chat_label && ` · ${r.chat_label}`}
+          {!summed(r) && !summing && <span className="recap-unsummed"> · {tr("recap.notSummed")}</span>}
+          {drafting && <span className="recap-unsummed"> · {tr("recap.notice.ready")}</span>}
+        </span>
+        {mine &&
+          (summing ? (
+            making?.draft ? (
               <>
                 <button className="primary" disabled={!savable(making.draft)} title={tr(making.compact ? "recap.make.saveNoteCompact" : "recap.make.saveNote")} onClick={() => saveRecap(panel, making.id, making.draft!)}>
                   {tr("recap.make.commit")}
                 </button>
+                <button onClick={() => cancelRecap(panel)}>{tr("recap.discard")}</button>
               </>
             ) : (
-              making?.error && (
-                <button className="primary" onClick={() => hideRecap(panel, false)}>
-                  {tr("recap.chip.open")}
-                </button>
-              )
-            )}
-            <button onClick={() => cancelRecap(panel)}>{tr(making?.draft ? "recap.discard" : "common.cancel")}</button>
-          </>
-        ) : (
-          <SumUp panel={panel} r={r} />
-        ))}
-        {mine ? (
-          <CardButtons panel={panel} r={r} summing={summing} />
-        ) : (
-          <button className="recap-open" onClick={() => openRecap(panel, r.id)}>
-            {tr(summed(r) ? "recap.open" : "recap.openRaw")}
-          </button>
-        )}
+              <>
+                {making?.error && (
+                  <button className="primary" onClick={() => hideRecap(panel, false)}>
+                    {tr("recap.chip.open")}
+                  </button>
+                )}
+                <button onClick={() => cancelRecap(panel)}>{tr("common.cancel")}</button>
+              </>
+            )
+          ) : (
+            !summed(r) && <SumUp panel={panel} r={r} />
+          ))}
+        <CardTools panel={panel} r={r} summing={summing} />
       </div>
     </div>
   );
 }
+
+/** Terms drawn on a card, at most (one line shows what fits). */
+const TERMS_SHOWN = 12;
 
 /** The 產出 drawer's 回顧 tab: this project's recaps, newest first; put away everything so far. */
 export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; query: string }) {

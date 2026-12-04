@@ -2013,3 +2013,26 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .recap-fold { display: inline-flex; padding: 0; color: var(--dim); }
 .recap-fold-space { width: 12px; flex: none; }
 .recap-card-draft .recap-draft-terms { grid-template-columns: minmax(70px, 120px) 1fr auto; }
+/* A recap card: the head folds it; body and foot line up with the title, past the fold (12px + 6px gap). */
+.recap-card { gap: 0; padding: 10px 12px 0; }
+.recap-card-head { align-items: flex-start; gap: 6px; }
+.recap-card-head b { font-size: 13.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.recap-card-head .recap-fold { width: 12px; height: 19px; flex: none; display: inline-flex; align-items: center; padding: 0; color: var(--dim); }
+.recap-card-body { padding-left: 18px; display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.recap-card-body .recap-card-summary { margin: 0; font-size: 13px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.recap-card-terms { display: flex; gap: 4px; flex-wrap: nowrap; overflow: hidden; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
+.recap-card-terms > span { flex: none; font-size: 11.5px; padding: 0 8px; border: 1px solid var(--line-mid); border-radius: 99px; color: var(--dim); white-space: nowrap; }
+.recap-card-making { margin: 0; font-size: 12.5px; }
+.recap-card-body .recap-card-draft { margin: 4px -12px 0 -30px; }
+.recap-card-foot { display: flex; align-items: center; gap: 6px; margin: 10px 0 0 18px; padding: 6px 0 8px; border-top: 1px solid var(--line); }
+.recap-card-foot .recap-card-meta { flex: 1; min-width: 0; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recap-unsummed { color: var(--or); }
+.recap-card-foot > button { flex: none; padding: 3px 10px; border-radius: 7px; border: 1px solid var(--line-mid); font-size: 12px; }
+.recap-card-foot > button.primary { margin-top: 0; border-color: transparent; }
+.recap-tools { display: inline-flex; gap: 0; flex: none; }
+.recap-tool { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--dim); }
+.recap-tool:hover:not(:disabled) { color: var(--fg); background: var(--hover); }
+.recap-tool:disabled { opacity: .35; cursor: default; }
+.recap-tool.danger:hover { color: var(--err); }
+.recap-tool-sure { font-size: 12px; padding: 3px 8px; border-radius: 6px; color: var(--err); }
+.recap-tool-sure:hover { background: var(--hover); }
