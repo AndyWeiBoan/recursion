@@ -2517,7 +2517,10 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-todo .tk-thead, .tk-todo .tk-tr { grid-template-columns: minmax(0, 1.6fr) 170px 120px 90px 70px 60px; }
 .tk-chat .tk-todo .tk-thead, .tk-chat .tk-todo .tk-tr { grid-template-columns: minmax(0, 1fr) 100px 60px; }
 .tk-pickmenu { position: fixed; right: auto; z-index: 1000; }
-.tk-spec { grid-template-columns: 34px minmax(0, 1fr) 150px auto 26px; }
+.tk-spec { grid-template-columns: 34px minmax(0, 1fr) 170px 120px 26px; }
+/* Each step is a grid of its own: fixed columns keep 誰做 in line whatever tags a step has. */
+.tk-spec > :nth-child(4) { display: flex; justify-content: flex-end; gap: 4px; min-width: 0; }
+.tk-runwho { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-chat .tk-spec { grid-template-columns: 30px minmax(0, 1fr) 84px 26px; }
 .tk-chat .tk-spec > :nth-child(4) .tk-tag { display: none; }
 .tk-chat .tk-spec > :last-child { display: inline-flex; }
