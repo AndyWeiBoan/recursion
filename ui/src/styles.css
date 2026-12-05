@@ -2496,3 +2496,16 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .wf-cmds { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wf-cmds code { font-family: var(--mono); font-size: 11.5px; background: var(--raised); padding: 1px 5px; border-radius: 4px; color: var(--fg-2); }
 @media (prefers-reduced-motion: reduce) { .tk-item, .tk-tools, .tk-thead { transition: none; } }
+/* 任務: words in a card can be picked and copied; rows, runs and their tasks quote on hover and drag into the chat's box. */
+.tk-card { user-select: text; -webkit-user-select: text; }
+.tk .td-quote-btn { opacity: 0; height: 24px; width: 26px; display: inline-grid; place-items: center; }
+.tk-tr:hover .td-quote-btn, .tk-rh:hover .td-quote-btn, .tk-rt:hover .td-quote-btn, .tk .td-quote-btn:focus-visible { opacity: 1; }
+.tk-rh { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.tk-rh { grid-template-columns: 12px 64px 36px minmax(0, 1fr) 110px 56px 26px; }
+.tk-chat .tk-rh { grid-template-columns: 12px 56px 32px minmax(0, 1fr) 80px 26px; }
+.tk-chat .tk-rh > :nth-last-child(2) { display: none; }
+.tk-chat .tk-rh > :last-child { display: inline-flex; }
+.tk-rt { grid-template-columns: 18px minmax(0, 1fr) 110px 26px; }
+.tk-chat .tk-rt { grid-template-columns: 18px minmax(0, 1fr) 84px 26px; }
+.tk-todo .tk-thead, .tk-todo .tk-tr { grid-template-columns: minmax(0, 1.6fr) 170px 120px 90px 70px 60px; }
+.tk-chat .tk-todo .tk-thead, .tk-chat .tk-todo .tk-tr { grid-template-columns: minmax(0, 1fr) 100px 60px; }
