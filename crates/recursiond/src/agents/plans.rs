@@ -312,11 +312,12 @@ impl Hub {
     /// All of them or, if one can't be, none.
     pub fn todo_tick(&self, panel: &str, list: &str, ids: &[String], done: bool) -> Result<(), String> {
         self.with_list(panel, list, |l| {
-            let kind = l.kind;
+            // Steps the human wrote, not running by themselves, tick off by hand like a todo list.
+            let by_hand = l.kind == PlanKind::Todo || (l.from.is_none() && !l.auto.as_ref().is_some_and(|a| !a.paused));
             let at = ids.iter().map(|id| l.items.iter().position(|t| &t.id == id).ok_or("No such task.")).collect::<Result<Vec<_>, _>>()?;
             for &i in &at {
                 let t = &l.items[i];
-                if kind == PlanKind::Workflow && t.worker.as_deref() != Some("you") && done {
+                if !by_hand && t.worker.as_deref() != Some("you") && done {
                     return Err("A workflow's tasks are done by whoever takes them: take it yourself first.".into());
                 }
                 if t.state == TaskState::Doing && t.worker.as_deref() != Some("you") {
