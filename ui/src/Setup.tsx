@@ -108,38 +108,15 @@ function CliRow({ name, kind, info }: { name: string; kind: AgentKind; info: Cli
   );
 }
 
-/** Ways to add an account of one kind: the login already on this computer, or a new login. */
+/** Adding an account of one kind: always a login of Recursion's own (its own folder), never the
+ *  login the CLI already has on this computer, so one login is one account and the human's own
+ *  use of the CLI stays apart from the agents'. */
 export function AddAccountChoices({ kind }: { kind: AgentKind }) {
-  const { logins } = useSetup();
-  const found = logins?.find((l) => l.kind === kind);
   const has = useAccounts().some((a) => a.kind === kind);
-  // Wait for the answer: a login button shown meanwhile gets clicked, and starts a new login
-  // in whatever account the browser is on instead of using the one already here.
-  if (logins === null)
-    return (
-      <div className="setup-row">
-        <span className="setup-mark">…</span>
-        <div className="setup-main">
-          <span className="dim">{t("setup.lookingForLogins")}</span>
-        </div>
-      </div>
-    );
   return (
     <div className="setup-add">
-      {found && (
-        <div className="setup-row found">
-          <span className="setup-mark ok"><Icon name="check" size={13} /></span>
-          <div className="setup-main">
-            <b>{found.email ?? t("acct.loggedIn")}</b>
-            <span className="dim">{t("setup.foundLogin")}{found.plan ? ` · ${found.plan}` : ""}</span>
-          </div>
-          <button className="primary" onClick={() => (send({ t: "account_adopt", kind }), setSetup({ logins: (logins ?? []).filter((l) => l !== found) }))}>
-            {t("setup.addThis")}
-          </button>
-        </div>
-      )}
       <button className="setup-new" onClick={() => send({ t: "account_create", kind })}>
-        {found || has ? t("setup.loginOther") : t("setup.loginNew")}
+        {has ? t("setup.loginOther") : t("setup.loginNew")}
       </button>
     </div>
   );
