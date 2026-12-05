@@ -366,6 +366,8 @@ enum In {
     AutoOverview,
     /// The switch for every plan running by itself.
     AutoOff { off: bool },
+    /// When running plans stop waking an agent.
+    AutoLimits { limits: model::AutoLimits },
     /// The workflows a chat's project can run (its own, then shared): answers `workflows`.
     WorkflowList { panel: String },
     /// The human saves a workflow (new without an id): a new version.
@@ -576,7 +578,8 @@ impl App {
                 serde_json::json!({ "id": id, "name": name, "home": home, "cwd": cwd, "chats": chats, "named": named, "workflows": wfs, "roles": rls, "plans": mine })
             })
             .collect();
-        serde_json::json!({ "t": "auto_overview", "off": off, "projects": projects }).to_string()
+        let limits = *self.hub.auto_limits.lock().unwrap();
+        serde_json::json!({ "t": "auto_overview", "off": off, "limits": limits, "projects": projects }).to_string()
     }
 
     fn workflows_reply(&self, panel: &str) -> Result<String, String> {
@@ -1877,6 +1880,16 @@ impl App {
                 reply = Some(self.auto_overview());
                 changed = false;
             }
+            AutoLimits { limits } => {
+                let limits = limits.clamped();
+                *self.hub.auto_limits.lock().unwrap() = limits;
+                self.state.lock().unwrap().auto_limits = limits;
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                // Looser now: plans waiting on someone may go on.
+                for p in self.hub.all_plans().into_iter().map(|(p, _)| p).collect::<std::collections::BTreeSet<_>>() {
+                    self.hub.kick(&p);
+                }
+            }
             AutoOff { off } => {
                 self.hub.set_auto_off(off);
                 self.state.lock().unwrap().auto_off = off;
@@ -2205,6 +2218,7 @@ async fn main() -> anyhow::Result<()> {
     }
     // Plans running by themselves: their tasks handed out as they may start (agents/auto.rs).
     app.hub.set_auto_off(app.state.lock().unwrap().auto_off);
+    *app.hub.auto_limits.lock().unwrap() = app.state.lock().unwrap().auto_limits.clamped();
     tokio::spawn(app.hub.clone().auto_loop());
     // Workflows' triggers: each minute, the ones come due start a run in their chat.
     tokio::spawn(app.clone().trigger_loop());

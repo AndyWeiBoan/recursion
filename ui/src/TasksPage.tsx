@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { onMessage, send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
-import type { Member, Plan, Task } from "./types";
+import type { AutoLimits, Member, Plan, Task } from "./types";
 import { WhoPicker, whoAssign, whoValue, WorkflowForm } from "./Workflows";
 import { openTodoCard } from "./TodoCard";
 import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
@@ -23,7 +23,7 @@ import { labels, steps as stepsIn } from "./tasks";
 type Who = Member;
 type Chat = { id: string; name: string; members: Who[] };
 type Proj = { id: string; name: string; home: boolean; cwd: string; chats: string[]; named: Chat[]; workflows: Workflow[]; roles?: Role[]; plans: { panel: string; chat: string; plan: Plan }[] };
-type Overview = { off: boolean; projects: Proj[] };
+type Overview = { off: boolean; limits?: AutoLimits; projects: Proj[] };
 
 /** A plan as the page shows it: where it is, and who its members are. */
 type PlanAt = { panel: string; chat: string; project: string; plan: Plan; members: Who[] };
@@ -123,6 +123,7 @@ export function TasksPage() {
         places={places}
         roles={roles}
         off={o.off}
+        limits={o.limits}
         projects={o.projects.filter((p) => !p.home || p.workflows.length).map((p) => (p.home ? tr("wf.shared") : p.name))}
       />
     </div>
@@ -143,7 +144,7 @@ export function ChatTasks({ panel, query = "" }: { panel: string; query?: string
   return <Tasks wfs={wfs} todos={lists.filter((l) => !l.from).map(at)} newPanel={panel} chat={panel} query={query} others={(all ?? []).filter((w) => !mine.includes(w) && w.version > 0)} />;
 }
 
-function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others, query, roles }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; projects?: string[]; chat?: string; others?: Workflow[]; query?: string; roles?: RoleAt[] }) {
+function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat, others, query, roles }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; limits?: AutoLimits; projects?: string[]; chat?: string; others?: Workflow[]; query?: string; roles?: RoleAt[] }) {
   const [tab, setTab] = useState<"wf" | "todo" | "role">("wf");
   const [freshRole, setFreshRole] = useState<Role | null>(null);
   const [roleMenu, setRoleMenu] = useState(false);
@@ -241,6 +242,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
             <span className="tk-sw" /> {tr("tk.autoRun")}
           </label>
         )}
+        {home && limits && <LimitsMenu limits={limits} />}
         {chat && <NewMenu chat={chat} others={others ?? []} onNewWorkflow={fresher} onNewPlan={() => (close(), setTab("todo"), setDone(false), setNaming((n) => n + 1))} />}
       </div>
       <div className={`tk-stage${open ? " focus" : ""}`}>
@@ -759,6 +761,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
               <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
             </div>
           ))}
+          {l.auto?.why && <p className="tk-why-run tk-why-block">{l.auto.why.replace(/^⚙\s*/, "")}</p>}
           <RunOutputs r={r} />
           <div className="tk-ract">
             <AutoRun panel={r.panel} list={l} compact />
@@ -773,6 +776,50 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
         </div>
       )}
     </div>
+  );
+}
+
+/** When running plans stop waking an agent: its 5-hour and week quota, its context, how old its
+ *  usage may be. The human's to set; saved on Save, for every plan of every chat. */
+function LimitsMenu({ limits }: { limits: AutoLimits }) {
+  const [open, setOpen] = useState(false);
+  const [v, setV] = useState(limits);
+  useEffect(() => setV(limits), [limits, open]);
+  const rows: { k: keyof AutoLimits; unit: string; min: number; max: number }[] = [
+    { k: "five_hour", unit: "%", min: 10, max: 100 },
+    { k: "week", unit: "%", min: 10, max: 100 },
+    { k: "context", unit: "%", min: 10, max: 100 },
+    { k: "stale_min", unit: tr("tk.lim.min"), min: 1, max: 240 },
+  ];
+  const changed = JSON.stringify(v) !== JSON.stringify(limits);
+  return (
+    <span className="tk-menuwrap">
+      <button className="icon-btn" onClick={() => setOpen((o) => !o)} title={tr("tk.lim.title")} aria-label={tr("tk.lim.title")} aria-expanded={open}>
+        <Icon name="settings" size={14} />
+      </button>
+      {open && (
+        <Pop onClose={() => setOpen(false)}>
+          <div className="tk-lim" onClick={(e) => e.stopPropagation()}>
+            <b>{tr("tk.lim.title")}</b>
+            <p className="dim">{tr("tk.lim.hint")}</p>
+            {rows.map((r) => (
+              <label key={r.k} className="tk-lim-row">
+                <span>{tr(`tk.lim.${r.k}`)}</span>
+                <span className="tk-lim-in">
+                  <input type="number" min={r.min} max={r.max} value={v[r.k]} onChange={(e) => setV({ ...v, [r.k]: Math.max(r.min, Math.min(r.max, Number(e.target.value) || r.min)) })} />
+                  {r.unit}
+                </span>
+              </label>
+            ))}
+            <div className="tk-lim-foot">
+              <button className="tk-btn" onClick={() => setV({ five_hour: 70, week: 95, context: 80, stale_min: 15 })}>{tr("tk.lim.reset")}</button>
+              <span className="tk-sp" />
+              <button className="tk-btn pri" disabled={!changed} onClick={() => (send({ t: "auto_limits", limits: v }), setOpen(false))}>{tr("scope.save")}</button>
+            </div>
+          </div>
+        </Pop>
+      )}
+    </span>
   );
 }
 
@@ -845,7 +892,7 @@ function RunStrip({ r, onOpen }: { r: PlanAt; onOpen: () => void }) {
         <MiniBar l={l} wide />
       </span>
       <span className="tk-prog">{p.done}/{p.total}</span>
-      {costWords(l.items) && <span className="tk-cost">{costWords(l.items)}</span>}
+      {l.auto?.why ? <span className="tk-why-run" title={l.auto.why}>{l.auto.why.replace(/^⚙\s*/, "")}</span> : costWords(l.items) && <span className="tk-cost">{costWords(l.items)}</span>}
       <span className="tk-cell mono">{when(l.created)}</span>
     </button>
   );

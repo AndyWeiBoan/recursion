@@ -298,6 +298,8 @@ pub struct Hub {
     active: Mutex<HashMap<String, u64>>,
     /// The human's switch for every plan running by itself: off, nobody new is woken.
     pub auto_off: std::sync::atomic::AtomicBool,
+    /// When running plans stop waking an agent (model.rs AutoLimits), as the human set it.
+    pub auto_limits: Mutex<crate::model::AutoLimits>,
 }
 
 fn mid() -> String {
@@ -332,6 +334,7 @@ impl Hub {
             kick_notify: tokio::sync::Notify::new(),
             active: Default::default(),
             auto_off: Default::default(),
+            auto_limits: Default::default(),
         })
     }
 
