@@ -29,7 +29,7 @@ export function addToChat(panel: string, p: Payload) {
   takers.get(panel)?.(p);
 }
 
-export const REF_ICON: Record<OutputRef["kind"], IconName> = { doc: "doc", diagram: "diagram", page: "page", file: "file", poll: "poll", todo: "todo", thread: "thread", recap: "recap", knowledge: "knowledge" };
+export const REF_ICON: Record<OutputRef["kind"], IconName> = { doc: "doc", diagram: "diagram", page: "page", file: "file", poll: "poll", todo: "todo", thread: "thread", recap: "recap", knowledge: "knowledge", workflow: "workflow" };
 
 /** Its current title, or that it is gone (taken off the 產出 list, or deleted). */
 function look(ws: Workspace | null, r: OutputRef): { title: string; gone: boolean } {
@@ -48,7 +48,8 @@ function look(ws: Workspace | null, r: OutputRef): { title: string; gone: boolea
     case "recap":
       return found(r.item ? ((ws.recaps ?? []).some((x) => String(x.id) === r.id) ? r.title : undefined) : (ws.recaps ?? []).find((x) => String(x.id) === r.id)?.title);
     case "knowledge":
-      // Kept in Knowledge, not the chat: as it was named when sent (the agents are told if it is gone).
+    case "workflow":
+      // Kept in Knowledge, or the project's folder, not the chat: as it was named when sent (the agents are told if it is gone).
       return { title: r.title, gone: false };
     case "todo": {
       const list = (ws.todo_lists ?? []).find((l) => l.id === r.id);
@@ -76,6 +77,8 @@ function openRef(panel: string, r: OutputRef) {
       return openInHome(r.id.startsWith("g:") ? "" : r.id);
     case "todo":
       showTodoList(panel, r.id);
+      return openThreads(panel, { view: { kind: "list" }, filter: "todo", msg: null });
+    case "workflow":
       return openThreads(panel, { view: { kind: "list" }, filter: "todo", msg: null });
   }
 }

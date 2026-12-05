@@ -2509,3 +2509,14 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-chat .tk-rt { grid-template-columns: 18px minmax(0, 1fr) 84px 26px; }
 .tk-todo .tk-thead, .tk-todo .tk-tr { grid-template-columns: minmax(0, 1.6fr) 170px 120px 90px 70px 60px; }
 .tk-chat .tk-todo .tk-thead, .tk-chat .tk-todo .tk-tr { grid-template-columns: minmax(0, 1fr) 100px 60px; }
+.tk-pickmenu { position: fixed; right: auto; z-index: 1000; }
+.tk-spec { grid-template-columns: 34px minmax(0, 1fr) 150px auto 26px; }
+.tk-chat .tk-spec { grid-template-columns: 30px minmax(0, 1fr) 84px 26px; }
+.tk-chat .tk-spec > :nth-child(4) { display: none; }
+.tk-chat .tk-spec > :last-child { display: inline-flex; }
+.tk-spec:hover .td-quote-btn { opacity: 1; }
+.tk-wf .tk-thead, .tk-wf .tk-tr { grid-template-columns: minmax(0, 1.5fr) 56px 110px 130px 70px 150px; }
+.tk-chat .tk-wf .tk-thead, .tk-chat .tk-wf .tk-tr { grid-template-columns: minmax(0, 1fr) 44px 80px 96px; }
+/* The workflow dialog over a chat: as roomy as the recap's. */
+.wf-ed { width: min(1180px, 100%); height: min(860px, calc(100vh - 48px)); max-height: none; }
+.wf-ed .wf-body { flex: 1; min-height: 0; }

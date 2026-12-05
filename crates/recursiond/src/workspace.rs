@@ -288,6 +288,8 @@ pub enum RefKind {
     Recap,
     /// Something in Knowledge (knowledge.rs): an item, a recap (`r:<project>:<id>`) or a group (`g:<group>`).
     Knowledge,
+    /// A workflow (workflows.rs), or one step of it (`item`: its place, "2.1").
+    Workflow,
 }
 
 impl RefKind {
@@ -302,6 +304,7 @@ impl RefKind {
             RefKind::Thread => "side thread",
             RefKind::Recap => "recap",
             RefKind::Knowledge => "knowledge",
+            RefKind::Workflow => "workflow",
         }
     }
 }
@@ -946,6 +949,8 @@ impl Workspace {
                 }
             }
             RefKind::Knowledge => crate::knowledge::title_of(&r.id)?,
+            // Kept in the project's folder, not the chat: the name it was sent with.
+            RefKind::Workflow => Some(r.title.clone()).filter(|t| !t.is_empty())?,
             RefKind::Todo => {
                 let list = self.todo_lists.iter().find(|l| l.id == r.id)?;
                 match &r.item {
@@ -982,6 +987,10 @@ impl Workspace {
                     None => format!("(reference: knowledge \"{title}\" — read it with knowledge_read, id \"{}\")", r.id),
                 },
                 None => gone(),
+            },
+            RefKind::Workflow => match &r.item {
+                Some(step) => format!("(reference: step {step} of a workflow, \"{}\" — read the workflow with workflow_read, workflow \"{}\")", r.title, r.id),
+                None => format!("(reference: workflow \"{}\" — read it with workflow_read, workflow \"{}\")", r.title, r.id),
             },
             RefKind::Poll => match self.polls.iter().find(|p| p.id == r.id && !p.removed) {
                 Some(p) => format!("(reference: poll #{} \"{}\" — read it with poll_read, poll \"#{}\")", p.num, p.question, p.num),
