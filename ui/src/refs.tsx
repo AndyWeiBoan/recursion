@@ -10,7 +10,7 @@ import type { OutputRef, Workspace } from "./types";
 import { Icon, type IconName } from "./icons";
 import { previewInDrawer } from "./ThreadDrawer";
 import { openRecap } from "./recaps";
-import { openInHome } from "./knowledge";
+import { openInHome } from "./knowledgeStore";
 
 /** What can go in the box from the drawer. */
 export type Payload = { ref: OutputRef } | { image: string };

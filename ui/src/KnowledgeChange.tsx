@@ -5,7 +5,7 @@ import { send } from "./client";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { diffValue, ItemForm, ItemView } from "./Knowledge";
-import { groupsOf, KIND_ICON, openInHome, rowsOf, useHistory, useKnowledge, type KChange, type KItem } from "./knowledge";
+import { groupsOf, KIND_ICON, openInHome, rowsOf, useHistory, useKnowledge, type KChange, type KItem } from "./knowledgeStore";
 
 /** A field's (or name's, group's…) label, as the item calls it. */
 const label = (it: KItem | undefined, key: string) => it?.fields.find((f) => f.key === key)?.label || t(`know.f.${key}`);

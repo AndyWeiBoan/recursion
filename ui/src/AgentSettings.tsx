@@ -12,7 +12,7 @@ import { Icon } from "./icons";
 import { PickTabs, layered, type Overrides } from "./PickList";
 import { PERM_MODES, type Member, type PermMode } from "./types";
 import { Modal, isRunning } from "./WorkspaceView";
-import { useRoles } from "./workflows";
+import { useRoles } from "./workflowStore";
 
 type Open = { panel: string; member: string };
 

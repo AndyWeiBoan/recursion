@@ -7,9 +7,9 @@ import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
 import { openTasks } from "./TasksPage";
-import { useKnowledge } from "./knowledge";
+import { useKnowledge } from "./knowledgeStore";
 import { useDismiss } from "./dismiss";
-import { openWorkflow, useEditing, useRoles, useWorkflows, type Check, type Place, type Role, type Spec, type Workflow } from "./workflows";
+import { openWorkflow, useEditing, useRoles, useWorkflows, type Check, type Place, type Role, type Spec, type Workflow } from "./workflowStore";
 
 /** On a task (a card): run a workflow for it; the card shows the run while it goes. */
 export function CardRun({ panel, list, item }: { panel: string; list: string; item: string }) {

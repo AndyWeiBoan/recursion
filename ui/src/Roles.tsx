@@ -9,7 +9,7 @@ import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
 import { Avatar } from "./WorkspaceView";
-import type { Files, Perms, Role } from "./workflows";
+import type { Files, Perms, Role } from "./workflowStore";
 
 type Chat = { id: string; name: string; members: Member[] };
 /** A role as the page shows it: the chat to save it from, and the chats it may be held in. */

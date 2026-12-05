@@ -33,7 +33,7 @@ import {
   type KKind,
   type KRules,
   type KRow,
-} from "./knowledge";
+} from "./knowledgeStore";
 import { openForeignRecap } from "./recaps";
 import { RecapViewer, uncited } from "./RecapViews";
 import { FloatMenu } from "./SessionTree";
