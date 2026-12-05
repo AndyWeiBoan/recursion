@@ -98,6 +98,11 @@ pub struct NewTask {
     pub note: String,
     pub refs: String,
     pub detach: bool,
+    /// From a workflow: who it goes to, its tie to the step before, its checks.
+    pub assign: crate::workspace::Assign,
+    pub rel: crate::workspace::Rel,
+    pub checks: Vec<crate::workflows::Check>,
+    pub retries: Option<u32>,
 }
 
 /// The human's change to a task: only what's given changes. The wording and fire-and-forget are
@@ -151,7 +156,7 @@ impl Hub {
                 return Err(format!("There is already a plan named {name}."));
             }
             ws.next_list += 1;
-            let l = Plan { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms(), auto: None };
+            let l = Plan { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms(), auto: None, from: None };
             ws.todo_lists.push(l.clone());
             Ok(l)
         })?;
@@ -213,11 +218,12 @@ impl Hub {
                         done_by: None,
                         archived: false,
                         created: now_ms(),
-                        assign: Default::default(),
-                        rel: Default::default(),
+                        assign: n.assign.clone(),
+                        rel: n.rel,
                         attempts: 0,
-                        retries: None,
+                        retries: n.retries,
                         wait: String::new(),
+                        checks: n.checks.clone(),
                     };
                     ids.push(t.id.clone());
                     // Above the 完成區, which stays at the end.
@@ -624,6 +630,7 @@ impl Hub {
                     note: v["how"].as_str().unwrap_or("").to_string(),
                     refs: v["references"].as_str().unwrap_or("").to_string(),
                     detach: v["dont_wait"].as_bool().unwrap_or(false),
+                    ..Default::default()
                 };
                 let steps: Vec<Vec<NewTask>> = args["steps"]
                     .as_array()
@@ -719,12 +726,20 @@ impl Hub {
                     return Err(if done { "Say what came of it in `result`: what you made or found, and where it is." } else { "Say why in `reason`." }.into());
                 }
                 let msg = self.msg_now(panel, member);
+                let mut checking = false;
                 let lb = self.with_list(panel, &list, |l| {
                     let i = find_task(l, &item).ok_or_else(|| format!("No task `{item}` in that plan."))?;
                     let lb = labels(&l.items)[i].clone();
                     let t = &mut l.items[i];
                     if t.state != TaskState::Doing || t.worker.as_deref() != Some(member) {
                         return Err(format!("{lb} isn't yours: take it with task_claim first."));
+                    }
+                    // It has checks (from its workflow): done once they pass (agents/auto.rs).
+                    if done && !t.checks.is_empty() {
+                        t.result = text.clone();
+                        event(t, member, "check", msg);
+                        checking = true;
+                        return Ok(lb);
                     }
                     t.worker = None;
                     if done {
@@ -742,7 +757,10 @@ impl Hub {
                     event(t, member, if done { "done" } else if fail { "fail" } else { "release" }, msg);
                     Ok(lb)
                 })?;
-                if fail {
+                if checking {
+                    self.kick(panel);
+                    format!("{lb}: checking it now. You'll be told if a check doesn't pass; then fix it and task_done again.")
+                } else if fail {
                     format!("{lb} failed. The plan stops here until it is done after all or someone lets it go.")
                 } else {
                     format!("{lb} {}.", if done { "done" } else { "released" })
@@ -870,6 +888,7 @@ mod tests {
             attempts: 0,
             retries: None,
             wait: String::new(),
+            checks: vec![],
         }
     }
 
@@ -892,7 +911,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None }));
         let order = || hub.with_ws(p, |ws| labels(&ws.todo_lists[0].items).iter().zip(&ws.todo_lists[0].items).map(|(l, t)| format!("{l}{}", t.id)).collect::<Vec<_>>().join(" "));
         hub.todo_place(p, "l", "d", 1, Some(1)).unwrap(); // into the group, between b and c
         assert_eq!(order(), "1a 2.1b 2.2d 2.3c");
@@ -910,7 +929,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None }));
         let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.id.clone()).collect::<String>());
         hub.todo_move(p, "l", "d", 0).unwrap();
         assert_eq!(order(), "abdc");
@@ -925,7 +944,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p2";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None }));
         let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| format!("{}{}", t.id, if t.archived { "*" } else { "" })).collect::<String>());
         // One of them can't go (someone is on it): none goes.
         assert!(hub.todo_archive(p, "l", &["b".into(), "c".into()], true, None).is_err());

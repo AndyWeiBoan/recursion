@@ -638,6 +638,9 @@ pub struct Task {
     /// While waiting: what for, for the human.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wait: String,
+    /// How to tell it is done, checked when its agent says it is (from its workflow).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<crate::workflows::Check>,
 }
 
 /// Who a task goes to when a plan runs by itself.
@@ -717,6 +720,25 @@ pub struct Plan {
     /// Running by itself: Recursion hands its tasks out and wakes the agents (agents/auto.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<Auto>,
+    /// A run of a workflow (workflows.rs): which, which version, and the card it is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PlanFrom>,
+}
+
+/// The workflow a plan is a run of.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanFrom {
+    pub workflow: String,
+    pub version: u32,
+    /// The card (a task of another plan) it is for: done when the run is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CardRef {
+    pub list: String,
+    pub item: String,
 }
 
 /// A plan running by itself.
@@ -1104,7 +1126,7 @@ impl Workspace {
                 if !w.todos.is_empty() && w.todo_lists.is_empty() {
                     let items = std::mem::take(&mut w.todos);
                     w.next_list = 1;
-                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms(), auto: None });
+                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms(), auto: None, from: None });
                 }
                 for l in w.todo_lists.iter_mut() {
                     // A list from before plans is a todo list (what was put away was done, and shows so).

@@ -13,7 +13,9 @@
 use super::plans::{event, labels, open_step, steps, stopper, through};
 use super::{msg, Hub};
 use crate::i18n::tr;
-use crate::workspace::{now_ms, Assign, Auto, Body, Member, MemberStatus, Plan, PlanKind, Rel, TaskState};
+use super::plans::NewTask;
+use crate::workflows::Check;
+use crate::workspace::{now_ms, Assign, Auto, Body, CardRef, Member, MemberStatus, Plan, PlanFrom, PlanKind, Rel, TaskState};
 use std::sync::Arc;
 
 /// The share of an account's 5-hour quota left to the human: no wakes past it.
@@ -73,6 +75,7 @@ impl Hub {
             }
             let panels: Vec<String> = std::mem::take(&mut *self.kicked.lock().unwrap()).into_iter().collect();
             for p in panels {
+                self.run_checks(&p);
                 self.dispatch(&p);
             }
         }
@@ -99,6 +102,9 @@ impl Hub {
             }) else { continue };
             if changed {
                 self.emit_todos(panel);
+            }
+            if let Some((from, run)) = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == plan && l.auto.is_none()).and_then(|l| l.from.clone().map(|f| (f, l.name.clone())))) {
+                self.card_done(panel, &from, &run);
             }
             // Tasks that went on after the human decided: their member carries on.
             let decided: Vec<(String, String, String)> = self.with_ws(panel, |ws| {
@@ -268,10 +274,214 @@ impl Hub {
         Ok(())
     }
 
+    /// Checks the tasks whose agent said they're done (`task_done` set them `check`): each command
+    /// must succeed in the project's folder (the first time a command runs there, the human allows
+    /// it), each file must be there. Passed, the task is done; failed, it goes back to its agent
+    /// with what went wrong, up to its retries, then waits for the human.
+    fn run_checks(self: &Arc<Self>, panel: &str) {
+        let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return };
+        let todo: Vec<(String, String, Vec<Check>)> = self.with_ws(panel, |ws| {
+            let mut out = vec![];
+            for l in ws.todo_lists.iter_mut() {
+                for t in l.items.iter_mut().filter(|t| t.state == TaskState::Doing && t.log.last().is_some_and(|e| e.what == "check")) {
+                    let unapproved: Vec<String> = t.checks.iter().filter_map(|c| match c { Check::Cmd { cmd, .. } if !checks_allowed(&cwd, cmd) => Some(cmd.clone()), _ => None }).collect();
+                    if unapproved.is_empty() {
+                        event(t, "auto", "checking", None);
+                        out.push((l.id.clone(), t.id.clone(), t.checks.clone()));
+                    } else {
+                        t.state = TaskState::Waiting;
+                        t.wait = tr!("auto.wait.allow", cmd = unapproved.join("；"));
+                        event(t, "auto", "allow", None);
+                    }
+                }
+            }
+            out
+        });
+        self.emit_todos(panel);
+        for (list, item, checks) in todo {
+            let (hub, panel, cwd) = (self.clone(), panel.to_string(), cwd.clone());
+            tokio::spawn(async move {
+                let failed = check_all(&cwd, &checks).await;
+                hub.checked(&panel, &list, &item, failed, &cwd);
+            });
+        }
+    }
+
+    /// How a task's checks went (None: all passed).
+    fn checked(self: &Arc<Self>, panel: &str, list: &str, item: &str, failed: Option<String>, cwd: &str) {
+        let mut back: Option<(String, String, String)> = None;
+        let mut line: Option<(String, Option<String>, String)> = None;
+        let _ = self.with_list(panel, list, |l| {
+            let lb = labels(&l.items);
+            let (name, num, plan) = (l.name.clone(), l.num, l.id.clone());
+            let Some(i) = l.items.iter().position(|t| t.id == item) else { return Ok(()) };
+            let t = &mut l.items[i];
+            let task = format!("{}「{}」", lb[i], t.text);
+            let who = t.worker.clone().unwrap_or_default();
+            match failed {
+                None => {
+                    t.state = TaskState::Done;
+                    t.done_by = Some(who.clone());
+                    t.worker = None;
+                    t.error.clear();
+                    event(t, &who, "done", None);
+                    line = Some((plan, Some(task.clone()), tr!("auto.checked", plan = name, task = task)));
+                }
+                Some(why) => {
+                    t.error = why.clone();
+                    if t.attempts > t.retries.unwrap_or(2) {
+                        t.state = TaskState::Waiting;
+                        t.wait = tr!("auto.wait.checks", n = t.attempts);
+                        event(t, "auto", "check_failed", None);
+                        line = Some((plan, Some(task.clone()), tr!("auto.checkGaveUp", plan = name, task = task, n = t.attempts)));
+                    } else {
+                        t.attempts += 1;
+                        event(t, "auto", "check_failed", None);
+                        line = Some((plan, Some(task.clone()), tr!("auto.checkFailed", plan = name, task = task, n = t.attempts)));
+                        back = Some((who, task, format!("Task {} \"{}\" of plan \"#{num}\" didn't pass its check:\n{why}\nFix it, then task_done again (attempt {}).", lb[i], t.text, t.attempts)));
+                    }
+                }
+            }
+            Ok(())
+        });
+        if let Some((plan, task, text)) = line {
+            self.run_line(panel, &plan, task, text);
+        }
+        if let Some((member, task, brief)) = back {
+            let m = self.push_msg(panel, msg("system", Body::Run { plan: list.to_string(), task: Some(task), text: String::new(), to: Some(member.clone()), brief }, false));
+            self.queue_round(panel, Some(vec![member]), cwd.to_string(), Some((m.id, m.seq)));
+        }
+        self.kick(panel);
+    }
+
+    /// The human allows a task's check commands in this project, and the checks run.
+    pub fn plan_check_allow(&self, panel: &str, list: &str, item: &str) -> Result<(), String> {
+        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).ok_or("This chat is no longer open.")?;
+        self.with_list(panel, list, |l| {
+            let t = l.items.iter_mut().find(|t| t.id == item).ok_or("No such task.")?;
+            for c in &t.checks {
+                if let Check::Cmd { cmd, .. } = c {
+                    allow_check(&cwd, cmd)?;
+                }
+            }
+            if t.state == TaskState::Waiting && t.log.last().is_some_and(|e| e.what == "allow") {
+                t.state = TaskState::Doing;
+                t.wait.clear();
+                event(t, "you", "check", None);
+            }
+            Ok(())
+        })?;
+        self.kick(panel);
+        Ok(())
+    }
+
+    /// Runs a workflow in this chat (for a card, a task of another plan, if given): a plan of its
+    /// tasks, running by itself at once. Returns the plan's id.
+    pub fn workflow_run(&self, panel: &str, w: &crate::workflows::Workflow, card: Option<CardRef>) -> Result<String, String> {
+        if w.version == 0 {
+            return Err(tr!("wf.err.draftOnly"));
+        }
+        let card_text = match &card {
+            Some(c) => Some(self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == c.list).and_then(|l| l.items.iter().find(|t| t.id == c.item)).map(|t| t.text.clone())).ok_or("No such card.")?),
+            None => None,
+        };
+        let n = self.with_ws(panel, |ws| ws.todo_lists.iter().filter(|l| l.from.as_ref().is_some_and(|f| f.workflow == w.id)).count()) + 1;
+        let name = match &card_text {
+            Some(c) => format!("{} #{n} · {c}", w.name),
+            None => format!("{} #{n}", w.name),
+        };
+        let fill = |s: &str| match &card_text { Some(c) => s.replace("{卡片}", c), None => s.replace("{卡片}", "").trim().to_string() };
+        let plan = self.todo_list_create(panel, &name, PlanKind::Workflow)?;
+        let steps: Vec<Vec<NewTask>> = w
+            .steps
+            .iter()
+            .map(|s| s.iter().map(|t| NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks: t.checks.clone(), retries: t.retries }).collect())
+            .collect();
+        self.todo_add(panel, &plan.id, "you", steps)?;
+        self.with_list(panel, &plan.id, |l| {
+            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card });
+            Ok(())
+        })?;
+        self.plan_auto(panel, &plan.id, true)?;
+        Ok(plan.id)
+    }
+
+    /// A run that is done marks its card done.
+    fn card_done(&self, panel: &str, from: &PlanFrom, run: &str) {
+        let Some(c) = &from.card else { return };
+        let _ = self.with_list(panel, &c.list, |l| {
+            if let Some(t) = l.items.iter_mut().find(|t| t.id == c.item && t.state != TaskState::Done) {
+                t.state = TaskState::Done;
+                t.worker = None;
+                if t.result.is_empty() {
+                    t.result = tr!("wf.cardDone", run = run);
+                }
+                event(t, "auto", "done", None);
+            }
+            Ok(())
+        });
+    }
+
+    /// A line in the chat about a workflow (an agent drafted one): the UI offers to open it.
+    pub fn workflow_note(&self, panel: &str, workflow: &str, text: String) {
+        self.push_msg(panel, msg("system", Body::Run { plan: format!("wf:{workflow}"), task: None, text, to: None, brief: String::new() }, false));
+    }
+
     /// A line in the chat about a running plan, for the human only.
     fn run_line(&self, panel: &str, plan: &str, task: Option<String>, text: String) {
         self.push_msg(panel, msg("system", Body::Run { plan: plan.to_string(), task, text, to: None, brief: String::new() }, false));
     }
+}
+
+/// Commands the human allowed as checks, per project folder: kept with Recursion, not in the
+/// project (a cloned repository can't allow its own).
+fn allowed_path() -> std::path::PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("recursiond-test-checks-{}.json", std::process::id()));
+    }
+    crate::home().join("check-commands.json")
+}
+
+fn checks_allowed(cwd: &str, cmd: &str) -> bool {
+    let all: std::collections::BTreeMap<String, Vec<String>> = std::fs::read(allowed_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    all.get(cwd).is_some_and(|l| l.iter().any(|c| c == cmd))
+}
+
+fn allow_check(cwd: &str, cmd: &str) -> Result<(), String> {
+    let path = allowed_path();
+    let mut all: std::collections::BTreeMap<String, Vec<String>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let l = all.entry(cwd.to_string()).or_default();
+    if !l.iter().any(|c| c == cmd) {
+        l.push(cmd.to_string());
+    }
+    std::fs::write(&path, serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+/// Runs the checks in order; the first that fails says why (its output's end).
+async fn check_all(cwd: &str, checks: &[Check]) -> Option<String> {
+    for c in checks {
+        match c {
+            Check::File { path } => {
+                if !std::path::Path::new(cwd).join(path).exists() {
+                    return Some(format!("`{path}` isn't there."));
+                }
+            }
+            Check::Cmd { cmd, timeout_s } => {
+                let run = tokio::process::Command::new("sh").arg("-c").arg(cmd).current_dir(cwd).kill_on_drop(true).output();
+                match tokio::time::timeout(std::time::Duration::from_secs(timeout_s.unwrap_or(600)), run).await {
+                    Err(_) => return Some(format!("`{cmd}` took longer than {} s.", timeout_s.unwrap_or(600))),
+                    Ok(Err(e)) => return Some(format!("`{cmd}` didn't start: {e}")),
+                    Ok(Ok(out)) if !out.status.success() => {
+                        let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                        let tail: Vec<&str> = all.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
+                        return Some(format!("`{cmd}` failed ({}):\n{}", out.status, tail.join("\n")));
+                    }
+                    Ok(Ok(_)) => {}
+                }
+            }
+        }
+    }
+    None
 }
 
 fn done_count(l: &Plan) -> usize {
@@ -414,10 +624,10 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new() }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![] }
     }
     fn plan(items: Vec<Task>) -> Plan {
-        Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()) }
+        Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None }
     }
     fn healthy(_: &Member) -> (Option<String>, f64, f64) {
         (None, 0.1, 0.1)
@@ -480,6 +690,23 @@ mod tests {
         assert!(wakes.is_empty(), "m2 is busy and the task is m2's");
         let (wakes, _) = hand_out(&mut l, &members, &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
+    }
+
+    #[tokio::test]
+    async fn checks_pass_or_say_why() {
+        let dir = std::env::temp_dir().join(format!("recursiond-test-checkdir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("out.txt"), "x").unwrap();
+        let cwd = dir.to_string_lossy().to_string();
+        assert_eq!(check_all(&cwd, &[Check::File { path: "out.txt".into() }, Check::Cmd { cmd: "test -s out.txt".into(), timeout_s: None }]).await, None);
+        let why = check_all(&cwd, &[Check::Cmd { cmd: "echo boom; exit 3".into(), timeout_s: None }]).await.unwrap();
+        assert!(why.contains("boom"), "{why}");
+        assert!(check_all(&cwd, &[Check::File { path: "nope".into() }]).await.unwrap().contains("nope"));
+        assert!(!checks_allowed(&cwd, "make"));
+        allow_check(&cwd, "make").unwrap();
+        assert!(checks_allowed(&cwd, "make") && !checks_allowed("/elsewhere", "make"));
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_file(allowed_path());
     }
 
     #[test]
