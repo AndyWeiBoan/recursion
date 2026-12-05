@@ -631,6 +631,12 @@ function StepsView({ steps, members, roles, run, children, w, panel }: { steps: 
                           <Icon name="rewind" size={12} /> {tr("tk.redo")}
                         </button>
                       )}
+                      {ran && run && ran.state === "waiting" &&
+                        (ran.log?.[ran.log.length - 1]?.what === "allow" ? (
+                          <button className="tk-btn pri tk-waitbtn" data-stop onClick={() => send({ t: "plan_check_allow", panel: run.panel, list: run.plan.id, id: ran.id })}>{tr("tk.allow")}</button>
+                        ) : (
+                          <button className="tk-btn tk-waitbtn" data-stop onClick={() => send({ t: "plan_task_resume", panel: run.panel, list: run.plan.id, id: ran.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
+                        ))}
                       {t.detach && <span className="tk-tag">{tr("task.ff")}</span>}
                       {(t.checks?.length ?? 0) > 0 && <span className="tk-tag">{tr("tk.checksN", { n: t.checks!.length })}</span>}
                     </span>
