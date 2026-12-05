@@ -284,6 +284,10 @@ pub fn brief(r: &Role) -> String {
     if !r.brief.is_empty() {
         out.push_str(&format!("\n{}", r.brief));
     }
+    // Said, so a task needing more isn't taken on and left hanging.
+    if r.perms.files == Files::ReadOnly {
+        out.push_str("\nThis role only reads files: no shell commands (Bash) and no edits. If the task needs them, task_release it at once saying so, so the human can give it to someone else.");
+    }
     out
 }
 
