@@ -211,6 +211,11 @@ function AgentForm({ panel, m, onDone }: { panel: string; m: Member; onDone: () 
               })}
               {!allRoles.length && <span className="dim">{t("role.mineNone")}</span>}
             </div>
+            {(() => {
+              // What its roles add on top of its own Skills (they stay on whatever is ticked below).
+              const carried = [...new Set(allRoles.filter((r) => roles.includes(r.id)).flatMap((r) => r.skills ?? []))];
+              return carried.length > 0 && <span className="field-hint">{t("role.fromRoles", { skills: carried.join("、") })}</span>;
+            })()}
             <span className="field-hint">{t("role.mineHint")}</span>
           </div>
           </>
