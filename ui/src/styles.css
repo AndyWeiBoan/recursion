@@ -1798,7 +1798,8 @@ body.page-hidden .brand { animation: none !important; }
 .welcome-sub { text-align: center; color: var(--dim); margin: 0 0 22px; }
 .welcome-box { border: 1px solid var(--or); border-radius: 14px; background: var(--raised); padding: 12px 14px 10px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--or) 8%, transparent); }
 .welcome-box.busy { opacity: .7; }
-.welcome-box textarea { width: 100%; resize: none; border: 0; outline: none; background: none; color: var(--fg); font: inherit; font-size: 14px; line-height: 1.5; min-height: 44px; }
+/* Never a sideways scrollbar (WebKitGTK draws one in the box when nothing asks for it). */
+.welcome-box textarea { display: block; box-sizing: border-box; width: 100%; padding: 0; resize: none; border: 0; outline: none; background: none; color: var(--fg); font: inherit; font-size: 14px; line-height: 1.5; min-height: 44px; overflow-x: hidden; overflow-wrap: anywhere; }
 .welcome-box textarea::placeholder { color: var(--dim); opacity: 1; }
 .welcome-box-bar { display: flex; align-items: center; gap: 8px; }
 .welcome-to { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; background: var(--sel); border-radius: 999px; padding: 2px 10px 2px 4px; font-size: 12px; }
