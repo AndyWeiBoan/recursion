@@ -485,7 +485,8 @@ impl App {
             .map(|(id, name, cwd, home, chats)| {
                 let wfs: Vec<serde_json::Value> = workflows::list(cwd).into_iter().filter(|w| !(w.scope == "shared" && !home)).map(|w| serde_json::json!({ "id": w.id, "name": w.name, "version": w.version, "draft": w.draft.as_ref().map(|d| serde_json::json!({ "by": d.by, "why": d.why })), "scope": w.scope, "chats": w.chats, "steps": w.steps.len() })).collect();
                 let mine: Vec<serde_json::Value> = runs.iter().filter(|(p, _, _)| chats.contains(p)).map(|(p, chat, l)| serde_json::json!({ "panel": p, "chat": chat, "plan": l })).collect();
-                serde_json::json!({ "id": id, "name": name, "home": home, "chats": chats, "workflows": wfs, "runs": mine })
+                let named: Vec<serde_json::Value> = chats.iter().map(|c| serde_json::json!({ "id": c, "name": self.hub.chat_name(c) })).collect();
+                serde_json::json!({ "id": id, "name": name, "home": home, "chats": chats, "named": named, "workflows": wfs, "runs": mine })
             })
             .collect();
         serde_json::json!({ "t": "auto_overview", "off": off, "projects": projects }).to_string()
