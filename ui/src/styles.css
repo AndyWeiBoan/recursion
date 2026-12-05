@@ -2713,7 +2713,8 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .tk-trf { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: center; font-size: 12.5px; }
 .tk-trf > span:first-child { color: var(--dim); }
 .tk-trf input, .tk-trf select { height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--side); color: var(--fg); font: inherit; font-size: 12.5px; justify-self: start; }
-.tk-trf .tk-num-in { width: 64px; }
+.tk-trf .tk-num-in { width: 72px; }
+.tk-every { display: inline-flex; gap: 6px; }
 .tk-trf > .tk-seg, .tk-trf > .tk-days { justify-self: start; }
 .tk-days { display: inline-flex; gap: 4px; }
 .tk-days button { width: 28px; height: 26px; border: 1px solid var(--line); border-radius: 6px; color: var(--dim); }

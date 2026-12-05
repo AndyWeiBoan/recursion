@@ -8,8 +8,8 @@ export type Assign = "anyone" | { member: string } | { role: string };
 export type Rel = "any" | "same" | "other";
 export type Check = { kind: "cmd"; cmd: string; timeout_s?: number } | { kind: "file"; path: string };
 export type Spec = { text: string; goal?: string; how?: string; refs?: string; detach?: boolean; assign?: Assign; rel?: Rel; checks?: Check[]; retries?: number; gate?: boolean; timeout_m?: number };
-/** When a trigger starts a run (local time): every day, some weekdays (0 Sunday), every n hours, or a cron. */
-export type When = { kind: "daily"; at: string } | { kind: "weekly"; days: number[]; at: string } | { kind: "hours"; n: number } | { kind: "cron"; expr: string };
+/** When a trigger starts a run (local time): every day, some weekdays (0 Sunday), every n seconds, minutes or hours (`hours`: as first kept), or a cron. */
+export type When = { kind: "daily"; at: string } | { kind: "weekly"; days: number[]; at: string } | { kind: "every"; n: number; unit: "s" | "m" | "h" } | { kind: "hours"; n: number } | { kind: "cron"; expr: string };
 export type Fired = { at: number; what: "ran" | "missed" | "skipped" | "now"; why?: string; run?: string };
 export type Trigger = { id: string; on: boolean; when: When; chat: string; overlap?: boolean; next: number; fired?: Fired[]; created: number };
 export type Draft = { name: string; note: string; steps: Spec[][]; by: string; why: string; at: number; chat: string };

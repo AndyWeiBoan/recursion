@@ -119,6 +119,8 @@ struct App {
     /// Welcome's questions by their request id → the chat each made: a question sent again
     /// (the line dropped before the answer came) goes to its chat instead of making another.
     home_asks: Mutex<HashMap<String, String>>,
+    /// The soonest a trigger comes due (ms; 0: look now, a trigger changed).
+    trig_soon: std::sync::atomic::AtomicU64,
 }
 
 /// An agent to add to a new chat (see `In::HomeChat`).
@@ -497,21 +499,32 @@ impl App {
     /// Recursion wasn't running is missed, not made up for; one whose last run is still going is
     /// skipped (unless it may overlap), and so is every one while the switch for everything is off.
     async fn trigger_loop(self: Arc<Self>) {
+        let mut looked = 0u64;
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            // Every second, but the folders are only read when one comes due (or every half minute).
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let soon = self.trig_soon.load(std::sync::atomic::Ordering::Relaxed);
+            let now = workspace::now_ms();
+            if now < soon && now - looked < 30_000 {
+                continue;
+            }
+            looked = now;
             let (cwds, off): (Vec<(String, bool)>, bool) = {
                 let st = self.state.lock().unwrap();
                 let mut seen = HashSet::new();
                 (st.sessions.iter().filter(|s| seen.insert(s.cwd.clone())).map(|s| (s.cwd.clone(), s.home)).collect(), st.auto_off)
             };
-            let now = workspace::now_ms();
             let mut any = false;
             let mut shared_done = false;
+            let mut soonest = u64::MAX;
             for (cwd, home) in cwds {
-                let mut due = workflows::due(&cwd, false, now);
+                let (mut due, next) = workflows::due(&cwd, false, now);
+                soonest = soonest.min(next);
                 if !shared_done {
                     shared_done = true;
-                    due.extend(workflows::due(&cwd, true, now));
+                    let (more, next) = workflows::due(&cwd, true, now);
+                    due.extend(more);
+                    soonest = soonest.min(next);
                 }
                 let _ = home;
                 for (w, t, missed) in due {
@@ -533,6 +546,8 @@ impl App {
                     }
                 }
             }
+            // A trigger set meanwhile (0) is looked at next time anyway.
+            let _ = self.trig_soon.compare_exchange(soon, soonest, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
             if any {
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
             }
@@ -1880,6 +1895,7 @@ impl App {
                     return Err(i18n::t("trig.err.chat"));
                 }
                 workflows::set_trigger(&self.cwd_of(&panel)?, &id, trigger)?;
+                self.trig_soon.store(0, std::sync::atomic::Ordering::Relaxed);
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                 changed = false;
             }
@@ -2129,6 +2145,7 @@ async fn main() -> anyhow::Result<()> {
         started: workspace::now_ms(),
         usage_polled: Default::default(),
         home_asks: Default::default(),
+        trig_soon: Default::default(),
     });
     // Who is logged in where (emails, plans), without holding up the start.
     {

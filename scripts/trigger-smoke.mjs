@@ -92,5 +92,12 @@ await sleep(300);
 w = await list();
 check(!w?.triggers?.length, "and goes when deleted");
 
+// Every few seconds: it comes due between the half-minute looks.
+send({ t: "trigger_set", panel, id: wf.id, trigger: { id: "", on: true, when: { kind: "every", n: 5, unit: "s" }, chat: panel, overlap: true, next: 0, created: 0 } });
+await sleep(13_000);
+w = await list();
+const ran = w?.triggers?.[0]?.fired?.filter((f) => f.what === "ran").length ?? 0;
+check(ran >= 2, `every 5 seconds, it ran ${ran} times in 13 seconds`);
+
 console.log(failures ? `${failures} failed` : "all passed");
 process.exit(failures ? 1 : 0);
