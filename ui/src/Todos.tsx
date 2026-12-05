@@ -447,9 +447,18 @@ function AutoRun({ panel, list, compact }: { panel: string; list: Plan; compact?
   if (!a && !left) return null;
   return (
     <span className={`auto-run${compact ? " compact" : ""}`} onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+      {/* Held by the switch for everything: said everywhere, with the way out right here. */}
+      {running && a?.held && (
+        <>
+          <span className="auto-tag held">{tr("auto.heldTag")}</span>
+          <button className="auto-btn" onClick={() => send({ t: "auto_off", off: false })} title={tr("au.switchOffHint")}>
+            <Icon name="auto" size={12} /> {tr("au.on")}
+          </button>
+        </>
+      )}
       {/* Folded in the list: a mark, the reason on hover; in the plan's own view, said in full. */}
       {running && <span className={`auto-tag${a?.why ? " held" : ""}`} title={a?.why || tr("auto.running")}><Icon name="auto" size={11} />{!compact && ` ${tr("auto.running")}`}</span>}
-      {running && a?.why && !compact && <span className="auto-why" title={a.why}>{a.why}</span>}
+      {running && a?.why && !a.held && !compact && <span className="auto-why" title={a.why}>{a.why}</span>}
       {a?.paused && <span className="auto-tag off" title={a.why || undefined}>{tr("auto.pausedTag")}{a.why && !compact ? ` · ${a.why}` : ""}</span>}
       {left && (
         <button className="auto-btn" onClick={() => send({ t: "plan_auto", panel, list: list.id, on: !running })} title={tr(running ? "auto.pauseHint" : "auto.startHint")}>

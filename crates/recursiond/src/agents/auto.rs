@@ -90,8 +90,9 @@ impl Hub {
                 ws.todo_lists
                     .iter_mut()
                     .filter_map(|l| {
-                        let a = l.auto.as_mut().filter(|a| !a.paused && a.why != why)?;
+                        let a = l.auto.as_mut().filter(|a| !a.paused && !a.held)?;
                         a.why = why.clone();
+                        a.held = true;
                         Some((l.id.clone(), l.name.clone()))
                     })
                     .collect()
@@ -422,8 +423,9 @@ impl Hub {
             // Running plans said they were held: that's over.
             let why = tr!("auto.why.allOff");
             let mut ws = self.workspaces.lock().unwrap();
-            for a in ws.values_mut().flat_map(|w| w.todo_lists.iter_mut()).filter_map(|l| l.auto.as_mut()).filter(|a| a.why == why) {
+            for a in ws.values_mut().flat_map(|w| w.todo_lists.iter_mut()).filter_map(|l| l.auto.as_mut()).filter(|a| a.held || a.why == why) {
                 a.why.clear();
+                a.held = false;
             }
         }
         if !off {

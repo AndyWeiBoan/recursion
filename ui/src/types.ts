@@ -470,7 +470,7 @@ export interface Plan {
   items: Task[];
   created: number;
   /** Running by itself (Recursion hands its tasks out); `paused`, and why. */
-  auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number };
+  auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number; held?: boolean };
   /** A run of a workflow: which, which version, the card it is for. */
   from?: { workflow: string; version: number; card?: { list: string; item: string } };
 }
