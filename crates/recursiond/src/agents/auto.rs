@@ -526,9 +526,25 @@ async fn check_all(cwd: &str, checks: &[Check]) -> Option<String> {
                 }
             }
             Check::Cmd { cmd, timeout_s } => {
-                let run = tokio::process::Command::new("sh").arg("-c").arg(cmd).current_dir(cwd).kill_on_drop(true).output();
+                // Its own process group: past the time, the whole of it goes (a test runner's children too).
+                let mut c = tokio::process::Command::new("sh");
+                c.arg("-c").arg(cmd).current_dir(cwd).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+                #[cfg(unix)]
+                c.process_group(0);
+                let child = match c.spawn() {
+                    Ok(ch) => ch,
+                    Err(e) => return Some(format!("`{cmd}` didn't start: {e}")),
+                };
+                let pid = child.id();
+                let run = child.wait_with_output();
                 match tokio::time::timeout(std::time::Duration::from_secs(timeout_s.unwrap_or(600)), run).await {
-                    Err(_) => return Some(format!("`{cmd}` took longer than {} s.", timeout_s.unwrap_or(600))),
+                    Err(_) => {
+                        #[cfg(unix)]
+                        if let Some(pid) = pid {
+                            let _ = std::process::Command::new("kill").arg("-KILL").arg(format!("-{pid}")).status();
+                        }
+                        return Some(format!("`{cmd}` took longer than {} s.", timeout_s.unwrap_or(600)));
+                    }
                     Ok(Err(e)) => return Some(format!("`{cmd}` didn't start: {e}")),
                     Ok(Ok(out)) if !out.status.success() => {
                         let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -578,28 +594,28 @@ fn hand_out(l: &mut Plan, members: &[Member], busy: &mut Vec<String>, health: &d
     // What may start: the open step's tasks, and earlier ones nobody waits for that never started.
     let ready: Vec<usize> = st.iter().take(open + 1).flatten().copied().filter(|&i| l.items[i].state == TaskState::Todo && !l.items[i].archived).collect();
     let agents: Vec<&Member> = members.iter().collect();
+    // Rounds of waking that got no task done: a step of many tasks woken at once is one round.
+    if !ready.is_empty() && auto.idle_wakes >= IDLE_WAKES {
+        auto.paused = true;
+        say(&mut auto, &mut lines, None, tr!("auto.stalled", plan = l.name, n = IDLE_WAKES));
+        l.auto = Some(auto);
+        return (wakes, lines);
+    }
     for i in ready {
-        if auto.idle_wakes >= IDLE_WAKES {
-            auto.paused = true;
-            say(&mut auto, &mut lines, None, tr!("auto.stalled", plan = l.name, n = IDLE_WAKES));
-            break;
-        }
         let task = format!("{}「{}」", lb[i], l.items[i].text);
-        // Who did the step before (its first task with someone on record).
+        // Who did the step before: every one of its tasks' members.
         let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
-        let before = at.checked_sub(1).and_then(|p| st[p].iter().find_map(|&j| l.items[j].done_by.clone().or(l.items[j].worker.clone()))).filter(|w| w != "you");
+        let before: Vec<String> = at.checked_sub(1).map(|p| st[p].iter().filter_map(|&j| l.items[j].done_by.clone().or(l.items[j].worker.clone())).filter(|w| w != "you").collect()).unwrap_or_default();
         let mut cands: Vec<&Member> = match &l.items[i].assign {
             Assign::Member(id) => agents.iter().filter(|m| &m.id == id).copied().collect(),
             Assign::Anyone | Assign::Role(_) => agents.clone(),
         };
         let mut skipped: Vec<String> = vec![];
         if l.items[i].rel == Rel::Other {
-            if let Some(b) = &before {
-                if let Some(m) = cands.iter().find(|m| &m.id == b) {
-                    skipped.push(tr!("auto.skip.other", alias = m.alias));
-                }
-                cands.retain(|m| &m.id != b);
+            for m in cands.iter().filter(|m| before.contains(&m.id)) {
+                skipped.push(tr!("auto.skip.other", alias = m.alias));
             }
+            cands.retain(|m| !before.contains(&m.id));
         }
         let mut fit: Vec<(&Member, f64, f64)> = vec![];
         for m in cands {
@@ -614,7 +630,7 @@ fn hand_out(l: &mut Plan, members: &[Member], busy: &mut Vec<String>, health: &d
         }
         fit.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
         if l.items[i].rel == Rel::Same {
-            if let Some(p) = fit.iter().position(|(m, _, _)| Some(&m.id) == before.as_ref()) {
+            if let Some(p) = fit.iter().position(|(m, _, _)| before.contains(&m.id)) {
                 let m = fit.remove(p);
                 fit.insert(0, m);
             }
@@ -624,7 +640,7 @@ fn hand_out(l: &mut Plan, members: &[Member], busy: &mut Vec<String>, health: &d
             say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.nobody", plan = l.name, task = task, why = why));
             continue;
         };
-        let preferred = l.items[i].rel == Rel::Same && Some(&m.id) == before.as_ref();
+        let preferred = l.items[i].rel == Rel::Same && before.contains(&m.id);
         if !skipped.is_empty() && !preferred {
             lines.push((Some(task.clone()), tr!("auto.skipped", plan = l.name, task = task, why = skipped.join("；"))));
         }
@@ -635,9 +651,11 @@ fn hand_out(l: &mut Plan, members: &[Member], busy: &mut Vec<String>, health: &d
         t.attempts += 1;
         event(t, "auto", "claim", None);
         busy.push(m.id.clone());
-        auto.idle_wakes += 1;
         auto.why.clear();
         wakes.push(Wake { member: m.id.clone(), task: task.clone(), brief });
+    }
+    if !wakes.is_empty() {
+        auto.idle_wakes += 1;
     }
     l.auto = Some(auto);
     (wakes, lines)
@@ -766,6 +784,29 @@ mod tests {
         assert!(checks_allowed(&cwd, "make") && !checks_allowed("/elsewhere", "make"));
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_file(allowed_path());
+    }
+
+    #[test]
+    fn a_step_of_many_tasks_is_one_round_of_waking() {
+        let mut l = plan((0..4).map(|k| task(&format!("t{k}"), 1, TaskState::Todo)).collect());
+        l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES - 1;
+        let members: Vec<Member> = (0..4).map(|k| member(&format!("m{k}"))).collect();
+        let (wakes, _) = hand_out(&mut l, &members, &mut vec![], &healthy);
+        assert_eq!(wakes.len(), 4);
+        assert!(!l.auto.as_ref().unwrap().paused);
+    }
+
+    #[test]
+    fn a_review_avoids_everyone_of_the_step_before() {
+        let mut a = task("a", 1, TaskState::Done);
+        a.done_by = Some("m1".into());
+        let mut b = task("b", 1, TaskState::Done);
+        b.done_by = Some("m2".into());
+        let mut r = task("r", 0, TaskState::Todo);
+        r.rel = Rel::Other;
+        let mut l = plan(vec![a, b, r]);
+        let (wakes, _) = hand_out(&mut l, &[member("m1"), member("m2"), member("m3")], &mut vec![], &healthy);
+        assert_eq!(wakes[0].member, "m3");
     }
 
     #[test]
