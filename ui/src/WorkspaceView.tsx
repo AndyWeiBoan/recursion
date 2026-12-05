@@ -1,5 +1,5 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
-import { openWorkflow } from "./workflows";
+import { openTasks } from "./TasksPage";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { FloatMenu } from "./SessionTree";
@@ -1447,7 +1447,7 @@ const MessageView = memo(function MessageView({
       <div className={`m-sys m-run${m.woke ? " woke" : ""}`} title={m.brief || undefined}>
         {m.text}
         {wf && (
-          <button className="link-btn" onClick={() => openWorkflow({ panel, id: wf })}>
+          <button className="link-btn" onClick={() => openTasks({ workflow: wf, edit: true })}>
             {" "}{tr("wf.openDraft")}
           </button>
         )}

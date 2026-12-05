@@ -2,6 +2,7 @@
 // read as one family. Use them by name; Claude's and Codex's own marks are not icons and stay
 // as they are (see KIND in WorkspaceView).
 import {
+  Clock,
   Play,
   Library,
   Database,
@@ -189,6 +190,7 @@ const ICONS = {
   ask: Hand,
   edits: FilePen,
   auto: Zap,
+  clock: Clock,
   play: Play,
   // settings
   agents: Users,

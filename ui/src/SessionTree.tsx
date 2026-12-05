@@ -198,7 +198,7 @@ export function InlineEdit({ value, prefix, onSave, onDone }: { value: string; p
   );
 }
 
-const ICON: Record<PanelKind, IconName> = { terminal: "terminal", workspace: "chat", browser: "browser", welcome: "welcome", dashboard: "usage", knowledge: "knowledge", automation: "workflow" };
+const ICON: Record<PanelKind, IconName> = { terminal: "terminal", workspace: "chat", browser: "browser", welcome: "welcome", dashboard: "usage", knowledge: "knowledge", automation: "todoList" };
 
 function host(url: string) {
   try {
@@ -585,6 +585,8 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
     startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-win")], onDrop: (to) => send({ t: "window_move", session: session.id, window: w, to }) });
   return (
     <div className="tree">
+      {/* Home's pages: a box of its own that scrolls once there are more of them, the projects below stay put. */}
+      {pages.length > 0 && <div className="tree-homepages">
       {pages.map((kind) => {
         const w = session.windows.find((x) => pageOf(x) === kind);
         return w ? (
@@ -597,6 +599,7 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
           </button>
         );
       })}
+      </div>}
       {session.windows.filter((w) => !session.home || !pageOf(w)).map(windowRow)}
     </div>
   );

@@ -306,8 +306,10 @@ impl Hub {
         let (todo, waits): (Vec<(String, String, Vec<Check>)>, bool) = self.with_ws(panel, |ws| {
             let (mut out, mut waits) = (vec![], false);
             for l in ws.todo_lists.iter_mut() {
+                // A workflow's commands the human saw when they saved it are allowed wherever it runs.
+                let wf = l.from.as_ref().map(|f| format!("wf:{}", f.workflow));
                 for t in l.items.iter_mut().filter(|t| t.state == TaskState::Doing && t.log.last().is_some_and(|e| e.what == "check")) {
-                    let unapproved: Vec<String> = t.checks.iter().filter_map(|c| match c { Check::Cmd { cmd, .. } if !checks_allowed(&cwd, cmd) => Some(cmd.clone()), _ => None }).collect();
+                    let unapproved: Vec<String> = t.checks.iter().filter_map(|c| match c { Check::Cmd { cmd, .. } if !checks_allowed(&cwd, cmd) && !wf.as_ref().is_some_and(|w| checks_allowed(w, cmd)) => Some(cmd.clone()), _ => None }).collect();
                     if unapproved.is_empty() {
                         event(t, "auto", "checking", None);
                         out.push((l.id.clone(), t.id.clone(), t.checks.clone()));
@@ -402,19 +404,12 @@ impl Hub {
         Ok(())
     }
 
-    /// The plans of the chats open now that run by themselves, or wait for the human: for Home's 自動化.
-    pub fn auto_runs(&self) -> Vec<(String, String, Plan)> {
+    /// Every plan of the chats open now, with its chat: for Home's 任務.
+    pub fn all_plans(&self) -> Vec<(String, Plan)> {
         let ws = self.workspaces.lock().unwrap();
-        let mut out = vec![];
-        for (panel, w) in ws.iter() {
-            for l in &w.todo_lists {
-                if l.auto.is_some() || l.items.iter().any(|t| t.state == TaskState::Waiting) {
-                    out.push((panel.clone(), w.settings.name.clone(), l.clone()));
-                }
-            }
-        }
-        out
+        ws.iter().flat_map(|(panel, w)| w.todo_lists.iter().map(|l| (panel.clone(), l.clone()))).collect()
     }
+
 
     /// The switch for every running plan.
     pub fn set_auto_off(&self, off: bool) {
@@ -506,6 +501,11 @@ fn allowed_path() -> std::path::PathBuf {
 fn checks_allowed(cwd: &str, cmd: &str) -> bool {
     let all: std::collections::BTreeMap<String, Vec<String>> = std::fs::read(allowed_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     all.get(cwd).is_some_and(|l| l.iter().any(|c| c == cmd))
+}
+
+/// The human saved (or published) workflow `id` seeing these commands: allowed as its checks.
+pub fn allow_workflow_checks(id: &str, cmds: &[String]) -> Result<(), String> {
+    cmds.iter().try_for_each(|c| allow_check(&format!("wf:{id}"), c))
 }
 
 fn allow_check(cwd: &str, cmd: &str) -> Result<(), String> {

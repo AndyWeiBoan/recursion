@@ -9,21 +9,17 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { send, useWorkspace } from "./client";
 import { openTodoCard } from "./TodoCard";
 import { CardRun } from "./Workflows";
-import { openWorkflow, stepsOf, useWorkflows, type Workflow } from "./workflows";
+import { ChatTasks, openTasks } from "./TasksPage";
+import { stepsOf } from "./workflows";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
 import { t as tr } from "./i18n";
 import type { Member, PlanKind, Task, Plan } from "./types";
 import { Icon, type IconName } from "./icons";
 import { Avatar } from "./WorkspaceView";
 import { actor, labels, openStep, steps, stopper, through } from "./tasks";
-import { Collapse } from "./Collapse";
 
 // Which plan is open, per chat; outside React so it survives the drawer re-mounting.
 const openList = new Map<string, string>();
-// Which plans are folded out in the list, per chat (as a document folds out its preview).
-const peeking = new Map<string, Set<string>>();
-// A plan the human just named in the list: it folds out once it arrives, ready for its tasks.
-const named = new Map<string, string>();
 const openSubs = new Set<() => void>();
 
 /** Show one plan (a reference to it was clicked); the Tasks tab follows. */
@@ -35,9 +31,9 @@ export function showTodoList(panel: string, id: string) {
 /** Steps the human wrote, not running by themselves: ticked off by hand like a todo list's. */
 const handTicked = (l: Plan) => !l.from && !(l.auto && !l.auto.paused);
 
-const progress = (l: Plan) => ({ done: l.items.filter((x) => x.state === "done").length, total: l.items.length });
+export const progress = (l: Plan) => ({ done: l.items.filter((x) => x.state === "done").length, total: l.items.length });
 
-function Bar({ done, total }: { done: number; total: number }) {
+export function Bar({ done, total }: { done: number; total: number }) {
   return (
     <span className={`todo-bar${total > 0 && done === total ? " full" : ""}`} aria-hidden="true">
       <span style={{ width: total ? `${(done / total) * 100}%` : 0 }} />
@@ -247,7 +243,7 @@ function DeleteButton({ onDelete }: { onDelete: () => void }) {
  *  opening its card, and a box to add more at the end. The everyday acts are here too: a todo
  *  list's state mark ticks it, a row deletes on hover, and a todo list has its 完成區 at the end.
  *  Ordering, selecting and the graph are in its own view (完整畫面). */
-function Peek({ panel, list, members, fresh, query }: { panel: string; list: Plan; members: Member[]; fresh?: boolean; query: string }) {
+export function Peek({ panel, list, members, fresh, query }: { panel: string; list: Plan; members: Member[]; fresh?: boolean; query: string }) {
   const items = list.items.filter((t) => !t.archived && hit(t.text, query));
   const away = list.items.filter((t) => t.archived && hit(t.text, query));
   const [awayOpen, setAwayOpen] = useState(false);
@@ -344,261 +340,24 @@ const hit = (text: string, query: string) => {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => t.includes(w));
 };
 
-function Lists({ panel, lists, members, open, query }: { panel: string; lists: Plan[]; members: Member[]; open: (id: string) => void; query: string }) {
-  const [shown, setShown] = useState<Set<string>>(() => peeking.get(panel) ?? new Set());
-  const fold = (id: string) =>
-    setShown((s) => {
-      const n = new Set(s);
-      if (!n.delete(id)) n.add(id);
-      peeking.set(panel, n);
-      return n;
-    });
-  // The plan just named here: folded out, its box taking the first task.
-  const [fresh, setFresh] = useState<string | null>(null);
-  const known = useRef(new Set(lists.map((l) => l.id)));
-  useEffect(() => {
-    const made = lists.find((l) => !known.current.has(l.id) && l.name === named.get(panel));
-    known.current = new Set(lists.map((l) => l.id));
-    if (!made) return;
-    named.delete(panel);
-    setFresh(made.id);
-    setShown((s) => {
-      const n = new Set(s).add(made.id);
-      peeking.set(panel, n);
-      return n;
-    });
-  }, [lists]);
-  // Searching: a plan whose name matches stays as it was; one with matching tasks folds out to
-  // show just those.
-  const q = query.trim();
-  const tasksHit = (l: Plan) => !!q && l.items.some((t) => !t.archived && hit(t.text, q));
-  const seen = lists.filter((l) => !q || hit(l.name, q) || tasksHit(l));
-  // Three parts: this chat's workflows (each with its runs), the plans written here, the plans done.
-  const all = useWorkflows(panel) ?? [];
-  const mine = all.filter((w) => w.chats.includes(panel) || w.draft?.chat === panel || lists.some((l) => l.from?.workflow === w.id));
-  const mineIds = new Set(mine.map((w) => w.id));
-  const plain = seen.filter((l) => !(l.from && mineIds.has(l.from.workflow)));
-  const active = plain.filter((l) => !finished(l));
-  const done = plain.filter(finished);
-  const row = (l: Plan) => {
-    const unfolded = shown.has(l.id) || tasksHit(l);
-    const p = progress(l);
-    const ref: Payload = { ref: { kind: "todo", id: l.id, title: l.name } };
-    const stop = stopper(l.items) >= 0;
-    return (
-      <li key={l.id} className="todo-listrow" onClick={() => fold(l.id)} onPointerDown={(e) => startRefDrag(e, panel, ref, l.name)} aria-expanded={unfolded}>
-        <span className="todo-listmain">
-          <span className="todo-fold" aria-hidden="true">
-            <Icon name={unfolded ? "dropdown" : "expand"} size={12} />
-          </span>
-          <Editable className="todo-listname" text={l.name} onSave={(name) => send({ t: "todo_list_rename", panel, list: l.id, name })} />
-          {stop && <span className="task-stopped-tag">{tr("task.stoppedTag")}</span>}
-          <AutoRun panel={panel} list={l} compact />
-          <span className="todo-count">
-            ({p.done}/{p.total})
-          </span>
-          <button className="todo-openplan" onClick={(e) => (e.stopPropagation(), open(l.id))} title={tr("todo.openPlan")} aria-label={tr("todo.openPlan")}>
-            <Icon name="open" size={13} /> {tr("todo.fullView")}
-          </button>
-          <QuoteButton panel={panel} p={ref} />
-          <DeleteButton onDelete={() => send({ t: "todo_list_remove", panel, list: l.id })} />
-        </span>
-        <Bar {...p} />
-        <Collapse open={unfolded}>
-          <div onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
-            <Peek panel={panel} list={l} members={members} fresh={fresh === l.id} query={tasksHit(l) ? q : ""} />
-          </div>
-        </Collapse>
-      </li>
-    );
-  };
-  const shownWf = mine.filter((w) => !q || hit(w.name, q) || seen.some((l) => l.from?.workflow === w.id));
-  return (
-    <div className="todos">
-      {shownWf.length > 0 && (
-        <Fold panel={panel} id="runs" title={tr("todo.partRuns")} icon="workflow" n={shownWf.length} part>
-          {shownWf.map((w) => (
-            <WorkflowRuns key={w.id} panel={panel} w={w} runs={seen.filter((l) => l.from?.workflow === w.id)} row={row} />
-          ))}
-        </Fold>
-      )}
-      <Fold panel={panel} id="plans" title={tr("todo.partPlans")} icon="todoList" n={plain.length} part>
-        {lists.length === 0 && <p className="todo-empty">{tr("todo.noLists")}</p>}
-        {lists.length > 0 && seen.length === 0 && <p className="todo-empty">{tr("todo.searchNone")}</p>}
-        {active.length > 0 && (
-          <Fold panel={panel} id="open" title={tr("todo.partOpen")} n={active.length} opened>
-            <ul className="todo-lists">{active.map(row)}</ul>
-          </Fold>
-        )}
-        {done.length > 0 && (
-          <Fold panel={panel} id="done" title={tr("todo.partDone")} n={done.length}>
-            <ul className="todo-lists">{done.map(row)}</ul>
-          </Fold>
-        )}
-      </Fold>
-      <NewMenu panel={panel} others={all.filter((w) => !mineIds.has(w.id) && w.version > 0)} />
-    </div>
-  );
-}
-
 /** A plan with every task through (and not running): it goes to the plans done. */
-const finished = (l: Plan) => l.items.length > 0 && !l.auto && l.items.every((t) => through(t) || t.archived);
-
-// Which parts of the Tasks tab are folded, per chat.
-const folds = new Map<string, Map<string, boolean>>();
-
-/** A part of the Tasks tab, or a part within one: its title folds it (open at first when `opened`, or a top `part`). */
-function Fold({ panel, id, title, icon, n, part, opened, children }: { panel: string; id: string; title: string; icon?: IconName; n: number; part?: boolean; opened?: boolean; children: React.ReactNode }) {
-  const [open, setOpen] = useState(() => folds.get(panel)?.get(id) ?? (!!part || !!opened));
-  const flip = () =>
-    setOpen((o) => {
-      const m = folds.get(panel) ?? new Map<string, boolean>();
-      m.set(id, !o);
-      folds.set(panel, m);
-      return !o;
-    });
-  return (
-    <section className={part ? "todo-part" : "todo-sub"}>
-      <button className={part ? "todo-parttitle" : "todo-parthead todo-partfold"} onClick={flip} aria-expanded={open}>
-        <Icon name={open ? "dropdown" : "expand"} size={11} />
-        {icon && <Icon name={icon} size={13} />}
-        <span>{title}</span>
-        <span className="todo-partn">{n}</span>
-      </button>
-      <Collapse open={open}>{children}</Collapse>
-    </section>
-  );
-}
+export const finished = (l: Plan) => l.items.length > 0 && !l.auto && l.items.every((t) => through(t) || t.archived);
 
 /** How a run went: through, stopped at a failed task, or still going. */
-const outcome = (l: Plan): "ok" | "failed" | "going" => (finished(l) ? "ok" : stopper(l.items) >= 0 ? "failed" : "going");
+export const outcome = (l: Plan): "ok" | "failed" | "going" => (finished(l) ? "ok" : stopper(l.items) >= 0 ? "failed" : "going");
 
 /** How a workflow's runs went, in words: only what there is (3 through · 1 failed). */
-function tally(runs: Plan[]) {
+export function tally(runs: Plan[]) {
   const n = { ok: 0, failed: 0, going: 0 };
   runs.forEach((l) => n[outcome(l)]++);
   return (["ok", "failed", "going"] as const).filter((k) => n[k] > 0).map((k) => tr(`wf.run.${k}`, { n: n[k] })).join(" · ");
-}
-
-/** A workflow's runs as one bar: how many went through, failed, are going. */
-function RunsBar({ runs }: { runs: Plan[] }) {
-  const n = { ok: 0, failed: 0, going: 0 };
-  runs.forEach((l) => n[outcome(l)]++);
-  const total = runs.length;
-  return (
-    <span className="wf-runsbar" aria-hidden="true">
-      {(["ok", "failed", "going"] as const).map((k) => n[k] > 0 && <span key={k} className={`r-${k}`} style={{ width: `${(n[k] / total) * 100}%` }} />)}
-    </span>
-  );
-}
-
-/** One of this chat's workflows: run it; its runs below (the ones going always, the rest folded). */
-function WorkflowRuns({ panel, w, runs, row }: { panel: string; w: Workflow; runs: Plan[]; row: (l: Plan) => React.ReactNode }) {
-  const [past, setPast] = useState(false);
-  const going = runs.filter((l) => !finished(l));
-  const over = runs.filter(finished);
-  // The version on now is counted on its row; every version's runs are apart in 歷次執行.
-  const now = runs.filter((l) => l.from?.version === w.version);
-  const versions = [...new Set(over.map((l) => l.from?.version ?? 0))].sort((a, b) => b - a);
-  return (
-    <div className="wf-group">
-      <div className="wf-row">
-        <button className="wf-name" onClick={() => openWorkflow({ panel, id: w.id })} title={tr("wf.edit")}>
-          {w.name}
-        </button>
-        {w.draft ? <span className="task-tag">{tr("wf.draft")}</span> : <span className="dim">v{w.version}</span>}
-        {w.version > 0 && runs.length > 0 && <span className="dim wf-tally">{now.length ? tally(now) : tr("wf.notRunYet")}</span>}
-        <span className="wf-sp" />
-        <button className="icon-btn" onClick={() => openWorkflow({ panel, id: w.id })} title={tr(w.draft ? "wf.openDraft" : "wf.edit")} aria-label={tr(w.draft ? "wf.openDraft" : "wf.edit")}>
-          <Icon name="edit" size={13} />
-        </button>
-        {!w.draft && (
-          <button className="auto-btn" onClick={() => send({ t: "workflow_run", panel, id: w.id })} title={tr("wf.runHint")}>
-            <Icon name="play" size={12} /> {tr("wf.run")}
-          </button>
-        )}
-      </div>
-      {now.length > 0 && <RunsBar runs={now} />}
-      {over.length > 0 && (
-        <div className="wf-meta">
-          <button className="link-btn wf-past" onClick={() => setPast((o) => !o)} aria-expanded={past}>
-            <Icon name={past ? "dropdown" : "expand"} size={11} /> {tr("wf.pastRuns", { n: over.length })}
-          </button>
-        </div>
-      )}
-      {going.length > 0 && <ul className="todo-lists wf-runs">{going.map(row)}</ul>}
-      <Collapse open={past}>
-        {versions.map((v) => {
-          const of = over.filter((l) => (l.from?.version ?? 0) === v);
-          return (
-            <div key={v} className="wf-version">
-              <div className="wf-vhead">
-                <b>v{v}</b>
-                <span className="dim">{tally(runs.filter((l) => (l.from?.version ?? 0) === v))}</span>
-              </div>
-              <ul className="todo-lists wf-runs">{of.map(row)}</ul>
-            </div>
-          );
-        })}
-      </Collapse>
-    </div>
-  );
-}
-
-/** The one way to add: a plan (its name next), a workflow (the editor), or a run of another workflow. */
-function NewMenu({ panel, others }: { panel: string; others: Workflow[] }) {
-  const [what, setWhat] = useState<null | "menu" | "plan" | "run">(null);
-  if (what === "plan")
-    return (
-      <div className="task-new">
-        <AddBox focus placeholder={tr("todo.newList")} onAdd={(name) => (named.set(panel, name), send({ t: "todo_list_create", panel, name, kind: "workflow" }), setWhat(null))} />
-        <p className="task-new-hint">{tr("todo.newHintSteps")}</p>
-      </div>
-    );
-  return (
-    <div className="task-add">
-      <button className="link-btn" onClick={() => setWhat(what ? null : "menu")} aria-expanded={!!what}>
-        <Icon name="add" size={12} /> {tr("todo.add")}
-      </button>
-      {what === "menu" && (
-        <div className="task-addmenu">
-          <button onClick={() => setWhat("plan")}>
-            <Icon name="todoList" size={13} /> <b>{tr("todo.addPlan")}</b> <span>{tr("todo.addPlanHint")}</span>
-          </button>
-          <button onClick={() => (openWorkflow({ panel }), setWhat(null))}>
-            <Icon name="workflow" size={13} /> <b>{tr("wf.new")}</b> <span>{tr("todo.addWorkflowHint")}</span>
-          </button>
-          <button onClick={() => setWhat("run")} disabled={!others.length}>
-            <Icon name="play" size={13} /> <b>{tr("wf.startOther")}</b> <span>{others.length ? tr("todo.addRunHint") : tr("wf.none")}</span>
-          </button>
-        </div>
-      )}
-      {what === "run" && (
-        <div className="task-addmenu">
-          {others.map((w) => (
-            <div key={w.id} className="wf-row">
-              <Icon name="workflow" size={13} />
-              <button className="wf-name" onClick={() => openWorkflow({ panel, id: w.id })}>
-                {w.name}
-              </button>
-              <span className="dim">{w.scope === "shared" ? tr("wf.shared") : `v${w.version}`}</span>
-              <span className="wf-sp" />
-              <button className="auto-btn" onClick={() => (send({ t: "workflow_run", panel, id: w.id }), setWhat(null))}>
-                <Icon name="play" size={12} /> {tr("wf.run")}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 const STATE_ICON: Record<string, IconName> = { todo: "taskTodo", doing: "busy", done: "taskDone", failed: "taskFailed", ignored: "taskIgnored", waiting: "ask" };
 
 /** Running by itself: Recursion hands the plan's tasks out and wakes the agents. Start, pause,
  *  and why it is paused or waiting. */
-function AutoRun({ panel, list, compact }: { panel: string; list: Plan; compact?: boolean }) {
+export function AutoRun({ panel, list, compact }: { panel: string; list: Plan; compact?: boolean }) {
   const a = list.auto;
   const running = !!a && !a.paused;
   const left = list.items.some((t) => !t.archived && t.state !== "done" && !(t.state === "failed" && t.ignored));
@@ -641,7 +400,7 @@ function Waiting({ panel, list, t }: { panel: string; list: Plan; t: Task }) {
     </span>
   );
 }
-function StateMark({ t }: { t: Task }) {
+export function StateMark({ t }: { t: Task }) {
   const s = t.state === "failed" && t.ignored ? "ignored" : t.state;
   return (
     <span className={`task-st s-${s}`} aria-label={tr(`task.state.${s}`)} title={tr(`task.state.${s}`)}>
@@ -826,7 +585,7 @@ function PlanView({ panel, list, members, back }: { panel: string; list: Plan; m
         </span>
         <AutoRun panel={panel} list={list} />
         {!list.from && items.length > 0 && (
-          <button className="task-select" onClick={() => openWorkflow({ panel, seed: { name: list.name, steps: stepsOf(items, st) } })} title={tr("wf.fromPlanHint")}>
+          <button className="task-select" onClick={() => openTasks({ seed: { panel, name: list.name, steps: stepsOf(items, st) } })} title={tr("wf.fromPlanHint")}>
             {tr("wf.fromPlan")}
           </button>
         )}
@@ -952,7 +711,7 @@ function fit(s: string, px: number) {
   return "…";
 }
 
-function TaskGraph({ panel, list, members }: { panel: string; list: Plan; members: Member[] }) {
+export function TaskGraph({ panel, list, members }: { panel: string; list: Plan; members: Member[] }) {
   const [dir, setDir] = useState(() => stored("recursion.tasks.dir", "lr"));
   const items = list.items;
   const st = steps(items);
@@ -1079,5 +838,5 @@ export function TodoPane({ panel, query = "" }: { panel: string; query?: string 
   if (!ws) return null;
   const lists = ws.todo_lists ?? [];
   const list = open ? lists.find((l) => l.id === open) : undefined;
-  return list ? <PlanView key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <Lists panel={panel} lists={lists} members={ws.members} open={go} query={query} />;
+  return list ? <PlanView key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <ChatTasks panel={panel} query={query} />;
 }

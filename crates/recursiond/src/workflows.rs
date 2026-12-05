@@ -298,6 +298,11 @@ pub fn pin(cwd: &str, id: &str, chat: &str, on: bool) -> Result<(), String> {
     write(cwd, &w)
 }
 
+/// The commands a workflow's checks run (the human sees them when saving it).
+pub fn commands(w: &Workflow) -> Vec<String> {
+    w.steps.iter().flatten().flat_map(|t| &t.checks).filter_map(|c| match c { Check::Cmd { cmd, .. } => Some(cmd.clone()), _ => None }).collect()
+}
+
 /// What the agents read of a workflow.
 pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String) -> String {
     let steps_text = |steps: &[Vec<Spec>]| {
