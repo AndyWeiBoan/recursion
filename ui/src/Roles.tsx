@@ -4,6 +4,7 @@
 // Its card: what the role is on the left (brief, tools, files), who uses it and where on the right.
 import { useState } from "react";
 import { send, useLibrary } from "./client";
+import { useDismiss } from "./dismiss";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
@@ -66,6 +67,7 @@ function Carries({ r, set }: { r: Role; set: (p: Partial<Role>) => void }) {
   const lib = useLibrary("skill");
   const [q, setQ] = useState("");
   const [picking, setPicking] = useState<"skill" | null>(null);
+  const pickRef = useDismiss<HTMLDivElement>(!!picking, () => setPicking(null));
   const skills = r.skills ?? [];
   const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
   const words = q.trim().toLowerCase();
@@ -82,6 +84,7 @@ function Carries({ r, set }: { r: Role; set: (p: Partial<Role>) => void }) {
           <span className="rl-cname">{tr("role.instructions")}</span>
           <textarea className="rl-in" rows={3} value={r.instructions ?? ""} onChange={(e) => set({ instructions: e.target.value })} placeholder={tr("role.instructionsPh")} />
         </div>
+        <div ref={pickRef}>
         <div className="rl-crow">
           <span className="rl-cname">Skills</span>
           <span className="rl-chips">
@@ -111,6 +114,7 @@ function Carries({ r, set }: { r: Role; set: (p: Partial<Role>) => void }) {
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );
@@ -149,6 +153,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
   const [tools, setTools] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending>({});
   const [adding, setAdding] = useState(false);
+  const addRef = useDismiss<HTMLDivElement>(adding, () => setAdding(false));
   const [q, setQ] = useState("");
   const isNew = !x.r.id;
   const edited = JSON.stringify(r) !== JSON.stringify(x.r);
@@ -304,6 +309,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                     </div>
                   ))}
                   {!who.length && <p className="rl-warn">{tr("role.noHolder")}</p>}
+                  <div ref={addRef}>
                   <button type="button" className="rl-add" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
                     ＋ {tr("role.assign")}
                   </button>
@@ -326,6 +332,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                       </div>
                     </div>
                   )}
+                  </div>
                 </div>
                 <div className="rl-sec">
                   <div className="rl-lab">{tr("role.usedIn")}</div>
