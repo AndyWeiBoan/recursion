@@ -740,6 +740,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
                 <span className="tk-num">{lb[i]}</span> {t.text}
                 {costWords([t]) && <span className="tk-cost"> · {costWords([t])}</span>}
                 {(t.backs ?? 0) > 0 && <span className="tk-tag wait tk-backs">↩ {tr("tk.backs", { n: t.backs!, max: t.back_max ?? 3 })}</span>}
+                {(t.rounds?.length ?? 0) > 0 && <span className="tk-tag tk-backs" title={tr("tk.roundsHint")}>{tr("task.roundN", { n: t.rounds!.length + 1 })}</span>}
                 {t.state === "waiting" && t.wait && <span className="tk-why"> — {t.wait}</span>}
                 {t.state === "failed" && t.error && <span className="tk-why err"> — {t.error}</span>}
                 {t.state === "done" && t.result && <span className="tk-why"> — {t.result}</span>}

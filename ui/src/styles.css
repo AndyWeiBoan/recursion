@@ -2773,3 +2773,10 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .wf-back { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--fg-2); }
 .wf-backmark { color: var(--warn) !important; }
 .tk-backs { margin-left: 6px; vertical-align: 1px; }
+/* A task's earlier rounds (its run was sent back), newest first. */
+.tc-rounds { display: flex; flex-direction: column; gap: 8px; }
+.tc-round { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--sunken); }
+.tc-round-h { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-2); margin-bottom: 4px; }
+.tc-round-body { font-size: 12.5px; white-space: pre-wrap; color: var(--fg); max-height: 160px; overflow: auto; }
+.tc-round-why { margin-top: 6px; font-size: 12px; color: var(--warn); white-space: pre-wrap; }
+.tc-round-file { display: block; margin-top: 4px; font-size: 12px; color: var(--blue); font-family: var(--mono, ui-monospace, monospace); }
