@@ -247,6 +247,12 @@ enum In {
     /// The human writes a role (new without an id), for this chat's project or every project.
     RoleSave { panel: String, role: roles::Role, #[serde(default)] scope: String },
     RoleDelete { panel: String, id: String },
+    /// The files in a run's folder (what its steps made).
+    RunFiles { panel: String, plan: String },
+    /// The human tries a check command in this chat's project before saving it.
+    CheckTry { panel: String, cmd: String },
+    /// The human tries a rule before saving: on the latest run's folder of a workflow, if any.
+    RuleTry { panel: String, code: String, #[serde(default)] workflow: Option<String> },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
@@ -364,6 +370,8 @@ enum In {
     AutoOverview,
     /// The switch for every plan running by itself.
     AutoOff { off: bool },
+    /// When running plans stop waking an agent.
+    AutoLimits { limits: model::AutoLimits },
     /// The workflows a chat's project can run (its own, then shared): answers `workflows`.
     WorkflowList { panel: String },
     /// The human saves a workflow (new without an id): a new version.
@@ -574,7 +582,8 @@ impl App {
                 serde_json::json!({ "id": id, "name": name, "home": home, "cwd": cwd, "chats": chats, "named": named, "workflows": wfs, "roles": rls, "plans": mine })
             })
             .collect();
-        serde_json::json!({ "t": "auto_overview", "off": off, "projects": projects }).to_string()
+        let limits = *self.hub.auto_limits.lock().unwrap();
+        serde_json::json!({ "t": "auto_overview", "off": off, "limits": limits, "projects": projects }).to_string()
     }
 
     fn workflows_reply(&self, panel: &str) -> Result<String, String> {
@@ -627,9 +636,18 @@ impl App {
                     let checks = v["done_when"].as_array().map(|a| a.iter().filter_map(|c| c.as_str()).filter_map(|c| match c.split_once(':') {
                         Some(("cmd", x)) => Some(workflows::Check::Cmd { cmd: x.trim().to_string(), timeout_s: None }),
                         Some(("file", x)) => Some(workflows::Check::File { path: x.trim().to_string() }),
+                        Some(("prompt", x)) => Some(workflows::Check::Prompt { text: x.trim().to_string() }),
+                        Some(("rule", x)) => Some(workflows::Check::Rule { code: x.trim().to_string() }),
                         _ => None,
                     }).collect()).unwrap_or_default();
-                    Ok(workflows::Spec { text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None, gate: v["human_passes"].as_bool().unwrap_or(false), timeout_m: None })
+                    // Knowledge items by name or id; an unknown one is said, not dropped quietly.
+                    let all = knowledge::items();
+                    let knowledge = v["knowledge"].as_array().map(|a| a.iter().filter_map(|k| k.as_str()).map(|k| all.iter().find(|i| i.id == k.trim() || i.name.eq_ignore_ascii_case(k.trim())).map(|i| i.id.clone()).ok_or_else(|| format!("No Knowledge item {k}: see knowledge_search."))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
+                    let outputs = v["outputs"].as_array().map(|a| a.iter().filter_map(|o| o.as_str()).map(|o| o.trim().to_string()).filter(|o| !o.is_empty() && !o.starts_with('/') && !o.contains("..")).collect()).unwrap_or_default();
+                    // A step number (1 the first) as written; the workflow keeps it from 0.
+                    let back_to = v["back_to"].as_u64().filter(|n| *n >= 1).map(|n| n as usize - 1);
+                    let back_max = v["back_max"].as_u64().map(|n| n.clamp(1, 20) as u32);
+                    Ok(workflows::Spec { knowledge, outputs, back_to, back_max, text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None, gate: v["human_passes"].as_bool().unwrap_or(false), timeout_m: None })
                 };
                 let steps = args["steps"].as_array().ok_or("Give `steps`: each a task, or a list of tasks to run alongside.")?.iter().map(|s| match s.as_array() { Some(a) => a.iter().map(spec).collect::<Result<Vec<_>, _>>(), None => spec(s).map(|t| vec![t]) }).collect::<Result<Vec<_>, _>>()?;
                 let w = workflows::draft(&cwd, args["workflow"].as_str(), args["name"].as_str().unwrap_or(""), args["note"].as_str().unwrap_or(""), steps, alias, &why, panel)?;
@@ -1668,6 +1686,47 @@ impl App {
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                 changed = false;
             }
+            CheckTry { panel, cmd } => {
+                let (ok, out) = agents::try_check(&self.cwd_of(&panel)?, &cmd).await;
+                reply = Some(serde_json::json!({ "t": "check_tried", "panel": panel, "cmd": cmd, "ok": ok, "out": out }).to_string());
+                changed = false;
+            }
+            RuleTry { panel, code, workflow } => {
+                let cwd = self.cwd_of(&panel)?;
+                // The latest run of the workflow, if it has one: its folder and last result to try on.
+                let last = workflow.and_then(|w| self.hub.all_plans().into_iter().filter(|(_, l)| l.from.as_ref().is_some_and(|f| f.workflow == w)).max_by_key(|(_, l)| l.created));
+                let (dir, result) = last.map(|(_, l)| (l.from.map(|f| f.dir).unwrap_or_default(), l.items.iter().rev().find(|t| !t.result.is_empty()).map(|t| t.result.clone()).unwrap_or_default())).unwrap_or_default();
+                let (ok, out) = match agents::run_rule(&cwd, &dir, &result, &code).await {
+                    Ok(None) => (true, String::new()),
+                    Ok(Some(w)) => (false, w),
+                    Err(w) => (false, format!("✗ {w}")),
+                };
+                reply = Some(serde_json::json!({ "t": "rule_tried", "panel": panel, "code": code, "ok": ok, "out": out, "on_run": !dir.is_empty() }).to_string());
+                changed = false;
+            }
+            RunFiles { panel, plan } => {
+                let cwd = self.cwd_of(&panel)?;
+                let dir = agents::run_dir(&cwd, &plan);
+                let mut files = vec![];
+                // Every file under it, by path from the project folder (as file_open takes them).
+                let mut todo = vec![dir.clone()];
+                while let Some(d) = todo.pop() {
+                    for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                        let (p, meta) = (e.path(), e.metadata().ok());
+                        if meta.as_ref().is_some_and(|m| m.is_dir()) {
+                            todo.push(p);
+                        } else if let Some(m) = meta {
+                            let rel = p.strip_prefix(&cwd).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
+                            let name = p.strip_prefix(&dir).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
+                            let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+                            files.push(serde_json::json!({ "path": rel, "name": name, "size": m.len(), "at": at }));
+                        }
+                    }
+                }
+                files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+                reply = Some(serde_json::json!({ "t": "run_files", "panel": panel, "plan": plan, "files": files }).to_string());
+                changed = false;
+            }
             RoleDelete { panel, id } => {
                 roles::remove(&self.cwd_of(&panel)?, &id)?;
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
@@ -1844,6 +1903,16 @@ impl App {
             AutoOverview => {
                 reply = Some(self.auto_overview());
                 changed = false;
+            }
+            AutoLimits { limits } => {
+                let limits = limits.clamped();
+                *self.hub.auto_limits.lock().unwrap() = limits;
+                self.state.lock().unwrap().auto_limits = limits;
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                // Looser now: plans waiting on someone may go on.
+                for p in self.hub.all_plans().into_iter().map(|(p, _)| p).collect::<std::collections::BTreeSet<_>>() {
+                    self.hub.kick(&p);
+                }
             }
             AutoOff { off } => {
                 self.hub.set_auto_off(off);
@@ -2173,6 +2242,7 @@ async fn main() -> anyhow::Result<()> {
     }
     // Plans running by themselves: their tasks handed out as they may start (agents/auto.rs).
     app.hub.set_auto_off(app.state.lock().unwrap().auto_off);
+    *app.hub.auto_limits.lock().unwrap() = app.state.lock().unwrap().auto_limits.clamped();
     tokio::spawn(app.hub.clone().auto_loop());
     // Workflows' triggers: each minute, the ones come due start a run in their chat.
     tokio::spawn(app.clone().trigger_loop());

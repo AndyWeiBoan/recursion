@@ -109,6 +109,13 @@ pub struct Role {
     pub pick: Pick,
     #[serde(default)]
     pub perms: Perms,
+    /// What an agent holding it carries the whole time: Skills of Recursion's library (added to
+    /// its own, whatever its settings say), standing instructions (the role's CLAUDE.md /
+    /// AGENTS.md, for either kind),.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
     #[serde(default)]
     pub log: Vec<Change>,
     #[serde(default)]
@@ -199,6 +206,17 @@ fn diff(a: &Role, b: &Role) -> Vec<String> {
             out.push(k.to_string());
         }
     }
+    if a.instructions != b.instructions {
+        out.push("instructions".into());
+    }
+    for (k, x, y) in [("skill", &a.skills, &b.skills)] {
+        for v in y.iter().filter(|v| !x.contains(v)) {
+            out.push(format!("{k}:{v}:on"));
+        }
+        for v in x.iter().filter(|v| !y.contains(v)) {
+            out.push(format!("{k}:{v}:off"));
+        }
+    }
     if a.pick != b.pick {
         out.push(format!("pick:{}", serde_json::to_value(b.pick).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()));
     }
@@ -227,6 +245,7 @@ pub fn save(cwd: &str, mut r: Role, scope: &str) -> Result<Role, String> {
     r.name = r.name.trim().to_string();
     r.duty = r.duty.trim().to_string();
     r.brief = r.brief.trim().to_string();
+    r.instructions = r.instructions.trim().to_string();
     if r.name.is_empty() {
         return Err(crate::tr!("role.err.noName"));
     }
@@ -274,6 +293,16 @@ pub fn remove(cwd: &str, id: &str) -> Result<(), String> {
     std::fs::remove_file(dir_of(cwd, &r.scope).join(format!("{id}.json"))).map_err(|e| e.to_string())
 }
 
+/// What an agent holding `roles` is told the whole time (again whenever it changes): each role's
+/// standing instructions. Empty without roles, or with none written.
+pub fn standing(roles: &[Role]) -> String {
+    roles
+        .iter()
+        .filter(|r| !r.instructions.is_empty())
+        .map(|r| format!("As {}{}:\n{}\n", r.name, if r.duty.is_empty() { String::new() } else { format!(" ({})", r.duty) }, r.instructions))
+        .collect()
+}
+
 /// What an agent is told of its role with a task of it.
 pub fn brief(r: &Role) -> String {
     let mut out = format!("You do it as {}", r.name);
@@ -304,8 +333,12 @@ mod tests {
         assert!(save(&cwd, Role { name: "審查".into(), ..Default::default() }, "project").is_err(), "names are one each");
         rev.perms.browser = false;
         rev.perms.off.push("doc_write".into());
+        rev.skills.push("review".into());
+        rev.instructions = "Cite file:line.".into();
         let rev = save(&cwd, rev, "project").unwrap();
-        assert_eq!(rev.log.last().unwrap().what, vec!["browser:off", "tool:doc_write:off"]);
+        assert_eq!(rev.log.last().unwrap().what, vec!["instructions", "skill:review:on", "browser:off", "tool:doc_write:off"]);
+        let told = standing(&[rev.clone(), Role { name: "x".into(), ..Default::default() }]);
+        assert!(told.contains("As 審查") && told.contains("Cite file:line.") && !told.contains("As x"), "{told}");
         assert_eq!(list(&cwd).iter().find(|r| r.name == "審查").map(|r| r.id.clone()), Some(rev.id.clone()));
         let build = Role { name: "實作".into(), perms: Perms { files: Files::ReadWrite, ..Default::default() }, ..Default::default() };
         assert!(allows(&[], "workflow_write") && allows(&[rev.clone()], "agent_status"));

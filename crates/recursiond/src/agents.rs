@@ -24,7 +24,7 @@ mod rewind;
 mod threads;
 mod plans;
 mod auto;
-pub use auto::allow_workflow_checks;
+pub use auto::{allow_workflow_checks, run_dir, run_rule, try_check};
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;
@@ -167,6 +167,8 @@ struct Runtime {
     limited: HashSet<String>,
     /// Each member's own rules as it was last told them.
     agent_seen: HashMap<String, String>,
+    /// What each agent was last told its roles carry (roles.rs `standing`).
+    roles_seen: HashMap<String, String>,
     /// The todo list as each member last read it; it gets the list again when it changed.
     todos_seen: HashMap<String, String>,
     /// Members compacting their conversation → the chat's folder, to deliver what waited meanwhile.
@@ -296,6 +298,8 @@ pub struct Hub {
     active: Mutex<HashMap<String, u64>>,
     /// The human's switch for every plan running by itself: off, nobody new is woken.
     pub auto_off: std::sync::atomic::AtomicBool,
+    /// When running plans stop waking an agent (model.rs AutoLimits), as the human set it.
+    pub auto_limits: Mutex<crate::model::AutoLimits>,
 }
 
 fn mid() -> String {
@@ -330,6 +334,7 @@ impl Hub {
             kick_notify: tokio::sync::Notify::new(),
             active: Default::default(),
             auto_off: Default::default(),
+            auto_limits: Default::default(),
         })
     }
 
@@ -506,7 +511,41 @@ impl Hub {
                 }
                 u.model = model;
             }
+            self.charge_task(panel, member, &u);
             self.update_msg(panel, &id, |m| m.usage = Some(u));
+        }
+    }
+
+    /// A turn's cost goes to the task its agent held in it: one it still holds, else one it
+    /// finished during the turn (the latest). Tasks of no plan, or turns on nothing, cost nothing here.
+    fn charge_task(&self, panel: &str, member: &str, u: &TurnUsage) {
+        let since = u.started.unwrap_or(0);
+        let charged = self.with_ws(panel, |ws| {
+            let mut best: Option<(u64, usize, usize)> = None;
+            for (a, l) in ws.todo_lists.iter().enumerate() {
+                for (b, t) in l.items.iter().enumerate() {
+                    let holds = t.worker.as_deref() == Some(member) && matches!(t.state, crate::workspace::TaskState::Doing | crate::workspace::TaskState::Waiting);
+                    let finished = t.done_by.as_deref() == Some(member) && t.log.last().is_some_and(|e| e.at >= since);
+                    if holds || finished {
+                        let at = t.log.last().map(|e| e.at).unwrap_or(0);
+                        if best.is_none_or(|(x, _, _)| at > x) {
+                            best = Some((at, a, b));
+                        }
+                    }
+                }
+            }
+            let (_, a, b) = best?;
+            let s = ws.todo_lists[a].items[b].spent.get_or_insert_with(Default::default);
+            s.turns += 1;
+            s.input += u.input;
+            s.cached += u.cached;
+            s.output += u.output;
+            s.cost_usd += u.cost_usd.unwrap_or(0.0);
+            s.ms += u.ended.zip(u.started).map(|(e, s)| e.saturating_sub(s)).unwrap_or(0);
+            Some(())
+        });
+        if charged.is_some() {
+            self.emit_todos(panel);
         }
     }
 
@@ -723,8 +762,10 @@ impl Hub {
             crate::workspace::layered(&base, &[&ws.settings.skills, &own])
         })
         .into_iter()
+        // Its roles' Skills on top, whatever its settings turned off: a role only ever adds.
+        .chain(self.member_roles(panel, member).into_iter().flat_map(|r| r.skills))
         .filter(|s| have.contains(s))
-        .collect()
+        .fold(vec![], |mut v, s| (if !v.contains(&s) { v.push(s) }, v).1)
     }
 
     /// The Skills this chat's agents have, for the composer's Skill menu: each with its
@@ -1059,6 +1100,8 @@ impl Hub {
             return Ok(());
         }
         self.update_member(panel, member, |m| m.roles = roles.clone());
+        // The member list every agent is told shows roles: told again.
+        self.rt(panel, |r| r.roster_version += 1);
         let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
         let all = crate::roles::list(&cwd);
         let names: Vec<String> = roles.iter().filter_map(|id| all.iter().find(|r| &r.id == id).map(|r| r.name.clone())).collect();
@@ -1942,14 +1985,38 @@ impl Hub {
         if batch.is_empty() {
             return Ok(false);
         }
-        let roster = self.with_ws(panel, |ws| {
-            ws.members.iter().map(|x| format!("@{}{}", x.alias, x.model.as_ref().map(|mm| format!(" ({mm})")).unwrap_or_default())).collect::<Vec<_>>().join(", ")
-        });
+        // Who is who: each one's kind and model, and the roles it holds here.
+        let members = self.with_ws(panel, |ws| ws.members.clone());
+        let roster = members
+            .iter()
+            .map(|x| {
+                let roles: Vec<String> = self.member_roles(panel, &x.id).into_iter().map(|r| r.name).collect();
+                let kind = match x.kind {
+                    AgentKind::Claude => "Claude",
+                    AgentKind::Codex => "Codex",
+                };
+                let mut about = vec![x.model.as_ref().map(|mm| format!("{kind} {mm}")).unwrap_or_else(|| kind.to_string())];
+                if !roles.is_empty() {
+                    about.push(format!("roles: {}", roles.join(", ")));
+                }
+                format!("@{} ({})", x.alias, about.join("; "))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         let (ver, seen_ver) = self.rt(panel, |r| (r.roster_version, r.roster_seen.get(&m.id).copied()));
         let mut text = String::new();
         if seen_ver != Some(ver) {
             text.push_str(&format!("[Recursion] Members of this chat: {roster}. You are @{}.\n", m.alias));
             self.rt(panel, |r| r.roster_seen.insert(m.id.clone(), ver));
+        }
+        // Joining a chat that went on before it: what it is handed is not all of it, and where
+        // the rest is. Once, on its first turn.
+        if m.seen == 0 && first_out.is_some() {
+            let latest = self.with_ws(panel, |ws| ws.messages.iter().rev().find(|x| x.from == "you" && matches!(x.body, Body::Text { .. })).map(|x| x.seq));
+            text.push_str(&format!(
+                "[Recursion] You just joined this chat; it went on before you. What you are handed below (recaps, plans, the latest messages) is a part, not all of it. Before you say you have read or know something said here, read it: chat_read by #number, task_read for a plan's tasks, doc_read for a document. If you only saw a summary, say so.{}\n",
+                latest.map(|n| format!(" The human's latest request is #{n}.")).unwrap_or_default()
+            ));
         }
         // The project's prompt and chosen guidance files: again whenever they changed since this
         // agent last got them (read now, so an edited file reaches it on its next turn).
@@ -1983,6 +2050,17 @@ impl Hub {
                 text.push_str(&format!("[Recursion] Rules the human set for you alone (they replace any earlier ones; above this chat's rules and the project's, follow them):\n{own}\n"));
             }
             self.rt(panel, |r| r.agent_seen.insert(m.id.clone(), own.clone()));
+        }
+        // What its roles carry (standing instructions): again whenever that changed.
+        let roles_now = crate::roles::standing(&self.member_roles(panel, &m.id));
+        let roseen = self.rt(panel, |r| r.roles_seen.get(&m.id).cloned());
+        if roseen.as_deref() != Some(roles_now.as_str()) && !(roles_now.is_empty() && roseen.is_none()) {
+            if roles_now.is_empty() {
+                text.push_str("[Recursion] Your roles here carry nothing now: follow their earlier instructions no more.\n");
+            } else {
+                text.push_str(&format!("[Recursion] What your roles in this chat carry (they replace any earlier ones; follow them):\n{roles_now}"));
+            }
+            self.rt(panel, |r| r.roles_seen.insert(m.id.clone(), roles_now.clone()));
         }
         let recap_told = self.recap_news(panel, &m.id).map(|(news, last)| {
             text.push_str(&news);
@@ -2053,6 +2131,10 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
                 match &aseen {
                     Some(v) => r.agent_seen.insert(m.id.clone(), v.clone()),
                     None => r.agent_seen.remove(&m.id),
+                };
+                match &roseen {
+                    Some(v) => r.roles_seen.insert(m.id.clone(), v.clone()),
+                    None => r.roles_seen.remove(&m.id),
                 };
             })
         };
@@ -2615,6 +2697,8 @@ fn group_prompt(alias: &str) -> String {
          reply with `↩#12` (that number) followed by your text: the chat then shows that message quoted in your bubble, \
          linked to the original. Don't copy its words into a `>` blockquote for this. Skip it when you simply answer the \
          latest message.\n\
+         - Say you have read something (a message, a recap, a document, a task) only once you have read it with a tool: \
+         chat_read, doc_read, task_read. If you only saw a summary of it, say that.\n\
          - If the human @mentioned you by name, you must respond. Only when a message was sent to everyone and you truly have \
          nothing useful to add may you reply with exactly [PASS] and nothing else.\n\
          - Your replies are rendered as Markdown, so use tables, lists and code blocks where they help.\n\

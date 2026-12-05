@@ -760,6 +760,7 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .acct-dot.on { background: var(--ok-soft); }
 .acct-main { display: grid; gap: 3px; min-width: 0; }
 .acct-name { display: flex; align-items: center; gap: 8px; font-size: 13.5px; min-width: 0; }
+.acct-tag { font-size: 11px; color: var(--dim); border: 1px solid var(--line-strong); border-radius: 10px; padding: 0 7px; white-space: nowrap; }
 .acct-name b { font-weight: 600; }
 .acct-tag { font-size: 10.5px; padding: 0 6px; border-radius: 4px; background: var(--raised); color: var(--dim); white-space: nowrap; }
 .acct-who { font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1797,7 +1798,8 @@ body.page-hidden .brand { animation: none !important; }
 .welcome-sub { text-align: center; color: var(--dim); margin: 0 0 22px; }
 .welcome-box { border: 1px solid var(--or); border-radius: 14px; background: var(--raised); padding: 12px 14px 10px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--or) 8%, transparent); }
 .welcome-box.busy { opacity: .7; }
-.welcome-box textarea { width: 100%; resize: none; border: 0; outline: none; background: none; color: var(--fg); font: inherit; font-size: 14px; line-height: 1.5; min-height: 44px; }
+/* Never a sideways scrollbar (WebKitGTK draws one in the box when nothing asks for it). */
+.welcome-box textarea { display: block; box-sizing: border-box; width: 100%; padding: 0; resize: none; border: 0; outline: none; background: none; color: var(--fg); font: inherit; font-size: 14px; line-height: 1.5; min-height: 44px; overflow-x: hidden; overflow-wrap: anywhere; }
 .welcome-box textarea::placeholder { color: var(--dim); opacity: 1; }
 .welcome-box-bar { display: flex; align-items: center; gap: 8px; }
 .welcome-to { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; background: var(--sel); border-radius: 999px; padding: 2px 10px 2px 4px; font-size: 12px; }
@@ -2338,7 +2340,8 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .wf-taskline select:focus-visible { outline: none; border-color: var(--or); }
 .wf-taskline select option, .wf-taskline select optgroup { background: var(--menu); color: var(--fg); }
 .wf-detail { display: flex; flex-direction: column; gap: 8px; padding: 2px 10px 10px 10px; font-size: 12.5px; }
-.wf-detail label { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: start; color: var(--dim); }
+/* A row holding buttons is a div: a label would press its first button on any click in it. */
+.wf-detail label, .wf-detail .wf-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: start; color: var(--dim); }
 .wf-detail label.wf-inline { display: flex; align-items: center; gap: 6px; color: var(--fg); }
 .wf-detail textarea { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); resize: vertical; }
 .wf-seg { display: inline-flex; gap: 4px; flex-wrap: wrap; }
@@ -2724,3 +2727,74 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
   .tk-trg-h, .tk-trg-r { grid-template-columns: 40px minmax(0, 1fr) 150px; }
   .tk-trg-h > :nth-child(3), .tk-trg-h > :nth-child(4), .tk-trg-h > :nth-child(5), .tk-trg-r > :nth-child(3), .tk-trg-r > :nth-child(4), .tk-trg-r > :nth-child(5) { display: none; }
 }
+.rl-carry { border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px 10px; }
+.rl-crow { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; align-items: start; padding-top: 8px; }
+.rl-cname { font-size: 13px; color: var(--fg-2); padding-top: 4px; }
+.rl-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 26px; }
+.rl-cchip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 4px 0 8px; border: 1px solid var(--line-strong); border-radius: 99px; font-size: 12px; color: var(--fg-2); }
+.rl-cchip button { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--dim-2); }
+.rl-cchip button:hover { background: var(--sel); color: var(--fg); }
+.rl-csub { margin-left: auto; font-size: 11.5px; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-carry .rl-picker { margin-top: 8px; }
+.wf-know { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.wf-know-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wf-know-chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 4px 0 8px; border: 1px solid var(--line-strong); border-radius: 99px; font-size: 12px; color: var(--fg-2); }
+.wf-know-chip button { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--dim-2); }
+.wf-know-chip button:hover { background: var(--sel); color: var(--fg); }
+.wf-know-pop { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--menu); }
+.wf-know-pop > input { height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--sunken); color: var(--fg); font-size: 12.5px; }
+.wf-know-list { display: flex; flex-direction: column; max-height: 200px; overflow: auto; }
+.wf-know-list label { display: flex; align-items: center; gap: 7px; padding: 3px 4px; border-radius: 5px; font-size: 12.5px; cursor: pointer; }
+.wf-know-list label:hover { background: var(--hover); }
+.wf-know-list .dim { margin-left: auto; font-size: 11.5px; }
+/* Workflow editor: steps as cards above the page, their head a band, the boxes in them sunken,
+   so a step, its tasks and its fields tell apart at a glance. */
+.wf-step { background: var(--raised); border-color: var(--line-strong); overflow: hidden; }
+.wf-stephead { background: color-mix(in srgb, var(--fg) 4%, var(--raised)); border-bottom-color: var(--line-strong); color: var(--fg-2); font-weight: 600; padding: 6px 10px; }
+.wf-task { border-bottom-color: var(--line-strong); }
+.wf-taskline { padding: 8px 10px; }
+.wf-taskline input, .wf-who, .wf-gate, .wf-detail input:not([type]), .wf-detail textarea, .wf-detail select { background: var(--sunken); border-color: var(--line-strong); }
+.wf-taskline input:focus, .wf-detail textarea:focus, .wf-detail input:not([type]):focus { outline: none; border-color: var(--blue); }
+.wf-task.open { background: color-mix(in srgb, var(--blue) 7%, var(--raised)); }
+.wf-step + .wf-step { margin-top: 2px; }
+.wf-out-in { width: 180px; height: 24px; padding: 0 8px; border: 1px dashed var(--line-strong); border-radius: 6px; background: transparent; color: var(--fg); font-size: 12px; }
+.wf-out-in:focus { outline: none; border-style: solid; border-color: var(--blue); }
+.wf-out-hint { font-size: 11.5px; }
+/* A run's files (TasksPage RunOutputs). */
+.tk-outs { margin: 6px 0 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); }
+.tk-outs-h { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); font-weight: 600; margin-bottom: 4px; }
+.tk-out { display: grid; grid-template-columns: minmax(0, 1fr) 70px 60px; gap: 10px; align-items: center; width: 100%; padding: 4px 6px; border-radius: 5px; font-size: 12.5px; text-align: left; color: var(--fg); }
+.tk-out:hover { background: var(--hover); }
+.tk-out .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-out .dim { font-size: 11.5px; text-align: right; }
+.tk-outs-sub { font-size: 11px; margin: 6px 0 2px; }
+.tk-outs-none { margin: 2px 6px; font-size: 12px; }
+.tk-cost { color: var(--dim-2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.wf-back { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--fg-2); }
+.wf-backmark { color: var(--warn) !important; }
+.tk-backs { margin-left: 6px; vertical-align: 1px; }
+/* A task's earlier rounds (its run was sent back), newest first. */
+.tc-rounds { display: flex; flex-direction: column; gap: 8px; }
+.tc-round { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--sunken); }
+.tc-round-h { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-2); margin-bottom: 4px; }
+.tc-round-body { font-size: 12.5px; white-space: pre-wrap; color: var(--fg); max-height: 160px; overflow: auto; }
+.tc-round-why { margin-top: 6px; font-size: 12px; color: var(--warn); white-space: pre-wrap; }
+.tc-round-file { display: block; margin-top: 4px; font-size: 12px; color: var(--blue); font-family: var(--mono, ui-monospace, monospace); }
+/* 派工規則 (TasksPage LimitsMenu). */
+.tk-lim { display: flex; flex-direction: column; gap: 6px; width: 290px; padding: 8px 10px; cursor: default; }
+.tk-lim > p { margin: 0 0 4px; font-size: 11.5px; line-height: 1.45; }
+.tk-lim-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--fg-2); }
+.tk-lim-in { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); font-size: 12px; }
+.tk-lim-in input { width: 64px; height: 26px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--sunken); color: var(--fg); text-align: right; }
+.tk-lim-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+/* Why a run waits (nobody fit, held…), where it shows. */
+.tk-why-run { color: var(--warn); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tk-why-block { white-space: normal; margin: 6px 0 2px; padding: 6px 10px; border-radius: 7px; background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.wf-check { flex-wrap: wrap; }
+.wf-tried { flex-basis: 100%; font-size: 12px; }
+.wf-tried.ok { color: var(--ok); }
+.wf-tried.bad { color: var(--err); }
+.wf-tried pre { margin: 4px 0 0; max-height: 120px; overflow: auto; padding: 6px 8px; border-radius: 6px; background: var(--sunken); color: var(--fg-2); font-size: 11.5px; white-space: pre-wrap; }
+.wf-check-prompt { align-items: flex-start; }
+.wf-check-prompt textarea { flex: 1; min-width: 0; }
+.link-btn:disabled { opacity: 0.45; cursor: not-allowed; text-decoration: none; }

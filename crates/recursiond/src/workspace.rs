@@ -343,6 +343,41 @@ pub struct DocVia {
     pub data: String,
 }
 
+/// One round of a task before its run was sent back: what came of it, who did it, and why the
+/// round ended (the sending step's words).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Round {
+    pub n: u32,
+    #[serde(default)]
+    pub result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub at: u64,
+    /// Why it was sent back (on every task of the round); "" for the step that sent it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// Its outputs, as kept in the run's folder for this round (`round-1/report.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
+/// What a task of a plan cost: the turns its agents spent holding it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TaskCost {
+    pub turns: u32,
+    /// Tokens read, the cached ones (far cheaper) among them.
+    pub input: u64,
+    #[serde(default)]
+    pub cached: u64,
+    pub output: u64,
+    /// Claude's price; Codex (subscription) says none.
+    #[serde(default)]
+    pub cost_usd: f64,
+    /// Time in its agents' turns (ms).
+    #[serde(default)]
+    pub ms: u64,
+}
+
 /// Tokens used by one agent turn. `input` includes cached tokens; `cached` is the cache-read part.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TurnUsage {
@@ -605,6 +640,29 @@ pub struct Task {
     pub note: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub refs: String,
+    /// Knowledge items (ids) whoever does it is pointed to: a workflow step's data sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knowledge: Vec<String>,
+    /// A run's step: the files it is to make in the run's folder; and the files its agent said it
+    /// made (task_done), wherever they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// What the turns spent on it cost: its agents' turns while they held it, summed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent: Option<TaskCost>,
+    /// A run's step that may send it back: to which step (0 the first), at most how many times,
+    /// and how many times it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_to: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_max: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub backs: u32,
+    /// What came of it in the rounds before the run was sent back (oldest first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<Round>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub result: String,
     /// Why it failed (the last time).
@@ -751,6 +809,9 @@ pub struct PlanFrom {
     /// How it started, for the human ("" by hand): a trigger's words, or 立刻跑一次.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub how: String,
+    /// Its own folder for what its steps make (`<project>/.recursion/runs/<plan id>`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

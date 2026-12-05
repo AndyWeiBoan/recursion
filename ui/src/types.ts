@@ -241,6 +241,10 @@ export type Cmd =
   | { t: "ws_member_roles"; panel: string; member: string; roles: string[] }
   | { t: "role_save"; panel: string; role: unknown; scope: string }
   | { t: "role_delete"; panel: string; id: string }
+  | { t: "run_files"; panel: string; plan: string }
+  | { t: "auto_limits"; limits: AutoLimits }
+  | { t: "check_try"; panel: string; cmd: string }
+  | { t: "rule_try"; panel: string; code: string; workflow?: string }
   | { t: "plan_check_allow"; panel: string; list: string; id: string }
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }
@@ -435,6 +439,9 @@ export interface TaskEvent {
 
 /** A task of a plan (a todo list). Next to each other with the same non-zero `group`, tasks are
  *  one step, run alongside; `detach`: the next step doesn't wait for it. */
+/** When running plans stop waking an agent (%, and minutes for stale usage). */
+export type AutoLimits = { five_hour: number; week: number; context: number; stale_min: number };
+
 export interface Task {
   id: string;
   num: number;
@@ -445,6 +452,18 @@ export interface Task {
   goal?: string;
   note?: string;
   refs?: string;
+  /** A run's step: files it is to make in the run's folder, and those its agent said it made. */
+  outputs?: string[];
+  files?: string[];
+  /** What its agents' turns cost while they held it. */
+  spent?: { turns: number; input: number; cached?: number; output: number; cost_usd: number; ms: number };
+  /** A run's step that may send it back: to which step (0 the first), at most, how often so far. */
+  back_to?: number;
+  back_max?: number;
+  backs?: number;
+  /** What came of it in the rounds before its run was sent back (oldest first). */
+  rounds?: { n: number; result: string; by?: string; at: number; why?: string; files?: string[] }[];
+  knowledge?: string[];
   result?: string;
   /** Why it failed. */
   error?: string;
@@ -487,7 +506,7 @@ export interface Plan {
   /** Running by itself (Recursion hands its tasks out); `paused`, and why. */
   auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number; held?: boolean };
   /** A run of a workflow: which, which version, the card it is for. */
-  from?: { workflow: string; version: number; card?: { list: string; item: string }; how?: string };
+  from?: { workflow: string; version: number; card?: { list: string; item: string }; how?: string; dir?: string };
 }
 
 export interface Poll {

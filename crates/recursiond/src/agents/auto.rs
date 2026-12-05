@@ -21,14 +21,6 @@ use crate::workflows::Check;
 use crate::workspace::{now_ms, Assign, Auto, Body, CardRef, Member, MemberStatus, Plan, PlanFrom, PlanKind, Rel, TaskState};
 use std::sync::Arc;
 
-/// The share of an account's 5-hour quota left to the human: no wakes past it.
-const RESERVE: f64 = 0.30;
-/// The week's quota: no wakes once it is nearly gone (the 5-hour window refills, the week doesn't soon).
-const WEEK_MAX: f64 = 0.95;
-/// Past this share of its context a member isn't woken (it would compact mid-task).
-const CONTEXT_MAX: f64 = 0.80;
-/// Usage older than this (the provider stopped answering) is unknown: no new wakes on it.
-const USAGE_STALE_MS: u64 = 15 * 60 * 1000;
 /// Wakes in a row with no task done before the plan pauses.
 const IDLE_WAKES: u32 = 3;
 
@@ -60,7 +52,7 @@ impl Hub {
     }
 
     /// Something about the plans changed: look at the chat's running ones soon.
-    pub(super) fn kick(&self, panel: &str) {
+    pub fn kick(&self, panel: &str) {
         self.kicked.lock().unwrap().insert(panel.to_string());
         self.kick_notify.notify_one();
     }
@@ -169,16 +161,17 @@ impl Hub {
 
     /// Why a member can't be woken now (None: it can), and how much quota and context it has used.
     fn health(&self, m: &Member) -> (Option<String>, f64, f64) {
+        let lim = *self.auto_limits.lock().unwrap();
         let ctx = if m.context_window > 0 { m.context_used as f64 / m.context_window as f64 } else { 0.0 };
         let account = self.accounts.get(&self.accounts.resolve(m.kind, m.account.as_deref()));
         let usage = |k: &str| account.as_ref().and_then(|a| a.usage.get(k).copied()).unwrap_or(0.0);
         let (used, week) = (usage("five_hour"), usage("seven_day"));
         let why = match &account {
             Some(a) if a.expired.is_some() || !a.logged_in => Some(tr!("auto.skip.login", alias = m.alias)),
-            Some(a) if a.usage_at > 0 && now_ms().saturating_sub(a.usage_at) > USAGE_STALE_MS => Some(tr!("auto.skip.unknown", alias = m.alias)),
-            _ if used >= 1.0 - RESERVE => Some(tr!("auto.skip.quota", alias = m.alias, pct = (used * 100.0).round() as u64)),
-            _ if week >= WEEK_MAX => Some(tr!("auto.skip.week", alias = m.alias, pct = (week * 100.0).round() as u64)),
-            _ if ctx >= CONTEXT_MAX => Some(tr!("auto.skip.context", alias = m.alias, pct = (ctx * 100.0).round() as u64)),
+            Some(a) if a.usage_at > 0 && now_ms().saturating_sub(a.usage_at) > lim.stale_min as u64 * 60_000 => Some(tr!("auto.skip.unknown", alias = m.alias)),
+            _ if used * 100.0 >= lim.five_hour as f64 => Some(tr!("auto.skip.quota", alias = m.alias, pct = (used * 100.0).round() as u64)),
+            _ if week * 100.0 >= lim.week as f64 => Some(tr!("auto.skip.week", alias = m.alias, pct = (week * 100.0).round() as u64)),
+            _ if ctx * 100.0 >= lim.context as f64 => Some(tr!("auto.skip.context", alias = m.alias, pct = (ctx * 100.0).round() as u64)),
             _ => None,
         };
         (why, used, ctx)
@@ -459,7 +452,8 @@ impl Hub {
     /// with what went wrong, up to its retries, then waits for the human.
     fn run_checks(self: &Arc<Self>, panel: &str) {
         let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return };
-        let (todo, waits): (Vec<(String, String, Vec<Check>)>, bool) = self.with_ws(panel, |ws| {
+        type Todo = (String, String, Vec<Check>, String, String, String);
+        let (todo, waits): (Vec<Todo>, bool) = self.with_ws(panel, |ws| {
             let (mut out, mut waits) = (vec![], false);
             for l in ws.todo_lists.iter_mut() {
                 // A workflow's commands the human saw when they saved it are allowed wherever it runs.
@@ -468,7 +462,10 @@ impl Hub {
                     let unapproved: Vec<String> = t.checks.iter().filter_map(|c| match c { Check::Cmd { cmd, .. } if !checks_allowed(&cwd, cmd) && !wf.as_ref().is_some_and(|w| checks_allowed(w, cmd)) => Some(cmd.clone()), _ => None }).collect();
                     if unapproved.is_empty() {
                         event(t, "auto", "checking", None);
-                        out.push((l.id.clone(), t.id.clone(), t.checks.clone()));
+                        // What rules and judges look at: the run's folder, the task, what came of it.
+                        let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
+                        let what = format!("{}{}", t.text, if t.goal.is_empty() { String::new() } else { format!("\nGoal: {}", t.goal) });
+                        out.push((l.id.clone(), t.id.clone(), t.checks.clone(), dir, what, t.result.clone()));
                     } else {
                         t.state = TaskState::Waiting;
                         t.wait = tr!("auto.wait.allow", cmd = unapproved.join("；"));
@@ -483,12 +480,56 @@ impl Hub {
         if waits || !todo.is_empty() {
             self.emit_todos(panel);
         }
-        for (list, item, checks) in todo {
+        for (list, item, checks, dir, what, result) in todo {
             let (hub, panel, cwd) = (self.clone(), panel.to_string(), cwd.clone());
             tokio::spawn(async move {
-                let failed = check_all(&cwd, &checks).await;
+                let mut failed = check_all(&cwd, &dir, &result, &checks).await;
+                // Criteria in words last (they cost a model call): only once the rest passed.
+                for c in &checks {
+                    if failed.is_some() {
+                        break;
+                    }
+                    if let Check::Prompt { text } = c {
+                        failed = hub.judge(&panel, &dir, &what, &result, text).await;
+                    }
+                }
                 hub.checked(&panel, &list, &item, failed, &cwd);
             });
+        }
+    }
+
+    /// A criterion in words, judged by a small model apart from the agent that did the task (it
+    /// doesn't mark its own work): the task, what came of it, the files of its run (a little of
+    /// each). None: it holds; else why not. No Claude account to judge on: said so, for the human.
+    pub(super) async fn judge(&self, panel: &str, dir: &str, what: &str, result: &str, criterion: &str) -> Option<String> {
+        // On a chat's Claude agent's account, else any logged-in Claude account.
+        let account = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.kind == crate::workspace::AgentKind::Claude).map(|m| m.account.clone())).flatten().or_else(|| self.accounts.list().into_iter().find(|a| a.kind == crate::workspace::AgentKind::Claude && a.logged_in).map(|a| a.id));
+        let Some(account) = account else { return Some("The judge is wrong: no Claude account to judge with".into()) };
+        let judge: Member = match serde_json::from_value(serde_json::json!({ "id": "judge", "kind": "claude", "alias": "judge", "model": JUDGE_MODEL, "account": account })) {
+            Ok(m) => m,
+            Err(e) => return Some(format!("The judge is wrong: {e}")),
+        };
+        let mut files = String::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().is_file()).take(5) {
+            let text: String = std::fs::read_to_string(e.path()).unwrap_or_default().chars().take(4000).collect();
+            files.push_str(&format!("\n--- {} ---\n{text}\n", e.file_name().to_string_lossy()));
+        }
+        let prompt = format!(
+            "You check one task's result against a criterion, for a workflow. Judge only by the criterion.\n\nCriterion: {criterion}\n\nTask: {what}\n\nWhat its agent said came of it:\n{result}\n{}\nAnswer with one line only: PASS, or FAIL: <why, in one sentence, in the criterion's language>.",
+            if files.is_empty() { String::new() } else { format!("\nThe files it made:{files}") }
+        );
+        let env = self.env().await;
+        let cwd = if dir.is_empty() { ".".to_string() } else { dir.to_string() };
+        match super::threads::claude_turn(&env, &self.accounts, &judge, super::threads::Start::Fresh, &cwd, &prompt, None).await {
+            Ok((text, _)) => {
+                let line = text.trim().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+                if line.to_uppercase().starts_with("PASS") {
+                    None
+                } else {
+                    Some(format!("The judge found it falls short of \"{criterion}\": {}", line.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == ':' || c == ' ').trim()))
+                }
+            }
+            Err(e) => Some(format!("The judge is wrong: {e}")),
         }
     }
 
@@ -520,6 +561,14 @@ impl Hub {
                     t.error.clear();
                     event(t, &who, "done", None);
                     line = Some((plan, Some(task.clone()), tr!("auto.checked", plan = name, task = task)));
+                }
+                // The command itself is wrong: the human fixes the workflow, the agent can't.
+                Some(why) if check_broken(&why) => {
+                    t.error = why.clone();
+                    t.state = TaskState::Waiting;
+                    t.wait = tr!("auto.wait.badCheck");
+                    event(t, "auto", "check_failed", None);
+                    line = Some((plan, Some(task.clone()), tr!("auto.badCheck", plan = name, task = task)));
                 }
                 Some(why) => {
                     t.error = why.clone();
@@ -618,14 +667,27 @@ impl Hub {
         };
         let fill = |s: &str| match &card_text { Some(c) => s.replace("{卡片}", c), None => s.replace("{卡片}", "").trim().to_string() };
         let plan = self.todo_list_create(panel, &name, PlanKind::Workflow)?;
+        // Its own folder for what its steps make; a step's outputs are checked to be there.
+        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
+        let dir = run_dir(&cwd, &plan.id);
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.to_string_lossy().to_string();
         let steps: Vec<Vec<NewTask>> = w
             .steps
             .iter()
-            .map(|s| s.iter().map(|t| NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks: t.checks.clone(), retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }).collect())
+            .map(|s| {
+                s.iter()
+                    .map(|t| {
+                        let mut checks = t.checks.clone();
+                        checks.extend(t.outputs.iter().map(|o| Check::File { path: out_path(&dir, o) }));
+                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.clone(), back_to: t.back_to, back_max: t.back_max, detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
+                    })
+                    .collect()
+            })
             .collect();
         self.todo_add(panel, &plan.id, "you", steps)?;
         self.with_list(panel, &plan.id, |l| {
-            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string() });
+            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string(), dir: dir.clone() });
             Ok(())
         })?;
         self.plan_auto(panel, &plan.id, true)?;
@@ -689,9 +751,15 @@ fn allow_check(cwd: &str, cmd: &str) -> Result<(), String> {
 }
 
 /// Runs the checks in order; the first that fails says why (its output's end).
-async fn check_all(cwd: &str, checks: &[Check]) -> Option<String> {
+async fn check_all(cwd: &str, dir: &str, result: &str, checks: &[Check]) -> Option<String> {
     for c in checks {
         match c {
+            Check::Prompt { .. } => {}
+            Check::Rule { code } => match run_rule(cwd, dir, result, code).await {
+                Ok(None) => {}
+                Ok(Some(why)) => return Some(format!("The rule didn't hold: {why}")),
+                Err(why) => return Some(format!("The rule is wrong: {why}")),
+            },
             Check::File { path } => {
                 if !std::path::Path::new(cwd).join(path).exists() {
                     return Some(format!("`{path}` isn't there."));
@@ -729,6 +797,90 @@ async fn check_all(cwd: &str, checks: &[Check]) -> Option<String> {
         }
     }
     None
+}
+
+/// Runs a Starlark rule (tools/recursion-rules, a program of its own beside this one: built with
+/// the daemon, the starlark crate would change how it reads JSON). Ok(None): it holds; Ok(Some):
+/// why not; Err: the rule itself is wrong, or the program can't be run.
+pub async fn run_rule(cwd: &str, dir: &str, result: &str, code: &str) -> Result<Option<String>, String> {
+    use tokio::io::AsyncWriteExt;
+    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("recursion-rules"))).filter(|p| p.exists());
+    let bin = beside.unwrap_or_else(|| std::path::PathBuf::from("recursion-rules"));
+    let mut child = tokio::process::Command::new(&bin)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("recursion-rules didn't start ({e})"))?;
+    let input = serde_json::json!({ "code": code, "cwd": cwd, "dir": dir, "result": result }).to_string();
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.as_bytes()).await;
+    }
+    let out = match tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output()).await {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return Err(format!("recursion-rules: {e}")),
+        Err(_) => return Err("it took longer than 10 s".into()),
+    };
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "recursion-rules said nothing readable".to_string())?;
+    let why = v["why"].as_str().unwrap_or("").to_string();
+    match v["outcome"].as_str() {
+        Some("pass") => Ok(None),
+        Some("fail") => Ok(Some(why)),
+        _ => Err(why),
+    }
+}
+
+/// The small model criteria in words are judged on.
+const JUDGE_MODEL: &str = "haiku";
+
+/// Where a step's output is: `./x` the project's (from its folder, as checks take paths), any
+/// other name in the run's folder.
+pub fn out_path(dir: &str, o: &str) -> String {
+    match o.strip_prefix("./") {
+        Some(p) => p.to_string(),
+        None => format!("{dir}/{o}"),
+    }
+}
+
+/// A failed check that says the command itself is wrong (not found, not runnable, bad shell
+/// syntax), not what was made: no use sending the agent back to fix its work.
+fn check_broken(why: &str) -> bool {
+    why.contains("exit status: 127") || why.contains("exit status: 126") || why.contains("didn't start") || why.to_lowercase().contains("syntax error") || why.starts_with("The rule is wrong") || why.starts_with("The judge is wrong")
+}
+
+/// The human tries a check command before saving: run once in the project's folder (a minute at
+/// most), whether it passed, and the end of what it printed.
+pub async fn try_check(cwd: &str, cmd: &str) -> (bool, String) {
+    let mut c = tokio::process::Command::new("sh");
+    c.arg("-c").arg(cmd).current_dir(cwd).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    c.process_group(0);
+    let child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => return (false, format!("didn't start: {e}")),
+    };
+    let pid = child.id();
+    match tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output()).await {
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some(pid) = pid {
+                let _ = std::process::Command::new("kill").arg("-KILL").arg(format!("-{pid}")).status();
+            }
+            (false, "took longer than 60 s".into())
+        }
+        Ok(Err(e)) => (false, format!("didn't start: {e}")),
+        Ok(Ok(out)) => {
+            let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let tail: Vec<&str> = all.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
+            (out.status.success(), format!("({})\n{}", out.status, tail.join("\n")).trim().to_string())
+        }
+    }
+}
+
+/// A run's own folder, for the files its steps make.
+pub fn run_dir(cwd: &str, plan: &str) -> std::path::PathBuf {
+    std::path::Path::new(cwd).join(".recursion").join("runs").join(plan)
 }
 
 fn done_count(l: &Plan) -> usize {
@@ -872,10 +1024,36 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
             out.push_str(&format!("\n{name}:\n{}", v.trim()));
         }
     }
+    // A step that may send the run back: how, and how many times are left.
+    if let Some(to) = t.back_to {
+        let max = t.back_max.unwrap_or(crate::workflows::BACK_MAX);
+        out.push_str(&format!("\nIf what came before isn't good enough, task_done with back: true and say why in result: steps {}–{} are done again, told why ({} of {max} times used).", to + 1, st.iter().position(|s| s.contains(&i)).unwrap_or(0) + 1, t.backs));
+    }
+    // Its run's folder: where what it makes goes; what it is to make there (checked).
+    if let Some(dir) = l.from.as_ref().map(|f| f.dir.as_str()).filter(|d| !d.is_empty()) {
+        out.push_str(&format!("\nThis run's folder (put files you make for it here): {dir}"));
+        if !t.outputs.is_empty() {
+            out.push_str(&format!("\nMake these (checked when you say it's done): {}", t.outputs.iter().map(|o| out_path(dir, o)).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    // This step's data sources (Knowledge items), by name, for knowledge_read.
+    if !t.knowledge.is_empty() {
+        let all = crate::knowledge::items();
+        let named: Vec<String> = t.knowledge.iter().filter_map(|id| all.iter().find(|i| &i.id == id).map(|i| format!("\"{}\" (id {id})", i.name))).collect();
+        if !named.is_empty() {
+            out.push_str(&format!("\nKnowledge to use for it (read with knowledge_read): {}", named.join(", ")));
+        }
+    }
     let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
     if let Some(prev) = at.checked_sub(1).map(|p| &st[p]) {
         for &j in prev.iter().filter(|&&j| !l.items[j].result.trim().is_empty()) {
             out.push_str(&format!("\nWhat came of {} \"{}\": {}", lb[j], l.items[j].text, l.items[j].result.trim()));
+        }
+        // And the files the step before made: its declared outputs and what its agents listed.
+        let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
+        let files: Vec<String> = prev.iter().flat_map(|&j| l.items[j].outputs.iter().map(|o| out_path(&dir, o)).chain(l.items[j].files.iter().cloned())).fold(vec![], |mut v, f| (if !v.contains(&f) { v.push(f) }, v).1);
+        if !files.is_empty() {
+            out.push_str(&format!("\nFiles from the step before: {}", files.join(", ")));
         }
     }
     if t.attempts > 0 {
@@ -900,7 +1078,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None }
@@ -974,10 +1152,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("out.txt"), "x").unwrap();
         let cwd = dir.to_string_lossy().to_string();
-        assert_eq!(check_all(&cwd, &[Check::File { path: "out.txt".into() }, Check::Cmd { cmd: "test -s out.txt".into(), timeout_s: None }]).await, None);
-        let why = check_all(&cwd, &[Check::Cmd { cmd: "echo boom; exit 3".into(), timeout_s: None }]).await.unwrap();
+        assert_eq!(check_all(&cwd, "", "", &[Check::File { path: "out.txt".into() }, Check::Cmd { cmd: "test -s out.txt".into(), timeout_s: None }]).await, None);
+        let why = check_all(&cwd, "", "", &[Check::Cmd { cmd: "echo boom; exit 3".into(), timeout_s: None }]).await.unwrap();
         assert!(why.contains("boom"), "{why}");
-        assert!(check_all(&cwd, &[Check::File { path: "nope".into() }]).await.unwrap().contains("nope"));
+        assert!(check_all(&cwd, "", "", &[Check::File { path: "nope".into() }]).await.unwrap().contains("nope"));
+        // A command that can't run is told apart from one that ran and failed.
+        assert!(check_broken(&check_all(&cwd, "", "", &[Check::Cmd { cmd: "no-such-command-xyz".into(), timeout_s: None }]).await.unwrap()));
+        assert!(!check_broken(&why));
+        assert_eq!(out_path("/r", "./docs/a.md"), "docs/a.md");
+        assert_eq!(out_path("/r", "a.md"), "/r/a.md");
         assert!(!checks_allowed(&cwd, "make"));
         allow_check(&cwd, "make").unwrap();
         assert!(checks_allowed(&cwd, "make") && !checks_allowed("/elsewhere", "make"));
@@ -993,6 +1176,21 @@ mod tests {
         let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes.len(), 4);
         assert!(!l.auto.as_ref().unwrap().paused);
+    }
+
+    #[test]
+    fn a_run_step_is_told_its_folder_its_outputs_and_the_files_before_it() {
+        let mut a = task("a", 1, TaskState::Done);
+        (a.outputs, a.files) = (vec!["report.md".into()], vec!["/tmp/x.csv".into()]);
+        let mut b = task("b", 0, TaskState::Todo);
+        b.outputs = vec!["review.md".into()];
+        let mut l = plan(vec![a, b]);
+        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into() });
+        let (wakes, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        let told = &wakes[0].brief;
+        assert!(told.contains("folder (put files you make for it here): /p/.recursion/runs/p"), "{told}");
+        assert!(told.contains("Make these (checked when you say it's done): /p/.recursion/runs/p/review.md"), "{told}");
+        assert!(told.contains("Files from the step before: /p/.recursion/runs/p/report.md, /tmp/x.csv"), "{told}");
     }
 
     #[test]

@@ -43,7 +43,8 @@
       "icons/icon.png"
     ],
     "externalBin": [
-      "binaries/recursiond"
+      "binaries/recursiond",
+      "binaries/recursion-rules"
     ],
     "createUpdaterArtifacts": true
   },

@@ -23,6 +23,19 @@ pub struct Spec {
     pub how: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub refs: String,
+    /// Knowledge items (ids) for whoever does it: this step's data sources, whichever role runs it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knowledge: Vec<String>,
+    /// Files it makes, in its run's folder (`report.md`, `data/out.csv`): checked to be there when
+    /// it's said to be done, and given to the steps after it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+    /// A step earlier (0 the first) it may send the run back to, when what came before isn't good
+    /// enough: those steps are done again, at most `back_max` times (then the human decides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_to: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_max: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detach: bool,
     #[serde(default)]
@@ -48,6 +61,10 @@ pub struct Spec {
 pub enum Check {
     Cmd { cmd: String, #[serde(default)] timeout_s: Option<u64> },
     File { path: String },
+    /// A rule in Starlark on what it made (tools/recursion-rules): True passes.
+    Rule { code: String },
+    /// A criterion in words, judged by a small model apart from its agent.
+    Prompt { text: String },
 }
 
 /// What an agent proposed: not run until the human publishes it.
@@ -329,6 +346,19 @@ fn read_dir(dir: &Path, scope: &str) -> Vec<Workflow> {
         .unwrap_or_default();
     for w in &mut out {
         w.scope = scope.to_string();
+        // Files to be there were checks once; now they are a step's outputs (`./` the project's).
+        for t in w.steps.iter_mut().chain(w.draft.iter_mut().flat_map(|d| d.steps.iter_mut())).flatten() {
+            let (files, rest): (Vec<Check>, Vec<Check>) = std::mem::take(&mut t.checks).into_iter().partition(|c| matches!(c, Check::File { path } if !path.starts_with('/')));
+            t.checks = rest;
+            for c in files {
+                if let Check::File { path } = c {
+                    let o = format!("./{}", path.trim_start_matches("./"));
+                    if !t.outputs.contains(&o) {
+                        t.outputs.push(o);
+                    }
+                }
+            }
+        }
     }
     out
 }
@@ -377,6 +407,9 @@ fn clean(steps: Vec<Vec<Spec>>) -> Result<Vec<Vec<Spec>>, String> {
     }
     Ok(steps)
 }
+
+/// How many times a step may send its run back when its workflow doesn't say.
+pub const BACK_MAX: u32 = 3;
 
 /// The human saves a workflow (new without an id): a new version, run from now on.
 #[allow(clippy::too_many_arguments)]
@@ -606,9 +639,17 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String, roles: &dyn Fn(&s
                             Rel::Other => " — not whoever did the step before",
                             Rel::Any => "",
                         };
-                        let checks: Vec<String> = t.checks.iter().map(|c| match c { Check::Cmd { cmd, .. } => format!("`{cmd}` succeeds"), Check::File { path } => format!("`{path}` exists") }).collect();
+                        let checks: Vec<String> = t.checks.iter().map(|c| match c { Check::Cmd { cmd, .. } => format!("`{cmd}` succeeds"), Check::File { path } => format!("`{path}` exists"), Check::Rule { code } => format!("the rule `{}` holds", code.replace('\n', "; ")), Check::Prompt { text } => format!("a judge finds: {text}") }).collect();
                         let mut line = format!("  {place} {}{who}{rel}{}{}{}", t.text, if t.detach { " — don't wait for it" } else { "" }, if checks.is_empty() { String::new() } else { format!(" — done when {}", checks.join(" and ")) }, if t.gate { " — the human passes it before the run goes on" } else { "" });
                         // What each step is for and how, as the one doing it will be told.
+                        if let Some(b) = t.back_to {
+                            line.push_str(&format!(" — may send the run back to step {} (at most {} times)", b + 1, t.back_max.unwrap_or(BACK_MAX)));
+                        }
+                        if !t.knowledge.is_empty() {
+                            let all = crate::knowledge::items();
+                            let names: Vec<String> = t.knowledge.iter().map(|id| all.iter().find(|i| &i.id == id).map(|i| i.name.clone()).unwrap_or_else(|| format!("(removed {id})"))).collect();
+                            line.push_str(&format!("\n      Knowledge: {}", names.join(", ")));
+                        }
                         for (label, v) in [("Goal", &t.goal), ("How", &t.how), ("References", &t.refs)] {
                             if !v.trim().is_empty() {
                                 line.push_str(&format!("\n      {label}: {}", v.trim().replace('\n', "\n        ")));
@@ -643,11 +684,15 @@ pub fn tools() -> serde_json::Value {
             "goal": { "type": "string" },
             "how": { "type": "string" },
             "references": { "type": "string" },
+            "back_to": { "type": "integer", "description": "An earlier step's number this one may send the run back to (e.g. a review that fails sends it back to 1): those steps are done again" },
+            "back_max": { "type": "integer", "description": "At most how many times it may send back (default 3); then the human decides" },
+            "outputs": { "type": "array", "items": { "type": "string" }, "description": "Files this step makes: a name (\"report.md\") goes in its run's folder, ./path (\"./docs/changelog.md\") is the project's. Checked when it's done, handed to the steps after" },
+            "knowledge": { "type": "array", "items": { "type": "string" }, "description": "Knowledge items (names or ids) whoever does it should use: this step's data sources" },
             "dont_wait": { "type": "boolean", "description": "The next step goes on without waiting for it" },
             "who": { "type": "string", "description": "\"anyone\" (default: whoever is free), a member as @alias, or a role as role:<name> (whoever holds it)" },
             "after": { "type": "string", "enum": ["any", "same", "other"], "description": "Tie to the step before: the same member goes on, or another one (a review)" },
             "human_passes": { "type": "boolean", "description": "Once done, the human looks it over and passes it (or sends it back) before the run goes on" },
-            "done_when": { "type": "array", "items": { "type": "string" }, "description": "Checks the human will see before publishing: \"cmd: <command that must succeed>\" or \"file: <path that must exist>\"" }
+            "done_when": { "type": "array", "items": { "type": "string" }, "description": "How it's checked when it's said to be done: \"cmd: <command that must succeed in the project's folder>\", \"rule: <Starlark coming to True; read(path), exists(path), lines(path), matches(re, text), json.decode(text), result>\", or \"prompt: <a criterion in words, judged apart>\". The human sees them before publishing. Files to make go in outputs" }
         },
         "required": ["title"]
     });

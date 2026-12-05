@@ -58,6 +58,13 @@ send({ t: "workflow_save", panel, scope: "project", name: "review", note: "", st
 const wf = await until((m) => m.t === "workflow_saved");
 send({ t: "workflow_run", panel, id: wf.id });
 const run = (await until((m) => m.t === "workflow_started"))?.plan;
+// A run has its own folder for what its steps make, listed by run_files.
+const runDir = join(proj, ".recursion", "runs", run);
+check(existsSync(runDir), "a run gets its own folder");
+writeFileSync(join(runDir, "report.md"), "hi");
+send({ t: "run_files", panel, plan: run });
+const listedFiles = await until((m) => m.t === "run_files" && m.plan === run);
+check(listedFiles?.files?.[0]?.name === "report.md" && listedFiles.files[0].path === `.recursion/runs/${run}/report.md`, "run_files lists what is in it, by path from the project");
 const said = await until((m) => m.t === "ws_msg" && m.msg.kind === "run" && /審查/.test(m.msg.text ?? ""), 8000);
 check(!!said, "a role nobody holds stops its step with a reason");
 check(!msgs.some((m) => m.t === "ws_msg" && m.msg.kind === "run" && m.msg.woke), "nobody was woken");
@@ -79,6 +86,18 @@ check(ov?.projects.some((x) => x.roles?.some((r) => r.id === saved.id)), "Home's
 send({ t: "role_save", panel, role: { ...ov.projects.flatMap((x) => x.roles ?? []).find((r) => r.id === saved.id) }, scope: "shared" });
 await sleep(400);
 check(!existsSync(join(proj, ".recursion", "roles", `${saved.id}.json`)) && existsSync(join(home, "roles", `${saved.id}.json`)), "a role made shared moves to every project's");
+// A check command tried before saving: whether it passes, and what it printed.
+send({ t: "check_try", panel, cmd: "echo hi" });
+const tried = await until((m) => m.t === "check_tried" && m.cmd === "echo hi");
+send({ t: "check_try", panel, cmd: "no-such-command-xyz" });
+const bad = await until((m) => m.t === "check_tried" && m.cmd === "no-such-command-xyz");
+check(tried?.ok === true && /hi/.test(tried.out) && bad?.ok === false && /127/.test(bad.out), "a check command can be tried first");
+// A Starlark rule, run by its own program beside the daemon.
+send({ t: "rule_try", panel, code: 'len("abc") == 3' });
+const ruleOk = await until((m) => m.t === "rule_tried" && m.code === 'len("abc") == 3');
+send({ t: "rule_try", panel, code: "len(" });
+const ruleBad = await until((m) => m.t === "rule_tried" && m.code === "len(");
+check(ruleOk?.ok === true && ruleBad?.ok === false && /parse/.test(ruleBad.out), "a Starlark rule runs apart, and a broken one says so");
 send({ t: "role_delete", panel, id: saved.id });
 await sleep(400);
 check(!existsSync(join(home, "roles", `${saved.id}.json`)), "a role can be deleted");

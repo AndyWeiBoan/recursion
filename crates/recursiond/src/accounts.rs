@@ -1,8 +1,8 @@
 //! Several logins per CLI. Each extra account is a config folder (`~/.recursion/accounts/<id>/`)
 //! handed to the CLI as `CLAUDE_CONFIG_DIR` / `CODEX_HOME`; only the login lives there, the rest
 //! (settings, CLAUDE.md, skills, …) is linked back to `~/.claude` / `~/.codex`. The login the CLI
-//! already had on this computer (its own folder, untouched) can be added too, as `<kind>-default`;
-//! nothing is added on its own. An agent keeps the account it was created with: its conversation
+//! already had on this computer (its own folder, untouched) was once offered too, as
+//! `<kind>-default`; it no longer is (one login, one account), and one added before is kept. An agent keeps the account it was created with: its conversation
 //! is stored in that folder.
 
 use crate::i18n::tr;

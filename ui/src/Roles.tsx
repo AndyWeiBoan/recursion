@@ -3,7 +3,8 @@
 // an agent's settings, puts it on agents. Only the human: no agent widens what it or another may do.
 // Its card: what the role is on the left (brief, tools, files), who uses it and where on the right.
 import { useState } from "react";
-import { send } from "./client";
+import { send, useLibrary } from "./client";
+import { useDismiss } from "./dismiss";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
@@ -49,6 +50,8 @@ function logWords(what: string) {
   const onOff = (x: string) => tr(x === "on" ? "role.on" : "role.off");
   if (k === "tool") return `${v} → ${onOff(w)}`;
   if (k === "files") return `${tr("role.files")} → ${tr(`role.fs.${v}`)}`;
+  if (k === "skill") return `Skill ${v} → ${onOff(w)}`;
+  if (k === "knowledge") return `Knowledge → ${onOff(w)}`;
   if (k === "pick") return `${tr("role.pick")} → ${tr(`role.pick.${v}`)}`;
   if (k === "scope") return `${tr("role.scope")} → ${tr(`role.scope.${v}`)}`;
   return `${tr(`role.g.${k}`)} → ${onOff(v)}`;
@@ -57,6 +60,65 @@ function logWords(what: string) {
 /** Changes to who holds a role, not saved yet: chat/member → holds. */
 type Pending = Record<string, boolean>;
 const key = (c: Chat, m: Member) => `${c.id}/${m.id}`;
+
+/** What an agent holding it carries the whole time: standing instructions and Skills (added to its
+ *  own, whatever its settings say). A step's data sources are the step's (its Knowledge). */
+function Carries({ r, set }: { r: Role; set: (p: Partial<Role>) => void }) {
+  const lib = useLibrary("skill");
+  const [q, setQ] = useState("");
+  const [picking, setPicking] = useState<"skill" | null>(null);
+  const pickRef = useDismiss<HTMLDivElement>(!!picking, () => setPicking(null));
+  const skills = r.skills ?? [];
+  const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  const words = q.trim().toLowerCase();
+  const choices = (lib?.items ?? []).filter((i) => !words || i.name.toLowerCase().includes(words) || (i.description ?? "").toLowerCase().includes(words)).map((i) => ({ v: i.name, text: i.name, sub: i.description ?? "", on: skills.includes(i.name) }));
+  const pick = (v: string) => set({ skills: toggle(skills, v) });
+  return (
+    <div className="rl-sec">
+      <div className="rl-lab">
+        {tr("role.carries")}
+        <span className="rl-hint">{tr("role.carriesHint")}</span>
+      </div>
+      <div className="rl-carry">
+        <div className="rl-crow">
+          <span className="rl-cname">{tr("role.instructions")}</span>
+          <textarea className="rl-in" rows={3} value={r.instructions ?? ""} onChange={(e) => set({ instructions: e.target.value })} placeholder={tr("role.instructionsPh")} />
+        </div>
+        <div>
+        <div className="rl-crow">
+          <span className="rl-cname">Skills</span>
+          <span className="rl-chips">
+            {skills.map((s) => (
+              <span key={s} className="rl-cchip">
+                {s}
+                <button type="button" onClick={() => set({ skills: skills.filter((x) => x !== s) })} aria-label={tr("common.delete")}>
+                  <Icon name="close" size={9} />
+                </button>
+              </span>
+            ))}
+            <button type="button" className="rl-add" data-opens onClick={() => (setQ(""), setPicking(picking === "skill" ? null : "skill"))}>＋ Skill</button>
+          </span>
+        </div>
+        {picking && (
+          <div className="rl-picker" ref={pickRef}>
+            <input className="rl-in" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("role.findSkill")} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setPicking(null))} />
+            <div className="rl-plist2">
+              {choices.map((c) => (
+                <label key={c.v} className="rl-prow2">
+                  <input type="checkbox" checked={c.on} onChange={() => pick(c.v)} />
+                  <span>{c.text}</span>
+                  {c.sub && <span className="dim rl-csub">{c.sub}</span>}
+                </label>
+              ))}
+              {!choices.length && <p className="dim rl-small">{tr("role.noSkills")}</p>}
+            </div>
+          </div>
+        )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** The table's row of a role (hidden once its card is open: the card has its own head). */
 function RoleRow({ x }: { x: RoleAt }) {
@@ -91,6 +153,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
   const [tools, setTools] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending>({});
   const [adding, setAdding] = useState(false);
+  const addRef = useDismiss<HTMLDivElement>(adding, () => setAdding(false));
   const [q, setQ] = useState("");
   const isNew = !x.r.id;
   const edited = JSON.stringify(r) !== JSON.stringify(x.r);
@@ -161,6 +224,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
               </div>
               <textarea className="rl-in" value={r.brief} onChange={(e) => set({ brief: e.target.value })} rows={3} placeholder={tr("role.briefPh")} />
             </div>
+            <Carries r={r} set={set} />
             <div className="rl-sec">
               <div className="rl-lab">
                 {tr("role.perms")}
@@ -245,11 +309,12 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                     </div>
                   ))}
                   {!who.length && <p className="rl-warn">{tr("role.noHolder")}</p>}
-                  <button type="button" className="rl-add" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
+                  <div>
+                  <button type="button" className="rl-add" data-opens onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
                     ＋ {tr("role.assign")}
                   </button>
                   {adding && (
-                    <div className="rl-picker">
+                    <div className="rl-picker" ref={addRef}>
                       <input className="rl-in" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("role.findAgent")} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setAdding(false))} />
                       <div className="rl-plist2">
                         {pickable.map(({ c, ms }) => (
@@ -267,6 +332,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                       </div>
                     </div>
                   )}
+                  </div>
                 </div>
                 <div className="rl-sec">
                   <div className="rl-lab">{tr("role.usedIn")}</div>

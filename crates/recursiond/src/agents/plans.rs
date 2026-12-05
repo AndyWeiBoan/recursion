@@ -97,6 +97,10 @@ pub struct NewTask {
     pub goal: String,
     pub note: String,
     pub refs: String,
+    pub knowledge: Vec<String>,
+    pub outputs: Vec<String>,
+    pub back_to: Option<usize>,
+    pub back_max: Option<u32>,
     pub detach: bool,
     /// From a workflow: who it goes to, its tie to the step before, its checks.
     pub assign: crate::workspace::Assign,
@@ -210,6 +214,14 @@ impl Hub {
                         goal: n.goal.trim().to_string(),
                         note: n.note.trim().to_string(),
                         refs: n.refs.trim().to_string(),
+                        knowledge: n.knowledge.clone(),
+                        outputs: n.outputs.clone(),
+                        files: vec![],
+                        spent: None,
+                        back_to: n.back_to,
+                        back_max: n.back_max,
+                        backs: 0,
+                        rounds: vec![],
                         result: String::new(),
                         error: String::new(),
                         ignored: None,
@@ -743,12 +755,85 @@ impl Hub {
                 let msg = self.msg_now(panel, member);
                 let mut checking = false;
                 let mut gated: Option<(String, String, String)> = None;
+                let mut sent_back: Option<(String, String, String, Option<(usize, u32, u32)>)> = None;
                 let lb = self.with_list(panel, &list, |l| {
                     let i = find_task(l, &item).ok_or_else(|| format!("No task `{item}` in that plan."))?;
                     let lb = labels(&l.items)[i].clone();
                     let t = &mut l.items[i];
                     if t.state != TaskState::Doing || t.worker.as_deref() != Some(member) {
                         return Err(format!("{lb} isn't yours: take it with task_claim first."));
+                    }
+                    // The files it says it made: shown on the run, handed to the steps after.
+                    if done {
+                        t.files = args["files"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect()).unwrap_or_default();
+                    }
+                    // Sent back: the steps from the one it names to this one are done again, told
+                    // why; past its limit, the human decides.
+                    if done && args["back"].as_bool() == Some(true) {
+                        let Some(to) = t.back_to else { return Err(format!("{lb} can't send the run back: its workflow gives it no step to go back to.")) };
+                        let max = t.back_max.unwrap_or(crate::workflows::BACK_MAX);
+                        if t.backs >= max {
+                            t.worker = None;
+                            t.state = TaskState::Waiting;
+                            t.done_by = Some(member.to_string());
+                            t.result = text.clone();
+                            t.wait = crate::tr!("auto.wait.backMax", n = max);
+                            event(t, member, "back", msg);
+                            sent_back = Some((l.id.clone(), l.name.clone(), format!("{lb}「{}」", l.items[i].text), None));
+                            return Ok(lb);
+                        }
+                        let st = steps(&l.items);
+                        let here = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
+                        if to >= here {
+                            return Err(format!("{lb} can only send the run back to a step before it."));
+                        }
+                        let first = st.get(to).cloned().unwrap_or_default();
+                        let again: Vec<usize> = st[to..=here].iter().flatten().copied().collect();
+                        let why = text.clone();
+                        // This round kept before it is done again: each task's result, who did it,
+                        // why it was sent back; its outputs moved to the folder's round-N/.
+                        let n = l.items[i].backs + 1;
+                        let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
+                        for &j in &again {
+                            let u = &mut l.items[j];
+                            let mut files = vec![];
+                            // The project's own files stay where they are (git keeps their rounds).
+                            for o in u.outputs.iter().filter(|o| !o.starts_with("./")) {
+                                let (from, to) = (std::path::Path::new(&dir).join(o), std::path::Path::new(&dir).join(format!("round-{n}")).join(o));
+                                if !dir.is_empty() && from.exists() {
+                                    let _ = std::fs::create_dir_all(to.parent().unwrap_or(&to));
+                                    if std::fs::rename(&from, &to).is_ok() {
+                                        files.push(format!("round-{n}/{o}"));
+                                    }
+                                }
+                            }
+                            let result = if j == i { text.clone() } else { u.result.clone() };
+                            let by = if j == i { Some(member.to_string()) } else { u.done_by.clone() };
+                            u.rounds.push(crate::workspace::Round { n, result, by, at: now_ms(), why: if j == i { String::new() } else { why.clone() }, files });
+                        }
+                        for &j in &again {
+                            let u = &mut l.items[j];
+                            u.state = TaskState::Todo;
+                            u.worker = None;
+                            u.done_by = None;
+                            u.ignored = None;
+                            u.attempts = u.attempts.max(1);
+                            // The step it goes back to hears why; the rest only that it's another go.
+                            // It hears what it made the round before too, to do better than that.
+                            let before = u.rounds.last().map(|r| r.result.trim().to_string()).filter(|r| !r.is_empty()).map(|r| format!("\nWhat came of it that round: {r}")).unwrap_or_default();
+                            u.error = if first.contains(&j) { format!("Sent back by {lb}: {why}{before}") } else { format!("(done again: {lb} sent the run back){before}") };
+                        }
+                        // Fewer done now: counting rounds without progress starts over, or the run
+                        // would pause as stalled while it redoes them.
+                        if let Some(a) = l.auto.as_mut() {
+                            (a.done_seen, a.idle_wakes) = (0, 0);
+                        }
+                        let t = &mut l.items[i];
+                        t.backs += 1;
+                        t.result = text.clone();
+                        event(t, member, "back", msg);
+                        sent_back = Some((l.id.clone(), l.name.clone(), format!("{lb}「{}」", l.items[i].text), Some((to + 1, l.items[i].backs, max))));
+                        return Ok(lb);
                     }
                     // It has checks (from its workflow): done once they pass (agents/auto.rs).
                     if done && !t.checks.is_empty() {
@@ -784,7 +869,19 @@ impl Hub {
                     event(t, member, if done { "done" } else if fail { "fail" } else { "release" }, msg);
                     Ok(lb)
                 })?;
-                if let Some((id, plan, task)) = gated {
+                if let Some((id, plan, task, how)) = sent_back {
+                    match how {
+                        Some((to, n, max)) => {
+                            self.run_line(panel, &id, Some(task.clone()), crate::tr!("auto.back", plan = plan, task = task, to = to, n = n, max = max));
+                            self.kick(panel);
+                            format!("{lb} sent the run back to step {to} ({n} of {max} times): those steps are done again, told why.")
+                        }
+                        None => {
+                            self.run_line(panel, &id, Some(task.clone()), crate::tr!("auto.backMax", plan = plan, task = task));
+                            format!("{lb} has sent the run back as many times as it may: the human decides now.")
+                        }
+                    }
+                } else if let Some((id, plan, task)) = gated {
                     self.run_line(panel, &id, Some(task.clone()), crate::tr!("auto.gate", plan = plan, task = task));
                     format!("{lb} done: the human looks it over before the plan goes on. Nothing more to do on it unless it comes back to you.")
                 } else if checking {
@@ -868,7 +965,7 @@ or if the plan is stopped at a failed task (claiming that failed task is how you
         {
             "name": "task_done",
             "description": "Finish a task you took, saying what came of it.",
-            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "result": { "type": "string", "description": "Markdown: what you made or found, and where it is" } }, "required": ["plan", "task", "result"] }
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "result": { "type": "string", "description": "Markdown: what you made or found, and where it is" }, "files": { "type": "array", "items": { "type": "string" }, "description": "Files you made for it (paths), shown on the run and handed to the steps after" }, "back": { "type": "boolean", "description": "Only for a step that may send the run back (its brief says so): true when what came before isn't good enough; say why in `result`" } }, "required": ["plan", "task", "result"] }
         },
         {
             "name": "task_fail",
@@ -903,6 +1000,14 @@ mod tests {
             goal: String::new(),
             note: String::new(),
             refs: String::new(),
+            knowledge: vec![],
+            outputs: vec![],
+            files: vec![],
+            spent: None,
+            back_to: None,
+            back_max: None,
+            backs: 0,
+            rounds: vec![],
             result: String::new(),
             error: String::new(),
             ignored: None,
@@ -954,6 +1059,32 @@ mod tests {
         // Once anything has started, the order stays.
         hub.with_ws(p, |ws| ws.todo_lists[0].items[0].state = Doing);
         assert!(hub.todo_place(p, "l", "a", 0, None).is_err());
+    }
+
+    #[test]
+    fn a_review_sends_the_run_back_then_the_human_decides() {
+        use TaskState::*;
+        let hub = Hub::new();
+        let p = "p";
+        let mut r = task("r", 0, false, Doing);
+        (r.worker, r.back_to, r.back_max) = (Some("m".into()), Some(0), Some(1));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Done), r], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None }));
+        let done = |back: bool| hub.todo_tool(p, "m", "task_done", &json!({ "plan": "#1", "task": "3", "result": "7/10, the ending falls flat", "back": back }));
+        assert!(done(true).unwrap().contains("back to step 1"));
+        let st = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| (t.state, t.error.clone(), t.backs)).collect::<Vec<_>>());
+        let now = st();
+        assert!(now.iter().all(|(s, _, _)| *s == Todo), "{now:?}");
+        assert!(now[0].1.contains("Sent back by 3: 7/10") && now[1].1.contains("done again") && now[2].2 == 1, "{now:?}");
+        // The round is kept: each task's result then, and why it ended.
+        let kept = hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.rounds.clone()).collect::<Vec<_>>());
+        assert!(kept.iter().all(|r| r.len() == 1 && r[0].n == 1) && kept[0][0].why.contains("ending falls flat") && kept[2][0].why.is_empty() && kept[2][0].result.contains("7/10"), "{kept:?}");
+        // Its one go used: next time the human decides.
+        hub.with_ws(p, |ws| {
+            let r = &mut ws.todo_lists[0].items[2];
+            (r.state, r.worker) = (Doing, Some("m".into()));
+        });
+        assert!(done(true).unwrap().contains("human decides"));
+        assert_eq!(st()[2].0, Waiting);
     }
 
     #[test]

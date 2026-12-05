@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { onMessage, send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
-import type { Member, Plan, Task } from "./types";
+import type { AutoLimits, Member, Plan, Task } from "./types";
 import { WhoPicker, whoAssign, whoValue, WorkflowForm } from "./Workflows";
 import { openTodoCard } from "./TodoCard";
 import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
@@ -23,7 +23,7 @@ import { labels, steps as stepsIn } from "./tasks";
 type Who = Member;
 type Chat = { id: string; name: string; members: Who[] };
 type Proj = { id: string; name: string; home: boolean; cwd: string; chats: string[]; named: Chat[]; workflows: Workflow[]; roles?: Role[]; plans: { panel: string; chat: string; plan: Plan }[] };
-type Overview = { off: boolean; projects: Proj[] };
+type Overview = { off: boolean; limits?: AutoLimits; projects: Proj[] };
 
 /** A plan as the page shows it: where it is, and who its members are. */
 type PlanAt = { panel: string; chat: string; project: string; plan: Plan; members: Who[] };
@@ -46,7 +46,8 @@ function useOverview(on: boolean): Overview | null {
 }
 
 /** Open Home's 任務 at a workflow (to write it), or at a new one (from a plan's tasks). */
-type Focus = { workflow?: string; edit?: boolean; seed?: { panel: string; name: string; steps: Spec[][] } };
+/** `role`: open 角色 at that role (from a step that names it). */
+type Focus = { workflow?: string; edit?: boolean; seed?: { panel: string; name: string; steps: Spec[][] }; role?: string };
 let focus: Focus | null = null;
 const focusSubs = new Set<() => void>();
 export function openTasks(f: Focus) {
@@ -122,6 +123,7 @@ export function TasksPage() {
         places={places}
         roles={roles}
         off={o.off}
+        limits={o.limits}
         projects={o.projects.filter((p) => !p.home || p.workflows.length).map((p) => (p.home ? tr("wf.shared") : p.name))}
       />
     </div>
@@ -142,7 +144,7 @@ export function ChatTasks({ panel, query = "" }: { panel: string; query?: string
   return <Tasks wfs={wfs} todos={lists.filter((l) => !l.from).map(at)} newPanel={panel} chat={panel} query={query} others={(all ?? []).filter((w) => !mine.includes(w) && w.version > 0)} />;
 }
 
-function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others, query, roles }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; projects?: string[]; chat?: string; others?: Workflow[]; query?: string; roles?: RoleAt[] }) {
+function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat, others, query, roles }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; limits?: AutoLimits; projects?: string[]; chat?: string; others?: Workflow[]; query?: string; roles?: RoleAt[] }) {
   const [tab, setTab] = useState<"wf" | "todo" | "role">("wf");
   const [freshRole, setFreshRole] = useState<Role | null>(null);
   const [roleMenu, setRoleMenu] = useState(false);
@@ -159,6 +161,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
   useEffect(() => {
     if (!home || !f) return;
     focus = null;
+    if (f.role) return (close(), setTab("role"), setOpen(f.role));
     setTab("wf");
     if (f.seed) (setFresh(f.seed), setOpen("new"), setEditing(true));
     else if (f.workflow) (setOpen(f.workflow), setEditing(!!f.edit));
@@ -239,6 +242,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
             <span className="tk-sw" /> {tr("tk.autoRun")}
           </label>
         )}
+        {home && limits && <LimitsMenu limits={limits} />}
         {chat && <NewMenu chat={chat} others={others ?? []} onNewWorkflow={fresher} onNewPlan={() => (close(), setTab("todo"), setDone(false), setNaming((n) => n + 1))} />}
       </div>
       <div className={`tk-stage${open ? " focus" : ""}`}>
@@ -637,6 +641,9 @@ function StepsView({ steps, members, roles, run, children, w, panel }: { steps: 
                         </span>
                       )}
                       {t.detach && <span className="tk-tag">{tr("task.ff")}</span>}
+                      {(t.knowledge?.length ?? 0) > 0 && <span className="tk-tag" title={tr("wf.addKnowledge")}>📚 {t.knowledge!.length}</span>}
+                      {(t.outputs?.length ?? 0) > 0 && <span className="tk-tag" title={t.outputs!.join("\n")}>📄 {t.outputs!.length}</span>}
+                      {t.back_to !== undefined && <span className="tk-tag" title={tr("wf.backMark", { n: t.back_to + 1, max: t.back_max ?? 3 })}>↩ {t.back_to + 1}</span>}
                       {(t.checks?.length ?? 0) > 0 && <span className="tk-tag">{tr("tk.checksN", { n: t.checks!.length })}</span>}
                     </span>
                     <QuoteButton panel={panel} p={wfRef(w, lb[i], t.text)} />
@@ -710,7 +717,11 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
         <span className="mono tk-numcell">
           <Grip panel={r.panel} p={planRef(l)} label={l.name} />#{l.num}
         </span>
-        <span className="tk-cell">{home ? `${r.project} › ${r.chat || tr("kind.workspace")} · ` : ""}{how}</span>
+        <span className="tk-cell">
+          {home ? `${r.project} › ${r.chat || tr("kind.workspace")} · ` : ""}
+          {how}
+          {costWords(l.items) && <span className="tk-cost"> · {costWords(l.items)}</span>}
+        </span>
         <span className="tk-prog">
           <MiniBar l={l} /> {p.done}/{p.total}
         </span>
@@ -729,6 +740,9 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
               </span>
               <span className="tk-stext">
                 <span className="tk-num">{lb[i]}</span> {t.text}
+                {costWords([t]) && <span className="tk-cost"> · {costWords([t])}</span>}
+                {(t.backs ?? 0) > 0 && <span className="tk-tag wait tk-backs">↩ {tr("tk.backs", { n: t.backs!, max: t.back_max ?? 3 })}</span>}
+                {(t.rounds?.length ?? 0) > 0 && <span className="tk-tag tk-backs" title={tr("tk.roundsHint")}>{tr("task.roundN", { n: t.rounds!.length + 1 })}</span>}
                 {t.state === "waiting" && t.wait && <span className="tk-why"> — {t.wait}</span>}
                 {t.state === "failed" && t.error && <span className="tk-why err"> — {t.error}</span>}
                 {t.state === "done" && t.result && <span className="tk-why"> — {t.result}</span>}
@@ -747,6 +761,8 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
               <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
             </div>
           ))}
+          {l.auto?.why && <p className="tk-why-run tk-why-block">{l.auto.why.replace(/^⚙\s*/, "")}</p>}
+          <RunOutputs r={r} />
           <div className="tk-ract">
             <AutoRun panel={r.panel} list={l} compact />
             <span className="tk-sp" />
@@ -758,6 +774,106 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
             )}
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+/** When running plans stop waking an agent: its 5-hour and week quota, its context, how old its
+ *  usage may be. The human's to set; saved on Save, for every plan of every chat. */
+function LimitsMenu({ limits }: { limits: AutoLimits }) {
+  const [open, setOpen] = useState(false);
+  const [v, setV] = useState(limits);
+  useEffect(() => setV(limits), [limits, open]);
+  const rows: { k: keyof AutoLimits; unit: string; min: number; max: number }[] = [
+    { k: "five_hour", unit: "%", min: 10, max: 100 },
+    { k: "week", unit: "%", min: 10, max: 100 },
+    { k: "context", unit: "%", min: 10, max: 100 },
+    { k: "stale_min", unit: tr("tk.lim.min"), min: 1, max: 240 },
+  ];
+  const changed = JSON.stringify(v) !== JSON.stringify(limits);
+  return (
+    <span className="tk-menuwrap">
+      <button className="icon-btn" onClick={() => setOpen((o) => !o)} title={tr("tk.lim.title")} aria-label={tr("tk.lim.title")} aria-expanded={open}>
+        <Icon name="settings" size={14} />
+      </button>
+      {open && (
+        <Pop onClose={() => setOpen(false)}>
+          <div className="tk-lim" onClick={(e) => e.stopPropagation()}>
+            <b>{tr("tk.lim.title")}</b>
+            <p className="dim">{tr("tk.lim.hint")}</p>
+            {rows.map((r) => (
+              <label key={r.k} className="tk-lim-row">
+                <span>{tr(`tk.lim.${r.k}`)}</span>
+                <span className="tk-lim-in">
+                  <input type="number" min={r.min} max={r.max} value={v[r.k]} onChange={(e) => setV({ ...v, [r.k]: Math.max(r.min, Math.min(r.max, Number(e.target.value) || r.min)) })} />
+                  {r.unit}
+                </span>
+              </label>
+            ))}
+            <div className="tk-lim-foot">
+              <button className="tk-btn" onClick={() => setV({ five_hour: 70, week: 95, context: 80, stale_min: 15 })}>{tr("tk.lim.reset")}</button>
+              <span className="tk-sp" />
+              <button className="tk-btn pri" disabled={!changed} onClick={() => (send({ t: "auto_limits", limits: v }), setOpen(false))}>{tr("scope.save")}</button>
+            </div>
+          </div>
+        </Pop>
+      )}
+    </span>
+  );
+}
+
+/** What tasks cost, in a few words: Claude's price when there is one, the tokens with the cached
+ *  ones (far cheaper) told apart, the time in their agents' turns ("$0.04 · 405k tokens（快取 370k）
+ *  · 1m 20s"); "" when nothing was spent on them. */
+function costWords(items: Task[]) {
+  const s = items.reduce((a, t) => (t.spent ? { usd: a.usd + t.spent.cost_usd, tok: a.tok + t.spent.input + t.spent.output, cached: a.cached + (t.spent.cached ?? 0), ms: a.ms + t.spent.ms } : a), { usd: 0, tok: 0, cached: 0, ms: 0 });
+  if (!s.tok && !s.ms) return "";
+  const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`);
+  const tok = tr("tk.tokens", { n: k(s.tok) }) + (s.cached > 0 ? tr("tk.cachedPart", { n: k(s.cached) }) : "");
+  const sec = Math.round(s.ms / 1000);
+  const time = sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
+  return [s.usd >= 0.005 ? `$${s.usd.toFixed(2)}` : "", tok, time].filter(Boolean).join(" · ");
+}
+
+/** What a run's steps made: the files in its folder (asked for again as its tasks change), then
+ *  any other files its agents listed. A click opens one in the app's viewer. */
+function RunOutputs({ r }: { r: PlanAt }) {
+  const l = r.plan;
+  const [files, setFiles] = useState<{ path: string; name: string; size: number; at: number }[] | null>(null);
+  const stamp = l.items.map((t) => `${t.state}${t.files?.length ?? 0}`).join();
+  useEffect(() => {
+    if (!l.from?.dir) return;
+    const off = onMessage((m) => m.t === "run_files" && m.plan === l.id && setFiles((m as unknown as { files: typeof files }).files));
+    send({ t: "run_files", panel: r.panel, plan: l.id });
+    return off;
+  }, [l.id, r.panel, stamp]);
+  if (!l.from?.dir) return null;
+  const dir = l.from.dir;
+  const other = [...new Set(l.items.flatMap((t) => t.files ?? []))].filter((f) => !f.startsWith(dir));
+  const size = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+  return (
+    <div className="tk-outs">
+      <div className="tk-outs-h">
+        <Icon name="file" size={12} /> {tr("tk.outputs")} {files && files.length > 0 && <span className="dim">{files.length}</span>}
+      </div>
+      {files?.map((f) => (
+        <button key={f.path} className="tk-out" onClick={() => send({ t: "file_open", panel: r.panel, path: f.path })} title={f.path}>
+          <span className="mono">{f.name}</span>
+          <span className="dim">{size(f.size)}</span>
+          <span className="dim mono">{when(f.at)}</span>
+        </button>
+      ))}
+      {files && !files.length && !other.length && <p className="dim tk-outs-none">{tr("tk.noOutputs")}</p>}
+      {other.length > 0 && (
+        <>
+          <div className="tk-outs-sub dim">{tr("tk.outputsOutside")}</div>
+          {other.map((f) => (
+            <button key={f} className="tk-out" onClick={() => send({ t: "file_open", panel: r.panel, path: f })} title={f}>
+              <span className="mono">{f}</span>
+            </button>
+          ))}
+        </>
       )}
     </div>
   );
@@ -778,6 +894,7 @@ function RunStrip({ r, onOpen }: { r: PlanAt; onOpen: () => void }) {
         <MiniBar l={l} wide />
       </span>
       <span className="tk-prog">{p.done}/{p.total}</span>
+      {l.auto?.why ? <span className="tk-why-run" title={l.auto.why}>{l.auto.why.replace(/^⚙\s*/, "")}</span> : costWords(l.items) && <span className="tk-cost">{costWords(l.items)}</span>}
       <span className="tk-cell mono">{when(l.created)}</span>
     </button>
   );
