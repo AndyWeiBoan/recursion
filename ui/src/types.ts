@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 
 /** `welcome`, `dashboard` and `knowledge` are Home's own pages: only in Home, one of each. */
-export type PanelKind = "workspace" | "terminal" | "browser" | "welcome" | "dashboard" | "knowledge";
+export type PanelKind = "workspace" | "terminal" | "browser" | "welcome" | "dashboard" | "knowledge" | "automation";
 
 export const isHomePage = (k: PanelKind | undefined) => k === "welcome" || k === "dashboard" || k === "knowledge";
 export type Dir = "row" | "column";
@@ -109,7 +109,7 @@ export interface TermInfo {
 
 export type Cmd =
   | { t: "session_create"; name: string; cwd: string; kind?: PanelKind }
-  | { t: "home_page"; kind: "welcome" | "dashboard" | "knowledge" }
+  | { t: "home_page"; kind: "welcome" | "dashboard" | "knowledge" | "automation" }
   | { t: "home_chat"; text: string; agents: { kind: AgentKind; alias: string; account?: string | null }[]; rid: string }
   | { t: "recent_chats" }
   | { t: "usage_report"; days: number; session?: string | null; tz: number }
@@ -237,6 +237,16 @@ export type Cmd =
   | { t: "todo_hold"; panel: string; list: string; id: string; on: boolean }
   | { t: "plan_auto"; panel: string; list: string; on: boolean }
   | { t: "plan_task_resume"; panel: string; list: string; id: string }
+  | { t: "plan_check_allow"; panel: string; list: string; id: string }
+  | { t: "workflow_list"; panel: string }
+  | { t: "auto_overview" }
+  | { t: "auto_off"; off: boolean }
+  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflows").Spec[][] }
+  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflows").Spec[][] } }
+  | { t: "workflow_discard"; panel: string; id: string }
+  | { t: "workflow_delete"; panel: string; id: string }
+  | { t: "workflow_pin"; panel: string; id: string; on: boolean }
+  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string } }
   | { t: "todo_move"; panel: string; list: string; id: string; index: number }
   | { t: "todo_place"; panel: string; list: string; id: string; step: number; into?: number }
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
@@ -407,7 +417,7 @@ export interface TaskEvent {
   at: number;
   /** "you" or a member id. */
   by: string;
-  what: "claim" | "done" | "fail" | "release" | "ignore" | "interrupted";
+  what: "claim" | "done" | "fail" | "release" | "ignore" | "interrupted" | "check" | "checking" | "check_failed" | "allow" | "remind" | "wait" | "permission" | "proposal" | "decided" | "resume" | (string & {});
   /** The chat message it happened by. */
   msg?: string;
 }
@@ -461,6 +471,8 @@ export interface Plan {
   created: number;
   /** Running by itself (Recursion hands its tasks out); `paused`, and why. */
   auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number };
+  /** A run of a workflow: which, which version, the card it is for. */
+  from?: { workflow: string; version: number; card?: { list: string; item: string } };
 }
 
 export interface Poll {

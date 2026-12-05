@@ -1,3 +1,4 @@
+import { AutomationView } from "./Automation";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openThreads } from "./threadsUI";
 import { FileBody } from "./Files";
@@ -238,7 +239,7 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
           ? file
           : panel.kind === "browser"
           ? panel.url || t("browser.newTab")
-          : panel.kind === "welcome" || panel.kind === "dashboard" || panel.kind === "knowledge"
+          : panel.kind === "welcome" || panel.kind === "dashboard" || panel.kind === "knowledge" || panel.kind === "automation"
             ? me.label
             : "";
 
@@ -295,6 +296,7 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
         {panel.kind === "welcome" && <WelcomeView focused={focused} />}
         {panel.kind === "dashboard" && <DashboardView />}
         {panel.kind === "knowledge" && <KnowledgeView panel={panel.id} />}
+        {panel.kind === "automation" && <AutomationView />}
         {file !== null ? (
           <FileBody panel={panel.id} path={file} />
         ) : docId ? (

@@ -8,6 +8,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { send, useWorkspace } from "./client";
 import { openTodoCard } from "./TodoCard";
+import { CardRun, ChatWorkflows } from "./Workflows";
+import { openWorkflow, stepsOf } from "./workflows";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
 import { t as tr } from "./i18n";
 import type { Member, PlanKind, Task, Plan } from "./types";
@@ -275,6 +277,7 @@ function Peek({ panel, list, members, fresh, query }: { panel: string; list: Pla
         )}
         <span className="todo-peek-text">{t.text}</span>
         <Waiting panel={panel} list={list} t={t} />
+        {!list.from && t.state === "todo" && !t.archived && <CardRun panel={panel} list={list.id} item={t.id} />}
         {by && <Who id={by} members={members} />}
         <span className="todo-peek-acts" onClick={(e) => e.stopPropagation()}>
           {!flow && (t.archived ? (
@@ -369,6 +372,7 @@ function Lists({ panel, lists, members, open, query }: { panel: string; lists: P
   const seen = lists.filter((l) => !q || hit(l.name, q) || tasksHit(l));
   return (
     <div className="todos">
+      <ChatWorkflows panel={panel} />
       {lists.length === 0 && <p className="todo-empty">{tr("todo.noLists")}</p>}
       {lists.length > 0 && seen.length === 0 && <p className="todo-empty">{tr("todo.searchNone")}</p>}
       <ul className="todo-lists">
@@ -460,7 +464,11 @@ function Waiting({ panel, list, t }: { panel: string; list: Plan; t: Task }) {
   return (
     <span className="task-wait" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
       <span className="task-tag" title={t.wait}>{t.wait || tr("task.state.waiting")}</span>
-      <button className="task-hold" onClick={() => send({ t: "plan_task_resume", panel, list: list.id, id: t.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
+      {t.log?.[t.log.length - 1]?.what === "allow" ? (
+        <button className="task-hold" onClick={() => send({ t: "plan_check_allow", panel, list: list.id, id: t.id })} title={tr("auto.allowHint")}>{tr("auto.allow")}</button>
+      ) : (
+        <button className="task-hold" onClick={() => send({ t: "plan_task_resume", panel, list: list.id, id: t.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
+      )}
     </span>
   );
 }
@@ -648,6 +656,11 @@ function PlanView({ panel, list, members, back }: { panel: string; list: Plan; m
           ({p.done}/{p.total})
         </span>
         <AutoRun panel={panel} list={list} />
+        {!list.from && items.length > 0 && (
+          <button className="task-select" onClick={() => openWorkflow({ panel, seed: { name: list.name, steps: stepsOf(items, st) } })} title={tr("wf.fromPlanHint")}>
+            {tr("wf.fromPlan")}
+          </button>
+        )}
         {view === "list" && items.length > 0 && (
           <button className={`task-select${selecting ? " on" : ""}`} onClick={() => (selecting ? endSelect() : setSelecting(true))}>
             {tr(selecting ? "task.selectEnd" : "task.select")}

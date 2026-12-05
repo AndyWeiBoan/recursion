@@ -289,6 +289,8 @@ pub struct Hub {
     /// Chats whose running plans should be looked at (agents/auto.rs), and the bell for it.
     kicked: Mutex<HashSet<String>>,
     kick_notify: tokio::sync::Notify,
+    /// The human's switch for every plan running by itself: off, nobody new is woken.
+    pub auto_off: std::sync::atomic::AtomicBool,
 }
 
 fn mid() -> String {
@@ -321,6 +323,7 @@ impl Hub {
             project_lookup: Default::default(),
             kicked: Default::default(),
             kick_notify: tokio::sync::Notify::new(),
+            auto_off: Default::default(),
         })
     }
 
