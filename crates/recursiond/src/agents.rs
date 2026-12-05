@@ -508,7 +508,40 @@ impl Hub {
                 }
                 u.model = model;
             }
+            self.charge_task(panel, member, &u);
             self.update_msg(panel, &id, |m| m.usage = Some(u));
+        }
+    }
+
+    /// A turn's cost goes to the task its agent held in it: one it still holds, else one it
+    /// finished during the turn (the latest). Tasks of no plan, or turns on nothing, cost nothing here.
+    fn charge_task(&self, panel: &str, member: &str, u: &TurnUsage) {
+        let since = u.started.unwrap_or(0);
+        let charged = self.with_ws(panel, |ws| {
+            let mut best: Option<(u64, usize, usize)> = None;
+            for (a, l) in ws.todo_lists.iter().enumerate() {
+                for (b, t) in l.items.iter().enumerate() {
+                    let holds = t.worker.as_deref() == Some(member) && matches!(t.state, crate::workspace::TaskState::Doing | crate::workspace::TaskState::Waiting);
+                    let finished = t.done_by.as_deref() == Some(member) && t.log.last().is_some_and(|e| e.at >= since);
+                    if holds || finished {
+                        let at = t.log.last().map(|e| e.at).unwrap_or(0);
+                        if best.is_none_or(|(x, _, _)| at > x) {
+                            best = Some((at, a, b));
+                        }
+                    }
+                }
+            }
+            let (_, a, b) = best?;
+            let s = ws.todo_lists[a].items[b].spent.get_or_insert_with(Default::default);
+            s.turns += 1;
+            s.input += u.input;
+            s.output += u.output;
+            s.cost_usd += u.cost_usd.unwrap_or(0.0);
+            s.ms += u.ended.zip(u.started).map(|(e, s)| e.saturating_sub(s)).unwrap_or(0);
+            Some(())
+        });
+        if charged.is_some() {
+            self.emit_todos(panel);
         }
     }
 

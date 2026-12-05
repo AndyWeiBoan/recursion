@@ -449,6 +449,8 @@ export interface Task {
   /** A run's step: files it is to make in the run's folder, and those its agent said it made. */
   outputs?: string[];
   files?: string[];
+  /** What its agents' turns cost while they held it. */
+  spent?: { turns: number; input: number; output: number; cost_usd: number; ms: number };
   knowledge?: string[];
   result?: string;
   /** Why it failed. */
