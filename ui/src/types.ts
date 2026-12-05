@@ -366,7 +366,7 @@ export interface DocVia {
 /** The message a human message answers, as it read when sent. `from` is "you" or a member id. */
 /** One of the chat's outputs a human message points at. */
 export interface OutputRef {
-  kind: "doc" | "diagram" | "page" | "file" | "poll" | "todo" | "thread" | "recap" | "knowledge";
+  kind: "doc" | "diagram" | "page" | "file" | "poll" | "todo" | "thread" | "recap" | "knowledge" | "workflow";
   /** The artifact's, poll's, thread's or todo list's id. */
   id: string;
   /** A todo item's id, when it is one item of the list. */
