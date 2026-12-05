@@ -239,7 +239,7 @@
   "role.scope.shared": "所有專案共用",
   "role.where": "放在",
   "role.holders": "擔任者",
-  "role.holdersHint": "按「指派」從各聊天的 agent 裡勾選；也可以在 agent 的設定裡改。",
+  "role.holdersHint": "按「指派」從各聊天的 agent 裡勾選，按「儲存」後生效；也可以在 agent 的設定裡改。",
   "role.noChats": "這裡還沒有有 agent 的聊天。",
   "role.noHolder": "沒人擔任",
   "role.log": "修改紀錄",

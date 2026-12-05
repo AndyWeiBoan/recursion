@@ -65,16 +65,22 @@ function logWords(what: string) {
   return `${tr(`role.g.${k}`)} → ${onOff(v)}`;
 }
 
-/** Who holds it: those who do, each taken off with ×; ＋ picks more from a list of every chat's
- *  agents, with a filter (there may be many). */
-function Holders({ x, id }: { x: RoleAt; id: string }) {
+/** Changes to who holds a role, not saved yet: chat/member → holds. */
+type Pending = Record<string, boolean>;
+const key = (c: Chat, m: Member) => `${c.id}/${m.id}`;
+
+/** Who holds it, as it will be once saved: each taken off with ×; ＋ picks more from a list of
+ *  every chat's agents, with a filter (there may be many). */
+function Holders({ x, id, pending, setPending }: { x: RoleAt; id: string; pending: Pending; setPending: (p: Pending) => void }) {
   const [adding, setAdding] = useState(false);
   const [q, setQ] = useState("");
+  const holds = (c: Chat, m: Member) => pending[key(c, m)] ?? !!m.roles?.includes(id);
   const toggle = (c: Chat, m: Member) => {
-    const on = !!m.roles?.includes(id);
-    send({ t: "ws_member_roles", panel: c.id, member: m.id, roles: on ? (m.roles ?? []).filter((r) => r !== id) : [...(m.roles ?? []), id] });
+    const next = { ...pending, [key(c, m)]: !holds(c, m) };
+    if (next[key(c, m)] === !!m.roles?.includes(id)) delete next[key(c, m)];
+    setPending(next);
   };
-  const who = holders(x);
+  const who = x.chats.flatMap((c) => c.members.filter((m) => holds(c, m)).map((m) => ({ chat: c, m })));
   const many = x.chats.length > 1;
   const words = q.trim().toLowerCase();
   const shown = x.chats.map((c) => ({ c, ms: c.members.filter((m) => !words || m.alias.toLowerCase().includes(words) || c.name.toLowerCase().includes(words)) })).filter((g) => g.ms.length);
@@ -106,7 +112,7 @@ function Holders({ x, id }: { x: RoleAt; id: string }) {
               <div key={c.id} className="rl-pchat">
                 {many && <div className="rl-pname dim">{c.name}</div>}
                 {ms.map((m) => {
-                  const on = !!m.roles?.includes(id);
+                  const on = holds(c, m);
                   return (
                     <label key={m.id} className="rl-prow">
                       <input type="checkbox" checked={on} onChange={() => toggle(c, m)} />@{m.alias}
@@ -131,7 +137,9 @@ export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; hom
   const [place, setPlace] = useState(() => (x.r.id ? "" : (places?.find((p) => !p.shared)?.panel ?? places?.[0]?.panel ?? x.panel)));
   const [tools, setTools] = useState<string | null>(null);
   const isNew = !x.r.id;
-  const changed = JSON.stringify(r) !== JSON.stringify(x.r) || isNew;
+  const [pending, setPending] = useState<Pending>({});
+  const edited = JSON.stringify(r) !== JSON.stringify(x.r);
+  const changed = edited || isNew || Object.keys(pending).length > 0;
   const set = (patch: Partial<Role>) => setR((o) => ({ ...o, ...patch }));
   const perm = (patch: Partial<Perms>) => setR((o) => ({ ...o, perms: { ...o.perms, ...patch } }));
   const off = r.perms.off ?? [];
@@ -139,7 +147,16 @@ export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; hom
   const shared = isNew ? !!places?.find((p) => p.panel === place)?.shared : r.scope === "shared";
   const save = () => {
     if (!r.name.trim()) return;
-    send({ t: "role_save", panel: isNew ? place : x.panel, role: r, scope: shared ? "shared" : "project" });
+    if (edited || isNew) send({ t: "role_save", panel: isNew ? place : x.panel, role: r, scope: shared ? "shared" : "project" });
+    // Who holds it: each agent whose holding changed, with its other roles as they are.
+    for (const c of x.chats)
+      for (const m of c.members) {
+        const on = pending[key(c, m)];
+        if (on === undefined) continue;
+        const rest = (m.roles ?? []).filter((id) => id !== x.r.id);
+        send({ t: "ws_member_roles", panel: c.id, member: m.id, roles: on ? [...rest, x.r.id] : rest });
+      }
+    setPending({});
     onSaved?.();
     if (isNew) onClose();
   };
@@ -248,7 +265,7 @@ export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; hom
             {!isNew && (
               <>
                 <label>{tr("role.holders")}</label>
-                <Holders x={x} id={r.id} />
+                <Holders x={x} id={r.id} pending={pending} setPending={setPending} />
                 <label>{tr("role.log")}</label>
                 <div className="rl-log">
                   {[...x.r.log].reverse().slice(0, 6).map((c, i) => (
@@ -267,7 +284,7 @@ export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; hom
               </button>
             )}
             <span className="tk-sp" />
-            {changed && !isNew && <button className="tk-btn" onClick={() => setR(JSON.parse(JSON.stringify(x.r)))}>{tr("common.cancel")}</button>}
+            {changed && !isNew && <button className="tk-btn" onClick={() => (setR(JSON.parse(JSON.stringify(x.r))), setPending({}))}>{tr("common.cancel")}</button>}
             <button className="tk-btn pri" disabled={!changed || !r.name.trim()} onClick={save}>{tr("scope.save")}</button>
           </div>
         </div>

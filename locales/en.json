@@ -239,7 +239,7 @@
   "role.scope.shared": "every project",
   "role.where": "For",
   "role.holders": "Held by",
-  "role.holdersHint": "Assign picks from every chat's agents; an agent's settings can too.",
+  "role.holdersHint": "Assign picks from every chat's agents, applied when you save; an agent's settings can too.",
   "role.noChats": "No chats with agents here yet.",
   "role.noHolder": "nobody",
   "role.log": "Changes",
