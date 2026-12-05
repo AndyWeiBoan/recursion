@@ -163,7 +163,7 @@ impl App {
             };
         }
         if name.starts_with("knowledge_") {
-            return match self.knowledge_tool(panel, name, args) {
+            return match self.knowledge_tool(panel, member, alias, name, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };

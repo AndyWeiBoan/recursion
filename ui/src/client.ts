@@ -234,6 +234,7 @@ export async function connect() {
         case "knowledge_saved":
         case "knowledge_changed":
         case "knowledge_history":
+        case "knowledge_secret":
           onKnowledgeEvent(m);
           break;
         case "ws_skills":

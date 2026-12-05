@@ -16,6 +16,7 @@ import { markedHighlight } from "marked-highlight";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
+import { KnowledgeChangeView } from "./KnowledgeChange";
 import { openThreadsFor, openWholeThread, previewInDrawer, showInChat, ThreadDrawer } from "./ThreadDrawer";
 import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
@@ -1384,6 +1385,7 @@ const MessageView = memo(function MessageView({
 }) {
   const accounts = useAccounts();
 
+  if (m.kind === "knowledge") return <KnowledgeChangeView panel={panel} msg={m.id} c={m.change} />;
   if (m.kind === "poll") return poll ? <div className="row poll-row" data-msg={m.id}><PollCard panel={panel} p={poll} byId={byId} /></div> : null;
   if (m.kind === "poll_closed")
     return poll ? (
