@@ -53,6 +53,7 @@
   "todo.kind.run": "A run of a workflow",
   "todo.partPlans": "To-do lists",
   "todo.partDone": "Done",
+  "wf.notRunYet": "Not run in this version yet",
   "wf.run.ok": "{n} through",
   "wf.run.failed": "{n} failed",
   "wf.run.going": "{n} going",
