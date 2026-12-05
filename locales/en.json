@@ -102,6 +102,7 @@
   "tk.allow": "Allow it",
   "tk.tasks": "Tasks",
   "tk.yesterday": "Yesterday",
+  "tk.noMore": "This step has no goal or how written.",
   "tk.redo": "Redo",
   "tk.redoHint": "Do this step again (its next agent is told what came of it last time); the other steps stay",
   "tk.now": "Running",

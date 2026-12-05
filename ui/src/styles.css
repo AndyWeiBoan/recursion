@@ -2559,3 +2559,9 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 /* A step's redo shows in the drawer too; a failed one's always, a done one's on hover. */
 .tk-chat .tk-spec { grid-template-columns: 40px minmax(0, 1fr) 110px auto 26px; }
 .tk-redo.failed { opacity: 1; color: var(--err); }
+/* A step or a run's task opens its card on click (as a todo's does). */
+.tk-spec, .tk-rt { cursor: pointer; }
+.tk-spec:hover, .tk-rt:hover { background: var(--hover); }
+.tk-specmore { grid-column: 2 / -1; padding: 2px 0 4px; font-size: 12.5px; color: var(--fg-2); }
+.tk-specmore p { margin: 2px 0; white-space: pre-wrap; }
+.tk-specmore b { color: var(--dim); font-weight: 600; margin-right: 6px; }

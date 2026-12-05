@@ -11,6 +11,7 @@ import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member, Plan, Task } from "./types";
 import { WorkflowForm } from "./Workflows";
+import { openTodoCard } from "./TodoCard";
 import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
 import { copyText } from "./clipboard";
 import { openWorkflow, stepsOf, useWorkflows, type Spec, type Workflow } from "./workflows";
@@ -66,6 +67,9 @@ function Grip({ panel, p, label }: { panel: string; p: Payload; label: string })
     </span>
   );
 }
+
+/** A click that is a click: not on a button or the grip, not the end of picking words. */
+const plainClick = (e: React.MouseEvent) => !(e.target as HTMLElement).closest("button, [data-stop], a, input") && !String(getSelection() ?? "");
 
 /** What right-click on picked words quotes: the row, run, step or task they are in. */
 const refAt = (panel: string, p: Payload) => ({ "data-ref": JSON.stringify({ panel, p }) });
@@ -502,6 +506,8 @@ function StepsView({ steps, members, run, children, w, panel }: { steps: Spec[][
   const [graph, setGraph] = useState(false);
   // The latest run of these very steps: each step shows how it went there and who is on it.
   const last = run && run.plan.from?.version === w.version && !w.draft ? run.plan : undefined;
+  // A step with no run of it yet folds out what it is for.
+  const [shown, setShown] = useState<number | null>(null);
   // The graph draws a plan: the steps as tasks, colored as the latest run went.
   let n = 0;
   const plan = {
@@ -545,7 +551,12 @@ function StepsView({ steps, members, run, children, w, panel }: { steps: Spec[][
                 const ran = last?.items[i];
                 const by = ran?.done_by ?? ran?.worker;
                 return (
-                  <div key={i} className="tk-spec" {...refAt(panel, wfRef(w, lb[i], t.text))}>
+                  <div
+                    key={i}
+                    className={`tk-spec${shown === i ? " shown" : ""}`}
+                    {...refAt(panel, wfRef(w, lb[i], t.text))}
+                    onClick={(e) => plainClick(e) && (ran && run ? openTodoCard({ panel: run.panel, list: run.plan.id, item: ran.id }) : setShown(shown === i ? null : i))}
+                  >
                     <span className="tk-num">
                       <Grip panel={panel} p={wfRef(w, lb[i], t.text)} label={`${lb[i]} ${t.text}`} />
                       {lb[i]}
@@ -565,6 +576,16 @@ function StepsView({ steps, members, run, children, w, panel }: { steps: Spec[][
                       {(t.checks?.length ?? 0) > 0 && <span className="tk-tag">{tr("tk.checksN", { n: t.checks!.length })}</span>}
                     </span>
                     <QuoteButton panel={panel} p={wfRef(w, lb[i], t.text)} />
+                    {shown === i && !ran && (
+                      <div className="tk-specmore">
+                        {[["task.part.goal", t.goal], ["task.part.note", t.how], ["task.part.refs", t.refs]].filter(([, v]) => v?.trim()).map(([k, v]) => (
+                          <p key={k}>
+                            <b>{tr(k!)}</b> {v}
+                          </p>
+                        ))}
+                        {!t.goal?.trim() && !t.how?.trim() && <p className="dim">{tr("tk.noMore")}</p>}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -638,7 +659,7 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
       {open && (
         <div className="tk-rd">
           {l.items.map((t, i) => (
-            <div key={t.id} className="tk-rt" {...refAt(r.panel, taskRef(l, t, lb[i]))}>
+            <div key={t.id} className="tk-rt" {...refAt(r.panel, taskRef(l, t, lb[i]))} onClick={(e) => plainClick(e) && openTodoCard({ panel: r.panel, list: l.id, item: t.id })}>
               <span className="tk-mark">
                 <Grip panel={r.panel} p={taskRef(l, t, lb[i])} label={`${lb[i]} ${t.text}`} />
                 <StateMark t={t} />
