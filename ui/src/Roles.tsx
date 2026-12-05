@@ -134,7 +134,7 @@ function Holders({ x, id, pending, setPending }: { x: RoleAt; id: string; pendin
 /** A role's row and, once picked, its card: written in place. `seed`: a new one, not saved yet. */
 export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; home: boolean; places?: Place[]; onClose: () => void; onSaved?: () => void }) {
   const [r, setR] = useState<Role>(() => JSON.parse(JSON.stringify(x.r)));
-  const [place, setPlace] = useState(() => (x.r.id ? "" : (places?.find((p) => !p.shared)?.panel ?? places?.[0]?.panel ?? x.panel)));
+  const [place, setPlace] = useState(() => (x.r.id ? "" : (places?.find((p) => p.shared)?.panel ?? places?.[0]?.panel ?? x.panel)));
   const [tools, setTools] = useState<string | null>(null);
   const isNew = !x.r.id;
   const [pending, setPending] = useState<Pending>({});

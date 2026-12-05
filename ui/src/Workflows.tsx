@@ -86,7 +86,6 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
   const isShared = w ? w.scope === "shared" : places?.length ? !!places[place]?.shared : scope === "shared";
   const projectRoles = useRoles(!w && places?.length ? places[place]?.panel ?? panel : panel);
   const roles = isShared ? projectRoles.filter((r) => r.scope === "shared") : projectRoles;
-  const hidden = projectRoles.length - roles.length;
   const set = (si: number, ti: number, patch: Partial<Spec>) => setSteps((s) => s.map((st, a) => (a !== si ? st : st.map((t, b) => (b !== ti ? t : { ...t, ...patch })))));
   const filled = steps.map((s) => s.filter((t) => t.text.trim())).filter((s) => s.length);
   const cmds = filled.flat().flatMap((t) => (t.checks ?? []).filter((c): c is Extract<Check, { kind: "cmd" }> => c.kind === "cmd").map((c) => c.cmd));
@@ -182,7 +181,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
                             {roles.map((r) => (
                               <option key={r.id} value={"r:" + r.id}>{r.name}</option>
                             ))}
-                            {!roles.length && <option disabled value="-">{tr(hidden ? "role.onlyShared" : "role.noneYet")}</option>}
+                            {!roles.length && <option disabled value="-">{tr(isShared ? "role.onlyShared" : "role.noneYet")}</option>}
                             {typeof t.assign === "object" && "role" in t.assign && !roles.some((r) => r.id === (t.assign as { role: string }).role) && <option value={"r:" + t.assign.role}>{tr("role.gone")}</option>}
                           </optgroup>
                         </select>
