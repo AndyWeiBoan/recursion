@@ -989,6 +989,7 @@
   "keys.zoom": "Zoom in, out, back to 100%",
   "todo.title": "Tasks",
   "todo.you": "you",
+  "todo.auto": "Auto-run",
   "todo.editHint": "Double-click to edit",
   "todo.openHint": "Click to open its card, double-click to rename",
   "todoCard.edit": "Edit",
