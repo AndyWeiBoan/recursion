@@ -19,12 +19,14 @@ pub enum PanelKind {
     Dashboard,
     /// Everything the agents should know, across projects (knowledge.rs).
     Knowledge,
+    /// Workflows and the plans running by themselves, across projects; the switch for them all.
+    Automation,
 }
 
 impl PanelKind {
     /// One of Home's own pages, not something a project opens.
     pub fn is_home_page(self) -> bool {
-        matches!(self, PanelKind::Welcome | PanelKind::Dashboard | PanelKind::Knowledge)
+        matches!(self, PanelKind::Welcome | PanelKind::Dashboard | PanelKind::Knowledge | PanelKind::Automation)
     }
 }
 
@@ -171,6 +173,9 @@ pub struct State {
     /// The model recaps are summed up on (one the Claude CLI offers); `None` is Sonnet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap_model: Option<String>,
+    /// Every plan running by itself held: nobody new is woken (Home's 自動化).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_off: bool,
     /// Sessions and chats the human closed, newest last: they can be opened again until deleted.
     #[serde(default)]
     pub closed: Vec<Closed>,
@@ -427,7 +432,8 @@ impl State {
             Some(PanelKind::Welcome) => 0,
             Some(PanelKind::Dashboard) => 1,
             Some(PanelKind::Knowledge) => 2,
-            _ => 3,
+            Some(PanelKind::Automation) => 3,
+            _ => 4,
         });
     }
 

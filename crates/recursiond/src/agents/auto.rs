@@ -82,6 +82,10 @@ impl Hub {
     }
 
     fn dispatch(self: &Arc<Self>, panel: &str) {
+        // Every plan held by the human's switch: checks still run, nobody new is woken.
+        if self.auto_off.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return };
         let plans: Vec<String> = self.with_ws(panel, |ws| ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).map(|l| l.id.clone()).collect());
         for plan in plans {
@@ -377,6 +381,31 @@ impl Hub {
         })?;
         self.kick(panel);
         Ok(())
+    }
+
+    /// The plans of the chats open now that run by themselves, or wait for the human: for Home's 自動化.
+    pub fn auto_runs(&self) -> Vec<(String, String, Plan)> {
+        let ws = self.workspaces.lock().unwrap();
+        let mut out = vec![];
+        for (panel, w) in ws.iter() {
+            for l in &w.todo_lists {
+                if l.auto.is_some() || l.items.iter().any(|t| t.state == TaskState::Waiting) {
+                    out.push((panel.clone(), w.settings.name.clone(), l.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The switch for every running plan.
+    pub fn set_auto_off(&self, off: bool) {
+        self.auto_off.store(off, std::sync::atomic::Ordering::Relaxed);
+        if !off {
+            let panels: Vec<String> = self.workspaces.lock().unwrap().keys().cloned().collect();
+            for p in panels {
+                self.kick(&p);
+            }
+        }
     }
 
     /// Runs a workflow in this chat (for a card, a task of another plan, if given): a plan of its

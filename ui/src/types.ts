@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 
 /** `welcome`, `dashboard` and `knowledge` are Home's own pages: only in Home, one of each. */
-export type PanelKind = "workspace" | "terminal" | "browser" | "welcome" | "dashboard" | "knowledge";
+export type PanelKind = "workspace" | "terminal" | "browser" | "welcome" | "dashboard" | "knowledge" | "automation";
 
 export const isHomePage = (k: PanelKind | undefined) => k === "welcome" || k === "dashboard" || k === "knowledge";
 export type Dir = "row" | "column";
@@ -109,7 +109,7 @@ export interface TermInfo {
 
 export type Cmd =
   | { t: "session_create"; name: string; cwd: string; kind?: PanelKind }
-  | { t: "home_page"; kind: "welcome" | "dashboard" | "knowledge" }
+  | { t: "home_page"; kind: "welcome" | "dashboard" | "knowledge" | "automation" }
   | { t: "home_chat"; text: string; agents: { kind: AgentKind; alias: string; account?: string | null }[]; rid: string }
   | { t: "recent_chats" }
   | { t: "usage_report"; days: number; session?: string | null; tz: number }
@@ -239,6 +239,8 @@ export type Cmd =
   | { t: "plan_task_resume"; panel: string; list: string; id: string }
   | { t: "plan_check_allow"; panel: string; list: string; id: string }
   | { t: "workflow_list"; panel: string }
+  | { t: "auto_overview" }
+  | { t: "auto_off"; off: boolean }
   | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflows").Spec[][] }
   | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflows").Spec[][] } }
   | { t: "workflow_discard"; panel: string; id: string }

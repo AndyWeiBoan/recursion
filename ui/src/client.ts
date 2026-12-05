@@ -60,6 +60,15 @@ async function daemonAddress(): Promise<{ port: number; token: string }> {
 }
 
 let retry = 0;
+// Pages that follow some of the daemon's messages as they come (Home's 自動化).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const msgSubs = new Set<(m: any) => void>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function onMessage(f: (m: any) => void) {
+  msgSubs.add(f);
+  return () => void msgSubs.delete(f);
+}
+
 export async function connect() {
   set({ status: "connecting" });
   try {
@@ -76,6 +85,7 @@ export async function connect() {
     };
     sock.onmessage = (e) => {
       const m = JSON.parse(e.data);
+      msgSubs.forEach((f) => f(m));
       if (m.t !== "ws_delta") flushDeltas();
       switch (m.t) {
         case "state":

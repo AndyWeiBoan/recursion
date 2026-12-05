@@ -1,0 +1,134 @@
+// Home's 自動化: across projects, what waits for the human, what runs by itself, every
+// workflow; and the one switch that holds them all.
+import { useEffect, useState } from "react";
+import { onMessage, send } from "./client";
+import { t as tr } from "./i18n";
+import { Icon } from "./icons";
+import type { Plan } from "./types";
+import { openWorkflow } from "./workflows";
+
+type Overview = {
+  off: boolean;
+  projects: {
+    id: string;
+    name: string;
+    home: boolean;
+    chats: string[];
+    workflows: { id: string; name: string; version: number; draft?: { by: string; why: string }; scope: string; chats: string[]; steps: number }[];
+    runs: { panel: string; chat: string; plan: Plan }[];
+  }[];
+};
+
+let last: Overview | null = null;
+
+export function AutomationView() {
+  const [o, setO] = useState<Overview | null>(last);
+  useEffect(() => {
+    const off = onMessage((m) => {
+      if (m.t === "auto_overview") {
+        last = m as unknown as Overview;
+        setO(last);
+      } else if (m.t === "ws_todos" || m.t === "workflows_changed") send({ t: "auto_overview" });
+    });
+    send({ t: "auto_overview" });
+    return off;
+  }, []);
+  if (!o) return <div className="au-page dim">{tr("common.loading")}</div>;
+  const go = (panel: string) => send({ t: "panel_focus", panel });
+  const runs = o.projects.flatMap((p) => p.runs.map((r) => ({ ...r, project: p.name })));
+  const waiting = runs.flatMap((r) => r.plan.items.filter((t) => t.state === "waiting").map((t) => ({ ...r, task: t })));
+  const active = runs.filter((r) => r.plan.auto);
+  return (
+    <div className="au-page">
+      <header className="au-head">
+        <Icon name="workflow" size={18} />
+        <h2>{tr("kind.automation")}</h2>
+        <span className="wf-sp" />
+        {o.off && <span className="auto-tag off">{tr("au.isOff")}</span>}
+        <button className={`auto-btn${o.off ? "" : " warn"}`} onClick={() => send({ t: "auto_off", off: !o.off })} title={tr("au.offHint")}>
+          <Icon name={o.off ? "auto" : "stop"} size={12} /> {tr(o.off ? "au.on" : "au.off")}
+        </button>
+      </header>
+
+      <section className="au-sec">
+        <h3>
+          {tr("au.waiting")} {waiting.length > 0 && <span className="au-count">{waiting.length}</span>}
+        </h3>
+        {waiting.length === 0 && <p className="dim">{tr("au.noWait")}</p>}
+        {waiting.map((w) => (
+          <div key={w.task.id} className="au-row">
+            <Icon name="ask" size={13} />
+            <span className="au-main">
+              <b>{w.task.text}</b>
+              <span className="dim"> · {w.task.wait}</span>
+              <span className="au-sub">{w.project} › {w.chat || "…"} · {w.plan.name}</span>
+            </span>
+            <button className="task-hold" onClick={() => go(w.panel)}>{tr("au.goChat")}</button>
+          </div>
+        ))}
+      </section>
+
+      <section className="au-sec">
+        <h3>{tr("au.running")}</h3>
+        {active.length === 0 && <p className="dim">{tr("au.none")}</p>}
+        {active.map((r) => {
+          const done = r.plan.items.filter((t) => t.state === "done").length;
+          return (
+            <div key={r.plan.id} className="au-row">
+              <Icon name={r.plan.auto?.paused ? "stop" : "auto"} size={13} />
+              <span className="au-main">
+                <b>{r.plan.name}</b>
+                <span className="dim"> · {done}/{r.plan.items.length}</span>
+                {r.plan.auto?.paused && <span className="auto-tag off">{tr("au.paused")}{r.plan.auto.why ? ` · ${r.plan.auto.why}` : ""}</span>}
+                {!r.plan.auto?.paused && r.plan.auto?.why && <span className="dim"> · {r.plan.auto.why}</span>}
+                <span className="au-sub">{r.project} › {r.chat || "…"}</span>
+              </span>
+              <button className="auto-btn" onClick={() => send({ t: "plan_auto", panel: r.panel, list: r.plan.id, on: !!r.plan.auto?.paused })}>
+                <Icon name={r.plan.auto?.paused ? "auto" : "stop"} size={12} /> {tr(r.plan.auto?.paused ? "auto.start" : "auto.pause")}
+              </button>
+              <button className="task-hold" onClick={() => go(r.panel)}>{tr("au.goChat")}</button>
+            </div>
+          );
+        })}
+      </section>
+
+      <section className="au-sec">
+        <h3>{tr("au.workflows")}</h3>
+        {o.projects.every((p) => p.workflows.length === 0) && <p className="dim">{tr("au.nothing")}</p>}
+        {o.projects
+          .filter((p) => p.workflows.length > 0)
+          .map((p) => (
+            <div key={p.id} className="au-proj">
+              <div className="au-projname">{p.home ? tr("au.homeShared") : p.name}</div>
+              {p.workflows.map((w) => {
+                // Run and edit in a chat of the project: the one it belongs to, else the first open.
+                const chat = w.chats.find((c) => p.chats.includes(c)) ?? p.chats[0];
+                return (
+                  <div key={w.id} className="au-row">
+                    <Icon name="workflow" size={13} />
+                    <span className="au-main">
+                      <b>{w.name}</b>
+                      {w.draft ? <span className="task-tag">{tr("wf.draftBy", { who: w.draft.by })}</span> : <span className="dim"> · v{w.version}</span>}
+                      <span className="dim"> · {tr("wf.step", { n: w.steps })}</span>
+                    </span>
+                    {chat ? (
+                      <>
+                        <button className="task-hold" onClick={() => openWorkflow({ panel: chat, id: w.id })}>{tr(w.draft ? "wf.openDraft" : "wf.edit")}</button>
+                        {w.version > 0 && (
+                          <button className="auto-btn" onClick={() => (send({ t: "workflow_run", panel: chat, id: w.id }), go(chat))}>
+                            <Icon name="auto" size={12} /> {tr("wf.run")}
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <span className="dim au-sub">{tr("au.noChat")}</span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+      </section>
+    </div>
+  );
+}

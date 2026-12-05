@@ -347,6 +347,11 @@ enum In {
     PlanTaskResume { panel: String, list: String, id: String },
     /// The human allows a task's check commands in this project; the checks run.
     PlanCheckAllow { panel: String, list: String, id: String },
+    /// Home's 自動化: every project's workflows, the plans running (or waiting) in the chats open,
+    /// and the switch. Answers `auto_overview`.
+    AutoOverview,
+    /// The switch for every plan running by itself.
+    AutoOff { off: bool },
     /// The workflows a chat's project can run (its own, then shared): answers `workflows`.
     WorkflowList { panel: String },
     /// The human saves a workflow (new without an id): a new version.
@@ -465,6 +470,23 @@ impl App {
     /// The project folder of a chat (Home's for a Home chat).
     fn cwd_of(&self, panel: &str) -> Result<String, String> {
         self.state.lock().unwrap().session_of_panel(panel).map(|s| s.cwd.clone()).ok_or_else(|| "This chat is no longer open.".to_string())
+    }
+
+    fn auto_overview(&self) -> String {
+        let (sessions, off): (Vec<(String, String, String, bool, Vec<String>)>, bool) = {
+            let st = self.state.lock().unwrap();
+            (st.sessions.iter().map(|s| (s.id.clone(), s.name.clone(), s.cwd.clone(), s.home, s.windows.iter().flat_map(|w| w.panel_ids()).filter(|p| st.panels.get(p).is_some_and(|x| x.kind == PanelKind::Workspace)).collect())).collect(), st.auto_off)
+        };
+        let runs = self.hub.auto_runs();
+        let projects: Vec<serde_json::Value> = sessions
+            .iter()
+            .map(|(id, name, cwd, home, chats)| {
+                let wfs: Vec<serde_json::Value> = workflows::list(cwd).into_iter().filter(|w| !(w.scope == "shared" && !home)).map(|w| serde_json::json!({ "id": w.id, "name": w.name, "version": w.version, "draft": w.draft.as_ref().map(|d| serde_json::json!({ "by": d.by, "why": d.why })), "scope": w.scope, "chats": w.chats, "steps": w.steps.len() })).collect();
+                let mine: Vec<serde_json::Value> = runs.iter().filter(|(p, _, _)| chats.contains(p)).map(|(p, chat, l)| serde_json::json!({ "panel": p, "chat": chat, "plan": l })).collect();
+                serde_json::json!({ "id": id, "name": name, "home": home, "chats": chats, "workflows": wfs, "runs": mine })
+            })
+            .collect();
+        serde_json::json!({ "t": "auto_overview", "off": off, "projects": projects }).to_string()
     }
 
     fn workflows_reply(&self, panel: &str) -> Result<String, String> {
@@ -1706,6 +1728,15 @@ impl App {
                 self.hub.plan_check_allow(&panel, &list, &id)?;
                 changed = false;
             }
+            AutoOverview => {
+                reply = Some(self.auto_overview());
+                changed = false;
+            }
+            AutoOff { off } => {
+                self.hub.set_auto_off(off);
+                self.state.lock().unwrap().auto_off = off;
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+            }
             WorkflowList { panel } => {
                 reply = Some(self.workflows_reply(&panel)?);
                 changed = false;
@@ -1992,6 +2023,7 @@ async fn main() -> anyhow::Result<()> {
         });
     }
     // Plans running by themselves: their tasks handed out as they may start (agents/auto.rs).
+    app.hub.set_auto_off(app.state.lock().unwrap().auto_off);
     tokio::spawn(app.hub.clone().auto_loop());
     // Debounced transcript saver.
     {
