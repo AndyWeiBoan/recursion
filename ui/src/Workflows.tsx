@@ -7,6 +7,7 @@ import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
 import { openTasks } from "./TasksPage";
+import { useKnowledge } from "./knowledge";
 import { openWorkflow, useEditing, useRoles, useWorkflows, type Check, type Place, type Role, type Spec, type Workflow } from "./workflows";
 
 /** On a task (a card): run a workflow for it; the card shows the run while it goes. */
@@ -240,6 +241,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                             <textarea rows={2} value={t.refs ?? ""} onChange={(e) => set(si, ti, { refs: e.target.value })} placeholder={tr("wf.refsPh")} />
                           </label>
                           <label>
+                            Knowledge
+                            <KnowledgePick value={t.knowledge ?? []} onChange={(v) => set(si, ti, { knowledge: v.length ? v : undefined })} />
+                          </label>
+                          <label>
                             {tr("wf.stepTimeout")}
                             <select value={t.timeout_m ?? 0} onChange={(e) => set(si, ti, { timeout_m: Number(e.target.value) || undefined })}>
                               <option value={0}>{timeout ? tr("wf.timeoutSame", { t: minutes(timeout) }) : tr("wf.timeoutNone")}</option>
@@ -357,6 +362,47 @@ function FitBox({ children }: { children: React.ReactNode }) {
         {children}
       </div>
     </div>
+  );
+}
+
+/** A step's data sources: Knowledge items, whichever role or agent does it. Picked ones as chips,
+ *  ＋ opens the list with a filter. */
+function KnowledgePick({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const k = useKnowledge();
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const items = k?.items ?? [];
+  const words = q.trim().toLowerCase();
+  const shown = items.filter((i) => !words || i.name.toLowerCase().includes(words) || i.group.toLowerCase().includes(words));
+  return (
+    <span className="wf-know">
+      <span className="wf-know-chips">
+        {value.map((id) => (
+          <span key={id} className="wf-know-chip">
+            {items.find((i) => i.id === id)?.name ?? tr("wf.knowGone")}
+            <button type="button" onClick={() => onChange(value.filter((x) => x !== id))} aria-label={tr("common.delete")}>
+              <Icon name="close" size={9} />
+            </button>
+          </span>
+        ))}
+        <button type="button" className="link-btn" onClick={() => (setQ(""), setOpen((o) => !o))} aria-expanded={open}>＋ {tr("wf.addKnowledge")}</button>
+      </span>
+      {open && (
+        <span className="wf-know-pop">
+          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("wf.findKnowledge")} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setOpen(false))} />
+          <span className="wf-know-list">
+            {shown.map((i) => (
+              <label key={i.id}>
+                <input type="checkbox" checked={value.includes(i.id)} onChange={() => onChange(value.includes(i.id) ? value.filter((x) => x !== i.id) : [...value, i.id])} />
+                <span>{i.name}</span>
+                <span className="dim">{[tr(`know.kind.${i.kind}`), i.group].filter(Boolean).join(" · ")}</span>
+              </label>
+            ))}
+            {!shown.length && <span className="dim">{items.length ? tr("todo.searchNone") : tr("wf.noKnowledge")}</span>}
+          </span>
+        </span>
+      )}
+    </span>
   );
 }
 

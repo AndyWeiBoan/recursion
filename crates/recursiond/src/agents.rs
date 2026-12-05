@@ -1988,8 +1988,8 @@ impl Hub {
             }
             self.rt(panel, |r| r.agent_seen.insert(m.id.clone(), own.clone()));
         }
-        // What its roles carry (instructions, Knowledge to use): again whenever that changed.
-        let roles_now = crate::roles::standing(&self.member_roles(panel, &m.id), &|id| crate::knowledge::items().into_iter().find(|i| i.id == id).map(|i| i.name));
+        // What its roles carry (standing instructions): again whenever that changed.
+        let roles_now = crate::roles::standing(&self.member_roles(panel, &m.id));
         let roseen = self.rt(panel, |r| r.roles_seen.get(&m.id).cloned());
         if roseen.as_deref() != Some(roles_now.as_str()) && !(roles_now.is_empty() && roseen.is_none()) {
             if roles_now.is_empty() {

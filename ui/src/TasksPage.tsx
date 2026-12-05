@@ -639,6 +639,7 @@ function StepsView({ steps, members, roles, run, children, w, panel }: { steps: 
                         </span>
                       )}
                       {t.detach && <span className="tk-tag">{tr("task.ff")}</span>}
+                      {(t.knowledge?.length ?? 0) > 0 && <span className="tk-tag" title={tr("wf.addKnowledge")}>📚 {t.knowledge!.length}</span>}
                       {(t.checks?.length ?? 0) > 0 && <span className="tk-tag">{tr("tk.checksN", { n: t.checks!.length })}</span>}
                     </span>
                     <QuoteButton panel={panel} p={wfRef(w, lb[i], t.text)} />

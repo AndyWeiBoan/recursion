@@ -97,6 +97,7 @@ pub struct NewTask {
     pub goal: String,
     pub note: String,
     pub refs: String,
+    pub knowledge: Vec<String>,
     pub detach: bool,
     /// From a workflow: who it goes to, its tie to the step before, its checks.
     pub assign: crate::workspace::Assign,
@@ -210,6 +211,7 @@ impl Hub {
                         goal: n.goal.trim().to_string(),
                         note: n.note.trim().to_string(),
                         refs: n.refs.trim().to_string(),
+                        knowledge: n.knowledge.clone(),
                         result: String::new(),
                         error: String::new(),
                         ignored: None,
@@ -903,6 +905,7 @@ mod tests {
             goal: String::new(),
             note: String::new(),
             refs: String::new(),
+            knowledge: vec![],
             result: String::new(),
             error: String::new(),
             ignored: None,

@@ -605,6 +605,9 @@ pub struct Task {
     pub note: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub refs: String,
+    /// Knowledge items (ids) whoever does it is pointed to: a workflow step's data sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knowledge: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub result: String,
     /// Why it failed (the last time).

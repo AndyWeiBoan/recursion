@@ -629,7 +629,10 @@ impl App {
                         Some(("file", x)) => Some(workflows::Check::File { path: x.trim().to_string() }),
                         _ => None,
                     }).collect()).unwrap_or_default();
-                    Ok(workflows::Spec { text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None, gate: v["human_passes"].as_bool().unwrap_or(false), timeout_m: None })
+                    // Knowledge items by name or id; an unknown one is said, not dropped quietly.
+                    let all = knowledge::items();
+                    let knowledge = v["knowledge"].as_array().map(|a| a.iter().filter_map(|k| k.as_str()).map(|k| all.iter().find(|i| i.id == k.trim() || i.name.eq_ignore_ascii_case(k.trim())).map(|i| i.id.clone()).ok_or_else(|| format!("No Knowledge item {k}: see knowledge_search."))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
+                    Ok(workflows::Spec { knowledge, text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None, gate: v["human_passes"].as_bool().unwrap_or(false), timeout_m: None })
                 };
                 let steps = args["steps"].as_array().ok_or("Give `steps`: each a task, or a list of tasks to run alongside.")?.iter().map(|s| match s.as_array() { Some(a) => a.iter().map(spec).collect::<Result<Vec<_>, _>>(), None => spec(s).map(|t| vec![t]) }).collect::<Result<Vec<_>, _>>()?;
                 let w = workflows::draft(&cwd, args["workflow"].as_str(), args["name"].as_str().unwrap_or(""), args["note"].as_str().unwrap_or(""), steps, alias, &why, panel)?;
