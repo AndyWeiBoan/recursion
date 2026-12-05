@@ -110,6 +110,10 @@ function TodoCard({ panel, list, item }: Open) {
   const card = useRef<HTMLDivElement>(null);
   const close = () => openTodoCard(null);
 
+  // Opened from Home's 任務, its chat may not be loaded in this window: ask for it.
+  useEffect(() => {
+    if (!ws) send({ t: "ws_attach", panel });
+  }, [panel]);
   // Browser panels are drawn above the page: hide them while the card is up.
   useEffect(() => overlay(), []);
   // The task went away (deleted here or by someone else).
