@@ -497,6 +497,9 @@ function WorkflowRuns({ panel, w, runs, row }: { panel: string; w: Workflow; run
   const [past, setPast] = useState(false);
   const going = runs.filter((l) => !finished(l));
   const over = runs.filter(finished);
+  // The version on now is counted on its row; every version's runs are apart in 歷次執行.
+  const now = runs.filter((l) => l.from?.version === w.version);
+  const versions = [...new Set(over.map((l) => l.from?.version ?? 0))].sort((a, b) => b - a);
   return (
     <div className="wf-group">
       <div className="wf-row">
@@ -504,6 +507,7 @@ function WorkflowRuns({ panel, w, runs, row }: { panel: string; w: Workflow; run
           {w.name}
         </button>
         {w.draft ? <span className="task-tag">{tr("wf.draft")}</span> : <span className="dim">v{w.version}</span>}
+        {w.version > 0 && runs.length > 0 && <span className="dim wf-tally">{now.length ? tally(now) : tr("wf.notRunYet")}</span>}
         <span className="wf-sp" />
         <button className="icon-btn" onClick={() => openWorkflow({ panel, id: w.id })} title={tr(w.draft ? "wf.openDraft" : "wf.edit")} aria-label={tr(w.draft ? "wf.openDraft" : "wf.edit")}>
           <Icon name="edit" size={13} />
@@ -514,22 +518,28 @@ function WorkflowRuns({ panel, w, runs, row }: { panel: string; w: Workflow; run
           </button>
         )}
       </div>
-      {runs.length > 0 && (
-        <>
-          <RunsBar runs={runs} />
-          <div className="wf-meta">
-            <span className="dim">{tally(runs)}</span>
-            {over.length > 0 && (
-              <button className="link-btn wf-past" onClick={() => setPast((o) => !o)} aria-expanded={past}>
-                <Icon name={past ? "dropdown" : "expand"} size={11} /> {tr("wf.pastRuns", { n: over.length })}
-              </button>
-            )}
-          </div>
-        </>
+      {now.length > 0 && <RunsBar runs={now} />}
+      {over.length > 0 && (
+        <div className="wf-meta">
+          <button className="link-btn wf-past" onClick={() => setPast((o) => !o)} aria-expanded={past}>
+            <Icon name={past ? "dropdown" : "expand"} size={11} /> {tr("wf.pastRuns", { n: over.length })}
+          </button>
+        </div>
       )}
       {going.length > 0 && <ul className="todo-lists wf-runs">{going.map(row)}</ul>}
       <Collapse open={past}>
-        <ul className="todo-lists wf-runs">{over.map(row)}</ul>
+        {versions.map((v) => {
+          const of = over.filter((l) => (l.from?.version ?? 0) === v);
+          return (
+            <div key={v} className="wf-version">
+              <div className="wf-vhead">
+                <b>v{v}</b>
+                <span className="dim">{tally(runs.filter((l) => (l.from?.version ?? 0) === v))}</span>
+              </div>
+              <ul className="todo-lists wf-runs">{of.map(row)}</ul>
+            </div>
+          );
+        })}
       </Collapse>
     </div>
   );

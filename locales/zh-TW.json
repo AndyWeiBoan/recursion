@@ -53,6 +53,7 @@
   "todo.kind.run": "workflow 的一次執行",
   "todo.partPlans": "待辦清單",
   "todo.partDone": "已完成",
+  "wf.notRunYet": "這一版還沒跑過",
   "wf.run.ok": "成功 {n}",
   "wf.run.failed": "失敗 {n}",
   "wf.run.going": "進行中 {n}",
