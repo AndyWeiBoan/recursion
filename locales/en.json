@@ -1,4 +1,5 @@
 {
+  "auto.heldTag": "Everything paused",
   "auto.why.allOff": "Everything is paused: Resume in Home › Automation",
   "auto.heldAll": "⚙ \"{plan}\" wakes nobody: everything is paused (Resume in Home › Automation)",
   "au.flow": "Make a workflow → Run… in a chat → it goes step by step there by itself → whatever needs you shows at the top of this page.",

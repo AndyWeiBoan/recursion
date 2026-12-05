@@ -756,6 +756,9 @@ pub struct Auto {
     /// How many tasks were through when it last looked: more now is progress.
     #[serde(default)]
     pub done_seen: usize,
+    /// Held by the human's switch for everything (Home's 自動化), not by anything of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
     pub started: u64,
 }
 

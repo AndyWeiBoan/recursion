@@ -1,4 +1,5 @@
 {
+  "auto.heldTag": "總開關暫停中",
   "auto.why.allOff": "總開關暫停中：到 Home › 自動化 按「恢復」",
   "auto.heldAll": "⚙ 「{plan}」不會叫醒 agent：總開關暫停中（Home › 自動化 按「恢復」）",
   "au.flow": "建一個 workflow → 按「執行…」選一個聊天 → 它在那個聊天裡自己一步一步做 → 需要你決定的事會出現在這頁最上面。",
