@@ -23,6 +23,7 @@ mod polls;
 mod rewind;
 mod threads;
 mod plans;
+mod auto;
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;
@@ -285,6 +286,9 @@ pub struct Hub {
     mcp_lookup: std::sync::OnceLock<Box<dyn Fn(&str) -> Vec<String> + Send + Sync>>,
     /// A chat → what its agents are told about its project (guides.rs `brief`), set by the app.
     project_lookup: std::sync::OnceLock<Box<dyn Fn(&str) -> Option<Project> + Send + Sync>>,
+    /// Chats whose running plans should be looked at (agents/auto.rs), and the bell for it.
+    kicked: Mutex<HashSet<String>>,
+    kick_notify: tokio::sync::Notify,
 }
 
 fn mid() -> String {
@@ -315,6 +319,8 @@ impl Hub {
             mcps: crate::mcp::Mcps::load(),
             mcp_lookup: Default::default(),
             project_lookup: Default::default(),
+            kicked: Default::default(),
+            kick_notify: tokio::sync::Notify::new(),
         })
     }
 
@@ -1506,6 +1512,9 @@ impl Hub {
             self.share_mentioned_files(&panel, &member, &text, &cwd);
         }
         let again = self.rt(&panel, |r| r.pending.remove(&member));
+        if !again {
+            self.auto_turn_ended(&panel, &member, &cwd);
+        }
         if again {
             self.trigger(&panel, &member, &cwd).await;
         } else {
@@ -1840,6 +1849,8 @@ impl Hub {
                     b @ (Body::Poll { .. } | Body::PollClosed { .. }) => Self::poll_line(b, &ws.polls, &names),
                     // A proposal still waiting says so in its outcome line, not twice.
                     Body::Knowledge { change } if change.outcome || change.state != "pending" => Some(change.for_agent()),
+                    // A plan running by itself woke this member (or reminds it): what it is told.
+                    Body::Run { to: Some(to), brief, .. } if *to == m.id && !brief.is_empty() => Some(format!("[#{} Recursion → @{}]: {brief}", x.seq, m.alias)),
                     Body::Doc { doc, title, updated } => Some(format!(
                         "[@{} {} document `{doc}` \"{title}\" — read it with doc_read]",
                         names.get(&x.from).cloned().unwrap_or_else(|| "agent".into()),
