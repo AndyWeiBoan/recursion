@@ -38,7 +38,7 @@ jobs:
       matrix:
         include:
           - name: macos-arm64
-            runner: macos-14
+            runner: macos-15
             bundles: app,dmg
           - name: linux-arm64
             # The oldest supported Ubuntu: the packages need its glibc or newer.
