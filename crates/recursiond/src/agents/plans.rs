@@ -511,9 +511,19 @@ impl Hub {
     }
 
     /// The plans as agents read them: where each one is, and each task's state.
+    /// The chat's plans as the agents read them, each by its id (JSON: `[[id, text], …]`), so a
+    /// member is told only the ones that changed. A plan all through is one line.
     pub(super) fn todo_text(&self, panel: &str) -> String {
         let lists = self.with_ws(panel, |ws| ws.todo_lists.clone());
-        lists.iter().map(|l| self.list_text(panel, l, false)).collect::<Vec<_>>().join("\n")
+        let each: Vec<(String, String)> = lists
+            .iter()
+            .map(|l| {
+                let done = !l.items.is_empty() && l.auto.is_none() && l.items.iter().all(|t| through(t) || t.archived);
+                let text = if done { format!("Plan #{} \"{}\": done, every task through (task_read reads it).", l.num, l.name) } else { self.list_text(panel, l, false) };
+                (l.id.clone(), text)
+            })
+            .collect();
+        if each.is_empty() { String::new() } else { serde_json::to_string(&each).unwrap_or_default() }
     }
 
     fn who(&self, panel: &str, m: &str) -> String {

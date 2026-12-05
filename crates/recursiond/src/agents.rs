@@ -1945,14 +1945,28 @@ impl Hub {
         let todos = self.todo_text(panel);
         let tseen = self.rt(panel, |r| r.todos_seen.get(&m.id).cloned());
         if tseen.as_ref() != Some(&todos) && !(todos.is_empty() && tseen.is_none()) {
-            if todos.is_empty() {
+            let now: Vec<(String, String)> = serde_json::from_str(&todos).unwrap_or_default();
+            let before: Option<Vec<(String, String)>> = tseen.as_deref().filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(s).ok());
+            if now.is_empty() {
                 text.push_str("[Recursion] This chat has no plans now.\n");
+            } else if let Some(before) = before {
+                // Told them before: only what changed since, not every plan again.
+                let changed: Vec<&str> = now.iter().filter(|(id, t)| !before.iter().any(|(b, bt)| b == id && bt == t)).map(|(_, t)| t.as_str()).collect();
+                let gone = before.iter().filter(|(b, _)| !now.iter().any(|(id, _)| id == b)).count();
+                text.push_str("[Recursion] Plans changed since you last read them (the others are as they were; task_read reads any of them in full):\n");
+                if !changed.is_empty() {
+                    text.push_str(&format!("{}\n", changed.join("\n")));
+                }
+                if gone > 0 {
+                    text.push_str(&format!("{gone} plan(s) were removed.\n"));
+                }
             } else {
                 text.push_str(&format!(
                     "[Recursion] This chat's plans: steps run one after another, the tasks of a step alongside; a step starts once the one before it is \
 through (its don't-wait tasks aren't waited for). Before working on a task, take it with task_claim (it fails if someone has it or its step \
 hasn't started); finish with task_done saying what came of it, or task_fail saying why (a failure stops the plan until it's redone or let go \
-with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you.\n{todos}\n"
+with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you.\n{}\n",
+                    now.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n")
                 ));
             }
             self.rt(panel, |r| r.todos_seen.insert(m.id.clone(), todos.clone()));
