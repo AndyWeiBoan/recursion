@@ -174,6 +174,18 @@ function TodoCard({ panel, list, item }: Open) {
         </span>
         {editing === null ? (
           <>
+            {/* Ending a task from its card: a todo list's (not while an agent is on it), or a workflow task you took. */}
+            {(() => {
+              const mine = todo.state === "doing" && todo.worker === "you";
+              const can = l.kind === "workflow" ? mine : !todo.archived && (todo.state === "todo" || todo.state === "done" || mine);
+              if (!can) return null;
+              const done = todo.state !== "done";
+              return (
+                <button onClick={() => send({ t: "todo_tick", panel, list, ids: [item], done })} title={tr(done ? "task.tickHint" : "task.untickHint")}>
+                  {tr(done ? "task.markDone" : "task.markUndone")}
+                </button>
+              );
+            })()}
             <button onClick={() => setEditing(parts)} title={tr("todoCard.edit")}>
               {tr("todoCard.edit")}
             </button>

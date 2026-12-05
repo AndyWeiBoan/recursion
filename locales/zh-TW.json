@@ -766,6 +766,7 @@
   "todo.empty": "這份計畫還沒有任務。",
   "todo.addPlaceholder": "新任務，Enter 加到最後",
   "todo.defaultList": "待辦",
+  "todo.fullView": "完整畫面",
   "todo.openPlan": "打開這份計畫（排序、新增、選取、看圖）",
   "todo.peekOpen": "打開這個任務的卡片",
   "todo.search": "搜尋計畫和任務…",

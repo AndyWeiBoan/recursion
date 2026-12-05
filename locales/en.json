@@ -783,6 +783,7 @@
   "todo.empty": "No tasks in this plan yet.",
   "todo.addPlaceholder": "New task, Enter to add at the end",
   "todo.defaultList": "Todo",
+  "todo.fullView": "Full view",
   "todo.openPlan": "Open this plan (order, add, select, graph)",
   "todo.peekOpen": "Open this task's card",
   "todo.search": "Search plans and tasks…",
