@@ -45,7 +45,8 @@ export function AutomationView() {
         <Icon name="workflow" size={18} />
         <h2>{tr("kind.automation")}</h2>
       </header>
-      <p className="dim au-intro">{tr("au.intro")}</p>
+      <p className="dim au-intro">{tr("au.flow")}</p>
+      {(o.off || waiting.length > 0 || active.length > 0) && (
       <div className={`au-switch${o.off ? " off" : ""}`}>
         <span className="au-main">
           <b>{tr(o.off ? "au.switchOff" : "au.switchOn")}</b>
@@ -55,48 +56,23 @@ export function AutomationView() {
           <Icon name={o.off ? "auto" : "stop"} size={12} /> {tr(o.off ? "au.on" : "au.off")}
         </button>
       </div>
-
-      <section className="au-sec">
+      )}
+      {waiting.length > 0 && <section className="au-sec">
         <h3>
           {tr("au.waiting")} {waiting.length > 0 && <span className="au-count">{waiting.length}</span>}
         </h3>
-        {waiting.length === 0 && <p className="dim">{tr("au.noWait")}</p>}
         {waiting.map((w) => (
           <div key={w.task.id} className="au-row">
             <Icon name="ask" size={13} />
             <span className="au-main">
               <b>{w.task.text}</b>
               <span className="dim"> · {w.task.wait}</span>
-              <span className="au-sub">{w.project} › {w.chat || "…"} · {w.plan.name}</span>
+              <span className="au-sub">{w.project} › {w.chat || tr("kind.workspace")} · {w.plan.name}</span>
             </span>
             <button className="task-hold" onClick={() => go(w.panel)}>{tr("au.goChat")}</button>
           </div>
         ))}
-      </section>
-
-      <section className="au-sec">
-        <h3>{tr("au.running")}</h3>
-        {active.length === 0 && <p className="dim">{tr("au.none")}</p>}
-        {active.map((r) => {
-          const done = r.plan.items.filter((t) => t.state === "done").length;
-          return (
-            <div key={r.plan.id} className="au-row">
-              <Icon name={r.plan.auto?.paused ? "stop" : "auto"} size={13} />
-              <span className="au-main">
-                <b>{r.plan.name}</b>
-                <span className="dim"> · {done}/{r.plan.items.length}</span>
-                {r.plan.auto?.paused && <span className="auto-tag off">{tr("au.paused")}{r.plan.auto.why ? ` · ${r.plan.auto.why}` : ""}</span>}
-                {!r.plan.auto?.paused && r.plan.auto?.why && <span className="dim"> · {r.plan.auto.why}</span>}
-                <span className="au-sub">{r.project} › {r.chat || "…"}</span>
-              </span>
-              <button className="auto-btn" onClick={() => send({ t: "plan_auto", panel: r.panel, list: r.plan.id, on: !!r.plan.auto?.paused })}>
-                <Icon name={r.plan.auto?.paused ? "auto" : "stop"} size={12} /> {tr(r.plan.auto?.paused ? "auto.start" : "auto.pause")}
-              </button>
-              <button className="task-hold" onClick={() => go(r.panel)}>{tr("au.goChat")}</button>
-            </div>
-          );
-        })}
-      </section>
+      </section>}
 
       <section className="au-sec">
         <h3>
@@ -131,6 +107,29 @@ export function AutomationView() {
             </div>
           ))}
       </section>
+      {active.length > 0 && <section className="au-sec">
+        <h3>{tr("au.running")}</h3>
+        {active.map((r) => {
+          const done = r.plan.items.filter((t) => t.state === "done").length;
+          return (
+            <div key={r.plan.id} className="au-row">
+              <Icon name={r.plan.auto?.paused ? "stop" : "auto"} size={13} />
+              <span className="au-main">
+                <b>{r.plan.name}</b>
+                <span className="dim"> · {done}/{r.plan.items.length}</span>
+                {r.plan.auto?.paused && <span className="auto-tag off">{tr("au.paused")}{r.plan.auto.why ? ` · ${r.plan.auto.why}` : ""}</span>}
+                {!r.plan.auto?.paused && r.plan.auto?.why && <span className="dim"> · {r.plan.auto.why}</span>}
+                <span className="au-sub">{r.project} › {r.chat || tr("kind.workspace")}</span>
+              </span>
+              <button className="auto-btn" onClick={() => send({ t: "plan_auto", panel: r.panel, list: r.plan.id, on: !!r.plan.auto?.paused })}>
+                <Icon name={r.plan.auto?.paused ? "auto" : "stop"} size={12} /> {tr(r.plan.auto?.paused ? "auto.start" : "auto.pause")}
+              </button>
+              <button className="task-hold" onClick={() => go(r.panel)}>{tr("au.goChat")}</button>
+            </div>
+          );
+        })}
+      </section>}
+
     </div>
   );
 }
@@ -171,7 +170,7 @@ function RunIn({ id, chats, go }: { id: string; chats: { id: string; name: strin
         <span className="wf-menu">
           {chats.map((c) => (
             <button key={c.id} onClick={() => run(c.id)}>
-              {c.project} › {c.name || "…"}
+              {c.project} › {c.name || tr("kind.workspace")}
             </button>
           ))}
         </span>
