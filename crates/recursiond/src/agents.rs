@@ -538,6 +538,7 @@ impl Hub {
             let s = ws.todo_lists[a].items[b].spent.get_or_insert_with(Default::default);
             s.turns += 1;
             s.input += u.input;
+            s.cached += u.cached;
             s.output += u.output;
             s.cost_usd += u.cost_usd.unwrap_or(0.0);
             s.ms += u.ended.zip(u.started).map(|(e, s)| e.saturating_sub(s)).unwrap_or(0);

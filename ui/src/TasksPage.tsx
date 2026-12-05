@@ -823,15 +823,17 @@ function LimitsMenu({ limits }: { limits: AutoLimits }) {
   );
 }
 
-/** What tasks cost, in a few words: Claude's price when there is one, the tokens, the time in
- *  their agents' turns ("$0.04 · 18k tokens · 1m 20s"); "" when nothing was spent on them. */
+/** What tasks cost, in a few words: Claude's price when there is one, the tokens with the cached
+ *  ones (far cheaper) told apart, the time in their agents' turns ("$0.04 · 405k tokens（快取 370k）
+ *  · 1m 20s"); "" when nothing was spent on them. */
 function costWords(items: Task[]) {
-  const s = items.reduce((a, t) => (t.spent ? { usd: a.usd + t.spent.cost_usd, tok: a.tok + t.spent.input + t.spent.output, ms: a.ms + t.spent.ms } : a), { usd: 0, tok: 0, ms: 0 });
+  const s = items.reduce((a, t) => (t.spent ? { usd: a.usd + t.spent.cost_usd, tok: a.tok + t.spent.input + t.spent.output, cached: a.cached + (t.spent.cached ?? 0), ms: a.ms + t.spent.ms } : a), { usd: 0, tok: 0, cached: 0, ms: 0 });
   if (!s.tok && !s.ms) return "";
-  const tok = s.tok >= 1e6 ? `${(s.tok / 1e6).toFixed(1)}M` : s.tok >= 1e3 ? `${Math.round(s.tok / 1e3)}k` : `${s.tok}`;
+  const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`);
+  const tok = tr("tk.tokens", { n: k(s.tok) }) + (s.cached > 0 ? tr("tk.cachedPart", { n: k(s.cached) }) : "");
   const sec = Math.round(s.ms / 1000);
   const time = sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
-  return [s.usd >= 0.005 ? `$${s.usd.toFixed(2)}` : "", tr("tk.tokens", { n: tok }), time].filter(Boolean).join(" · ");
+  return [s.usd >= 0.005 ? `$${s.usd.toFixed(2)}` : "", tok, time].filter(Boolean).join(" · ");
 }
 
 /** What a run's steps made: the files in its folder (asked for again as its tasks change), then

@@ -365,7 +365,10 @@ pub struct Round {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TaskCost {
     pub turns: u32,
+    /// Tokens read, the cached ones (far cheaper) among them.
     pub input: u64,
+    #[serde(default)]
+    pub cached: u64,
     pub output: u64,
     /// Claude's price; Codex (subscription) says none.
     #[serde(default)]
