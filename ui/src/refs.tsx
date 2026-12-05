@@ -149,6 +149,8 @@ export function startRefDrag(e: React.PointerEvent, panel: string, p: Payload, l
       hold();
       window.addEventListener("scroll", hold, true);
     }
+    // The press is a text selection to the browser: it would keep growing as the pointer moves.
+    window.getSelection()?.removeAllRanges();
     ghost.style.translate = `${ev.clientX + 12}px ${ev.clientY + 10}px`;
     mark(box(ev.clientX, ev.clientY));
   };
