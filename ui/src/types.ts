@@ -455,6 +455,8 @@ export interface Task {
   back_to?: number;
   back_max?: number;
   backs?: number;
+  /** What came of it in the rounds before its run was sent back (oldest first). */
+  rounds?: { n: number; result: string; by?: string; at: number; why?: string; files?: string[] }[];
   knowledge?: string[];
   result?: string;
   /** Why it failed. */

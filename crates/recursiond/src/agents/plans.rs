@@ -221,6 +221,7 @@ impl Hub {
                         back_to: n.back_to,
                         back_max: n.back_max,
                         backs: 0,
+                        rounds: vec![],
                         result: String::new(),
                         error: String::new(),
                         ignored: None,
@@ -789,6 +790,26 @@ impl Hub {
                         let first = st.get(to).cloned().unwrap_or_default();
                         let again: Vec<usize> = st[to..=here].iter().flatten().copied().collect();
                         let why = text.clone();
+                        // This round kept before it is done again: each task's result, who did it,
+                        // why it was sent back; its outputs moved to the folder's round-N/.
+                        let n = l.items[i].backs + 1;
+                        let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
+                        for &j in &again {
+                            let u = &mut l.items[j];
+                            let mut files = vec![];
+                            for o in &u.outputs {
+                                let (from, to) = (std::path::Path::new(&dir).join(o), std::path::Path::new(&dir).join(format!("round-{n}")).join(o));
+                                if !dir.is_empty() && from.exists() {
+                                    let _ = std::fs::create_dir_all(to.parent().unwrap_or(&to));
+                                    if std::fs::rename(&from, &to).is_ok() {
+                                        files.push(format!("round-{n}/{o}"));
+                                    }
+                                }
+                            }
+                            let result = if j == i { text.clone() } else { u.result.clone() };
+                            let by = if j == i { Some(member.to_string()) } else { u.done_by.clone() };
+                            u.rounds.push(crate::workspace::Round { n, result, by, at: now_ms(), why: if j == i { String::new() } else { why.clone() }, files });
+                        }
                         for &j in &again {
                             let u = &mut l.items[j];
                             u.state = TaskState::Todo;
@@ -797,7 +818,9 @@ impl Hub {
                             u.ignored = None;
                             u.attempts = u.attempts.max(1);
                             // The step it goes back to hears why; the rest only that it's another go.
-                            u.error = if first.contains(&j) { format!("Sent back by {lb}: {why}") } else { format!("(done again: {lb} sent the run back)") };
+                            // It hears what it made the round before too, to do better than that.
+                            let before = u.rounds.last().map(|r| r.result.trim().to_string()).filter(|r| !r.is_empty()).map(|r| format!("\nWhat came of it that round: {r}")).unwrap_or_default();
+                            u.error = if first.contains(&j) { format!("Sent back by {lb}: {why}{before}") } else { format!("(done again: {lb} sent the run back){before}") };
                         }
                         // Fewer done now: counting rounds without progress starts over, or the run
                         // would pause as stalled while it redoes them.
@@ -983,6 +1006,7 @@ mod tests {
             back_to: None,
             back_max: None,
             backs: 0,
+            rounds: vec![],
             result: String::new(),
             error: String::new(),
             ignored: None,
@@ -1050,6 +1074,9 @@ mod tests {
         let now = st();
         assert!(now.iter().all(|(s, _, _)| *s == Todo), "{now:?}");
         assert!(now[0].1.contains("Sent back by 3: 7/10") && now[1].1.contains("done again") && now[2].2 == 1, "{now:?}");
+        // The round is kept: each task's result then, and why it ended.
+        let kept = hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.rounds.clone()).collect::<Vec<_>>());
+        assert!(kept.iter().all(|r| r.len() == 1 && r[0].n == 1) && kept[0][0].why.contains("ending falls flat") && kept[2][0].why.is_empty() && kept[2][0].result.contains("7/10"), "{kept:?}");
         // Its one go used: next time the human decides.
         hub.with_ws(p, |ws| {
             let r = &mut ws.todo_lists[0].items[2];

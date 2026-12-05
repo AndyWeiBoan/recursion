@@ -343,6 +343,24 @@ pub struct DocVia {
     pub data: String,
 }
 
+/// One round of a task before its run was sent back: what came of it, who did it, and why the
+/// round ended (the sending step's words).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Round {
+    pub n: u32,
+    #[serde(default)]
+    pub result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub at: u64,
+    /// Why it was sent back (on every task of the round); "" for the step that sent it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// Its outputs, as kept in the run's folder for this round (`round-1/report.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
 /// What a task of a plan cost: the turns its agents spent holding it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TaskCost {
@@ -639,6 +657,9 @@ pub struct Task {
     pub back_max: Option<u32>,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub backs: u32,
+    /// What came of it in the rounds before the run was sent back (oldest first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<Round>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub result: String,
     /// Why it failed (the last time).

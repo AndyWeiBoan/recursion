@@ -307,6 +307,29 @@ function TodoCard({ panel, list, item }: Open) {
               </div>
             </section>
           )}
+          {!!todo.rounds?.length && (
+            <section className="tc-sec">
+              <span>{tr("task.rounds")}</span>
+              <div className="tc-rounds">
+                {[...todo.rounds].reverse().map((r) => (
+                  <div key={r.n} className="tc-round">
+                    <div className="tc-round-h">
+                      <b>{tr("task.roundN", { n: r.n })}</b>
+                      {r.by && <span>{who(r.by, ws.members)}</span>}
+                      <span className="dim">{time(r.at)}</span>
+                    </div>
+                    {r.result && <div className="tc-round-body">{r.result}</div>}
+                    {r.why && <div className="tc-round-why">↩ {tr("task.roundWhy", { why: r.why })}</div>}
+                    {r.files?.map((f) => (
+                      <button key={f} className="tc-round-file" onClick={() => l.from?.dir && send({ t: "file_open", panel, path: `${l.from.dir.slice(Math.max(0, l.from.dir.indexOf(".recursion/")))}/${f}` })}>
+                        📄 {f}
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
           {!!todo.log?.length && (
             <section className="tc-sec">
               <span>{tr("task.log")}</span>
