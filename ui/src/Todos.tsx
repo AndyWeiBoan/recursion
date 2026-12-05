@@ -10,7 +10,7 @@ import { send, useWorkspace } from "./client";
 import { openTodoCard } from "./TodoCard";
 import { CardRun } from "./Workflows";
 import { ChatTasks, openTasks } from "./TasksPage";
-import { stepsOf } from "./workflows";
+import { stepsOf } from "./workflowStore";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
 import { t as tr } from "./i18n";
 import type { Member, PlanKind, Task, Plan } from "./types";

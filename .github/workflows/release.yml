@@ -52,6 +52,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
+      # macOS doesn't tell knowledge.ts from Knowledge.tsx: an import of one gets the other.
+      - name: No two UI modules differing only in case
+        shell: bash
+        run: |
+          dup=$(git ls-files 'ui/src/*.ts' 'ui/src/*.tsx' | tr '[:upper:]' '[:lower:]' | sed -E 's/\.tsx?$//' | sort | uniq -d)
+          [ -z "$dup" ] || { echo "files differing only in case: $dup"; exit 1; }
       - name: System libraries
         if: startsWith(matrix.runner, 'ubuntu')
         run: |

@@ -10,7 +10,7 @@ import { send, toast, useSnapshot } from "./client";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { ItemView, when } from "./Knowledge";
-import { bodyLabel, groupsOf, KIND_ICON, KINDS, kindName, matches, openInHome, rowsOf, seenBy, useHistory, useKnowledge, within, type KData, type KRow } from "./knowledge";
+import { bodyLabel, groupsOf, KIND_ICON, KINDS, kindName, matches, openInHome, rowsOf, seenBy, useHistory, useKnowledge, within, type KData, type KRow } from "./knowledgeStore";
 import { openForeignRecap, openRecap } from "./recaps";
 import { RecapPane, RecapViewer } from "./RecapViews";
 import { chatsOf, type Member, type Workspace } from "./types";

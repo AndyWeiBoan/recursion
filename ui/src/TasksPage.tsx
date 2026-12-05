@@ -14,7 +14,7 @@ import { WhoPicker, whoAssign, whoValue, WorkflowForm } from "./Workflows";
 import { openTodoCard } from "./TodoCard";
 import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
 import { copyText } from "./clipboard";
-import { openWorkflow, stepsOf, useRoles, useWorkflows, type Role, type Spec, type Trigger, type When, type Workflow } from "./workflows";
+import { openWorkflow, stepsOf, useRoles, useWorkflows, type Role, type Spec, type Trigger, type When, type Workflow } from "./workflowStore";
 import { whoWords } from "./Workflows";
 import { RoleCard, TEMPLATES, blankRole, type RoleAt } from "./Roles";
 import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph, Who as WhoMark } from "./Todos";

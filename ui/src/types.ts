@@ -199,12 +199,12 @@ export type Cmd =
   | { t: "recap_index"; panel: string }
   | { t: "recap_messages"; panel: string; id: number }
   | { t: "knowledge_list" }
-  | { t: "knowledge_save"; item: import("./knowledge").KItem; secrets?: Record<string, string> }
+  | { t: "knowledge_save"; item: import("./knowledgeStore").KItem; secrets?: Record<string, string> }
   | { t: "knowledge_restore"; ids: string[] }
   | { t: "knowledge_purge"; ids: string[] }
   | { t: "knowledge_secret"; id: string; key: string }
-  | { t: "knowledge_rules"; rules: import("./knowledge").KRules }
-  | { t: "knowledge_decide"; panel: string; msg: string; approve: boolean; item?: import("./knowledge").KItem; secrets?: Record<string, string> }
+  | { t: "knowledge_rules"; rules: import("./knowledgeStore").KRules }
+  | { t: "knowledge_decide"; panel: string; msg: string; approve: boolean; item?: import("./knowledgeStore").KItem; secrets?: Record<string, string> }
   | { t: "knowledge_move"; ids: string[]; group: string }
   | { t: "knowledge_archive"; ids: string[]; archived: boolean }
   | { t: "knowledge_delete"; ids: string[] }
@@ -249,13 +249,13 @@ export type Cmd =
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }
   | { t: "auto_off"; off: boolean }
-  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflows").Spec[][]; timeout_m?: number }
-  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflows").Spec[][]; timeout_m?: number } }
-  | { t: "trigger_set"; panel: string; id: string; trigger: import("./workflows").Trigger }
+  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number }
+  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number } }
+  | { t: "trigger_set"; panel: string; id: string; trigger: import("./workflowStore").Trigger }
   | { t: "trigger_delete"; panel: string; id: string; trigger: string }
   | { t: "trigger_run_now"; panel: string; id: string; trigger: string }
   | { t: "plan_gate"; panel: string; list: string; id: string; pass: boolean; note?: string }
-  | { t: "plan_task_assign"; panel: string; list: string; id: string; assign: import("./workflows").Assign }
+  | { t: "plan_task_assign"; panel: string; list: string; id: string; assign: import("./workflowStore").Assign }
   | { t: "workflow_discard"; panel: string; id: string }
   | { t: "workflow_delete"; panel: string; id: string }
   | { t: "workflow_pin"; panel: string; id: string; on: boolean }
@@ -414,7 +414,7 @@ export type Msg = { id: string; ts: number; from: string; seq: number; to?: stri
   | { kind: "doc"; doc: string; title: string; updated: boolean }
   | { kind: "poll"; poll: string }
   | { kind: "poll_closed"; poll: string }
-  | { kind: "knowledge"; change: import("./knowledge").KChange }
+  | { kind: "knowledge"; change: import("./knowledgeStore").KChange }
 );
 
 export interface Vote {
