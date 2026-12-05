@@ -2539,7 +2539,7 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-grip:hover { color: var(--fg); background: var(--hover); }
 .tk-tr:hover .tk-grip, .tk-spec:hover .tk-grip, .tk-rh:hover .tk-grip, .tk-rt:hover .tk-grip, .tk-grip:focus-visible { opacity: 1; }
 .tk-num, .tk-numcell, .tk-mark { display: inline-flex; align-items: center; gap: 2px; }
-.tk-spec { grid-template-columns: 44px minmax(0, 1fr) 150px auto 26px; user-select: text; -webkit-user-select: text; }
+.tk-spec { user-select: text; -webkit-user-select: text; }
 .tk-chat .tk-spec { grid-template-columns: 40px minmax(0, 1fr) 84px 26px; }
 .tk-rt { grid-template-columns: 30px minmax(0, 1fr) 110px 26px; }
 .tk-chat .tk-rt { grid-template-columns: 30px minmax(0, 1fr) 84px 26px; }
@@ -2555,12 +2555,12 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-redo { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 6px; font-size: 11.5px; color: var(--dim); opacity: 0; }
 .tk-redo:hover { background: var(--hover); color: var(--fg); }
 .tk-spec:hover .tk-redo, .tk-rt:hover .tk-redo, .tk-redo:focus-visible { opacity: 1; }
-.tk-spec { grid-template-columns: 44px minmax(0, 1fr) 170px auto 26px; }
+.tk-spec { grid-template-columns: 44px minmax(0, 1fr) 170px 120px 26px; }
 .tk-rt { grid-template-columns: 30px minmax(0, 1fr) 150px 26px; }
 .tk-chat .tk-rt { grid-template-columns: 30px minmax(0, 1fr) 110px 26px; }
 .tk-chat .tk-spec { grid-template-columns: 40px minmax(0, 1fr) 110px 26px; }
 /* A step's redo shows in the drawer too; a failed one's always, a done one's on hover. */
-.tk-chat .tk-spec { grid-template-columns: 40px minmax(0, 1fr) 110px auto 26px; }
+.tk-chat .tk-spec { grid-template-columns: 40px minmax(0, 1fr) 110px 64px 26px; }
 .tk-redo.failed { opacity: 1; color: var(--err); }
 /* A step or a run's task opens its card on click (as a todo's does). */
 .tk-spec, .tk-rt { cursor: pointer; }
