@@ -1823,5 +1823,6 @@
   "trig.every.h": "每隔 {n} 小時",
   "trig.unit.s": "秒",
   "trig.unit.m": "分鐘",
-  "trig.unit.h": "小時"
+  "trig.unit.h": "小時",
+  "acct.ownLogin": "Recursion 自己的登入"
 }
