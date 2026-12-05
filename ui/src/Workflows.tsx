@@ -8,6 +8,7 @@ import { Icon } from "./icons";
 import type { Member } from "./types";
 import { openTasks } from "./TasksPage";
 import { useKnowledge } from "./knowledge";
+import { useDismiss } from "./dismiss";
 import { openWorkflow, useEditing, useRoles, useWorkflows, type Check, type Place, type Role, type Spec, type Workflow } from "./workflows";
 
 /** On a task (a card): run a workflow for it; the card shows the run while it goes. */
@@ -370,12 +371,13 @@ function FitBox({ children }: { children: React.ReactNode }) {
 function KnowledgePick({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
   const k = useKnowledge();
   const [open, setOpen] = useState(false);
+  const ref = useDismiss<HTMLSpanElement>(open, () => setOpen(false));
   const [q, setQ] = useState("");
   const items = k?.items ?? [];
   const words = q.trim().toLowerCase();
   const shown = items.filter((i) => !words || i.name.toLowerCase().includes(words) || i.group.toLowerCase().includes(words));
   return (
-    <span className="wf-know">
+    <span className="wf-know" ref={ref}>
       <span className="wf-know-chips">
         {value.map((id) => (
           <span key={id} className="wf-know-chip">
@@ -460,6 +462,7 @@ export function WhoPicker({ value, onPick, members, roles, children, title }: { 
               value={q}
               placeholder={tr("role.findWho")}
               onChange={(e) => (setQ(e.target.value), setHi(0))}
+              onBlur={(e) => e.relatedTarget && !e.currentTarget.parentElement?.contains(e.relatedTarget as Node) && setAt(null)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") (e.stopPropagation(), setAt(null), btn.current?.focus());
                 else if (e.key === "ArrowDown") (e.preventDefault(), setHi((h) => Math.min(opts.length - 1, h + 1)));
