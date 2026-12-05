@@ -147,7 +147,7 @@ export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; hom
   const shared = isNew ? !!places?.find((p) => p.panel === place)?.shared : r.scope === "shared";
   const save = () => {
     if (!r.name.trim()) return;
-    if (edited || isNew) send({ t: "role_save", panel: isNew ? place : x.panel, role: r, scope: shared ? "shared" : "project" });
+    if (edited || isNew) send({ t: "role_save", panel: isNew ? place : x.panel, role: r, scope: isNew ? (shared ? "shared" : "project") : r.scope });
     // Who holds it: each agent whose holding changed, with its other roles as they are.
     for (const c of x.chats)
       for (const m of c.members) {
@@ -259,7 +259,10 @@ export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; hom
                   ))}
                 </select>
               ) : (
-                <span className="dim">{tr(`role.scope.${r.scope}`)}</span>
+                <>
+                  {seg(r.scope, ["project", "shared"] as Role["scope"][], (v) => tr(`role.scope.${v}`), (v) => set({ scope: v }))}
+                  <p className="rl-hint">{tr("role.scopeHint")}</p>
+                </>
               )}
             </div>
             {!isNew && (

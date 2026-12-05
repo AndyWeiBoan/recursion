@@ -75,9 +75,13 @@ send({ t: "auto_overview" });
 const ov = await until((m) => m.t === "auto_overview");
 check(ov?.projects.some((x) => x.roles?.some((r) => r.id === saved.id)), "Home's 任務 has it");
 
+// Shared from now on: moved out of the project's folder into every project's.
+send({ t: "role_save", panel, role: { ...ov.projects.flatMap((x) => x.roles ?? []).find((r) => r.id === saved.id) }, scope: "shared" });
+await sleep(400);
+check(!existsSync(join(proj, ".recursion", "roles", `${saved.id}.json`)) && existsSync(join(home, "roles", `${saved.id}.json`)), "a role made shared moves to every project's");
 send({ t: "role_delete", panel, id: saved.id });
 await sleep(400);
-check(!existsSync(join(proj, ".recursion", "roles", `${saved.id}.json`)), "a role can be deleted");
+check(!existsSync(join(home, "roles", `${saved.id}.json`)), "a role can be deleted");
 ws.close();
 p.kill("SIGTERM");
 await sleep(300);
