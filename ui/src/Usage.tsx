@@ -6,7 +6,7 @@ import { openSettings } from "./Settings";
 import type { Account } from "./types";
 import { Collapse } from "./Collapse";
 import { BrandMark, Icon } from "./icons";
-import { accountLabel, sameLogin } from "./Setup";
+import { sameLogin } from "./Setup";
 
 const KEY = "recursion.usageOpen";
 const WINDOWS: [string, string][] = [
@@ -41,8 +41,10 @@ const hasData = (a: Account) => WINDOWS.some(([k]) => a.usage[k] !== undefined);
 
 export function UsagePanel() {
   const all = useAccounts();
-  // Every account, one block each: limits are per login, not per agent.
-  const shown = [...all].sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "claude" ? -1 : 1));
+  // One block per login: limits are per login, not per agent, and two accounts logged in as the
+  // same one would show the same numbers twice.
+  const shown = [...all].sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "claude" ? -1 : 1)).filter((a, i, list) => !list.slice(0, i).some((b) => sameLogin(a, [b])));
+  const twins = (a: Account) => all.filter((b) => b.id === a.id || sameLogin(a, [b])).length;
   const [open, setOpen] = useState(() => {
     try {
       return localStorage.getItem(KEY) !== "0";
@@ -86,7 +88,7 @@ export function UsagePanel() {
                 {label(a)}
               </span>
               {a.email && a.email !== a.name && <span className="usage-email">{a.email}</span>}
-              {sameLogin(a, all) && <span className="usage-email">{t("acct.sameAs", { name: accountLabel(sameLogin(a, all)!) })}</span>}
+              {twins(a) > 1 && <span className="usage-email">{t("acct.sharedLogin", { n: twins(a) })}</span>}
               {!hasData(a) && <span className="usage-none">{a.logged_in ? t("usage.unavailable") : t("acct.notLoggedIn")}</span>}
               {hasData(a) && a.logged_in && a.expired && <span className="usage-none"><Icon name="key" size={12} /> {t("usage.stale")}</span>}
               {WINDOWS.filter(([k]) => a.usage[k] !== undefined).map(([k, name]) => {

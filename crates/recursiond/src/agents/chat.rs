@@ -163,6 +163,7 @@ pub(super) fn describe(m: &Message, names: &std::collections::HashMap<String, St
         Body::System { text } => format!("#{} [system] {}", m.seq, one(text)),
         Body::Error { text } => format!("#{} {who} [error] {}", m.seq, one(text)),
         Body::Poll { .. } | Body::PollClosed { .. } => format!("#{} [poll]", m.seq),
+        Body::Knowledge { change } => format!("#{} {}", m.seq, change.for_agent()),
         _ => format!("#{} {who} [other]", m.seq),
     }
 }

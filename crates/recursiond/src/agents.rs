@@ -22,8 +22,10 @@ mod models;
 mod polls;
 mod rewind;
 mod threads;
-mod todos;
-pub use todos::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
+mod plans;
+mod auto;
+pub use auto::allow_workflow_checks;
+pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;
 pub use recap::tools as recap_tools;
@@ -285,6 +287,11 @@ pub struct Hub {
     mcp_lookup: std::sync::OnceLock<Box<dyn Fn(&str) -> Vec<String> + Send + Sync>>,
     /// A chat → what its agents are told about its project (guides.rs `brief`), set by the app.
     project_lookup: std::sync::OnceLock<Box<dyn Fn(&str) -> Option<Project> + Send + Sync>>,
+    /// Chats whose running plans should be looked at (agents/auto.rs), and the bell for it.
+    kicked: Mutex<HashSet<String>>,
+    kick_notify: tokio::sync::Notify,
+    /// The human's switch for every plan running by itself: off, nobody new is woken.
+    pub auto_off: std::sync::atomic::AtomicBool,
 }
 
 fn mid() -> String {
@@ -315,6 +322,9 @@ impl Hub {
             mcps: crate::mcp::Mcps::load(),
             mcp_lookup: Default::default(),
             project_lookup: Default::default(),
+            kicked: Default::default(),
+            kick_notify: tokio::sync::Notify::new(),
+            auto_off: Default::default(),
         })
     }
 
@@ -609,6 +619,29 @@ impl Hub {
 
     pub fn artifact(&self, panel: &str, id: &str) -> Option<crate::workspace::Artifact> {
         self.with_ws(panel, |ws| ws.artifacts.iter().find(|a| a.id == id).cloned())
+    }
+
+    /// An agent's change to Knowledge in the chat: its card (or line). The message's id.
+    pub fn post_knowledge(&self, panel: &str, member: &str, change: crate::knowledge::Change) -> String {
+        self.push_msg(panel, msg(member, Body::Knowledge { change }, false)).id
+    }
+
+    /// The change a message shows, if it shows one.
+    pub fn knowledge_change(&self, panel: &str, id: &str) -> Option<crate::knowledge::Change> {
+        self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.id == id).and_then(|m| match &m.body {
+            Body::Knowledge { change } => Some(change.clone()),
+            _ => None,
+        }))
+    }
+
+    /// The human decided on a proposal: the card says how, and a line tells the agents.
+    pub fn knowledge_decided(&self, panel: &str, id: &str, change: crate::knowledge::Change) {
+        self.update_msg(panel, id, |m| m.body = Body::Knowledge { change: change.clone() });
+        if let Some(from) = self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.id == id).map(|m| m.from.clone())) {
+            self.auto_decided(panel, &from);
+        }
+        let line = crate::knowledge::Change { outcome: true, proposed: None, ..change };
+        self.push_msg(panel, msg("system", Body::Knowledge { change: line }, false));
     }
 
     pub fn post_doc(&self, panel: &str, member: &str, doc: &crate::model::Doc, updated: bool) {
@@ -1486,6 +1519,9 @@ impl Hub {
             self.share_mentioned_files(&panel, &member, &text, &cwd);
         }
         let again = self.rt(&panel, |r| r.pending.remove(&member));
+        if !again {
+            self.auto_turn_ended(&panel, &member, &cwd);
+        }
         if again {
             self.trigger(&panel, &member, &cwd).await;
         } else {
@@ -1625,6 +1661,7 @@ impl Hub {
                 }
             });
             self.update_member(&p.panel, &p.member, |m| m.status = MemberStatus::Thinking);
+        self.auto_member_asks(&p.panel, &p.member, None);
             return Ok(());
         }
         let (state, response) = match decision {
@@ -1642,6 +1679,7 @@ impl Hub {
             }
         });
         self.update_member(&p.panel, &p.member, |m| m.status = MemberStatus::Thinking);
+        self.auto_member_asks(&p.panel, &p.member, None);
         Ok(())
     }
 
@@ -1818,6 +1856,10 @@ impl Hub {
                     )),
                     Body::Text { text } => Some(format!("[#{} @{}{}]: {}", x.seq, names.get(&x.from).cloned().unwrap_or_else(|| "agent".into()), re(x), text)),
                     b @ (Body::Poll { .. } | Body::PollClosed { .. }) => Self::poll_line(b, &ws.polls, &names),
+                    // A proposal still waiting says so in its outcome line, not twice.
+                    Body::Knowledge { change } if change.outcome || change.state != "pending" => Some(change.for_agent()),
+                    // A plan running by itself woke this member (or reminds it): what it is told.
+                    Body::Run { woke: Some(to), brief, .. } if *to == m.id && !brief.is_empty() => Some(format!("[#{} Recursion → @{}]: {brief}", x.seq, m.alias)),
                     Body::Doc { doc, title, updated } => Some(format!(
                         "[@{} {} document `{doc}` \"{title}\" — read it with doc_read]",
                         names.get(&x.from).cloned().unwrap_or_else(|| "agent".into()),
@@ -1903,14 +1945,28 @@ impl Hub {
         let todos = self.todo_text(panel);
         let tseen = self.rt(panel, |r| r.todos_seen.get(&m.id).cloned());
         if tseen.as_ref() != Some(&todos) && !(todos.is_empty() && tseen.is_none()) {
-            if todos.is_empty() {
+            let now: Vec<(String, String)> = serde_json::from_str(&todos).unwrap_or_default();
+            let before: Option<Vec<(String, String)>> = tseen.as_deref().filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(s).ok());
+            if now.is_empty() {
                 text.push_str("[Recursion] This chat has no plans now.\n");
+            } else if let Some(before) = before {
+                // Told them before: only what changed since, not every plan again.
+                let changed: Vec<&str> = now.iter().filter(|(id, t)| !before.iter().any(|(b, bt)| b == id && bt == t)).map(|(_, t)| t.as_str()).collect();
+                let gone = before.iter().filter(|(b, _)| !now.iter().any(|(id, _)| id == b)).count();
+                text.push_str("[Recursion] Plans changed since you last read them (the others are as they were; task_read reads any of them in full):\n");
+                if !changed.is_empty() {
+                    text.push_str(&format!("{}\n", changed.join("\n")));
+                }
+                if gone > 0 {
+                    text.push_str(&format!("{gone} plan(s) were removed.\n"));
+                }
             } else {
                 text.push_str(&format!(
                     "[Recursion] This chat's plans: steps run one after another, the tasks of a step alongside; a step starts once the one before it is \
 through (its don't-wait tasks aren't waited for). Before working on a task, take it with task_claim (it fails if someone has it or its step \
 hasn't started); finish with task_done saying what came of it, or task_fail saying why (a failure stops the plan until it's redone or let go \
-with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you.\n{todos}\n"
+with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you.\n{}\n",
+                    now.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n")
                 ));
             }
             self.rt(panel, |r| r.todos_seen.insert(m.id.clone(), todos.clone()));
@@ -2383,6 +2439,7 @@ impl ClaudeReader {
                     let tool = req["display_name"].as_str().or(req["tool_name"].as_str()).unwrap_or("tool").to_string();
                     let (summary, detail) = summarize_tool(req["tool_name"].as_str().unwrap_or(""), &req["input"], &self.cwd);
                     let waiting = if summary.is_empty() { tool.clone() } else { summary.clone() };
+                    hub.auto_member_asks(&panel, &member, Some(&waiting));
                     let msg_id = self.new_msg(Body::Permission { request_id: request_id.clone(), tool, summary, detail, state: PermState::Pending }, false);
                     hub.perms.lock().unwrap().insert(request_id, PendingPerm { panel: panel.clone(), member: member.clone(), msg_id, input: req["input"].clone(), suggestions: req["permission_suggestions"].clone(), codex_request: None });
                     hub.update_member(&panel, &member, |m| {

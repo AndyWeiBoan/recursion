@@ -1,0 +1,86 @@
+// Workflows (workflows.rs): ways of working kept to run again, per project (and shared ones).
+// Asked for per chat (its project's), again whenever any changes.
+import { useEffect, useSyncExternalStore } from "react";
+import { send } from "./client";
+import type { Task } from "./types";
+
+export type Assign = "anyone" | { member: string } | { role: string };
+export type Rel = "any" | "same" | "other";
+export type Check = { kind: "cmd"; cmd: string; timeout_s?: number } | { kind: "file"; path: string };
+export type Spec = { text: string; goal?: string; how?: string; refs?: string; detach?: boolean; assign?: Assign; rel?: Rel; checks?: Check[]; retries?: number };
+export type Draft = { name: string; note: string; steps: Spec[][]; by: string; why: string; at: number; chat: string };
+export type Workflow = {
+  id: string;
+  name: string;
+  note: string;
+  version: number;
+  steps: Spec[][];
+  draft?: Draft;
+  history: { version: number; by: string; at: number; note: string }[];
+  chats: string[];
+  created: number;
+  updated: number;
+  scope: "project" | "shared";
+};
+
+const lists = new Map<string, Workflow[]>();
+const subs = new Set<() => void>();
+const changed = () => subs.forEach((f) => f());
+const watching = new Map<string, number>();
+
+export function onWorkflowEvent(m: { t: string; panel?: string; list?: Workflow[] }) {
+  if (m.t === "workflows" && m.panel) {
+    lists.set(m.panel, m.list ?? []);
+    changed();
+  } else if (m.t === "workflows_changed") {
+    for (const p of watching.keys()) send({ t: "workflow_list", panel: p });
+  }
+}
+
+/** The workflows a chat's project can run; undefined while they load. */
+export function useWorkflows(panel: string): Workflow[] | undefined {
+  useEffect(() => {
+    watching.set(panel, (watching.get(panel) ?? 0) + 1);
+    send({ t: "workflow_list", panel });
+    return () => {
+      const n = (watching.get(panel) ?? 1) - 1;
+      if (n) watching.set(panel, n);
+      else watching.delete(panel);
+    };
+  }, [panel]);
+  return useSyncExternalStore(
+    (f) => (subs.add(f), () => subs.delete(f)),
+    () => lists.get(panel),
+  );
+}
+
+/** The editor open over a chat: a workflow by id, or a new one (from a plan's tasks, maybe). */
+/** `places`: a new one from Home, where it may go (shared by every project, or one project's): picked in the editor. */
+export type Place = { panel: string; label: string; shared: boolean };
+export type Editing = { panel: string; id?: string; seed?: { name: string; steps: Spec[][] }; places?: Place[] };
+let editing: Editing | null = null;
+const editSubs = new Set<() => void>();
+export function openWorkflow(e: Editing | null) {
+  editing = e;
+  editSubs.forEach((f) => f());
+}
+export function useEditing() {
+  return useSyncExternalStore(
+    (f) => (editSubs.add(f), () => editSubs.delete(f)),
+    () => editing,
+  );
+}
+
+/** A plan's tasks as a workflow's steps: whoever did each is its doer (the human changes it to
+ *  anyone in the editor), the words left as they are ({卡片} is the human's to put in). */
+export function stepsOf(items: Task[], steps: number[][]): Spec[][] {
+  return steps.map((s) =>
+    s.map((i) => {
+      const t = items[i];
+      // Who did it in the plan stays its doer; the human changes it to anyone if it shouldn't.
+      const did = t.done_by ?? t.worker;
+      const assign: Assign = t.assign && t.assign !== "anyone" ? t.assign : did && did !== "you" ? { member: did } : "anyone";
+      return { text: t.text, goal: t.goal || undefined, how: t.note || undefined, refs: t.refs || undefined, detach: t.detach || undefined, assign, rel: t.rel ?? "any" };
+    }),
+  );
+}

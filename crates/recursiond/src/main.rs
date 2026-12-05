@@ -13,6 +13,7 @@ mod guides;
 mod library;
 mod i18n;
 mod knowledge;
+mod workflows;
 mod mcp;
 mod model;
 mod pty;
@@ -140,6 +141,15 @@ fn title_from(text: &str) -> String {
     out
 }
 
+/// The human's edit of a draft, published as it is now.
+#[derive(Deserialize, Debug)]
+struct WorkflowEdit {
+    name: String,
+    #[serde(default)]
+    note: String,
+    steps: Vec<Vec<workflows::Spec>>,
+}
+
 /// Messages from a UI client.
 #[derive(Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -253,12 +263,22 @@ enum In {
     /// Knowledge (knowledge.rs): every item and recap, the groups each project sees, what chats reference.
     KnowledgeList,
     /// Save an item (new without an id).
-    KnowledgeSave { item: knowledge::Item },
+    KnowledgeSave { item: knowledge::Item, #[serde(default)] secrets: std::collections::BTreeMap<String, String> },
     /// Move items and recaps into a group ("" is none): a new name makes the group.
     KnowledgeMove { ids: Vec<String>, group: String },
     KnowledgeArchive { ids: Vec<String>, archived: bool },
-    /// Delete items and recaps for good.
+    /// Items to the trash; recaps deleted for good.
     KnowledgeDelete { ids: Vec<String> },
+    /// Items out of the trash.
+    KnowledgeRestore { ids: Vec<String> },
+    /// Items in the trash deleted for good.
+    KnowledgePurge { ids: Vec<String> },
+    /// A secret kept in the keyring, for the human to see or copy (never to agents).
+    KnowledgeSecret { id: String, key: String },
+    /// What agents may do without asking.
+    KnowledgeRules { rules: knowledge::Rules },
+    /// The human's yes (perhaps with the item changed first) or no to an agent's proposal in `panel`'s message `msg`.
+    KnowledgeDecide { panel: String, msg: String, approve: bool, #[serde(default)] item: Option<knowledge::Item>, #[serde(default)] secrets: std::collections::BTreeMap<String, String> },
     /// Mark a data source or connection as checked just now.
     KnowledgeVerify { id: String },
     /// The groups a project's agents see.
@@ -321,6 +341,31 @@ enum In {
     /// Into a todo list's 完成區, or out of it to `index`.
     TodoArchive { panel: String, list: String, ids: Vec<String>, put: bool, #[serde(default)] index: Option<usize> },
     TodoHold { panel: String, list: String, id: String, on: bool },
+    /// A plan runs by itself (Recursion hands its tasks out and wakes the agents), or pauses.
+    PlanAuto { panel: String, list: String, on: bool },
+    /// A task waiting for the human is handed out again.
+    PlanTaskResume { panel: String, list: String, id: String },
+    /// One task of a run done again (see `plan_task_redo`).
+    PlanTaskRedo { panel: String, list: String, id: String },
+    /// The human allows a task's check commands in this project; the checks run.
+    PlanCheckAllow { panel: String, list: String, id: String },
+    /// Home's 自動化: every project's workflows, the plans running (or waiting) in the chats open,
+    /// and the switch. Answers `auto_overview`.
+    AutoOverview,
+    /// The switch for every plan running by itself.
+    AutoOff { off: bool },
+    /// The workflows a chat's project can run (its own, then shared): answers `workflows`.
+    WorkflowList { panel: String },
+    /// The human saves a workflow (new without an id): a new version.
+    WorkflowSave { panel: String, #[serde(default)] id: Option<String>, #[serde(default)] scope: String, name: String, #[serde(default)] note: String, steps: Vec<Vec<workflows::Spec>> },
+    /// The human publishes a draft, as it is or as they edited it.
+    WorkflowPublish { panel: String, id: String, #[serde(default)] edited: Option<WorkflowEdit> },
+    WorkflowDiscard { panel: String, id: String },
+    WorkflowDelete { panel: String, id: String },
+    /// Shown first in this chat's Tasks, or not.
+    WorkflowPin { panel: String, id: String, on: bool },
+    /// Runs a workflow in this chat (for a card, if given): a plan that runs by itself.
+    WorkflowRun { panel: String, id: String, #[serde(default)] card: Option<workspace::CardRef> },
     /// A todo list's task dragged to `index`; a workflow's, before it starts, into a step's group or
     /// as a step of its own.
     TodoMove { panel: String, list: String, id: String, index: usize },
@@ -407,6 +452,7 @@ impl App {
 
     /// Everything Knowledge shows.
     fn knowledge_list(&self) -> serde_json::Value {
+        knowledge::empty_old_trash();
         let names = self.project_names();
         let recaps: Vec<serde_json::Value> = knowledge::recap_projects()
             .into_iter()
@@ -420,7 +466,95 @@ impl App {
             st.sessions.iter().map(|s| serde_json::json!({ "id": s.id, "name": s.name, "home": s.home })).collect()
         };
         let scopes: HashMap<String, Vec<String>> = names.iter().map(|(id, name)| (id.clone(), knowledge::scope(id, name))).collect();
-        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs() })
+        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs(), "rules": knowledge::rules(), "log": knowledge::log_lines(200) })
+    }
+
+    /// The project folder of a chat (Home's for a Home chat), or of a project by its id (Home's
+    /// 自動化 writes a project's workflows without a chat of it).
+    fn cwd_of(&self, panel: &str) -> Result<String, String> {
+        let st = self.state.lock().unwrap();
+        st.session_of_panel(panel).or_else(|| st.sessions.iter().find(|s| s.id == panel)).map(|s| s.cwd.clone()).ok_or_else(|| "This chat is no longer open.".to_string())
+    }
+
+    fn auto_overview(&self) -> String {
+        let (sessions, off): (Vec<(String, String, String, bool, Vec<String>)>, bool) = {
+            let st = self.state.lock().unwrap();
+            (st.sessions.iter().map(|s| (s.id.clone(), s.name.clone(), s.cwd.clone(), s.home, s.windows.iter().flat_map(|w| w.panel_ids()).filter(|p| st.panels.get(p).is_some_and(|x| x.kind == PanelKind::Workspace)).collect())).collect(), st.auto_off)
+        };
+        let plans = self.hub.all_plans();
+        // A chat's name as the sidebar shows it: its title, else its own name.
+        let titles: HashMap<String, String> = self.state.lock().unwrap().panels.iter().map(|(id, p)| (id.clone(), p.title.clone())).collect();
+        let projects: Vec<serde_json::Value> = sessions
+            .iter()
+            .map(|(id, name, cwd, home, chats)| {
+                // Whole workflows (the 任務 page shows their steps and edits them); the shared ones once, under Home.
+                let wfs: Vec<serde_json::Value> = workflows::list(cwd).into_iter().filter(|w| !(w.scope == "shared" && !home)).map(|w| { let mut v = serde_json::to_value(&w).unwrap_or_default(); v["scope"] = w.scope.clone().into(); v }).collect();
+                let name_of = |c: &String| titles.get(c).cloned().filter(|t| !t.is_empty()).unwrap_or_else(|| self.hub.chat_name(c));
+                let mine: Vec<serde_json::Value> = plans.iter().filter(|(p, _)| chats.contains(p)).map(|(p, l)| serde_json::json!({ "panel": p, "chat": name_of(p), "plan": l })).collect();
+                let named: Vec<serde_json::Value> = chats.iter().map(|c| serde_json::json!({ "id": c, "name": name_of(c), "members": self.hub.members_of(c) })).collect();
+                serde_json::json!({ "id": id, "name": name, "home": home, "cwd": cwd, "chats": chats, "named": named, "workflows": wfs, "plans": mine })
+            })
+            .collect();
+        serde_json::json!({ "t": "auto_overview", "off": off, "projects": projects }).to_string()
+    }
+
+    fn workflows_reply(&self, panel: &str) -> Result<String, String> {
+        let list = workflows::list(&self.cwd_of(panel)?);
+        Ok(serde_json::json!({ "t": "workflows", "panel": panel, "list": list.iter().map(|w| { let mut v = serde_json::to_value(w).unwrap_or_default(); v["scope"] = w.scope.clone().into(); v }).collect::<Vec<_>>() }).to_string())
+    }
+
+    /// The workflow tools, for agent `member` (`alias`) in `panel`: list and read the workflows the
+    /// project can run, and write drafts the human publishes.
+    pub fn workflow_tool(&self, panel: &str, alias: &str, name: &str, args: &serde_json::Value) -> Result<String, String> {
+        let cwd = self.cwd_of(panel)?;
+        let members = self.hub.members_of(panel);
+        let names = |id: &str| members.iter().find(|m| m.id == id).map(|m| m.alias.clone()).unwrap_or_else(|| "agent".into());
+        match name {
+            "workflow_list" => {
+                let list = workflows::list(&cwd);
+                Ok(if list.is_empty() {
+                    "No workflows yet. workflow_write drafts one for the human to publish.".into()
+                } else {
+                    list.iter().map(|w| format!("\"{}\" (id {}, {}{}){}", w.name, w.id, if w.scope == "shared" { "shared" } else { "this project" }, if w.version > 0 { format!(", v{}", w.version) } else { ", only a draft".into() }, if w.note.is_empty() { String::new() } else { format!(" — {}", w.note) })).collect::<Vec<_>>().join("\n")
+                })
+            }
+            "workflow_read" => {
+                let w = workflows::find(&cwd, args["workflow"].as_str().unwrap_or("")).ok_or_else(|| "No such workflow: see workflow_list.".to_string())?;
+                Ok(workflows::for_agent(&w, &names))
+            }
+            "workflow_write" => {
+                let why = args["why"].as_str().unwrap_or("").trim().to_string();
+                if why.is_empty() {
+                    return Err("Say in `why` what it is based on, for the human.".into());
+                }
+                let spec = |v: &serde_json::Value| -> Result<workflows::Spec, String> {
+                    let who = v["who"].as_str().unwrap_or("anyone").trim().trim_start_matches('@');
+                    let assign = if who.is_empty() || who.eq_ignore_ascii_case("anyone") {
+                        workspace::Assign::Anyone
+                    } else {
+                        workspace::Assign::Member(members.iter().find(|m| m.alias.eq_ignore_ascii_case(who)).map(|m| m.id.clone()).ok_or_else(|| format!("No member @{who} in this chat."))?)
+                    };
+                    let rel = match v["after"].as_str().unwrap_or("any") {
+                        "same" => workspace::Rel::Same,
+                        "other" => workspace::Rel::Other,
+                        _ => workspace::Rel::Any,
+                    };
+                    let checks = v["done_when"].as_array().map(|a| a.iter().filter_map(|c| c.as_str()).filter_map(|c| match c.split_once(':') {
+                        Some(("cmd", x)) => Some(workflows::Check::Cmd { cmd: x.trim().to_string(), timeout_s: None }),
+                        Some(("file", x)) => Some(workflows::Check::File { path: x.trim().to_string() }),
+                        _ => None,
+                    }).collect()).unwrap_or_default();
+                    Ok(workflows::Spec { text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None })
+                };
+                let steps = args["steps"].as_array().ok_or("Give `steps`: each a task, or a list of tasks to run alongside.")?.iter().map(|s| match s.as_array() { Some(a) => a.iter().map(spec).collect::<Result<Vec<_>, _>>(), None => spec(s).map(|t| vec![t]) }).collect::<Result<Vec<_>, _>>()?;
+                let w = workflows::draft(&cwd, args["workflow"].as_str(), args["name"].as_str().unwrap_or(""), args["note"].as_str().unwrap_or(""), steps, alias, &why, panel)?;
+                let name = w.draft.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+                self.hub.workflow_note(panel, &w.id, i18n::t("wf.drafted").replace("{alias}", alias).replace("{name}", &name));
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                Ok(format!("Drafted \"{name}\" (id {}). The human opens it from the chat, edits it if needed, and publishes it; only then can it run. Tell them briefly what it does.", w.id))
+            }
+            _ => Err(format!("Unknown tool {name}")),
+        }
     }
 
     /// Recaps changed from Knowledge: their chats' lists, and Knowledge itself.
@@ -433,13 +567,60 @@ impl App {
         self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
     }
 
-    /// `knowledge_search` and `knowledge_read`, for an agent in `panel`.
-    pub fn knowledge_tool(&self, panel: &str, name: &str, args: &serde_json::Value) -> Result<String, String> {
+    /// The Knowledge tools, for agent `member` (`alias`) in `panel`: search and read what the chat
+    /// can see; add, change and delete items, done at once or put to the human (`knowledge::rules`).
+    pub fn knowledge_tool(&self, panel: &str, member: &str, alias: &str, name: &str, args: &serde_json::Value) -> Result<String, String> {
         let (project, pname) = self.state.lock().unwrap().session_of_panel(panel).map(|s| (s.id.clone(), s.name.clone())).ok_or("This chat is no longer open.")?;
         let names = self.project_names();
         let seen = knowledge::visible(knowledge::entries(&names), &knowledge::scope(&project, &pname), &knowledge::refs(panel));
+        let reason = args["reason"].as_str().unwrap_or("").trim().to_string();
+        let meta = knowledge::Meta { by: alias.to_string(), chat: panel.to_string(), reason: reason.clone(), approved: false };
+        // An item this chat may change: one it can see, not a recap.
+        let mine = |id: &str| -> Result<knowledge::Item, String> {
+            seen.iter().find(|e| e.id == id).and_then(|e| e.item.clone()).ok_or_else(|| format!("No item `{id}` this chat can change (recaps can't be changed here). Find ids with knowledge_search."))
+        };
+        let rules = knowledge::rules();
         match name {
             "knowledge_search" => Ok(knowledge::search(seen, args["query"].as_str().unwrap_or(""), args["kind"].as_str().filter(|k| !k.is_empty()))),
+            "knowledge_write" | "knowledge_delete" if reason.is_empty() => Err("Say why in `reason`: the human sees it and it is kept with the change.".into()),
+            "knowledge_write" => {
+                let id = args["id"].as_str().map(str::trim).filter(|i| !i.is_empty());
+                let base = id.map(&mine).transpose()?;
+                let item = knowledge::from_agent(base.as_ref(), args)?;
+                let action = if base.is_some() { "update" } else { "create" };
+                let what: Vec<String> = base.as_ref().map(|b| knowledge::diff(b, &item)).unwrap_or_default();
+                if base.is_some() && what.is_empty() {
+                    return Ok("Nothing to change: it already says that.".into());
+                }
+                let mut change = knowledge::Change { action: action.into(), by: alias.into(), item: item.id.clone(), name: item.name.clone(), reason, from_v: base.as_ref().map(|b| b.version).unwrap_or(0), changed: what, ..Default::default() };
+                if rules.asks(action) {
+                    change.state = "pending".into();
+                    change.proposed = Some(item);
+                    self.hub.post_knowledge(panel, member, change);
+                    return Ok("Put to the human: they approve or reject it in the chat, and you will see which there. Don't repeat it meanwhile.".into());
+                }
+                let saved = knowledge::save(item, &meta, &Default::default())?;
+                change.state = "done".into();
+                change.item = saved.id.clone();
+                change.to_v = saved.version;
+                self.hub.post_knowledge(panel, member, change);
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                Ok(format!("Saved: `{}` \"{}\" v{}.", saved.id, saved.name, saved.version))
+            }
+            "knowledge_delete" => {
+                let it = mine(args["id"].as_str().unwrap_or("").trim())?;
+                let mut change = knowledge::Change { action: "delete".into(), by: alias.into(), item: it.id.clone(), name: it.name.clone(), reason, from_v: it.version, ..Default::default() };
+                if rules.asks("delete") {
+                    change.state = "pending".into();
+                    self.hub.post_knowledge(panel, member, change);
+                    return Ok("Put to the human: they approve or reject it in the chat, and you will see which there.".into());
+                }
+                knowledge::trash(&[it.id.clone()], &meta)?;
+                change.state = "done".into();
+                self.hub.post_knowledge(panel, member, change);
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                Ok(format!("Deleted \"{}\": it is in the trash, where the human can bring it back.", it.name))
+            }
             _ => {
                 let id = args["id"].as_str().unwrap_or("").trim();
                 let e = seen.into_iter().find(|e| e.id == id).ok_or_else(|| format!("No knowledge `{id}` this chat can see. Find ids with knowledge_search."))?;
@@ -450,6 +631,41 @@ impl App {
                 })
             }
         }
+    }
+
+    /// The human's answer to an agent's proposal: applied (as it was, or as the human changed it)
+    /// on a yes; on a no, only said. An item changed since the proposal is not overwritten.
+    fn knowledge_decide(&self, panel: &str, msg: &str, approve: bool, edited: Option<knowledge::Item>, secrets: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+        let mut change = self.hub.knowledge_change(panel, msg).ok_or_else(|| tr!("knowledge.err.noProposal"))?;
+        if change.state != "pending" {
+            return Err(tr!("knowledge.err.decided"));
+        }
+        if !approve {
+            change.state = "rejected".into();
+            self.hub.knowledge_decided(panel, msg, change);
+            return Ok(());
+        }
+        let current = knowledge::items().into_iter().find(|x| x.id == change.item && x.deleted == 0);
+        if change.action != "create" {
+            let now = current.as_ref().ok_or_else(|| tr!("knowledge.err.gone"))?;
+            if now.version != change.from_v {
+                return Err(tr!("knowledge.err.stale", from = change.from_v, to = now.version));
+            }
+        }
+        let meta = knowledge::Meta { by: change.by.clone(), chat: panel.to_string(), reason: change.reason.clone(), approved: true };
+        if change.action == "delete" {
+            knowledge::trash(&[change.item.clone()], &meta)?;
+        } else {
+            let item = edited.or_else(|| change.proposed.clone()).ok_or_else(|| tr!("knowledge.err.noProposal"))?;
+            let saved = knowledge::save(item, &meta, secrets)?;
+            change.item = saved.id.clone();
+            change.name = saved.name.clone();
+            change.to_v = saved.version;
+        }
+        change.state = "approved".into();
+        self.hub.knowledge_decided(panel, msg, change);
+        self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+        Ok(())
     }
 
     fn mark_changed(&self) {
@@ -1262,8 +1478,8 @@ impl App {
                 reply = Some(self.knowledge_list().to_string());
                 changed = false;
             }
-            KnowledgeSave { item } => {
-                let item = knowledge::save(item, "")?;
+            KnowledgeSave { item, secrets } => {
+                let item = knowledge::save(item, &knowledge::Meta::human(), &secrets)?;
                 reply = Some(serde_json::json!({ "t": "knowledge_saved", "item": item }).to_string());
                 self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
                 changed = false;
@@ -1278,8 +1494,34 @@ impl App {
                 self.knowledge_recaps_changed(&ids);
                 changed = false;
             }
+            KnowledgeRestore { ids } => {
+                knowledge::restore(&ids, &knowledge::Meta::human())?;
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgePurge { ids } => {
+                // Only from the trash.
+                let ids: Vec<String> = knowledge::items().into_iter().filter(|x| x.deleted != 0 && ids.contains(&x.id)).map(|x| x.id).collect();
+                knowledge::remove(&ids, &knowledge::Meta::human())?;
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgeSecret { id, key } => {
+                let value = knowledge::secret_get(&id, &key);
+                reply = Some(serde_json::json!({ "t": "knowledge_secret", "id": id, "key": key, "value": value }).to_string());
+                changed = false;
+            }
+            KnowledgeRules { rules } => {
+                knowledge::set_rules(&rules)?;
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgeDecide { panel, msg, approve, item, secrets } => {
+                self.knowledge_decide(&panel, &msg, approve, item, &secrets)?;
+                changed = false;
+            }
             KnowledgeDelete { ids } => {
-                knowledge::remove(&ids)?;
+                knowledge::trash(&ids, &knowledge::Meta::human())?;
                 for (project, id) in ids.iter().filter_map(|i| knowledge::parse_recap_id(i)) {
                     // Through its chat when it has one, so the chat marks it deleted too.
                     let chat = recaps::index(&project).into_iter().find(|r| r.id == id).map(|r| r.chat);
@@ -1481,6 +1723,71 @@ impl App {
             }
             TodoHold { panel, list, id, on } => {
                 self.hub.todo_hold(&panel, &list, &id, on)?;
+                changed = false;
+            }
+            PlanAuto { panel, list, on } => {
+                self.hub.plan_auto(&panel, &list, on)?;
+                changed = false;
+            }
+            PlanTaskResume { panel, list, id } => {
+                self.hub.plan_task_resume(&panel, &list, &id)?;
+                changed = false;
+            }
+            PlanTaskRedo { panel, list, id } => {
+                self.hub.plan_task_redo(&panel, &list, &id)?;
+                changed = false;
+            }
+            PlanCheckAllow { panel, list, id } => {
+                self.hub.plan_check_allow(&panel, &list, &id)?;
+                changed = false;
+            }
+            AutoOverview => {
+                reply = Some(self.auto_overview());
+                changed = false;
+            }
+            AutoOff { off } => {
+                self.hub.set_auto_off(off);
+                self.state.lock().unwrap().auto_off = off;
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+            }
+            WorkflowList { panel } => {
+                reply = Some(self.workflows_reply(&panel)?);
+                changed = false;
+            }
+            WorkflowSave { panel, id, scope, name, note, steps } => {
+                let cwd = self.cwd_of(&panel)?;
+                let w = workflows::save(&cwd, id.as_deref(), &scope, &name, &note, steps, Some(&panel))?;
+                agents::allow_workflow_checks(&w.id, &workflows::commands(&w))?;
+                reply = Some(serde_json::json!({ "t": "workflow_saved", "panel": panel, "id": w.id, "version": w.version }).to_string());
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            WorkflowPublish { panel, id, edited } => {
+                let w = workflows::publish(&self.cwd_of(&panel)?, &id, edited.map(|e| (e.name, e.note, e.steps)))?;
+                agents::allow_workflow_checks(&w.id, &workflows::commands(&w))?;
+                reply = Some(serde_json::json!({ "t": "workflow_saved", "panel": panel, "id": w.id, "version": w.version }).to_string());
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            WorkflowDiscard { panel, id } => {
+                workflows::discard(&self.cwd_of(&panel)?, &id)?;
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            WorkflowDelete { panel, id } => {
+                workflows::remove(&self.cwd_of(&panel)?, &id)?;
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            WorkflowPin { panel, id, on } => {
+                workflows::pin(&self.cwd_of(&panel)?, &id, &panel, on)?;
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            WorkflowRun { panel, id, card } => {
+                let w = workflows::get(&self.cwd_of(&panel)?, &id).ok_or_else(|| i18n::t("wf.err.gone"))?;
+                let plan = self.hub.workflow_run(&panel, &w, card)?;
+                reply = Some(serde_json::json!({ "t": "workflow_started", "panel": panel, "plan": plan }).to_string());
                 changed = false;
             }
             TodoMove { panel, list, id, index } => {
@@ -1730,6 +2037,9 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
+    // Plans running by themselves: their tasks handed out as they may start (agents/auto.rs).
+    app.hub.set_auto_off(app.state.lock().unwrap().auto_off);
+    tokio::spawn(app.hub.clone().auto_loop());
     // Debounced transcript saver.
     {
         let hub = app.hub.clone();

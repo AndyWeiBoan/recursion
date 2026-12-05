@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 
 /** `welcome`, `dashboard` and `knowledge` are Home's own pages: only in Home, one of each. */
-export type PanelKind = "workspace" | "terminal" | "browser" | "welcome" | "dashboard" | "knowledge";
+export type PanelKind = "workspace" | "terminal" | "browser" | "welcome" | "dashboard" | "knowledge" | "automation";
 
 export const isHomePage = (k: PanelKind | undefined) => k === "welcome" || k === "dashboard" || k === "knowledge";
 export type Dir = "row" | "column";
@@ -109,7 +109,7 @@ export interface TermInfo {
 
 export type Cmd =
   | { t: "session_create"; name: string; cwd: string; kind?: PanelKind }
-  | { t: "home_page"; kind: "welcome" | "dashboard" | "knowledge" }
+  | { t: "home_page"; kind: "welcome" | "dashboard" | "knowledge" | "automation" }
   | { t: "home_chat"; text: string; agents: { kind: AgentKind; alias: string; account?: string | null }[]; rid: string }
   | { t: "recent_chats" }
   | { t: "usage_report"; days: number; session?: string | null; tz: number }
@@ -199,7 +199,12 @@ export type Cmd =
   | { t: "recap_index"; panel: string }
   | { t: "recap_messages"; panel: string; id: number }
   | { t: "knowledge_list" }
-  | { t: "knowledge_save"; item: import("./knowledge").KItem }
+  | { t: "knowledge_save"; item: import("./knowledge").KItem; secrets?: Record<string, string> }
+  | { t: "knowledge_restore"; ids: string[] }
+  | { t: "knowledge_purge"; ids: string[] }
+  | { t: "knowledge_secret"; id: string; key: string }
+  | { t: "knowledge_rules"; rules: import("./knowledge").KRules }
+  | { t: "knowledge_decide"; panel: string; msg: string; approve: boolean; item?: import("./knowledge").KItem; secrets?: Record<string, string> }
   | { t: "knowledge_move"; ids: string[]; group: string }
   | { t: "knowledge_archive"; ids: string[]; archived: boolean }
   | { t: "knowledge_delete"; ids: string[] }
@@ -224,12 +229,25 @@ export type Cmd =
   | { t: "todo_list_rename"; panel: string; list: string; name: string }
   | { t: "todo_list_remove"; panel: string; list: string }
   | { t: "todo_add"; panel: string; list: string; text: string; detach?: boolean }
-  | { t: "todo_update"; panel: string; list: string; id: string; text?: string; detach?: boolean; goal?: string; note?: string; refs?: string; result?: string }
+  | { t: "todo_update"; panel: string; list: string; id: string; text?: string; detach?: boolean; goal?: string; note?: string; refs?: string; result?: string; assign?: "anyone" | { member: string } | { role: string }; rel?: "any" | "same" | "other" }
   | { t: "todo_group" | "todo_ungroup" | "todo_remove"; panel: string; list: string; ids: string[] }
   | { t: "todo_ignore"; panel: string; list: string; id: string }
   | { t: "todo_tick"; panel: string; list: string; ids: string[]; done: boolean }
   | { t: "todo_archive"; panel: string; list: string; ids: string[]; put: boolean; index?: number }
   | { t: "todo_hold"; panel: string; list: string; id: string; on: boolean }
+  | { t: "plan_auto"; panel: string; list: string; on: boolean }
+  | { t: "plan_task_resume"; panel: string; list: string; id: string }
+  | { t: "plan_task_redo"; panel: string; list: string; id: string }
+  | { t: "plan_check_allow"; panel: string; list: string; id: string }
+  | { t: "workflow_list"; panel: string }
+  | { t: "auto_overview" }
+  | { t: "auto_off"; off: boolean }
+  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflows").Spec[][] }
+  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflows").Spec[][] } }
+  | { t: "workflow_discard"; panel: string; id: string }
+  | { t: "workflow_delete"; panel: string; id: string }
+  | { t: "workflow_pin"; panel: string; id: string; on: boolean }
+  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string } }
   | { t: "todo_move"; panel: string; list: string; id: string; index: number }
   | { t: "todo_place"; panel: string; list: string; id: string; step: number; into?: number }
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
@@ -349,7 +367,7 @@ export interface DocVia {
 /** The message a human message answers, as it read when sent. `from` is "you" or a member id. */
 /** One of the chat's outputs a human message points at. */
 export interface OutputRef {
-  kind: "doc" | "diagram" | "page" | "file" | "poll" | "todo" | "thread" | "recap" | "knowledge";
+  kind: "doc" | "diagram" | "page" | "file" | "poll" | "todo" | "thread" | "recap" | "knowledge" | "workflow";
   /** The artifact's, poll's, thread's or todo list's id. */
   id: string;
   /** A todo item's id, when it is one item of the list. */
@@ -374,12 +392,15 @@ export type Msg = { id: string; ts: number; from: string; seq: number; to?: stri
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }
   | { kind: "system"; text: string }
+  /** What a plan running by itself did; `woke`: the member it woke (it was told `brief`). */
+  | { kind: "run"; plan: string; task?: string; text: string; woke?: string; brief?: string }
   | { kind: "error"; text: string }
   | { kind: "guard"; text: string; resolved: boolean }
   | { kind: "relogin"; account: string; name: string; text: string; resolved: boolean }
   | { kind: "doc"; doc: string; title: string; updated: boolean }
   | { kind: "poll"; poll: string }
   | { kind: "poll_closed"; poll: string }
+  | { kind: "knowledge"; change: import("./knowledge").KChange }
 );
 
 export interface Vote {
@@ -390,21 +411,21 @@ export interface Vote {
   ts: number;
 }
 
-export type TodoState = "todo" | "doing" | "done" | "failed";
+export type TaskState = "todo" | "doing" | "done" | "failed" | "waiting";
 
 /** What happened to a task, logged by Recursion as it happened. */
 export interface TaskEvent {
   at: number;
   /** "you" or a member id. */
   by: string;
-  what: "claim" | "done" | "fail" | "release" | "ignore" | "interrupted";
+  what: "claim" | "done" | "fail" | "release" | "ignore" | "interrupted" | "check" | "checking" | "check_failed" | "allow" | "remind" | "wait" | "permission" | "proposal" | "decided" | "resume" | (string & {});
   /** The chat message it happened by. */
   msg?: string;
 }
 
 /** A task of a plan (a todo list). Next to each other with the same non-zero `group`, tasks are
  *  one step, run alongside; `detach`: the next step doesn't wait for it. */
-export interface Todo {
+export interface Task {
   id: string;
   num: number;
   text: string;
@@ -419,7 +440,7 @@ export interface Todo {
   error?: string;
   ignored?: { by: string; why?: string };
   log?: TaskEvent[];
-  state: TodoState;
+  state: TaskState;
   /** Who is on it while it's being done: "you" or a member id. */
   worker?: string;
   /** "you" or a member id. */
@@ -428,19 +449,31 @@ export interface Todo {
   /** A todo list's, put away in its 完成區: done, or not to be done. */
   archived?: boolean;
   created: number;
+  /** Who it goes to when the plan runs by itself (absent: anyone free). A role is kept for later. */
+  assign?: "anyone" | { member: string } | { role: string };
+  /** Its tie to the step before: whoever did it, or someone else (absent: either). */
+  rel?: "any" | "same" | "other";
+  attempts?: number;
+  retries?: number;
+  /** While waiting: what for. */
+  wait?: string;
 }
 
 /** A todo list (one task at a time, in order) or a workflow (steps, alongside). */
 export type PlanKind = "todo" | "workflow";
 
 /** A plan of a chat: its tasks, in order. */
-export interface TodoList {
+export interface Plan {
   id: string;
   num: number;
   name: string;
   kind?: PlanKind;
-  items: Todo[];
+  items: Task[];
   created: number;
+  /** Running by itself (Recursion hands its tasks out); `paused`, and why. */
+  auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number; held?: boolean };
+  /** A run of a workflow: which, which version, the card it is for. */
+  from?: { workflow: string; version: number; card?: { list: string; item: string } };
 }
 
 export interface Poll {
@@ -501,7 +534,7 @@ export interface Workspace {
   polls?: Poll[];
   /** Pictures and files attached to messages, taken off the 產出 list (`<message id>/<path>`). */
   files_removed?: string[];
-  todo_lists?: TodoList[];
+  todo_lists?: Plan[];
   /** Documents and pages the agents made for this chat. */
   artifacts?: Artifact[];
   round?: Round;

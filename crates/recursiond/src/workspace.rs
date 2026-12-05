@@ -193,6 +193,12 @@ pub enum Body {
     Poll { poll: String },
     /// A poll ended: the point where agents are told the result.
     PollClosed { poll: String },
+    /// An agent's change to Knowledge: done, or put to the human (knowledge.rs).
+    Knowledge { change: crate::knowledge::Change },
+    /// What a plan running by itself did (agents/auto.rs): a line for the human, and, when it
+    /// wakes a member (`woke`), what that member is told. Not `to`: a body sits flattened in its
+    /// message, whose `to` is the human's addressees.
+    Run { plan: String, #[serde(default, skip_serializing_if = "Option::is_none")] task: Option<String>, text: String, #[serde(default, skip_serializing_if = "Option::is_none")] woke: Option<String>, #[serde(default, skip_serializing_if = "String::is_empty")] brief: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,8 +210,9 @@ pub struct Message {
     /// Monotonic per workspace; agents track what they've seen by seq.
     #[serde(default)]
     pub seq: u64,
-    /// Addressed members (empty = everyone). Only set on human messages.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Addressed members (empty = everyone). Only set on human messages. (A run line once kept
+    /// the member it woke in a `to` of its own, one id: read, and moved back by `load`.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "one_or_many")]
     pub to: Vec<String>,
     #[serde(default)]
     pub streaming: bool,
@@ -281,6 +288,8 @@ pub enum RefKind {
     Recap,
     /// Something in Knowledge (knowledge.rs): an item, a recap (`r:<project>:<id>`) or a group (`g:<group>`).
     Knowledge,
+    /// A workflow (workflows.rs), or one step of it (`item`: its place, "2.1").
+    Workflow,
 }
 
 impl RefKind {
@@ -295,6 +304,7 @@ impl RefKind {
             RefKind::Thread => "side thread",
             RefKind::Recap => "recap",
             RefKind::Knowledge => "knowledge",
+            RefKind::Workflow => "workflow",
         }
     }
 }
@@ -395,12 +405,12 @@ pub struct Workspace {
     pub next_poll: u64,
     /// The chat's todo lists, kept by the human and the agents alike.
     #[serde(default)]
-    pub todo_lists: Vec<TodoList>,
+    pub todo_lists: Vec<Plan>,
     #[serde(default)]
     pub next_list: u64,
     /// Before named lists there was one list: read only, to move it into `todo_lists`.
     #[serde(default, skip_serializing)]
-    todos: Vec<Todo>,
+    todos: Vec<Task>,
     #[serde(default)]
     pub settings: ChatSettings,
     /// Agents that left, by member id: their messages, votes and threads keep their names.
@@ -534,7 +544,7 @@ pub fn layered(base: &[String], layers: &[&Overrides]) -> Vec<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum TodoState {
+pub enum TaskState {
     #[default]
     Todo,
     Doing,
@@ -542,6 +552,8 @@ pub enum TodoState {
     /// Its agent gave up on it, saying why (`error`). The plan stops until it is done after all
     /// or someone ignores it.
     Failed,
+    /// Stopped until the human decides something (`wait` says what); the rest of the plan goes on.
+    Waiting,
 }
 
 /// Who let a failed task go, and why.
@@ -571,7 +583,7 @@ pub struct TaskEvent {
 /// step and run alongside. A `detach`ed task (fire-and-forget) is never waited for: its step is
 /// through without it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Todo {
+pub struct Task {
     pub id: String,
     /// Kept for references; the task is shown by its place (2, 2.1…).
     pub num: u64,
@@ -600,7 +612,7 @@ pub struct Todo {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log: Vec<TaskEvent>,
     #[serde(default)]
-    pub state: TodoState,
+    pub state: TaskState,
     /// Who is on it while it's being done ("you" or a member id). An agent holds it until it
     /// finishes, lets go, or disconnects, so two agents never take the same item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -615,6 +627,66 @@ pub struct Todo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
     pub created: u64,
+    /// Who is to do it, when the plan runs by itself: anyone free, a member, or (later) whoever
+    /// holds a role in the chat.
+    #[serde(default, skip_serializing_if = "Assign::is_anyone")]
+    pub assign: Assign,
+    /// Whether it goes to whoever did the step before, or to someone else (a review).
+    #[serde(default, skip_serializing_if = "Rel::is_any")]
+    pub rel: Rel,
+    /// How many times it was started: a check that fails, or a stop and redo, starts it again.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub attempts: u32,
+    /// How many times it may be started again before it waits for the human (None: the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
+    /// While waiting: what for, for the human.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wait: String,
+    /// How to tell it is done, checked when its agent says it is (from its workflow).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<crate::workflows::Check>,
+}
+
+/// Who a task goes to when a plan runs by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Assign {
+    /// Any agent of the chat, picked by who is free (then quota, then context).
+    #[default]
+    Anyone,
+    /// This member (by id).
+    Member(String),
+    /// Whoever holds this role in the chat. Kept for roles; until then it is read as anyone.
+    Role(String),
+}
+
+impl Assign {
+    fn is_anyone(&self) -> bool {
+        *self == Assign::Anyone
+    }
+}
+
+/// A task's tie to the step before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Rel {
+    #[default]
+    Any,
+    /// Preferably whoever did the step before (its context already has the work).
+    Same,
+    /// Not whoever did the step before (a review).
+    Other,
+}
+
+impl Rel {
+    fn is_any(&self) -> bool {
+        *self == Rel::Any
+    }
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -633,13 +705,13 @@ pub enum PlanKind {
 
 /// A plan of a chat (named): its tasks in order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TodoList {
+pub struct Plan {
     pub id: String,
     /// Shown as #n, per chat.
     pub num: u64,
     pub name: String,
     #[serde(default)]
-    pub items: Vec<Todo>,
+    pub items: Vec<Task>,
     #[serde(default)]
     pub next_item: u64,
     #[serde(default)]
@@ -650,6 +722,49 @@ pub struct TodoList {
     #[serde(default)]
     pub v: u32,
     pub created: u64,
+    /// Running by itself: Recursion hands its tasks out and wakes the agents (agents/auto.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<Auto>,
+    /// A run of a workflow (workflows.rs): which, which version, and the card it is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PlanFrom>,
+}
+
+/// The workflow a plan is a run of.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanFrom {
+    pub workflow: String,
+    pub version: u32,
+    /// The card (a task of another plan) it is for: done when the run is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CardRef {
+    pub list: String,
+    pub item: String,
+}
+
+/// A plan running by itself.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Auto {
+    /// Paused (by the human, or because it stopped getting anywhere): nobody is woken.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// Why it is paused, or what it is waiting for, for the human.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// Wakes since a task last got done (or failed): three without, and it pauses.
+    #[serde(default)]
+    pub idle_wakes: u32,
+    /// How many tasks were through when it last looked: more now is progress.
+    #[serde(default)]
+    pub done_seen: usize,
+    /// Held by the human's switch for everything (Home's 自動化), not by anything of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    pub started: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -834,6 +949,8 @@ impl Workspace {
                 }
             }
             RefKind::Knowledge => crate::knowledge::title_of(&r.id)?,
+            // Kept in the project's folder, not the chat: the name it was sent with.
+            RefKind::Workflow => Some(r.title.clone()).filter(|t| !t.is_empty())?,
             RefKind::Todo => {
                 let list = self.todo_lists.iter().find(|l| l.id == r.id)?;
                 match &r.item {
@@ -870,6 +987,10 @@ impl Workspace {
                     None => format!("(reference: knowledge \"{title}\" — read it with knowledge_read, id \"{}\")", r.id),
                 },
                 None => gone(),
+            },
+            RefKind::Workflow => match &r.item {
+                Some(step) => format!("(reference: step {step} of a workflow, \"{}\" — read the workflow with workflow_read, workflow \"{}\")", r.title, r.id),
+                None => format!("(reference: workflow \"{}\" — read it with workflow_read, workflow \"{}\")", r.title, r.id),
             },
             RefKind::Poll => match self.polls.iter().find(|p| p.id == r.id && !p.removed) {
                 Some(p) => format!("(reference: poll #{} \"{}\" — read it with poll_read, poll \"#{}\")", p.num, p.question, p.num),
@@ -992,13 +1113,45 @@ pub fn dir() -> PathBuf {
     crate::home().join("workspaces")
 }
 
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
+}
+
 impl Workspace {
     pub fn load(panel: &str) -> Self {
-        std::fs::read(dir().join(format!("{panel}.json")))
+        let path = dir().join(format!("{panel}.json"));
+        std::fs::read(&path)
             .ok()
-            .and_then(|b| serde_json::from_slice::<Workspace>(&b).ok())
+            .and_then(|b| match serde_json::from_slice::<Workspace>(&b) {
+                Ok(w) => Some(w),
+                // Unreadable (a newer version wrote it, or a bug): kept aside before an empty chat
+                // in its place is saved over it.
+                Err(e) => {
+                    let aside = path.with_extension(format!("json.unreadable-{}", now_ms()));
+                    tracing::error!(panel, error = %e, kept = %aside.display(), "a chat's file can't be read");
+                    let _ = std::fs::copy(&path, &aside);
+                    None
+                }
+            })
             .map(|mut w| {
                 crate::recaps::settle(panel, &mut w);
+                // Run lines kept the member they woke as `to` once: back where it belongs.
+                for m in w.messages.iter_mut() {
+                    if let Body::Run { woke, .. } = &mut m.body {
+                        if woke.is_none() && m.to.len() == 1 {
+                            *woke = m.to.pop();
+                        }
+                    }
+                }
                 // Older files had no seq: number messages in order.
                 if w.messages.iter().any(|m| m.seq == 0) {
                     for (i, m) in w.messages.iter_mut().enumerate() {
@@ -1019,7 +1172,7 @@ impl Workspace {
                 if !w.todos.is_empty() && w.todo_lists.is_empty() {
                     let items = std::mem::take(&mut w.todos);
                     w.next_list = 1;
-                    w.todo_lists.push(TodoList { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms() });
+                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms(), auto: None, from: None });
                 }
                 for l in w.todo_lists.iter_mut() {
                     // A list from before plans is a todo list (what was put away was done, and shows so).
@@ -1029,9 +1182,9 @@ impl Workspace {
                     }
                     // No agent is connected yet: what they were on is free again.
                     for t in l.items.iter_mut() {
-                        if t.state == TodoState::Doing && t.worker.as_deref() != Some("you") {
+                        if t.state == TaskState::Doing && t.worker.as_deref() != Some("you") {
                             let by = t.worker.take().unwrap_or_default();
-                            t.state = TodoState::Todo;
+                            t.state = TaskState::Todo;
                             t.log.push(TaskEvent { at: now_ms(), by, what: "interrupted".into(), msg: None });
                         }
                     }
@@ -1103,6 +1256,8 @@ pub fn display_tool_name(name: &str) -> String {
         Some("chat_read") => format!("💬 {}", tr!("tool.chatRead")),
         Some("knowledge_search") => format!("📚 {}", tr!("tool.knowledgeSearch")),
         Some("knowledge_read") => format!("📚 {}", tr!("tool.knowledgeRead")),
+        Some("knowledge_write") => format!("📚 {}", tr!("tool.knowledgeWrite")),
+        Some("knowledge_delete") => format!("📚 {}", tr!("tool.knowledgeDelete")),
         Some("browse_open") => format!("🌐 {}", tr!("tool.browseOpen")),
         Some("browse_read") => format!("🌐 {}", tr!("tool.browseRead")),
         Some("browse_click") => format!("🌐 {}", tr!("tool.browseClick")),
@@ -1502,5 +1657,22 @@ mod ref_tests {
         assert!(line.contains("task 1 ") && line.contains("plan #2"), "{line}");
         let gone = OutputRef { title: "舊的".into(), ..r(RefKind::Doc, "a2", None) };
         assert!(w.ref_line(&gone).contains("no longer available"));
+    }
+}
+
+#[cfg(test)]
+mod run_line_tests {
+    use super::*;
+
+    #[test]
+    fn a_chat_with_a_run_line_reads_back_and_old_ones_too() {
+        let line = r#"{"id":"a","ts":1,"from":"system","seq":1,"streaming":false,"kind":"run","plan":"p","text":"t","woke":"m1","brief":"b"}"#;
+        let mut w = Workspace::default();
+        w.messages.push(serde_json::from_str(line).unwrap());
+        let back: Workspace = serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).expect("a chat with a run line reads back");
+        assert!(matches!(&back.messages[0].body, Body::Run { woke: Some(m), .. } if m == "m1"));
+        // As 0.1.54's first builds wrote it: the woken member as `to`, which is the message's own.
+        let old: Message = serde_json::from_str(&line.replace(r#""woke":"m1""#, r#""to":"m1""#)).expect("an old run line reads");
+        assert_eq!(old.to, vec!["m1".to_string()]);
     }
 }

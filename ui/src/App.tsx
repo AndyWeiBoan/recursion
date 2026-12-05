@@ -6,6 +6,7 @@ import { LayoutView, useDragWidth } from "./Layout";
 import { closePicker, pickerOpen, registerPicker, requestKind } from "./picker";
 import { pruneTerminals } from "./terminals";
 import { TodoCardLayer } from "./TodoCard";
+import { WorkflowEditorLayer } from "./Workflows";
 import { AgentInfoLayer } from "./AgentInfo";
 import { AgentSettingsLayer } from "./AgentSettings";
 import { Collapse } from "./Collapse";
@@ -233,6 +234,7 @@ export default function App() {
       {pick && <KindPicker req={pick} close={closePicker} />}
       <Toast />
       <TodoCardLayer />
+      <WorkflowEditorLayer />
       <AgentInfoLayer />
       <AgentSettingsLayer />
       <UpdateNotice />
@@ -380,6 +382,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                             <button onClick={() => (setMenu(null), send({ t: "home_page", kind: "welcome" }))}>{t("kind.welcome")}</button>
                             <button onClick={() => (setMenu(null), send({ t: "home_page", kind: "dashboard" }))}>{t("kind.dashboard")}</button>
                             <button onClick={() => (setMenu(null), send({ t: "home_page", kind: "knowledge" }))}>{t("kind.knowledge")}</button>
+                            <button onClick={() => (setMenu(null), send({ t: "home_page", kind: "automation" }))}>{t("kind.automation")}</button>
                           </>
                         ) : (
                           <>
@@ -627,6 +630,7 @@ function EmptyProject({ session }: { session: Session }) {
               <button onClick={() => open("welcome")}>{t("kind.welcome")}</button>
               <button onClick={() => open("dashboard")}>{t("kind.dashboard")}</button>
               <button onClick={() => open("knowledge")}>{t("kind.knowledge")}</button>
+              <button onClick={() => open("automation")}>{t("kind.automation")}</button>
             </>
           )}
           <button className="primary" onClick={() => open("workspace")}>{t("kind.workspace")}</button>

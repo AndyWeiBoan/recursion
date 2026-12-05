@@ -1,4 +1,5 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
+import { openTasks } from "./TasksPage";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { FloatMenu } from "./SessionTree";
@@ -16,6 +17,7 @@ import { markedHighlight } from "marked-highlight";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
+import { KnowledgeChangeView } from "./KnowledgeChange";
 import { openThreadsFor, openWholeThread, previewInDrawer, showInChat, ThreadDrawer } from "./ThreadDrawer";
 import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
@@ -1384,6 +1386,7 @@ const MessageView = memo(function MessageView({
 }) {
   const accounts = useAccounts();
 
+  if (m.kind === "knowledge") return <KnowledgeChangeView panel={panel} msg={m.id} c={m.change} />;
   if (m.kind === "poll") return poll ? <div className="row poll-row" data-msg={m.id}><PollCard panel={panel} p={poll} byId={byId} /></div> : null;
   if (m.kind === "poll_closed")
     return poll ? (
@@ -1437,6 +1440,20 @@ const MessageView = memo(function MessageView({
     );
   }
   if (m.kind === "system") return <div className="m-sys">{m.text}</div>;
+  if (m.kind === "run") {
+    if (!m.text) return null;
+    const wf = m.plan.startsWith("wf:") ? m.plan.slice(3) : null;
+    return (
+      <div className={`m-sys m-run${m.woke ? " woke" : ""}`} title={m.brief || undefined}>
+        {m.text}
+        {wf && (
+          <button className="link-btn" onClick={() => openTasks({ workflow: wf, edit: true })}>
+            {" "}{tr("wf.openDraft")}
+          </button>
+        )}
+      </div>
+    );
+  }
   if (m.kind === "relogin") {
     return (
       <div className={`m-guard m-relogin${m.resolved ? " done" : ""}`}>

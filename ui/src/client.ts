@@ -4,6 +4,7 @@ import { syncTheme } from "./theme";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { onRecapEvent } from "./recaps";
 import { onKnowledgeEvent } from "./knowledge";
+import { onWorkflowEvent } from "./workflows";
 import { agentBrowse } from "./browsers";
 import { setThreadView } from "./threadsUI";
 import type { Account, AgentKind, ChatSkill, Cmd, Member, Msg, State, TermInfo, Workspace } from "./types";
@@ -59,6 +60,15 @@ async function daemonAddress(): Promise<{ port: number; token: string }> {
 }
 
 let retry = 0;
+// Pages that follow some of the daemon's messages as they come (Home's 自動化).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const msgSubs = new Set<(m: any) => void>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function onMessage(f: (m: any) => void) {
+  msgSubs.add(f);
+  return () => void msgSubs.delete(f);
+}
+
 export async function connect() {
   set({ status: "connecting" });
   try {
@@ -75,6 +85,7 @@ export async function connect() {
     };
     sock.onmessage = (e) => {
       const m = JSON.parse(e.data);
+      msgSubs.forEach((f) => f(m));
       if (m.t !== "ws_delta") flushDeltas();
       switch (m.t) {
         case "state":
@@ -230,10 +241,18 @@ export async function connect() {
           onRecapEvent(m);
           if (m.t === "recap_changed") onKnowledgeEvent({ t: "knowledge_changed" });
           break;
+        case "workflows":
+        case "workflows_changed":
+          onWorkflowEvent(m);
+          break;
+        case "workflow_started":
+        case "workflow_saved":
+          break;
         case "knowledge":
         case "knowledge_saved":
         case "knowledge_changed":
         case "knowledge_history":
+        case "knowledge_secret":
           onKnowledgeEvent(m);
           break;
         case "ws_skills":
