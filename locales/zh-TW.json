@@ -1,4 +1,7 @@
 {
+  "auto.wait.permission": "等你同意：{what}",
+  "auto.wait.proposal": "@{alias} 提了 Knowledge 修改，等你決定",
+  "auto.goOn": "⚙ {task}：你決定了，叫醒 @{alias} 繼續",
   "auto.skip.week": "@{alias} 本週額度已用 {pct}%",
   "auto.assign": "自動執行時誰做",
   "auto.anyone": "誰都可以（挑閒的）",

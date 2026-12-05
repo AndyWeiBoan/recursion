@@ -633,6 +633,9 @@ impl Hub {
     /// The human decided on a proposal: the card says how, and a line tells the agents.
     pub fn knowledge_decided(&self, panel: &str, id: &str, change: crate::knowledge::Change) {
         self.update_msg(panel, id, |m| m.body = Body::Knowledge { change: change.clone() });
+        if let Some(from) = self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.id == id).map(|m| m.from.clone())) {
+            self.auto_decided(panel, &from);
+        }
         let line = crate::knowledge::Change { outcome: true, proposed: None, ..change };
         self.push_msg(panel, msg("system", Body::Knowledge { change: line }, false));
     }
@@ -1654,6 +1657,7 @@ impl Hub {
                 }
             });
             self.update_member(&p.panel, &p.member, |m| m.status = MemberStatus::Thinking);
+        self.auto_member_asks(&p.panel, &p.member, None);
             return Ok(());
         }
         let (state, response) = match decision {
@@ -1671,6 +1675,7 @@ impl Hub {
             }
         });
         self.update_member(&p.panel, &p.member, |m| m.status = MemberStatus::Thinking);
+        self.auto_member_asks(&p.panel, &p.member, None);
         Ok(())
     }
 
@@ -2416,6 +2421,7 @@ impl ClaudeReader {
                     let tool = req["display_name"].as_str().or(req["tool_name"].as_str()).unwrap_or("tool").to_string();
                     let (summary, detail) = summarize_tool(req["tool_name"].as_str().unwrap_or(""), &req["input"], &self.cwd);
                     let waiting = if summary.is_empty() { tool.clone() } else { summary.clone() };
+                    hub.auto_member_asks(&panel, &member, Some(&waiting));
                     let msg_id = self.new_msg(Body::Permission { request_id: request_id.clone(), tool, summary, detail, state: PermState::Pending }, false);
                     hub.perms.lock().unwrap().insert(request_id, PendingPerm { panel: panel.clone(), member: member.clone(), msg_id, input: req["input"].clone(), suggestions: req["permission_suggestions"].clone(), codex_request: None });
                     hub.update_member(&panel, &member, |m| {

@@ -100,6 +100,26 @@ impl Hub {
             if changed {
                 self.emit_todos(panel);
             }
+            // Tasks that went on after the human decided: their member carries on.
+            let decided: Vec<(String, String, String)> = self.with_ws(panel, |ws| {
+                let Some(l) = ws.todo_lists.iter_mut().find(|l| l.id == plan) else { return vec![] };
+                let lb = labels(&l.items);
+                let idle = |w: &str| members.iter().any(|m| m.id == w && m.status == MemberStatus::Idle);
+                let mut out = vec![];
+                for (i, t) in l.items.iter_mut().enumerate() {
+                    let Some(w) = t.worker.clone() else { continue };
+                    if t.state == TaskState::Doing && t.log.last().is_some_and(|e| e.what == "decided") && idle(&w) {
+                        event(t, "auto", "rewoke", None);
+                        out.push((w, format!("{}「{}」", lb[i], t.text), format!("The human decided on your proposal (the outcome is above). Carry on with task {} \"{}\" of plan \"#{}\", and finish it with task_done (or task_fail saying why).", lb[i], t.text, l.num)));
+                    }
+                }
+                out
+            });
+            for (member, task, brief) in decided {
+                let alias = members.iter().find(|m| m.id == member).map(|m| m.alias.clone()).unwrap_or_default();
+                let m = self.push_msg(panel, msg("system", Body::Run { plan: plan.clone(), task: Some(task.clone()), text: tr!("auto.goOn", task = task, alias = alias), to: Some(member.clone()), brief }, false));
+                self.queue_round(panel, Some(vec![member]), cwd.clone(), Some((m.id, m.seq)));
+            }
             for (task, text) in lines {
                 self.run_line(panel, &plan, task, text);
             }
@@ -144,6 +164,19 @@ impl Hub {
         let plan_ref = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == plan).map(|l| format!("#{}", l.num))).unwrap_or_default();
         let alias = self.alias_of(panel, member).unwrap_or_default();
         let task = format!("{label}「{text}」");
+        // It put a change to Knowledge to the human: the task waits for that, not a reminder.
+        let proposed = self.with_ws(panel, |ws| ws.messages.iter().rev().take(50).any(|m| m.from == member && matches!(&m.body, Body::Knowledge { change } if change.state == "pending" && !change.outcome)));
+        if proposed {
+            let _ = self.with_list(panel, &plan, |l| {
+                if let Some(t) = l.items.iter_mut().find(|t| t.id == id) {
+                    t.state = TaskState::Waiting;
+                    t.wait = tr!("auto.wait.proposal", alias = alias);
+                    event(t, "auto", "proposal", None);
+                }
+                Ok(())
+            });
+            return;
+        }
         if reminded {
             let _ = self.with_list(panel, &plan, |l| {
                 if let Some(t) = l.items.iter_mut().find(|t| t.id == id) {
@@ -167,6 +200,55 @@ impl Hub {
         );
         let m = self.push_msg(panel, msg("system", Body::Run { plan, task: Some(task.clone()), text: tr!("auto.remind", task = task, alias = alias), to: Some(member.to_string()), brief }, false));
         self.queue_round(panel, Some(vec![member.to_string()]), cwd.to_string(), Some((m.id, m.seq)));
+    }
+
+    /// A member on a task of a running plan asks the human something mid-turn (a permission):
+    /// the task waits meanwhile (`what`), and goes on once it is answered (None).
+    pub(super) fn auto_member_asks(&self, panel: &str, member: &str, what: Option<&str>) {
+        let changed = self.with_ws(panel, |ws| {
+            let mut changed = false;
+            for t in ws.todo_lists.iter_mut().filter(|l| l.auto.is_some()).flat_map(|l| l.items.iter_mut()).filter(|t| t.worker.as_deref() == Some(member)) {
+                match what {
+                    Some(w) if t.state == TaskState::Doing => {
+                        t.state = TaskState::Waiting;
+                        t.wait = tr!("auto.wait.permission", what = w);
+                        event(t, "auto", "permission", None);
+                        changed = true;
+                    }
+                    None if t.state == TaskState::Waiting && t.log.last().is_some_and(|e| e.what == "permission") => {
+                        t.state = TaskState::Doing;
+                        t.wait.clear();
+                        event(t, "you", "answered", None);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+            changed
+        });
+        if changed {
+            self.emit_todos(panel);
+        }
+    }
+
+    /// The human decided on a member's Knowledge proposal: a task of a running plan that waited
+    /// for it goes on, and the member is woken to carry on (see `dispatch`).
+    pub(super) fn auto_decided(&self, panel: &str, member: &str) {
+        let changed = self.with_ws(panel, |ws| {
+            let mut changed = false;
+            for t in ws.todo_lists.iter_mut().filter(|l| l.auto.is_some()).flat_map(|l| l.items.iter_mut()) {
+                if t.state == TaskState::Waiting && t.worker.as_deref() == Some(member) && t.log.last().is_some_and(|e| e.what == "proposal") {
+                    t.state = TaskState::Doing;
+                    t.wait.clear();
+                    event(t, "you", "decided", None);
+                    changed = true;
+                }
+            }
+            changed
+        });
+        if changed {
+            self.emit_todos(panel);
+        }
     }
 
     /// The human gave a waiting task back: it is handed out again.

@@ -353,6 +353,7 @@ impl Reader {
                     }
                     let request_id = crate::model::new_id();
                     let waiting = if summary.is_empty() { tool.clone() } else { summary.clone() };
+                    hub.auto_member_asks(&panel, &member, Some(&waiting));
                     let msg_id = hub.push_msg(&panel, msg(&member, Body::Permission { request_id: request_id.clone(), tool, summary, detail, state: PermState::Pending }, false)).id;
                     hub.perms.lock().unwrap().insert(
                         request_id,
