@@ -2361,6 +2361,9 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .au-head h2 { margin: 0; font-size: 18px; }
 .auto-btn.warn { color: var(--or); border-color: color-mix(in srgb, var(--or) 50%, transparent); }
 .au-sec { margin-top: 18px; }
+.au-intro { font-size: 12.5px; margin: 0 0 10px; }
+.au-switch { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; }
+.au-switch.off { border-color: color-mix(in srgb, var(--or) 50%, transparent); background: color-mix(in srgb, var(--or) 7%, transparent); }
 .au-sec h3 { font-size: 13px; color: var(--dim); font-weight: 600; margin: 0 0 6px; display: flex; align-items: center; gap: 6px; }
 .au-count { font-size: 11px; background: var(--or); color: #fff; border-radius: 99px; padding: 0 6px; }
 .au-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px; font-size: 13px; }
