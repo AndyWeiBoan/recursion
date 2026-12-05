@@ -237,6 +237,7 @@ export type Cmd =
   | { t: "todo_hold"; panel: string; list: string; id: string; on: boolean }
   | { t: "plan_auto"; panel: string; list: string; on: boolean }
   | { t: "plan_task_resume"; panel: string; list: string; id: string }
+  | { t: "plan_task_redo"; panel: string; list: string; id: string }
   | { t: "plan_check_allow"; panel: string; list: string; id: string }
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }

@@ -14,7 +14,7 @@ import { WorkflowForm } from "./Workflows";
 import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
 import { copyText } from "./clipboard";
 import { openWorkflow, stepsOf, useWorkflows, type Spec, type Workflow } from "./workflows";
-import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph } from "./Todos";
+import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph, Who as WhoMark } from "./Todos";
 import { labels, steps as stepsIn } from "./tasks";
 
 type Who = Member;
@@ -427,14 +427,8 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
                     </div>
                   )}
                   {w.note && <p className="tk-note">{w.note}</p>}
-                  <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} last={latest?.plan} w={w} panel={x.edit}>
-                    {latest && (
-                      <>
-                        <div className="tk-sec">{tr("tk.latest")}</div>
-                        <RunRow r={latest} home={home} defaultOpen />
-                      </>
-                    )}
-                  </StepsView>
+                  {latest && <RunStrip r={latest} onOpen={() => setTab("runs")} />}
+                  <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} run={latest} w={w} panel={x.edit} />
                 </>
               )}
               {tab === "runs" && <Runs x={x} home={home} />}
@@ -504,8 +498,10 @@ function RunButton({ x, compact }: { x: WfAt; compact?: boolean }) {
 
 /** A workflow's steps: a list or the graph. */
 /** `children`: what follows the steps in the list (the graph, opened to be looked at, has the room alone). */
-function StepsView({ steps, members, last, children, w, panel }: { steps: Spec[][]; members: Who[]; last?: Plan; children?: React.ReactNode; w: Workflow; panel: string }) {
+function StepsView({ steps, members, run, children, w, panel }: { steps: Spec[][]; members: Who[]; run?: PlanAt; children?: React.ReactNode; w: Workflow; panel: string }) {
   const [graph, setGraph] = useState(false);
+  // The latest run of these very steps: each step shows how it went there and who is on it.
+  const last = run && run.plan.from?.version === w.version && !w.draft ? run.plan : undefined;
   // The graph draws a plan: the steps as tasks, colored as the latest run went.
   let n = 0;
   const plan = {
@@ -546,6 +542,8 @@ function StepsView({ steps, members, last, children, w, panel }: { steps: Spec[]
             <div key={si} className="tk-step">
               {ids.map((i) => {
                 const t = steps.flat()[i];
+                const ran = last?.items[i];
+                const by = ran?.done_by ?? ran?.worker;
                 return (
                   <div key={i} className="tk-spec" {...refAt(panel, wfRef(w, lb[i], t.text))}>
                     <span className="tk-num">
@@ -553,8 +551,16 @@ function StepsView({ steps, members, last, children, w, panel }: { steps: Spec[]
                       {lb[i]}
                     </span>
                     <span className="tk-stext">{t.text || "…"}</span>
-                    <span className="tk-cell">{specWho(t, members)}</span>
+                    <span className="tk-cell tk-runwho">
+                      {ran && <StateMark t={ran} />}
+                      {by ? <WhoMark id={by} members={run?.members ?? members} /> : specWho(t, members)}
+                    </span>
                     <span className="tk-cell">
+                      {ran && run && (ran.state === "done" || ran.state === "failed") && (
+                        <button className="tk-redo" data-stop onClick={() => send({ t: "plan_task_redo", panel: run.panel, list: run.plan.id, id: ran.id })} title={tr("tk.redoHint")}>
+                          <Icon name="rewind" size={12} /> {tr("tk.redo")}
+                        </button>
+                      )}
                       {t.detach && <span className="tk-tag">{tr("task.ff")}</span>}
                       {(t.checks?.length ?? 0) > 0 && <span className="tk-tag">{tr("tk.checksN", { n: t.checks!.length })}</span>}
                     </span>
@@ -643,7 +649,14 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
                 {t.state === "failed" && t.error && <span className="tk-why err"> — {t.error}</span>}
                 {t.state === "done" && t.result && <span className="tk-why"> — {t.result}</span>}
               </span>
-              <span className="tk-cell">{aliasOf(r.members, t.done_by ?? t.worker)}</span>
+              <span className="tk-cell tk-runwho">
+                {(t.done_by ?? t.worker) && <WhoMark id={(t.done_by ?? t.worker)!} members={r.members} />}
+                {(t.state === "done" || t.state === "failed") && (
+                  <button className="tk-redo" data-stop onClick={() => send({ t: "plan_task_redo", panel: r.panel, list: l.id, id: t.id })} title={tr("tk.redoHint")}>
+                    <Icon name="rewind" size={12} />
+                  </button>
+                )}
+              </span>
               <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
             </div>
           ))}
@@ -660,6 +673,26 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
         </div>
       )}
     </div>
+  );
+}
+
+/** The latest run, at a glance on the overview: how it stands, how far, when; its full record is a tab away. */
+function RunStrip({ r, onOpen }: { r: PlanAt; onOpen: () => void }) {
+  const l = r.plan;
+  const o = outcome(l);
+  const waiting = l.items.some((t) => t.state === "waiting");
+  const p = progress(l);
+  return (
+    <button className="tk-strip" onClick={onOpen} title={tr("tk.toRuns")}>
+      <span className="dim">{tr(o === "going" ? "tk.now" : "tk.latest")}</span>
+      <span className={`tk-tag ${waiting ? "wait" : o === "ok" ? "ok" : o === "failed" ? "err" : "run"}`}>{tr(waiting ? "tk.st.wait" : `tk.st.${o}`)}</span>
+      <span className="mono">#{l.num}</span>
+      <span className="tk-strip-bar">
+        <MiniBar l={l} wide />
+      </span>
+      <span className="tk-prog">{p.done}/{p.total}</span>
+      <span className="tk-cell mono">{when(l.created)}</span>
+    </button>
   );
 }
 
@@ -858,12 +891,12 @@ function Tally({ runs }: { runs: PlanAt[] | Plan[] }) {
   );
 }
 
-function MiniBar({ l }: { l: Plan }) {
+function MiniBar({ l, wide }: { l: Plan; wide?: boolean }) {
   const total = l.items.length || 1;
   const ok = l.items.filter((t) => t.state === "done").length;
   const bad = l.items.filter((t) => t.state === "failed" && !t.ignored).length;
   return (
-    <span className="tk-bar" aria-hidden="true">
+    <span className={`tk-bar${wide ? " wide" : ""}`} aria-hidden="true">
       <i className="g" style={{ width: `${(ok / total) * 100}%` }} />
       <i className="r" style={{ width: `${(bad / total) * 100}%` }} />
     </span>

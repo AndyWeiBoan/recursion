@@ -297,6 +297,35 @@ impl Hub {
         Ok(())
     }
 
+    /// The human has one task of a run (or a plan running by itself) done again: done or failed,
+    /// it goes back to be handed out, what came of it last time kept for its next agent; the plan
+    /// runs again if it had finished. The rest of the plan stays as it is.
+    pub fn plan_task_redo(&self, panel: &str, list: &str, item: &str) -> Result<(), String> {
+        self.with_list(panel, list, |l| {
+            let t = l.items.iter_mut().find(|t| t.id == item).ok_or("No such task.")?;
+            if matches!(t.state, TaskState::Doing | TaskState::Waiting | TaskState::Todo) {
+                return Err("It isn't done yet.".into());
+            }
+            let last = if t.state == TaskState::Failed { t.error.clone() } else { t.result.clone() };
+            t.state = TaskState::Todo;
+            t.worker = None;
+            t.done_by = None;
+            t.ignored = None;
+            // Its next agent is told this is another go, and what came of the last one.
+            t.attempts = 1;
+            t.result.clear();
+            t.error = if last.trim().is_empty() { String::new() } else { format!("(done once already; that time: {})", last.trim()) };
+            event(t, "you", "redo", None);
+            match &mut l.auto {
+                Some(a) => (a.paused, a.why, a.idle_wakes) = (false, String::new(), 0),
+                None => l.auto = Some(Auto { started: now_ms(), done_seen: done_count(l), ..Default::default() }),
+            }
+            Ok(())
+        })?;
+        self.kick(panel);
+        Ok(())
+    }
+
     /// Checks the tasks whose agent said they're done (`task_done` set them `check`): each command
     /// must succeed in the project's folder (the first time a command runs there, the human allows
     /// it), each file must be there. Passed, the task is done; failed, it goes back to its agent
