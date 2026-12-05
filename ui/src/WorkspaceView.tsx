@@ -1444,7 +1444,7 @@ const MessageView = memo(function MessageView({
     if (!m.text) return null;
     const wf = m.plan.startsWith("wf:") ? m.plan.slice(3) : null;
     return (
-      <div className={`m-sys m-run${m.to ? " woke" : ""}`} title={m.brief || undefined}>
+      <div className={`m-sys m-run${m.woke ? " woke" : ""}`} title={m.brief || undefined}>
         {m.text}
         {wf && (
           <button className="link-btn" onClick={() => openWorkflow({ panel, id: wf })}>

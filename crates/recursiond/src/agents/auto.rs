@@ -146,7 +146,7 @@ impl Hub {
             });
             for (member, task, brief) in decided {
                 let alias = members.iter().find(|m| m.id == member).map(|m| m.alias.clone()).unwrap_or_default();
-                let m = self.push_msg(panel, msg("system", Body::Run { plan: plan.clone(), task: Some(task.clone()), text: tr!("auto.goOn", task = task, alias = alias), to: Some(member.clone()), brief }, false));
+                let m = self.push_msg(panel, msg("system", Body::Run { plan: plan.clone(), task: Some(task.clone()), text: tr!("auto.goOn", task = task, alias = alias), woke: Some(member.clone()), brief }, false));
                 self.queue_round(panel, Some(vec![member]), cwd.clone(), Some((m.id, m.seq)));
             }
             for (task, text) in lines {
@@ -156,7 +156,7 @@ impl Hub {
                 let alias = members.iter().find(|m| m.id == w.member).map(|m| m.alias.clone()).unwrap_or_default();
                 let name = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == plan).map(|l| l.name.clone())).unwrap_or_default();
                 let text = tr!("auto.wake", plan = name, task = w.task, alias = alias);
-                let m = self.push_msg(panel, msg("system", Body::Run { plan: plan.clone(), task: Some(w.task), text, to: Some(w.member.clone()), brief: w.brief }, false));
+                let m = self.push_msg(panel, msg("system", Body::Run { plan: plan.clone(), task: Some(w.task), text, woke: Some(w.member.clone()), brief: w.brief }, false));
                 self.queue_round(panel, Some(vec![w.member]), cwd.clone(), Some((m.id, m.seq)));
             }
         }
@@ -227,7 +227,7 @@ impl Hub {
         let brief = format!(
             "Your turn ended, but task {label} \"{text}\" of plan \"{name}\" (plan \"{plan_ref}\", task \"{label}\") is still yours. If it is finished, task_done with what came of it; if you can't do it, task_fail saying why; if someone else should, task_release. Otherwise carry on with it now."
         );
-        let m = self.push_msg(panel, msg("system", Body::Run { plan, task: Some(task.clone()), text: tr!("auto.remind", task = task, alias = alias), to: Some(member.to_string()), brief }, false));
+        let m = self.push_msg(panel, msg("system", Body::Run { plan, task: Some(task.clone()), text: tr!("auto.remind", task = task, alias = alias), woke: Some(member.to_string()), brief }, false));
         self.queue_round(panel, Some(vec![member.to_string()]), cwd.to_string(), Some((m.id, m.seq)));
     }
 
@@ -375,7 +375,7 @@ impl Hub {
             self.run_line(panel, &plan, task, text);
         }
         if let Some((member, task, brief)) = back {
-            let m = self.push_msg(panel, msg("system", Body::Run { plan: list.to_string(), task: Some(task), text: String::new(), to: Some(member.clone()), brief }, false));
+            let m = self.push_msg(panel, msg("system", Body::Run { plan: list.to_string(), task: Some(task), text: String::new(), woke: Some(member.clone()), brief }, false));
             self.queue_round(panel, Some(vec![member]), cwd.to_string(), Some((m.id, m.seq)));
         }
         self.kick(panel);
@@ -485,12 +485,12 @@ impl Hub {
 
     /// A line in the chat about a workflow (an agent drafted one): the UI offers to open it.
     pub fn workflow_note(&self, panel: &str, workflow: &str, text: String) {
-        self.push_msg(panel, msg("system", Body::Run { plan: format!("wf:{workflow}"), task: None, text, to: None, brief: String::new() }, false));
+        self.push_msg(panel, msg("system", Body::Run { plan: format!("wf:{workflow}"), task: None, text, woke: None, brief: String::new() }, false));
     }
 
     /// A line in the chat about a running plan, for the human only.
     fn run_line(&self, panel: &str, plan: &str, task: Option<String>, text: String) {
-        self.push_msg(panel, msg("system", Body::Run { plan: plan.to_string(), task, text, to: None, brief: String::new() }, false));
+        self.push_msg(panel, msg("system", Body::Run { plan: plan.to_string(), task, text, woke: None, brief: String::new() }, false));
     }
 }
 

@@ -196,8 +196,9 @@ pub enum Body {
     /// An agent's change to Knowledge: done, or put to the human (knowledge.rs).
     Knowledge { change: crate::knowledge::Change },
     /// What a plan running by itself did (agents/auto.rs): a line for the human, and, when it
-    /// wakes a member (`to`), what that member is told.
-    Run { plan: String, #[serde(default, skip_serializing_if = "Option::is_none")] task: Option<String>, text: String, #[serde(default, skip_serializing_if = "Option::is_none")] to: Option<String>, #[serde(default, skip_serializing_if = "String::is_empty")] brief: String },
+    /// wakes a member (`woke`), what that member is told. Not `to`: a body sits flattened in its
+    /// message, whose `to` is the human's addressees.
+    Run { plan: String, #[serde(default, skip_serializing_if = "Option::is_none")] task: Option<String>, text: String, #[serde(default, skip_serializing_if = "Option::is_none")] woke: Option<String>, #[serde(default, skip_serializing_if = "String::is_empty")] brief: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,8 +210,9 @@ pub struct Message {
     /// Monotonic per workspace; agents track what they've seen by seq.
     #[serde(default)]
     pub seq: u64,
-    /// Addressed members (empty = everyone). Only set on human messages.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Addressed members (empty = everyone). Only set on human messages. (A run line once kept
+    /// the member it woke in a `to` of its own, one id: read, and moved back by `load`.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "one_or_many")]
     pub to: Vec<String>,
     #[serde(default)]
     pub streaming: bool,
@@ -1102,13 +1104,45 @@ pub fn dir() -> PathBuf {
     crate::home().join("workspaces")
 }
 
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
+}
+
 impl Workspace {
     pub fn load(panel: &str) -> Self {
-        std::fs::read(dir().join(format!("{panel}.json")))
+        let path = dir().join(format!("{panel}.json"));
+        std::fs::read(&path)
             .ok()
-            .and_then(|b| serde_json::from_slice::<Workspace>(&b).ok())
+            .and_then(|b| match serde_json::from_slice::<Workspace>(&b) {
+                Ok(w) => Some(w),
+                // Unreadable (a newer version wrote it, or a bug): kept aside before an empty chat
+                // in its place is saved over it.
+                Err(e) => {
+                    let aside = path.with_extension(format!("json.unreadable-{}", now_ms()));
+                    tracing::error!(panel, error = %e, kept = %aside.display(), "a chat's file can't be read");
+                    let _ = std::fs::copy(&path, &aside);
+                    None
+                }
+            })
             .map(|mut w| {
                 crate::recaps::settle(panel, &mut w);
+                // Run lines kept the member they woke as `to` once: back where it belongs.
+                for m in w.messages.iter_mut() {
+                    if let Body::Run { woke, .. } = &mut m.body {
+                        if woke.is_none() && m.to.len() == 1 {
+                            *woke = m.to.pop();
+                        }
+                    }
+                }
                 // Older files had no seq: number messages in order.
                 if w.messages.iter().any(|m| m.seq == 0) {
                     for (i, m) in w.messages.iter_mut().enumerate() {
@@ -1614,5 +1648,22 @@ mod ref_tests {
         assert!(line.contains("task 1 ") && line.contains("plan #2"), "{line}");
         let gone = OutputRef { title: "舊的".into(), ..r(RefKind::Doc, "a2", None) };
         assert!(w.ref_line(&gone).contains("no longer available"));
+    }
+}
+
+#[cfg(test)]
+mod run_line_tests {
+    use super::*;
+
+    #[test]
+    fn a_chat_with_a_run_line_reads_back_and_old_ones_too() {
+        let line = r#"{"id":"a","ts":1,"from":"system","seq":1,"streaming":false,"kind":"run","plan":"p","text":"t","woke":"m1","brief":"b"}"#;
+        let mut w = Workspace::default();
+        w.messages.push(serde_json::from_str(line).unwrap());
+        let back: Workspace = serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).expect("a chat with a run line reads back");
+        assert!(matches!(&back.messages[0].body, Body::Run { woke: Some(m), .. } if m == "m1"));
+        // As 0.1.54's first builds wrote it: the woken member as `to`, which is the message's own.
+        let old: Message = serde_json::from_str(&line.replace(r#""woke":"m1""#, r#""to":"m1""#)).expect("an old run line reads");
+        assert_eq!(old.to, vec!["m1".to_string()]);
     }
 }

@@ -391,8 +391,8 @@ export type Msg = { id: string; ts: number; from: string; seq: number; to?: stri
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }
   | { kind: "system"; text: string }
-  /** What a plan running by itself did; `to`: the member it woke (it was told `brief`). */
-  | { kind: "run"; plan: string; task?: string; text: string; to?: string; brief?: string }
+  /** What a plan running by itself did; `woke`: the member it woke (it was told `brief`). */
+  | { kind: "run"; plan: string; task?: string; text: string; woke?: string; brief?: string }
   | { kind: "error"; text: string }
   | { kind: "guard"; text: string; resolved: boolean }
   | { kind: "relogin"; account: string; name: string; text: string; resolved: boolean }
