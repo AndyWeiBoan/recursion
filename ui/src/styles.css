@@ -2411,8 +2411,8 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-tr:hover { background: var(--hover); }
 .tk-stage.focus .tk-item:not(.picked) { max-height: 0; opacity: 0; border-bottom-width: 0; }
 .tk-item.picked { max-height: none; overflow: visible; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--side); }
-.tk-item.picked .tk-tr { cursor: default; }
-.tk-item.picked .tk-tr:hover { background: none; }
+.tk-item.picked .tk-tr { cursor: pointer; }
+.tk-item.picked .tk-tr:hover { background: var(--hover); border-radius: 10px 10px 0 0; }
 .tk-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tk-name b { font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-cell { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

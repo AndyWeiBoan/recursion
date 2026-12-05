@@ -243,12 +243,12 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
         {tab === "wf" ? (
           <Table cols="wf" head={[tr("au.colName"), tr("au.colVersion"), ...(home ? [tr("au.colWhere")] : []), tr("tk.colThis"), ...(home ? [tr("tk.colLast")] : []), ""]} empty={wfs.length ? tr("todo.searchNone") : tr(home ? "au.emptyTitle" : "tk.noWfHere")} n={shownWf.length + (open === "new" ? 1 : 0)}>
             {open === "new" && home && (
-              <Row key="new" id="new" open={open} setOpen={setOpen} cols="wf">
+              <Row key="new" id="new" open={open} setOpen={setOpen} cols="wf" keep>
                 <NewWorkflowCard seed={fresh && fresh !== "blank" ? fresh : null} panel={fresh && fresh !== "blank" ? fresh.panel : newPanel} places={places} onClose={close} />
               </Row>
             )}
             {shownWf.map((x) => (
-              <Row key={x.w.id} id={x.w.id} open={open} setOpen={(v) => (setEditing(false), setOpen(v))} cols="wf" drag={{ panel: chat ?? x.edit, p: wfRef(x.w), label: x.w.name }}>
+              <Row key={x.w.id} id={x.w.id} open={open} setOpen={(v) => (setEditing(false), setOpen(v))} keep={editing && open === x.w.id} cols="wf" drag={{ panel: chat ?? x.edit, p: wfRef(x.w), label: x.w.name }}>
                 <WorkflowCard x={x} home={!!home} editing={editing && open === x.w.id} setEditing={setEditing} onClose={close} />
               </Row>
             ))}
@@ -287,7 +287,7 @@ function Table({ cols, head, empty, n, children }: { cols: "wf" | "todo"; head: 
 /** A row that rises into its card: the others fold away (CSS), this one slides up from where it
  *  was and its card grows to fill the table's room. */
 /** `drag`: what the row carries into a chat's box when dragged there. */
-function Row({ id, open, setOpen, cols, children, drag }: { id: string; open: string | null; setOpen: (v: string | null) => void; cols: string; children: React.ReactNode; drag?: { panel: string; p: Payload; label: string } }) {
+function Row({ id, open, setOpen, cols, children, drag, keep }: { id: string; open: string | null; setOpen: (v: string | null) => void; cols: string; children: React.ReactNode; drag?: { panel: string; p: Payload; label: string }; keep?: boolean }) {
   const el = useRef<HTMLDivElement>(null);
   const top = useRef<number | null>(null);
   const picked = open === id;
@@ -320,8 +320,10 @@ function Row({ id, open, setOpen, cols, children, drag }: { id: string; open: st
       data-cols={cols}
       {...(drag ? refAt(drag.panel, drag.p) : {})}
       onClickCapture={(e) => {
-        if (picked || (e.target as HTMLElement).closest("[data-stop]")) return;
-        if (!(e.target as HTMLElement).closest(".tk-tr")) return;
+        const t = e.target as HTMLElement;
+        if (t.closest("[data-stop]") || !t.closest(".tk-tr") || String(getSelection() ?? "")) return;
+        // Its head again: back to the table (not while it is being written).
+        if (picked) return keep || setOpen(null);
         top.current = el.current?.getBoundingClientRect().top ?? null;
         setOpen(id);
       }}
