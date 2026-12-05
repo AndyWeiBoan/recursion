@@ -6,7 +6,7 @@ import type { Task } from "./types";
 
 export type Assign = "anyone" | { member: string } | { role: string };
 export type Rel = "any" | "same" | "other";
-export type Check = { kind: "cmd"; cmd: string; timeout_s?: number } | { kind: "file"; path: string };
+export type Check = { kind: "cmd"; cmd: string; timeout_s?: number } | { kind: "file"; path: string } | { kind: "prompt"; text: string } | { kind: "rule"; code: string };
 export type Spec = { text: string; goal?: string; how?: string; refs?: string; knowledge?: string[]; outputs?: string[]; back_to?: number; back_max?: number; detach?: boolean; assign?: Assign; rel?: Rel; checks?: Check[]; retries?: number; gate?: boolean; timeout_m?: number };
 /** When a trigger starts a run (local time): every day, some weekdays (0 Sunday), every n seconds, minutes or hours (`hours`: as first kept), or a cron. */
 export type When = { kind: "daily"; at: string } | { kind: "weekly"; days: number[]; at: string } | { kind: "every"; n: number; unit: "s" | "m" | "h" } | { kind: "hours"; n: number } | { kind: "cron"; expr: string };

@@ -61,6 +61,10 @@ pub struct Spec {
 pub enum Check {
     Cmd { cmd: String, #[serde(default)] timeout_s: Option<u64> },
     File { path: String },
+    /// A rule in Starlark on what it made: kept for when rules run (not yet: see #6046).
+    Rule { code: String },
+    /// A criterion in words, judged by a small model apart from its agent.
+    Prompt { text: String },
 }
 
 /// What an agent proposed: not run until the human publishes it.
@@ -635,7 +639,7 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String, roles: &dyn Fn(&s
                             Rel::Other => " — not whoever did the step before",
                             Rel::Any => "",
                         };
-                        let checks: Vec<String> = t.checks.iter().map(|c| match c { Check::Cmd { cmd, .. } => format!("`{cmd}` succeeds"), Check::File { path } => format!("`{path}` exists") }).collect();
+                        let checks: Vec<String> = t.checks.iter().map(|c| match c { Check::Cmd { cmd, .. } => format!("`{cmd}` succeeds"), Check::File { path } => format!("`{path}` exists"), Check::Rule { code } => format!("the rule `{}` holds", code.replace('\n', "; ")), Check::Prompt { text } => format!("a judge finds: {text}") }).collect();
                         let mut line = format!("  {place} {}{who}{rel}{}{}{}", t.text, if t.detach { " — don't wait for it" } else { "" }, if checks.is_empty() { String::new() } else { format!(" — done when {}", checks.join(" and ")) }, if t.gate { " — the human passes it before the run goes on" } else { "" });
                         // What each step is for and how, as the one doing it will be told.
                         if let Some(b) = t.back_to {
@@ -688,7 +692,7 @@ pub fn tools() -> serde_json::Value {
             "who": { "type": "string", "description": "\"anyone\" (default: whoever is free), a member as @alias, or a role as role:<name> (whoever holds it)" },
             "after": { "type": "string", "enum": ["any", "same", "other"], "description": "Tie to the step before: the same member goes on, or another one (a review)" },
             "human_passes": { "type": "boolean", "description": "Once done, the human looks it over and passes it (or sends it back) before the run goes on" },
-            "done_when": { "type": "array", "items": { "type": "string" }, "description": "Commands that must succeed (run in the project's folder), as \"cmd: <command>\"; the human sees them before publishing. Files to make go in outputs" }
+            "done_when": { "type": "array", "items": { "type": "string" }, "description": "How it's checked when it's said to be done: \"cmd: <command that must succeed in the project's folder>\", \"prompt: <a criterion in words, judged apart>\". The human sees them before publishing. Files to make go in outputs" }
         },
         "required": ["title"]
     });

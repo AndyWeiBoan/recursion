@@ -238,22 +238,32 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                           <div className="wf-row">
                             {tr("wf.checks")}
                             <span className="wf-checks">
-                              {(t.checks ?? []).map((c, ci) => (
-                                <span key={ci} className="wf-check">
-                                  <span className="dim">{tr(c.kind === "cmd" ? "wf.checkCmd" : "wf.checkFile")}</span>
-                                  <input
-                                    className="mono"
-                                    value={c.kind === "cmd" ? c.cmd : c.path}
-                                    onChange={(e) => set(si, ti, { checks: (t.checks ?? []).map((x, i) => (i !== ci ? x : x.kind === "cmd" ? { ...x, cmd: e.target.value } : { ...x, path: e.target.value })) })}
-                                  />
-                                  {c.kind === "cmd" && <TryCheck panel={panel} cmd={c.cmd} />}
+                              {(t.checks ?? []).map((c, ci) => {
+                                const put = (x: Check) => set(si, ti, { checks: (t.checks ?? []).map((y, i) => (i !== ci ? y : x)) });
+                                const drop = (
                                   <button className="link-btn" onClick={() => set(si, ti, { checks: (t.checks ?? []).filter((_, i) => i !== ci) })} aria-label={tr("common.delete")}>
                                     <Icon name="close" size={11} />
                                   </button>
-                                </span>
-                              ))}
+                                );
+                                return c.kind === "prompt" ? (
+                                  <span key={ci} className="wf-check wf-check-prompt">
+                                    <span className="dim">{tr("wf.checkPrompt")}</span>
+                                    <textarea rows={2} value={c.text} onChange={(e) => put({ ...c, text: e.target.value })} placeholder={tr("wf.checkPromptPh")} />
+                                    {drop}
+                                  </span>
+                                ) : (
+                                  <span key={ci} className="wf-check">
+                                    <span className="dim">{tr(c.kind === "cmd" ? "wf.checkCmd" : c.kind === "rule" ? "wf.checkRule" : "wf.checkFile")}</span>
+                                    <input className="mono" value={c.kind === "cmd" ? c.cmd : c.kind === "rule" ? c.code : c.path} onChange={(e) => put(c.kind === "cmd" ? { ...c, cmd: e.target.value } : c.kind === "rule" ? { ...c, code: e.target.value } : { kind: "file", path: e.target.value })} />
+                                    {c.kind === "cmd" && <TryCheck panel={panel} cmd={c.cmd} />}
+                                    {drop}
+                                  </span>
+                                );
+                              })}
                               <span>
-                                <button className="link-btn" onClick={() => set(si, ti, { checks: [...(t.checks ?? []), { kind: "cmd", cmd: "" }] })}>＋ {tr("wf.checkCmd")}</button>
+                                <button className="link-btn" onClick={() => set(si, ti, { checks: [...(t.checks ?? []), { kind: "prompt", text: "" }] })}>＋ {tr("wf.checkPrompt")}</button>{" "}
+                                <button className="link-btn" onClick={() => set(si, ti, { checks: [...(t.checks ?? []), { kind: "cmd", cmd: "" }] })}>＋ {tr("wf.checkCmd")}</button>{" "}
+                                <button className="link-btn" disabled title={tr("wf.checkRuleSoon")}>＋ {tr("wf.checkRule")}</button>
                               </span>
                             </span>
                           </div>
