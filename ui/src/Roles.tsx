@@ -65,6 +65,66 @@ function logWords(what: string) {
   return `${tr(`role.g.${k}`)} → ${onOff(v)}`;
 }
 
+/** Who holds it: those who do, each taken off with ×; ＋ picks more from a list of every chat's
+ *  agents, with a filter (there may be many). */
+function Holders({ x, id }: { x: RoleAt; id: string }) {
+  const [adding, setAdding] = useState(false);
+  const [q, setQ] = useState("");
+  const toggle = (c: Chat, m: Member) => {
+    const on = !!m.roles?.includes(id);
+    send({ t: "ws_member_roles", panel: c.id, member: m.id, roles: on ? (m.roles ?? []).filter((r) => r !== id) : [...(m.roles ?? []), id] });
+  };
+  const who = holders(x);
+  const many = x.chats.length > 1;
+  const words = q.trim().toLowerCase();
+  const shown = x.chats.map((c) => ({ c, ms: c.members.filter((m) => !words || m.alias.toLowerCase().includes(words) || c.name.toLowerCase().includes(words)) })).filter((g) => g.ms.length);
+  return (
+    <div>
+      <div className="rl-holders">
+        {who.map(({ chat: c, m }) => (
+          <span key={c.id + m.id} className="rl-who on">
+            @{m.alias}
+            {many && <span className="dim">· {c.name}</span>}
+            <button type="button" className="rl-x" onClick={() => toggle(c, m)} aria-label={tr("role.unhold", { alias: m.alias })}>
+              <Icon name="close" size={10} />
+            </button>
+          </span>
+        ))}
+        {!who.length && <span className="rl-warn">{tr("role.noHolder")}</span>}
+        <button type="button" className="rl-who rl-add" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
+          <Icon name="add" size={11} /> {tr("role.assign")}
+        </button>
+      </div>
+      {adding && (
+        <div className="rl-picker">
+          <span className="tk-search">
+            <Icon name="search" size={12} />
+            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("role.findAgent")} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setAdding(false))} />
+          </span>
+          <div className="rl-plist">
+            {shown.map(({ c, ms }) => (
+              <div key={c.id} className="rl-pchat">
+                {many && <div className="rl-pname dim">{c.name}</div>}
+                {ms.map((m) => {
+                  const on = !!m.roles?.includes(id);
+                  return (
+                    <label key={m.id} className="rl-prow">
+                      <input type="checkbox" checked={on} onChange={() => toggle(c, m)} />@{m.alias}
+                      <span className="dim">{m.kind === "codex" ? "Codex" : "Claude"}{m.model ? ` · ${m.model}` : ""}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            ))}
+            {!shown.length && <span className="dim">{x.chats.some((c) => c.members.length) ? tr("todo.searchNone") : tr("role.noChats")}</span>}
+          </div>
+        </div>
+      )}
+      <p className="rl-hint">{tr("role.holdersHint")}</p>
+    </div>
+  );
+}
+
 /** A role's row and, once picked, its card: written in place. `seed`: a new one, not saved yet. */
 export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; home: boolean; places?: Place[]; onClose: () => void; onSaved?: () => void }) {
   const [r, setR] = useState<Role>(() => JSON.parse(JSON.stringify(x.r)));
@@ -188,23 +248,7 @@ export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; hom
             {!isNew && (
               <>
                 <label>{tr("role.holders")}</label>
-                <div>
-                  {x.chats.filter((c) => c.members.length).map((c) => (
-                    <div key={c.id} className="rl-chat">
-                      <span className="dim">{c.name}</span>
-                      {c.members.map((m) => {
-                        const on = !!m.roles?.includes(r.id);
-                        return (
-                          <button key={m.id} type="button" className={`rl-who${on ? " on" : ""}`} onClick={() => send({ t: "ws_member_roles", panel: c.id, member: m.id, roles: on ? (m.roles ?? []).filter((id) => id !== r.id) : [...(m.roles ?? []), r.id] })}>
-                            {on && <Icon name="check" size={11} />}@{m.alias}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ))}
-                  {!x.chats.some((c) => c.members.length) && <span className="dim">{tr("role.noChats")}</span>}
-                  <p className="rl-hint">{tr("role.holdersHint")}</p>
-                </div>
+                <Holders x={x} id={r.id} />
                 <label>{tr("role.log")}</label>
                 <div className="rl-log">
                   {[...x.r.log].reverse().slice(0, 6).map((c, i) => (

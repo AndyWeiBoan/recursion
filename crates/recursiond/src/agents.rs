@@ -1061,6 +1061,8 @@ impl Hub {
         let names: Vec<String> = roles.iter().filter_map(|id| all.iter().find(|r| &r.id == id).map(|r| r.name.clone())).collect();
         let line = if names.is_empty() { tr!("role.cleared", alias = alias) } else { tr!("role.set", alias = alias, roles = names.join(&tr!("common.listSep"))) };
         self.system(panel, "system", line, false);
+        // Home's 任務 lists who holds each role, from every chat: told too.
+        self.broadcast(json!({ "t": "workflows_changed" }));
         self.kick(panel);
         Ok(())
     }
