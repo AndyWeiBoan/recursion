@@ -6,6 +6,7 @@ import { send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
+import { openTasks } from "./TasksPage";
 import { openWorkflow, useEditing, useRoles, useWorkflows, type Check, type Place, type Role, type Spec, type Workflow } from "./workflows";
 
 /** On a task (a card): run a workflow for it; the card shows the run while it goes. */
@@ -89,6 +90,8 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
   // A project's role in a shared workflow: its steps go to that role where that project runs it.
   const roles = given ?? projectRoles;
   const set = (si: number, ti: number, patch: Partial<Spec>) => setSteps((s) => s.map((st, a) => (a !== si ? st : st.map((t, b) => (b !== ti ? t : { ...t, ...patch })))));
+  // Written on since it opened: leaving for a role's settings asks first.
+  const dirty = name !== source.name || note !== source.note || JSON.stringify(steps) !== JSON.stringify(source.steps);
   const filled = steps.map((s) => s.filter((t) => t.text.trim())).filter((s) => s.length);
   const cmds = filled.flat().flatMap((t) => (t.checks ?? []).filter((c): c is Extract<Check, { kind: "cmd" }> => c.kind === "cmd").map((c) => c.cmd));
   const save = () => {
@@ -172,6 +175,12 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                       <div className="wf-taskline">
                         <input value={t.text} placeholder={tr("wf.taskPh")} onChange={(e) => set(si, ti, { text: e.target.value })} />
                         <WhoPicker value={whoValue(t)} onPick={(v) => set(si, ti, { assign: whoAssign(v) })} members={members} roles={roles} />
+                        {/* A role's step: its role's settings a click away (Home › 任務 › 角色). */}
+                        {typeof t.assign === "object" && "role" in t.assign && roles.some((r) => r.id === (t.assign as { role: string }).role) && (
+                          <button className="wf-gate" onClick={() => (!dirty || confirm(tr("wf.leaveUnsaved"))) && (onClose(), openTasks({ role: (t.assign as { role: string }).role }))} title={tr("wf.roleSettings")} aria-label={tr("wf.roleSettings")}>
+                            <Icon name="settings" size={12} />
+                          </button>
+                        )}
                         <button className={`wf-gate${t.gate ? " on" : ""}`} onClick={() => set(si, ti, { gate: !t.gate })} title={tr(t.gate ? "wf.gateOn" : "wf.gateOff")} aria-pressed={!!t.gate}>
                           <Icon name="lock" size={12} />
                         </button>
@@ -227,6 +236,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                             <textarea rows={2} value={t.how ?? ""} onChange={(e) => set(si, ti, { how: e.target.value })} />
                           </label>
                           <label>
+                            {tr("task.part.refs")}
+                            <textarea rows={2} value={t.refs ?? ""} onChange={(e) => set(si, ti, { refs: e.target.value })} placeholder={tr("wf.refsPh")} />
+                          </label>
+                          <label>
                             {tr("wf.stepTimeout")}
                             <select value={t.timeout_m ?? 0} onChange={(e) => set(si, ti, { timeout_m: Number(e.target.value) || undefined })}>
                               <option value={0}>{timeout ? tr("wf.timeoutSame", { t: minutes(timeout) }) : tr("wf.timeoutNone")}</option>
@@ -234,9 +247,6 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                                 <option key={m} value={m}>{minutes(m)}</option>
                               ))}
                             </select>
-                          </label>
-                          <label className="wf-inline">
-                            <input type="checkbox" checked={!!t.gate} onChange={(e) => set(si, ti, { gate: e.target.checked })} /> {tr("wf.gate")}
                           </label>
                           <label className="wf-inline">
                             <input type="checkbox" checked={!!t.detach} onChange={(e) => set(si, ti, { detach: e.target.checked })} /> {tr("wf.detach")}
