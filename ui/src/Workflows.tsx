@@ -245,6 +245,15 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                                     <Icon name="close" size={11} />
                                   </button>
                                 );
+                                if (c.kind === "rule")
+                                  return (
+                                    <span key={ci} className="wf-check wf-check-prompt">
+                                      <span className="dim">{tr("wf.checkRule")}</span>
+                                      <textarea className="mono" rows={3} value={c.code} onChange={(e) => put({ ...c, code: e.target.value })} placeholder={tr("wf.rulePh")} spellCheck={false} />
+                                      <TryRule panel={panel} code={c.code} workflow={id} />
+                                      {drop}
+                                    </span>
+                                  );
                                 return c.kind === "prompt" ? (
                                   <span key={ci} className="wf-check wf-check-prompt">
                                     <span className="dim">{tr("wf.checkPrompt")}</span>
@@ -253,8 +262,8 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                                   </span>
                                 ) : (
                                   <span key={ci} className="wf-check">
-                                    <span className="dim">{tr(c.kind === "cmd" ? "wf.checkCmd" : c.kind === "rule" ? "wf.checkRule" : "wf.checkFile")}</span>
-                                    <input className="mono" value={c.kind === "cmd" ? c.cmd : c.kind === "rule" ? c.code : c.path} onChange={(e) => put(c.kind === "cmd" ? { ...c, cmd: e.target.value } : c.kind === "rule" ? { ...c, code: e.target.value } : { kind: "file", path: e.target.value })} />
+                                    <span className="dim">{tr(c.kind === "cmd" ? "wf.checkCmd" : "wf.checkFile")}</span>
+                                    <input className="mono" value={c.kind === "cmd" ? c.cmd : c.path} onChange={(e) => put(c.kind === "cmd" ? { ...c, cmd: e.target.value } : { kind: "file", path: e.target.value })} />
                                     {c.kind === "cmd" && <TryCheck panel={panel} cmd={c.cmd} />}
                                     {drop}
                                   </span>
@@ -263,7 +272,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                               <span>
                                 <button className="link-btn" onClick={() => set(si, ti, { checks: [...(t.checks ?? []), { kind: "prompt", text: "" }] })}>＋ {tr("wf.checkPrompt")}</button>{" "}
                                 <button className="link-btn" onClick={() => set(si, ti, { checks: [...(t.checks ?? []), { kind: "cmd", cmd: "" }] })}>＋ {tr("wf.checkCmd")}</button>{" "}
-                                <button className="link-btn" disabled title={tr("wf.checkRuleSoon")}>＋ {tr("wf.checkRule")}</button>
+                                <button className="link-btn" onClick={() => set(si, ti, { checks: [...(t.checks ?? []), { kind: "rule", code: "" }] })} title={tr("wf.ruleHint")}>＋ {tr("wf.checkRule")}</button>
                               </span>
                             </span>
                           </div>
@@ -405,6 +414,30 @@ function FitBox({ children }: { children: React.ReactNode }) {
         {children}
       </div>
     </div>
+  );
+}
+
+/** ▶ beside a rule: runs it now on the workflow's latest run (its folder, its last result), or on
+ *  nothing when it hasn't run, to show it parses and comes out as meant. */
+function TryRule({ panel, code, workflow }: { panel: string; code: string; workflow?: string }) {
+  const [res, setRes] = useState<{ ok: boolean; out: string; onRun: boolean } | "running" | null>(null);
+  useEffect(() => setRes(null), [code]);
+  useEffect(() => {
+    if (res !== "running") return;
+    return onMessage((m) => m.t === "rule_tried" && m.panel === panel && m.code === code && setRes({ ok: !!m.ok, out: String(m.out ?? ""), onRun: !!m.on_run }));
+  }, [res, panel, code]);
+  return (
+    <>
+      <button className="link-btn" disabled={!code.trim() || res === "running"} onClick={() => (setRes("running"), send({ t: "rule_try", panel, code, workflow }))} title={tr("wf.ruleTryHint")}>
+        {res === "running" ? "…" : `▶ ${tr("wf.try")}`}
+      </button>
+      {res && res !== "running" && (
+        <span className={`wf-tried${res.ok ? " ok" : " bad"}`}>
+          {res.ok ? `✓ ${tr("wf.tryOk")}` : `✕ ${tr("wf.tryBad")}`} <span className="dim">{tr(res.onRun ? "wf.ruleOnRun" : "wf.ruleOnNothing")}</span>
+          {res.out && <pre>{res.out}</pre>}
+        </span>
+      )}
+    </>
   );
 }
 

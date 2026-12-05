@@ -251,6 +251,8 @@ enum In {
     RunFiles { panel: String, plan: String },
     /// The human tries a check command in this chat's project before saving it.
     CheckTry { panel: String, cmd: String },
+    /// The human tries a rule before saving: on the latest run's folder of a workflow, if any.
+    RuleTry { panel: String, code: String, #[serde(default)] workflow: Option<String> },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
@@ -635,6 +637,7 @@ impl App {
                         Some(("cmd", x)) => Some(workflows::Check::Cmd { cmd: x.trim().to_string(), timeout_s: None }),
                         Some(("file", x)) => Some(workflows::Check::File { path: x.trim().to_string() }),
                         Some(("prompt", x)) => Some(workflows::Check::Prompt { text: x.trim().to_string() }),
+                        Some(("rule", x)) => Some(workflows::Check::Rule { code: x.trim().to_string() }),
                         _ => None,
                     }).collect()).unwrap_or_default();
                     // Knowledge items by name or id; an unknown one is said, not dropped quietly.
@@ -1686,6 +1689,19 @@ impl App {
             CheckTry { panel, cmd } => {
                 let (ok, out) = agents::try_check(&self.cwd_of(&panel)?, &cmd).await;
                 reply = Some(serde_json::json!({ "t": "check_tried", "panel": panel, "cmd": cmd, "ok": ok, "out": out }).to_string());
+                changed = false;
+            }
+            RuleTry { panel, code, workflow } => {
+                let cwd = self.cwd_of(&panel)?;
+                // The latest run of the workflow, if it has one: its folder and last result to try on.
+                let last = workflow.and_then(|w| self.hub.all_plans().into_iter().filter(|(_, l)| l.from.as_ref().is_some_and(|f| f.workflow == w)).max_by_key(|(_, l)| l.created));
+                let (dir, result) = last.map(|(_, l)| (l.from.map(|f| f.dir).unwrap_or_default(), l.items.iter().rev().find(|t| !t.result.is_empty()).map(|t| t.result.clone()).unwrap_or_default())).unwrap_or_default();
+                let (ok, out) = match agents::run_rule(&cwd, &dir, &result, &code).await {
+                    Ok(None) => (true, String::new()),
+                    Ok(Some(w)) => (false, w),
+                    Err(w) => (false, format!("✗ {w}")),
+                };
+                reply = Some(serde_json::json!({ "t": "rule_tried", "panel": panel, "code": code, "ok": ok, "out": out, "on_run": !dir.is_empty() }).to_string());
                 changed = false;
             }
             RunFiles { panel, plan } => {

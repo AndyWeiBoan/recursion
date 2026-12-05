@@ -751,10 +751,15 @@ fn allow_check(cwd: &str, cmd: &str) -> Result<(), String> {
 }
 
 /// Runs the checks in order; the first that fails says why (its output's end).
-async fn check_all(cwd: &str, _dir: &str, _result: &str, checks: &[Check]) -> Option<String> {
+async fn check_all(cwd: &str, dir: &str, result: &str, checks: &[Check]) -> Option<String> {
     for c in checks {
         match c {
-            Check::Prompt { .. } | Check::Rule { .. } => {}
+            Check::Prompt { .. } => {}
+            Check::Rule { code } => match run_rule(cwd, dir, result, code).await {
+                Ok(None) => {}
+                Ok(Some(why)) => return Some(format!("The rule didn't hold: {why}")),
+                Err(why) => return Some(format!("The rule is wrong: {why}")),
+            },
             Check::File { path } => {
                 if !std::path::Path::new(cwd).join(path).exists() {
                     return Some(format!("`{path}` isn't there."));
@@ -792,6 +797,38 @@ async fn check_all(cwd: &str, _dir: &str, _result: &str, checks: &[Check]) -> Op
         }
     }
     None
+}
+
+/// Runs a Starlark rule (tools/recursion-rules, a program of its own beside this one: built with
+/// the daemon, the starlark crate would change how it reads JSON). Ok(None): it holds; Ok(Some):
+/// why not; Err: the rule itself is wrong, or the program can't be run.
+pub async fn run_rule(cwd: &str, dir: &str, result: &str, code: &str) -> Result<Option<String>, String> {
+    use tokio::io::AsyncWriteExt;
+    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("recursion-rules"))).filter(|p| p.exists());
+    let bin = beside.unwrap_or_else(|| std::path::PathBuf::from("recursion-rules"));
+    let mut child = tokio::process::Command::new(&bin)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("recursion-rules didn't start ({e})"))?;
+    let input = serde_json::json!({ "code": code, "cwd": cwd, "dir": dir, "result": result }).to_string();
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.as_bytes()).await;
+    }
+    let out = match tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output()).await {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return Err(format!("recursion-rules: {e}")),
+        Err(_) => return Err("it took longer than 10 s".into()),
+    };
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "recursion-rules said nothing readable".to_string())?;
+    let why = v["why"].as_str().unwrap_or("").to_string();
+    match v["outcome"].as_str() {
+        Some("pass") => Ok(None),
+        Some("fail") => Ok(Some(why)),
+        _ => Err(why),
+    }
 }
 
 /// The small model criteria in words are judged on.

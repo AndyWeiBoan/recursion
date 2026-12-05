@@ -92,6 +92,12 @@ const tried = await until((m) => m.t === "check_tried" && m.cmd === "echo hi");
 send({ t: "check_try", panel, cmd: "no-such-command-xyz" });
 const bad = await until((m) => m.t === "check_tried" && m.cmd === "no-such-command-xyz");
 check(tried?.ok === true && /hi/.test(tried.out) && bad?.ok === false && /127/.test(bad.out), "a check command can be tried first");
+// A Starlark rule, run by its own program beside the daemon.
+send({ t: "rule_try", panel, code: 'len("abc") == 3' });
+const ruleOk = await until((m) => m.t === "rule_tried" && m.code === 'len("abc") == 3');
+send({ t: "rule_try", panel, code: "len(" });
+const ruleBad = await until((m) => m.t === "rule_tried" && m.code === "len(");
+check(ruleOk?.ok === true && ruleBad?.ok === false && /parse/.test(ruleBad.out), "a Starlark rule runs apart, and a broken one says so");
 send({ t: "role_delete", panel, id: saved.id });
 await sleep(400);
 check(!existsSync(join(home, "roles", `${saved.id}.json`)), "a role can be deleted");

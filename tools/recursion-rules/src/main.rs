@@ -1,0 +1,140 @@
+//! A step's rule: a check written in Starlark (Python-like, run here apart from recursiond,
+//! nothing to install, no files written, no programs run, no network). It reads what the step
+//! made through a few built-ins and comes to True (passes) or False / `fail("why")` (doesn't):
+//!
+//! ```python
+//! joke = read("joke.md")          # a file of the run's folder; "./x" is the project's
+//! len(joke) <= 300 and "?" in joke
+//! ```
+//!
+//! Built-ins: `read(path)`, `exists(path)`, `lines(path)`, `matches(pattern, text)` (a regex),
+//! `json.decode(text)`, and `result`, what its agent said came of it.
+//!
+//! recursiond writes `{"code", "cwd", "dir", "result"}` on stdin and reads one line back:
+//! `{"outcome": "pass" | "fail" | "broken", "why"}`.
+
+use starlark::environment::{GlobalsBuilder, LibraryExtension, Module};
+use starlark::eval::Evaluator;
+use starlark::starlark_module;
+use starlark::syntax::{AstModule, Dialect};
+use std::cell::RefCell;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+thread_local! {
+    /// The project's folder and the run's, for the built-ins.
+    static WHERE: RefCell<(PathBuf, PathBuf)> = RefCell::new(Default::default());
+}
+
+/// A path as rules write it: "./x" the project's, any other name in the run's folder; never above them.
+fn place(path: &str) -> anyhow::Result<PathBuf> {
+    if path.starts_with('/') || path.split('/').any(|p| p == "..") {
+        anyhow::bail!("{path}: only names in the run's folder, or ./paths in the project");
+    }
+    Ok(WHERE.with(|w| {
+        let (cwd, dir) = &*w.borrow();
+        match path.strip_prefix("./") {
+            Some(p) => cwd.join(p),
+            None => dir.join(path),
+        }
+    }))
+}
+
+const MAX_READ: u64 = 2 * 1024 * 1024;
+
+#[starlark_module]
+fn builtins(builder: &mut GlobalsBuilder) {
+    /// A file's text (2 MB at most).
+    fn read(path: &str) -> anyhow::Result<String> {
+        let p = place(path)?;
+        let n = std::fs::metadata(&p).map_err(|e| anyhow::anyhow!("{path}: {e}"))?.len();
+        if n > MAX_READ {
+            anyhow::bail!("{path} is bigger than 2 MB");
+        }
+        std::fs::read_to_string(&p).map_err(|e| anyhow::anyhow!("{path}: {e}"))
+    }
+    fn exists(path: &str) -> anyhow::Result<bool> {
+        Ok(place(path)?.exists())
+    }
+    /// A file's lines.
+    fn lines(path: &str) -> anyhow::Result<Vec<String>> {
+        let p = place(path)?;
+        let text = std::fs::read_to_string(&p).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+        Ok(text.lines().map(str::to_string).collect())
+    }
+    /// Whether the regex finds anything in the text.
+    fn matches(pattern: &str, text: &str) -> anyhow::Result<bool> {
+        Ok(regex::Regex::new(pattern)?.is_match(text))
+    }
+}
+
+/// How a rule came out: passed, didn't (why, in its own words), or is itself wrong (it doesn't
+/// parse, names what isn't there, comes to neither True nor False): the human fixes the workflow.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Pass,
+    Fail(String),
+    Broken(String),
+}
+
+fn check(code: &str, cwd: &Path, dir: &Path, result: &str) -> Outcome {
+    WHERE.with(|w| *w.borrow_mut() = (cwd.to_path_buf(), dir.to_path_buf()));
+    let ast = match AstModule::parse("rule.star", code.to_string(), &Dialect::Standard) {
+        Ok(a) => a,
+        Err(e) => return Outcome::Broken(format!("the rule doesn't parse: {e}")),
+    };
+    let globals = GlobalsBuilder::extended_by(&[LibraryExtension::Json]).with(builtins).build();
+    let out = Module::with_temp_heap(|module| {
+        module.set("result", module.heap().alloc(result));
+        let mut eval = Evaluator::new(&module);
+        let v = eval.eval_module(ast, &globals).map_err(|e| e.to_string())?;
+        Ok::<_, String>(v.unpack_bool())
+    });
+    match out {
+        Ok(Some(true)) => Outcome::Pass,
+        Ok(Some(false)) => Outcome::Fail("the rule came to False".into()),
+        Ok(None) => Outcome::Broken("the rule's last line has to come to True or False".into()),
+        // `fail("why")` is the rule saying no; any other error is the rule itself.
+        Err(e) if e.contains("fail:") => Outcome::Fail(e.lines().find(|l| l.contains("fail:")).map(|l| l.trim().trim_start_matches("error:").trim().to_string()).unwrap_or(e)),
+        Err(e) => Outcome::Broken(e),
+    }
+}
+
+fn main() {
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    let v: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
+    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    let (cwd, dir) = (PathBuf::from(s("cwd")), s("dir"));
+    let dir = if dir.is_empty() { cwd.clone() } else { PathBuf::from(dir) };
+    let (outcome, why) = match check(&s("code"), &cwd, &dir, &s("result")) {
+        Outcome::Pass => ("pass", String::new()),
+        Outcome::Fail(w) => ("fail", w),
+        Outcome::Broken(w) => ("broken", w),
+    };
+    println!("{}", serde_json::json!({ "outcome": outcome, "why": why }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_read_what_was_made_and_come_to_true_or_false() {
+        let dir = std::env::temp_dir().join(format!("recursion-rules-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("joke.md"), "Why? Because.").unwrap();
+        std::fs::write(dir.join("score.json"), r#"{"score": 9}"#).unwrap();
+        let run = |code: &str| check(code, &dir, &dir, "9/10, good");
+        assert_eq!(run("j = read(\"joke.md\")\nlen(j) < 300 and \"?\" in j"), Outcome::Pass);
+        assert_eq!(run("json.decode(read(\"score.json\"))[\"score\"] >= 8"), Outcome::Pass);
+        assert_eq!(run("matches(r\"^\\d+/10\", result)"), Outcome::Pass);
+        assert!(matches!(run("exists(\"nope.md\")"), Outcome::Fail(_)));
+        assert!(matches!(run("fail(\"too long\")"), Outcome::Fail(w) if w.contains("too long")));
+        assert!(matches!(run("len(read(\"joke.md\")) <"), Outcome::Broken(_)), "doesn't parse");
+        assert!(matches!(run("nothing_here > 1"), Outcome::Broken(_)), "names what isn't there");
+        assert!(matches!(run("read(\"../etc/passwd\")"), Outcome::Broken(_)));
+        assert!(matches!(run("42"), Outcome::Broken(_)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
