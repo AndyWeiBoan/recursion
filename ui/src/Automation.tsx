@@ -98,7 +98,11 @@ export function AutomationView() {
       </section>
 
       <section className="au-sec">
-        <h3>{tr("au.workflows")}</h3>
+        <h3>
+          {tr("au.workflows")}
+          <span className="wf-sp" />
+          <NewWorkflow projects={o.projects} />
+        </h3>
         {o.projects.every((p) => p.workflows.length === 0) && <p className="dim">{tr("au.nothing")}</p>}
         {o.projects
           .filter((p) => p.workflows.length > 0)
@@ -116,9 +120,9 @@ export function AutomationView() {
                       {w.draft ? <span className="task-tag">{tr("wf.draftBy", { who: w.draft.by })}</span> : <span className="dim"> · v{w.version}</span>}
                       <span className="dim"> · {tr("wf.step", { n: w.steps })}</span>
                     </span>
+                    <button className="task-hold" onClick={() => openWorkflow({ panel: chat ?? p.id, id: w.id })}>{tr(w.draft ? "wf.openDraft" : "wf.edit")}</button>
                     {chat ? (
                       <>
-                        <button className="task-hold" onClick={() => openWorkflow({ panel: chat, id: w.id })}>{tr(w.draft ? "wf.openDraft" : "wf.edit")}</button>
                         {w.version > 0 && (
                           <button className="auto-btn" onClick={() => (send({ t: "workflow_run", panel: chat, id: w.id }), go(chat))}>
                             <Icon name="auto" size={12} /> {tr("wf.run")}
@@ -135,5 +139,27 @@ export function AutomationView() {
           ))}
       </section>
     </div>
+  );
+}
+
+/** A new workflow from Home: for which project (or shared by all), then the editor. */
+function NewWorkflow({ projects }: { projects: Overview["projects"] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="wf-cardmenu au-new">
+      <button className="link-btn" onClick={() => setOpen((o) => !o)}>
+        <Icon name="add" size={12} /> {tr("wf.new")}
+      </button>
+      {open && (
+        <span className="wf-menu">
+          <span className="dim au-menuhead">{tr("au.newFor")}</span>
+          {projects.map((p) => (
+            <button key={p.id} onClick={() => (openWorkflow({ panel: p.chats[0] ?? p.id }), setOpen(false))}>
+              {p.home ? tr("au.homeShared") : p.name}
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
   );
 }

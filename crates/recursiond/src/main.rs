@@ -467,9 +467,11 @@ impl App {
         serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs(), "rules": knowledge::rules(), "log": knowledge::log_lines(200) })
     }
 
-    /// The project folder of a chat (Home's for a Home chat).
+    /// The project folder of a chat (Home's for a Home chat), or of a project by its id (Home's
+    /// 自動化 writes a project's workflows without a chat of it).
     fn cwd_of(&self, panel: &str) -> Result<String, String> {
-        self.state.lock().unwrap().session_of_panel(panel).map(|s| s.cwd.clone()).ok_or_else(|| "This chat is no longer open.".to_string())
+        let st = self.state.lock().unwrap();
+        st.session_of_panel(panel).or_else(|| st.sessions.iter().find(|s| s.id == panel)).map(|s| s.cwd.clone()).ok_or_else(|| "This chat is no longer open.".to_string())
     }
 
     fn auto_overview(&self) -> String {
