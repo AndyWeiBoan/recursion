@@ -46,7 +46,8 @@ impl Hub {
         });
         let account = self.accounts.resolve(m.kind, m.account.as_deref());
         let project = self.member_brief(panel, member);
-        let todos = self.todo_text(panel);
+        // As the agent reads them: each plan's text.
+        let todos = serde_json::from_str::<Vec<(String, String)>>(&self.todo_text(panel)).unwrap_or_default().into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n");
         let cli = self.rt(panel, |r| r.cli_info.get(member).cloned());
         Some(json!({
             "t": "agent_info",

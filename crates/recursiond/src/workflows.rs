@@ -325,7 +325,14 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String) -> String {
                             Rel::Any => "",
                         };
                         let checks: Vec<String> = t.checks.iter().map(|c| match c { Check::Cmd { cmd, .. } => format!("`{cmd}` succeeds"), Check::File { path } => format!("`{path}` exists") }).collect();
-                        format!("  {place} {}{who}{rel}{}{}", t.text, if t.detach { " — don't wait for it" } else { "" }, if checks.is_empty() { String::new() } else { format!(" — done when {}", checks.join(" and ")) })
+                        let mut line = format!("  {place} {}{who}{rel}{}{}", t.text, if t.detach { " — don't wait for it" } else { "" }, if checks.is_empty() { String::new() } else { format!(" — done when {}", checks.join(" and ")) });
+                        // What each step is for and how, as the one doing it will be told.
+                        for (label, v) in [("Goal", &t.goal), ("How", &t.how), ("References", &t.refs)] {
+                            if !v.trim().is_empty() {
+                                line.push_str(&format!("\n      {label}: {}", v.trim().replace('\n', "\n        ")));
+                            }
+                        }
+                        line
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
@@ -415,6 +422,10 @@ mod tests {
         assert_eq!(n.version, 0);
         discard(&cwd, &n.id).unwrap();
         assert!(get(&cwd, &n.id).is_none());
+        // What an agent reads of it carries each step's goal and how.
+        let g = save(&cwd, None, "project", "goals", "", vec![vec![Spec { goal: "find the bug".into(), how: "read the log".into(), ..spec("look") }]], None).unwrap();
+        let read = for_agent(&g, &|_| "x".into());
+        assert!(read.contains("Goal: find the bug") && read.contains("How: read the log"), "{read}");
         assert!(save(&cwd, None, "project", "  ", "", vec![vec![spec("x")]], None).is_err());
         assert!(save(&cwd, None, "project", "e", "", vec![vec![spec("  ")]], None).is_err());
         let _ = std::fs::remove_dir_all(cwd);
