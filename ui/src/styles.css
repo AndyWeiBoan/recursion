@@ -2790,3 +2790,8 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 /* Why a run waits (nobody fit, held…), where it shows. */
 .tk-why-run { color: var(--warn); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tk-why-block { white-space: normal; margin: 6px 0 2px; padding: 6px 10px; border-radius: 7px; background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.wf-check { flex-wrap: wrap; }
+.wf-tried { flex-basis: 100%; font-size: 12px; }
+.wf-tried.ok { color: var(--ok); }
+.wf-tried.bad { color: var(--err); }
+.wf-tried pre { margin: 4px 0 0; max-height: 120px; overflow: auto; padding: 6px 8px; border-radius: 6px; background: var(--sunken); color: var(--fg-2); font-size: 11.5px; white-space: pre-wrap; }

@@ -249,6 +249,8 @@ enum In {
     RoleDelete { panel: String, id: String },
     /// The files in a run's folder (what its steps made).
     RunFiles { panel: String, plan: String },
+    /// The human tries a check command in this chat's project before saving it.
+    CheckTry { panel: String, cmd: String },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
@@ -637,7 +639,7 @@ impl App {
                     // Knowledge items by name or id; an unknown one is said, not dropped quietly.
                     let all = knowledge::items();
                     let knowledge = v["knowledge"].as_array().map(|a| a.iter().filter_map(|k| k.as_str()).map(|k| all.iter().find(|i| i.id == k.trim() || i.name.eq_ignore_ascii_case(k.trim())).map(|i| i.id.clone()).ok_or_else(|| format!("No Knowledge item {k}: see knowledge_search."))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
-                    let outputs = v["outputs"].as_array().map(|a| a.iter().filter_map(|o| o.as_str()).map(|o| o.trim().trim_start_matches("./").to_string()).filter(|o| !o.is_empty() && !o.starts_with('/') && !o.contains("..")).collect()).unwrap_or_default();
+                    let outputs = v["outputs"].as_array().map(|a| a.iter().filter_map(|o| o.as_str()).map(|o| o.trim().to_string()).filter(|o| !o.is_empty() && !o.starts_with('/') && !o.contains("..")).collect()).unwrap_or_default();
                     // A step number (1 the first) as written; the workflow keeps it from 0.
                     let back_to = v["back_to"].as_u64().filter(|n| *n >= 1).map(|n| n as usize - 1);
                     let back_max = v["back_max"].as_u64().map(|n| n.clamp(1, 20) as u32);
@@ -1678,6 +1680,11 @@ impl App {
                 let r = roles::save(&self.cwd_of(&panel)?, role, &scope)?;
                 reply = Some(serde_json::json!({ "t": "role_saved", "panel": panel, "id": r.id }).to_string());
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            CheckTry { panel, cmd } => {
+                let (ok, out) = agents::try_check(&self.cwd_of(&panel)?, &cmd).await;
+                reply = Some(serde_json::json!({ "t": "check_tried", "panel": panel, "cmd": cmd, "ok": ok, "out": out }).to_string());
                 changed = false;
             }
             RunFiles { panel, plan } => {

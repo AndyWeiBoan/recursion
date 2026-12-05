@@ -342,6 +342,19 @@ fn read_dir(dir: &Path, scope: &str) -> Vec<Workflow> {
         .unwrap_or_default();
     for w in &mut out {
         w.scope = scope.to_string();
+        // Files to be there were checks once; now they are a step's outputs (`./` the project's).
+        for t in w.steps.iter_mut().chain(w.draft.iter_mut().flat_map(|d| d.steps.iter_mut())).flatten() {
+            let (files, rest): (Vec<Check>, Vec<Check>) = std::mem::take(&mut t.checks).into_iter().partition(|c| matches!(c, Check::File { path } if !path.starts_with('/')));
+            t.checks = rest;
+            for c in files {
+                if let Check::File { path } = c {
+                    let o = format!("./{}", path.trim_start_matches("./"));
+                    if !t.outputs.contains(&o) {
+                        t.outputs.push(o);
+                    }
+                }
+            }
+        }
     }
     out
 }
@@ -669,13 +682,13 @@ pub fn tools() -> serde_json::Value {
             "references": { "type": "string" },
             "back_to": { "type": "integer", "description": "An earlier step's number this one may send the run back to (e.g. a review that fails sends it back to 1): those steps are done again" },
             "back_max": { "type": "integer", "description": "At most how many times it may send back (default 3); then the human decides" },
-            "outputs": { "type": "array", "items": { "type": "string" }, "description": "Files this step makes, relative to its run's folder (e.g. \"report.md\"): checked when it's done, handed to the steps after" },
+            "outputs": { "type": "array", "items": { "type": "string" }, "description": "Files this step makes: a name (\"report.md\") goes in its run's folder, ./path (\"./docs/changelog.md\") is the project's. Checked when it's done, handed to the steps after" },
             "knowledge": { "type": "array", "items": { "type": "string" }, "description": "Knowledge items (names or ids) whoever does it should use: this step's data sources" },
             "dont_wait": { "type": "boolean", "description": "The next step goes on without waiting for it" },
             "who": { "type": "string", "description": "\"anyone\" (default: whoever is free), a member as @alias, or a role as role:<name> (whoever holds it)" },
             "after": { "type": "string", "enum": ["any", "same", "other"], "description": "Tie to the step before: the same member goes on, or another one (a review)" },
             "human_passes": { "type": "boolean", "description": "Once done, the human looks it over and passes it (or sends it back) before the run goes on" },
-            "done_when": { "type": "array", "items": { "type": "string" }, "description": "Checks the human will see before publishing: \"cmd: <command that must succeed>\" or \"file: <path that must exist>\"" }
+            "done_when": { "type": "array", "items": { "type": "string" }, "description": "Commands that must succeed (run in the project's folder), as \"cmd: <command>\"; the human sees them before publishing. Files to make go in outputs" }
         },
         "required": ["title"]
     });

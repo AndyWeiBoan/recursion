@@ -514,6 +514,14 @@ impl Hub {
                     event(t, &who, "done", None);
                     line = Some((plan, Some(task.clone()), tr!("auto.checked", plan = name, task = task)));
                 }
+                // The command itself is wrong: the human fixes the workflow, the agent can't.
+                Some(why) if check_broken(&why) => {
+                    t.error = why.clone();
+                    t.state = TaskState::Waiting;
+                    t.wait = tr!("auto.wait.badCheck");
+                    event(t, "auto", "check_failed", None);
+                    line = Some((plan, Some(task.clone()), tr!("auto.badCheck", plan = name, task = task)));
+                }
                 Some(why) => {
                     t.error = why.clone();
                     if t.attempts > t.retries.unwrap_or(2) {
@@ -623,7 +631,7 @@ impl Hub {
                 s.iter()
                     .map(|t| {
                         let mut checks = t.checks.clone();
-                        checks.extend(t.outputs.iter().map(|o| Check::File { path: format!("{dir}/{o}") }));
+                        checks.extend(t.outputs.iter().map(|o| Check::File { path: out_path(&dir, o) }));
                         NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.clone(), back_to: t.back_to, back_max: t.back_max, detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
                     })
                     .collect()
@@ -735,6 +743,50 @@ async fn check_all(cwd: &str, checks: &[Check]) -> Option<String> {
         }
     }
     None
+}
+
+/// Where a step's output is: `./x` the project's (from its folder, as checks take paths), any
+/// other name in the run's folder.
+pub fn out_path(dir: &str, o: &str) -> String {
+    match o.strip_prefix("./") {
+        Some(p) => p.to_string(),
+        None => format!("{dir}/{o}"),
+    }
+}
+
+/// A failed check that says the command itself is wrong (not found, not runnable, bad shell
+/// syntax), not what was made: no use sending the agent back to fix its work.
+fn check_broken(why: &str) -> bool {
+    why.contains("exit status: 127") || why.contains("exit status: 126") || why.contains("didn't start") || why.to_lowercase().contains("syntax error")
+}
+
+/// The human tries a check command before saving: run once in the project's folder (a minute at
+/// most), whether it passed, and the end of what it printed.
+pub async fn try_check(cwd: &str, cmd: &str) -> (bool, String) {
+    let mut c = tokio::process::Command::new("sh");
+    c.arg("-c").arg(cmd).current_dir(cwd).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    c.process_group(0);
+    let child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => return (false, format!("didn't start: {e}")),
+    };
+    let pid = child.id();
+    match tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output()).await {
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some(pid) = pid {
+                let _ = std::process::Command::new("kill").arg("-KILL").arg(format!("-{pid}")).status();
+            }
+            (false, "took longer than 60 s".into())
+        }
+        Ok(Err(e)) => (false, format!("didn't start: {e}")),
+        Ok(Ok(out)) => {
+            let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let tail: Vec<&str> = all.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
+            (out.status.success(), format!("({})\n{}", out.status, tail.join("\n")).trim().to_string())
+        }
+    }
 }
 
 /// A run's own folder, for the files its steps make.
@@ -892,7 +944,7 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
     if let Some(dir) = l.from.as_ref().map(|f| f.dir.as_str()).filter(|d| !d.is_empty()) {
         out.push_str(&format!("\nThis run's folder (put files you make for it here): {dir}"));
         if !t.outputs.is_empty() {
-            out.push_str(&format!("\nMake these (checked when you say it's done): {}", t.outputs.iter().map(|o| format!("{dir}/{o}")).collect::<Vec<_>>().join(", ")));
+            out.push_str(&format!("\nMake these (checked when you say it's done): {}", t.outputs.iter().map(|o| out_path(dir, o)).collect::<Vec<_>>().join(", ")));
         }
     }
     // This step's data sources (Knowledge items), by name, for knowledge_read.
@@ -910,7 +962,7 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
         }
         // And the files the step before made: its declared outputs and what its agents listed.
         let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
-        let files: Vec<String> = prev.iter().flat_map(|&j| l.items[j].outputs.iter().map(|o| format!("{dir}/{o}")).chain(l.items[j].files.iter().cloned())).fold(vec![], |mut v, f| (if !v.contains(&f) { v.push(f) }, v).1);
+        let files: Vec<String> = prev.iter().flat_map(|&j| l.items[j].outputs.iter().map(|o| out_path(&dir, o)).chain(l.items[j].files.iter().cloned())).fold(vec![], |mut v, f| (if !v.contains(&f) { v.push(f) }, v).1);
         if !files.is_empty() {
             out.push_str(&format!("\nFiles from the step before: {}", files.join(", ")));
         }
@@ -1015,6 +1067,11 @@ mod tests {
         let why = check_all(&cwd, &[Check::Cmd { cmd: "echo boom; exit 3".into(), timeout_s: None }]).await.unwrap();
         assert!(why.contains("boom"), "{why}");
         assert!(check_all(&cwd, &[Check::File { path: "nope".into() }]).await.unwrap().contains("nope"));
+        // A command that can't run is told apart from one that ran and failed.
+        assert!(check_broken(&check_all(&cwd, &[Check::Cmd { cmd: "no-such-command-xyz".into(), timeout_s: None }]).await.unwrap()));
+        assert!(!check_broken(&why));
+        assert_eq!(out_path("/r", "./docs/a.md"), "docs/a.md");
+        assert_eq!(out_path("/r", "a.md"), "/r/a.md");
         assert!(!checks_allowed(&cwd, "make"));
         allow_check(&cwd, "make").unwrap();
         assert!(checks_allowed(&cwd, "make") && !checks_allowed("/elsewhere", "make"));
