@@ -2519,8 +2519,17 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-wf .tk-thead, .tk-wf .tk-tr { grid-template-columns: minmax(0, 1.5fr) 56px 110px 130px 70px 150px; }
 .tk-chat .tk-wf .tk-thead, .tk-chat .tk-wf .tk-tr { grid-template-columns: minmax(0, 1fr) 44px 80px 96px; }
 /* The workflow dialog over a chat: as roomy as the recap's. */
-.wf-ed { width: min(1180px, 100%); height: min(860px, calc(100vh - 48px)); max-height: none; }
-.wf-ed .wf-body { flex: 1; min-height: 0; }
+/* The workflow dialog: as wide as two columns need, as tall as its steps (to a point). */
+.wf-ed { width: min(1060px, 100%); height: auto; max-height: min(820px, calc(100vh - 48px)); }
+.wf-ed .wf-body { flex: 0 1 auto; min-height: 0; }
+.wf-split { cursor: col-resize; border-left: 1px solid var(--line); margin-left: 3px; }
+.wf-split:hover { border-left-color: var(--or); border-left-width: 2px; margin-left: 2px; }
+.wf-graph { border-left: 0; }
+.wf-fit { width: 100%; display: flex; justify-content: center; overflow: hidden; }
+.wf-fit-in { transform-origin: top center; display: flex; flex-direction: column; align-items: center; gap: 4px; width: max-content; }
+.wf-fit-in .wf-gstep { width: auto; }
+.wf-fit-in .wf-grow { flex-wrap: nowrap; }
+@media (max-width: 720px) { .wf-body { grid-template-columns: 1fr !important; } .wf-split { display: none; } }
 .tk-pop { position: fixed; z-index: 1000; left: auto; }
 /* 任務: a grip on hover is where a row, step, run or task is dragged from; elsewhere words are picked. */
 .tk-grip { display: inline-grid; place-items: center; width: 14px; height: 20px; margin-left: -4px; border-radius: 4px; color: var(--dim-2); cursor: grab; opacity: 0; flex: none; }
