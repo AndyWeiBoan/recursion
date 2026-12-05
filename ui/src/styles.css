@@ -2331,7 +2331,12 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .wf-taskline { display: flex; align-items: center; gap: 6px; padding: 6px 10px; }
 .wf-taskline input { flex: 1; min-width: 0; font-size: 13px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); }
 .wf-taskline select, .wf-foot select { font-size: 12px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); }
-.wf-taskline select { flex: none; width: 150px; text-overflow: ellipsis; }
+/* 誰做: drawn like the name box beside it, not the system's grey button. */
+.wf-taskline input { height: 28px; }
+.wf-taskline select { flex: none; width: 150px; height: 28px; padding: 0 24px 0 9px; text-overflow: ellipsis; -webkit-appearance: none; appearance: none; color: var(--fg-2); background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 8px center; cursor: pointer; }
+.wf-taskline select:hover { border-color: var(--line-strong); color: var(--fg); }
+.wf-taskline select:focus-visible { outline: none; border-color: var(--or); }
+.wf-taskline select option, .wf-taskline select optgroup { background: var(--menu); color: var(--fg); }
 .wf-detail { display: flex; flex-direction: column; gap: 8px; padding: 2px 10px 10px 10px; font-size: 12.5px; }
 .wf-detail label { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: start; color: var(--dim); }
 .wf-detail label.wf-inline { display: flex; align-items: center; gap: 6px; color: var(--fg); }
