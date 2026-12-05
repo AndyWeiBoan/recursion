@@ -2373,7 +2373,7 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 @media (max-width: 720px) { .wf-body { grid-template-columns: 1fr; } .wf-graph { border-left: 0; border-top: 1px solid var(--line); } }
 
 /* Home's 自動化 (Automation.tsx) */
-.au-page { padding: 18px 22px 40px; overflow: auto; height: 100%; max-width: 900px; }
+.au-page { padding: 18px 22px 40px; overflow: auto; height: 100%; max-width: 900px; width: 100%; box-sizing: border-box; container-type: inline-size; }
 .au-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .au-head h2 { margin: 0; font-size: 18px; }
 .auto-btn.warn { color: var(--or); border-color: color-mix(in srgb, var(--or) 50%, transparent); }
@@ -2383,6 +2383,18 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .au-switch.off { border-color: color-mix(in srgb, var(--or) 50%, transparent); background: color-mix(in srgb, var(--or) 7%, transparent); }
 .au-sec h3 { font-size: 13px; color: var(--dim); font-weight: 600; margin: 0 0 6px; display: flex; align-items: center; gap: 6px; }
 .au-count { font-size: 11px; background: var(--or); color: #fff; border-radius: 99px; padding: 0 6px; }
+.au-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.au-table th { text-align: left; font-weight: 500; font-size: 11.5px; color: var(--dim); padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.au-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.au-table tbody tr:hover { background: var(--sel); }
+.au-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.au-acts { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+@container (max-width: 560px) { .au-narrow { display: none; } }
+.au-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; margin: 64px auto; max-width: 440px; color: var(--fg-2); }
+.au-empty h3 { margin: 4px 0 0; font-size: 16px; color: var(--fg); }
+.au-empty p { margin: 0; line-height: 1.5; }
+.au-emptyhint { font-size: 12px; }
+.wf-place { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dim); }
 .au-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px; font-size: 13px; }
 .au-row:hover { background: var(--sel); }
 .au-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }

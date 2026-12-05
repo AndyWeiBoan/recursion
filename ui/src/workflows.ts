@@ -55,7 +55,9 @@ export function useWorkflows(panel: string): Workflow[] | undefined {
 }
 
 /** The editor open over a chat: a workflow by id, or a new one (from a plan's tasks, maybe). */
-export type Editing = { panel: string; id?: string; seed?: { name: string; steps: Spec[][] } };
+/** `places`: a new one from Home, where it may go (shared by every project, or one project's): picked in the editor. */
+export type Place = { panel: string; label: string; shared: boolean };
+export type Editing = { panel: string; id?: string; seed?: { name: string; steps: Spec[][] }; places?: Place[] };
 let editing: Editing | null = null;
 const editSubs = new Set<() => void>();
 export function openWorkflow(e: Editing | null) {
