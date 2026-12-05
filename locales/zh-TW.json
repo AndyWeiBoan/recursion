@@ -1080,7 +1080,7 @@
   "mcp.err.noReply": "伺服器沒有回應 MCP 訊息",
   "zoom.level": "縮放 {pct}%",
   "keys.zoom": "放大、縮小、回到 100%",
-  "todo.title": "Tasks",
+  "todo.title": "任務",
   "todo.you": "你",
   "todo.auto": "自動派工",
   "todo.editHint": "雙擊修改",
