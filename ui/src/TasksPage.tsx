@@ -677,6 +677,13 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
                     <Icon name="rewind" size={12} />
                   </button>
                 )}
+                {/* Waiting for the human: answered right here, as on the overview. */}
+                {t.state === "waiting" &&
+                  (t.log?.[t.log.length - 1]?.what === "allow" ? (
+                    <button className="tk-btn pri tk-waitbtn" data-stop onClick={() => send({ t: "plan_check_allow", panel: r.panel, list: l.id, id: t.id })}>{tr("tk.allow")}</button>
+                  ) : (
+                    <button className="tk-btn tk-waitbtn" data-stop onClick={() => send({ t: "plan_task_resume", panel: r.panel, list: l.id, id: t.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
+                  ))}
               </span>
               <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
             </div>
