@@ -293,7 +293,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
           )}
         </div>
         {tab === "role" ? (
-          <Table cols="role" head={[tr("role.title"), tr("role.holders"), tr("role.colPerms"), tr("role.pick"), ...(home ? [tr("au.colWhere")] : []), ""]} empty={(roles ?? []).length ? tr("todo.searchNone") : tr("role.none")} n={shownRoles.length + (open === "newrole" ? 1 : 0)}>
+          <Table cols="role" head={chat ? [tr("au.colName"), tr("role.colPerms"), ""] : [tr("au.colName"), tr("role.duty"), tr("role.holders"), tr("role.colPerms"), ""]} empty={(roles ?? []).length ? tr("todo.searchNone") : tr("role.none")} n={shownRoles.length + (open === "newrole" ? 1 : 0)}>
             {open === "newrole" && freshRole && (
               <Row key="newrole" id="newrole" open={open} setOpen={setOpen} cols="role" keep>
                 <RoleCard x={{ r: freshRole, panel: newPanel, project: "", chats: [] }} home={!!home} places={places} onClose={close} />
