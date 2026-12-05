@@ -1858,7 +1858,7 @@ impl Hub {
                     // A proposal still waiting says so in its outcome line, not twice.
                     Body::Knowledge { change } if change.outcome || change.state != "pending" => Some(change.for_agent()),
                     // A plan running by itself woke this member (or reminds it): what it is told.
-                    Body::Run { to: Some(to), brief, .. } if *to == m.id && !brief.is_empty() => Some(format!("[#{} Recursion → @{}]: {brief}", x.seq, m.alias)),
+                    Body::Run { woke: Some(to), brief, .. } if *to == m.id && !brief.is_empty() => Some(format!("[#{} Recursion → @{}]: {brief}", x.seq, m.alias)),
                     Body::Doc { doc, title, updated } => Some(format!(
                         "[@{} {} document `{doc}` \"{title}\" — read it with doc_read]",
                         names.get(&x.from).cloned().unwrap_or_else(|| "agent".into()),
