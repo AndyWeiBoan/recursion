@@ -1100,6 +1100,8 @@ impl Hub {
             return Ok(());
         }
         self.update_member(panel, member, |m| m.roles = roles.clone());
+        // The member list every agent is told shows roles: told again.
+        self.rt(panel, |r| r.roster_version += 1);
         let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
         let all = crate::roles::list(&cwd);
         let names: Vec<String> = roles.iter().filter_map(|id| all.iter().find(|r| &r.id == id).map(|r| r.name.clone())).collect();
@@ -1983,14 +1985,38 @@ impl Hub {
         if batch.is_empty() {
             return Ok(false);
         }
-        let roster = self.with_ws(panel, |ws| {
-            ws.members.iter().map(|x| format!("@{}{}", x.alias, x.model.as_ref().map(|mm| format!(" ({mm})")).unwrap_or_default())).collect::<Vec<_>>().join(", ")
-        });
+        // Who is who: each one's kind and model, and the roles it holds here.
+        let members = self.with_ws(panel, |ws| ws.members.clone());
+        let roster = members
+            .iter()
+            .map(|x| {
+                let roles: Vec<String> = self.member_roles(panel, &x.id).into_iter().map(|r| r.name).collect();
+                let kind = match x.kind {
+                    AgentKind::Claude => "Claude",
+                    AgentKind::Codex => "Codex",
+                };
+                let mut about = vec![x.model.as_ref().map(|mm| format!("{kind} {mm}")).unwrap_or_else(|| kind.to_string())];
+                if !roles.is_empty() {
+                    about.push(format!("roles: {}", roles.join(", ")));
+                }
+                format!("@{} ({})", x.alias, about.join("; "))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         let (ver, seen_ver) = self.rt(panel, |r| (r.roster_version, r.roster_seen.get(&m.id).copied()));
         let mut text = String::new();
         if seen_ver != Some(ver) {
             text.push_str(&format!("[Recursion] Members of this chat: {roster}. You are @{}.\n", m.alias));
             self.rt(panel, |r| r.roster_seen.insert(m.id.clone(), ver));
+        }
+        // Joining a chat that went on before it: what it is handed is not all of it, and where
+        // the rest is. Once, on its first turn.
+        if m.seen == 0 && first_out.is_some() {
+            let latest = self.with_ws(panel, |ws| ws.messages.iter().rev().find(|x| x.from == "you" && matches!(x.body, Body::Text { .. })).map(|x| x.seq));
+            text.push_str(&format!(
+                "[Recursion] You just joined this chat; it went on before you. What you are handed below (recaps, plans, the latest messages) is a part, not all of it. Before you say you have read or know something said here, read it: chat_read by #number, task_read for a plan's tasks, doc_read for a document. If you only saw a summary, say so.{}\n",
+                latest.map(|n| format!(" The human's latest request is #{n}.")).unwrap_or_default()
+            ));
         }
         // The project's prompt and chosen guidance files: again whenever they changed since this
         // agent last got them (read now, so an edited file reaches it on its next turn).
@@ -2671,6 +2697,8 @@ fn group_prompt(alias: &str) -> String {
          reply with `↩#12` (that number) followed by your text: the chat then shows that message quoted in your bubble, \
          linked to the original. Don't copy its words into a `>` blockquote for this. Skip it when you simply answer the \
          latest message.\n\
+         - Say you have read something (a message, a recap, a document, a task) only once you have read it with a tool: \
+         chat_read, doc_read, task_read. If you only saw a summary of it, say that.\n\
          - If the human @mentioned you by name, you must respond. Only when a message was sent to everyone and you truly have \
          nothing useful to add may you reply with exactly [PASS] and nothing else.\n\
          - Your replies are rendered as Markdown, so use tables, lists and code blocks where they help.\n\

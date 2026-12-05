@@ -609,16 +609,19 @@ talked about first:\n{terms}",
     /// What an agent hasn't been told yet about recaps of this chat, for the top of its next turn,
     /// and the last recap's id (to mark it told once the turn is delivered).
     pub(super) fn recap_news(&self, panel: &str, member: &str) -> Option<(String, u64)> {
-        let (refs, told) = self.with_ws(panel, |ws| (ws.recaps.clone(), ws.recaps_told.get(member).copied().unwrap_or(0)));
+        let (refs, told, seen) = self.with_ws(panel, |ws| (ws.recaps.clone(), ws.recaps_told.get(member).copied().unwrap_or(0), ws.members.iter().find(|m| m.id == member).map(|m| m.seen).unwrap_or(0)));
         let new: Vec<&RecapRef> = refs.iter().filter(|r| r.id > told && !r.deleted).collect();
         let last = new.last()?.id;
         let mut text = String::new();
         for r in new {
+            // One who was there remembers them; one who joined after has only this summary.
+            let was_there = seen >= r.to;
             text.push_str(&format!(
-                "[Recursion] Messages #{}–#{} of this chat were put away as recap {}: they are no longer in the chat and the human no longer sees them there. What you remember of them still holds. Read them with chat_read (their numbers work as before), or the file {}.\n",
+                "[Recursion] Messages #{}–#{} of this chat were put away as recap {}: they are no longer in the chat and the human no longer sees them there. {} Read them with chat_read (their numbers work as before), or the file {}.\n",
                 r.from,
                 r.to,
                 r.id,
+                if was_there { "What you remember of them still holds." } else { "You weren't here for them: below is a summary, not the messages. Before you rely on a decision in it, or say you have read it, read the messages it points to (#numbers) with chat_read." },
                 recaps::dir(&r.project).join(format!("{}.md", r.id)).display()
             ));
             let Some(full) = recaps::index(&r.project).into_iter().find(|x| x.id == r.id).filter(|x| x.summarized()) else { continue };
