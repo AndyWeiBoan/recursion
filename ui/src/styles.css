@@ -689,7 +689,8 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .td-chip button:hover { background: color-mix(in srgb, #000 calc(20% * var(--shade)), transparent); }
 .td-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 6px; display: grid; align-content: start; gap: 2px; }
 .td-list.previewing { overflow: hidden; overflow: clip; }
-.td-list.previewing > :not(.td-item.open) { display: none; }
+/* Each row sits in its picking wrapper: hide the wrappers but the open one's. */
+.td-list.previewing > :not(:has(> .td-item.open)) { display: none; }
 .td-list.preview-returning { overflow: hidden; }
 .td-row { display: flex; align-items: stretch; border-radius: 8px; }
 .td-row:hover { background: var(--hover); }
