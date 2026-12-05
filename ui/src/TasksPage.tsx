@@ -10,6 +10,7 @@ import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member, Plan, Task } from "./types";
 import { WorkflowForm } from "./Workflows";
+import { QuoteButton, startRefDrag, type Payload } from "./refs";
 import { stepsOf, useWorkflows, type Spec, type Workflow } from "./workflows";
 import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph } from "./Todos";
 import { labels, steps as stepsIn } from "./tasks";
@@ -54,6 +55,8 @@ const useFocus = () =>
     () => focus,
   );
 
+const planRef = (l: Plan): Payload => ({ ref: { kind: "todo", id: l.id, title: l.name } });
+const taskRef = (l: Plan, t: Task, label: string): Payload => ({ ref: { kind: "todo", id: l.id, item: t.id, title: `${label} ${t.text}` } });
 const go = (panel: string) => send({ t: "panel_focus", panel });
 const waitingIn = (plans: PlanAt[]) => plans.flatMap((p) => p.plan.items.filter((t) => t.state === "waiting").map((t) => ({ at: p, t })));
 const aliasOf = (members: Who[], id?: string) => (!id ? "" : id === "you" ? tr("task.you") : "@" + (members.find((m) => m.id === id)?.alias ?? "?"));
@@ -217,7 +220,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
         ) : (
           <Table cols="todo" head={[tr("au.colName"), ...(home ? [tr("tk.colWhere")] : []), tr("tk.colProgress"), ...(home ? [tr("tk.colState"), tr("tk.colUpdated")] : [])]} empty={todos.length ? tr("todo.searchNone") : tr("todo.noLists")} n={shownTodo.length}>
             {shownTodo.map((x) => (
-              <Row key={x.plan.id} id={x.plan.id} open={open} setOpen={setOpen} cols="todo">
+              <Row key={x.plan.id} id={x.plan.id} open={open} setOpen={setOpen} cols="todo" drag={{ panel: chat ?? x.panel, p: planRef(x.plan), label: x.plan.name }}>
                 <TodoCard x={x} home={!!home} onClose={close} />
               </Row>
             ))}
@@ -247,7 +250,8 @@ function Table({ cols, head, empty, n, children }: { cols: "wf" | "todo"; head: 
 
 /** A row that rises into its card: the others fold away (CSS), this one slides up from where it
  *  was and its card grows to fill the table's room. */
-function Row({ id, open, setOpen, cols, children }: { id: string; open: string | null; setOpen: (v: string | null) => void; cols: string; children: React.ReactNode }) {
+/** `drag`: what the row carries into a chat's box when dragged there. */
+function Row({ id, open, setOpen, cols, children, drag }: { id: string; open: string | null; setOpen: (v: string | null) => void; cols: string; children: React.ReactNode; drag?: { panel: string; p: Payload; label: string } }) {
   const el = useRef<HTMLDivElement>(null);
   const top = useRef<number | null>(null);
   const picked = open === id;
@@ -278,6 +282,7 @@ function Row({ id, open, setOpen, cols, children }: { id: string; open: string |
       ref={el}
       className={`tk-item${picked ? " picked" : ""}`}
       data-cols={cols}
+      onPointerDown={(e) => drag && (e.target as HTMLElement).closest(".tk-tr") && startRefDrag(e, drag.panel, drag.p, drag.label)}
       onClickCapture={(e) => {
         if (picked || (e.target as HTMLElement).closest("[data-stop]")) return;
         if (!(e.target as HTMLElement).closest(".tk-tr")) return;
@@ -382,14 +387,15 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
                     </div>
                   )}
                   {w.note && <p className="tk-note">{w.note}</p>}
-                  <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} last={latest?.plan} />
-                  {latest && (
-                    <>
-                      <div className="tk-sec">{tr("tk.latest")}</div>
-                      <RunRow r={latest} home={home} defaultOpen />
-                    </>
-                  )}
-                  {!home && <p className="tk-hint">{tr("tk.editHint")}</p>}
+                  <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} last={latest?.plan}>
+                    {latest && (
+                      <>
+                        <div className="tk-sec">{tr("tk.latest")}</div>
+                        <RunRow r={latest} home={home} defaultOpen />
+                      </>
+                    )}
+                    {!home && <p className="tk-hint">{tr("tk.editHint")}</p>}
+                  </StepsView>
                 </>
               )}
               {tab === "runs" && <Runs x={x} home={home} />}
@@ -458,7 +464,8 @@ function RunButton({ x, compact }: { x: WfAt; compact?: boolean }) {
 }
 
 /** A workflow's steps: a list or the graph. */
-function StepsView({ steps, members, last }: { steps: Spec[][]; members: Who[]; last?: Plan }) {
+/** `children`: what follows the steps in the list (the graph, opened to be looked at, has the room alone). */
+function StepsView({ steps, members, last, children }: { steps: Spec[][]; members: Who[]; last?: Plan; children?: React.ReactNode }) {
   const [graph, setGraph] = useState(false);
   // The graph draws a plan: the steps as tasks, colored as the latest run went.
   let n = 0;
@@ -516,6 +523,7 @@ function StepsView({ steps, members, last }: { steps: Spec[][]; members: Who[]; 
           ))}
         </div>
       )}
+      {!graph && children}
     </>
   );
 }
@@ -563,7 +571,7 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
   const how = l.from?.card ? tr("tk.byCard") : tr("tk.byHand");
   return (
     <div className={`tk-run${open ? " open" : ""}`}>
-      <button className="tk-rh" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+      <div className="tk-rh" role="button" tabIndex={0} onClick={() => setOpen((v) => !v)} onKeyDown={(e) => e.key === "Enter" && setOpen((v) => !v)} aria-expanded={open} onPointerDown={(e) => startRefDrag(e, r.panel, planRef(l), l.name)}>
         <Icon name={open ? "dropdown" : "expand"} size={11} />
         <span className={`tk-tag ${waiting ? "wait" : o === "ok" ? "ok" : o === "failed" ? "err" : "run"}`}>{tr(waiting ? "tk.st.wait" : `tk.st.${o}`)}</span>
         <span className="mono">#{l.num}</span>
@@ -572,11 +580,14 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
           <MiniBar l={l} /> {p.done}/{p.total}
         </span>
         <span className="tk-cell mono">{when(l.created)}</span>
-      </button>
+        <span data-stop onClick={(e) => e.stopPropagation()}>
+          <QuoteButton panel={r.panel} p={planRef(l)} />
+        </span>
+      </div>
       {open && (
         <div className="tk-rd">
           {l.items.map((t, i) => (
-            <div key={t.id} className="tk-rt">
+            <div key={t.id} className="tk-rt" onPointerDown={(e) => startRefDrag(e, r.panel, taskRef(l, t, lb[i]), `${lb[i]} ${t.text}`)}>
               <StateMark t={t} />
               <span className="tk-stext">
                 <span className="tk-num">{lb[i]}</span> {t.text}
@@ -585,6 +596,7 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
                 {t.state === "done" && t.result && <span className="tk-why"> — {t.result}</span>}
               </span>
               <span className="tk-cell">{aliasOf(r.members, t.done_by ?? t.worker)}</span>
+              <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
             </div>
           ))}
           <div className="tk-ract">
@@ -651,8 +663,9 @@ function TodoCard({ x, home, onClose }: { x: PlanAt; home: boolean; onClose: () 
         </span>
         {home && <span>{running ? <span className="tk-tag run">{tr("auto.running")}</span> : finished(l) ? <span className="tk-tag ok">{tr("tk.st.ok")}</span> : <span className="dim">—</span>}</span>}
         {home && <span className="tk-cell mono">{when(Math.max(l.created, ...l.items.map((t) => t.log?.[t.log.length - 1]?.at ?? t.created)))}</span>}
-        <span className="tk-acts tk-only-open" data-stop>
-          <button className="icon-btn" onClick={onClose} aria-label={tr("common.close")}>
+        <span className="tk-acts" data-stop>
+          <QuoteButton panel={x.panel} p={planRef(l)} />
+          <button className="icon-btn tk-only-open" onClick={onClose} aria-label={tr("common.close")}>
             <Icon name="close" size={14} />
           </button>
         </span>
