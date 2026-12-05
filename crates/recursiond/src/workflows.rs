@@ -115,8 +115,14 @@ fn project_dir(cwd: &str) -> PathBuf {
     Path::new(cwd).join(".recursion").join("workflows")
 }
 
+/// Home's chats run in the home folder: what they keep is shared, never in `~/.recursion` by
+/// another way round (which is the real one even when testing with another home).
+fn is_home(cwd: &str) -> bool {
+    dirs::home_dir().is_some_and(|h| Path::new(cwd) == h)
+}
+
 fn dir_of(cwd: &str, scope: &str) -> PathBuf {
-    if scope == "shared" { shared_dir() } else { project_dir(cwd) }
+    if scope == "shared" || is_home(cwd) { shared_dir() } else { project_dir(cwd) }
 }
 
 fn ok_id(id: &str) -> bool {
@@ -189,7 +195,7 @@ pub fn save(cwd: &str, id: Option<&str>, scope: &str, name: &str, note: &str, st
     let now = crate::workspace::now_ms();
     let mut w = match id {
         Some(id) => list_unlocked(cwd).into_iter().find(|w| w.id == id).ok_or_else(|| crate::tr!("wf.err.gone"))?,
-        None => Workflow { id: crate::model::new_id(), scope: if scope == "shared" { "shared".into() } else { "project".into() }, created: now, ..Default::default() },
+        None => Workflow { id: crate::model::new_id(), scope: if scope == "shared" || is_home(cwd) { "shared".into() } else { "project".into() }, created: now, ..Default::default() },
     };
     if w.version > 0 && w.steps == steps && w.name == name && w.note == note {
         return Ok(w);
@@ -210,7 +216,7 @@ pub fn save(cwd: &str, id: Option<&str>, scope: &str, name: &str, note: &str, st
 /// A project's own (none for Home, whose folder's are the shared ones).
 fn own(cwd: &str) -> Vec<Workflow> {
     let dir = project_dir(cwd);
-    if dir.canonicalize().ok().is_some_and(|d| shared_dir().canonicalize().ok() == Some(d)) {
+    if is_home(cwd) || dir.canonicalize().ok().is_some_and(|d| shared_dir().canonicalize().ok() == Some(d)) {
         return vec![];
     }
     read_dir(&dir, "project")
@@ -229,7 +235,7 @@ pub fn draft(cwd: &str, key: Option<&str>, name: &str, note: &str, steps: Vec<Ve
     let now = crate::workspace::now_ms();
     let mut w = match key.filter(|k| !k.trim().is_empty()) {
         Some(k) => list_unlocked(cwd).into_iter().find(|w| w.id == k.trim() || w.name.eq_ignore_ascii_case(k.trim())).ok_or_else(|| crate::tr!("wf.err.gone"))?,
-        None => Workflow { id: crate::model::new_id(), scope: "project".into(), created: now, ..Default::default() },
+        None => Workflow { id: crate::model::new_id(), scope: if is_home(cwd) { "shared".into() } else { "project".into() }, created: now, ..Default::default() },
     };
     let name = if name.trim().is_empty() { w.name.clone() } else { name.trim().to_string() };
     if name.is_empty() {

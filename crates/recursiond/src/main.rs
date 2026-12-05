@@ -480,12 +480,14 @@ impl App {
             (st.sessions.iter().map(|s| (s.id.clone(), s.name.clone(), s.cwd.clone(), s.home, s.windows.iter().flat_map(|w| w.panel_ids()).filter(|p| st.panels.get(p).is_some_and(|x| x.kind == PanelKind::Workspace)).collect())).collect(), st.auto_off)
         };
         let runs = self.hub.auto_runs();
+        // A chat's name as the sidebar shows it: its title, else its own name.
+        let titles: HashMap<String, String> = self.state.lock().unwrap().panels.iter().map(|(id, p)| (id.clone(), p.title.clone())).collect();
         let projects: Vec<serde_json::Value> = sessions
             .iter()
             .map(|(id, name, cwd, home, chats)| {
                 let wfs: Vec<serde_json::Value> = workflows::list(cwd).into_iter().filter(|w| !(w.scope == "shared" && !home)).map(|w| serde_json::json!({ "id": w.id, "name": w.name, "version": w.version, "draft": w.draft.as_ref().map(|d| serde_json::json!({ "by": d.by, "why": d.why })), "scope": w.scope, "chats": w.chats, "steps": w.steps.len() })).collect();
                 let mine: Vec<serde_json::Value> = runs.iter().filter(|(p, _, _)| chats.contains(p)).map(|(p, chat, l)| serde_json::json!({ "panel": p, "chat": chat, "plan": l })).collect();
-                let named: Vec<serde_json::Value> = chats.iter().map(|c| serde_json::json!({ "id": c, "name": self.hub.chat_name(c) })).collect();
+                let named: Vec<serde_json::Value> = chats.iter().map(|c| serde_json::json!({ "id": c, "name": titles.get(c).cloned().filter(|t| !t.is_empty()).unwrap_or_else(|| self.hub.chat_name(c)) })).collect();
                 serde_json::json!({ "id": id, "name": name, "home": home, "chats": chats, "named": named, "workflows": wfs, "runs": mine })
             })
             .collect();
