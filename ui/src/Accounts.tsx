@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { detectLogins, send, useAccounts, useModels, useSnapshot } from "./client";
 import { ModelRefresh } from "./ModelRefresh";
 import { setRecapModel } from "./recaps";
-import { accountDetail, accountLabel, AddAccountChoices, KINDS, sameLogin } from "./Setup";
+import { accountDetail, accountLabel, accountTag, AddAccountChoices, KINDS, sameLogin } from "./Setup";
 import type { Account, AgentKind } from "./types";
 import { Icon } from "./icons";
 
@@ -36,7 +36,7 @@ function Usage({ a }: { a: Account }) {
   );
 }
 
-function Row({ a, same, onLogin }: { a: Account; same?: Account; onLogin: () => void }) {
+function Row({ a, all, same, onLogin }: { a: Account; all: Account[]; same?: Account; onLogin: () => void }) {
   const [editing, setEditing] = useState(false);
   const [confirm, setConfirm] = useState(false);
   return (
@@ -66,6 +66,8 @@ function Row({ a, same, onLogin }: { a: Account; same?: Account; onLogin: () => 
               {accountLabel(a)}
             </b>
           )}
+          {/* Which login it is: the CLI's own always says so; one of Recursion's when another has its name. */}
+          {(a.id === `${a.kind}-default` || accountTag(a, all)) && <span className="acct-tag">{a.id === `${a.kind}-default` ? t("acct.cliDefault") : accountTag(a, all)}</span>}
         </div>
         <span className="acct-who">
           {!a.logged_in ? t("acct.notLoggedIn") : a.expired ? <b className="acct-expired">{t("acct.expired")}</b> : accountDetail(a) || t("acct.loggedIn")}
@@ -139,7 +141,7 @@ export function AccountsPane() {
           {accounts
             .filter((a) => a.kind === kind)
             .map((a) => (
-              <Row key={a.id} a={a} same={sameLogin(a, accounts)} onLogin={() => login(a.id)} />
+              <Row key={a.id} a={a} all={accounts} same={sameLogin(a, accounts)} onLogin={() => login(a.id)} />
             ))}
           {adding === kind ? (
             <AddAccountChoices kind={kind} />
