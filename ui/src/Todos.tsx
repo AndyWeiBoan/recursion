@@ -390,7 +390,7 @@ function Lists({ panel, lists, members, open, query }: { panel: string; lists: P
                 <KindMark kind={l.kind} />
                 <Editable className="todo-listname" text={l.name} onSave={(name) => send({ t: "todo_list_rename", panel, list: l.id, name })} />
                 {stop && <span className="task-stopped-tag">{tr("task.stoppedTag")}</span>}
-                <AutoRun panel={panel} list={l} />
+                <AutoRun panel={panel} list={l} compact />
                 <span className="todo-count">
                   ({p.done}/{p.total})
                 </span>
@@ -440,16 +440,17 @@ const STATE_ICON: Record<string, IconName> = { todo: "taskTodo", doing: "busy", 
 
 /** Running by itself: Recursion hands the plan's tasks out and wakes the agents. Start, pause,
  *  and why it is paused or waiting. */
-function AutoRun({ panel, list }: { panel: string; list: Plan }) {
+function AutoRun({ panel, list, compact }: { panel: string; list: Plan; compact?: boolean }) {
   const a = list.auto;
   const running = !!a && !a.paused;
   const left = list.items.some((t) => !t.archived && t.state !== "done" && !(t.state === "failed" && t.ignored));
   if (!a && !left) return null;
   return (
-    <span className="auto-run" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
-      {running && <span className="auto-tag" title={a?.why || undefined}><Icon name="auto" size={11} /> {tr("auto.running")}</span>}
-      {running && a?.why && <span className="auto-why" title={a.why}>{a.why}</span>}
-      {a?.paused && <span className="auto-tag off" title={a.why || undefined}>{tr("auto.pausedTag")}{a.why ? ` · ${a.why}` : ""}</span>}
+    <span className={`auto-run${compact ? " compact" : ""}`} onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+      {/* Folded in the list: a mark, the reason on hover; in the plan's own view, said in full. */}
+      {running && <span className={`auto-tag${a?.why ? " held" : ""}`} title={a?.why || tr("auto.running")}><Icon name="auto" size={11} />{!compact && ` ${tr("auto.running")}`}</span>}
+      {running && a?.why && !compact && <span className="auto-why" title={a.why}>{a.why}</span>}
+      {a?.paused && <span className="auto-tag off" title={a.why || undefined}>{tr("auto.pausedTag")}{a.why && !compact ? ` · ${a.why}` : ""}</span>}
       {left && (
         <button className="auto-btn" onClick={() => send({ t: "plan_auto", panel, list: list.id, on: !running })} title={tr(running ? "auto.pauseHint" : "auto.startHint")}>
           <Icon name={running ? "stop" : "auto"} size={12} /> {tr(running ? "auto.pause" : "auto.start")}
