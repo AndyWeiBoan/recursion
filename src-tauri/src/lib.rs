@@ -136,6 +136,15 @@ fn out_of_appimage(inside: &std::path::Path) -> std::io::Result<PathBuf> {
     std::fs::copy(inside, &tmp)?;
     std::fs::File::options().write(true).open(&tmp)?.set_modified(meta.modified()?)?;
     std::fs::rename(&tmp, &copy)?;
+    // The rules program goes beside it: the daemon runs the one next to itself.
+    let rules = inside.with_file_name("recursion-rules");
+    if rules.exists() {
+        let to = copy.with_file_name("recursion-rules");
+        let tmp = to.with_extension("new");
+        if std::fs::copy(&rules, &tmp).is_ok() {
+            let _ = std::fs::rename(&tmp, &to);
+        }
+    }
     Ok(copy)
 }
 

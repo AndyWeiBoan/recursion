@@ -61,7 +61,7 @@ pub struct Spec {
 pub enum Check {
     Cmd { cmd: String, #[serde(default)] timeout_s: Option<u64> },
     File { path: String },
-    /// A rule in Starlark on what it made: kept for when rules run (not yet: see #6046).
+    /// A rule in Starlark on what it made (tools/recursion-rules): True passes.
     Rule { code: String },
     /// A criterion in words, judged by a small model apart from its agent.
     Prompt { text: String },
@@ -692,7 +692,7 @@ pub fn tools() -> serde_json::Value {
             "who": { "type": "string", "description": "\"anyone\" (default: whoever is free), a member as @alias, or a role as role:<name> (whoever holds it)" },
             "after": { "type": "string", "enum": ["any", "same", "other"], "description": "Tie to the step before: the same member goes on, or another one (a review)" },
             "human_passes": { "type": "boolean", "description": "Once done, the human looks it over and passes it (or sends it back) before the run goes on" },
-            "done_when": { "type": "array", "items": { "type": "string" }, "description": "How it's checked when it's said to be done: \"cmd: <command that must succeed in the project's folder>\", \"prompt: <a criterion in words, judged apart>\". The human sees them before publishing. Files to make go in outputs" }
+            "done_when": { "type": "array", "items": { "type": "string" }, "description": "How it's checked when it's said to be done: \"cmd: <command that must succeed in the project's folder>\", \"rule: <Starlark coming to True; read(path), exists(path), lines(path), matches(re, text), json.decode(text), result>\", or \"prompt: <a criterion in words, judged apart>\". The human sees them before publishing. Files to make go in outputs" }
         },
         "required": ["title"]
     });
