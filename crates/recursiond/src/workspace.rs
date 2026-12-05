@@ -397,12 +397,12 @@ pub struct Workspace {
     pub next_poll: u64,
     /// The chat's todo lists, kept by the human and the agents alike.
     #[serde(default)]
-    pub todo_lists: Vec<TodoList>,
+    pub todo_lists: Vec<Plan>,
     #[serde(default)]
     pub next_list: u64,
     /// Before named lists there was one list: read only, to move it into `todo_lists`.
     #[serde(default, skip_serializing)]
-    todos: Vec<Todo>,
+    todos: Vec<Task>,
     #[serde(default)]
     pub settings: ChatSettings,
     /// Agents that left, by member id: their messages, votes and threads keep their names.
@@ -536,7 +536,7 @@ pub fn layered(base: &[String], layers: &[&Overrides]) -> Vec<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum TodoState {
+pub enum TaskState {
     #[default]
     Todo,
     Doing,
@@ -573,7 +573,7 @@ pub struct TaskEvent {
 /// step and run alongside. A `detach`ed task (fire-and-forget) is never waited for: its step is
 /// through without it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Todo {
+pub struct Task {
     pub id: String,
     /// Kept for references; the task is shown by its place (2, 2.1…).
     pub num: u64,
@@ -602,7 +602,7 @@ pub struct Todo {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log: Vec<TaskEvent>,
     #[serde(default)]
-    pub state: TodoState,
+    pub state: TaskState,
     /// Who is on it while it's being done ("you" or a member id). An agent holds it until it
     /// finishes, lets go, or disconnects, so two agents never take the same item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -617,6 +617,60 @@ pub struct Todo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
     pub created: u64,
+    /// Who is to do it, when the plan runs by itself: anyone free, a member, or (later) whoever
+    /// holds a role in the chat.
+    #[serde(default, skip_serializing_if = "Assign::is_anyone")]
+    pub assign: Assign,
+    /// Whether it goes to whoever did the step before, or to someone else (a review).
+    #[serde(default, skip_serializing_if = "Rel::is_any")]
+    pub rel: Rel,
+    /// How many times it was started: a check that fails, or a stop and redo, starts it again.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub attempts: u32,
+    /// How many times it may be started again before it waits for the human (None: the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
+}
+
+/// Who a task goes to when a plan runs by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Assign {
+    /// Any agent of the chat, picked by who is free (then quota, then context).
+    #[default]
+    Anyone,
+    /// This member (by id).
+    Member(String),
+    /// Whoever holds this role in the chat. Kept for roles; until then it is read as anyone.
+    Role(String),
+}
+
+impl Assign {
+    fn is_anyone(&self) -> bool {
+        *self == Assign::Anyone
+    }
+}
+
+/// A task's tie to the step before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Rel {
+    #[default]
+    Any,
+    /// Preferably whoever did the step before (its context already has the work).
+    Same,
+    /// Not whoever did the step before (a review).
+    Other,
+}
+
+impl Rel {
+    fn is_any(&self) -> bool {
+        *self == Rel::Any
+    }
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -635,13 +689,13 @@ pub enum PlanKind {
 
 /// A plan of a chat (named): its tasks in order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TodoList {
+pub struct Plan {
     pub id: String,
     /// Shown as #n, per chat.
     pub num: u64,
     pub name: String,
     #[serde(default)]
-    pub items: Vec<Todo>,
+    pub items: Vec<Task>,
     #[serde(default)]
     pub next_item: u64,
     #[serde(default)]
@@ -1021,7 +1075,7 @@ impl Workspace {
                 if !w.todos.is_empty() && w.todo_lists.is_empty() {
                     let items = std::mem::take(&mut w.todos);
                     w.next_list = 1;
-                    w.todo_lists.push(TodoList { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms() });
+                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms() });
                 }
                 for l in w.todo_lists.iter_mut() {
                     // A list from before plans is a todo list (what was put away was done, and shows so).
@@ -1031,9 +1085,9 @@ impl Workspace {
                     }
                     // No agent is connected yet: what they were on is free again.
                     for t in l.items.iter_mut() {
-                        if t.state == TodoState::Doing && t.worker.as_deref() != Some("you") {
+                        if t.state == TaskState::Doing && t.worker.as_deref() != Some("you") {
                             let by = t.worker.take().unwrap_or_default();
-                            t.state = TodoState::Todo;
+                            t.state = TaskState::Todo;
                             t.log.push(TaskEvent { at: now_ms(), by, what: "interrupted".into(), msg: None });
                         }
                     }

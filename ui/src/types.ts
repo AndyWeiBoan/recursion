@@ -396,7 +396,7 @@ export interface Vote {
   ts: number;
 }
 
-export type TodoState = "todo" | "doing" | "done" | "failed";
+export type TaskState = "todo" | "doing" | "done" | "failed";
 
 /** What happened to a task, logged by Recursion as it happened. */
 export interface TaskEvent {
@@ -410,7 +410,7 @@ export interface TaskEvent {
 
 /** A task of a plan (a todo list). Next to each other with the same non-zero `group`, tasks are
  *  one step, run alongside; `detach`: the next step doesn't wait for it. */
-export interface Todo {
+export interface Task {
   id: string;
   num: number;
   text: string;
@@ -425,7 +425,7 @@ export interface Todo {
   error?: string;
   ignored?: { by: string; why?: string };
   log?: TaskEvent[];
-  state: TodoState;
+  state: TaskState;
   /** Who is on it while it's being done: "you" or a member id. */
   worker?: string;
   /** "you" or a member id. */
@@ -434,18 +434,24 @@ export interface Todo {
   /** A todo list's, put away in its 完成區: done, or not to be done. */
   archived?: boolean;
   created: number;
+  /** Who it goes to when the plan runs by itself (absent: anyone free). A role is kept for later. */
+  assign?: "anyone" | { member: string } | { role: string };
+  /** Its tie to the step before: whoever did it, or someone else (absent: either). */
+  rel?: "any" | "same" | "other";
+  attempts?: number;
+  retries?: number;
 }
 
 /** A todo list (one task at a time, in order) or a workflow (steps, alongside). */
 export type PlanKind = "todo" | "workflow";
 
 /** A plan of a chat: its tasks, in order. */
-export interface TodoList {
+export interface Plan {
   id: string;
   num: number;
   name: string;
   kind?: PlanKind;
-  items: Todo[];
+  items: Task[];
   created: number;
 }
 
@@ -507,7 +513,7 @@ export interface Workspace {
   polls?: Poll[];
   /** Pictures and files attached to messages, taken off the 產出 list (`<message id>/<path>`). */
   files_removed?: string[];
-  todo_lists?: TodoList[];
+  todo_lists?: Plan[];
   /** Documents and pages the agents made for this chat. */
   artifacts?: Artifact[];
   round?: Round;

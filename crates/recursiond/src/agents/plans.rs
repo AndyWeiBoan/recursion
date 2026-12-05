@@ -13,12 +13,12 @@
 //! they changed. Saved with the chat.
 
 use super::Hub;
-use crate::workspace::{now_ms, Ignored, PlanKind, TaskEvent, Todo, TodoList, TodoState};
+use crate::workspace::{now_ms, Ignored, PlanKind, TaskEvent, Task, Plan, TaskState};
 use serde_json::{json, Value};
 
 /// The plan's steps: runs of tasks (by index) next to each other with the same non-zero group.
 /// What's put away isn't in any.
-pub fn steps(items: &[Todo]) -> Vec<Vec<usize>> {
+pub fn steps(items: &[Task]) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = vec![];
     for (i, t) in items.iter().enumerate().filter(|(_, t)| !t.archived) {
         match out.last_mut() {
@@ -31,7 +31,7 @@ pub fn steps(items: &[Todo]) -> Vec<Vec<usize>> {
 
 /// A task's place: its step's number, then (in a step of several) its own: 2, 2.1, 2.2… (What's
 /// put away has none.)
-fn labels(items: &[Todo]) -> Vec<String> {
+fn labels(items: &[Task]) -> Vec<String> {
     let mut out = vec![String::new(); items.len()];
     for (si, s) in steps(items).iter().enumerate() {
         for (k, &i) in s.iter().enumerate() {
@@ -42,39 +42,39 @@ fn labels(items: &[Todo]) -> Vec<String> {
 }
 
 /// A task's place (2.1), by id.
-pub fn place(items: &[Todo], id: &str) -> Option<String> {
+pub fn place(items: &[Task], id: &str) -> Option<String> {
     items.iter().position(|t| t.id == id).map(|i| labels(items).swap_remove(i))
 }
 
 /// Done, or failed and let go.
-fn through(t: &Todo) -> bool {
-    t.state == TodoState::Done || (t.state == TodoState::Failed && t.ignored.is_some())
+fn through(t: &Task) -> bool {
+    t.state == TaskState::Done || (t.state == TaskState::Failed && t.ignored.is_some())
 }
 
 /// The step open now: the first with a task to wait for that isn't through (all of them: past the end).
-fn open_step(items: &[Todo], steps: &[Vec<usize>]) -> usize {
+fn open_step(items: &[Task], steps: &[Vec<usize>]) -> usize {
     steps.iter().position(|s| s.iter().any(|&i| !items[i].detach && !through(&items[i]))).unwrap_or(steps.len())
 }
 
 /// Whether a workflow has started (then its order stays as it is).
-fn started(items: &[Todo]) -> bool {
-    items.iter().any(|t| t.state != TodoState::Todo || !t.log.is_empty())
+fn started(items: &[Task]) -> bool {
+    items.iter().any(|t| t.state != TaskState::Todo || !t.log.is_empty())
 }
 
 /// The failed task the plan is stopped at.
-fn stopper(items: &[Todo]) -> Option<usize> {
-    items.iter().position(|t| t.state == TodoState::Failed && t.ignored.is_none() && !t.archived)
+fn stopper(items: &[Task]) -> Option<usize> {
+    items.iter().position(|t| t.state == TaskState::Failed && t.ignored.is_none() && !t.archived)
 }
 
 /// Lists by id, #number or name.
-fn find_list<'a>(lists: &'a mut [TodoList], key: &str) -> Option<&'a mut TodoList> {
+fn find_list<'a>(lists: &'a mut [Plan], key: &str) -> Option<&'a mut Plan> {
     let key = key.trim();
     let n = key.trim_start_matches('#');
     lists.iter_mut().find(|l| l.id == key || l.num.to_string() == n || l.name.eq_ignore_ascii_case(key))
 }
 
 /// Tasks by place (2.1), id, or #number (kept from before plans).
-fn find_task(l: &TodoList, key: &str) -> Option<usize> {
+fn find_task(l: &Plan, key: &str) -> Option<usize> {
     let k = key.trim();
     if let Some(n) = k.strip_prefix('#') {
         return l.items.iter().position(|t| t.num.to_string() == n);
@@ -82,11 +82,11 @@ fn find_task(l: &TodoList, key: &str) -> Option<usize> {
     l.items.iter().position(|t| t.id == k).or_else(|| labels(&l.items).iter().position(|x| x == k))
 }
 
-fn progress(l: &TodoList) -> String {
-    format!("{}/{}", l.items.iter().filter(|t| t.state == TodoState::Done).count(), l.items.len())
+fn progress(l: &Plan) -> String {
+    format!("{}/{}", l.items.iter().filter(|t| t.state == TaskState::Done).count(), l.items.len())
 }
 
-fn event(t: &mut Todo, by: &str, what: &str, msg: Option<String>) {
+fn event(t: &mut Task, by: &str, what: &str, msg: Option<String>) {
     t.log.push(TaskEvent { at: now_ms(), by: by.to_string(), what: what.to_string(), msg });
 }
 
@@ -120,7 +120,7 @@ impl Hub {
     }
 
     /// Changes one plan (found by id, #number or name) and tells everyone.
-    fn with_list<R>(&self, panel: &str, list: &str, f: impl FnOnce(&mut TodoList) -> Result<R, String>) -> Result<R, String> {
+    fn with_list<R>(&self, panel: &str, list: &str, f: impl FnOnce(&mut Plan) -> Result<R, String>) -> Result<R, String> {
         let r = self.with_ws(panel, |ws| match find_list(&mut ws.todo_lists, list) {
             Some(l) => f(l),
             None => Err(format!("No plan `{list}`. Use task_plans to see them.")),
@@ -134,7 +134,7 @@ impl Hub {
         self.with_ws(panel, |ws| ws.messages.iter().rev().find(|m| m.from == member && m.streaming).or(ws.messages.last()).map(|m| m.id.clone()))
     }
 
-    pub fn todo_list_create(&self, panel: &str, name: &str, kind: PlanKind) -> Result<TodoList, String> {
+    pub fn todo_list_create(&self, panel: &str, name: &str, kind: PlanKind) -> Result<Plan, String> {
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err("The plan needs a name.".into());
@@ -144,7 +144,7 @@ impl Hub {
                 return Err(format!("There is already a plan named {name}."));
             }
             ws.next_list += 1;
-            let l = TodoList { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms() };
+            let l = Plan { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms() };
             ws.todo_lists.push(l.clone());
             Ok(l)
         })?;
@@ -187,7 +187,7 @@ impl Hub {
                 };
                 for n in s {
                     l.next_item += 1;
-                    let t = Todo {
+                    let t = Task {
                         id: crate::model::new_id(),
                         num: l.next_item,
                         text: n.text.trim().to_string(),
@@ -200,12 +200,16 @@ impl Hub {
                         error: String::new(),
                         ignored: None,
                         log: vec![],
-                        state: TodoState::Todo,
+                        state: TaskState::Todo,
                         worker: None,
                         by: by.to_string(),
                         done_by: None,
                         archived: false,
                         created: now_ms(),
+                        assign: Default::default(),
+                        rel: Default::default(),
+                        attempts: 0,
+                        retries: None,
                     };
                     ids.push(t.id.clone());
                     // Above the 完成區, which stays at the end.
@@ -225,7 +229,7 @@ impl Hub {
             }
             let i = find_task(l, item).ok_or("No such task.")?;
             let t = &mut l.items[i];
-            if (p.text.is_some() || p.detach.is_some()) && t.state != TodoState::Todo {
+            if (p.text.is_some() || p.detach.is_some()) && t.state != TaskState::Todo {
                 return Err("It has started: its title and whether to wait for it stay as they are.".into());
             }
             if let Some(x) = p.text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
@@ -250,7 +254,7 @@ impl Hub {
                 return Err(TODO_ONLY.into());
             }
             let at = l.items.iter().position(|t| ids.contains(&t.id)).ok_or("No such task.")?;
-            let picked: Vec<Todo> = l.items.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
+            let picked: Vec<Task> = l.items.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
             if picked.len() < 2 {
                 return Err("Pick two tasks or more.".into());
             }
@@ -295,19 +299,19 @@ impl Hub {
                 if kind == PlanKind::Workflow && t.worker.as_deref() != Some("you") && done {
                     return Err("A workflow's tasks are done by whoever takes them: take it yourself first.".into());
                 }
-                if t.state == TodoState::Doing && t.worker.as_deref() != Some("you") {
+                if t.state == TaskState::Doing && t.worker.as_deref() != Some("you") {
                     return Err(format!("An agent is on \"{}\".", t.text));
                 }
             }
             for i in at {
                 let t = &mut l.items[i];
                 t.worker = None;
-                if done && t.state != TodoState::Done {
-                    t.state = TodoState::Done;
+                if done && t.state != TaskState::Done {
+                    t.state = TaskState::Done;
                     t.done_by = Some("you".into());
                     event(t, "you", "done", None);
-                } else if !done && t.state == TodoState::Done {
-                    t.state = TodoState::Todo;
+                } else if !done && t.state == TaskState::Done {
+                    t.state = TaskState::Todo;
                     t.done_by = None;
                     event(t, "you", "reopen", None);
                 }
@@ -327,11 +331,11 @@ impl Hub {
                 return Err("No such task.".into());
             }
             if put {
-                if let Some(t) = l.items.iter().find(|t| ids.contains(&t.id) && t.state == TodoState::Doing) {
+                if let Some(t) = l.items.iter().find(|t| ids.contains(&t.id) && t.state == TaskState::Doing) {
                     return Err(format!("Someone is on \"{}\": it can't be put away.", t.text));
                 }
             }
-            let (mut moved, rest): (Vec<Todo>, Vec<Todo>) = std::mem::take(&mut l.items).into_iter().partition(|t| ids.contains(&t.id) && t.archived != put);
+            let (mut moved, rest): (Vec<Task>, Vec<Task>) = std::mem::take(&mut l.items).into_iter().partition(|t| ids.contains(&t.id) && t.archived != put);
             l.items = rest;
             for t in moved.iter_mut() {
                 t.archived = put;
@@ -342,10 +346,10 @@ impl Hub {
                 // At the end of the 完成區.
                 l.items.extend(moved);
             } else {
-                let first = l.items.iter().position(|t| t.state == TodoState::Todo && !t.archived).unwrap_or(active);
+                let first = l.items.iter().position(|t| t.state == TaskState::Todo && !t.archived).unwrap_or(active);
                 let mut at = index.unwrap_or(active).min(active);
                 for t in moved {
-                    if t.state == TodoState::Todo {
+                    if t.state == TaskState::Todo {
                         at = at.max(first);
                     }
                     l.items.insert(at, t);
@@ -362,16 +366,16 @@ impl Hub {
             let i = find_task(l, item).ok_or("No such task.")?;
             let t = &mut l.items[i];
             match (on, t.state, t.worker.as_deref()) {
-                (true, TodoState::Doing, Some(w)) if w != "you" => Err("An agent is on it.".into()),
-                (true, TodoState::Done, _) => Err("It's done.".into()),
+                (true, TaskState::Doing, Some(w)) if w != "you" => Err("An agent is on it.".into()),
+                (true, TaskState::Done, _) => Err("It's done.".into()),
                 (true, _, _) => {
-                    t.state = TodoState::Doing;
+                    t.state = TaskState::Doing;
                     t.worker = Some("you".into());
                     event(t, "you", "claim", None);
                     Ok(())
                 }
-                (false, TodoState::Doing, Some("you")) => {
-                    t.state = TodoState::Todo;
+                (false, TaskState::Doing, Some("you")) => {
+                    t.state = TaskState::Todo;
                     t.worker = None;
                     event(t, "you", "release", None);
                     Ok(())
@@ -389,7 +393,7 @@ impl Hub {
                 return Err("Use todo_place for a workflow.".into());
             }
             let from = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
-            if l.items[from].state != TodoState::Todo {
+            if l.items[from].state != TaskState::Todo {
                 return Err("It has started: it stays where it is.".into());
             }
             if l.items[from].archived {
@@ -397,7 +401,7 @@ impl Hub {
             }
             let t = l.items.remove(from);
             let active = l.items.iter().filter(|t| !t.archived).count();
-            let first = l.items.iter().position(|t| t.state == TodoState::Todo && !t.archived).unwrap_or(active);
+            let first = l.items.iter().position(|t| t.state == TaskState::Todo && !t.archived).unwrap_or(active);
             l.items.insert(index.clamp(first.min(active), active), t);
             Ok(())
         })
@@ -415,7 +419,7 @@ impl Hub {
                 return Err("The workflow has started: its order stays as it is.".into());
             }
             let from = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
-            let mut st: Vec<Vec<Option<Todo>>> = steps(&l.items).iter().map(|s| s.iter().map(|&i| Some(l.items[i].clone())).collect()).collect();
+            let mut st: Vec<Vec<Option<Task>>> = steps(&l.items).iter().map(|s| s.iter().map(|&i| Some(l.items[i].clone())).collect()).collect();
             let t = st.iter_mut().flatten().find(|x| x.as_ref().is_some_and(|x| x.id == l.items[from].id)).and_then(Option::take).unwrap();
             match into {
                 Some(k) if step < st.len() && st[step].len() > 1 => {
@@ -445,7 +449,7 @@ impl Hub {
     /// Deletes tasks, except ones an agent is on.
     pub fn todo_remove(&self, panel: &str, list: &str, ids: &[String]) -> Result<(), String> {
         self.with_list(panel, list, |l| {
-            l.items.retain(|t| !ids.contains(&t.id) || t.state == TodoState::Doing);
+            l.items.retain(|t| !ids.contains(&t.id) || t.state == TaskState::Doing);
             Ok(())
         })
     }
@@ -457,7 +461,7 @@ impl Hub {
             let i = find_task(l, item).ok_or("No such task.")?;
             let lb = labels(&l.items)[i].clone();
             let t = &mut l.items[i];
-            if t.state != TodoState::Failed || t.ignored.is_some() {
+            if t.state != TaskState::Failed || t.ignored.is_some() {
                 return Err(format!("{lb} hasn't failed: there is nothing to ignore."));
             }
             t.ignored = Some(Ignored { by: by.to_string(), why: why.trim().to_string() });
@@ -471,8 +475,8 @@ impl Hub {
         let freed = self.with_ws(panel, |ws| {
             let mut n = 0;
             for t in ws.todo_lists.iter_mut().flat_map(|l| l.items.iter_mut()) {
-                if t.state == TodoState::Doing && t.worker.as_deref() == Some(member) {
-                    t.state = TodoState::Todo;
+                if t.state == TaskState::Doing && t.worker.as_deref() == Some(member) {
+                    t.state = TaskState::Todo;
                     t.worker = None;
                     event(t, member, "interrupted", None);
                     n += 1;
@@ -499,7 +503,7 @@ impl Hub {
         }
     }
 
-    fn list_text(&self, panel: &str, l: &TodoList, all: bool) -> String {
+    fn list_text(&self, panel: &str, l: &Plan, all: bool) -> String {
         let st = steps(&l.items);
         let lb = labels(&l.items);
         let open = open_step(&l.items, &st);
@@ -534,26 +538,26 @@ impl Hub {
             for &i in s {
                 let t = &l.items[i];
                 let mark = match (t.state, t.ignored.is_some()) {
-                    (TodoState::Todo, _) => "[ ]",
-                    (TodoState::Doing, _) => "[~]",
-                    (TodoState::Done, _) => "[x]",
-                    (TodoState::Failed, false) => "[!]",
-                    (TodoState::Failed, true) => "[-]",
+                    (TaskState::Todo, _) => "[ ]",
+                    (TaskState::Doing, _) => "[~]",
+                    (TaskState::Done, _) => "[x]",
+                    (TaskState::Failed, false) => "[!]",
+                    (TaskState::Failed, true) => "[-]",
                 };
                 out.push_str(&format!("\n  {} {mark} {}", lb[i], t.text));
                 if t.detach {
                     out.push_str(" — don't wait for it");
                 }
                 match t.state {
-                    TodoState::Doing => out.push_str(&format!(" — {} is on it", self.who(panel, t.worker.as_deref().unwrap_or("")))),
-                    TodoState::Done => out.push_str(&format!(" — done by {}", self.who(panel, t.done_by.as_deref().unwrap_or("")))),
-                    TodoState::Failed => {
+                    TaskState::Doing => out.push_str(&format!(" — {} is on it", self.who(panel, t.worker.as_deref().unwrap_or("")))),
+                    TaskState::Done => out.push_str(&format!(" — done by {}", self.who(panel, t.done_by.as_deref().unwrap_or("")))),
+                    TaskState::Failed => {
                         out.push_str(&format!(" — failed: {}", t.error));
                         if let Some(g) = &t.ignored {
                             out.push_str(&format!(" (ignored by {}{})", self.who(panel, &g.by), if g.why.is_empty() { String::new() } else { format!(": {}", g.why) }));
                         }
                     }
-                    TodoState::Todo => {}
+                    TaskState::Todo => {}
                 }
                 // The cards go with task_read only: every turn would otherwise carry them all.
                 let parts = [("goal", &t.goal), ("how", &t.note), ("references", &t.refs), ("result", &t.result)];
@@ -566,11 +570,11 @@ impl Hub {
                 }
             }
         }
-        let away: Vec<&Todo> = l.items.iter().filter(|t| t.archived).collect();
+        let away: Vec<&Task> = l.items.iter().filter(|t| t.archived).collect();
         if !away.is_empty() {
             out.push_str("\n  Put away by the human (done, or not to be done; nobody waits for them, don't take them):");
             for t in away {
-                out.push_str(&format!("\n  - {} {}", if t.state == TodoState::Done { "[x]" } else { "[-]" }, t.text));
+                out.push_str(&format!("\n  - {} {}", if t.state == TaskState::Done { "[x]" } else { "[-]" }, t.text));
             }
         }
         out
@@ -618,7 +622,7 @@ impl Hub {
                 let dup = self.with_ws(panel, |ws| {
                     let l = find_list(&mut ws.todo_lists, &list)?;
                     let lb = labels(&l.items);
-                    let same = |t: &Todo| steps.iter().flatten().any(|n| n.text.trim().eq_ignore_ascii_case(t.text.trim()));
+                    let same = |t: &Task| steps.iter().flatten().any(|n| n.text.trim().eq_ignore_ascii_case(t.text.trim()));
                     let found: Vec<String> = l.items.iter().enumerate().filter(|(_, t)| !through(t) && same(t)).map(|(i, t)| format!("{} \"{}\"", lb[i], t.text)).collect();
                     (!found.is_empty()).then(|| found.join(", "))
                 });
@@ -650,10 +654,10 @@ impl Hub {
                         return Err(format!("\"{}\" is put away: it's not to be done.", t.text));
                     }
                     match (t.state, t.worker.clone()) {
-                        (TodoState::Done, _) => return Err(format!("{} is already done.", lb[i])),
-                        (TodoState::Doing, Some(w)) if w != member => return Ok(Err(w)),
-                        (TodoState::Doing, _) => return Ok(Ok(lb[i].clone())),
-                        (TodoState::Failed, _) if t.ignored.is_some() => return Err(format!("{} failed and was let go: it is not to be done.", lb[i])),
+                        (TaskState::Done, _) => return Err(format!("{} is already done.", lb[i])),
+                        (TaskState::Doing, Some(w)) if w != member => return Ok(Err(w)),
+                        (TaskState::Doing, _) => return Ok(Ok(lb[i].clone())),
+                        (TaskState::Failed, _) if t.ignored.is_some() => return Err(format!("{} failed and was let go: it is not to be done.", lb[i])),
                         _ => {}
                     }
                     if let Some(f) = stop.filter(|&f| f != i) {
@@ -671,7 +675,7 @@ impl Hub {
                         });
                     }
                     let t = &mut l.items[i];
-                    t.state = TodoState::Doing;
+                    t.state = TaskState::Doing;
                     t.worker = Some(member.to_string());
                     event(t, member, "claim", msg);
                     Ok(Ok(lb[i].clone()))
@@ -703,21 +707,21 @@ impl Hub {
                     let i = find_task(l, &item).ok_or_else(|| format!("No task `{item}` in that plan."))?;
                     let lb = labels(&l.items)[i].clone();
                     let t = &mut l.items[i];
-                    if t.state != TodoState::Doing || t.worker.as_deref() != Some(member) {
+                    if t.state != TaskState::Doing || t.worker.as_deref() != Some(member) {
                         return Err(format!("{lb} isn't yours: take it with task_claim first."));
                     }
                     t.worker = None;
                     if done {
-                        t.state = TodoState::Done;
+                        t.state = TaskState::Done;
                         t.done_by = Some(member.to_string());
                         t.result = text.clone();
                         t.error.clear();
                     } else if fail {
-                        t.state = TodoState::Failed;
+                        t.state = TaskState::Failed;
                         t.error = text.clone();
                         t.ignored = None;
                     } else {
-                        t.state = TodoState::Todo;
+                        t.state = TaskState::Todo;
                     }
                     event(t, member, if done { "done" } else if fail { "fail" } else { "release" }, msg);
                     Ok(lb)
@@ -823,9 +827,10 @@ or if the plan is stopped at a failed task (claiming that failed task is how you
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::{Assign, Rel};
 
-    fn task(id: &str, group: u64, detach: bool, state: TodoState) -> Todo {
-        Todo {
+    fn task(id: &str, group: u64, detach: bool, state: TaskState) -> Task {
+        Task {
             id: id.into(),
             num: 0,
             text: id.into(),
@@ -844,15 +849,33 @@ mod tests {
             done_by: None,
             archived: false,
             created: 0,
+            assign: Default::default(),
+            rel: Default::default(),
+            attempts: 0,
+            retries: None,
         }
     }
 
     #[test]
+    fn a_task_saved_before_assigning_reads_as_anyone_and_keeps_its_new_fields() {
+        let old = r#"{"id":"a","num":1,"text":"x","state":"todo","by":"you","created":0}"#;
+        let t: Task = serde_json::from_str(old).unwrap();
+        assert_eq!((t.assign.clone(), t.rel, t.attempts, t.retries), (Assign::Anyone, Rel::Any, 0, None));
+        // Nothing new is written for a task that doesn't use it, so older apps read it as before.
+        assert!(!serde_json::to_string(&t).unwrap().contains("assign"));
+        let mut t = t;
+        t.assign = Assign::Role("reviewer".into());
+        t.rel = Rel::Other;
+        let back: Task = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!((back.assign, back.rel), (Assign::Role("reviewer".into()), Rel::Other));
+    }
+
+    #[test]
     fn a_workflow_task_moves_into_a_group_or_a_step_of_its_own() {
-        use TodoState::*;
+        use TaskState::*;
         let hub = Hub::new();
         let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(TodoList { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0 }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0 }));
         let order = || hub.with_ws(p, |ws| labels(&ws.todo_lists[0].items).iter().zip(&ws.todo_lists[0].items).map(|(l, t)| format!("{l}{}", t.id)).collect::<Vec<_>>().join(" "));
         hub.todo_place(p, "l", "d", 1, Some(1)).unwrap(); // into the group, between b and c
         assert_eq!(order(), "1a 2.1b 2.2d 2.3c");
@@ -867,10 +890,10 @@ mod tests {
 
     #[test]
     fn a_todo_task_moves_only_below_the_ones_started() {
-        use TodoState::*;
+        use TaskState::*;
         let hub = Hub::new();
         let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(TodoList { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0 }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0 }));
         let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.id.clone()).collect::<String>());
         hub.todo_move(p, "l", "d", 0).unwrap();
         assert_eq!(order(), "abdc");
@@ -882,10 +905,10 @@ mod tests {
 
     #[test]
     fn put_away_tasks_are_not_waited_for_and_come_back() {
-        use TodoState::*;
+        use TaskState::*;
         let hub = Hub::new();
         let p = "p2";
-        hub.with_ws(p, |ws| ws.todo_lists.push(TodoList { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0 }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0 }));
         let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| format!("{}{}", t.id, if t.archived { "*" } else { "" })).collect::<String>());
         // One of them can't go (someone is on it): none goes.
         assert!(hub.todo_archive(p, "l", &["b".into(), "c".into()], true, None).is_err());
@@ -907,7 +930,7 @@ mod tests {
 
     #[test]
     fn steps_and_places() {
-        use TodoState::*;
+        use TaskState::*;
         let items = vec![task("a", 0, false, Done), task("b", 3, false, Todo), task("c", 3, false, Todo), task("d", 3, true, Todo), task("e", 0, false, Todo), task("f", 0, true, Todo), task("g", 0, false, Todo)];
         assert_eq!(steps(&items), vec![vec![0], vec![1, 2, 3], vec![4], vec![5], vec![6]]);
         assert_eq!(labels(&items), ["1", "2.1", "2.2", "2.3", "3", "4", "5"]);
@@ -916,7 +939,7 @@ mod tests {
 
     #[test]
     fn dont_wait_tasks_are_not_waited_for() {
-        use TodoState::*;
+        use TaskState::*;
         // Step 2's waited-for tasks are done, its don't-wait one hasn't even started: step 3 is open.
         // A step of only a don't-wait task is through at once: the one after it opens with it.
         let mut items = vec![task("a", 0, false, Done), task("b", 1, false, Done), task("c", 1, true, Todo), task("d", 0, true, Todo), task("e", 0, false, Todo)];

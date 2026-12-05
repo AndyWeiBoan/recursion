@@ -10,7 +10,7 @@ import { send, useWorkspace } from "./client";
 import { openTodoCard } from "./TodoCard";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
 import { t as tr } from "./i18n";
-import type { Member, PlanKind, Todo, TodoList } from "./types";
+import type { Member, PlanKind, Task, Plan } from "./types";
 import { Icon, type IconName } from "./icons";
 import { Avatar } from "./WorkspaceView";
 import { actor, labels, openStep, steps, stopper } from "./tasks";
@@ -30,7 +30,7 @@ export function showTodoList(panel: string, id: string) {
   openSubs.forEach((f) => f());
 }
 
-const progress = (l: TodoList) => ({ done: l.items.filter((x) => x.state === "done").length, total: l.items.length });
+const progress = (l: Plan) => ({ done: l.items.filter((x) => x.state === "done").length, total: l.items.length });
 
 function Bar({ done, total }: { done: number; total: number }) {
   return (
@@ -242,16 +242,16 @@ function DeleteButton({ onDelete }: { onDelete: () => void }) {
  *  opening its card, and a box to add more at the end. The everyday acts are here too: a todo
  *  list's state mark ticks it, a row deletes on hover, and a todo list has its 完成區 at the end.
  *  Ordering, selecting and the graph are in its own view (完整畫面). */
-function Peek({ panel, list, members, fresh, query }: { panel: string; list: TodoList; members: Member[]; fresh?: boolean; query: string }) {
+function Peek({ panel, list, members, fresh, query }: { panel: string; list: Plan; members: Member[]; fresh?: boolean; query: string }) {
   const items = list.items.filter((t) => !t.archived && hit(t.text, query));
   const away = list.items.filter((t) => t.archived && hit(t.text, query));
   const [awayOpen, setAwayOpen] = useState(false);
   const lb = labels(list.items);
   const flow = list.kind === "workflow";
-  const tick = (t: Todo, done: boolean) => send({ t: "todo_tick", panel, list: list.id, ids: [t.id], done });
-  const archive = (t: Todo, put: boolean) => send({ t: "todo_archive", panel, list: list.id, ids: [t.id], put });
-  const remove = (t: Todo) => send({ t: "todo_remove", panel, list: list.id, ids: [t.id] });
-  const row = (t: Todo) => {
+  const tick = (t: Task, done: boolean) => send({ t: "todo_tick", panel, list: list.id, ids: [t.id], done });
+  const archive = (t: Task, put: boolean) => send({ t: "todo_archive", panel, list: list.id, ids: [t.id], put });
+  const remove = (t: Task) => send({ t: "todo_remove", panel, list: list.id, ids: [t.id] });
+  const row = (t: Task) => {
     const by = actor(t);
     const mine = t.state === "doing" && t.worker === "you";
     // As in the plan's own view: a todo list's mark is its tick (not while an agent is on it).
@@ -337,7 +337,7 @@ const hit = (text: string, query: string) => {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => t.includes(w));
 };
 
-function Lists({ panel, lists, members, open, query }: { panel: string; lists: TodoList[]; members: Member[]; open: (id: string) => void; query: string }) {
+function Lists({ panel, lists, members, open, query }: { panel: string; lists: Plan[]; members: Member[]; open: (id: string) => void; query: string }) {
   const [shown, setShown] = useState<Set<string>>(() => peeking.get(panel) ?? new Set());
   const fold = (id: string) =>
     setShown((s) => {
@@ -364,7 +364,7 @@ function Lists({ panel, lists, members, open, query }: { panel: string; lists: T
   // Searching: a plan whose name matches stays as it was; one with matching tasks folds out to
   // show just those.
   const q = query.trim();
-  const tasksHit = (l: TodoList) => !!q && l.items.some((t) => !t.archived && hit(t.text, q));
+  const tasksHit = (l: Plan) => !!q && l.items.some((t) => !t.archived && hit(t.text, q));
   const seen = lists.filter((l) => !q || hit(l.name, q) || tasksHit(l));
   return (
     <div className="todos">
@@ -431,7 +431,7 @@ function NewPlan({ panel }: { panel: string }) {
 }
 
 const STATE_ICON: Record<string, IconName> = { todo: "taskTodo", doing: "busy", done: "taskDone", failed: "taskFailed", ignored: "taskIgnored" };
-function StateMark({ t }: { t: Todo }) {
+function StateMark({ t }: { t: Task }) {
   const s = t.state === "failed" && t.ignored ? "ignored" : t.state;
   return (
     <span className={`task-st s-${s}`} aria-label={tr(`task.state.${s}`)} title={tr(`task.state.${s}`)}>
@@ -440,7 +440,7 @@ function StateMark({ t }: { t: Todo }) {
   );
 }
 
-function Plan({ panel, list, members, back }: { panel: string; list: TodoList; members: Member[]; back: () => void }) {
+function PlanView({ panel, list, members, back }: { panel: string; list: Plan; members: Member[]; back: () => void }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   // Picking (as on iOS): 選取 shows each task's checkbox, and what can be done to the picked ones.
   const [selecting, setSelecting] = useState(false);
@@ -476,15 +476,15 @@ function Plan({ panel, list, members, back }: { panel: string; list: TodoList; m
     const i = active.findIndex((t) => t.state === "todo");
     return i < 0 ? active.length : i;
   })();
-  const update = (t: Todo, patch: { text?: string; detach?: boolean }) => send({ t: "todo_update", panel, list: list.id, id: t.id, ...patch });
-  const tick = (t: Todo, done: boolean) => send({ t: "todo_tick", panel, list: list.id, ids: [t.id], done });
+  const update = (t: Task, patch: { text?: string; detach?: boolean }) => send({ t: "todo_update", panel, list: list.id, id: t.id, ...patch });
+  const tick = (t: Task, done: boolean) => send({ t: "todo_tick", panel, list: list.id, ids: [t.id], done });
   const archive = (ids: string[], put: boolean, index?: number) => send({ t: "todo_archive", panel, list: list.id, ids, put, index });
-  const hold = (t: Todo, on: boolean) => send({ t: "todo_hold", panel, list: list.id, id: t.id, on });
+  const hold = (t: Task, on: boolean) => send({ t: "todo_hold", panel, list: list.id, id: t.id, on });
   const box = (el: Element) => el.closest<HTMLElement>(".todos")!;
   // Where a dragged task may land: a todo list's, between rows below the ones started (one not
   // started, or one taken out of the 完成區) and into the 完成區; a workflow's, between steps (a
   // step of its own) or among a group's rows (joining it).
-  const todoSlots = (t: Todo, el: Element) => () => {
+  const todoSlots = (t: Task, el: Element) => () => {
     const b = box(el);
     const rows = [...b.querySelectorAll(".task-steps li[data-task]")];
     const from = active.indexOf(t);
@@ -501,7 +501,7 @@ function Plan({ panel, list, members, back }: { panel: string; list: TodoList; m
     if (zone && !t.archived) out.push({ y: yIn(zone, b) + 14, hot: zone, noLine: true, area: zone, drop: () => archive([t.id], true) });
     return out;
   };
-  const flowSlots = (t: Todo, el: Element) => () => {
+  const flowSlots = (t: Task, el: Element) => () => {
     const b = box(el);
     const place = (step: number, into?: number) => () => send({ t: "todo_place", panel, list: list.id, id: t.id, step, into });
     const boxes = [...b.querySelectorAll(".task-step")];
@@ -519,7 +519,7 @@ function Plan({ panel, list, members, back }: { panel: string; list: TodoList; m
     return out;
   };
   const act = (t: "todo_group" | "todo_ungroup" | "todo_remove", which = ids) => (send({ t, panel, list: list.id, ids: which }), setPicked(new Set()));
-  const card = (t: Todo) => () => openTodoCard({ panel, list: list.id, item: t.id });
+  const card = (t: Task) => () => openTodoCard({ panel, list: list.id, item: t.id });
   const pick = (id: string) =>
     setPicked((p) => {
       const n = new Set(p);
@@ -528,7 +528,7 @@ function Plan({ panel, list, members, back }: { panel: string; list: TodoList; m
     });
   const choose = (v: string) => (setView(v), store("recursion.tasks.view", v));
 
-  const row = (t: Todo, i: number) => {
+  const row = (t: Task, i: number) => {
     const ref: Payload = { ref: { kind: "todo", id: list.id, item: t.id, title: t.text } };
     const mine = t.state === "doing" && t.worker === "you";
     const by = mine ? undefined : actor(t);
@@ -735,7 +735,7 @@ function fit(s: string, px: number) {
   return "…";
 }
 
-function TaskGraph({ panel, list, members }: { panel: string; list: TodoList; members: Member[] }) {
+function TaskGraph({ panel, list, members }: { panel: string; list: Plan; members: Member[] }) {
   const [dir, setDir] = useState(() => stored("recursion.tasks.dir", "lr"));
   const items = list.items;
   const st = steps(items);
@@ -862,5 +862,5 @@ export function TodoPane({ panel, query = "" }: { panel: string; query?: string 
   if (!ws) return null;
   const lists = ws.todo_lists ?? [];
   const list = open ? lists.find((l) => l.id === open) : undefined;
-  return list ? <Plan key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <Lists panel={panel} lists={lists} members={ws.members} open={go} query={query} />;
+  return list ? <PlanView key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <Lists panel={panel} lists={lists} members={ws.members} open={go} query={query} />;
 }
