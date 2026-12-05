@@ -614,8 +614,10 @@ talked about first:\n{terms}",
         let last = new.last()?.id;
         let mut text = String::new();
         for r in new {
-            // One who was there remembers them; one who joined after has only this summary.
-            let was_there = seen >= r.to;
+            // One who was there remembers them; one who joined after has only this summary. Its
+            // last messages may not have reached it yet (sent between its turns): seeing the
+            // first of them is being there.
+            let was_there = seen >= r.from;
             text.push_str(&format!(
                 "[Recursion] Messages #{}–#{} of this chat were put away as recap {}: they are no longer in the chat and the human no longer sees them there. {} Read them with chat_read (their numbers work as before), or the file {}.\n",
                 r.from,
