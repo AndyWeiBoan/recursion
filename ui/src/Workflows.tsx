@@ -131,6 +131,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
               <div key={k} className={`wf-node${t.detach ? " dash" : ""}${t.gate ? " gate" : ""}`}>
                 {t.gate && <Icon name="lock" size={10} />} {t.text.replace("{卡片}", "").trim() || "…"}
                 <small>{who(t, members, roles)}</small>
+                {t.back_to !== undefined && <small className="wf-backmark">↩ {tr("wf.backMark", { n: t.back_to + 1, max: t.back_max ?? 3 })}</small>}
               </div>
             ))}
           </div>
@@ -204,6 +205,33 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                                     {tr(`auto.rel.${r}`)}
                                   </button>
                                 ))}
+                              </span>
+                            </div>
+                          )}
+                          {si > 0 && (
+                            <div className="wf-row">
+                              {tr("wf.back")}
+                              <span className="wf-back">
+                                <label className="wf-inline">
+                                  <input type="checkbox" checked={t.back_to !== undefined} onChange={(e) => set(si, ti, { back_to: e.target.checked ? 0 : undefined, back_max: undefined })} />
+                                  {tr("wf.backTo")}
+                                </label>
+                                {t.back_to !== undefined && (
+                                  <>
+                                    <select value={t.back_to} onChange={(e) => set(si, ti, { back_to: Number(e.target.value) })}>
+                                      {Array.from({ length: si }, (_, k) => (
+                                        <option key={k} value={k}>{tr("wf.stepN", { n: k + 1 })}</option>
+                                      ))}
+                                    </select>
+                                    {tr("wf.backMax")}
+                                    <select value={t.back_max ?? 3} onChange={(e) => set(si, ti, { back_max: Number(e.target.value) === 3 ? undefined : Number(e.target.value) })}>
+                                      {[1, 2, 3, 5, 10].map((n) => (
+                                        <option key={n} value={n}>{n}</option>
+                                      ))}
+                                    </select>
+                                    {tr("wf.backTimes")}
+                                  </>
+                                )}
                               </span>
                             </div>
                           )}

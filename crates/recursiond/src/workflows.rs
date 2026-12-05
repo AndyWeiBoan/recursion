@@ -30,6 +30,12 @@ pub struct Spec {
     /// it's said to be done, and given to the steps after it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<String>,
+    /// A step earlier (0 the first) it may send the run back to, when what came before isn't good
+    /// enough: those steps are done again, at most `back_max` times (then the human decides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_to: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_max: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detach: bool,
     #[serde(default)]
@@ -385,6 +391,9 @@ fn clean(steps: Vec<Vec<Spec>>) -> Result<Vec<Vec<Spec>>, String> {
     Ok(steps)
 }
 
+/// How many times a step may send its run back when its workflow doesn't say.
+pub const BACK_MAX: u32 = 3;
+
 /// The human saves a workflow (new without an id): a new version, run from now on.
 #[allow(clippy::too_many_arguments)]
 pub fn save(cwd: &str, id: Option<&str>, scope: &str, name: &str, note: &str, steps: Vec<Vec<Spec>>, timeout_m: Option<u32>, chat: Option<&str>) -> Result<Workflow, String> {
@@ -616,6 +625,9 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String, roles: &dyn Fn(&s
                         let checks: Vec<String> = t.checks.iter().map(|c| match c { Check::Cmd { cmd, .. } => format!("`{cmd}` succeeds"), Check::File { path } => format!("`{path}` exists") }).collect();
                         let mut line = format!("  {place} {}{who}{rel}{}{}{}", t.text, if t.detach { " — don't wait for it" } else { "" }, if checks.is_empty() { String::new() } else { format!(" — done when {}", checks.join(" and ")) }, if t.gate { " — the human passes it before the run goes on" } else { "" });
                         // What each step is for and how, as the one doing it will be told.
+                        if let Some(b) = t.back_to {
+                            line.push_str(&format!(" — may send the run back to step {} (at most {} times)", b + 1, t.back_max.unwrap_or(BACK_MAX)));
+                        }
                         if !t.knowledge.is_empty() {
                             let all = crate::knowledge::items();
                             let names: Vec<String> = t.knowledge.iter().map(|id| all.iter().find(|i| &i.id == id).map(|i| i.name.clone()).unwrap_or_else(|| format!("(removed {id})"))).collect();
@@ -655,6 +667,8 @@ pub fn tools() -> serde_json::Value {
             "goal": { "type": "string" },
             "how": { "type": "string" },
             "references": { "type": "string" },
+            "back_to": { "type": "integer", "description": "An earlier step's number this one may send the run back to (e.g. a review that fails sends it back to 1): those steps are done again" },
+            "back_max": { "type": "integer", "description": "At most how many times it may send back (default 3); then the human decides" },
             "outputs": { "type": "array", "items": { "type": "string" }, "description": "Files this step makes, relative to its run's folder (e.g. \"report.md\"): checked when it's done, handed to the steps after" },
             "knowledge": { "type": "array", "items": { "type": "string" }, "description": "Knowledge items (names or ids) whoever does it should use: this step's data sources" },
             "dont_wait": { "type": "boolean", "description": "The next step goes on without waiting for it" },
