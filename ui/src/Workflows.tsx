@@ -1,6 +1,6 @@
 // Workflows: a card run with one, and the form where the human writes one, saves a version, or
 // publishes an agent's draft (in its card on the 任務 page, or over a chat).
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
@@ -93,6 +93,22 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
     else send({ t: "workflow_save", panel, id: w?.id, scope, name, note, steps: filled });
     onClose();
   };
+  // The steps and the preview share the width: the line between them drags, and stays where it was left.
+  const body = useRef<HTMLDivElement>(null);
+  const [left, setLeft] = useState(() => Number(localStorage.getItem("recursion.wf.left")) || LEFT);
+  const split = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const box = body.current?.getBoundingClientRect();
+    if (!box) return;
+    const move = (m: PointerEvent) => setLeft(Math.round(Math.min(Math.max(m.clientX - box.left, 320), box.width - 220)));
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      setLeft((v) => (localStorage.setItem("recursion.wf.left", String(v)), v));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
   const graph = useMemo(
     () =>
       filled.map((s, i) => (
@@ -126,7 +142,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
           </div>
         )}
         {w?.draft?.why && <div className="wf-why">{tr("wf.draftWhy", { why: w.draft.why })}</div>}
-        <div className="wf-body">
+        <div className="wf-body" ref={body} style={{ gridTemplateColumns: `${left}px 7px minmax(0, 1fr)` }}>
           <div className="wf-steps">
             {!inline && <input className="wf-note" value={note} placeholder={tr("wf.notePh")} onChange={(e) => setNote(e.target.value)} />}
             {steps.map((s, si) => (
@@ -220,9 +236,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
             </button>
             <p className="dim wf-hint">{tr("wf.cardHint")}</p>
           </div>
+          <div className="wf-split" onPointerDown={split} onDoubleClick={() => setLeft(LEFT)} role="separator" aria-orientation="vertical" title={tr("wf.splitHint")} />
           <div className="wf-graph">
             <div className="dim">{tr("wf.preview")}</div>
-            {graph}
+            <FitBox>{graph}</FitBox>
             {cmds.length > 0 && <p className="dim wf-hint">{tr("wf.cmdHint", { n: cmds.length })}</p>}
           </div>
         </div>
@@ -268,6 +285,37 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
       </div>
     </div>,
     document.body,
+  );
+}
+
+const LEFT = 460;
+
+/** Its content made small enough to be seen whole in the room it has (never bigger than it is). */
+function FitBox({ children }: { children: React.ReactNode }) {
+  const outer = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+  const [h, setH] = useState<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const o = outer.current, i = inner.current;
+    if (!o || !i) return;
+    const fit = () => {
+      const s = Math.min(1, o.clientWidth / Math.max(1, i.scrollWidth), (window.innerHeight * 0.6) / Math.max(1, i.scrollHeight));
+      setK(s);
+      setH(Math.ceil(i.scrollHeight * s));
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(o);
+    ro.observe(i);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div ref={outer} className="wf-fit" style={{ height: h }}>
+      <div ref={inner} className="wf-fit-in" style={{ transform: `scale(${k})` }}>
+        {children}
+      </div>
+    </div>
   );
 }
 

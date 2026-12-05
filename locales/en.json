@@ -106,6 +106,7 @@
   "tk.dragHint": "Drag into the box to quote it",
   "tk.quoteIt": "Quote it in the box",
   "wf.nameLabel": "Name",
+  "wf.splitHint": "Drag to resize; double-click for the default",
   "wf.noteLabel": "For",
   "wf.willRun": "Saved, it runs:",
   "wf.runsNothing": "It runs no commands",

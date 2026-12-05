@@ -106,6 +106,7 @@
   "tk.dragHint": "拖到輸入框引用",
   "tk.quoteIt": "引用到輸入框",
   "wf.nameLabel": "名稱",
+  "wf.splitHint": "拖曳調整寬度，雙擊回到預設",
   "wf.noteLabel": "說明",
   "wf.willRun": "存檔後會執行：",
   "wf.runsNothing": "不會執行任何指令",
