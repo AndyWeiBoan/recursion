@@ -557,7 +557,7 @@ function StepsView({ steps, members, run, children, w, panel }: { steps: Spec[][
                     </span>
                     <span className="tk-cell">
                       {ran && run && (ran.state === "done" || ran.state === "failed") && (
-                        <button className="tk-redo" data-stop onClick={() => send({ t: "plan_task_redo", panel: run.panel, list: run.plan.id, id: ran.id })} title={tr("tk.redoHint")}>
+                        <button className={`tk-redo${ran.state === "failed" ? " failed" : ""}`} data-stop onClick={() => send({ t: "plan_task_redo", panel: run.panel, list: run.plan.id, id: ran.id })} title={tr("tk.redoHint")}>
                           <Icon name="rewind" size={12} /> {tr("tk.redo")}
                         </button>
                       )}
@@ -652,7 +652,7 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
               <span className="tk-cell tk-runwho">
                 {(t.done_by ?? t.worker) && <WhoMark id={(t.done_by ?? t.worker)!} members={r.members} />}
                 {(t.state === "done" || t.state === "failed") && (
-                  <button className="tk-redo" data-stop onClick={() => send({ t: "plan_task_redo", panel: r.panel, list: l.id, id: t.id })} title={tr("tk.redoHint")}>
+                  <button className={`tk-redo${t.state === "failed" ? " failed" : ""}`} data-stop onClick={() => send({ t: "plan_task_redo", panel: r.panel, list: l.id, id: t.id })} title={tr("tk.redoHint")}>
                     <Icon name="rewind" size={12} />
                   </button>
                 )}

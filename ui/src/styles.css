@@ -2513,7 +2513,7 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-pickmenu { position: fixed; right: auto; z-index: 1000; }
 .tk-spec { grid-template-columns: 34px minmax(0, 1fr) 150px auto 26px; }
 .tk-chat .tk-spec { grid-template-columns: 30px minmax(0, 1fr) 84px 26px; }
-.tk-chat .tk-spec > :nth-child(4) { display: none; }
+.tk-chat .tk-spec > :nth-child(4) .tk-tag { display: none; }
 .tk-chat .tk-spec > :last-child { display: inline-flex; }
 .tk-spec:hover .td-quote-btn { opacity: 1; }
 .tk-wf .tk-thead, .tk-wf .tk-tr { grid-template-columns: minmax(0, 1.5fr) 56px 110px 130px 70px 150px; }
@@ -2556,3 +2556,6 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-rt { grid-template-columns: 30px minmax(0, 1fr) 150px 26px; }
 .tk-chat .tk-rt { grid-template-columns: 30px minmax(0, 1fr) 110px 26px; }
 .tk-chat .tk-spec { grid-template-columns: 40px minmax(0, 1fr) 110px 26px; }
+/* A step's redo shows in the drawer too; a failed one's always, a done one's on hover. */
+.tk-chat .tk-spec { grid-template-columns: 40px minmax(0, 1fr) 110px auto 26px; }
+.tk-redo.failed { opacity: 1; color: var(--err); }
