@@ -2299,7 +2299,8 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .kc-card, .kc-line { font-family: var(--sans); }
 
 /* Workflows (Workflows.tsx) */
-.todo-part { margin: 0 0 10px; }
+.todo-part { margin: 0 0 14px; }
+.todo-parttitle { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; color: var(--fg-2); }
 .todo-parthead { display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--dim); margin: 2px 0 4px; }
 .todo-partfold { padding: 2px 0; }
 .todo-partfold:hover { color: var(--fg); }

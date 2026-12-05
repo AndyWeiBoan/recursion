@@ -418,19 +418,20 @@ function Lists({ panel, lists, members, open, query }: { panel: string; lists: P
     <div className="todos">
       {shownWf.length > 0 && (
         <section className="todo-part">
-          <div className="todo-parthead">{tr("wf.inChat")}</div>
+          <h4 className="todo-parttitle">{tr("todo.partRuns")}</h4>
           {shownWf.map((w) => (
             <WorkflowRuns key={w.id} panel={panel} w={w} runs={seen.filter((l) => l.from?.workflow === w.id)} row={row} />
           ))}
         </section>
       )}
       <section className="todo-part">
-        {shownWf.length > 0 && <div className="todo-parthead">{tr("todo.partPlans")}</div>}
+        <h4 className="todo-parttitle">{tr("todo.partPlans")}</h4>
         {lists.length === 0 && <p className="todo-empty">{tr("todo.noLists")}</p>}
         {lists.length > 0 && seen.length === 0 && <p className="todo-empty">{tr("todo.searchNone")}</p>}
+        {active.length > 0 && <div className="todo-parthead">{tr("todo.partOpen", { n: active.length })}</div>}
         <ul className="todo-lists">{active.map(row)}</ul>
+        {done.length > 0 && <Finished n={done.length}>{done.map(row)}</Finished>}
       </section>
-      {done.length > 0 && <Finished n={done.length}>{done.map(row)}</Finished>}
       <NewMenu panel={panel} others={all.filter((w) => !mineIds.has(w.id) && w.version > 0)} />
     </div>
   );
@@ -443,14 +444,14 @@ const finished = (l: Plan) => l.items.length > 0 && !l.auto && l.items.every((t)
 function Finished({ n, children }: { n: number; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
-    <section className="todo-part">
+    <>
       <button className="todo-parthead todo-partfold" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <Icon name={open ? "dropdown" : "expand"} size={11} /> {tr("todo.partDone", { n })}
       </button>
       <Collapse open={open}>
         <ul className="todo-lists">{children}</ul>
       </Collapse>
-    </section>
+    </>
   );
 }
 
