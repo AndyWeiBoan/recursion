@@ -838,8 +838,10 @@ function whenWords(w: When) {
       return tr("trig.daily", { at: w.at });
     case "weekly":
       return tr("trig.weekly", { days: w.days.map((d) => tr(`trig.day${d}`)).join("、"), at: w.at });
+    case "every":
+      return tr(`trig.every.${w.unit}`, { n: w.n });
     case "hours":
-      return tr("trig.hours", { n: w.n });
+      return tr("trig.every.h", { n: w.n });
     default:
       return `cron ${w.expr}`;
   }
@@ -855,8 +857,9 @@ function stamp(ms: number) {
 function nextTimes(w: When, n: number, from = Date.now()): number[] {
   const out: number[] = [];
   if (w.kind === "cron") return out;
-  if (w.kind === "hours") {
-    for (let i = 1; i <= n; i++) out.push(from + i * w.n * 3600e3);
+  if (w.kind === "every" || w.kind === "hours") {
+    const every = w.n * (w.kind === "hours" ? 3600e3 : UNIT_MS[w.unit]);
+    for (let i = 1; i <= n; i++) out.push(from + i * every);
     return out;
   }
   const [h, m] = w.at.split(":").map(Number);
@@ -868,6 +871,8 @@ function nextTimes(w: When, n: number, from = Date.now()): number[] {
   }
   return out;
 }
+
+const UNIT_MS = { s: 1e3, m: 60e3, h: 3600e3 };
 
 /** A workflow's triggers: when it starts a run by itself and where, each on or off, and run now. */
 function Triggers({ x }: { x: WfAt }) {
@@ -942,11 +947,12 @@ function Triggers({ x }: { x: WfAt }) {
 }
 
 function TriggerForm({ t, chats, onSave, onDelete, onClose }: { t: Trigger; chats: WfAt["runIn"]; onSave: (t: Trigger) => void; onDelete?: () => void; onClose: () => void }) {
-  const [d, setD] = useState<Trigger>(t);
+  // Every n hours as first kept reads as every n of the hour.
+  const [d, setD] = useState<Trigger>(t.when.kind === "hours" ? { ...t, when: { kind: "every", n: t.when.n, unit: "h" } } : t);
   const w = d.when;
   const at = "at" in w ? w.at : "09:00";
-  const kind = (k: When["kind"]) =>
-    setD({ ...d, when: k === "daily" ? { kind: k, at } : k === "weekly" ? { kind: k, at, days: w.kind === "weekly" ? w.days : [1, 2, 3, 4, 5] } : k === "hours" ? { kind: k, n: w.kind === "hours" ? w.n : 6 } : { kind: k, expr: w.kind === "cron" ? w.expr : "0 9 * * 1-5" } });
+  const kind = (k: Exclude<When["kind"], "hours">) =>
+    setD({ ...d, when: k === "daily" ? { kind: k, at } : k === "weekly" ? { kind: k, at, days: w.kind === "weekly" ? w.days : [1, 2, 3, 4, 5] } : k === "every" ? { kind: k, n: w.kind === "every" ? w.n : 30, unit: w.kind === "every" ? w.unit : "m" } : { kind: k, expr: w.kind === "cron" ? w.expr : "0 9 * * 1-5" } });
   const set = (patch: Partial<When>) => setD({ ...d, when: { ...w, ...patch } as When });
   const next = nextTimes(w, 3);
   const ok = !!d.chat && (w.kind !== "weekly" || w.days.length > 0);
@@ -955,7 +961,7 @@ function TriggerForm({ t, chats, onSave, onDelete, onClose }: { t: Trigger; chat
       <div className="tk-trf">
         <span>{tr("trig.freq")}</span>
         <span className="tk-seg">
-          {(["daily", "weekly", "hours", "cron"] as const).map((k) => (
+          {(["daily", "weekly", "every", "cron"] as const).map((k) => (
             <button key={k} className={w.kind === k ? "on" : ""} onClick={() => kind(k)}>
               {tr(`trig.k.${k}`)}
             </button>
@@ -980,11 +986,16 @@ function TriggerForm({ t, chats, onSave, onDelete, onClose }: { t: Trigger; chat
           <input type="time" value={w.at} onChange={(e) => set({ at: e.target.value })} />
         </div>
       )}
-      {w.kind === "hours" && (
+      {w.kind === "every" && (
         <div className="tk-trf">
           <span>{tr("trig.every")}</span>
-          <span>
-            <input type="number" min={1} max={744} value={w.n} onChange={(e) => set({ n: Math.max(1, Number(e.target.value) || 1) })} className="tk-num-in" /> {tr("trig.hoursUnit")}
+          <span className="tk-every">
+            <input type="number" min={1} value={w.n} onChange={(e) => set({ n: Math.max(1, Math.floor(Number(e.target.value)) || 1) })} className="tk-num-in" />
+            <select value={w.unit} onChange={(e) => set({ unit: e.target.value as "s" | "m" | "h" })}>
+              {(["s", "m", "h"] as const).map((u) => (
+                <option key={u} value={u}>{tr(`trig.unit.${u}`)}</option>
+              ))}
+            </select>
           </span>
         </div>
       )}

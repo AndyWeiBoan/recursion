@@ -141,10 +141,30 @@ pub enum When {
     Daily { at: String },
     /// On these weekdays (0 Sunday … 6 Saturday) at "HH:MM".
     Weekly { days: Vec<u8>, at: String },
-    /// Every n hours from when it was made.
+    /// Every n seconds, minutes or hours from when it was made.
+    Every { n: u32, unit: Unit },
+    /// Every n hours (as `Every` was first kept).
     Hours { n: u32 },
     /// Five fields: minute hour day-of-month month day-of-week.
     Cron { expr: String },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    S,
+    M,
+    H,
+}
+
+impl Unit {
+    fn ms(self) -> u64 {
+        match self {
+            Unit::S => 1000,
+            Unit::M => 60_000,
+            Unit::H => 3_600_000,
+        }
+    }
 }
 
 impl Default for When {
@@ -230,6 +250,7 @@ impl When {
             When::Daily { at } => hhmm(at).is_some(),
             When::Weekly { days, at } => hhmm(at).is_some() && !days.is_empty() && days.iter().all(|d| *d < 7),
             When::Hours { n } => (1..=24 * 31).contains(n),
+            When::Every { n, unit } => *n >= 1 && *n as u64 * unit.ms() <= 31 * 24 * 3_600_000,
             When::Cron { expr } => cron(expr).is_some(),
         };
         if ok { Ok(()) } else { Err(crate::tr!("trig.err.when")) }
@@ -239,8 +260,12 @@ impl When {
     /// hours); 0 if none within a year.
     pub fn next(&self, after: u64, from: u64) -> u64 {
         const MIN: u64 = 60_000;
-        if let When::Hours { n } = self {
-            let every = *n as u64 * 3_600_000;
+        let every = match self {
+            When::Hours { n } => Some(*n as u64 * 3_600_000),
+            When::Every { n, unit } => Some(*n as u64 * unit.ms()),
+            _ => None,
+        };
+        if let Some(every) = every.filter(|e| *e > 0) {
             let from = from.min(after);
             return from + ((after - from) / every + 1) * every;
         }
@@ -254,7 +279,7 @@ impl When {
                 When::Daily { at } => hhmm(at) == Some((h, mi)),
                 When::Weekly { days, at } => hhmm(at) == Some((h, mi)) && days.contains(&(wd as u8)),
                 When::Cron { .. } => c.as_ref().is_some_and(|c| c[0][mi as usize] && c[1][h as usize] && c[2][d as usize] && c[3][mo as usize] && c[4][wd as usize]),
-                When::Hours { .. } => false,
+                When::Hours { .. } | When::Every { .. } => false,
             }
         };
         let mut t = (after / MIN + 1) * MIN;
@@ -508,11 +533,12 @@ pub fn remove_trigger(cwd: &str, id: &str, trigger: &str) -> Result<(), String> 
 
 /// The triggers come due by `now`, of a project's own workflows (or, `shared`, of the shared
 /// ones): each with whether it was missed (due a while ago, when Recursion wasn't running). Their
-/// next time is moved on.
-pub fn due(cwd: &str, shared: bool, now: u64) -> Vec<(Workflow, Trigger, bool)> {
+/// next time is moved on. With them, the soonest any comes due next.
+pub fn due(cwd: &str, shared: bool, now: u64) -> (Vec<(Workflow, Trigger, bool)>, u64) {
     let _l = lock();
     let ws = if shared { read_dir(&shared_dir(), "shared") } else { own(cwd) };
     let mut out = vec![];
+    let mut soonest = u64::MAX;
     for mut w in ws {
         let mut came: Vec<(Trigger, bool)> = vec![];
         for t in w.triggers.iter_mut().filter(|t| t.on && t.next > 0 && t.next <= now) {
@@ -520,11 +546,12 @@ pub fn due(cwd: &str, shared: bool, now: u64) -> Vec<(Workflow, Trigger, bool)> 
             t.next = t.when.next(now, t.created);
             came.push((t.clone(), missed));
         }
+        soonest = w.triggers.iter().filter(|t| t.on && t.next > 0).map(|t| t.next).fold(soonest, u64::min);
         if !came.is_empty() && write(cwd, &w).is_ok() {
             out.extend(came.into_iter().map(|(t, m)| (w.clone(), t, m)));
         }
     }
-    out
+    (out, soonest)
 }
 
 /// What came of a trigger firing, kept with it.
@@ -547,7 +574,8 @@ pub fn when_words(w: &When) -> String {
             let names: Vec<String> = days.iter().map(|d| crate::tr!(&format!("trig.day{d}"))).collect();
             crate::tr!("trig.weekly", days = names.join("、"), at = at)
         }
-        When::Hours { n } => crate::tr!("trig.hours", n = n),
+        When::Hours { n } => crate::tr!("trig.every.h", n = n),
+        When::Every { n, unit } => crate::tr!(match unit { Unit::S => "trig.every.s", Unit::M => "trig.every.m", Unit::H => "trig.every.h" }, n = n),
         When::Cron { expr } => format!("cron {expr}"),
     }
 }
@@ -698,6 +726,9 @@ mod tests {
         assert!((mi, h, wd) == (0, 17, 5) && n - now <= 7 * day);
         assert_eq!(When::Hours { n: 6 }.next(1000, 0), 6 * 3_600_000);
         assert_eq!(When::Hours { n: 6 }.next(6 * 3_600_000, 0), 12 * 3_600_000, "the time itself is past");
+        assert_eq!(When::Every { n: 10, unit: Unit::S }.next(25_000, 0), 30_000);
+        assert_eq!(When::Every { n: 5, unit: Unit::M }.next(1, 0), 300_000);
+        assert!(When::Every { n: 0, unit: Unit::S }.check().is_err() && When::Every { n: 800, unit: Unit::H }.check().is_err());
         let n = When::Cron { expr: "*/15 * * * *".into() }.next(now, now);
         assert!(local(n).0 % 15 == 0 && n - now <= 15 * 60_000);
         let n = When::Cron { expr: "0 17 * * 1-5".into() }.next(now, now);
@@ -719,12 +750,12 @@ mod tests {
         let w = set_trigger(&cwd, &w.id, Trigger { on: true, when: When::Hours { n: 1 }, chat: "c".into(), ..Default::default() }).unwrap();
         let t = w.triggers[0].clone();
         assert!(t.next > t.created);
-        assert!(due(&cwd, false, t.next - 1).is_empty());
-        let d = due(&cwd, false, t.next + 1000);
+        assert!(due(&cwd, false, t.next - 1).0.is_empty());
+        let d = due(&cwd, false, t.next + 1000).0;
         assert_eq!((d.len(), d[0].2), (1, false));
-        assert!(due(&cwd, false, t.next + 1000).is_empty(), "moved on to the next time");
+        assert!(due(&cwd, false, t.next + 1000).0.is_empty(), "moved on to the next time");
         let later = get(&cwd, &w.id).unwrap().triggers[0].next;
-        let d = due(&cwd, false, later + 3_600_000 * 5 + 1);
+        let d = due(&cwd, false, later + 3_600_000 * 5 + 1).0;
         assert!(d[0].2, "due hours ago: missed");
         // Saving the steps again keeps the triggers (they aren't the version).
         let again = save(&cwd, Some(&w.id), "project", "nightly", "", vec![vec![spec("build")], vec![spec("test")]], Some(30), None).unwrap();
