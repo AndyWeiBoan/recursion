@@ -306,7 +306,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
             )}
             {shownWf.map((x) => (
               <Row key={x.w.id} id={x.w.id} open={open} setOpen={(v) => (setEditing(false), setOpen(v))} keep={editing && open === x.w.id} cols="wf" drag={{ panel: chat ?? x.edit, p: wfRef(x.w), label: x.w.name }}>
-                <WorkflowCard x={x} home={!!home} editing={editing && open === x.w.id} setEditing={setEditing} onClose={close} />
+                <WorkflowCard x={x} home={!!home} editing={editing && open === x.w.id} setEditing={(v) => (v && setOpen(x.w.id), setEditing(v))} onClose={close} />
               </Row>
             ))}
           </Table>
