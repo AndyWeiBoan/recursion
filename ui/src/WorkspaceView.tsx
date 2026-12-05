@@ -3,7 +3,7 @@ import { openTasks } from "./TasksPage";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { FloatMenu } from "./SessionTree";
-import { accountLabel } from "./Setup";
+import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
 import { useDragWidth } from "./Layout";
 import { BrandMark, Icon, type IconName } from "./icons";
@@ -656,6 +656,7 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
                 <option key={a.id} value={a.id}>
                   {accountLabel(a)}
                   {a.email && a.email !== accountLabel(a) ? ` · ${a.email}` : ""}
+                  {accountTag(a, accounts) && ` · ${accountTag(a, accounts)}`}
                   {!a.logged_in ? tr("acct.notLoggedInParen") : a.expired ? tr("acct.expiredParen") : ""}
                 </option>
               ))}

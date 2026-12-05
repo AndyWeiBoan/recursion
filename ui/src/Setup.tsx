@@ -24,6 +24,13 @@ export function accountDetail(a: Account) {
   return [a.email !== accountLabel(a) ? a.email : null, a.plan].filter(Boolean).join(" · ");
 }
 
+/** What tells an account from another of its kind with the same name (two logins of one email):
+ *  which login it uses, the CLI's own or one Recursion keeps. Empty when the name is enough. */
+export function accountTag(a: Account, all: Account[]) {
+  if (!all.some((b) => b.id !== a.id && b.kind === a.kind && accountLabel(b) === accountLabel(a))) return "";
+  return t(a.id === `${a.kind}-default` ? "acct.cliDefault" : "acct.ownLogin");
+}
+
 /** Another account logged in as the same one (its usage is the same numbers, not more). */
 export function sameLogin(a: Account, all: Account[]) {
   return a.logged_in && a.email ? all.find((b) => b.id !== a.id && b.kind === a.kind && b.logged_in && b.email === a.email) : undefined;

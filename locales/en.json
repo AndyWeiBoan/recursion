@@ -1841,5 +1841,6 @@
   "trig.every.h": "Every {n} h",
   "trig.unit.s": "seconds",
   "trig.unit.m": "minutes",
-  "trig.unit.h": "hours"
+  "trig.unit.h": "hours",
+  "acct.ownLogin": "Recursion's own login"
 }

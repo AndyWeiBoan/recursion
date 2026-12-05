@@ -6,6 +6,7 @@ import { send, useAccounts, useHome, useSnapshot, type UsageReport, type Why } f
 import { BrandMark, Icon } from "./icons";
 import { ago, level, resetIn, UsageRefresh } from "./Usage";
 import { showInChat } from "./ThreadDrawer";
+import { sameLogin } from "./Setup";
 
 const SPANS = [1, 7, 30] as const;
 const KEY = "recursion.dashboard";
@@ -384,10 +385,12 @@ function Quotas() {
         {t("dash.quota")}
         <UsageRefresh />
       </h3>
-      {accounts.map((a) => (
+      {/* One per login: two accounts logged in as the same one have the same limits. */}
+      {accounts.filter((a, i) => !accounts.slice(0, i).some((b) => sameLogin(a, [b]))).map((a) => (
         <div key={a.id} className="dash-acct">
           <span className="dash-acct-name">
             <BrandMark kind={a.kind} size={14} /> {a.name || a.email || a.kind}
+            {accounts.some((b) => sameLogin(a, [b])) && <span className="usage-at">{t("acct.sharedLogin", { n: accounts.filter((b) => b.id === a.id || sameLogin(a, [b])).length })}</span>}
             {a.usage_at > 0 && (
               <span className="usage-at" title={new Date(a.usage_at).toLocaleString()}>
                 {t("usage.updated", { when: ago(a.usage_at) })}
