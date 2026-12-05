@@ -43,12 +43,17 @@ export function AutomationView() {
       <header className="au-head">
         <Icon name="workflow" size={18} />
         <h2>{tr("kind.automation")}</h2>
-        <span className="wf-sp" />
-        {o.off && <span className="auto-tag off">{tr("au.isOff")}</span>}
-        <button className={`auto-btn${o.off ? "" : " warn"}`} onClick={() => send({ t: "auto_off", off: !o.off })} title={tr("au.offHint")}>
+      </header>
+      <p className="dim au-intro">{tr("au.intro")}</p>
+      <div className={`au-switch${o.off ? " off" : ""}`}>
+        <span className="au-main">
+          <b>{tr(o.off ? "au.switchOff" : "au.switchOn")}</b>
+          <span className="au-sub">{tr(o.off ? "au.switchOffHint" : "au.switchOnHint")}</span>
+        </span>
+        <button className={`auto-btn${o.off ? "" : " warn"}`} onClick={() => send({ t: "auto_off", off: !o.off })}>
           <Icon name={o.off ? "auto" : "stop"} size={12} /> {tr(o.off ? "au.on" : "au.off")}
         </button>
-      </header>
+      </div>
 
       <section className="au-sec">
         <h3>
