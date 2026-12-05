@@ -448,6 +448,7 @@ function AutoRun({ panel, list }: { panel: string; list: Plan }) {
   return (
     <span className="auto-run" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
       {running && <span className="auto-tag" title={a?.why || undefined}><Icon name="auto" size={11} /> {tr("auto.running")}</span>}
+      {running && a?.why && <span className="auto-why" title={a.why}>{a.why}</span>}
       {a?.paused && <span className="auto-tag off" title={a.why || undefined}>{tr("auto.pausedTag")}{a.why ? ` · ${a.why}` : ""}</span>}
       {left && (
         <button className="auto-btn" onClick={() => send({ t: "plan_auto", panel, list: list.id, on: !running })} title={tr(running ? "auto.pauseHint" : "auto.startHint")}>

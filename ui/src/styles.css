@@ -1201,6 +1201,7 @@ button.link { padding: 0; border: 0; background: none; color: var(--or); text-de
 .todo-peek-add { margin: 4px 0 4px 22px; cursor: default; }
 .auto-run { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .auto-tag { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; padding: 0 6px; border-radius: 5px; background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.auto-why { font-size: 11px; color: var(--or); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .auto-tag.off { background: color-mix(in srgb, var(--or) 14%, transparent); color: var(--or); }
 .auto-btn { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
 .auto-btn:hover { color: var(--fg); border-color: var(--line-strong); }
