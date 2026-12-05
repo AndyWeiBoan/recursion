@@ -245,8 +245,13 @@ export type Cmd =
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }
   | { t: "auto_off"; off: boolean }
-  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflows").Spec[][] }
-  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflows").Spec[][] } }
+  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflows").Spec[][]; timeout_m?: number }
+  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflows").Spec[][]; timeout_m?: number } }
+  | { t: "trigger_set"; panel: string; id: string; trigger: import("./workflows").Trigger }
+  | { t: "trigger_delete"; panel: string; id: string; trigger: string }
+  | { t: "trigger_run_now"; panel: string; id: string; trigger: string }
+  | { t: "plan_gate"; panel: string; list: string; id: string; pass: boolean; note?: string }
+  | { t: "plan_task_assign"; panel: string; list: string; id: string; assign: import("./workflows").Assign }
   | { t: "workflow_discard"; panel: string; id: string }
   | { t: "workflow_delete"; panel: string; id: string }
   | { t: "workflow_pin"; panel: string; id: string; on: boolean }
@@ -462,6 +467,10 @@ export interface Task {
   retries?: number;
   /** While waiting: what for. */
   wait?: string;
+  /** Done by its agent, it waits for the human to pass it (or send it back). */
+  gate?: boolean;
+  /** Minutes without a sign of life before its agent is reminded. */
+  timeout_m?: number;
 }
 
 /** A todo list (one task at a time, in order) or a workflow (steps, alongside). */
@@ -478,7 +487,7 @@ export interface Plan {
   /** Running by itself (Recursion hands its tasks out); `paused`, and why. */
   auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number; held?: boolean };
   /** A run of a workflow: which, which version, the card it is for. */
-  from?: { workflow: string; version: number; card?: { list: string; item: string } };
+  from?: { workflow: string; version: number; card?: { list: string; item: string }; how?: string };
 }
 
 export interface Poll {

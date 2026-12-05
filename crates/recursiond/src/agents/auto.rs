@@ -8,7 +8,10 @@
 //! most quota and the least context. Nobody fit: the task waits and the chat says why. A plan that
 //! wakes members three times without a task getting done pauses; a member that ends its turn
 //! without finishing its task is reminded once, then the task waits for the human. The rest of
-//! the plan goes on meanwhile. Every wake and skip is a line in the chat (`Body::Run`).
+//! the plan goes on meanwhile. A task with a time limit whose agent shows no sign of life that long
+//! is reminded, and as long again, waits for the human; a gated one, done, waits for the human to
+//! pass it or send it back; the human can give a task to someone else. Every wake and skip is a
+//! line in the chat (`Body::Run`).
 
 use super::plans::{event, labels, open_step, steps, stopper, through};
 use super::{msg, Hub};
@@ -76,6 +79,7 @@ impl Hub {
             let panels: Vec<String> = std::mem::take(&mut *self.kicked.lock().unwrap()).into_iter().collect();
             for p in panels {
                 self.run_checks(&p);
+                self.timeouts(&p);
                 self.dispatch(&p);
             }
         }
@@ -327,6 +331,128 @@ impl Hub {
         Ok(())
     }
 
+    /// The human looks over a gated task its agent finished: passed, the plan goes on; sent back,
+    /// it is handed out again with what the human said and what came of it.
+    pub fn plan_gate(&self, panel: &str, list: &str, item: &str, pass: bool, note: &str) -> Result<(), String> {
+        let line = self.with_list(panel, list, |l| {
+            let lb = labels(&l.items);
+            let (id, name) = (l.id.clone(), l.name.clone());
+            let i = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
+            let t = &mut l.items[i];
+            if t.state != TaskState::Waiting || !t.log.last().is_some_and(|e| e.what == "gate") {
+                return Err("It isn't waiting for you to look it over.".into());
+            }
+            let task = format!("{}「{}」", lb[i], t.text);
+            t.wait.clear();
+            if pass {
+                t.state = TaskState::Done;
+                event(t, "you", "passed", None);
+                return Ok((id, task.clone(), tr!("auto.passed", plan = name, task = task)));
+            }
+            let last = std::mem::take(&mut t.result);
+            t.state = TaskState::Todo;
+            t.worker = None;
+            t.done_by = None;
+            t.attempts = t.attempts.max(1);
+            t.error = format!("(sent back by the human{}; that time: {})", if note.trim().is_empty() { String::new() } else { format!(": {}", note.trim()) }, last.trim());
+            event(t, "you", "sent_back", None);
+            Ok((id, task.clone(), tr!("auto.sentBack", plan = name, task = task)))
+        })?;
+        self.run_line(panel, &line.0, Some(line.1), line.2);
+        self.kick(panel);
+        Ok(())
+    }
+
+    /// The human gives a task of a running plan to someone else (a member, a role, or anyone):
+    /// whoever was on it lets go of it, and it is handed out again.
+    pub fn plan_task_assign(&self, panel: &str, list: &str, item: &str, assign: Assign) -> Result<(), String> {
+        let who = match &assign {
+            Assign::Member(m) => format!("@{}", self.alias_of(panel, m).unwrap_or_default()),
+            Assign::Role(r) => self.project_lookup.get().and_then(|f| f(panel)).and_then(|p| crate::roles::list(&p.cwd).into_iter().find(|x| &x.id == r)).map(|x| x.name).unwrap_or_else(|| r.clone()),
+            Assign::Anyone => tr!("auto.anyone"),
+        };
+        let line = self.with_list(panel, list, |l| {
+            let lb = labels(&l.items);
+            let (id, name) = (l.id.clone(), l.name.clone());
+            let i = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
+            let t = &mut l.items[i];
+            if through(t) {
+                return Err("It is through: have it done again instead.".into());
+            }
+            t.assign = assign;
+            if matches!(t.state, TaskState::Doing | TaskState::Waiting) {
+                t.state = TaskState::Todo;
+                t.worker = None;
+                t.wait.clear();
+            }
+            event(t, "you", "reassign", None);
+            let task = format!("{}「{}」", lb[i], t.text);
+            Ok((id, task.clone(), tr!("auto.reassigned", plan = name, task = task, who = who)))
+        })?;
+        self.run_line(panel, &line.0, Some(line.1), line.2);
+        self.kick(panel);
+        Ok(())
+    }
+
+    /// A member did something (a model call): a sign of life for a task's time limit.
+    pub(super) fn touch(&self, panel: &str, member: &str) {
+        self.active.lock().unwrap().insert(format!("{panel}/{member}"), now_ms());
+    }
+
+    /// Tasks of running plans past their time limit with no sign of life from their agent: the
+    /// first time it is reminded, the next it waits for the human.
+    fn timeouts(self: &Arc<Self>, panel: &str) {
+        if self.auto_off.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return };
+        let now = now_ms();
+        let active = self.active.lock().unwrap().clone();
+        let mut lines = vec![];
+        let mut wakes = vec![];
+        let changed = self.with_ws(panel, |ws| {
+            let status_at: std::collections::HashMap<String, u64> = ws.members.iter().map(|m| (m.id.clone(), m.status_at)).collect();
+            let mut changed = false;
+            for l in ws.todo_lists.iter_mut().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)) {
+                let lb = labels(&l.items);
+                for (i, t) in l.items.iter_mut().enumerate() {
+                    let (Some(limit), Some(w)) = (t.timeout_m, t.worker.clone()) else { continue };
+                    if t.state != TaskState::Doing || limit == 0 {
+                        continue;
+                    }
+                    let last = t.log.last().map_or(0, |e| e.at).max(active.get(&format!("{panel}/{w}")).copied().unwrap_or(0)).max(status_at.get(&w).copied().unwrap_or(0));
+                    if now.saturating_sub(last) < limit as u64 * 60_000 {
+                        continue;
+                    }
+                    let task = format!("{}「{}」", lb[i], t.text);
+                    if t.log.last().is_some_and(|e| e.what == "timeout") {
+                        t.state = TaskState::Waiting;
+                        t.wait = tr!("auto.wait.timeout", n = limit * 2);
+                        event(t, "auto", "wait", None);
+                        lines.push((l.id.clone(), task.clone(), tr!("auto.timedOut", plan = l.name, task = task, n = limit * 2)));
+                    } else {
+                        event(t, "auto", "timeout", None);
+                        let brief = format!("Task {} \"{}\" of plan \"#{}\" has had no sign of progress for {limit} minutes. If it is finished, task_done with what came of it; if you are stuck, task_fail saying why; if someone else should, task_release. Otherwise carry on with it now.", lb[i], t.text, l.num);
+                        wakes.push((l.id.clone(), task.clone(), w.clone(), brief));
+                    }
+                    changed = true;
+                }
+            }
+            changed
+        });
+        if changed {
+            self.emit_todos(panel);
+        }
+        for (plan, task, text) in lines {
+            self.run_line(panel, &plan, Some(task), text);
+        }
+        for (plan, task, member, brief) in wakes {
+            let alias = self.alias_of(panel, &member).unwrap_or_default();
+            let m = self.push_msg(panel, msg("system", Body::Run { plan, task: Some(task.clone()), text: tr!("auto.timeoutRemind", task = task, alias = alias), woke: Some(member.clone()), brief }, false));
+            self.queue_round(panel, Some(vec![member]), cwd.clone(), Some((m.id, m.seq)));
+        }
+    }
+
     /// Checks the tasks whose agent said they're done (`task_done` set them `check`): each command
     /// must succeed in the project's folder (the first time a command runs there, the human allows
     /// it), each file must be there. Passed, the task is done; failed, it goes back to its agent
@@ -378,6 +504,15 @@ impl Hub {
             let task = format!("{}「{}」", lb[i], t.text);
             let who = t.worker.clone().unwrap_or_default();
             match failed {
+                None if t.gate => {
+                    t.state = TaskState::Waiting;
+                    t.done_by = Some(who.clone());
+                    t.worker = None;
+                    t.error.clear();
+                    t.wait = tr!("auto.wait.gate");
+                    event(t, &who, "gate", None);
+                    line = Some((plan, Some(task.clone()), tr!("auto.gate", plan = name, task = task)));
+                }
                 None => {
                     t.state = TaskState::Done;
                     t.done_by = Some(who.clone());
@@ -434,6 +569,11 @@ impl Hub {
         Ok(())
     }
 
+    /// Whether a run of this workflow is still going in this chat.
+    pub fn running_of(&self, panel: &str, workflow: &str) -> bool {
+        self.with_ws(panel, |ws| ws.todo_lists.iter().any(|l| l.from.as_ref().is_some_and(|f| f.workflow == workflow) && l.auto.is_some() && !l.items.iter().all(|t| through(t) || t.archived)))
+    }
+
     /// Every plan of the chats open now, with its chat: for Home's 任務.
     pub fn all_plans(&self) -> Vec<(String, Plan)> {
         let ws = self.workspaces.lock().unwrap();
@@ -463,7 +603,7 @@ impl Hub {
 
     /// Runs a workflow in this chat (for a card, a task of another plan, if given): a plan of its
     /// tasks, running by itself at once. Returns the plan's id.
-    pub fn workflow_run(&self, panel: &str, w: &crate::workflows::Workflow, card: Option<CardRef>) -> Result<String, String> {
+    pub fn workflow_run(&self, panel: &str, w: &crate::workflows::Workflow, card: Option<CardRef>, how: &str) -> Result<String, String> {
         if w.version == 0 {
             return Err(tr!("wf.err.draftOnly"));
         }
@@ -481,11 +621,11 @@ impl Hub {
         let steps: Vec<Vec<NewTask>> = w
             .steps
             .iter()
-            .map(|s| s.iter().map(|t| NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks: t.checks.clone(), retries: t.retries }).collect())
+            .map(|s| s.iter().map(|t| NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks: t.checks.clone(), retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }).collect())
             .collect();
         self.todo_add(panel, &plan.id, "you", steps)?;
         self.with_list(panel, &plan.id, |l| {
-            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card });
+            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string() });
             Ok(())
         })?;
         self.plan_auto(panel, &plan.id, true)?;
@@ -514,7 +654,7 @@ impl Hub {
     }
 
     /// A line in the chat about a running plan, for the human only.
-    fn run_line(&self, panel: &str, plan: &str, task: Option<String>, text: String) {
+    pub(super) fn run_line(&self, panel: &str, plan: &str, task: Option<String>, text: String) {
         self.push_msg(panel, msg("system", Body::Run { plan: plan.to_string(), task, text, woke: None, brief: String::new() }, false));
     }
 }
@@ -760,7 +900,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![] }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None }
@@ -891,5 +1031,48 @@ mod tests {
         let mut l = plan(vec![task("a", 0, TaskState::Done)]);
         let (_, lines) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         assert!(l.auto.is_none() && lines.len() == 1);
+    }
+
+    #[test]
+    fn a_gated_task_waits_for_the_human_to_pass_it_or_send_it_back() {
+        let hub = Hub::new();
+        let p = "gate";
+        let mut t = task("a", 0, TaskState::Doing);
+        t.gate = true;
+        t.worker = Some("m1".into());
+        hub.with_ws(p, |ws| ws.todo_lists.push(plan(vec![t, task("b", 0, TaskState::Todo)])));
+        hub.todo_tool(p, "m1", "task_done", &serde_json::json!({ "plan": "#1", "task": "1", "result": "made it" })).unwrap();
+        let state = |i: usize| hub.with_ws(p, |ws| (ws.todo_lists[0].items[i].state, ws.todo_lists[0].items[i].worker.clone()));
+        assert_eq!(state(0), (TaskState::Waiting, None), "done by its agent, it waits for the human; the agent is free");
+        hub.plan_gate(p, "p", "a", false, "shorter").unwrap();
+        hub.with_ws(p, |ws| {
+            let t = &ws.todo_lists[0].items[0];
+            assert_eq!(t.state, TaskState::Todo);
+            assert!(t.error.contains("shorter") && t.error.contains("made it"), "{}", t.error);
+        });
+        assert!(hub.plan_gate(p, "p", "a", true, "").is_err(), "only a task waiting at its gate is passed");
+        hub.with_ws(p, |ws| {
+            let t = &mut ws.todo_lists[0].items[0];
+            t.state = TaskState::Doing;
+            t.worker = Some("m1".into());
+        });
+        hub.todo_tool(p, "m1", "task_done", &serde_json::json!({ "plan": "#1", "task": "1", "result": "again" })).unwrap();
+        hub.plan_gate(p, "p", "a", true, "").unwrap();
+        assert_eq!(state(0).0, TaskState::Done);
+    }
+
+    #[test]
+    fn a_task_given_to_someone_else_is_let_go_and_handed_out_again() {
+        let hub = Hub::new();
+        let p = "assign";
+        let mut t = task("a", 0, TaskState::Doing);
+        t.worker = Some("m1".into());
+        hub.with_ws(p, |ws| ws.todo_lists.push(plan(vec![t, task("d", 0, TaskState::Done)])));
+        hub.plan_task_assign(p, "p", "a", Assign::Member("m2".into())).unwrap();
+        hub.with_ws(p, |ws| {
+            let t = &ws.todo_lists[0].items[0];
+            assert_eq!((t.state, t.worker.clone(), t.assign.clone()), (TaskState::Todo, None, Assign::Member("m2".into())));
+        });
+        assert!(hub.plan_task_assign(p, "p", "d", Assign::Anyone).is_err(), "one done is done again instead");
     }
 }

@@ -103,6 +103,8 @@ pub struct NewTask {
     pub rel: crate::workspace::Rel,
     pub checks: Vec<crate::workflows::Check>,
     pub retries: Option<u32>,
+    pub gate: bool,
+    pub timeout_m: Option<u32>,
 }
 
 /// The human's change to a task: only what's given changes. The wording and fire-and-forget are
@@ -224,6 +226,8 @@ impl Hub {
                         retries: n.retries,
                         wait: String::new(),
                         checks: n.checks.clone(),
+                        gate: n.gate,
+                        timeout_m: n.timeout_m,
                     };
                     ids.push(t.id.clone());
                     // Above the 完成區, which stays at the end.
@@ -738,6 +742,7 @@ impl Hub {
                 }
                 let msg = self.msg_now(panel, member);
                 let mut checking = false;
+                let mut gated: Option<(String, String, String)> = None;
                 let lb = self.with_list(panel, &list, |l| {
                     let i = find_task(l, &item).ok_or_else(|| format!("No task `{item}` in that plan."))?;
                     let lb = labels(&l.items)[i].clone();
@@ -753,6 +758,17 @@ impl Hub {
                         return Ok(lb);
                     }
                     t.worker = None;
+                    // A gate: done by its agent, it waits for the human to pass it.
+                    if done && t.gate {
+                        t.state = TaskState::Waiting;
+                        t.done_by = Some(member.to_string());
+                        t.result = text.clone();
+                        t.error.clear();
+                        t.wait = crate::tr!("auto.wait.gate");
+                        event(t, member, "gate", msg);
+                        gated = Some((l.id.clone(), l.name.clone(), format!("{lb}「{}」", l.items[i].text)));
+                        return Ok(lb);
+                    }
                     if done {
                         t.state = TaskState::Done;
                         t.done_by = Some(member.to_string());
@@ -768,7 +784,10 @@ impl Hub {
                     event(t, member, if done { "done" } else if fail { "fail" } else { "release" }, msg);
                     Ok(lb)
                 })?;
-                if checking {
+                if let Some((id, plan, task)) = gated {
+                    self.run_line(panel, &id, Some(task.clone()), crate::tr!("auto.gate", plan = plan, task = task));
+                    format!("{lb} done: the human looks it over before the plan goes on. Nothing more to do on it unless it comes back to you.")
+                } else if checking {
                     self.kick(panel);
                     format!("{lb}: checking it now. You'll be told if a check doesn't pass; then fix it and task_done again.")
                 } else if fail {
@@ -900,6 +919,8 @@ mod tests {
             retries: None,
             wait: String::new(),
             checks: vec![],
+            gate: false,
+            timeout_m: None,
         }
     }
 

@@ -522,6 +522,7 @@ impl Reader {
                 hub.system(&panel, &member, text, true);
             }
             "thread/tokenUsage/updated" => {
+                hub.touch(&panel, &member);
                 let last = &params["tokenUsage"]["last"];
                 let n = |k: &str| last[k].as_u64().unwrap_or(0);
                 let (used, window) = (n("totalTokens"), params["tokenUsage"]["modelContextWindow"].as_u64());

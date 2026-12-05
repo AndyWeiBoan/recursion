@@ -649,6 +649,13 @@ pub struct Task {
     /// How to tell it is done, checked when its agent says it is (from its workflow).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<crate::workflows::Check>,
+    /// Done by its agent, it waits for the human to pass it (or send it back) before the plan goes on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gate: bool,
+    /// Minutes without a sign of life from its agent before it is reminded; as long again, and it
+    /// waits for the human (agents/auto.rs). None: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_m: Option<u32>,
 }
 
 /// Who a task goes to when a plan runs by itself.
@@ -741,6 +748,9 @@ pub struct PlanFrom {
     /// The card (a task of another plan) it is for: done when the run is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardRef>,
+    /// How it started, for the human ("" by hand): a trigger's words, or 立刻跑一次.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub how: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
