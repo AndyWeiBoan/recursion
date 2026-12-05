@@ -2658,3 +2658,4 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .rl-wf:hover { border-color: var(--or); }
 .rl-wf svg { color: var(--or); }
 .rl-wf .dim { font-size: 11.5px; }
+.tk-waitbtn { height: 22px; padding: 0 8px; font-size: 11.5px; }
