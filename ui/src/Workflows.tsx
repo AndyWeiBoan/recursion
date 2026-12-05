@@ -196,7 +196,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                       {isOpen && (
                         <div className="wf-detail">
                           {si > 0 && (
-                            <label>
+                            <div className="wf-row">
                               {tr("auto.rel")}
                               <span className="wf-seg">
                                 {(["any", "same", "other"] as const).map((r) => (
@@ -205,9 +205,9 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                                   </button>
                                 ))}
                               </span>
-                            </label>
+                            </div>
                           )}
-                          <label>
+                          <div className="wf-row">
                             {tr("wf.checks")}
                             <span className="wf-checks">
                               {(t.checks ?? []).map((c, ci) => (
@@ -228,7 +228,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                                 <button className="link-btn" onClick={() => set(si, ti, { checks: [...(t.checks ?? []), { kind: "file", path: "" }] })}>＋ {tr("wf.checkFile")}</button>
                               </span>
                             </span>
-                          </label>
+                          </div>
                           <label>
                             {tr("task.part.goal")}
                             <textarea rows={2} value={t.goal ?? ""} onChange={(e) => set(si, ti, { goal: e.target.value })} />
@@ -241,10 +241,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                             {tr("task.part.refs")}
                             <textarea rows={2} value={t.refs ?? ""} onChange={(e) => set(si, ti, { refs: e.target.value })} placeholder={tr("wf.refsPh")} />
                           </label>
-                          <label>
+                          <div className="wf-row">
                             Knowledge
                             <KnowledgePick value={t.knowledge ?? []} onChange={(v) => set(si, ti, { knowledge: v.length ? v : undefined })} />
-                          </label>
+                          </div>
                           <label>
                             {tr("wf.stepTimeout")}
                             <select value={t.timeout_m ?? 0} onChange={(e) => set(si, ti, { timeout_m: Number(e.target.value) || undefined })}>

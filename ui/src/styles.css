@@ -2340,7 +2340,8 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .wf-taskline select:focus-visible { outline: none; border-color: var(--or); }
 .wf-taskline select option, .wf-taskline select optgroup { background: var(--menu); color: var(--fg); }
 .wf-detail { display: flex; flex-direction: column; gap: 8px; padding: 2px 10px 10px 10px; font-size: 12.5px; }
-.wf-detail label { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: start; color: var(--dim); }
+/* A row holding buttons is a div: a label would press its first button on any click in it. */
+.wf-detail label, .wf-detail .wf-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: start; color: var(--dim); }
 .wf-detail label.wf-inline { display: flex; align-items: center; gap: 6px; color: var(--fg); }
 .wf-detail textarea { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); resize: vertical; }
 .wf-seg { display: inline-flex; gap: 4px; flex-wrap: wrap; }
