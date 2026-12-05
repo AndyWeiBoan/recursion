@@ -939,7 +939,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None }

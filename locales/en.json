@@ -1797,6 +1797,7 @@
   "wf.outputsPh": "e.g. report.md, then Enter",
   "wf.outputsHint": "In this run's folder; checked when it's done, and handed to the next step",
   "tk.outputs": "Files made",
+  "tk.tokens": "{n} tokens",
   "tk.noOutputs": "No files made in this run yet",
   "tk.outputsOutside": "Other files its agents listed",
   "wf.addKnowledge": "Data source",

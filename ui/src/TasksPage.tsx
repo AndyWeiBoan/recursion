@@ -714,7 +714,11 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
         <span className="mono tk-numcell">
           <Grip panel={r.panel} p={planRef(l)} label={l.name} />#{l.num}
         </span>
-        <span className="tk-cell">{home ? `${r.project} › ${r.chat || tr("kind.workspace")} · ` : ""}{how}</span>
+        <span className="tk-cell">
+          {home ? `${r.project} › ${r.chat || tr("kind.workspace")} · ` : ""}
+          {how}
+          {costWords(l.items) && <span className="tk-cost"> · {costWords(l.items)}</span>}
+        </span>
         <span className="tk-prog">
           <MiniBar l={l} /> {p.done}/{p.total}
         </span>
@@ -733,6 +737,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
               </span>
               <span className="tk-stext">
                 <span className="tk-num">{lb[i]}</span> {t.text}
+                {costWords([t]) && <span className="tk-cost"> · {costWords([t])}</span>}
                 {t.state === "waiting" && t.wait && <span className="tk-why"> — {t.wait}</span>}
                 {t.state === "failed" && t.error && <span className="tk-why err"> — {t.error}</span>}
                 {t.state === "done" && t.result && <span className="tk-why"> — {t.result}</span>}
@@ -766,6 +771,17 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
       )}
     </div>
   );
+}
+
+/** What tasks cost, in a few words: Claude's price when there is one, the tokens, the time in
+ *  their agents' turns ("$0.04 · 18k tokens · 1m 20s"); "" when nothing was spent on them. */
+function costWords(items: Task[]) {
+  const s = items.reduce((a, t) => (t.spent ? { usd: a.usd + t.spent.cost_usd, tok: a.tok + t.spent.input + t.spent.output, ms: a.ms + t.spent.ms } : a), { usd: 0, tok: 0, ms: 0 });
+  if (!s.tok && !s.ms) return "";
+  const tok = s.tok >= 1e6 ? `${(s.tok / 1e6).toFixed(1)}M` : s.tok >= 1e3 ? `${Math.round(s.tok / 1e3)}k` : `${s.tok}`;
+  const sec = Math.round(s.ms / 1000);
+  const time = sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
+  return [s.usd >= 0.005 ? `$${s.usd.toFixed(2)}` : "", tr("tk.tokens", { n: tok }), time].filter(Boolean).join(" · ");
 }
 
 /** What a run's steps made: the files in its folder (asked for again as its tasks change), then
@@ -826,6 +842,7 @@ function RunStrip({ r, onOpen }: { r: PlanAt; onOpen: () => void }) {
         <MiniBar l={l} wide />
       </span>
       <span className="tk-prog">{p.done}/{p.total}</span>
+      {costWords(l.items) && <span className="tk-cost">{costWords(l.items)}</span>}
       <span className="tk-cell mono">{when(l.created)}</span>
     </button>
   );

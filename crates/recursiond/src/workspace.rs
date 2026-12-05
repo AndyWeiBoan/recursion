@@ -343,6 +343,20 @@ pub struct DocVia {
     pub data: String,
 }
 
+/// What a task of a plan cost: the turns its agents spent holding it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TaskCost {
+    pub turns: u32,
+    pub input: u64,
+    pub output: u64,
+    /// Claude's price; Codex (subscription) says none.
+    #[serde(default)]
+    pub cost_usd: f64,
+    /// Time in its agents' turns (ms).
+    #[serde(default)]
+    pub ms: u64,
+}
+
 /// Tokens used by one agent turn. `input` includes cached tokens; `cached` is the cache-read part.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TurnUsage {
@@ -614,6 +628,9 @@ pub struct Task {
     pub outputs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// What the turns spent on it cost: its agents' turns while they held it, summed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent: Option<TaskCost>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub result: String,
     /// Why it failed (the last time).
