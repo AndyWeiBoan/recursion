@@ -102,6 +102,7 @@
   "tk.allow": "允許執行",
   "tk.tasks": "任務",
   "tk.yesterday": "昨天",
+  "tk.noMore": "這一步沒有寫目標或做法。",
   "tk.redo": "重跑",
   "tk.redoHint": "這一步再做一次（上次的結果會告訴接手的 agent），其他步驟不動",
   "tk.now": "正在跑",
