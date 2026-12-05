@@ -58,6 +58,15 @@ const useFocus = () =>
   );
 
 const wfRef = (w: Workflow, step?: string, text?: string): Payload => ({ ref: { kind: "workflow", id: w.id, ...(step ? { item: step, title: `${w.name} · ${step} ${text ?? ""}`.trim() } : { title: w.name }) } });
+/** The one place to drag something from into a chat's box; the rest of the words are for picking. */
+function Grip({ panel, p, label }: { panel: string; p: Payload; label: string }) {
+  return (
+    <span className="tk-grip" data-stop onPointerDown={(e) => (e.stopPropagation(), startRefDrag(e, panel, p, label))} onClick={(e) => e.stopPropagation()} title={tr("tk.dragHint")}>
+      <Icon name="grip" size={12} />
+    </span>
+  );
+}
+
 /** What right-click on picked words quotes: the row, run, step or task they are in. */
 const refAt = (panel: string, p: Payload) => ({ "data-ref": JSON.stringify({ panel, p }) });
 const planRef = (l: Plan): Payload => ({ ref: { kind: "todo", id: l.id, title: l.name } });
@@ -310,7 +319,6 @@ function Row({ id, open, setOpen, cols, children, drag }: { id: string; open: st
       className={`tk-item${picked ? " picked" : ""}`}
       data-cols={cols}
       {...(drag ? refAt(drag.panel, drag.p) : {})}
-      onPointerDown={(e) => drag && (e.target as HTMLElement).closest(".tk-tr") && startRefDrag(e, drag.panel, drag.p, drag.label)}
       onClickCapture={(e) => {
         if (picked || (e.target as HTMLElement).closest("[data-stop]")) return;
         if (!(e.target as HTMLElement).closest(".tk-tr")) return;
@@ -336,6 +344,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
     <>
       <div className="tk-tr">
         <span className="tk-name">
+          <Grip panel={x.edit} p={wfRef(w)} label={w.name} />
           <b>{w.name}</b>
           {w.draft && <span className="tk-tag draft">{tr("wf.draftBy", { who: w.draft.by })}</span>}
           {waits.length > 0 && (
@@ -534,8 +543,11 @@ function StepsView({ steps, members, last, children, w, panel }: { steps: Spec[]
               {ids.map((i) => {
                 const t = steps.flat()[i];
                 return (
-                  <div key={i} className="tk-spec" {...refAt(panel, wfRef(w, lb[i], t.text))} onPointerDown={(e) => startRefDrag(e, panel, wfRef(w, lb[i], t.text), `${lb[i]} ${t.text}`)}>
-                    <span className="tk-num">{lb[i]}</span>
+                  <div key={i} className="tk-spec" {...refAt(panel, wfRef(w, lb[i], t.text))}>
+                    <span className="tk-num">
+                      <Grip panel={panel} p={wfRef(w, lb[i], t.text)} label={`${lb[i]} ${t.text}`} />
+                      {lb[i]}
+                    </span>
                     <span className="tk-stext">{t.text || "…"}</span>
                     <span className="tk-cell">{specWho(t, members)}</span>
                     <span className="tk-cell">
@@ -598,10 +610,12 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
   const how = l.from?.card ? tr("tk.byCard") : tr("tk.byHand");
   return (
     <div className={`tk-run${open ? " open" : ""}`}>
-      <div className="tk-rh" {...refAt(r.panel, planRef(l))} role="button" tabIndex={0} onClick={() => setOpen((v) => !v)} onKeyDown={(e) => e.key === "Enter" && setOpen((v) => !v)} aria-expanded={open} onPointerDown={(e) => startRefDrag(e, r.panel, planRef(l), l.name)}>
+      <div className="tk-rh" {...refAt(r.panel, planRef(l))} role="button" tabIndex={0} onClick={() => setOpen((v) => !v)} onKeyDown={(e) => e.key === "Enter" && setOpen((v) => !v)} aria-expanded={open}>
         <Icon name={open ? "dropdown" : "expand"} size={11} />
         <span className={`tk-tag ${waiting ? "wait" : o === "ok" ? "ok" : o === "failed" ? "err" : "run"}`}>{tr(waiting ? "tk.st.wait" : `tk.st.${o}`)}</span>
-        <span className="mono">#{l.num}</span>
+        <span className="mono tk-numcell">
+          <Grip panel={r.panel} p={planRef(l)} label={l.name} />#{l.num}
+        </span>
         <span className="tk-cell">{home ? `${r.project} › ${r.chat || tr("kind.workspace")} · ` : ""}{how}</span>
         <span className="tk-prog">
           <MiniBar l={l} /> {p.done}/{p.total}
@@ -614,8 +628,11 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
       {open && (
         <div className="tk-rd">
           {l.items.map((t, i) => (
-            <div key={t.id} className="tk-rt" {...refAt(r.panel, taskRef(l, t, lb[i]))} onPointerDown={(e) => startRefDrag(e, r.panel, taskRef(l, t, lb[i]), `${lb[i]} ${t.text}`)}>
-              <StateMark t={t} />
+            <div key={t.id} className="tk-rt" {...refAt(r.panel, taskRef(l, t, lb[i]))}>
+              <span className="tk-mark">
+                <Grip panel={r.panel} p={taskRef(l, t, lb[i])} label={`${lb[i]} ${t.text}`} />
+                <StateMark t={t} />
+              </span>
               <span className="tk-stext">
                 <span className="tk-num">{lb[i]}</span> {t.text}
                 {t.state === "waiting" && t.wait && <span className="tk-why"> — {t.wait}</span>}
@@ -677,6 +694,7 @@ function TodoCard({ x, home, onClose }: { x: PlanAt; home: boolean; onClose: () 
     <>
       <div className="tk-tr">
         <span className="tk-name">
+          <Grip panel={x.panel} p={planRef(l)} label={l.name} />
           <b>{l.name}</b>
           {waits.length > 0 && (
             <span className="tk-tag wait">

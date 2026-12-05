@@ -103,6 +103,7 @@
   "tk.tasks": "任務",
   "tk.newWfHome": "新 Workflow（到 Home）",
   "tk.yesterday": "昨天",
+  "tk.dragHint": "拖到輸入框引用",
   "tk.quoteIt": "引用到輸入框",
   "wf.nameLabel": "名稱",
   "wf.noteLabel": "說明",
