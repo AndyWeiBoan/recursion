@@ -1082,6 +1082,7 @@
   "keys.zoom": "放大、縮小、回到 100%",
   "todo.title": "Tasks",
   "todo.you": "你",
+  "todo.auto": "自動派工",
   "todo.editHint": "雙擊修改",
   "todo.openHint": "點一下打開卡片，雙擊改名",
   "todoCard.edit": "編輯",
