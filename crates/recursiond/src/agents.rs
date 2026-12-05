@@ -292,6 +292,8 @@ pub struct Hub {
     /// Chats whose running plans should be looked at (agents/auto.rs), and the bell for it.
     kicked: Mutex<HashSet<String>>,
     kick_notify: tokio::sync::Notify,
+    /// When each member (`panel/member`) last did something: a task's time limit counts from it.
+    active: Mutex<HashMap<String, u64>>,
     /// The human's switch for every plan running by itself: off, nobody new is woken.
     pub auto_off: std::sync::atomic::AtomicBool,
 }
@@ -326,6 +328,7 @@ impl Hub {
             project_lookup: Default::default(),
             kicked: Default::default(),
             kick_notify: tokio::sync::Notify::new(),
+            active: Default::default(),
             auto_off: Default::default(),
         })
     }
@@ -2406,6 +2409,7 @@ impl ClaudeReader {
                 }
             }
             "assistant" => {
+                hub.touch(&panel, &member);
                 // What this model call had in context = everything it read plus what it wrote.
                 let u = &v["message"]["usage"];
                 let used = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"].iter().map(|k| u[k].as_u64().unwrap_or(0)).sum::<u64>();

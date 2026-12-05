@@ -1,6 +1,6 @@
 // 任務: Home's page of every chat's workflows and todo lists, and a chat's own in its 素材 › 任務.
 // One table per tab (Workflow, 待辦清單); a row picked rises into a card filling the table's room
-// while the others fold away: a workflow's overview, its runs by version, its triggers (later), and
+// while the others fold away: a workflow's overview, its runs by version, its triggers, and
 // writing it; a todo list's tasks. A run lives under its workflow only. What waits for the human
 // says so on the tab and leads its card. Writing a workflow's steps is Home's: a chat's card sends
 // you there.
@@ -10,11 +10,11 @@ import { onMessage, send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member, Plan, Task } from "./types";
-import { WorkflowForm } from "./Workflows";
+import { WhoPicker, whoAssign, whoValue, WorkflowForm } from "./Workflows";
 import { openTodoCard } from "./TodoCard";
 import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
 import { copyText } from "./clipboard";
-import { openWorkflow, stepsOf, useRoles, useWorkflows, type Role, type Spec, type Workflow } from "./workflows";
+import { openWorkflow, stepsOf, useRoles, useWorkflows, type Role, type Spec, type Trigger, type When, type Workflow } from "./workflows";
 import { whoWords } from "./Workflows";
 import { RoleCard, TEMPLATES, blankRole, type RoleAt } from "./Roles";
 import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph, Who as WhoMark } from "./Todos";
@@ -472,7 +472,9 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
               <button className={tab === "runs" ? "on" : ""} onClick={() => setTab("runs")}>
                 {tr("tk.runs")} <span className="tk-n">{x.runs.length}</span>
               </button>
-              {home && <button className={tab === "trg" ? "on" : ""} onClick={() => setTab("trg")}>{tr("tk.triggers")}</button>}
+              <button className={tab === "trg" ? "on" : ""} onClick={() => setTab("trg")}>
+                {tr("tk.triggers")} {(w.triggers?.length ?? 0) > 0 && <span className="tk-n">{w.triggers!.length}</span>}
+              </button>
             </div>
             <div className="tk-cbody">
               {tab === "ov" && (
@@ -495,11 +497,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
                 </>
               )}
               {tab === "runs" && <Runs x={x} home={home} />}
-              {tab === "trg" && (
-                <div className="tk-next">
-                  <Icon name="clock" size={14} /> {tr("tk.triggersLater")}
-                </div>
-              )}
+              {tab === "trg" && <Triggers x={x} />}
             </div>
           </>
         )}
@@ -631,12 +629,13 @@ function StepsView({ steps, members, roles, run, children, w, panel }: { steps: 
                           <Icon name="rewind" size={12} /> {tr("tk.redo")}
                         </button>
                       )}
-                      {ran && run && ran.state === "waiting" &&
-                        (ran.log?.[ran.log.length - 1]?.what === "allow" ? (
-                          <button className="tk-btn pri tk-waitbtn" data-stop onClick={() => send({ t: "plan_check_allow", panel: run.panel, list: run.plan.id, id: ran.id })}>{tr("tk.allow")}</button>
-                        ) : (
-                          <button className="tk-btn tk-waitbtn" data-stop onClick={() => send({ t: "plan_task_resume", panel: run.panel, list: run.plan.id, id: ran.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
-                        ))}
+                      {ran && run && ran.state === "waiting" && <WaitActs panel={run.panel} list={run.plan.id} t={ran} />}
+                      {ran && run && run.plan.auto && (ran.state === "todo" || ran.state === "doing") && <Reassign panel={run.panel} list={run.plan.id} t={ran} members={run.members} roles={roles} />}
+                      {t.gate && !(ran?.state === "waiting") && (
+                        <span className="tk-tag" title={tr("wf.gateOn")}>
+                          <Icon name="lock" size={10} /> {tr("tk.gateTag")}
+                        </span>
+                      )}
                       {t.detach && <span className="tk-tag">{tr("task.ff")}</span>}
                       {(t.checks?.length ?? 0) > 0 && <span className="tk-tag">{tr("tk.checksN", { n: t.checks!.length })}</span>}
                     </span>
@@ -686,7 +685,7 @@ function Runs({ x, home }: { x: WfAt; home: boolean }) {
               {hist && <span className="dim">{when(hist.at)} · {hist.by ? tr("tk.byDraft", { who: hist.by }) : tr("task.you")}</span>}
             </div>
             {of.map((r) => (
-              <RunRow key={r.plan.id} r={r} home={home} />
+              <RunRow key={r.plan.id} r={r} home={home} roles={x.roles} />
             ))}
           </div>
         );
@@ -695,14 +694,14 @@ function Runs({ x, home }: { x: WfAt; home: boolean }) {
   );
 }
 
-function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpen?: boolean }) {
+function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; defaultOpen?: boolean; roles?: Role[] }) {
   const [open, setOpen] = useState(!!defaultOpen);
   const l = r.plan;
   const o = outcome(l);
   const waiting = l.items.some((t) => t.state === "waiting");
   const p = progress(l);
   const lb = labels(l.items);
-  const how = l.from?.card ? tr("tk.byCard") : tr("tk.byHand");
+  const how = l.from?.how || (l.from?.card ? tr("tk.byCard") : tr("tk.byHand"));
   return (
     <div className={`tk-run${open ? " open" : ""}`}>
       <div className="tk-rh" {...refAt(r.panel, planRef(l))} role="button" tabIndex={0} onClick={() => setOpen((v) => !v)} onKeyDown={(e) => e.key === "Enter" && setOpen((v) => !v)} aria-expanded={open}>
@@ -742,12 +741,8 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
                   </button>
                 )}
                 {/* Waiting for the human: answered right here, as on the overview. */}
-                {t.state === "waiting" &&
-                  (t.log?.[t.log.length - 1]?.what === "allow" ? (
-                    <button className="tk-btn pri tk-waitbtn" data-stop onClick={() => send({ t: "plan_check_allow", panel: r.panel, list: l.id, id: t.id })}>{tr("tk.allow")}</button>
-                  ) : (
-                    <button className="tk-btn tk-waitbtn" data-stop onClick={() => send({ t: "plan_task_resume", panel: r.panel, list: l.id, id: t.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
-                  ))}
+                {t.state === "waiting" && <WaitActs panel={r.panel} list={l.id} t={t} />}
+                {l.auto && (t.state === "todo" || t.state === "doing") && <Reassign panel={r.panel} list={l.id} t={t} members={r.members} roles={roles ?? []} />}
               </span>
               <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
             </div>
@@ -788,9 +783,260 @@ function RunStrip({ r, onOpen }: { r: PlanAt; onOpen: () => void }) {
   );
 }
 
+/** How a task waiting for the human is answered, right where it shows: a check command allowed,
+ *  a gated task passed or sent back (saying what to change), or anything else handed out again. */
+function WaitActs({ panel, list, t }: { panel: string; list: string; t: Task }) {
+  const [back, setBack] = useState(false);
+  const [note, setNote] = useState("");
+  const last = t.log?.[t.log.length - 1]?.what;
+  const ids = { panel, list, id: t.id };
+  if (last === "allow") return <button className="tk-btn pri tk-waitbtn" data-stop onClick={() => send({ t: "plan_check_allow", ...ids })}>{tr("tk.allow")}</button>;
+  if (last !== "gate")
+    return (
+      <button className="tk-btn tk-waitbtn" data-stop onClick={() => send({ t: "plan_task_resume", ...ids })} title={tr("auto.resumeHint")}>
+        {tr("auto.resume")}
+      </button>
+    );
+  return (
+    <span className="tk-gate" data-stop>
+      <button className="tk-btn pri tk-waitbtn" onClick={() => send({ t: "plan_gate", ...ids, pass: true })} title={tr("tk.passHint")}>
+        {tr("tk.pass")}
+      </button>
+      <span className="tk-menuwrap">
+        <button className="tk-btn tk-waitbtn" onClick={() => setBack((b) => !b)}>{tr("tk.sendBack")}</button>
+        {back && (
+          <Pop onClose={() => setBack(false)}>
+            <span className="tk-backbox">
+              <textarea autoFocus rows={3} value={note} placeholder={tr("tk.sendBackPh")} onChange={(e) => setNote(e.target.value)} />
+              <span className="tk-backrow">
+                <span className="dim">{tr("tk.sendBackHint")}</span>
+                <button className="tk-btn pri" onClick={() => (send({ t: "plan_gate", ...ids, pass: false, note }), setBack(false))}>{tr("tk.sendBackGo")}</button>
+              </span>
+            </span>
+          </Pop>
+        )}
+      </span>
+    </span>
+  );
+}
+
+/** A task of a running plan given to someone else: whoever was on it lets go. */
+function Reassign({ panel, list, t, members, roles }: { panel: string; list: string; t: Task; members: Who[]; roles: Role[] }) {
+  return (
+    <span className="tk-reassign" data-stop>
+      <WhoPicker value={whoValue(t)} onPick={(v) => send({ t: "plan_task_assign", panel, list, id: t.id, assign: whoAssign(v) ?? "anyone" })} members={members} roles={roles} title={tr("tk.reassignHint")}>
+        <Icon name="move" size={12} /> {tr("tk.reassign")}
+      </WhoPicker>
+    </span>
+  );
+}
+
+/** A trigger's when, in words ("每週五 17:00"). */
+function whenWords(w: When) {
+  switch (w.kind) {
+    case "daily":
+      return tr("trig.daily", { at: w.at });
+    case "weekly":
+      return tr("trig.weekly", { days: w.days.map((d) => tr(`trig.day${d}`)).join("、"), at: w.at });
+    case "hours":
+      return tr("trig.hours", { n: w.n });
+    default:
+      return `cron ${w.expr}`;
+  }
+}
+
+/** A day and time, short ("12/06 17:00"). */
+function stamp(ms: number) {
+  const d = new Date(ms);
+  return `${d.getMonth() + 1}/${String(d.getDate()).padStart(2, "0")} ${d.toTimeString().slice(0, 5)}`;
+}
+
+/** The next few times a trigger would fire (none worked out here for a cron). */
+function nextTimes(w: When, n: number, from = Date.now()): number[] {
+  const out: number[] = [];
+  if (w.kind === "cron") return out;
+  if (w.kind === "hours") {
+    for (let i = 1; i <= n; i++) out.push(from + i * w.n * 3600e3);
+    return out;
+  }
+  const [h, m] = w.at.split(":").map(Number);
+  const d = new Date(from);
+  d.setSeconds(0, 0);
+  for (let i = 0; i < 400 && out.length < n; i++) {
+    const c = new Date(d.getFullYear(), d.getMonth(), d.getDate() + i, h, m);
+    if (c.getTime() > from && (w.kind === "daily" || w.days.includes(c.getDay()))) out.push(c.getTime());
+  }
+  return out;
+}
+
+/** A workflow's triggers: when it starts a run by itself and where, each on or off, and run now. */
+function Triggers({ x }: { x: WfAt }) {
+  const { w } = x;
+  const list = w.triggers ?? [];
+  const [form, setForm] = useState<Trigger | null>(null);
+  const where = (id: string) => {
+    const c = x.runIn.find((c) => c.id === id);
+    return c ? `${c.project} › ${c.name || tr("kind.workspace")}` : tr("trig.noChat");
+  };
+  const save = (t: Trigger) => send({ t: "trigger_set", panel: x.edit, id: w.id, trigger: t });
+  if (w.version === 0) return <p className="tk-empty">{tr("trig.publishFirst")}</p>;
+  return (
+    <>
+      {list.length > 0 && (
+        <div className="tk-trg">
+          <div className="tk-trg-h">
+            <span>{tr("trig.on")}</span>
+            <span>{tr("trig.when")}</span>
+            <span>{tr("trig.where")}</span>
+            <span>{tr("trig.last")}</span>
+            <span>{tr("trig.next")}</span>
+            <span />
+          </div>
+          {list.map((t) => {
+            const f = t.fired?.[t.fired.length - 1];
+            return (
+              <div key={t.id} className={`tk-trg-r${t.on ? "" : " off"}`}>
+                <label className={`tk-switch${t.on ? " on" : ""}`} title={tr(t.on ? "trig.turnOff" : "trig.turnOn")}>
+                  <input type="checkbox" checked={t.on} onChange={() => save({ ...t, on: !t.on })} />
+                  <span className="tk-sw" />
+                </label>
+                <span className="tk-trg-what">
+                  <b>{whenWords(t.when)}</b>
+                  {t.overlap && <small>{tr("trig.overlapShort")}</small>}
+                </span>
+                <span className="tk-cell">{where(t.chat)}</span>
+                <span className="tk-cell" title={f?.why}>
+                  {!f ? (
+                    "—"
+                  ) : (
+                    <>
+                      <span className={f.what === "ran" || f.what === "now" ? "ok" : f.what === "missed" ? "warn" : "dim"}>{tr(`trig.f.${f.what}`)}</span> <span className="mono">{when(f.at)}</span>
+                    </>
+                  )}
+                </span>
+                <span className="tk-cell mono">{t.on ? (t.next ? stamp(t.next) : "—") : <span className="dim">{tr("trig.offNow")}</span>}</span>
+                <span className="tk-acts">
+                  <button className="tk-btn" onClick={() => send({ t: "trigger_run_now", panel: x.edit, id: w.id, trigger: t.id })} title={tr("trig.nowHint")}>
+                    <Icon name="play" size={11} /> {tr("trig.now")}
+                  </button>
+                  <button className="icon-btn" onClick={() => setForm(t)} aria-label={tr("wf.edit")}>
+                    <Icon name="edit" size={13} />
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {!list.length && !form && <p className="tk-empty">{tr("trig.none")}</p>}
+      {form ? (
+        <TriggerForm t={form} chats={x.runIn} onSave={(t) => (save(t), setForm(null))} onDelete={form.id ? () => (send({ t: "trigger_delete", panel: x.edit, id: w.id, trigger: form.id }), setForm(null)) : undefined} onClose={() => setForm(null)} />
+      ) : (
+        <button className="link-btn tk-trg-add" onClick={() => setForm({ id: "", on: true, when: { kind: "weekly", days: [1, 2, 3, 4, 5], at: "09:00" }, chat: x.runIn[0]?.id ?? "", next: 0, created: 0 })}>
+          <Icon name="add" size={12} /> {tr("trig.add")}
+        </button>
+      )}
+      <p className="tk-hint">{tr("trig.missedHint")}</p>
+    </>
+  );
+}
+
+function TriggerForm({ t, chats, onSave, onDelete, onClose }: { t: Trigger; chats: WfAt["runIn"]; onSave: (t: Trigger) => void; onDelete?: () => void; onClose: () => void }) {
+  const [d, setD] = useState<Trigger>(t);
+  const w = d.when;
+  const at = "at" in w ? w.at : "09:00";
+  const kind = (k: When["kind"]) =>
+    setD({ ...d, when: k === "daily" ? { kind: k, at } : k === "weekly" ? { kind: k, at, days: w.kind === "weekly" ? w.days : [1, 2, 3, 4, 5] } : k === "hours" ? { kind: k, n: w.kind === "hours" ? w.n : 6 } : { kind: k, expr: w.kind === "cron" ? w.expr : "0 9 * * 1-5" } });
+  const set = (patch: Partial<When>) => setD({ ...d, when: { ...w, ...patch } as When });
+  const next = nextTimes(w, 3);
+  const ok = !!d.chat && (w.kind !== "weekly" || w.days.length > 0);
+  return (
+    <div className="tk-trform">
+      <div className="tk-trf">
+        <span>{tr("trig.freq")}</span>
+        <span className="tk-seg">
+          {(["daily", "weekly", "hours", "cron"] as const).map((k) => (
+            <button key={k} className={w.kind === k ? "on" : ""} onClick={() => kind(k)}>
+              {tr(`trig.k.${k}`)}
+            </button>
+          ))}
+        </span>
+      </div>
+      {w.kind === "weekly" && (
+        <div className="tk-trf">
+          <span>{tr("trig.days")}</span>
+          <span className="tk-days">
+            {[1, 2, 3, 4, 5, 6, 0].map((n) => (
+              <button key={n} className={w.days.includes(n) ? "on" : ""} onClick={() => set({ days: w.days.includes(n) ? w.days.filter((x) => x !== n) : [...w.days, n].sort() })}>
+                {tr(`trig.day${n}`)}
+              </button>
+            ))}
+          </span>
+        </div>
+      )}
+      {(w.kind === "daily" || w.kind === "weekly") && (
+        <div className="tk-trf">
+          <span>{tr("trig.time")}</span>
+          <input type="time" value={w.at} onChange={(e) => set({ at: e.target.value })} />
+        </div>
+      )}
+      {w.kind === "hours" && (
+        <div className="tk-trf">
+          <span>{tr("trig.every")}</span>
+          <span>
+            <input type="number" min={1} max={744} value={w.n} onChange={(e) => set({ n: Math.max(1, Number(e.target.value) || 1) })} className="tk-num-in" /> {tr("trig.hoursUnit")}
+          </span>
+        </div>
+      )}
+      {w.kind === "cron" && (
+        <div className="tk-trf">
+          <span>cron</span>
+          <span>
+            <input className="mono" value={w.expr} onChange={(e) => set({ expr: e.target.value })} /> <span className="dim">{tr("trig.cronHint")}</span>
+          </span>
+        </div>
+      )}
+      <div className="tk-trf">
+        <span>{tr("trig.where")}</span>
+        {chats.length ? (
+          <select value={d.chat} onChange={(e) => setD({ ...d, chat: e.target.value })}>
+            {chats.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.project} › {c.name || tr("kind.workspace")}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="dim">{tr("au.noChat")}</span>
+        )}
+      </div>
+      <div className="tk-trf">
+        <span>{tr("trig.overlap")}</span>
+        <span className="tk-seg">
+          <button className={!d.overlap ? "on" : ""} onClick={() => setD({ ...d, overlap: false })}>{tr("trig.skipIt")}</button>
+          <button className={d.overlap ? "on" : ""} onClick={() => setD({ ...d, overlap: true })}>{tr("trig.startAnyway")}</button>
+        </span>
+      </div>
+      <div className="tk-trfoot">
+        <span className="dim">{next.length ? tr("trig.preview", { times: next.map(stamp).join(" · ") }) : ""}</span>
+        <span className="tk-sp" />
+        {onDelete && (
+          <button className="tk-btn danger" onClick={onDelete}>
+            {tr("common.delete")}
+          </button>
+        )}
+        <button className="tk-btn" onClick={onClose}>{tr("common.cancel")}</button>
+        <button className="tk-btn pri" disabled={!ok} onClick={() => onSave(d)}>
+          {tr(t.id ? "trig.save" : "trig.create")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** Something a run or a todo list waits on the human for, with the way to answer it. */
 function Ask({ at, t, home }: { at: PlanAt; t: Task; home: boolean }) {
-  const allow = t.log?.[t.log.length - 1]?.what === "allow";
+  const gate = t.log?.[t.log.length - 1]?.what === "gate";
   return (
     <div className="tk-ask">
       <Icon name="ask" size={14} />
@@ -799,12 +1045,9 @@ function Ask({ at, t, home }: { at: PlanAt; t: Task; home: boolean }) {
           #{at.plan.num} · {t.text}
         </b>{" "}
         <span>{t.wait || tr("task.state.waiting")}</span>
+        {gate && t.result && <div className="tk-askres">{t.result}</div>}
         <div className="tk-askrow">
-          {allow ? (
-            <button className="tk-btn pri" onClick={() => send({ t: "plan_check_allow", panel: at.panel, list: at.plan.id, id: t.id })}>{tr("tk.allow")}</button>
-          ) : (
-            <button className="tk-btn" onClick={() => send({ t: "plan_task_resume", panel: at.panel, list: at.plan.id, id: t.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
-          )}
+          <WaitActs panel={at.panel} list={at.plan.id} t={t} />
           {home && (
             <button className="tk-btn" onClick={() => go(at.panel)}>
               <Icon name="chat" size={12} /> {tr("au.goChat")}

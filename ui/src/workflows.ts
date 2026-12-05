@@ -7,7 +7,11 @@ import type { Task } from "./types";
 export type Assign = "anyone" | { member: string } | { role: string };
 export type Rel = "any" | "same" | "other";
 export type Check = { kind: "cmd"; cmd: string; timeout_s?: number } | { kind: "file"; path: string };
-export type Spec = { text: string; goal?: string; how?: string; refs?: string; detach?: boolean; assign?: Assign; rel?: Rel; checks?: Check[]; retries?: number };
+export type Spec = { text: string; goal?: string; how?: string; refs?: string; detach?: boolean; assign?: Assign; rel?: Rel; checks?: Check[]; retries?: number; gate?: boolean; timeout_m?: number };
+/** When a trigger starts a run (local time): every day, some weekdays (0 Sunday), every n hours, or a cron. */
+export type When = { kind: "daily"; at: string } | { kind: "weekly"; days: number[]; at: string } | { kind: "hours"; n: number } | { kind: "cron"; expr: string };
+export type Fired = { at: number; what: "ran" | "missed" | "skipped" | "now"; why?: string; run?: string };
+export type Trigger = { id: string; on: boolean; when: When; chat: string; overlap?: boolean; next: number; fired?: Fired[]; created: number };
 export type Draft = { name: string; note: string; steps: Spec[][]; by: string; why: string; at: number; chat: string };
 export type Workflow = {
   id: string;
@@ -21,6 +25,9 @@ export type Workflow = {
   created: number;
   updated: number;
   scope: "project" | "shared";
+  /** Minutes a task may go without a sign of life before its agent is reminded (then it waits for the human). */
+  timeout_m?: number;
+  triggers?: Trigger[];
 };
 
 /** A role (roles.rs): who does a kind of step, and what an agent holding it may do. */

@@ -2678,3 +2678,48 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .rl-cf .tk-btn.pri { background: var(--blue); border-color: var(--blue); color: #fff; }
 .tk-btn:disabled { opacity: 0.45; cursor: default; }
 @media (max-width: 760px) { .rl-cb { grid-template-columns: 1fr; } .rl-main { border-right: 0; border-bottom: 1px solid var(--line); } }
+
+/* Triggers, gates, time limits, reassigning (a workflow's 觸發 tab, a step's 🔒, a run's 改派). */
+.wf-gate { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 6px; color: var(--dim-2); }
+.wf-gate:hover { border-color: var(--line-strong); color: var(--fg-2); }
+.wf-gate.on { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.wf-node.gate { border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.wf-node.gate svg { color: var(--warn); vertical-align: -1px; }
+.wf-rules { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; color: var(--fg-2); }
+.wf-rules select, .wf-detail select { font-size: 12px; height: 26px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--side); color: var(--fg); }
+.wf-who.wf-who-face { width: auto; gap: 4px; height: 24px; padding: 0 8px; color: var(--dim); border-color: transparent; }
+.wf-who.wf-who-face:hover { color: var(--fg); border-color: var(--line-strong); }
+.tk-reassign { display: none; }
+.tk-spec:hover .tk-reassign, .tk-rt:hover .tk-reassign, .tk-reassign:has([aria-expanded="true"]) { display: inline-flex; }
+.tk-gate { display: inline-flex; gap: 6px; }
+.tk-backbox { display: flex; flex-direction: column; gap: 8px; padding: 8px; width: 280px; }
+.tk-backbox textarea { width: 100%; resize: vertical; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 12.5px; }
+.tk-backrow { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+.tk-backrow .dim { flex: 1; }
+.tk-askres { margin: 4px 0 2px; color: var(--fg-2); max-height: 4.8em; overflow: hidden; }
+.tk-trg { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.tk-trg-h, .tk-trg-r { display: grid; grid-template-columns: 40px minmax(0, 1.3fr) minmax(0, 1.2fr) 110px 100px 150px; gap: 10px; align-items: center; padding: 0 12px; }
+.tk-trg-h { height: 28px; font-size: 11.5px; color: var(--dim-2); border-bottom: 1px solid var(--line); }
+.tk-trg-r { min-height: 42px; border-bottom: 1px solid var(--line); }
+.tk-trg-r:last-child { border-bottom: 0; }
+.tk-trg-r.off > :not(:first-child):not(.tk-acts) { opacity: .5; }
+.tk-trg-what { display: flex; flex-direction: column; min-width: 0; }
+.tk-trg-what b { font-weight: 500; }
+.tk-trg-what small { color: var(--dim-2); font-size: 11px; }
+.tk-trg-r .ok { color: var(--ok); }
+.tk-trg-r .warn { color: var(--warn); }
+.tk-trg-add { margin-top: 10px; }
+.tk-trform { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--sunken); display: flex; flex-direction: column; gap: 10px; }
+.tk-trf { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: center; font-size: 12.5px; }
+.tk-trf > span:first-child { color: var(--dim); }
+.tk-trf input, .tk-trf select { height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--side); color: var(--fg); font: inherit; font-size: 12.5px; justify-self: start; }
+.tk-trf .tk-num-in { width: 64px; }
+.tk-trf > .tk-seg, .tk-trf > .tk-days { justify-self: start; }
+.tk-days { display: inline-flex; gap: 4px; }
+.tk-days button { width: 28px; height: 26px; border: 1px solid var(--line); border-radius: 6px; color: var(--dim); }
+.tk-days button.on { border-color: var(--or); color: var(--fg); background: color-mix(in srgb, var(--or) 16%, transparent); }
+.tk-trfoot { display: flex; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; }
+@media (max-width: 720px) {
+  .tk-trg-h, .tk-trg-r { grid-template-columns: 40px minmax(0, 1fr) 150px; }
+  .tk-trg-h > :nth-child(3), .tk-trg-h > :nth-child(4), .tk-trg-h > :nth-child(5), .tk-trg-r > :nth-child(3), .tk-trg-r > :nth-child(4), .tk-trg-r > :nth-child(5) { display: none; }
+}

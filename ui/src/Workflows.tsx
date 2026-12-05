@@ -62,6 +62,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
   const [name, setName] = useState(source.name);
   const [note, setNote] = useState(source.note);
   const [steps, setSteps] = useState<Spec[][]>(() => JSON.parse(JSON.stringify(source.steps)));
+  const [timeout, setTimeout_] = useState<number>(w?.timeout_m ?? 0);
   const [scope, setScope] = useState<"project" | "shared">("project");
   const [place, setPlace] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
@@ -74,6 +75,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
     setName(s.name);
     setNote(s.note);
     setSteps(JSON.parse(JSON.stringify(s.steps)));
+    setTimeout_(w.timeout_m ?? 0);
     setLoaded(true);
   }, [w, loaded]);
   useEffect(() => {
@@ -92,9 +94,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
   const save = () => {
     if (!name.trim()) return setErr(tr("wf.err.noName"));
     if (!filled.length) return setErr(tr("wf.err.empty"));
-    if (w?.draft) send({ t: "workflow_publish", panel, id: w.id, edited: { name, note, steps: filled } });
-    else if (!w && places?.length) send({ t: "workflow_save", panel: places[place].panel, scope: places[place].shared ? "shared" : "project", name, note, steps: filled });
-    else send({ t: "workflow_save", panel, id: w?.id, scope, name, note, steps: filled });
+    const timeout_m = timeout || undefined;
+    if (w?.draft) send({ t: "workflow_publish", panel, id: w.id, edited: { name, note, steps: filled, timeout_m } });
+    else if (!w && places?.length) send({ t: "workflow_save", panel: places[place].panel, scope: places[place].shared ? "shared" : "project", name, note, steps: filled, timeout_m });
+    else send({ t: "workflow_save", panel, id: w?.id, scope, name, note, steps: filled, timeout_m });
     onClose();
   };
   // The steps and the preview share the width: the line between them drags, and stays where it was left.
@@ -120,8 +123,8 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
           {i > 0 && <div className="wf-garr">↓</div>}
           <div className="wf-grow">
             {s.map((t, k) => (
-              <div key={k} className={`wf-node${t.detach ? " dash" : ""}`}>
-                {t.text.replace("{卡片}", "").trim() || "…"}
+              <div key={k} className={`wf-node${t.detach ? " dash" : ""}${t.gate ? " gate" : ""}`}>
+                {t.gate && <Icon name="lock" size={10} />} {t.text.replace("{卡片}", "").trim() || "…"}
                 <small>{who(t, members, roles)}</small>
               </div>
             ))}
@@ -169,6 +172,9 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                       <div className="wf-taskline">
                         <input value={t.text} placeholder={tr("wf.taskPh")} onChange={(e) => set(si, ti, { text: e.target.value })} />
                         <WhoPicker value={whoValue(t)} onPick={(v) => set(si, ti, { assign: whoAssign(v) })} members={members} roles={roles} />
+                        <button className={`wf-gate${t.gate ? " on" : ""}`} onClick={() => set(si, ti, { gate: !t.gate })} title={tr(t.gate ? "wf.gateOn" : "wf.gateOff")} aria-pressed={!!t.gate}>
+                          <Icon name="lock" size={12} />
+                        </button>
                         <button className="link-btn" onClick={() => setOpen(isOpen ? null : key)} aria-expanded={isOpen}>
                           {tr("wf.more")}
                         </button>
@@ -220,6 +226,18 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                             {tr("task.part.note")}
                             <textarea rows={2} value={t.how ?? ""} onChange={(e) => set(si, ti, { how: e.target.value })} />
                           </label>
+                          <label>
+                            {tr("wf.stepTimeout")}
+                            <select value={t.timeout_m ?? 0} onChange={(e) => set(si, ti, { timeout_m: Number(e.target.value) || undefined })}>
+                              <option value={0}>{timeout ? tr("wf.timeoutSame", { t: minutes(timeout) }) : tr("wf.timeoutNone")}</option>
+                              {LIMITS.map((m) => (
+                                <option key={m} value={m}>{minutes(m)}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="wf-inline">
+                            <input type="checkbox" checked={!!t.gate} onChange={(e) => set(si, ti, { gate: e.target.checked })} /> {tr("wf.gate")}
+                          </label>
                           <label className="wf-inline">
                             <input type="checkbox" checked={!!t.detach} onChange={(e) => set(si, ti, { detach: e.target.checked })} /> {tr("wf.detach")}
                           </label>
@@ -233,6 +251,16 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
             <button className="link-btn" onClick={() => setSteps((x) => [...x, [blank()]])}>
               <Icon name="add" size={12} /> {tr("wf.addStep")}
             </button>
+            <div className="wf-rules">
+              <span>{tr("wf.timeoutLabel")}</span>
+              <select value={timeout} onChange={(e) => setTimeout_(Number(e.target.value))}>
+                <option value={0}>{tr("wf.timeoutNone")}</option>
+                {LIMITS.map((m) => (
+                  <option key={m} value={m}>{minutes(m)}</option>
+                ))}
+              </select>
+              <span className="dim">{tr(timeout ? "wf.timeoutHint" : "wf.timeoutOffHint")}</span>
+            </div>
             <p className="dim wf-hint">{tr("wf.cardHint")}</p>
           </div>
           <div className="wf-split" onPointerDown={split} onDoubleClick={() => setLeft(LEFT)} role="separator" aria-orientation="vertical" title={tr("wf.splitHint")} />
@@ -289,6 +317,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
 
 const LEFT = 460;
 
+/** A task's time limits on offer, in minutes. */
+const LIMITS = [15, 30, 60, 120, 240];
+export const minutes = (m: number) => (m % 60 ? tr("wf.mins", { n: m }) : tr("wf.hrs", { n: m / 60 }));
+
 /** Its content made small enough to be seen whole in the room it has (never bigger than it is). */
 function FitBox({ children }: { children: React.ReactNode }) {
   const outer = useRef<HTMLDivElement>(null);
@@ -320,7 +352,9 @@ function FitBox({ children }: { children: React.ReactNode }) {
 
 /** 誰做, picked from a list that stays usable however many members and roles there are: a filter
  *  on top, members, then roles by where they are (shared ones first), each with its duty. */
-function WhoPicker({ value, onPick, members, roles }: { value: string; onPick: (v: string) => void; members: Member[]; roles: Role[] }) {
+/** Who does a step: anyone, a member or a role, found by typing. `children` is the button's face
+ *  instead of who it is now (a run's 改派). */
+export function WhoPicker({ value, onPick, members, roles, children, title }: { value: string; onPick: (v: string) => void; members: Member[]; roles: Role[]; children?: React.ReactNode; title?: string }) {
   const btn = useRef<HTMLButtonElement>(null);
   const [at, setAt] = useState<{ left: number; top: number; up: boolean } | null>(null);
   const [q, setQ] = useState("");
@@ -354,9 +388,13 @@ function WhoPicker({ value, onPick, members, roles }: { value: string; onPick: (
   }, [at]);
   return (
     <>
-      <button ref={btn} type="button" className="wf-who" onClick={() => (at ? setAt(null) : open())} title={role?.duty || tr("wf.who")} aria-haspopup="listbox" aria-expanded={!!at}>
-        <span>{label}</span>
-        <Icon name="dropdown" size={11} />
+      <button ref={btn} type="button" className={`wf-who${children ? " wf-who-face" : ""}`} onClick={(e) => (e.stopPropagation(), at ? setAt(null) : open())} title={title ?? (role?.duty || tr("wf.who"))} aria-haspopup="listbox" aria-expanded={!!at}>
+        {children ?? (
+          <>
+            <span>{label}</span>
+            <Icon name="dropdown" size={11} />
+          </>
+        )}
       </button>
       {at &&
         createPortal(
@@ -394,8 +432,8 @@ function WhoPicker({ value, onPick, members, roles }: { value: string; onPick: (
   );
 }
 
-const whoValue = (t: Spec) => (typeof t.assign !== "object" ? "" : "member" in t.assign ? "m:" + t.assign.member : "r:" + t.assign.role);
-const whoAssign = (v: string): Spec["assign"] => (v.startsWith("m:") ? { member: v.slice(2) } : v.startsWith("r:") ? { role: v.slice(2) } : "anyone");
+export const whoValue = (t: { assign?: Spec["assign"] }) => (typeof t.assign !== "object" ? "" : "member" in t.assign ? "m:" + t.assign.member : "r:" + t.assign.role);
+export const whoAssign = (v: string): Spec["assign"] => (v.startsWith("m:") ? { member: v.slice(2) } : v.startsWith("r:") ? { role: v.slice(2) } : "anyone");
 
 /** Who does a step, in words: anyone, @someone, or a role's name. */
 export function whoWords(t: Spec, members: Member[], roles: Role[]) {
