@@ -182,7 +182,6 @@
   "auto.skip.noHolder": "這個聊天沒人擔任「{role}」",
   "role.set": "@{alias} 擔任：{roles}",
   "role.cleared": "@{alias} 不再擔任任何角色",
-  "role.onlyShared": "只能用共用角色（角色的範圍改成共用）",
   "role.noneYet": "還沒有角色（在 Home › 任務 › 角色 新增）",
   "role.scopeHint": "共用的 workflow 只能指定共用角色；改成「所有專案共用」後，每個專案的聊天都能擔任它。",
   "role.assign": "指派",

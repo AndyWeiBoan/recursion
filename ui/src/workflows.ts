@@ -38,6 +38,8 @@ export type Role = {
   created: number;
   updated: number;
   scope: "project" | "shared";
+  /** Its project's name, where a page lists every project's roles. */
+  where?: string;
 };
 
 const lists = new Map<string, Workflow[]>();
