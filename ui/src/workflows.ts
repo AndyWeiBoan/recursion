@@ -41,6 +41,10 @@ export type Role = {
   prefer: string;
   pick: "quota" | "context" | "order";
   perms: Perms;
+  /** What an agent holding it carries: Skills (added to its own), standing instructions, Knowledge items. */
+  skills?: string[];
+  instructions?: string;
+  knowledge?: string[];
   log: { at: number; what: string[] }[];
   created: number;
   updated: number;

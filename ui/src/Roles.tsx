@@ -3,7 +3,8 @@
 // an agent's settings, puts it on agents. Only the human: no agent widens what it or another may do.
 // Its card: what the role is on the left (brief, tools, files), who uses it and where on the right.
 import { useState } from "react";
-import { send } from "./client";
+import { send, useLibrary } from "./client";
+import { useKnowledge } from "./knowledge";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
@@ -49,6 +50,8 @@ function logWords(what: string) {
   const onOff = (x: string) => tr(x === "on" ? "role.on" : "role.off");
   if (k === "tool") return `${v} → ${onOff(w)}`;
   if (k === "files") return `${tr("role.files")} → ${tr(`role.fs.${v}`)}`;
+  if (k === "skill") return `Skill ${v} → ${onOff(w)}`;
+  if (k === "knowledge") return `Knowledge → ${onOff(w)}`;
   if (k === "pick") return `${tr("role.pick")} → ${tr(`role.pick.${v}`)}`;
   if (k === "scope") return `${tr("role.scope")} → ${tr(`role.scope.${v}`)}`;
   return `${tr(`role.g.${k}`)} → ${onOff(v)}`;
@@ -57,6 +60,82 @@ function logWords(what: string) {
 /** Changes to who holds a role, not saved yet: chat/member → holds. */
 type Pending = Record<string, boolean>;
 const key = (c: Chat, m: Member) => `${c.id}/${m.id}`;
+
+/** What an agent holding it carries the whole time: standing instructions, Skills (added to its
+ *  own, whatever its settings say), Knowledge items it is pointed to. */
+function Carries({ r, set }: { r: Role; set: (p: Partial<Role>) => void }) {
+  const lib = useLibrary("skill");
+  const k = useKnowledge();
+  const [q, setQ] = useState("");
+  const [picking, setPicking] = useState<"skill" | "knowledge" | null>(null);
+  const skills = r.skills ?? [];
+  const know = r.knowledge ?? [];
+  const items = k?.items ?? [];
+  const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  const words = q.trim().toLowerCase();
+  const choices =
+    picking === "skill"
+      ? (lib?.items ?? []).filter((i) => !words || i.name.toLowerCase().includes(words) || (i.description ?? "").toLowerCase().includes(words)).map((i) => ({ v: i.name, text: i.name, sub: i.description ?? "", on: skills.includes(i.name) }))
+      : items.filter((i) => !words || i.name.toLowerCase().includes(words) || i.group.toLowerCase().includes(words)).map((i) => ({ v: i.id, text: i.name, sub: [tr(`know.kind.${i.kind}`), i.group].filter(Boolean).join(" · "), on: know.includes(i.id) }));
+  const pick = (v: string) => (picking === "skill" ? set({ skills: toggle(skills, v) }) : set({ knowledge: toggle(know, v) }));
+  return (
+    <div className="rl-sec">
+      <div className="rl-lab">
+        {tr("role.carries")}
+        <span className="rl-hint">{tr("role.carriesHint")}</span>
+      </div>
+      <div className="rl-carry">
+        <div className="rl-crow">
+          <span className="rl-cname">{tr("role.instructions")}</span>
+          <textarea className="rl-in" rows={3} value={r.instructions ?? ""} onChange={(e) => set({ instructions: e.target.value })} placeholder={tr("role.instructionsPh")} />
+        </div>
+        <div className="rl-crow">
+          <span className="rl-cname">Skills</span>
+          <span className="rl-chips">
+            {skills.map((s) => (
+              <span key={s} className="rl-cchip">
+                {s}
+                <button type="button" onClick={() => set({ skills: skills.filter((x) => x !== s) })} aria-label={tr("common.delete")}>
+                  <Icon name="close" size={9} />
+                </button>
+              </span>
+            ))}
+            <button type="button" className="rl-add" onClick={() => (setQ(""), setPicking(picking === "skill" ? null : "skill"))}>＋ Skill</button>
+          </span>
+        </div>
+        <div className="rl-crow">
+          <span className="rl-cname">{tr("role.knowledge")}</span>
+          <span className="rl-chips">
+            {know.map((id) => (
+              <span key={id} className="rl-cchip">
+                {items.find((i) => i.id === id)?.name ?? tr("role.gone")}
+                <button type="button" onClick={() => set({ knowledge: know.filter((x) => x !== id) })} aria-label={tr("common.delete")}>
+                  <Icon name="close" size={9} />
+                </button>
+              </span>
+            ))}
+            <button type="button" className="rl-add" onClick={() => (setQ(""), setPicking(picking === "knowledge" ? null : "knowledge"))}>＋ {tr("role.knowledge")}</button>
+          </span>
+        </div>
+        {picking && (
+          <div className="rl-picker">
+            <input className="rl-in" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr(picking === "skill" ? "role.findSkill" : "role.findKnowledge")} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setPicking(null))} />
+            <div className="rl-plist2">
+              {choices.map((c) => (
+                <label key={c.v} className="rl-prow2">
+                  <input type="checkbox" checked={c.on} onChange={() => pick(c.v)} />
+                  <span>{c.text}</span>
+                  {c.sub && <span className="dim rl-csub">{c.sub}</span>}
+                </label>
+              ))}
+              {!choices.length && <p className="dim rl-small">{tr(picking === "skill" ? "role.noSkills" : "role.noKnowledge")}</p>}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 /** The table's row of a role (hidden once its card is open: the card has its own head). */
 function RoleRow({ x }: { x: RoleAt }) {
@@ -161,6 +240,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
               </div>
               <textarea className="rl-in" value={r.brief} onChange={(e) => set({ brief: e.target.value })} rows={3} placeholder={tr("role.briefPh")} />
             </div>
+            <Carries r={r} set={set} />
             <div className="rl-sec">
               <div className="rl-lab">
                 {tr("role.perms")}

@@ -167,6 +167,8 @@ struct Runtime {
     limited: HashSet<String>,
     /// Each member's own rules as it was last told them.
     agent_seen: HashMap<String, String>,
+    /// What each agent was last told its roles carry (roles.rs `standing`).
+    roles_seen: HashMap<String, String>,
     /// The todo list as each member last read it; it gets the list again when it changed.
     todos_seen: HashMap<String, String>,
     /// Members compacting their conversation → the chat's folder, to deliver what waited meanwhile.
@@ -723,8 +725,10 @@ impl Hub {
             crate::workspace::layered(&base, &[&ws.settings.skills, &own])
         })
         .into_iter()
+        // Its roles' Skills on top, whatever its settings turned off: a role only ever adds.
+        .chain(self.member_roles(panel, member).into_iter().flat_map(|r| r.skills))
         .filter(|s| have.contains(s))
-        .collect()
+        .fold(vec![], |mut v, s| (if !v.contains(&s) { v.push(s) }, v).1)
     }
 
     /// The Skills this chat's agents have, for the composer's Skill menu: each with its
@@ -1984,6 +1988,17 @@ impl Hub {
             }
             self.rt(panel, |r| r.agent_seen.insert(m.id.clone(), own.clone()));
         }
+        // What its roles carry (instructions, Knowledge to use): again whenever that changed.
+        let roles_now = crate::roles::standing(&self.member_roles(panel, &m.id), &|id| crate::knowledge::items().into_iter().find(|i| i.id == id).map(|i| i.name));
+        let roseen = self.rt(panel, |r| r.roles_seen.get(&m.id).cloned());
+        if roseen.as_deref() != Some(roles_now.as_str()) && !(roles_now.is_empty() && roseen.is_none()) {
+            if roles_now.is_empty() {
+                text.push_str("[Recursion] Your roles here carry nothing now: follow their earlier instructions no more.\n");
+            } else {
+                text.push_str(&format!("[Recursion] What your roles in this chat carry (they replace any earlier ones; follow them):\n{roles_now}"));
+            }
+            self.rt(panel, |r| r.roles_seen.insert(m.id.clone(), roles_now.clone()));
+        }
         let recap_told = self.recap_news(panel, &m.id).map(|(news, last)| {
             text.push_str(&news);
             last
@@ -2053,6 +2068,10 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
                 match &aseen {
                     Some(v) => r.agent_seen.insert(m.id.clone(), v.clone()),
                     None => r.agent_seen.remove(&m.id),
+                };
+                match &roseen {
+                    Some(v) => r.roles_seen.insert(m.id.clone(), v.clone()),
+                    None => r.roles_seen.remove(&m.id),
                 };
             })
         };
