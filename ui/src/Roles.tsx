@@ -4,7 +4,6 @@
 // Its card: what the role is on the left (brief, tools, files), who uses it and where on the right.
 import { useState } from "react";
 import { send, useLibrary } from "./client";
-import { useKnowledge } from "./knowledge";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
@@ -61,23 +60,17 @@ function logWords(what: string) {
 type Pending = Record<string, boolean>;
 const key = (c: Chat, m: Member) => `${c.id}/${m.id}`;
 
-/** What an agent holding it carries the whole time: standing instructions, Skills (added to its
- *  own, whatever its settings say), Knowledge items it is pointed to. */
+/** What an agent holding it carries the whole time: standing instructions and Skills (added to its
+ *  own, whatever its settings say). A step's data sources are the step's (its Knowledge). */
 function Carries({ r, set }: { r: Role; set: (p: Partial<Role>) => void }) {
   const lib = useLibrary("skill");
-  const k = useKnowledge();
   const [q, setQ] = useState("");
-  const [picking, setPicking] = useState<"skill" | "knowledge" | null>(null);
+  const [picking, setPicking] = useState<"skill" | null>(null);
   const skills = r.skills ?? [];
-  const know = r.knowledge ?? [];
-  const items = k?.items ?? [];
   const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
   const words = q.trim().toLowerCase();
-  const choices =
-    picking === "skill"
-      ? (lib?.items ?? []).filter((i) => !words || i.name.toLowerCase().includes(words) || (i.description ?? "").toLowerCase().includes(words)).map((i) => ({ v: i.name, text: i.name, sub: i.description ?? "", on: skills.includes(i.name) }))
-      : items.filter((i) => !words || i.name.toLowerCase().includes(words) || i.group.toLowerCase().includes(words)).map((i) => ({ v: i.id, text: i.name, sub: [tr(`know.kind.${i.kind}`), i.group].filter(Boolean).join(" · "), on: know.includes(i.id) }));
-  const pick = (v: string) => (picking === "skill" ? set({ skills: toggle(skills, v) }) : set({ knowledge: toggle(know, v) }));
+  const choices = (lib?.items ?? []).filter((i) => !words || i.name.toLowerCase().includes(words) || (i.description ?? "").toLowerCase().includes(words)).map((i) => ({ v: i.name, text: i.name, sub: i.description ?? "", on: skills.includes(i.name) }));
+  const pick = (v: string) => set({ skills: toggle(skills, v) });
   return (
     <div className="rl-sec">
       <div className="rl-lab">
@@ -103,23 +96,9 @@ function Carries({ r, set }: { r: Role; set: (p: Partial<Role>) => void }) {
             <button type="button" className="rl-add" onClick={() => (setQ(""), setPicking(picking === "skill" ? null : "skill"))}>＋ Skill</button>
           </span>
         </div>
-        <div className="rl-crow">
-          <span className="rl-cname">{tr("role.knowledge")}</span>
-          <span className="rl-chips">
-            {know.map((id) => (
-              <span key={id} className="rl-cchip">
-                {items.find((i) => i.id === id)?.name ?? tr("role.gone")}
-                <button type="button" onClick={() => set({ knowledge: know.filter((x) => x !== id) })} aria-label={tr("common.delete")}>
-                  <Icon name="close" size={9} />
-                </button>
-              </span>
-            ))}
-            <button type="button" className="rl-add" onClick={() => (setQ(""), setPicking(picking === "knowledge" ? null : "knowledge"))}>＋ {tr("role.knowledge")}</button>
-          </span>
-        </div>
         {picking && (
           <div className="rl-picker">
-            <input className="rl-in" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr(picking === "skill" ? "role.findSkill" : "role.findKnowledge")} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setPicking(null))} />
+            <input className="rl-in" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("role.findSkill")} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setPicking(null))} />
             <div className="rl-plist2">
               {choices.map((c) => (
                 <label key={c.v} className="rl-prow2">
@@ -128,7 +107,7 @@ function Carries({ r, set }: { r: Role; set: (p: Partial<Role>) => void }) {
                   {c.sub && <span className="dim rl-csub">{c.sub}</span>}
                 </label>
               ))}
-              {!choices.length && <p className="dim rl-small">{tr(picking === "skill" ? "role.noSkills" : "role.noKnowledge")}</p>}
+              {!choices.length && <p className="dim rl-small">{tr("role.noSkills")}</p>}
             </div>
           </div>
         )}

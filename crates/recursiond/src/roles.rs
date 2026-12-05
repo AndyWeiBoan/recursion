@@ -111,13 +111,11 @@ pub struct Role {
     pub perms: Perms,
     /// What an agent holding it carries the whole time: Skills of Recursion's library (added to
     /// its own, whatever its settings say), standing instructions (the role's CLAUDE.md /
-    /// AGENTS.md, for either kind), and Knowledge items it is pointed to.
+    /// AGENTS.md, for either kind),.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub knowledge: Vec<String>,
     #[serde(default)]
     pub log: Vec<Change>,
     #[serde(default)]
@@ -211,7 +209,7 @@ fn diff(a: &Role, b: &Role) -> Vec<String> {
     if a.instructions != b.instructions {
         out.push("instructions".into());
     }
-    for (k, x, y) in [("skill", &a.skills, &b.skills), ("knowledge", &a.knowledge, &b.knowledge)] {
+    for (k, x, y) in [("skill", &a.skills, &b.skills)] {
         for v in y.iter().filter(|v| !x.contains(v)) {
             out.push(format!("{k}:{v}:on"));
         }
@@ -296,24 +294,13 @@ pub fn remove(cwd: &str, id: &str) -> Result<(), String> {
 }
 
 /// What an agent holding `roles` is told the whole time (again whenever it changes): each role's
-/// standing instructions, and the Knowledge items it is pointed to (`name` gives an item's name).
-/// Empty without roles.
-pub fn standing(roles: &[Role], name: &dyn Fn(&str) -> Option<String>) -> String {
-    let mut out = String::new();
-    for r in roles {
-        let items: Vec<String> = r.knowledge.iter().filter_map(|id| name(id).map(|n| format!("\"{n}\" (id {id})"))).collect();
-        if r.instructions.is_empty() && items.is_empty() {
-            continue;
-        }
-        out.push_str(&format!("As {}{}:\n", r.name, if r.duty.is_empty() { String::new() } else { format!(" ({})", r.duty) }));
-        if !r.instructions.is_empty() {
-            out.push_str(&format!("{}\n", r.instructions));
-        }
-        if !items.is_empty() {
-            out.push_str(&format!("Knowledge for this role (read with knowledge_read): {}\n", items.join(", ")));
-        }
-    }
-    out
+/// standing instructions. Empty without roles, or with none written.
+pub fn standing(roles: &[Role]) -> String {
+    roles
+        .iter()
+        .filter(|r| !r.instructions.is_empty())
+        .map(|r| format!("As {}{}:\n{}\n", r.name, if r.duty.is_empty() { String::new() } else { format!(" ({})", r.duty) }, r.instructions))
+        .collect()
 }
 
 /// What an agent is told of its role with a task of it.
@@ -350,8 +337,8 @@ mod tests {
         rev.instructions = "Cite file:line.".into();
         let rev = save(&cwd, rev, "project").unwrap();
         assert_eq!(rev.log.last().unwrap().what, vec!["instructions", "skill:review:on", "browser:off", "tool:doc_write:off"]);
-        let told = standing(&[rev.clone(), Role { name: "x".into(), knowledge: vec!["k1".into(), "gone".into()], ..Default::default() }], &|id| (id == "k1").then(|| "prod DB".into()));
-        assert!(told.contains("As 審查") && told.contains("Cite file:line.") && told.contains("\"prod DB\" (id k1)") && !told.contains("gone"), "{told}");
+        let told = standing(&[rev.clone(), Role { name: "x".into(), ..Default::default() }]);
+        assert!(told.contains("As 審查") && told.contains("Cite file:line.") && !told.contains("As x"), "{told}");
         assert_eq!(list(&cwd).iter().find(|r| r.name == "審查").map(|r| r.id.clone()), Some(rev.id.clone()));
         let build = Role { name: "實作".into(), perms: Perms { files: Files::ReadWrite, ..Default::default() }, ..Default::default() };
         assert!(allows(&[], "workflow_write") && allows(&[rev.clone()], "agent_status"));

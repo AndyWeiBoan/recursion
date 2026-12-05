@@ -2735,3 +2735,14 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .rl-cchip button:hover { background: var(--sel); color: var(--fg); }
 .rl-csub { margin-left: auto; font-size: 11.5px; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rl-carry .rl-picker { margin-top: 8px; }
+.wf-know { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.wf-know-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wf-know-chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 4px 0 8px; border: 1px solid var(--line-strong); border-radius: 99px; font-size: 12px; color: var(--fg-2); }
+.wf-know-chip button { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--dim-2); }
+.wf-know-chip button:hover { background: var(--sel); color: var(--fg); }
+.wf-know-pop { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--menu); }
+.wf-know-pop > input { height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--sunken); color: var(--fg); font-size: 12.5px; }
+.wf-know-list { display: flex; flex-direction: column; max-height: 200px; overflow: auto; }
+.wf-know-list label { display: flex; align-items: center; gap: 7px; padding: 3px 4px; border-radius: 5px; font-size: 12.5px; cursor: pointer; }
+.wf-know-list label:hover { background: var(--hover); }
+.wf-know-list .dim { margin-left: auto; font-size: 11.5px; }

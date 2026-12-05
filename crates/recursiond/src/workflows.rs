@@ -23,6 +23,9 @@ pub struct Spec {
     pub how: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub refs: String,
+    /// Knowledge items (ids) for whoever does it: this step's data sources, whichever role runs it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knowledge: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detach: bool,
     #[serde(default)]
@@ -609,6 +612,11 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String, roles: &dyn Fn(&s
                         let checks: Vec<String> = t.checks.iter().map(|c| match c { Check::Cmd { cmd, .. } => format!("`{cmd}` succeeds"), Check::File { path } => format!("`{path}` exists") }).collect();
                         let mut line = format!("  {place} {}{who}{rel}{}{}{}", t.text, if t.detach { " — don't wait for it" } else { "" }, if checks.is_empty() { String::new() } else { format!(" — done when {}", checks.join(" and ")) }, if t.gate { " — the human passes it before the run goes on" } else { "" });
                         // What each step is for and how, as the one doing it will be told.
+                        if !t.knowledge.is_empty() {
+                            let all = crate::knowledge::items();
+                            let names: Vec<String> = t.knowledge.iter().map(|id| all.iter().find(|i| &i.id == id).map(|i| i.name.clone()).unwrap_or_else(|| format!("(removed {id})"))).collect();
+                            line.push_str(&format!("\n      Knowledge: {}", names.join(", ")));
+                        }
                         for (label, v) in [("Goal", &t.goal), ("How", &t.how), ("References", &t.refs)] {
                             if !v.trim().is_empty() {
                                 line.push_str(&format!("\n      {label}: {}", v.trim().replace('\n', "\n        ")));
@@ -643,6 +651,7 @@ pub fn tools() -> serde_json::Value {
             "goal": { "type": "string" },
             "how": { "type": "string" },
             "references": { "type": "string" },
+            "knowledge": { "type": "array", "items": { "type": "string" }, "description": "Knowledge items (names or ids) whoever does it should use: this step's data sources" },
             "dont_wait": { "type": "boolean", "description": "The next step goes on without waiting for it" },
             "who": { "type": "string", "description": "\"anyone\" (default: whoever is free), a member as @alias, or a role as role:<name> (whoever holds it)" },
             "after": { "type": "string", "enum": ["any", "same", "other"], "description": "Tie to the step before: the same member goes on, or another one (a review)" },

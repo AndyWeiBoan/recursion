@@ -621,7 +621,7 @@ impl Hub {
         let steps: Vec<Vec<NewTask>> = w
             .steps
             .iter()
-            .map(|s| s.iter().map(|t| NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks: t.checks.clone(), retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }).collect())
+            .map(|s| s.iter().map(|t| NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks: t.checks.clone(), retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }).collect())
             .collect();
         self.todo_add(panel, &plan.id, "you", steps)?;
         self.with_list(panel, &plan.id, |l| {
@@ -872,6 +872,14 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
             out.push_str(&format!("\n{name}:\n{}", v.trim()));
         }
     }
+    // This step's data sources (Knowledge items), by name, for knowledge_read.
+    if !t.knowledge.is_empty() {
+        let all = crate::knowledge::items();
+        let named: Vec<String> = t.knowledge.iter().filter_map(|id| all.iter().find(|i| &i.id == id).map(|i| format!("\"{}\" (id {id})", i.name))).collect();
+        if !named.is_empty() {
+            out.push_str(&format!("\nKnowledge to use for it (read with knowledge_read): {}", named.join(", ")));
+        }
+    }
     let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
     if let Some(prev) = at.checked_sub(1).map(|p| &st[p]) {
         for &j in prev.iter().filter(|&&j| !l.items[j].result.trim().is_empty()) {
@@ -900,7 +908,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None }
