@@ -146,7 +146,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
           </div>
         )}
         {w?.draft?.why && <div className="wf-why">{tr("wf.draftWhy", { why: w.draft.why })}</div>}
-        <div className="wf-body" ref={body} style={{ gridTemplateColumns: `${left}px 7px minmax(0, 1fr)` }}>
+        <div className="wf-body" ref={body} style={{ gridTemplateColumns: `min(${left}px, calc(100% - 247px)) 7px minmax(240px, 1fr)` }}>
           <div className="wf-steps">
             {!inline && <input className="wf-note" value={note} placeholder={tr("wf.notePh")} onChange={(e) => setNote(e.target.value)} />}
             {steps.map((s, si) => (
