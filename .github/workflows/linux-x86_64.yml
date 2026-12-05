@@ -1,5 +1,5 @@
-# The x86_64 Linux packages of a release. This repo's machines are arm64 (a Mac, and Linux on
-# Apple silicon), so release.sh asks GitHub to build these while it builds the rest, then
+# The x86_64 Linux packages of a release made by release-local.sh (release.yml builds its own). This repo's machines are arm64 (a Mac, and Linux on
+# Apple silicon), so release-local.sh asks GitHub to build these while it builds the rest, then
 # downloads them, adds them to latest.json and publishes them with the others.
 #   gh workflow run linux-x86_64.yml -f ref=<commit> -f version=<x.y.z>
 name: linux-x86_64
@@ -12,7 +12,7 @@ on:
         description: Commit to build (pushed)
         required: true
       version:
-        description: Version to build it as (release.sh commits the bump only after publishing)
+        description: Version to build it as (release-local.sh commits the bump only after publishing)
         required: true
 
 jobs:
