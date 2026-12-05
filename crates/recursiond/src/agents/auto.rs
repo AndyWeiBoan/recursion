@@ -115,11 +115,12 @@ impl Hub {
                 members.iter().filter(|m| m.status != MemberStatus::Idle).map(|m| m.id.clone()).chain(holding).collect()
             });
             let health = |m: &Member| self.health(m);
+            let roles = crate::roles::list(&cwd);
             // Told only when something changed: telling triggers another look (`kick`).
             let Some((wakes, lines, changed)) = self.with_ws(panel, |ws| {
                 let l = ws.todo_lists.iter_mut().find(|l| l.id == plan)?;
                 let before = serde_json::to_string(&l.auto).ok();
-                let (wakes, lines) = hand_out(l, &members, &mut busy, &health);
+                let (wakes, lines) = hand_out(l, &members, &roles, &mut busy, &health);
                 let changed = !wakes.is_empty() || serde_json::to_string(&l.auto).ok() != before;
                 Some((wakes, lines, changed))
             }) else { continue };
@@ -595,7 +596,7 @@ fn done_count(l: &Plan) -> usize {
 }
 
 /// Who gets which task of a running plan now (taking those tasks for them), and the lines to show.
-fn hand_out(l: &mut Plan, members: &[Member], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64)) -> (Vec<Wake>, Vec<(Option<String>, String)>) {
+fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64)) -> (Vec<Wake>, Vec<(Option<String>, String)>) {
     let (mut wakes, mut lines) = (vec![], vec![]);
     let Some(mut auto) = l.auto.clone() else { return (wakes, lines) };
     let say = |auto: &mut Auto, lines: &mut Vec<(Option<String>, String)>, task: Option<String>, why: String| {
@@ -637,10 +638,26 @@ fn hand_out(l: &mut Plan, members: &[Member], busy: &mut Vec<String>, health: &d
         // Who did the step before: every one of its tasks' members.
         let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
         let before: Vec<String> = at.checked_sub(1).map(|p| st[p].iter().filter_map(|&j| l.items[j].done_by.clone().or(l.items[j].worker.clone())).filter(|w| w != "you").collect()).unwrap_or_default();
+        // A role's step: those holding it, the role's way of picking among them.
+        let role = match &l.items[i].assign {
+            Assign::Role(id) => match roles.iter().find(|r| &r.id == id) {
+                Some(r) => Some(r),
+                None => {
+                    say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.nobody", plan = l.name, task = task, why = tr!("auto.skip.noRole", role = id)));
+                    continue;
+                }
+            },
+            _ => None,
+        };
         let mut cands: Vec<&Member> = match &l.items[i].assign {
             Assign::Member(id) => agents.iter().filter(|m| &m.id == id).copied().collect(),
-            Assign::Anyone | Assign::Role(_) => agents.clone(),
+            Assign::Role(id) => agents.iter().filter(|m| m.roles.contains(id)).copied().collect(),
+            Assign::Anyone => agents.clone(),
         };
+        if let (Some(r), true) = (role, cands.is_empty()) {
+            say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.nobody", plan = l.name, task = task, why = tr!("auto.skip.noHolder", role = r.name)));
+            continue;
+        }
         let mut skipped: Vec<String> = vec![];
         if l.items[i].rel == Rel::Other {
             for m in cands.iter().filter(|m| before.contains(&m.id)) {
@@ -659,7 +676,14 @@ fn hand_out(l: &mut Plan, members: &[Member], busy: &mut Vec<String>, health: &d
                 (None, used, ctx) => fit.push((m, used, ctx)),
             }
         }
-        fit.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
+        match role.map(|r| r.pick) {
+            Some(crate::roles::Pick::Order) => {}
+            Some(crate::roles::Pick::Context) => fit.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.1.total_cmp(&b.1))),
+            _ => fit.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2))),
+        }
+        if let Some(kind) = role.map(|r| r.prefer.as_str()).filter(|k| !k.is_empty()) {
+            fit.sort_by_key(|(m, _, _)| serde_json::to_value(m.kind).ok().and_then(|v| v.as_str().map(|s| s != kind)).unwrap_or(true));
+        }
         if l.items[i].rel == Rel::Same {
             if let Some(p) = fit.iter().position(|(m, _, _)| before.contains(&m.id)) {
                 let m = fit.remove(p);
@@ -675,7 +699,7 @@ fn hand_out(l: &mut Plan, members: &[Member], busy: &mut Vec<String>, health: &d
         if !skipped.is_empty() && !preferred {
             lines.push((Some(task.clone()), tr!("auto.skipped", plan = l.name, task = task, why = skipped.join("；"))));
         }
-        let brief = brief(l, i, &lb, &st);
+        let brief = brief(l, i, &lb, &st, role);
         let t = &mut l.items[i];
         t.state = TaskState::Doing;
         t.worker = Some(m.id.clone());
@@ -693,12 +717,15 @@ fn hand_out(l: &mut Plan, members: &[Member], busy: &mut Vec<String>, health: &d
 }
 
 /// What a woken member is told: the task (taken for it), its card, what came of the step before.
-fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>]) -> String {
+fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&crate::roles::Role>) -> String {
     let t = &l.items[i];
     let mut out = format!(
         "Plan #{} \"{}\" runs by itself, and Recursion took task {} \"{}\" for you: it is yours now (in the task tools: plan \"#{}\", task \"{}\").",
         l.num, l.name, lb[i], t.text, l.num, lb[i]
     );
+    if let Some(r) = role {
+        out.push_str(&format!("\n{}", crate::roles::brief(r)));
+    }
     for (name, v) in [("Goal", &t.goal), ("How", &t.note), ("References", &t.refs)] {
         if !v.trim().is_empty() {
             out.push_str(&format!("\n{name}:\n{}", v.trim()));
@@ -745,7 +772,7 @@ mod tests {
     fn the_open_step_is_handed_out_to_whoever_is_free() {
         let mut l = plan(vec![task("a", 1, TaskState::Todo), task("b", 1, TaskState::Todo), task("c", 0, TaskState::Todo)]);
         let members = [member("m1"), member("m2")];
-        let (wakes, _) = hand_out(&mut l, &members, &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         // Step 1's two tasks, one each; step 2 waits.
         assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["m1", "m2"]);
         assert_eq!(l.items[2].state, TaskState::Todo);
@@ -760,7 +787,7 @@ mod tests {
         review.rel = Rel::Other;
         let mut l = plan(vec![done, review]);
         let members = [member("m1"), member("m2")];
-        let (wakes, _) = hand_out(&mut l, &members, &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
 
         let mut done = task("a", 0, TaskState::Done);
@@ -768,7 +795,7 @@ mod tests {
         let mut next = task("b", 0, TaskState::Todo);
         next.rel = Rel::Same;
         let mut l = plan(vec![done, next]);
-        let (wakes, _) = hand_out(&mut l, &members, &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
     }
 
@@ -777,14 +804,14 @@ mod tests {
         let mut l = plan(vec![task("a", 0, TaskState::Todo)]);
         let members = [member("m1")];
         let out = |_: &Member| (Some("m1 out of quota".to_string()), 0.9, 0.1);
-        let (wakes, lines) = hand_out(&mut l, &members, &mut vec![], &out);
+        let (wakes, lines) = hand_out(&mut l, &members, &[], &mut vec![], &out);
         assert!(wakes.is_empty() && lines.len() == 1 && lines[0].1.contains("m1 out of quota"), "{lines:?}");
-        let (_, lines) = hand_out(&mut l, &members, &mut vec![], &out);
+        let (_, lines) = hand_out(&mut l, &members, &[], &mut vec![], &out);
         assert!(lines.is_empty(), "the same reason isn't said twice");
 
         let mut l = plan(vec![task("a", 0, TaskState::Todo)]);
         l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES;
-        let (wakes, _) = hand_out(&mut l, &members, &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert!(wakes.is_empty() && l.auto.as_ref().unwrap().paused);
     }
 
@@ -794,9 +821,9 @@ mod tests {
         t.assign = Assign::Member("m2".into());
         let mut l = plan(vec![t]);
         let members = [member("m1"), member("m2")];
-        let (wakes, _) = hand_out(&mut l, &members, &mut vec!["m2".into()], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec!["m2".into()], &healthy);
         assert!(wakes.is_empty(), "m2 is busy and the task is m2's");
-        let (wakes, _) = hand_out(&mut l, &members, &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
     }
 
@@ -822,9 +849,27 @@ mod tests {
         let mut l = plan((0..4).map(|k| task(&format!("t{k}"), 1, TaskState::Todo)).collect());
         l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES - 1;
         let members: Vec<Member> = (0..4).map(|k| member(&format!("m{k}"))).collect();
-        let (wakes, _) = hand_out(&mut l, &members, &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes.len(), 4);
         assert!(!l.auto.as_ref().unwrap().paused);
+    }
+
+    #[test]
+    fn a_role_step_goes_to_one_holding_it_told_the_role() {
+        let reviewer = crate::roles::Role { id: "rv".into(), name: "審查".into(), brief: "only find problems".into(), prefer: "codex".into(), ..Default::default() };
+        let mut t = task("t", 0, TaskState::Todo);
+        t.assign = Assign::Role("rv".into());
+        let mut l = plan(vec![t.clone()]);
+        let (wakes, lines) = hand_out(&mut l, &[member("m1")], &[reviewer.clone()], &mut vec![], &healthy);
+        assert!(wakes.is_empty() && lines[0].1.contains("審查"), "nobody holds it: {lines:?}");
+        let mut m2 = member("m2");
+        m2.roles = vec!["rv".into()];
+        let mut m3 = member("m3");
+        (m3.roles, m3.kind) = (vec!["rv".into()], crate::workspace::AgentKind::Codex);
+        let mut l = plan(vec![t]);
+        let (wakes, _) = hand_out(&mut l, &[member("m1"), m2, m3], &[reviewer], &mut vec![], &healthy);
+        assert_eq!(wakes[0].member, "m3", "a holder, the kind the role prefers first");
+        assert!(wakes[0].brief.contains("You do it as 審查") && wakes[0].brief.contains("only find problems"));
     }
 
     #[test]
@@ -836,14 +881,14 @@ mod tests {
         let mut r = task("r", 0, TaskState::Todo);
         r.rel = Rel::Other;
         let mut l = plan(vec![a, b, r]);
-        let (wakes, _) = hand_out(&mut l, &[member("m1"), member("m2"), member("m3")], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &[member("m1"), member("m2"), member("m3")], &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m3");
     }
 
     #[test]
     fn a_finished_plan_stops_running() {
         let mut l = plan(vec![task("a", 0, TaskState::Done)]);
-        let (_, lines) = hand_out(&mut l, &[member("m1")], &mut vec![], &healthy);
+        let (_, lines) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         assert!(l.auto.is_none() && lines.len() == 1);
     }
 }

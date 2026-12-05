@@ -23,14 +23,33 @@ export type Workflow = {
   scope: "project" | "shared";
 };
 
+/** A role (roles.rs): who does a kind of step, and what an agent holding it may do. */
+export type Files = "agent" | "read_only" | "read_write";
+export type Perms = { read: boolean; materials: boolean; tasks: boolean; workflows: boolean; browser: boolean; manage: boolean; talk: boolean; off?: string[]; files: Files };
+export type Role = {
+  id: string;
+  name: string;
+  duty: string;
+  brief: string;
+  prefer: string;
+  pick: "quota" | "context" | "order";
+  perms: Perms;
+  log: { at: number; what: string[] }[];
+  created: number;
+  updated: number;
+  scope: "project" | "shared";
+};
+
 const lists = new Map<string, Workflow[]>();
+const roleLists = new Map<string, Role[]>();
 const subs = new Set<() => void>();
 const changed = () => subs.forEach((f) => f());
 const watching = new Map<string, number>();
 
-export function onWorkflowEvent(m: { t: string; panel?: string; list?: Workflow[] }) {
+export function onWorkflowEvent(m: { t: string; panel?: string; list?: Workflow[]; roles?: Role[] }) {
   if (m.t === "workflows" && m.panel) {
     lists.set(m.panel, m.list ?? []);
+    roleLists.set(m.panel, m.roles ?? []);
     changed();
   } else if (m.t === "workflows_changed") {
     for (const p of watching.keys()) send({ t: "workflow_list", panel: p });
@@ -51,6 +70,16 @@ export function useWorkflows(panel: string): Workflow[] | undefined {
   return useSyncExternalStore(
     (f) => (subs.add(f), () => subs.delete(f)),
     () => lists.get(panel),
+  );
+}
+
+/** The roles a chat's project has (its own and shared ones); [] while they load. */
+const none: Role[] = [];
+export function useRoles(panel: string): Role[] {
+  useWorkflows(panel);
+  return useSyncExternalStore(
+    (f) => (subs.add(f), () => subs.delete(f)),
+    () => roleLists.get(panel) ?? none,
   );
 }
 

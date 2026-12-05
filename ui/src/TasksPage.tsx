@@ -14,19 +14,21 @@ import { WorkflowForm } from "./Workflows";
 import { openTodoCard } from "./TodoCard";
 import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
 import { copyText } from "./clipboard";
-import { openWorkflow, stepsOf, useWorkflows, type Spec, type Workflow } from "./workflows";
+import { openWorkflow, stepsOf, useRoles, useWorkflows, type Role, type Spec, type Workflow } from "./workflows";
+import { whoWords } from "./Workflows";
+import { RoleCard, TEMPLATES, blankRole, type RoleAt } from "./Roles";
 import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph, Who as WhoMark } from "./Todos";
 import { labels, steps as stepsIn } from "./tasks";
 
 type Who = Member;
 type Chat = { id: string; name: string; members: Who[] };
-type Proj = { id: string; name: string; home: boolean; cwd: string; chats: string[]; named: Chat[]; workflows: Workflow[]; plans: { panel: string; chat: string; plan: Plan }[] };
+type Proj = { id: string; name: string; home: boolean; cwd: string; chats: string[]; named: Chat[]; workflows: Workflow[]; roles?: Role[]; plans: { panel: string; chat: string; plan: Plan }[] };
 type Overview = { off: boolean; projects: Proj[] };
 
 /** A plan as the page shows it: where it is, and who its members are. */
 type PlanAt = { panel: string; chat: string; project: string; plan: Plan; members: Who[] };
 /** A workflow as the page shows it: where it is written from, where it may run, its runs. */
-type WfAt = { w: Workflow; project: string; edit: string; runIn: { id: string; name: string; project: string }[]; runs: PlanAt[]; members: Who[] };
+type WfAt = { w: Workflow; project: string; edit: string; runIn: { id: string; name: string; project: string }[]; runs: PlanAt[]; members: Who[]; roles: Role[] };
 
 let last: Overview | null = null;
 function useOverview(on: boolean): Overview | null {
@@ -77,12 +79,12 @@ const planRef = (l: Plan): Payload => ({ ref: { kind: "todo", id: l.id, title: l
 const taskRef = (l: Plan, t: Task, label: string): Payload => ({ ref: { kind: "todo", id: l.id, item: t.id, title: `${label} ${t.text}` } });
 const go = (panel: string) => send({ t: "panel_focus", panel });
 const waitingIn = (plans: PlanAt[]) => plans.flatMap((p) => p.plan.items.filter((t) => t.state === "waiting").map((t) => ({ at: p, t })));
-const aliasOf = (members: Who[], id?: string) => (!id ? "" : id === "you" ? tr("task.you") : "@" + (members.find((m) => m.id === id)?.alias ?? "?"));
 
 /** Home's page. */
 export function TasksPage() {
   const o = useOverview(true);
   if (!o) return <div className="tk-page dim">{tr("common.loading")}</div>;
+  const shared = o.projects.find((p) => p.home)?.roles ?? [];
   const plans: PlanAt[] = o.projects.flatMap((p) => p.plans.map((x) => ({ ...x, project: p.home ? "Home" : p.name, members: p.named.find((c) => c.id === x.panel)?.members ?? [] })));
   const wfs: WfAt[] = o.projects.flatMap((p) =>
     p.workflows.map((w) => ({
@@ -94,8 +96,11 @@ export function TasksPage() {
       runIn: (p.home ? o.projects : [p]).flatMap((q) => q.named.map((c) => ({ id: c.id, name: c.name, project: q.home ? "Home" : q.name }))),
       runs: plans.filter((x) => x.plan.from?.workflow === w.id),
       members: p.named.find((c) => c.id === (w.chats.find((x) => p.chats.includes(x)) ?? p.chats[0]))?.members ?? [],
+      roles: p.home ? shared : [...(p.roles ?? []), ...shared],
     })),
   );
+  // A project's roles may be held in its chats; shared ones, in any project's.
+  const roles: RoleAt[] = o.projects.flatMap((p) => (p.roles ?? []).map((r) => ({ r, panel: p.chats[0] ?? p.id, project: p.home ? tr("wf.shared") : p.name, chats: p.home ? o.projects.flatMap((q) => q.named) : p.named })));
   const todos = plans.filter((x) => !x.plan.from);
   const home = o.projects.find((p) => p.home);
   const places = [...o.projects].sort((a, b) => Number(b.home) - Number(a.home)).map((p) => ({ panel: p.chats[0] ?? p.id, label: p.home ? tr("au.homeShared") : p.name, shared: p.home }));
@@ -107,6 +112,7 @@ export function TasksPage() {
         home
         newPanel={places[0]?.panel ?? home?.id ?? ""}
         places={places}
+        roles={roles}
         off={o.off}
         projects={o.projects.filter((p) => !p.home || p.workflows.length).map((p) => (p.home ? tr("wf.shared") : p.name))}
       />
@@ -120,15 +126,18 @@ export function ChatTasks({ panel, query = "" }: { panel: string; query?: string
   const all = useWorkflows(panel);
   if (!ws) return null;
   const members: Who[] = ws.members;
+  const roles = useRoles(panel);
   const lists = ws.todo_lists ?? [];
   const at = (plan: Plan): PlanAt => ({ panel, chat: "", project: "", plan, members });
   const mine = (all ?? []).filter((w) => w.chats.includes(panel) || w.draft?.chat === panel || lists.some((l) => l.from?.workflow === w.id));
-  const wfs: WfAt[] = mine.map((w) => ({ w, project: "", edit: panel, runIn: [{ id: panel, name: "", project: "" }], runs: lists.filter((l) => l.from?.workflow === w.id).map(at), members }));
+  const wfs: WfAt[] = mine.map((w) => ({ w, project: "", edit: panel, runIn: [{ id: panel, name: "", project: "" }], runs: lists.filter((l) => l.from?.workflow === w.id).map(at), members, roles }));
   return <Tasks wfs={wfs} todos={lists.filter((l) => !l.from).map(at)} newPanel={panel} chat={panel} query={query} others={(all ?? []).filter((w) => !mine.includes(w) && w.version > 0)} />;
 }
 
-function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others, query }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; projects?: string[]; chat?: string; others?: Workflow[]; query?: string }) {
-  const [tab, setTab] = useState<"wf" | "todo">("wf");
+function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others, query, roles }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; projects?: string[]; chat?: string; others?: Workflow[]; query?: string; roles?: RoleAt[] }) {
+  const [tab, setTab] = useState<"wf" | "todo" | "role">("wf");
+  const [freshRole, setFreshRole] = useState<Role | null>(null);
+  const [roleMenu, setRoleMenu] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [fresh, setFresh] = useState<Focus["seed"] | "blank" | null>(null);
@@ -146,7 +155,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
     if (f.seed) (setFresh(f.seed), setOpen("new"), setEditing(true));
     else if (f.workflow) (setOpen(f.workflow), setEditing(!!f.edit));
   }, [f, home]);
-  const close = () => (setOpen(null), setEditing(false), setFresh(null));
+  const close = () => (setOpen(null), setEditing(false), setFresh(null), setFreshRole(null));
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -166,7 +175,9 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
   const shownTodo = (done ? doneTodos : openTodos).filter((x) => hit(x.plan.name) && (!proj || x.project === proj));
   const waitWf = waitingIn(wfs.flatMap((x) => x.runs)).length;
   const waitTodo = waitingIn(todos).length;
-  const pick = (t: "wf" | "todo") => (close(), setTab(t));
+  const pick = (t: "wf" | "todo" | "role") => (close(), setTab(t));
+  const shownRoles = (roles ?? []).filter((x) => hit(x.r.name + " " + x.r.duty) && (!proj || x.project === proj));
+  const newRole = (r: Role) => (setRoleMenu(false), close(), setFreshRole(r), setOpen("newrole"));
   // In Home, a new workflow is written in its card; in a chat, in the dialog over it.
   const fresher = () => (chat ? openWorkflow({ panel: chat }) : (close(), setTab("wf"), setFresh("blank"), setOpen("new"), setEditing(true)));
   // Right-click on picked words: copy them, or quote what they are in.
@@ -207,6 +218,11 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
             <Icon name="todoList" size={13} /> {tr("todo.partPlans")} <span className="tk-n">{openTodos.length}</span>
             {waitTodo > 0 && <span className="tk-badge">{waitTodo}</span>}
           </button>
+          {roles && (
+            <button className={tab === "role" ? "on" : ""} onClick={() => pick("role")} role="tab" aria-selected={tab === "role"}>
+              <Icon name="user" size={13} /> {tr("role.title")} <span className="tk-n">{roles.length}</span>
+            </button>
+          )}
         </div>
         <span className="tk-sp" />
         {home && (
@@ -222,7 +238,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
           {home && (
             <span className="tk-search">
               <Icon name="search" size={12} />
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr(tab === "wf" ? "tk.searchWf" : "tk.searchTodo")} />
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr(tab === "wf" ? "tk.searchWf" : tab === "role" ? "role.search" : "tk.searchTodo")} />
             </span>
           )}
           {tab === "todo" && (
@@ -245,8 +261,43 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
               <Icon name="add" size={12} /> {tr("tk.newWf")}
             </button>
           )}
+          {tab === "role" && (
+            <span className="tk-menuwrap">
+              <button className="tk-btn pri" onClick={() => setRoleMenu((m) => !m)} aria-expanded={roleMenu}>
+                <Icon name="add" size={12} /> {tr("role.new")} <Icon name="dropdown" size={11} />
+              </button>
+              {roleMenu && (
+                <Pop onClose={() => setRoleMenu(false)}>
+                  <button onClick={() => newRole(blankRole())}>
+                    <Icon name="add" size={12} /> {tr("role.blank")}
+                  </button>
+                  {TEMPLATES.map((t) => {
+                    const r = t.make();
+                    return (
+                      <button key={t.k} onClick={() => newRole(r)}>
+                        <Icon name="user" size={12} /> {tr("role.tpl", { name: r.name })} <span className="dim">· {r.duty}</span>
+                      </button>
+                    );
+                  })}
+                </Pop>
+              )}
+            </span>
+          )}
         </div>
-        {tab === "wf" ? (
+        {tab === "role" ? (
+          <Table cols="role" head={[tr("role.title"), tr("role.holders"), tr("role.colPerms"), tr("role.pick"), ...(home ? [tr("au.colWhere")] : []), ""]} empty={(roles ?? []).length ? tr("todo.searchNone") : tr("role.none")} n={shownRoles.length + (open === "newrole" ? 1 : 0)}>
+            {open === "newrole" && freshRole && (
+              <Row key="newrole" id="newrole" open={open} setOpen={setOpen} cols="role" keep>
+                <RoleCard x={{ r: freshRole, panel: newPanel, project: "", chats: [] }} home={!!home} places={places} onClose={close} />
+              </Row>
+            )}
+            {shownRoles.map((x) => (
+              <Row key={x.r.id} id={x.r.id} open={open} setOpen={setOpen} cols="role">
+                <RoleCard key={x.r.updated} x={x} home={!!home} onClose={close} />
+              </Row>
+            ))}
+          </Table>
+        ) : tab === "wf" ? (
           <Table cols="wf" head={[tr("au.colName"), tr("au.colVersion"), ...(home ? [tr("au.colWhere")] : []), tr("tk.colThis"), ...(home ? [tr("tk.colLast")] : []), ""]} empty={wfs.length ? tr("todo.searchNone") : tr(home ? "au.emptyTitle" : "tk.noWfHere")} n={shownWf.length + (open === "new" ? 1 : 0)}>
             {open === "new" && home && (
               <Row key="new" id="new" open={open} setOpen={setOpen} cols="wf" keep>
@@ -274,7 +325,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
   );
 }
 
-function Table({ cols, head, empty, n, children }: { cols: "wf" | "todo"; head: string[]; empty: string; n: number; children: React.ReactNode }) {
+function Table({ cols, head, empty, n, children }: { cols: "wf" | "todo" | "role"; head: string[]; empty: string; n: number; children: React.ReactNode }) {
   return (
     <div className={`tk-table tk-${cols}`}>
       <div className="tk-thead">
@@ -432,7 +483,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
                   )}
                   {w.note && <p className="tk-note">{w.note}</p>}
                   {latest && <RunStrip r={latest} onOpen={() => setTab("runs")} />}
-                  <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} run={latest} w={w} panel={x.edit} />
+                  <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} roles={x.roles} run={latest} w={w} panel={x.edit} />
                 </>
               )}
               {tab === "runs" && <Runs x={x} home={home} />}
@@ -502,7 +553,7 @@ function RunButton({ x, compact }: { x: WfAt; compact?: boolean }) {
 
 /** A workflow's steps: a list or the graph. */
 /** `children`: what follows the steps in the list (the graph, opened to be looked at, has the room alone). */
-function StepsView({ steps, members, run, children, w, panel }: { steps: Spec[][]; members: Who[]; run?: PlanAt; children?: React.ReactNode; w: Workflow; panel: string }) {
+function StepsView({ steps, members, roles, run, children, w, panel }: { steps: Spec[][]; members: Who[]; roles: Role[]; run?: PlanAt; children?: React.ReactNode; w: Workflow; panel: string }) {
   const [graph, setGraph] = useState(false);
   // The latest run of these very steps: each step shows how it went there and who is on it.
   const last = run && run.plan.from?.version === w.version && !w.draft ? run.plan : undefined;
@@ -564,7 +615,7 @@ function StepsView({ steps, members, run, children, w, panel }: { steps: Spec[][
                     <span className="tk-stext">{t.text || "…"}</span>
                     <span className="tk-cell tk-runwho">
                       {ran && <StateMark t={ran} />}
-                      {by ? <WhoMark id={by} members={run?.members ?? members} /> : specWho(t, members)}
+                      {by ? <WhoMark id={by} members={run?.members ?? members} /> : specWho(t, members, roles)}
                     </span>
                     <span className="tk-cell">
                       {ran && run && (ran.state === "done" || ran.state === "failed") && (
@@ -598,9 +649,8 @@ function StepsView({ steps, members, run, children, w, panel }: { steps: Spec[][
   );
 }
 
-function specWho(t: Spec, members: Who[]) {
-  const a = t.assign;
-  const base = a && typeof a === "object" && "member" in a ? aliasOf(members, a.member) : tr("wf.anyone");
+function specWho(t: Spec, members: Who[], roles: Role[]) {
+  const base = whoWords(t, members, roles);
   return t.rel === "other" ? `${base} · ${tr("auto.rel.other")}` : t.rel === "same" ? `${base} · ${tr("auto.rel.same")}` : base;
 }
 

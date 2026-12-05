@@ -14,6 +14,7 @@ mod library;
 mod i18n;
 mod knowledge;
 mod workflows;
+mod roles;
 mod mcp;
 mod model;
 mod pty;
@@ -237,6 +238,11 @@ enum In {
     WsAttach { panel: String },
     WsAddAgent { panel: String, kind: AgentKind, alias: String, model: Option<String>, account: Option<String>, #[serde(default)] mode: workspace::PermMode },
     WsSetMode { panel: String, member: String, mode: workspace::PermMode },
+    /// The roles an agent holds in its chat (roles.rs ids).
+    WsMemberRoles { panel: String, member: String, roles: Vec<String> },
+    /// The human writes a role (new without an id), for this chat's project or every project.
+    RoleSave { panel: String, role: roles::Role, #[serde(default)] scope: String },
+    RoleDelete { panel: String, id: String },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
@@ -488,19 +494,22 @@ impl App {
             .iter()
             .map(|(id, name, cwd, home, chats)| {
                 // Whole workflows (the 任務 page shows their steps and edits them); the shared ones once, under Home.
+                let rls: Vec<serde_json::Value> = roles::list(cwd).into_iter().filter(|r| !(r.scope == "shared" && !home)).map(|r| { let mut v = serde_json::to_value(&r).unwrap_or_default(); v["scope"] = r.scope.clone().into(); v }).collect();
                 let wfs: Vec<serde_json::Value> = workflows::list(cwd).into_iter().filter(|w| !(w.scope == "shared" && !home)).map(|w| { let mut v = serde_json::to_value(&w).unwrap_or_default(); v["scope"] = w.scope.clone().into(); v }).collect();
                 let name_of = |c: &String| titles.get(c).cloned().filter(|t| !t.is_empty()).unwrap_or_else(|| self.hub.chat_name(c));
                 let mine: Vec<serde_json::Value> = plans.iter().filter(|(p, _)| chats.contains(p)).map(|(p, l)| serde_json::json!({ "panel": p, "chat": name_of(p), "plan": l })).collect();
                 let named: Vec<serde_json::Value> = chats.iter().map(|c| serde_json::json!({ "id": c, "name": name_of(c), "members": self.hub.members_of(c) })).collect();
-                serde_json::json!({ "id": id, "name": name, "home": home, "cwd": cwd, "chats": chats, "named": named, "workflows": wfs, "plans": mine })
+                serde_json::json!({ "id": id, "name": name, "home": home, "cwd": cwd, "chats": chats, "named": named, "workflows": wfs, "roles": rls, "plans": mine })
             })
             .collect();
         serde_json::json!({ "t": "auto_overview", "off": off, "projects": projects }).to_string()
     }
 
     fn workflows_reply(&self, panel: &str) -> Result<String, String> {
-        let list = workflows::list(&self.cwd_of(panel)?);
-        Ok(serde_json::json!({ "t": "workflows", "panel": panel, "list": list.iter().map(|w| { let mut v = serde_json::to_value(w).unwrap_or_default(); v["scope"] = w.scope.clone().into(); v }).collect::<Vec<_>>() }).to_string())
+        let cwd = self.cwd_of(panel)?;
+        let list = workflows::list(&cwd);
+        let rls: Vec<serde_json::Value> = roles::list(&cwd).into_iter().map(|r| { let mut v = serde_json::to_value(&r).unwrap_or_default(); v["scope"] = r.scope.clone().into(); v }).collect();
+        Ok(serde_json::json!({ "t": "workflows", "panel": panel, "list": list.iter().map(|w| { let mut v = serde_json::to_value(w).unwrap_or_default(); v["scope"] = w.scope.clone().into(); v }).collect::<Vec<_>>(), "roles": rls }).to_string())
     }
 
     /// The workflow tools, for agent `member` (`alias`) in `panel`: list and read the workflows the
@@ -509,6 +518,8 @@ impl App {
         let cwd = self.cwd_of(panel)?;
         let members = self.hub.members_of(panel);
         let names = |id: &str| members.iter().find(|m| m.id == id).map(|m| m.alias.clone()).unwrap_or_else(|| "agent".into());
+        let all_roles = roles::list(&cwd);
+        let role_name = |id: &str| all_roles.iter().find(|r| r.id == id).map(|r| r.name.clone()).unwrap_or_else(|| id.to_string());
         match name {
             "workflow_list" => {
                 let list = workflows::list(&cwd);
@@ -520,7 +531,7 @@ impl App {
             }
             "workflow_read" => {
                 let w = workflows::find(&cwd, args["workflow"].as_str().unwrap_or("")).ok_or_else(|| "No such workflow: see workflow_list.".to_string())?;
-                Ok(workflows::for_agent(&w, &names))
+                Ok(workflows::for_agent(&w, &names, &role_name))
             }
             "workflow_write" => {
                 let why = args["why"].as_str().unwrap_or("").trim().to_string();
@@ -531,6 +542,8 @@ impl App {
                     let who = v["who"].as_str().unwrap_or("anyone").trim().trim_start_matches('@');
                     let assign = if who.is_empty() || who.eq_ignore_ascii_case("anyone") {
                         workspace::Assign::Anyone
+                    } else if let Some(r) = who.strip_prefix("role:") {
+                        workspace::Assign::Role(all_roles.iter().find(|x| x.id == r.trim() || x.name.eq_ignore_ascii_case(r.trim())).map(|x| x.id.clone()).ok_or_else(|| format!("No role {} in this project: the human writes roles in 任務 › 角色.", r.trim()))?)
                     } else {
                         workspace::Assign::Member(members.iter().find(|m| m.alias.eq_ignore_ascii_case(who)).map(|m| m.id.clone()).ok_or_else(|| format!("No member @{who} in this chat."))?)
                     };
@@ -1571,6 +1584,21 @@ impl App {
             }
             WsSetMode { panel, member, mode } => {
                 self.hub.set_mode(&panel, &member, mode).await?;
+                changed = false;
+            }
+            WsMemberRoles { panel, member, roles } => {
+                self.hub.set_roles(&panel, &member, roles)?;
+                changed = false;
+            }
+            RoleSave { panel, role, scope } => {
+                let r = roles::save(&self.cwd_of(&panel)?, role, &scope)?;
+                reply = Some(serde_json::json!({ "t": "role_saved", "panel": panel, "id": r.id }).to_string());
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            RoleDelete { panel, id } => {
+                roles::remove(&self.cwd_of(&panel)?, &id)?;
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                 changed = false;
             }
             WsAgentSettings { panel, member, alias, model, effort, prompt, mode, guides, mcp, skills, rule_picks } => {

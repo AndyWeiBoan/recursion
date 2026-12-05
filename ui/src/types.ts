@@ -238,6 +238,9 @@ export type Cmd =
   | { t: "plan_auto"; panel: string; list: string; on: boolean }
   | { t: "plan_task_resume"; panel: string; list: string; id: string }
   | { t: "plan_task_redo"; panel: string; list: string; id: string }
+  | { t: "ws_member_roles"; panel: string; member: string; roles: string[] }
+  | { t: "role_save"; panel: string; role: unknown; scope: string }
+  | { t: "role_delete"; panel: string; id: string }
   | { t: "plan_check_allow"; panel: string; list: string; id: string }
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }
@@ -298,6 +301,8 @@ export interface Member {
   mcp?: Record<string, boolean>;
   skills?: Record<string, boolean>;
   rule_picks?: Record<string, boolean>;
+  /** The roles it holds in this chat (ids). */
+  roles?: string[];
   /** While waiting for the human's permission: what for. */
   waiting_for?: string | null;
   /** The `seq` of its latest reply (see seen.ts). */
