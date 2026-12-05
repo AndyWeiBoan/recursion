@@ -6,7 +6,7 @@ import { send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
-import { openWorkflow, useEditing, useWorkflows, type Check, type Place, type Spec, type Workflow } from "./workflows";
+import { openWorkflow, useEditing, useRoles, useWorkflows, type Check, type Place, type Role, type Spec, type Workflow } from "./workflows";
 
 /** On a task (a card): run a workflow for it; the card shows the run while it goes. */
 export function CardRun({ panel, list, item }: { panel: string; list: string; item: string }) {
@@ -53,7 +53,8 @@ export function WorkflowEditorLayer() {
 
 /** Writing a workflow: its name, what it is for, its steps (who does each, how each is checked).
  *  Over the chat (`inline` off), or in its card on the 任務 page. */
-export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { panel: string; id?: string; seed?: { name: string; steps: Spec[][] }; places?: Place[]; onClose: () => void; inline?: boolean }) {
+/** `roles`: the roles its steps may name, when not its chat's project's (Home: every project's). */
+export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: given }: { panel: string; id?: string; seed?: { name: string; steps: Spec[][] }; places?: Place[]; onClose: () => void; inline?: boolean; roles?: Role[] }) {
   const all = useWorkflows(panel);
   const ws = useWorkspace(panel);
   const w: Workflow | undefined = id ? all?.find((x) => x.id === id) : undefined;
@@ -61,6 +62,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
   const [name, setName] = useState(source.name);
   const [note, setNote] = useState(source.note);
   const [steps, setSteps] = useState<Spec[][]>(() => JSON.parse(JSON.stringify(source.steps)));
+  const [timeout, setTimeout_] = useState<number>(w?.timeout_m ?? 0);
   const [scope, setScope] = useState<"project" | "shared">("project");
   const [place, setPlace] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
@@ -73,6 +75,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
     setName(s.name);
     setNote(s.note);
     setSteps(JSON.parse(JSON.stringify(s.steps)));
+    setTimeout_(w.timeout_m ?? 0);
     setLoaded(true);
   }, [w, loaded]);
   useEffect(() => {
@@ -82,15 +85,19 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const members: Member[] = ws?.members ?? [];
+  const projectRoles = useRoles(!w && places?.length ? places[place]?.panel ?? panel : panel);
+  // A project's role in a shared workflow: its steps go to that role where that project runs it.
+  const roles = given ?? projectRoles;
   const set = (si: number, ti: number, patch: Partial<Spec>) => setSteps((s) => s.map((st, a) => (a !== si ? st : st.map((t, b) => (b !== ti ? t : { ...t, ...patch })))));
   const filled = steps.map((s) => s.filter((t) => t.text.trim())).filter((s) => s.length);
   const cmds = filled.flat().flatMap((t) => (t.checks ?? []).filter((c): c is Extract<Check, { kind: "cmd" }> => c.kind === "cmd").map((c) => c.cmd));
   const save = () => {
     if (!name.trim()) return setErr(tr("wf.err.noName"));
     if (!filled.length) return setErr(tr("wf.err.empty"));
-    if (w?.draft) send({ t: "workflow_publish", panel, id: w.id, edited: { name, note, steps: filled } });
-    else if (!w && places?.length) send({ t: "workflow_save", panel: places[place].panel, scope: places[place].shared ? "shared" : "project", name, note, steps: filled });
-    else send({ t: "workflow_save", panel, id: w?.id, scope, name, note, steps: filled });
+    const timeout_m = timeout || undefined;
+    if (w?.draft) send({ t: "workflow_publish", panel, id: w.id, edited: { name, note, steps: filled, timeout_m } });
+    else if (!w && places?.length) send({ t: "workflow_save", panel: places[place].panel, scope: places[place].shared ? "shared" : "project", name, note, steps: filled, timeout_m });
+    else send({ t: "workflow_save", panel, id: w?.id, scope, name, note, steps: filled, timeout_m });
     onClose();
   };
   // The steps and the preview share the width: the line between them drags, and stays where it was left.
@@ -116,15 +123,15 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
           {i > 0 && <div className="wf-garr">↓</div>}
           <div className="wf-grow">
             {s.map((t, k) => (
-              <div key={k} className={`wf-node${t.detach ? " dash" : ""}`}>
-                {t.text.replace("{卡片}", "").trim() || "…"}
-                <small>{who(t, members)}</small>
+              <div key={k} className={`wf-node${t.detach ? " dash" : ""}${t.gate ? " gate" : ""}`}>
+                {t.gate && <Icon name="lock" size={10} />} {t.text.replace("{卡片}", "").trim() || "…"}
+                <small>{who(t, members, roles)}</small>
               </div>
             ))}
           </div>
         </div>
       )),
-    [filled, members],
+    [filled, members, roles],
   );
   const form = (
       <>
@@ -164,12 +171,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
                     <div key={ti} className={`wf-task${isOpen ? " open" : ""}`}>
                       <div className="wf-taskline">
                         <input value={t.text} placeholder={tr("wf.taskPh")} onChange={(e) => set(si, ti, { text: e.target.value })} />
-                        <select value={typeof t.assign === "object" && "member" in t.assign ? t.assign.member : ""} onChange={(e) => set(si, ti, { assign: e.target.value ? { member: e.target.value } : "anyone" })} title={tr("wf.who")}>
-                          <option value="">{tr("auto.anyone")}</option>
-                          {members.map((m) => (
-                            <option key={m.id} value={m.id}>@{m.alias}</option>
-                          ))}
-                        </select>
+                        <WhoPicker value={whoValue(t)} onPick={(v) => set(si, ti, { assign: whoAssign(v) })} members={members} roles={roles} />
+                        <button className={`wf-gate${t.gate ? " on" : ""}`} onClick={() => set(si, ti, { gate: !t.gate })} title={tr(t.gate ? "wf.gateOn" : "wf.gateOff")} aria-pressed={!!t.gate}>
+                          <Icon name="lock" size={12} />
+                        </button>
                         <button className="link-btn" onClick={() => setOpen(isOpen ? null : key)} aria-expanded={isOpen}>
                           {tr("wf.more")}
                         </button>
@@ -221,6 +226,18 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
                             {tr("task.part.note")}
                             <textarea rows={2} value={t.how ?? ""} onChange={(e) => set(si, ti, { how: e.target.value })} />
                           </label>
+                          <label>
+                            {tr("wf.stepTimeout")}
+                            <select value={t.timeout_m ?? 0} onChange={(e) => set(si, ti, { timeout_m: Number(e.target.value) || undefined })}>
+                              <option value={0}>{timeout ? tr("wf.timeoutSame", { t: minutes(timeout) }) : tr("wf.timeoutNone")}</option>
+                              {LIMITS.map((m) => (
+                                <option key={m} value={m}>{minutes(m)}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="wf-inline">
+                            <input type="checkbox" checked={!!t.gate} onChange={(e) => set(si, ti, { gate: e.target.checked })} /> {tr("wf.gate")}
+                          </label>
                           <label className="wf-inline">
                             <input type="checkbox" checked={!!t.detach} onChange={(e) => set(si, ti, { detach: e.target.checked })} /> {tr("wf.detach")}
                           </label>
@@ -234,6 +251,16 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
             <button className="link-btn" onClick={() => setSteps((x) => [...x, [blank()]])}>
               <Icon name="add" size={12} /> {tr("wf.addStep")}
             </button>
+            <div className="wf-rules">
+              <span>{tr("wf.timeoutLabel")}</span>
+              <select value={timeout} onChange={(e) => setTimeout_(Number(e.target.value))}>
+                <option value={0}>{tr("wf.timeoutNone")}</option>
+                {LIMITS.map((m) => (
+                  <option key={m} value={m}>{minutes(m)}</option>
+                ))}
+              </select>
+              <span className="dim">{tr(timeout ? "wf.timeoutHint" : "wf.timeoutOffHint")}</span>
+            </div>
             <p className="dim wf-hint">{tr("wf.cardHint")}</p>
           </div>
           <div className="wf-split" onPointerDown={split} onDoubleClick={() => setLeft(LEFT)} role="separator" aria-orientation="vertical" title={tr("wf.splitHint")} />
@@ -290,6 +317,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
 
 const LEFT = 460;
 
+/** A task's time limits on offer, in minutes. */
+const LIMITS = [15, 30, 60, 120, 240];
+export const minutes = (m: number) => (m % 60 ? tr("wf.mins", { n: m }) : tr("wf.hrs", { n: m / 60 }));
+
 /** Its content made small enough to be seen whole in the room it has (never bigger than it is). */
 function FitBox({ children }: { children: React.ReactNode }) {
   const outer = useRef<HTMLDivElement>(null);
@@ -319,8 +350,98 @@ function FitBox({ children }: { children: React.ReactNode }) {
   );
 }
 
-function who(t: Spec, members: Member[]) {
+/** 誰做, picked from a list that stays usable however many members and roles there are: a filter
+ *  on top, members, then roles by where they are (shared ones first), each with its duty. */
+/** Who does a step: anyone, a member or a role, found by typing. `children` is the button's face
+ *  instead of who it is now (a run's 改派). */
+export function WhoPicker({ value, onPick, members, roles, children, title }: { value: string; onPick: (v: string) => void; members: Member[]; roles: Role[]; children?: React.ReactNode; title?: string }) {
+  const btn = useRef<HTMLButtonElement>(null);
+  const [at, setAt] = useState<{ left: number; top: number; up: boolean } | null>(null);
+  const [q, setQ] = useState("");
+  const [hi, setHi] = useState(0);
+  const role = value.startsWith("r:") ? roles.find((r) => r.id === value.slice(2)) : undefined;
+  const label = !value ? tr("auto.anyone") : value.startsWith("m:") ? `@${members.find((m) => m.id === value.slice(2))?.alias ?? "?"}` : role ? tr("role.as", { name: role.name }) : tr("role.gone");
+  const words = q.trim().toLowerCase();
+  const hit = (...xs: (string | undefined)[]) => !words || xs.some((x) => x?.toLowerCase().includes(words));
+  type Opt = { v: string; text: string; sub?: string; head?: string };
+  const opts: Opt[] = [];
+  if (hit(tr("auto.anyone"))) opts.push({ v: "", text: tr("auto.anyone") });
+  members.filter((m) => hit(m.alias)).forEach((m, i) => opts.push({ v: "m:" + m.id, text: "@" + m.alias, head: i === 0 ? tr("role.members") : undefined }));
+  const places = [...new Set(roles.map((r) => r.where ?? ""))].sort((a, b) => (a ? 1 : 0) - (b ? 1 : 0) || a.localeCompare(b));
+  for (const p of places)
+    roles
+      .filter((r) => (r.where ?? "") === p && hit(r.name, r.duty, r.where))
+      .forEach((r, i) => opts.push({ v: "r:" + r.id, text: r.name, sub: r.duty, head: i === 0 ? (p ? `${tr("role.title")} · ${p}` : `${tr("role.title")} · ${tr("role.scope.shared")}`) : undefined }));
+  const open = () => {
+    const r = btn.current!.getBoundingClientRect();
+    const up = r.bottom + 320 > window.innerHeight && r.top > 320;
+    setQ("");
+    setHi(Math.max(0, opts.findIndex((o) => o.v === value)));
+    setAt({ left: Math.min(r.left, window.innerWidth - 300), top: up ? r.top - 4 : r.bottom + 4, up });
+  };
+  const pick = (v: string) => (onPick(v), setAt(null), btn.current?.focus());
+  useEffect(() => {
+    if (!at) return;
+    const away = (e: PointerEvent) => !(e.target as HTMLElement).closest(".wf-who-pop, .wf-who") && setAt(null);
+    window.addEventListener("pointerdown", away, true);
+    return () => window.removeEventListener("pointerdown", away, true);
+  }, [at]);
+  return (
+    <>
+      <button ref={btn} type="button" className={`wf-who${children ? " wf-who-face" : ""}`} onClick={(e) => (e.stopPropagation(), at ? setAt(null) : open())} title={title ?? (role?.duty || tr("wf.who"))} aria-haspopup="listbox" aria-expanded={!!at}>
+        {children ?? (
+          <>
+            <span>{label}</span>
+            <Icon name="dropdown" size={11} />
+          </>
+        )}
+      </button>
+      {at &&
+        createPortal(
+          <div className="wf-who-pop" style={{ left: at.left, ...(at.up ? { bottom: window.innerHeight - at.top } : { top: at.top }) }} role="listbox">
+            <input
+              autoFocus
+              value={q}
+              placeholder={tr("role.findWho")}
+              onChange={(e) => (setQ(e.target.value), setHi(0))}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") (e.stopPropagation(), setAt(null), btn.current?.focus());
+                else if (e.key === "ArrowDown") (e.preventDefault(), setHi((h) => Math.min(opts.length - 1, h + 1)));
+                else if (e.key === "ArrowUp") (e.preventDefault(), setHi((h) => Math.max(0, h - 1)));
+                else if (e.key === "Enter" && opts[hi]) (e.preventDefault(), pick(opts[hi].v));
+              }}
+            />
+            <div className="wf-who-list">
+              {opts.map((o, i) => (
+                <div key={o.v || "anyone"}>
+                  {o.head && <div className="wf-who-head">{o.head}</div>}
+                  <button type="button" role="option" aria-selected={o.v === value} className={`${o.v === value ? "on" : ""}${i === hi ? " hi" : ""}`} onMouseEnter={() => setHi(i)} onClick={() => pick(o.v)}>
+                    <span>{o.text}</span>
+                    {o.sub && <span className="dim">{o.sub}</span>}
+                    {o.v === value && <Icon name="check" size={12} />}
+                  </button>
+                </div>
+              ))}
+              {!opts.length && <p className="dim">{tr("todo.searchNone")}</p>}
+              {!roles.length && !words && <p className="dim">{tr("role.noneYet")}</p>}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+export const whoValue = (t: { assign?: Spec["assign"] }) => (typeof t.assign !== "object" ? "" : "member" in t.assign ? "m:" + t.assign.member : "r:" + t.assign.role);
+export const whoAssign = (v: string): Spec["assign"] => (v.startsWith("m:") ? { member: v.slice(2) } : v.startsWith("r:") ? { role: v.slice(2) } : "anyone");
+
+/** Who does a step, in words: anyone, @someone, or a role's name. */
+export function whoWords(t: Spec, members: Member[], roles: Role[]) {
   const a = t.assign;
-  const base = a && typeof a === "object" && "member" in a ? `@${members.find((m) => m.id === a.member)?.alias ?? "?"}` : tr("wf.anyone");
+  return a && typeof a === "object" ? ("member" in a ? `@${members.find((m) => m.id === a.member)?.alias ?? "?"}` : tr("role.as", { name: roles.find((r) => r.id === a.role)?.name ?? "?" })) : tr("wf.anyone");
+}
+
+function who(t: Spec, members: Member[], roles: Role[]) {
+  const base = whoWords(t, members, roles);
   return t.rel === "other" ? `${base} · ${tr("auto.rel.other")}` : t.rel === "same" ? `${base} · ${tr("auto.rel.same")}` : base;
 }

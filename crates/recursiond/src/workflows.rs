@@ -34,6 +34,12 @@ pub struct Spec {
     pub checks: Vec<Check>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retries: Option<u32>,
+    /// Done, it waits for the human to pass it before the run goes on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gate: bool,
+    /// Its own time limit in minutes (else the workflow's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_m: Option<u32>,
 }
 
 /// A check of a task done: a command that must succeed (in the project's folder), or a file that must be there.
@@ -97,6 +103,194 @@ pub struct Workflow {
     /// Where it lives ("project" or "shared"): not saved, set when read.
     #[serde(default, skip_serializing)]
     pub scope: String,
+    /// Minutes a task of a run may go without a sign of life from its agent (a step can say its
+    /// own): reminded, then as long again and it waits for the human. Part of the version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_m: Option<u32>,
+    /// When it runs by itself. Not part of the version: changing them is no new version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<Trigger>,
+}
+
+/// When a workflow starts a run by itself, and in which chat.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Trigger {
+    pub id: String,
+    #[serde(default)]
+    pub on: bool,
+    pub when: When,
+    /// The chat (panel) its runs are in.
+    pub chat: String,
+    /// Start another run even while the last one is still going (else that time is skipped).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overlap: bool,
+    /// The next time it fires (ms), worked out when it is saved and after each time.
+    #[serde(default)]
+    pub next: u64,
+    /// What came of the times it fired, the latest last (a few kept).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fired: Vec<Fired>,
+    #[serde(default)]
+    pub created: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum When {
+    /// Every day at "HH:MM", local time.
+    Daily { at: String },
+    /// On these weekdays (0 Sunday … 6 Saturday) at "HH:MM".
+    Weekly { days: Vec<u8>, at: String },
+    /// Every n seconds, minutes or hours from when it was made.
+    Every { n: u32, unit: Unit },
+    /// Every n hours (as `Every` was first kept).
+    Hours { n: u32 },
+    /// Five fields: minute hour day-of-month month day-of-week.
+    Cron { expr: String },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    S,
+    M,
+    H,
+}
+
+impl Unit {
+    fn ms(self) -> u64 {
+        match self {
+            Unit::S => 1000,
+            Unit::M => 60_000,
+            Unit::H => 3_600_000,
+        }
+    }
+}
+
+impl Default for When {
+    fn default() -> Self {
+        When::Daily { at: "09:00".into() }
+    }
+}
+
+/// One time a trigger came due.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Fired {
+    pub at: u64,
+    /// "ran", "missed" (Recursion wasn't running then), "skipped" (`why`), or "now" (立刻跑一次).
+    pub what: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// The run's plan id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run: String,
+}
+
+const FIRED_KEPT: usize = 20;
+
+/// Local time of `ms` as (minute, hour, day of month, month 1-12, weekday 0 Sunday).
+fn local(ms: u64) -> (u32, u32, u32, u32, u32) {
+    let t = (ms / 1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    (tm.tm_min as u32, tm.tm_hour as u32, tm.tm_mday as u32, (tm.tm_mon + 1) as u32, tm.tm_wday as u32)
+}
+
+fn hhmm(at: &str) -> Option<(u32, u32)> {
+    let (h, m) = at.trim().split_once(':')?;
+    let (h, m) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
+}
+
+/// One cron field: which values (in `lo..=hi`) it allows.
+fn cron_field(f: &str, lo: u32, hi: u32) -> Option<Vec<bool>> {
+    let mut ok = vec![false; hi as usize + 1];
+    for part in f.split(',') {
+        let (range, step) = match part.split_once('/') {
+            Some((r, s)) => (r, s.parse::<u32>().ok().filter(|s| *s > 0)?),
+            None => (part, 1),
+        };
+        let (a, b) = if range == "*" {
+            (lo, hi)
+        } else if let Some((a, b)) = range.split_once('-') {
+            (a.parse().ok()?, b.parse().ok()?)
+        } else {
+            let a: u32 = range.parse().ok()?;
+            (a, if step > 1 { hi } else { a })
+        };
+        if a < lo || b > hi || a > b {
+            return None;
+        }
+        let mut v = a;
+        while v <= b {
+            ok[v as usize] = true;
+            v += step;
+        }
+    }
+    Some(ok)
+}
+
+/// A cron expression's five fields, or None if it isn't one.
+fn cron(expr: &str) -> Option<[Vec<bool>; 5]> {
+    let f: Vec<&str> = expr.split_whitespace().collect();
+    if f.len() != 5 {
+        return None;
+    }
+    let mut dow = cron_field(f[4], 0, 7)?;
+    if dow[7] {
+        dow[0] = true;
+    }
+    Some([cron_field(f[0], 0, 59)?, cron_field(f[1], 0, 23)?, cron_field(f[2], 1, 31)?, cron_field(f[3], 1, 12)?, dow])
+}
+
+impl When {
+    /// Whether it makes sense (a time, some days, a cron of five fields).
+    pub fn check(&self) -> Result<(), String> {
+        let ok = match self {
+            When::Daily { at } => hhmm(at).is_some(),
+            When::Weekly { days, at } => hhmm(at).is_some() && !days.is_empty() && days.iter().all(|d| *d < 7),
+            When::Hours { n } => (1..=24 * 31).contains(n),
+            When::Every { n, unit } => *n >= 1 && *n as u64 * unit.ms() <= 31 * 24 * 3_600_000,
+            When::Cron { expr } => cron(expr).is_some(),
+        };
+        if ok { Ok(()) } else { Err(crate::tr!("trig.err.when")) }
+    }
+
+    /// The first time it comes due after `after` (ms), from `from` (when it was made, for every n
+    /// hours); 0 if none within a year.
+    pub fn next(&self, after: u64, from: u64) -> u64 {
+        const MIN: u64 = 60_000;
+        let every = match self {
+            When::Hours { n } => Some(*n as u64 * 3_600_000),
+            When::Every { n, unit } => Some(*n as u64 * unit.ms()),
+            _ => None,
+        };
+        if let Some(every) = every.filter(|e| *e > 0) {
+            let from = from.min(after);
+            return from + ((after - from) / every + 1) * every;
+        }
+        let c = match self {
+            When::Cron { expr } => cron(expr),
+            _ => None,
+        };
+        let fits = |ms: u64| {
+            let (mi, h, d, mo, wd) = local(ms);
+            match self {
+                When::Daily { at } => hhmm(at) == Some((h, mi)),
+                When::Weekly { days, at } => hhmm(at) == Some((h, mi)) && days.contains(&(wd as u8)),
+                When::Cron { .. } => c.as_ref().is_some_and(|c| c[0][mi as usize] && c[1][h as usize] && c[2][d as usize] && c[3][mo as usize] && c[4][wd as usize]),
+                When::Hours { .. } | When::Every { .. } => false,
+            }
+        };
+        let mut t = (after / MIN + 1) * MIN;
+        for _ in 0..366 * 24 * 60 {
+            if fits(t) {
+                return t;
+            }
+            t += MIN;
+        }
+        0
+    }
 }
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
@@ -185,7 +379,8 @@ fn clean(steps: Vec<Vec<Spec>>) -> Result<Vec<Vec<Spec>>, String> {
 }
 
 /// The human saves a workflow (new without an id): a new version, run from now on.
-pub fn save(cwd: &str, id: Option<&str>, scope: &str, name: &str, note: &str, steps: Vec<Vec<Spec>>, chat: Option<&str>) -> Result<Workflow, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn save(cwd: &str, id: Option<&str>, scope: &str, name: &str, note: &str, steps: Vec<Vec<Spec>>, timeout_m: Option<u32>, chat: Option<&str>) -> Result<Workflow, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err(crate::tr!("wf.err.noName"));
@@ -197,12 +392,14 @@ pub fn save(cwd: &str, id: Option<&str>, scope: &str, name: &str, note: &str, st
         Some(id) => list_unlocked(cwd).into_iter().find(|w| w.id == id).ok_or_else(|| crate::tr!("wf.err.gone"))?,
         None => Workflow { id: crate::model::new_id(), scope: if scope == "shared" || is_home(cwd) { "shared".into() } else { "project".into() }, created: now, ..Default::default() },
     };
-    if w.version > 0 && w.steps == steps && w.name == name && w.note == note {
+    let timeout_m = timeout_m.filter(|m| *m > 0);
+    if w.version > 0 && w.steps == steps && w.name == name && w.note == note && w.timeout_m == timeout_m {
         return Ok(w);
     }
     w.name = name.to_string();
     w.note = note.to_string();
     w.steps = steps;
+    w.timeout_m = timeout_m;
     w.version += 1;
     w.updated = now;
     w.history.push(Version { version: w.version, by: String::new(), at: now, note: String::new() });
@@ -254,11 +451,12 @@ pub fn draft(cwd: &str, key: Option<&str>, name: &str, note: &str, steps: Vec<Ve
 }
 
 /// The human publishes a draft (as it is, or as they edited it): the next version.
-pub fn publish(cwd: &str, id: &str, edited: Option<(String, String, Vec<Vec<Spec>>)>) -> Result<Workflow, String> {
+pub fn publish(cwd: &str, id: &str, edited: Option<(String, String, Vec<Vec<Spec>>, Option<u32>)>) -> Result<Workflow, String> {
     let _l = lock();
     let mut w = list_unlocked(cwd).into_iter().find(|w| w.id == id).ok_or_else(|| crate::tr!("wf.err.gone"))?;
     let d = w.draft.take().ok_or_else(|| crate::tr!("wf.err.noDraft"))?;
-    let (name, note, steps) = edited.unwrap_or((d.name.clone(), d.note.clone(), d.steps.clone()));
+    let (name, note, steps, timeout_m) = edited.unwrap_or((d.name.clone(), d.note.clone(), d.steps.clone(), w.timeout_m));
+    w.timeout_m = timeout_m.filter(|m| *m > 0);
     let now = crate::workspace::now_ms();
     w.name = name.trim().to_string();
     w.note = note;
@@ -298,13 +496,97 @@ pub fn pin(cwd: &str, id: &str, chat: &str, on: bool) -> Result<(), String> {
     write(cwd, &w)
 }
 
+/// Adds a trigger to a workflow, or changes one (by id): when it next fires is worked out anew.
+pub fn set_trigger(cwd: &str, id: &str, mut t: Trigger) -> Result<Workflow, String> {
+    t.when.check()?;
+    if t.chat.is_empty() {
+        return Err(crate::tr!("trig.err.chat"));
+    }
+    let _l = lock();
+    let mut w = list_unlocked(cwd).into_iter().find(|w| w.id == id).ok_or_else(|| crate::tr!("wf.err.gone"))?;
+    let now = crate::workspace::now_ms();
+    match w.triggers.iter_mut().find(|x| x.id == t.id && !t.id.is_empty()) {
+        Some(x) => {
+            t.created = x.created;
+            t.fired = std::mem::take(&mut x.fired);
+            t.next = t.when.next(now, t.created);
+            *x = t;
+        }
+        None => {
+            t.id = crate::model::new_id();
+            t.created = now;
+            t.fired.clear();
+            t.next = t.when.next(now, now);
+            w.triggers.push(t);
+        }
+    }
+    write(cwd, &w)?;
+    Ok(w)
+}
+
+pub fn remove_trigger(cwd: &str, id: &str, trigger: &str) -> Result<(), String> {
+    let _l = lock();
+    let mut w = list_unlocked(cwd).into_iter().find(|w| w.id == id).ok_or_else(|| crate::tr!("wf.err.gone"))?;
+    w.triggers.retain(|t| t.id != trigger);
+    write(cwd, &w)
+}
+
+/// The triggers come due by `now`, of a project's own workflows (or, `shared`, of the shared
+/// ones): each with whether it was missed (due a while ago, when Recursion wasn't running). Their
+/// next time is moved on. With them, the soonest any comes due next.
+pub fn due(cwd: &str, shared: bool, now: u64) -> (Vec<(Workflow, Trigger, bool)>, u64) {
+    let _l = lock();
+    let ws = if shared { read_dir(&shared_dir(), "shared") } else { own(cwd) };
+    let mut out = vec![];
+    let mut soonest = u64::MAX;
+    for mut w in ws {
+        let mut came: Vec<(Trigger, bool)> = vec![];
+        for t in w.triggers.iter_mut().filter(|t| t.on && t.next > 0 && t.next <= now) {
+            let missed = now - t.next > 3 * 60_000;
+            t.next = t.when.next(now, t.created);
+            came.push((t.clone(), missed));
+        }
+        soonest = w.triggers.iter().filter(|t| t.on && t.next > 0).map(|t| t.next).fold(soonest, u64::min);
+        if !came.is_empty() && write(cwd, &w).is_ok() {
+            out.extend(came.into_iter().map(|(t, m)| (w.clone(), t, m)));
+        }
+    }
+    (out, soonest)
+}
+
+/// What came of a trigger firing, kept with it.
+pub fn fired(cwd: &str, id: &str, trigger: &str, f: Fired) {
+    let _l = lock();
+    let Some(mut w) = list_unlocked(cwd).into_iter().find(|w| w.id == id) else { return };
+    let Some(t) = w.triggers.iter_mut().find(|t| t.id == trigger) else { return };
+    t.fired.push(f);
+    if t.fired.len() > FIRED_KEPT {
+        t.fired.remove(0);
+    }
+    let _ = write(cwd, &w);
+}
+
+/// A trigger in words, for the human ("每週五 17:00").
+pub fn when_words(w: &When) -> String {
+    match w {
+        When::Daily { at } => crate::tr!("trig.daily", at = at),
+        When::Weekly { days, at } => {
+            let names: Vec<String> = days.iter().map(|d| crate::tr!(&format!("trig.day{d}"))).collect();
+            crate::tr!("trig.weekly", days = names.join("、"), at = at)
+        }
+        When::Hours { n } => crate::tr!("trig.every.h", n = n),
+        When::Every { n, unit } => crate::tr!(match unit { Unit::S => "trig.every.s", Unit::M => "trig.every.m", Unit::H => "trig.every.h" }, n = n),
+        When::Cron { expr } => format!("cron {expr}"),
+    }
+}
+
 /// The commands a workflow's checks run (the human sees them when saving it).
 pub fn commands(w: &Workflow) -> Vec<String> {
     w.steps.iter().flatten().flat_map(|t| &t.checks).filter_map(|c| match c { Check::Cmd { cmd, .. } => Some(cmd.clone()), _ => None }).collect()
 }
 
 /// What the agents read of a workflow.
-pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String) -> String {
+pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String, roles: &dyn Fn(&str) -> String) -> String {
     let steps_text = |steps: &[Vec<Spec>]| {
         steps
             .iter()
@@ -316,7 +598,7 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String) -> String {
                         let place = if s.len() > 1 { format!("{}.{}", i + 1, k + 1) } else { format!("{}", i + 1) };
                         let who = match &t.assign {
                             Assign::Member(m) => format!(" — by @{}", names(m)),
-                            Assign::Role(r) => format!(" — by role {r}"),
+                            Assign::Role(r) => format!(" — by whoever holds the role {}", roles(r)),
                             Assign::Anyone => String::new(),
                         };
                         let rel = match t.rel {
@@ -325,7 +607,7 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String) -> String {
                             Rel::Any => "",
                         };
                         let checks: Vec<String> = t.checks.iter().map(|c| match c { Check::Cmd { cmd, .. } => format!("`{cmd}` succeeds"), Check::File { path } => format!("`{path}` exists") }).collect();
-                        let mut line = format!("  {place} {}{who}{rel}{}{}", t.text, if t.detach { " — don't wait for it" } else { "" }, if checks.is_empty() { String::new() } else { format!(" — done when {}", checks.join(" and ")) });
+                        let mut line = format!("  {place} {}{who}{rel}{}{}{}", t.text, if t.detach { " — don't wait for it" } else { "" }, if checks.is_empty() { String::new() } else { format!(" — done when {}", checks.join(" and ")) }, if t.gate { " — the human passes it before the run goes on" } else { "" });
                         // What each step is for and how, as the one doing it will be told.
                         for (label, v) in [("Goal", &t.goal), ("How", &t.how), ("References", &t.refs)] {
                             if !v.trim().is_empty() {
@@ -362,8 +644,9 @@ pub fn tools() -> serde_json::Value {
             "how": { "type": "string" },
             "references": { "type": "string" },
             "dont_wait": { "type": "boolean", "description": "The next step goes on without waiting for it" },
-            "who": { "type": "string", "description": "\"anyone\" (default: whoever is free), or a member as @alias" },
+            "who": { "type": "string", "description": "\"anyone\" (default: whoever is free), a member as @alias, or a role as role:<name> (whoever holds it)" },
             "after": { "type": "string", "enum": ["any", "same", "other"], "description": "Tie to the step before: the same member goes on, or another one (a review)" },
+            "human_passes": { "type": "boolean", "description": "Once done, the human looks it over and passes it (or sends it back) before the run goes on" },
             "done_when": { "type": "array", "items": { "type": "string" }, "description": "Checks the human will see before publishing: \"cmd: <command that must succeed>\" or \"file: <path that must exist>\"" }
         },
         "required": ["title"]
@@ -409,10 +692,10 @@ mod tests {
     fn saves_are_versions_drafts_wait_for_publishing() {
         let cwd = std::env::temp_dir().join(format!("recursiond-test-wfproj-{}", std::process::id()));
         let cwd = cwd.to_string_lossy().to_string();
-        let w = save(&cwd, None, "project", "dev", "", vec![vec![spec("build")], vec![spec("review"), spec("notes")]], Some("chat1")).unwrap();
+        let w = save(&cwd, None, "project", "dev", "", vec![vec![spec("build")], vec![spec("review"), spec("notes")]], None, Some("chat1")).unwrap();
         assert_eq!((w.version, w.steps.len(), w.chats.clone()), (1, 2, vec!["chat1".to_string()]));
         // The same again isn't a new version.
-        assert_eq!(save(&cwd, Some(&w.id), "project", "dev", "", w.steps.clone(), None).unwrap().version, 1);
+        assert_eq!(save(&cwd, Some(&w.id), "project", "dev", "", w.steps.clone(), None, None).unwrap().version, 1);
         let d = draft(&cwd, Some("DEV"), "", "", vec![vec![spec("build")], vec![spec("review")]], "claude", "drop notes", "chat2").unwrap();
         assert_eq!((d.version, d.steps.len(), d.draft.as_ref().unwrap().steps.len()), (1, 2, 2), "the running version stays until published");
         let p = publish(&cwd, &w.id, None).unwrap();
@@ -423,11 +706,64 @@ mod tests {
         discard(&cwd, &n.id).unwrap();
         assert!(get(&cwd, &n.id).is_none());
         // What an agent reads of it carries each step's goal and how.
-        let g = save(&cwd, None, "project", "goals", "", vec![vec![Spec { goal: "find the bug".into(), how: "read the log".into(), ..spec("look") }]], None).unwrap();
-        let read = for_agent(&g, &|_| "x".into());
+        let g = save(&cwd, None, "project", "goals", "", vec![vec![Spec { goal: "find the bug".into(), how: "read the log".into(), ..spec("look") }]], None, None).unwrap();
+        let read = for_agent(&g, &|_| "x".into(), &|_| "r".into());
         assert!(read.contains("Goal: find the bug") && read.contains("How: read the log"), "{read}");
-        assert!(save(&cwd, None, "project", "  ", "", vec![vec![spec("x")]], None).is_err());
-        assert!(save(&cwd, None, "project", "e", "", vec![vec![spec("  ")]], None).is_err());
+        assert!(save(&cwd, None, "project", "  ", "", vec![vec![spec("x")]], None, None).is_err());
+        assert!(save(&cwd, None, "project", "e", "", vec![vec![spec("  ")]], None, None).is_err());
+        let _ = std::fs::remove_dir_all(cwd);
+    }
+
+    #[test]
+    fn when_comes_due() {
+        let now = crate::workspace::now_ms();
+        let day = 24 * 3_600_000;
+        let n = When::Daily { at: "09:30".into() }.next(now, now);
+        let (mi, h, ..) = local(n);
+        assert!((mi, h) == (30, 9) && n > now && n - now <= day);
+        let n = When::Weekly { days: vec![5], at: "17:00".into() }.next(now, now);
+        let (mi, h, _, _, wd) = local(n);
+        assert!((mi, h, wd) == (0, 17, 5) && n - now <= 7 * day);
+        assert_eq!(When::Hours { n: 6 }.next(1000, 0), 6 * 3_600_000);
+        assert_eq!(When::Hours { n: 6 }.next(6 * 3_600_000, 0), 12 * 3_600_000, "the time itself is past");
+        assert_eq!(When::Every { n: 10, unit: Unit::S }.next(25_000, 0), 30_000);
+        assert_eq!(When::Every { n: 5, unit: Unit::M }.next(1, 0), 300_000);
+        assert!(When::Every { n: 0, unit: Unit::S }.check().is_err() && When::Every { n: 800, unit: Unit::H }.check().is_err());
+        let n = When::Cron { expr: "*/15 * * * *".into() }.next(now, now);
+        assert!(local(n).0 % 15 == 0 && n - now <= 15 * 60_000);
+        let n = When::Cron { expr: "0 17 * * 1-5".into() }.next(now, now);
+        let (mi, h, _, _, wd) = local(n);
+        assert!((mi, h) == (0, 17) && (1..=5).contains(&wd));
+        for bad in ["61 * * * *", "* * *", "* * * * 9", "a b c d e"] {
+            assert!(When::Cron { expr: bad.into() }.check().is_err(), "{bad}");
+        }
+        assert!(When::Weekly { days: vec![], at: "09:00".into() }.check().is_err());
+        assert!(When::Daily { at: "25:00".into() }.check().is_err());
+    }
+
+    #[test]
+    fn a_trigger_due_fires_once_and_one_long_past_is_missed() {
+        let cwd = std::env::temp_dir().join(format!("recursiond-test-trig-{}", std::process::id()));
+        let cwd = cwd.to_string_lossy().to_string();
+        let w = save(&cwd, None, "project", "nightly", "", vec![vec![spec("build")]], Some(30), None).unwrap();
+        assert_eq!(w.timeout_m, Some(30));
+        let w = set_trigger(&cwd, &w.id, Trigger { on: true, when: When::Hours { n: 1 }, chat: "c".into(), ..Default::default() }).unwrap();
+        let t = w.triggers[0].clone();
+        assert!(t.next > t.created);
+        assert!(due(&cwd, false, t.next - 1).0.is_empty());
+        let d = due(&cwd, false, t.next + 1000).0;
+        assert_eq!((d.len(), d[0].2), (1, false));
+        assert!(due(&cwd, false, t.next + 1000).0.is_empty(), "moved on to the next time");
+        let later = get(&cwd, &w.id).unwrap().triggers[0].next;
+        let d = due(&cwd, false, later + 3_600_000 * 5 + 1).0;
+        assert!(d[0].2, "due hours ago: missed");
+        // Saving the steps again keeps the triggers (they aren't the version).
+        let again = save(&cwd, Some(&w.id), "project", "nightly", "", vec![vec![spec("build")], vec![spec("test")]], Some(30), None).unwrap();
+        assert_eq!((again.version, again.triggers.len()), (2, 1));
+        fired(&cwd, &w.id, &t.id, Fired { at: 1, what: "ran".into(), why: String::new(), run: "r".into() });
+        assert_eq!(get(&cwd, &w.id).unwrap().triggers[0].fired.len(), 1);
+        remove_trigger(&cwd, &w.id, &t.id).unwrap();
+        assert!(get(&cwd, &w.id).unwrap().triggers.is_empty());
         let _ = std::fs::remove_dir_all(cwd);
     }
 }

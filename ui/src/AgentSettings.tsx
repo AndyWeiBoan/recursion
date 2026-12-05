@@ -12,6 +12,7 @@ import { Icon } from "./icons";
 import { PickTabs, layered, type Overrides } from "./PickList";
 import { PERM_MODES, type Member, type PermMode } from "./types";
 import { Modal, isRunning } from "./WorkspaceView";
+import { useRoles } from "./workflows";
 
 type Open = { panel: string; member: string };
 
@@ -81,6 +82,10 @@ function AgentForm({ panel, m, onDone }: { panel: string; m: Member; onDone: () 
   const [rulePicks, setRulePicks] = useState<Overrides>(m.rule_picks ?? {});
   const [guides, setGuides] = useState<Overrides>(m.guides ?? {});
   const [mcp, setMcp] = useState<Overrides>(m.mcp ?? {});
+  // Its roles in this chat (roles.rs): which steps it may be given, and what it may use.
+  const allRoles = useRoles(panel);
+  const [roles, setRoles] = useState<string[]>(m.roles ?? []);
+  const rolesChanged = JSON.stringify(roles) !== JSON.stringify(m.roles ?? []);
   // What its chat gives it: the project's, as the chat changed them.
   const chat = useWorkspace(panel)?.settings;
   const project = useProjectOf(panel);
@@ -101,7 +106,7 @@ function AgentForm({ panel, m, onDone }: { panel: string; m: Member; onDone: () 
   };
   const restarts = (model || null) !== (m.model ?? null) || (effort || null) !== (m.effort ?? null) || mode !== (m.mode ?? "edits");
   const same = (a: Overrides, b?: Overrides) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b ?? {}).sort());
-  const changed = restarts || alias.trim() !== m.alias || prompt.trim() !== (m.prompt ?? "") || !same(guides, m.guides) || !same(mcp, m.mcp) || !same(skills, m.skills) || !same(rulePicks, m.rule_picks);
+  const changed = rolesChanged || restarts || alias.trim() !== m.alias || prompt.trim() !== (m.prompt ?? "") || !same(guides, m.guides) || !same(mcp, m.mcp) || !same(skills, m.skills) || !same(rulePicks, m.rule_picks);
   const busy = isRunning(m) || m.status === "waiting_permission";
   const id = `agent-${m.id}`;
   return (
@@ -110,6 +115,7 @@ function AgentForm({ panel, m, onDone }: { panel: string; m: Member; onDone: () 
       onSubmit={(e) => {
         e.preventDefault();
         send({ t: "ws_agent_settings", panel, member: m.id, alias: alias.trim(), model: model || null, effort: effort || null, prompt: prompt.trim(), mode, guides, mcp, skills, rule_picks: rulePicks });
+        if (rolesChanged) send({ t: "ws_member_roles", panel, member: m.id, roles });
         onDone();
       }}
     >
@@ -190,6 +196,22 @@ function AgentForm({ panel, m, onDone }: { panel: string; m: Member; onDone: () 
               ))}
             </div>
             <span className={`field-hint${mode === "auto" ? " warn" : ""}`}>{PERM_MODES.find((p) => p.id === mode)?.hint}</span>
+          </div>
+          <div className="field">
+            <span className="field-label">{t("role.mine")}</span>
+            <div className="rl-mine">
+              {allRoles.map((r) => {
+                const on = roles.includes(r.id);
+                return (
+                  <button key={r.id} type="button" className={`rl-who${on ? " on" : ""}`} title={r.duty} onClick={() => setRoles(on ? roles.filter((x) => x !== r.id) : [...roles, r.id])}>
+                    {on && <Icon name="check" size={11} />}
+                    {r.name}
+                  </button>
+                );
+              })}
+              {!allRoles.length && <span className="dim">{t("role.mineNone")}</span>}
+            </div>
+            <span className="field-hint">{t("role.mineHint")}</span>
           </div>
           </>
         ) : (

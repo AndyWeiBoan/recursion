@@ -7,7 +7,11 @@ import type { Task } from "./types";
 export type Assign = "anyone" | { member: string } | { role: string };
 export type Rel = "any" | "same" | "other";
 export type Check = { kind: "cmd"; cmd: string; timeout_s?: number } | { kind: "file"; path: string };
-export type Spec = { text: string; goal?: string; how?: string; refs?: string; detach?: boolean; assign?: Assign; rel?: Rel; checks?: Check[]; retries?: number };
+export type Spec = { text: string; goal?: string; how?: string; refs?: string; detach?: boolean; assign?: Assign; rel?: Rel; checks?: Check[]; retries?: number; gate?: boolean; timeout_m?: number };
+/** When a trigger starts a run (local time): every day, some weekdays (0 Sunday), every n seconds, minutes or hours (`hours`: as first kept), or a cron. */
+export type When = { kind: "daily"; at: string } | { kind: "weekly"; days: number[]; at: string } | { kind: "every"; n: number; unit: "s" | "m" | "h" } | { kind: "hours"; n: number } | { kind: "cron"; expr: string };
+export type Fired = { at: number; what: "ran" | "missed" | "skipped" | "now"; why?: string; run?: string };
+export type Trigger = { id: string; on: boolean; when: When; chat: string; overlap?: boolean; next: number; fired?: Fired[]; created: number };
 export type Draft = { name: string; note: string; steps: Spec[][]; by: string; why: string; at: number; chat: string };
 export type Workflow = {
   id: string;
@@ -21,16 +25,40 @@ export type Workflow = {
   created: number;
   updated: number;
   scope: "project" | "shared";
+  /** Minutes a task may go without a sign of life before its agent is reminded (then it waits for the human). */
+  timeout_m?: number;
+  triggers?: Trigger[];
+};
+
+/** A role (roles.rs): who does a kind of step, and what an agent holding it may do. */
+export type Files = "agent" | "read_only" | "read_write";
+export type Perms = { read: boolean; materials: boolean; tasks: boolean; workflows: boolean; browser: boolean; manage: boolean; talk: boolean; off?: string[]; files: Files };
+export type Role = {
+  id: string;
+  name: string;
+  duty: string;
+  brief: string;
+  prefer: string;
+  pick: "quota" | "context" | "order";
+  perms: Perms;
+  log: { at: number; what: string[] }[];
+  created: number;
+  updated: number;
+  scope: "project" | "shared";
+  /** Its project's name, where a page lists every project's roles. */
+  where?: string;
 };
 
 const lists = new Map<string, Workflow[]>();
+const roleLists = new Map<string, Role[]>();
 const subs = new Set<() => void>();
 const changed = () => subs.forEach((f) => f());
 const watching = new Map<string, number>();
 
-export function onWorkflowEvent(m: { t: string; panel?: string; list?: Workflow[] }) {
+export function onWorkflowEvent(m: { t: string; panel?: string; list?: Workflow[]; roles?: Role[] }) {
   if (m.t === "workflows" && m.panel) {
     lists.set(m.panel, m.list ?? []);
+    roleLists.set(m.panel, m.roles ?? []);
     changed();
   } else if (m.t === "workflows_changed") {
     for (const p of watching.keys()) send({ t: "workflow_list", panel: p });
@@ -51,6 +79,16 @@ export function useWorkflows(panel: string): Workflow[] | undefined {
   return useSyncExternalStore(
     (f) => (subs.add(f), () => subs.delete(f)),
     () => lists.get(panel),
+  );
+}
+
+/** The roles a chat's project has (its own and shared ones); [] while they load. */
+const none: Role[] = [];
+export function useRoles(panel: string): Role[] {
+  useWorkflows(panel);
+  return useSyncExternalStore(
+    (f) => (subs.add(f), () => subs.delete(f)),
+    () => roleLists.get(panel) ?? none,
   );
 }
 

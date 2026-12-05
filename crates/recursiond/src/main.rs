@@ -14,6 +14,7 @@ mod library;
 mod i18n;
 mod knowledge;
 mod workflows;
+mod roles;
 mod mcp;
 mod model;
 mod pty;
@@ -35,7 +36,7 @@ use model::{Dir, PanelKind, State};
 use pty::{TermEvent, TermInfo, Terms};
 use workspace::AgentKind;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, Notify};
@@ -118,6 +119,8 @@ struct App {
     /// Welcome's questions by their request id → the chat each made: a question sent again
     /// (the line dropped before the answer came) goes to its chat instead of making another.
     home_asks: Mutex<HashMap<String, String>>,
+    /// The soonest a trigger comes due (ms; 0: look now, a trigger changed).
+    trig_soon: std::sync::atomic::AtomicU64,
 }
 
 /// An agent to add to a new chat (see `In::HomeChat`).
@@ -148,6 +151,8 @@ struct WorkflowEdit {
     #[serde(default)]
     note: String,
     steps: Vec<Vec<workflows::Spec>>,
+    #[serde(default)]
+    timeout_m: Option<u32>,
 }
 
 /// Messages from a UI client.
@@ -237,6 +242,11 @@ enum In {
     WsAttach { panel: String },
     WsAddAgent { panel: String, kind: AgentKind, alias: String, model: Option<String>, account: Option<String>, #[serde(default)] mode: workspace::PermMode },
     WsSetMode { panel: String, member: String, mode: workspace::PermMode },
+    /// The roles an agent holds in its chat (roles.rs ids).
+    WsMemberRoles { panel: String, member: String, roles: Vec<String> },
+    /// The human writes a role (new without an id), for this chat's project or every project.
+    RoleSave { panel: String, role: roles::Role, #[serde(default)] scope: String },
+    RoleDelete { panel: String, id: String },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
@@ -357,7 +367,16 @@ enum In {
     /// The workflows a chat's project can run (its own, then shared): answers `workflows`.
     WorkflowList { panel: String },
     /// The human saves a workflow (new without an id): a new version.
-    WorkflowSave { panel: String, #[serde(default)] id: Option<String>, #[serde(default)] scope: String, name: String, #[serde(default)] note: String, steps: Vec<Vec<workflows::Spec>> },
+    WorkflowSave { panel: String, #[serde(default)] id: Option<String>, #[serde(default)] scope: String, name: String, #[serde(default)] note: String, steps: Vec<Vec<workflows::Spec>>, #[serde(default)] timeout_m: Option<u32> },
+    /// A workflow's trigger added or changed (no id: new). Not a new version.
+    TriggerSet { panel: String, id: String, trigger: workflows::Trigger },
+    TriggerDelete { panel: String, id: String, trigger: String },
+    /// A trigger's run now, on or off: in its chat, as it would be.
+    TriggerRunNow { panel: String, id: String, trigger: String },
+    /// The human passes a gated task its agent finished, or sends it back (saying what to change).
+    PlanGate { panel: String, list: String, id: String, pass: bool, #[serde(default)] note: String },
+    /// A task of a running plan given to someone else.
+    PlanTaskAssign { panel: String, list: String, id: String, assign: workspace::Assign },
     /// The human publishes a draft, as it is or as they edited it.
     WorkflowPublish { panel: String, id: String, #[serde(default)] edited: Option<WorkflowEdit> },
     WorkflowDiscard { panel: String, id: String },
@@ -476,6 +495,65 @@ impl App {
         st.session_of_panel(panel).or_else(|| st.sessions.iter().find(|s| s.id == panel)).map(|s| s.cwd.clone()).ok_or_else(|| "This chat is no longer open.".to_string())
     }
 
+    /// Starts the runs of the triggers come due (checked every half minute). One due while
+    /// Recursion wasn't running is missed, not made up for; one whose last run is still going is
+    /// skipped (unless it may overlap), and so is every one while the switch for everything is off.
+    async fn trigger_loop(self: Arc<Self>) {
+        let mut looked = 0u64;
+        loop {
+            // Every second, but the folders are only read when one comes due (or every half minute).
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let soon = self.trig_soon.load(std::sync::atomic::Ordering::Relaxed);
+            let now = workspace::now_ms();
+            if now < soon && now - looked < 30_000 {
+                continue;
+            }
+            looked = now;
+            let (cwds, off): (Vec<(String, bool)>, bool) = {
+                let st = self.state.lock().unwrap();
+                let mut seen = HashSet::new();
+                (st.sessions.iter().filter(|s| seen.insert(s.cwd.clone())).map(|s| (s.cwd.clone(), s.home)).collect(), st.auto_off)
+            };
+            let mut any = false;
+            let mut shared_done = false;
+            let mut soonest = u64::MAX;
+            for (cwd, home) in cwds {
+                let (mut due, next) = workflows::due(&cwd, false, now);
+                soonest = soonest.min(next);
+                if !shared_done {
+                    shared_done = true;
+                    let (more, next) = workflows::due(&cwd, true, now);
+                    due.extend(more);
+                    soonest = soonest.min(next);
+                }
+                let _ = home;
+                for (w, t, missed) in due {
+                    any = true;
+                    let fired = |what: &str, why: String, run: String| workflows::fired(&cwd, &w.id, &t.id, workflows::Fired { at: now, what: what.into(), why, run });
+                    if missed {
+                        fired("missed", String::new(), String::new());
+                    } else if off {
+                        fired("skipped", i18n::t("trig.skip.off"), String::new());
+                    } else if self.cwd_of(&t.chat).is_err() {
+                        fired("skipped", i18n::t("trig.skip.chat"), String::new());
+                    } else if !t.overlap && self.hub.running_of(&t.chat, &w.id) {
+                        fired("skipped", i18n::t("trig.skip.running"), String::new());
+                    } else {
+                        match self.hub.workflow_run(&t.chat, &w, None, &workflows::when_words(&t.when)) {
+                            Ok(plan) => fired("ran", String::new(), plan),
+                            Err(e) => fired("skipped", e, String::new()),
+                        }
+                    }
+                }
+            }
+            // A trigger set meanwhile (0) is looked at next time anyway.
+            let _ = self.trig_soon.compare_exchange(soon, soonest, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
+            if any {
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+            }
+        }
+    }
+
     fn auto_overview(&self) -> String {
         let (sessions, off): (Vec<(String, String, String, bool, Vec<String>)>, bool) = {
             let st = self.state.lock().unwrap();
@@ -488,19 +566,22 @@ impl App {
             .iter()
             .map(|(id, name, cwd, home, chats)| {
                 // Whole workflows (the 任務 page shows their steps and edits them); the shared ones once, under Home.
+                let rls: Vec<serde_json::Value> = roles::list(cwd).into_iter().filter(|r| !(r.scope == "shared" && !home)).map(|r| { let mut v = serde_json::to_value(&r).unwrap_or_default(); v["scope"] = r.scope.clone().into(); v }).collect();
                 let wfs: Vec<serde_json::Value> = workflows::list(cwd).into_iter().filter(|w| !(w.scope == "shared" && !home)).map(|w| { let mut v = serde_json::to_value(&w).unwrap_or_default(); v["scope"] = w.scope.clone().into(); v }).collect();
                 let name_of = |c: &String| titles.get(c).cloned().filter(|t| !t.is_empty()).unwrap_or_else(|| self.hub.chat_name(c));
                 let mine: Vec<serde_json::Value> = plans.iter().filter(|(p, _)| chats.contains(p)).map(|(p, l)| serde_json::json!({ "panel": p, "chat": name_of(p), "plan": l })).collect();
                 let named: Vec<serde_json::Value> = chats.iter().map(|c| serde_json::json!({ "id": c, "name": name_of(c), "members": self.hub.members_of(c) })).collect();
-                serde_json::json!({ "id": id, "name": name, "home": home, "cwd": cwd, "chats": chats, "named": named, "workflows": wfs, "plans": mine })
+                serde_json::json!({ "id": id, "name": name, "home": home, "cwd": cwd, "chats": chats, "named": named, "workflows": wfs, "roles": rls, "plans": mine })
             })
             .collect();
         serde_json::json!({ "t": "auto_overview", "off": off, "projects": projects }).to_string()
     }
 
     fn workflows_reply(&self, panel: &str) -> Result<String, String> {
-        let list = workflows::list(&self.cwd_of(panel)?);
-        Ok(serde_json::json!({ "t": "workflows", "panel": panel, "list": list.iter().map(|w| { let mut v = serde_json::to_value(w).unwrap_or_default(); v["scope"] = w.scope.clone().into(); v }).collect::<Vec<_>>() }).to_string())
+        let cwd = self.cwd_of(panel)?;
+        let list = workflows::list(&cwd);
+        let rls: Vec<serde_json::Value> = roles::list(&cwd).into_iter().map(|r| { let mut v = serde_json::to_value(&r).unwrap_or_default(); v["scope"] = r.scope.clone().into(); v }).collect();
+        Ok(serde_json::json!({ "t": "workflows", "panel": panel, "list": list.iter().map(|w| { let mut v = serde_json::to_value(w).unwrap_or_default(); v["scope"] = w.scope.clone().into(); v }).collect::<Vec<_>>(), "roles": rls }).to_string())
     }
 
     /// The workflow tools, for agent `member` (`alias`) in `panel`: list and read the workflows the
@@ -509,6 +590,8 @@ impl App {
         let cwd = self.cwd_of(panel)?;
         let members = self.hub.members_of(panel);
         let names = |id: &str| members.iter().find(|m| m.id == id).map(|m| m.alias.clone()).unwrap_or_else(|| "agent".into());
+        let all_roles = roles::list(&cwd);
+        let role_name = |id: &str| all_roles.iter().find(|r| r.id == id).map(|r| r.name.clone()).unwrap_or_else(|| id.to_string());
         match name {
             "workflow_list" => {
                 let list = workflows::list(&cwd);
@@ -520,7 +603,7 @@ impl App {
             }
             "workflow_read" => {
                 let w = workflows::find(&cwd, args["workflow"].as_str().unwrap_or("")).ok_or_else(|| "No such workflow: see workflow_list.".to_string())?;
-                Ok(workflows::for_agent(&w, &names))
+                Ok(workflows::for_agent(&w, &names, &role_name))
             }
             "workflow_write" => {
                 let why = args["why"].as_str().unwrap_or("").trim().to_string();
@@ -531,6 +614,8 @@ impl App {
                     let who = v["who"].as_str().unwrap_or("anyone").trim().trim_start_matches('@');
                     let assign = if who.is_empty() || who.eq_ignore_ascii_case("anyone") {
                         workspace::Assign::Anyone
+                    } else if let Some(r) = who.strip_prefix("role:") {
+                        workspace::Assign::Role(all_roles.iter().find(|x| x.id == r.trim() || x.name.eq_ignore_ascii_case(r.trim())).map(|x| x.id.clone()).ok_or_else(|| format!("No role {} in this project: the human writes roles in 任務 › 角色.", r.trim()))?)
                     } else {
                         workspace::Assign::Member(members.iter().find(|m| m.alias.eq_ignore_ascii_case(who)).map(|m| m.id.clone()).ok_or_else(|| format!("No member @{who} in this chat."))?)
                     };
@@ -544,7 +629,7 @@ impl App {
                         Some(("file", x)) => Some(workflows::Check::File { path: x.trim().to_string() }),
                         _ => None,
                     }).collect()).unwrap_or_default();
-                    Ok(workflows::Spec { text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None })
+                    Ok(workflows::Spec { text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None, gate: v["human_passes"].as_bool().unwrap_or(false), timeout_m: None })
                 };
                 let steps = args["steps"].as_array().ok_or("Give `steps`: each a task, or a list of tasks to run alongside.")?.iter().map(|s| match s.as_array() { Some(a) => a.iter().map(spec).collect::<Result<Vec<_>, _>>(), None => spec(s).map(|t| vec![t]) }).collect::<Result<Vec<_>, _>>()?;
                 let w = workflows::draft(&cwd, args["workflow"].as_str(), args["name"].as_str().unwrap_or(""), args["note"].as_str().unwrap_or(""), steps, alias, &why, panel)?;
@@ -1573,6 +1658,21 @@ impl App {
                 self.hub.set_mode(&panel, &member, mode).await?;
                 changed = false;
             }
+            WsMemberRoles { panel, member, roles } => {
+                self.hub.set_roles(&panel, &member, roles)?;
+                changed = false;
+            }
+            RoleSave { panel, role, scope } => {
+                let r = roles::save(&self.cwd_of(&panel)?, role, &scope)?;
+                reply = Some(serde_json::json!({ "t": "role_saved", "panel": panel, "id": r.id }).to_string());
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            RoleDelete { panel, id } => {
+                roles::remove(&self.cwd_of(&panel)?, &id)?;
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
             WsAgentSettings { panel, member, alias, model, effort, prompt, mode, guides, mcp, skills, rule_picks } => {
                 self.hub.agent_settings(&panel, &member, &alias, model, effort, prompt, mode, workspace::Uses { guides, mcp, skills, rule_picks }).await?;
                 changed = false;
@@ -1754,16 +1854,16 @@ impl App {
                 reply = Some(self.workflows_reply(&panel)?);
                 changed = false;
             }
-            WorkflowSave { panel, id, scope, name, note, steps } => {
+            WorkflowSave { panel, id, scope, name, note, steps, timeout_m } => {
                 let cwd = self.cwd_of(&panel)?;
-                let w = workflows::save(&cwd, id.as_deref(), &scope, &name, &note, steps, Some(&panel))?;
+                let w = workflows::save(&cwd, id.as_deref(), &scope, &name, &note, steps, timeout_m, Some(&panel))?;
                 agents::allow_workflow_checks(&w.id, &workflows::commands(&w))?;
                 reply = Some(serde_json::json!({ "t": "workflow_saved", "panel": panel, "id": w.id, "version": w.version }).to_string());
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                 changed = false;
             }
             WorkflowPublish { panel, id, edited } => {
-                let w = workflows::publish(&self.cwd_of(&panel)?, &id, edited.map(|e| (e.name, e.note, e.steps)))?;
+                let w = workflows::publish(&self.cwd_of(&panel)?, &id, edited.map(|e| (e.name, e.note, e.steps, e.timeout_m)))?;
                 agents::allow_workflow_checks(&w.id, &workflows::commands(&w))?;
                 reply = Some(serde_json::json!({ "t": "workflow_saved", "panel": panel, "id": w.id, "version": w.version }).to_string());
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
@@ -1786,8 +1886,41 @@ impl App {
             }
             WorkflowRun { panel, id, card } => {
                 let w = workflows::get(&self.cwd_of(&panel)?, &id).ok_or_else(|| i18n::t("wf.err.gone"))?;
-                let plan = self.hub.workflow_run(&panel, &w, card)?;
+                let plan = self.hub.workflow_run(&panel, &w, card, "")?;
                 reply = Some(serde_json::json!({ "t": "workflow_started", "panel": panel, "plan": plan }).to_string());
+                changed = false;
+            }
+            TriggerSet { panel, id, trigger } => {
+                if self.cwd_of(&trigger.chat).is_err() {
+                    return Err(i18n::t("trig.err.chat"));
+                }
+                workflows::set_trigger(&self.cwd_of(&panel)?, &id, trigger)?;
+                self.trig_soon.store(0, std::sync::atomic::Ordering::Relaxed);
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            TriggerDelete { panel, id, trigger } => {
+                workflows::remove_trigger(&self.cwd_of(&panel)?, &id, &trigger)?;
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            TriggerRunNow { panel, id, trigger } => {
+                let cwd = self.cwd_of(&panel)?;
+                let w = workflows::get(&cwd, &id).ok_or_else(|| i18n::t("wf.err.gone"))?;
+                let t = w.triggers.iter().find(|t| t.id == trigger).cloned().ok_or_else(|| i18n::t("wf.err.gone"))?;
+                self.cwd_of(&t.chat).map_err(|_| i18n::t("trig.err.chat"))?;
+                let plan = self.hub.workflow_run(&t.chat, &w, None, &i18n::t("trig.now"))?;
+                workflows::fired(&cwd, &id, &trigger, workflows::Fired { at: workspace::now_ms(), what: "now".into(), why: String::new(), run: plan.clone() });
+                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                reply = Some(serde_json::json!({ "t": "workflow_started", "panel": t.chat, "plan": plan }).to_string());
+                changed = false;
+            }
+            PlanGate { panel, list, id, pass, note } => {
+                self.hub.plan_gate(&panel, &list, &id, pass, &note)?;
+                changed = false;
+            }
+            PlanTaskAssign { panel, list, id, assign } => {
+                self.hub.plan_task_assign(&panel, &list, &id, assign)?;
                 changed = false;
             }
             TodoMove { panel, list, id, index } => {
@@ -2012,6 +2145,7 @@ async fn main() -> anyhow::Result<()> {
         started: workspace::now_ms(),
         usage_polled: Default::default(),
         home_asks: Default::default(),
+        trig_soon: Default::default(),
     });
     // Who is logged in where (emails, plans), without holding up the start.
     {
@@ -2040,6 +2174,8 @@ async fn main() -> anyhow::Result<()> {
     // Plans running by themselves: their tasks handed out as they may start (agents/auto.rs).
     app.hub.set_auto_off(app.state.lock().unwrap().auto_off);
     tokio::spawn(app.hub.clone().auto_loop());
+    // Workflows' triggers: each minute, the ones come due start a run in their chat.
+    tokio::spawn(app.clone().trigger_loop());
     // Debounced transcript saver.
     {
         let hub = app.hub.clone();

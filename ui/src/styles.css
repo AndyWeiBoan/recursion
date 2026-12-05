@@ -2331,6 +2331,12 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .wf-taskline { display: flex; align-items: center; gap: 6px; padding: 6px 10px; }
 .wf-taskline input { flex: 1; min-width: 0; font-size: 13px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); }
 .wf-taskline select, .wf-foot select { font-size: 12px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); }
+/* 誰做: drawn like the name box beside it, not the system's grey button. */
+.wf-taskline input { height: 28px; }
+.wf-taskline select { flex: none; width: 150px; height: 28px; padding: 0 24px 0 9px; text-overflow: ellipsis; -webkit-appearance: none; appearance: none; color: var(--fg-2); background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 8px center; cursor: pointer; }
+.wf-taskline select:hover { border-color: var(--line-strong); color: var(--fg); }
+.wf-taskline select:focus-visible { outline: none; border-color: var(--or); }
+.wf-taskline select option, .wf-taskline select optgroup { background: var(--menu); color: var(--fg); }
 .wf-detail { display: flex; flex-direction: column; gap: 8px; padding: 2px 10px 10px 10px; font-size: 12.5px; }
 .wf-detail label { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: start; color: var(--dim); }
 .wf-detail label.wf-inline { display: flex; align-items: center; gap: 6px; color: var(--fg); }
@@ -2568,4 +2574,153 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-specmore { grid-column: 2 / -1; padding: 2px 0 4px; font-size: 12.5px; color: var(--fg-2); }
 .tk-specmore p { margin: 2px 0; white-space: pre-wrap; }
 .tk-specmore b { color: var(--dim); font-weight: 600; margin-right: 6px; }
+
+.tk-btn.danger { color: var(--err); }
+.tk-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* 誰做's own list (Workflows.tsx WhoPicker): a filter, then members and roles by where they are. */
+.wf-who { flex: none; display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; width: 150px; height: 28px; padding: 0 8px 0 9px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; color: var(--fg-2); }
+.wf-who > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-who svg { flex: none; color: var(--dim); }
+.wf-who:hover, .wf-who[aria-expanded="true"] { border-color: var(--line-strong); color: var(--fg); }
+.wf-who-pop { position: fixed; z-index: 1000; width: 290px; padding: 6px; background: var(--menu); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); }
+.wf-who-pop > input { width: 100%; height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--sunken); color: var(--fg); font-size: 12.5px; }
+.wf-who-pop > input:focus { outline: none; border-color: var(--or); }
+.wf-who-list { max-height: 260px; overflow: auto; margin-top: 4px; }
+.wf-who-head { padding: 7px 8px 3px; font-size: 11px; color: var(--dim); }
+.wf-who-list button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 3px 8px; border-radius: 6px; text-align: left; font-size: 12.5px; color: var(--fg); }
+.wf-who-list button .dim { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.wf-who-list button svg { margin-left: auto; color: var(--or); flex: none; }
+.wf-who-list button.hi { background: var(--hover); }
+.wf-who-list button.on { font-weight: 600; }
+.wf-who-list p { margin: 6px 8px; font-size: 12px; }
 .tk-waitbtn { height: 22px; padding: 0 8px; font-size: 11.5px; }
+
+/* 任務 › 角色 (Roles.tsx): a table; a role's card has its own head, what it is on the left and who
+   uses it on the right (higgs's mock, 角色頁 Mock). */
+.tk-role .tk-thead, .tk-role .tk-tr { grid-template-columns: 200px minmax(0, 1fr) 170px 110px 28px; }
+.tk-chat .tk-role .tk-thead, .tk-chat .tk-role .tk-tr { grid-template-columns: minmax(0, 1fr) 90px 28px; }
+.tk-role .tk-item.picked .tk-tr { display: none; }
+.tk-role .tk-name { gap: 8px; min-width: 0; }
+.tk-role .tk-tr .tk-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-faces { display: flex; align-items: center; }
+.rl-faces > span + span { margin-left: -5px; }
+.rl-faces .dim { margin-left: 4px !important; font-size: 11px; }
+.rl-fs { font-family: var(--mono, ui-monospace, monospace); font-size: 11px; color: var(--dim); }
+.rl-fs.ro { color: var(--warn); }
+.rl-chev { text-align: right; }
+.rl-warn { color: var(--warn); font-size: 12px; margin: 0; }
+.rl-card { background: var(--menu); border: 1px solid var(--line-strong); border-radius: 10px; }
+.tk-item.picked .rl-card { border-top: 1px solid var(--line-strong); }
+.rl-ch { display: flex; align-items: center; gap: 10px; padding: 12px 16px 10px; border-bottom: 1px solid var(--line); flex: none; }
+.rl-title { font-family: inherit; font-size: 16px; font-weight: 600; background: transparent; border: 0; border-bottom: 1px solid transparent; color: var(--fg); padding: 1px 0; width: 220px; outline: none; }
+.rl-title:focus { border-bottom-color: var(--line-bright); }
+.rl-scope { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border: 1px solid var(--line); border-radius: 99px; font-size: 12px; color: var(--dim); }
+.rl-scope:hover { color: var(--fg); border-color: var(--line-strong); }
+.rl-cb { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 280px; }
+.rl-main { padding: 14px 18px 18px; border-right: 1px solid var(--line); overflow: auto; min-width: 0; }
+.rl-aside { padding: 14px 16px; background: var(--sunken); overflow: auto; }
+.rl-sec { margin-bottom: 18px; }
+.rl-sec:last-child { margin-bottom: 0; }
+.rl-lab { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; font-size: 12px; color: var(--dim); }
+.rl-hint { margin-left: auto; font-size: 11px; color: var(--dim-2); }
+.rl-small { font-size: 12px; margin: 0; }
+.rl-in { width: 100%; background: var(--side); border: 1px solid var(--line); border-radius: 6px; color: var(--fg); font: inherit; font-size: 13px; line-height: 1.55; padding: 5px 10px; outline: none; }
+textarea.rl-in { resize: vertical; min-height: 64px; }
+.rl-in:focus { border-color: var(--line-bright); }
+.rl-plist { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.rl-plist > div + div { border-top: 1px solid var(--line); }
+.rl-prow { display: grid; grid-template-columns: 16px 92px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 12px; cursor: pointer; }
+.rl-prow:hover { background: var(--hover); }
+.rl-prow:focus-visible { outline: 1px solid var(--line-bright); outline-offset: -1px; }
+.rl-ck { width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--line-bright); display: grid; place-items: center; color: #fff; }
+.rl-prow.on .rl-ck { background: var(--blue); border-color: var(--blue); }
+.rl-pn { color: var(--dim); font-size: 13px; }
+.rl-prow.on .rl-pn { color: var(--fg-2); }
+.rl-pd { color: var(--dim-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rl-more { font-family: var(--mono, ui-monospace, monospace); font-size: 11px; color: var(--dim-2); padding: 0 2px; }
+.rl-more:hover { color: var(--fg); }
+.rl-sub { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 12px 10px 38px; }
+.rl-tool { font-family: var(--mono, ui-monospace, monospace); font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; color: var(--fg-2); }
+.rl-tool.off { color: var(--faint); text-decoration: line-through; }
+.rl-tool:disabled { cursor: default; }
+.rl-later { padding: 7px 12px; font-size: 12px; color: var(--dim-2); background: var(--sunken); }
+.rl-seg button { padding: 2px 12px; font-size: 12.5px; }
+.rl-fdesc { margin: 6px 0 0; font-size: 12px; color: var(--dim); }
+.rl-fwarn { margin: 4px 0 0; font-size: 12px; color: var(--warn); }
+.rl-picks { display: flex; gap: 16px; flex-wrap: wrap; }
+.rl-picks label { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg-2); }
+.rl-select { height: 26px; padding: 0 22px 0 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 12.5px; color: var(--fg-2); -webkit-appearance: none; appearance: none; background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 7px center; cursor: pointer; }
+.rl-select:hover { border-color: var(--line-strong); }
+.rl-select option { background: var(--menu); color: var(--fg); }
+.rl-wrow { display: flex; align-items: center; gap: 8px; padding: 3px 4px; border-radius: 5px; font-size: 13px; }
+.rl-wrow:hover { background: var(--hover); }
+.rl-wrow small { font-family: var(--mono, ui-monospace, monospace); font-size: 11px; color: var(--dim-2); }
+.rl-x { margin-left: auto; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; color: var(--dim-2); visibility: hidden; }
+.rl-wrow:hover .rl-x, .rl-x:focus-visible { visibility: visible; }
+.rl-x:hover { color: var(--fg); background: var(--sel); }
+.rl-add { margin-top: 2px; padding: 3px 4px; font-size: 12px; color: var(--blue); }
+.rl-picker { margin-top: 6px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--menu); }
+.rl-plist2 { max-height: 220px; overflow: auto; margin-top: 4px; }
+.rl-pname { padding: 5px 4px 2px; font-size: 11px; color: var(--dim-2); }
+.rl-prow2 { display: flex; align-items: center; gap: 7px; padding: 3px 4px; border-radius: 5px; font-size: 12.5px; cursor: pointer; }
+.rl-prow2:hover { background: var(--hover); }
+.rl-used { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 3px 4px; border-radius: 5px; font-size: 13px; color: var(--fg-2); text-align: left; }
+.rl-used:hover { background: var(--hover); }
+.rl-used small { color: var(--dim-2); font-size: 11.5px; flex: none; }
+.rl-log { font-size: 12px; color: var(--dim); }
+.rl-log > div { display: flex; gap: 8px; padding: 2px 0; }
+.rl-log time { flex: 0 0 82px; font-family: var(--mono, ui-monospace, monospace); font-size: 11px; color: var(--dim-2); }
+.rl-cf { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); flex: none; }
+.rl-del { padding: 3px 10px; border-radius: 6px; font-size: 12.5px; color: var(--err); }
+.rl-del:hover { background: color-mix(in srgb, var(--err) 12%, transparent); }
+.rl-dirty { font-size: 12px; color: var(--warn); }
+.rl-cf .tk-btn.pri { background: var(--blue); border-color: var(--blue); color: #fff; }
+.tk-btn:disabled { opacity: 0.45; cursor: default; }
+@media (max-width: 760px) { .rl-cb { grid-template-columns: 1fr; } .rl-main { border-right: 0; border-bottom: 1px solid var(--line); } }
+
+/* Triggers, gates, time limits, reassigning (a workflow's 觸發 tab, a step's 🔒, a run's 改派). */
+.wf-gate { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 6px; color: var(--dim-2); }
+.wf-gate:hover { border-color: var(--line-strong); color: var(--fg-2); }
+.wf-gate.on { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.wf-node.gate { border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.wf-node.gate svg { color: var(--warn); vertical-align: -1px; }
+.wf-rules { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; color: var(--fg-2); }
+.wf-rules select, .wf-detail select { font-size: 12px; height: 26px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--side); color: var(--fg); }
+.wf-who.wf-who-face { width: auto; gap: 4px; height: 24px; padding: 0 8px; color: var(--dim); border-color: transparent; }
+.wf-who.wf-who-face:hover { color: var(--fg); border-color: var(--line-strong); }
+.tk-reassign { display: none; }
+.tk-spec:hover .tk-reassign, .tk-rt:hover .tk-reassign, .tk-reassign:has([aria-expanded="true"]) { display: inline-flex; }
+.tk-gate { display: inline-flex; gap: 6px; }
+.tk-backbox { display: flex; flex-direction: column; gap: 8px; padding: 8px; width: 280px; }
+.tk-backbox textarea { width: 100%; resize: vertical; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 12.5px; }
+.tk-backrow { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+.tk-backrow .dim { flex: 1; }
+.tk-askres { margin: 4px 0 2px; color: var(--fg-2); max-height: 4.8em; overflow: hidden; }
+.tk-trg { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.tk-trg-h, .tk-trg-r { display: grid; grid-template-columns: 40px minmax(0, 1.3fr) minmax(0, 1.2fr) 110px 100px 150px; gap: 10px; align-items: center; padding: 0 12px; }
+.tk-trg-h { height: 28px; font-size: 11.5px; color: var(--dim-2); border-bottom: 1px solid var(--line); }
+.tk-trg-r { min-height: 42px; border-bottom: 1px solid var(--line); }
+.tk-trg-r:last-child { border-bottom: 0; }
+.tk-trg-r.off > :not(:first-child):not(.tk-acts) { opacity: .5; }
+.tk-trg-what { display: flex; flex-direction: column; min-width: 0; }
+.tk-trg-what b { font-weight: 500; }
+.tk-trg-what small { color: var(--dim-2); font-size: 11px; }
+.tk-trg-r .ok { color: var(--ok); }
+.tk-trg-r .warn { color: var(--warn); }
+.tk-trg-add { margin-top: 10px; }
+.tk-trform { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--sunken); display: flex; flex-direction: column; gap: 10px; }
+.tk-trf { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: center; font-size: 12.5px; }
+.tk-trf > span:first-child { color: var(--dim); }
+.tk-trf input, .tk-trf select { height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--side); color: var(--fg); font: inherit; font-size: 12.5px; justify-self: start; }
+.tk-trf .tk-num-in { width: 72px; }
+.tk-every { display: inline-flex; gap: 6px; }
+.tk-trf > .tk-seg, .tk-trf > .tk-days { justify-self: start; }
+.tk-days { display: inline-flex; gap: 4px; }
+.tk-days button { width: 28px; height: 26px; border: 1px solid var(--line); border-radius: 6px; color: var(--dim); }
+.tk-days button.on { border-color: var(--or); color: var(--fg); background: color-mix(in srgb, var(--or) 16%, transparent); }
+.tk-trfoot { display: flex; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; }
+@media (max-width: 720px) {
+  .tk-trg-h, .tk-trg-r { grid-template-columns: 40px minmax(0, 1fr) 150px; }
+  .tk-trg-h > :nth-child(3), .tk-trg-h > :nth-child(4), .tk-trg-h > :nth-child(5), .tk-trg-r > :nth-child(3), .tk-trg-r > :nth-child(4), .tk-trg-r > :nth-child(5) { display: none; }
+}
