@@ -101,7 +101,14 @@ export function TasksPage() {
     })),
   );
   // A project's roles may be held in its chats; shared ones, in any project's.
-  const roles: RoleAt[] = o.projects.flatMap((p) => (p.roles ?? []).map((r) => ({ r, panel: p.chats[0] ?? p.id, project: p.home ? tr("wf.shared") : p.name, chats: p.home ? o.projects.flatMap((q) => q.named) : p.named })));
+  // The workflows naming a role, and at which steps (their draft's, if one waits).
+  const usedIn = (id: string) =>
+    wfs.flatMap(({ w }) => {
+      const steps = w.draft?.steps ?? w.steps;
+      const at = steps.flatMap((s, i) => s.map((t, k) => (typeof t.assign === "object" && "role" in t.assign && t.assign.role === id ? (s.length > 1 ? `${i + 1}.${k + 1}` : `${i + 1}`) : null))).filter((x): x is string => !!x);
+      return at.length ? [{ id: w.id, name: w.name, steps: at }] : [];
+    });
+  const roles: RoleAt[] = o.projects.flatMap((p) => (p.roles ?? []).map((r) => ({ r, panel: p.chats[0] ?? p.id, project: p.home ? tr("wf.shared") : p.name, chats: p.home ? o.projects.flatMap((q) => q.named) : p.named, usedIn: usedIn(r.id) })));
   const todos = plans.filter((x) => !x.plan.from);
   const home = o.projects.find((p) => p.home);
   const places = [...o.projects].sort((a, b) => Number(b.home) - Number(a.home)).map((p) => ({ panel: p.chats[0] ?? p.id, label: p.home ? tr("au.homeShared") : p.name, shared: p.home }));
@@ -294,7 +301,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
             )}
             {shownRoles.map((x) => (
               <Row key={x.r.id} id={x.r.id} open={open} setOpen={setOpen} cols="role">
-                <RoleCard key={x.r.updated} x={x} home={!!home} onClose={close} />
+                <RoleCard key={x.r.updated} x={x} home={!!home} onClose={close} onOpenWorkflow={(id) => (close(), setTab("wf"), setOpen(id))} />
               </Row>
             ))}
           </Table>

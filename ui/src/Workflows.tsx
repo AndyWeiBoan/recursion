@@ -168,23 +168,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                     <div key={ti} className={`wf-task${isOpen ? " open" : ""}`}>
                       <div className="wf-taskline">
                         <input value={t.text} placeholder={tr("wf.taskPh")} onChange={(e) => set(si, ti, { text: e.target.value })} />
-                        <select value={whoValue(t)} onChange={(e) => set(si, ti, { assign: whoAssign(e.target.value) })} title={tr("wf.who")}>
-                          <option value="">{tr("auto.anyone")}</option>
-                          {members.length > 0 && (
-                            <optgroup label={tr("role.members")}>
-                              {members.map((m) => (
-                                <option key={m.id} value={"m:" + m.id}>@{m.alias}</option>
-                              ))}
-                            </optgroup>
-                          )}
-                          <optgroup label={tr("role.title")}>
-                            {roles.map((r) => (
-                              <option key={r.id} value={"r:" + r.id}>{r.where ? `${r.name} · ${r.where}` : r.name}</option>
-                            ))}
-                            {!roles.length && <option disabled value="-">{tr("role.noneYet")}</option>}
-                            {typeof t.assign === "object" && "role" in t.assign && !roles.some((r) => r.id === (t.assign as { role: string }).role) && <option value={"r:" + t.assign.role}>{tr("role.gone")}</option>}
-                          </optgroup>
-                        </select>
+                        <WhoPicker value={whoValue(t)} onPick={(v) => set(si, ti, { assign: whoAssign(v) })} members={members} roles={roles} />
                         <button className="link-btn" onClick={() => setOpen(isOpen ? null : key)} aria-expanded={isOpen}>
                           {tr("wf.more")}
                         </button>
@@ -331,6 +315,82 @@ function FitBox({ children }: { children: React.ReactNode }) {
         {children}
       </div>
     </div>
+  );
+}
+
+/** 誰做, picked from a list that stays usable however many members and roles there are: a filter
+ *  on top, members, then roles by where they are (shared ones first), each with its duty. */
+function WhoPicker({ value, onPick, members, roles }: { value: string; onPick: (v: string) => void; members: Member[]; roles: Role[] }) {
+  const btn = useRef<HTMLButtonElement>(null);
+  const [at, setAt] = useState<{ left: number; top: number; up: boolean } | null>(null);
+  const [q, setQ] = useState("");
+  const [hi, setHi] = useState(0);
+  const role = value.startsWith("r:") ? roles.find((r) => r.id === value.slice(2)) : undefined;
+  const label = !value ? tr("auto.anyone") : value.startsWith("m:") ? `@${members.find((m) => m.id === value.slice(2))?.alias ?? "?"}` : role ? tr("role.as", { name: role.name }) : tr("role.gone");
+  const words = q.trim().toLowerCase();
+  const hit = (...xs: (string | undefined)[]) => !words || xs.some((x) => x?.toLowerCase().includes(words));
+  type Opt = { v: string; text: string; sub?: string; head?: string };
+  const opts: Opt[] = [];
+  if (hit(tr("auto.anyone"))) opts.push({ v: "", text: tr("auto.anyone") });
+  members.filter((m) => hit(m.alias)).forEach((m, i) => opts.push({ v: "m:" + m.id, text: "@" + m.alias, head: i === 0 ? tr("role.members") : undefined }));
+  const places = [...new Set(roles.map((r) => r.where ?? ""))].sort((a, b) => (a ? 1 : 0) - (b ? 1 : 0) || a.localeCompare(b));
+  for (const p of places)
+    roles
+      .filter((r) => (r.where ?? "") === p && hit(r.name, r.duty, r.where))
+      .forEach((r, i) => opts.push({ v: "r:" + r.id, text: r.name, sub: r.duty, head: i === 0 ? (p ? `${tr("role.title")} · ${p}` : `${tr("role.title")} · ${tr("role.scope.shared")}`) : undefined }));
+  const open = () => {
+    const r = btn.current!.getBoundingClientRect();
+    const up = r.bottom + 320 > window.innerHeight && r.top > 320;
+    setQ("");
+    setHi(Math.max(0, opts.findIndex((o) => o.v === value)));
+    setAt({ left: Math.min(r.left, window.innerWidth - 300), top: up ? r.top - 4 : r.bottom + 4, up });
+  };
+  const pick = (v: string) => (onPick(v), setAt(null), btn.current?.focus());
+  useEffect(() => {
+    if (!at) return;
+    const away = (e: PointerEvent) => !(e.target as HTMLElement).closest(".wf-who-pop, .wf-who") && setAt(null);
+    window.addEventListener("pointerdown", away, true);
+    return () => window.removeEventListener("pointerdown", away, true);
+  }, [at]);
+  return (
+    <>
+      <button ref={btn} type="button" className="wf-who" onClick={() => (at ? setAt(null) : open())} title={role?.duty || tr("wf.who")} aria-haspopup="listbox" aria-expanded={!!at}>
+        <span>{label}</span>
+        <Icon name="dropdown" size={11} />
+      </button>
+      {at &&
+        createPortal(
+          <div className="wf-who-pop" style={{ left: at.left, ...(at.up ? { bottom: window.innerHeight - at.top } : { top: at.top }) }} role="listbox">
+            <input
+              autoFocus
+              value={q}
+              placeholder={tr("role.findWho")}
+              onChange={(e) => (setQ(e.target.value), setHi(0))}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") (e.stopPropagation(), setAt(null), btn.current?.focus());
+                else if (e.key === "ArrowDown") (e.preventDefault(), setHi((h) => Math.min(opts.length - 1, h + 1)));
+                else if (e.key === "ArrowUp") (e.preventDefault(), setHi((h) => Math.max(0, h - 1)));
+                else if (e.key === "Enter" && opts[hi]) (e.preventDefault(), pick(opts[hi].v));
+              }}
+            />
+            <div className="wf-who-list">
+              {opts.map((o, i) => (
+                <div key={o.v || "anyone"}>
+                  {o.head && <div className="wf-who-head">{o.head}</div>}
+                  <button type="button" role="option" aria-selected={o.v === value} className={`${o.v === value ? "on" : ""}${i === hi ? " hi" : ""}`} onMouseEnter={() => setHi(i)} onClick={() => pick(o.v)}>
+                    <span>{o.text}</span>
+                    {o.sub && <span className="dim">{o.sub}</span>}
+                    {o.v === value && <Icon name="check" size={12} />}
+                  </button>
+                </div>
+              ))}
+              {!opts.length && <p className="dim">{tr("todo.searchNone")}</p>}
+              {!roles.length && !words && <p className="dim">{tr("role.noneYet")}</p>}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 

@@ -10,7 +10,7 @@ import type { Files, Perms, Role } from "./workflows";
 
 type Chat = { id: string; name: string; members: Member[] };
 /** A role as the page shows it: the chat to save it from, and the chats it may be held in. */
-export type RoleAt = { r: Role; panel: string; project: string; chats: Chat[] };
+export type RoleAt = { r: Role; panel: string; project: string; chats: Chat[]; usedIn?: { id: string; name: string; steps: string[] }[] };
 export type Place = { panel: string; label: string; shared: boolean };
 
 /** Recursion's tools by group, as the daemon groups them (roles.rs `group`). */
@@ -132,7 +132,7 @@ function Holders({ x, id, pending, setPending }: { x: RoleAt; id: string; pendin
 }
 
 /** A role's row and, once picked, its card: written in place. `seed`: a new one, not saved yet. */
-export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; home: boolean; places?: Place[]; onClose: () => void; onSaved?: () => void }) {
+export function RoleCard({ x, home, places, onClose, onSaved, onOpenWorkflow }: { x: RoleAt; home: boolean; places?: Place[]; onClose: () => void; onSaved?: () => void; onOpenWorkflow?: (id: string) => void }) {
   const [r, setR] = useState<Role>(() => JSON.parse(JSON.stringify(x.r)));
   const [place, setPlace] = useState(() => (x.r.id ? "" : (places?.find((p) => p.shared)?.panel ?? places?.[0]?.panel ?? x.panel)));
   const [tools, setTools] = useState<string | null>(null);
@@ -269,6 +269,15 @@ export function RoleCard({ x, home, places, onClose, onSaved }: { x: RoleAt; hom
               <>
                 <label>{tr("role.holders")}</label>
                 <Holders x={x} id={r.id} pending={pending} setPending={setPending} />
+                <label>{tr("role.usedIn")}</label>
+                <div className="rl-used">
+                  {(x.usedIn ?? []).map((u) => (
+                    <button key={u.id} type="button" className="rl-wf" onClick={() => onOpenWorkflow?.(u.id)}>
+                      <Icon name="workflow" size={12} /> {u.name} <span className="dim">{tr("role.usedSteps", { steps: u.steps.join(tr("common.listSep")) })}</span>
+                    </button>
+                  ))}
+                  {!x.usedIn?.length && <span className="dim">{tr("role.usedNone")}</span>}
+                </div>
                 <label>{tr("role.log")}</label>
                 <div className="rl-log">
                   {[...x.r.log].reverse().slice(0, 6).map((c, i) => (
