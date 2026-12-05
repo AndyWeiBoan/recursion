@@ -2542,3 +2542,17 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-chat .tk-rt { grid-template-columns: 30px minmax(0, 1fr) 84px 26px; }
 .tk-rh { grid-template-columns: 12px 64px 48px minmax(0, 1fr) 110px 56px 26px; }
 .tk-chat .tk-rh { grid-template-columns: 12px 56px 44px minmax(0, 1fr) 80px 26px; }
+/* 任務: the latest run at a glance on a workflow's overview; who is on each step; doing one step again. */
+.tk-strip { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 12px; margin: 4px 0 4px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--bg); text-align: left; font-size: 12.5px; color: var(--fg-2); }
+.tk-strip:hover { border-color: var(--or); }
+.tk-strip-bar { flex: 1; display: flex; }
+.tk-bar.wide { width: 100%; height: 5px; }
+.tk-runwho { display: inline-flex; align-items: center; gap: 6px; }
+.tk-runwho .task-st { display: inline-grid; place-items: center; }
+.tk-redo { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 6px; font-size: 11.5px; color: var(--dim); opacity: 0; }
+.tk-redo:hover { background: var(--hover); color: var(--fg); }
+.tk-spec:hover .tk-redo, .tk-rt:hover .tk-redo, .tk-redo:focus-visible { opacity: 1; }
+.tk-spec { grid-template-columns: 44px minmax(0, 1fr) 170px auto 26px; }
+.tk-rt { grid-template-columns: 30px minmax(0, 1fr) 150px 26px; }
+.tk-chat .tk-rt { grid-template-columns: 30px minmax(0, 1fr) 110px 26px; }
+.tk-chat .tk-spec { grid-template-columns: 40px minmax(0, 1fr) 110px 26px; }

@@ -345,6 +345,8 @@ enum In {
     PlanAuto { panel: String, list: String, on: bool },
     /// A task waiting for the human is handed out again.
     PlanTaskResume { panel: String, list: String, id: String },
+    /// One task of a run done again (see `plan_task_redo`).
+    PlanTaskRedo { panel: String, list: String, id: String },
     /// The human allows a task's check commands in this project; the checks run.
     PlanCheckAllow { panel: String, list: String, id: String },
     /// Home's 自動化: every project's workflows, the plans running (or waiting) in the chats open,
@@ -1729,6 +1731,10 @@ impl App {
             }
             PlanTaskResume { panel, list, id } => {
                 self.hub.plan_task_resume(&panel, &list, &id)?;
+                changed = false;
+            }
+            PlanTaskRedo { panel, list, id } => {
+                self.hub.plan_task_redo(&panel, &list, &id)?;
                 changed = false;
             }
             PlanCheckAllow { panel, list, id } => {
