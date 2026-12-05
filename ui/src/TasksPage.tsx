@@ -413,7 +413,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
               {tab === "ov" && (
                 <>
                   {waits.map(({ at, t }) => (
-                    <Ask key={t.id} at={at} t={t} />
+                    <Ask key={t.id} at={at} t={t} home={home} />
                   ))}
                   {w.draft && (
                     <div className="tk-info">
@@ -648,9 +648,12 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
           <div className="tk-ract">
             <AutoRun panel={r.panel} list={l} compact />
             <span className="tk-sp" />
-            <button className="tk-btn" onClick={() => go(r.panel)}>
-              <Icon name="chat" size={12} /> {tr("au.goChat")}
-            </button>
+            {/* Only from Home: in the chat's own drawer it would go nowhere. */}
+            {home && (
+              <button className="tk-btn" onClick={() => go(r.panel)}>
+                <Icon name="chat" size={12} /> {tr("au.goChat")}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -659,7 +662,7 @@ function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpe
 }
 
 /** Something a run or a todo list waits on the human for, with the way to answer it. */
-function Ask({ at, t }: { at: PlanAt; t: Task }) {
+function Ask({ at, t, home }: { at: PlanAt; t: Task; home: boolean }) {
   const allow = t.log?.[t.log.length - 1]?.what === "allow";
   return (
     <div className="tk-ask">
@@ -675,9 +678,11 @@ function Ask({ at, t }: { at: PlanAt; t: Task }) {
           ) : (
             <button className="tk-btn" onClick={() => send({ t: "plan_task_resume", panel: at.panel, list: at.plan.id, id: t.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
           )}
-          <button className="tk-btn" onClick={() => go(at.panel)}>
-            <Icon name="chat" size={12} /> {tr("au.goChat")}
-          </button>
+          {home && (
+            <button className="tk-btn" onClick={() => go(at.panel)}>
+              <Icon name="chat" size={12} /> {tr("au.goChat")}
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -732,7 +737,7 @@ function TodoCard({ x, home, onClose }: { x: PlanAt; home: boolean; onClose: () 
         </div>
         <div className="tk-cbody">
           {waits.map(({ at, t }) => (
-            <Ask key={t.id} at={at} t={t} />
+            <Ask key={t.id} at={at} t={t} home={home} />
           ))}
           {graph ? (
             <div className="tk-graph">
