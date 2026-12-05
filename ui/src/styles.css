@@ -2522,3 +2522,14 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .wf-ed { width: min(1180px, 100%); height: min(860px, calc(100vh - 48px)); max-height: none; }
 .wf-ed .wf-body { flex: 1; min-height: 0; }
 .tk-pop { position: fixed; z-index: 1000; left: auto; }
+/* 任務: a grip on hover is where a row, step, run or task is dragged from; elsewhere words are picked. */
+.tk-grip { display: inline-grid; place-items: center; width: 14px; height: 20px; margin-left: -4px; border-radius: 4px; color: var(--dim-2); cursor: grab; opacity: 0; flex: none; }
+.tk-grip:hover { color: var(--fg); background: var(--hover); }
+.tk-tr:hover .tk-grip, .tk-spec:hover .tk-grip, .tk-rh:hover .tk-grip, .tk-rt:hover .tk-grip, .tk-grip:focus-visible { opacity: 1; }
+.tk-num, .tk-numcell, .tk-mark { display: inline-flex; align-items: center; gap: 2px; }
+.tk-spec { grid-template-columns: 44px minmax(0, 1fr) 150px auto 26px; user-select: text; -webkit-user-select: text; }
+.tk-chat .tk-spec { grid-template-columns: 40px minmax(0, 1fr) 84px 26px; }
+.tk-rt { grid-template-columns: 30px minmax(0, 1fr) 110px 26px; }
+.tk-chat .tk-rt { grid-template-columns: 30px minmax(0, 1fr) 84px 26px; }
+.tk-rh { grid-template-columns: 12px 64px 48px minmax(0, 1fr) 110px 56px 26px; }
+.tk-chat .tk-rh { grid-template-columns: 12px 56px 44px minmax(0, 1fr) 80px 26px; }

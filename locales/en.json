@@ -103,6 +103,7 @@
   "tk.tasks": "Tasks",
   "tk.newWfHome": "New workflow (in Home)",
   "tk.yesterday": "Yesterday",
+  "tk.dragHint": "Drag into the box to quote it",
   "tk.quoteIt": "Quote it in the box",
   "wf.nameLabel": "Name",
   "wf.noteLabel": "For",
