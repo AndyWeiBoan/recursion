@@ -631,7 +631,7 @@ impl Hub {
                     .map(|t| {
                         let mut checks = t.checks.clone();
                         checks.extend(t.outputs.iter().map(|o| Check::File { path: format!("{dir}/{o}") }));
-                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
+                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.clone(), back_to: t.back_to, back_max: t.back_max, detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
                     })
                     .collect()
             })
@@ -890,6 +890,11 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
             out.push_str(&format!("\n{name}:\n{}", v.trim()));
         }
     }
+    // A step that may send the run back: how, and how many times are left.
+    if let Some(to) = t.back_to {
+        let max = t.back_max.unwrap_or(crate::workflows::BACK_MAX);
+        out.push_str(&format!("\nIf what came before isn't good enough, task_done with back: true and say why in result: steps {}–{} are done again, told why ({} of {max} times used).", to + 1, st.iter().position(|s| s.contains(&i)).unwrap_or(0) + 1, t.backs));
+    }
     // Its run's folder: where what it makes goes; what it is to make there (checked).
     if let Some(dir) = l.from.as_ref().map(|f| f.dir.as_str()).filter(|d| !d.is_empty()) {
         out.push_str(&format!("\nThis run's folder (put files you make for it here): {dir}"));
@@ -939,7 +944,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None }

@@ -631,6 +631,14 @@ pub struct Task {
     /// What the turns spent on it cost: its agents' turns while they held it, summed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spent: Option<TaskCost>,
+    /// A run's step that may send it back: to which step (0 the first), at most how many times,
+    /// and how many times it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_to: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_max: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub backs: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub result: String,
     /// Why it failed (the last time).
