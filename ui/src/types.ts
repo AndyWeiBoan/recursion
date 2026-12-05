@@ -199,7 +199,12 @@ export type Cmd =
   | { t: "recap_index"; panel: string }
   | { t: "recap_messages"; panel: string; id: number }
   | { t: "knowledge_list" }
-  | { t: "knowledge_save"; item: import("./knowledge").KItem }
+  | { t: "knowledge_save"; item: import("./knowledge").KItem; secrets?: Record<string, string> }
+  | { t: "knowledge_restore"; ids: string[] }
+  | { t: "knowledge_purge"; ids: string[] }
+  | { t: "knowledge_secret"; id: string; key: string }
+  | { t: "knowledge_rules"; rules: import("./knowledge").KRules }
+  | { t: "knowledge_decide"; panel: string; msg: string; approve: boolean; item?: import("./knowledge").KItem; secrets?: Record<string, string> }
   | { t: "knowledge_move"; ids: string[]; group: string }
   | { t: "knowledge_archive"; ids: string[]; archived: boolean }
   | { t: "knowledge_delete"; ids: string[] }
@@ -380,6 +385,7 @@ export type Msg = { id: string; ts: number; from: string; seq: number; to?: stri
   | { kind: "doc"; doc: string; title: string; updated: boolean }
   | { kind: "poll"; poll: string }
   | { kind: "poll_closed"; poll: string }
+  | { kind: "knowledge"; change: import("./knowledge").KChange }
 );
 
 export interface Vote {

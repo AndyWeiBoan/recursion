@@ -70,7 +70,7 @@ function Row({ a, same, onLogin }: { a: Account; same?: Account; onLogin: () => 
         <span className="acct-who">
           {!a.logged_in ? t("acct.notLoggedIn") : a.expired ? <b className="acct-expired">{t("acct.expired")}</b> : accountDetail(a) || t("acct.loggedIn")}
         </span>
-        {same && <span className="acct-same">{t("acct.sameAs", { name: accountLabel(same) })}</span>}
+        {same && <span className="acct-same">{accountLabel(same) === accountLabel(a) ? t("acct.sameAsTwin") : t("acct.sameAs", { name: accountLabel(same) })}</span>}
         <Usage a={a} />
         {a.logged_in && a.expired && Object.keys(a.usage).length > 0 && <span className="usage-none">{t("usage.stale")}</span>}
       </div>

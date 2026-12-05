@@ -611,6 +611,26 @@ impl Hub {
         self.with_ws(panel, |ws| ws.artifacts.iter().find(|a| a.id == id).cloned())
     }
 
+    /// An agent's change to Knowledge in the chat: its card (or line). The message's id.
+    pub fn post_knowledge(&self, panel: &str, member: &str, change: crate::knowledge::Change) -> String {
+        self.push_msg(panel, msg(member, Body::Knowledge { change }, false)).id
+    }
+
+    /// The change a message shows, if it shows one.
+    pub fn knowledge_change(&self, panel: &str, id: &str) -> Option<crate::knowledge::Change> {
+        self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.id == id).and_then(|m| match &m.body {
+            Body::Knowledge { change } => Some(change.clone()),
+            _ => None,
+        }))
+    }
+
+    /// The human decided on a proposal: the card says how, and a line tells the agents.
+    pub fn knowledge_decided(&self, panel: &str, id: &str, change: crate::knowledge::Change) {
+        self.update_msg(panel, id, |m| m.body = Body::Knowledge { change: change.clone() });
+        let line = crate::knowledge::Change { outcome: true, proposed: None, ..change };
+        self.push_msg(panel, msg("system", Body::Knowledge { change: line }, false));
+    }
+
     pub fn post_doc(&self, panel: &str, member: &str, doc: &crate::model::Doc, updated: bool) {
         self.push_msg(panel, msg(member, Body::Doc { doc: doc.id.clone(), title: doc.title.clone(), updated }, false));
     }
@@ -1818,6 +1838,8 @@ impl Hub {
                     )),
                     Body::Text { text } => Some(format!("[#{} @{}{}]: {}", x.seq, names.get(&x.from).cloned().unwrap_or_else(|| "agent".into()), re(x), text)),
                     b @ (Body::Poll { .. } | Body::PollClosed { .. }) => Self::poll_line(b, &ws.polls, &names),
+                    // A proposal still waiting says so in its outcome line, not twice.
+                    Body::Knowledge { change } if change.outcome || change.state != "pending" => Some(change.for_agent()),
                     Body::Doc { doc, title, updated } => Some(format!(
                         "[@{} {} document `{doc}` \"{title}\" — read it with doc_read]",
                         names.get(&x.from).cloned().unwrap_or_else(|| "agent".into()),

@@ -193,6 +193,8 @@ pub enum Body {
     Poll { poll: String },
     /// A poll ended: the point where agents are told the result.
     PollClosed { poll: String },
+    /// An agent's change to Knowledge: done, or put to the human (knowledge.rs).
+    Knowledge { change: crate::knowledge::Change },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1103,6 +1105,8 @@ pub fn display_tool_name(name: &str) -> String {
         Some("chat_read") => format!("💬 {}", tr!("tool.chatRead")),
         Some("knowledge_search") => format!("📚 {}", tr!("tool.knowledgeSearch")),
         Some("knowledge_read") => format!("📚 {}", tr!("tool.knowledgeRead")),
+        Some("knowledge_write") => format!("📚 {}", tr!("tool.knowledgeWrite")),
+        Some("knowledge_delete") => format!("📚 {}", tr!("tool.knowledgeDelete")),
         Some("browse_open") => format!("🌐 {}", tr!("tool.browseOpen")),
         Some("browse_read") => format!("🌐 {}", tr!("tool.browseRead")),
         Some("browse_click") => format!("🌐 {}", tr!("tool.browseClick")),

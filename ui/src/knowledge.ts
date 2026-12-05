@@ -8,12 +8,8 @@ import type { IconName } from "./icons";
 import { recapName, type Recap } from "./recaps";
 
 export type KFieldType = "text" | "multiline" | "url" | "code" | "select" | "date" | "secret";
-export type KField = {
-  key: string;
-  label: string;
-  type: KFieldType;
-  value: string;
-};
+/** `kept`: a secret typed in, held in the system keyring (its `value` stays empty). */
+export type KField = { key: string; label: string; type: KFieldType; value: string; kept?: boolean };
 export type KKind = "source" | "conn" | "note" | "custom";
 export type KItem = {
   id: string;
@@ -29,6 +25,10 @@ export type KItem = {
   by: string;
   verified: number;
   archived?: boolean;
+  /** In the trash since (ms), by whom ("" the human), why. */
+  deleted?: number;
+  deleted_by?: string;
+  deleted_why?: string;
 };
 export type KRecap = {
   key: string;
@@ -45,8 +45,29 @@ export type KData = {
   projects: KProject[];
   scopes: Record<string, string[]>;
   refs: Record<string, KRef[]>;
+  rules: KRules;
+  log: KLog[];
 };
-export type KVersion = { item: KItem; changed: string[] };
+/** What agents may do without asking: "auto", or "ask" (the human says yes or no in the chat). */
+export type KRules = { create: "auto" | "ask"; update: "auto" | "ask"; delete: "auto" | "ask" };
+/** Who made a change, from which chat, why; an agent's the human said yes to is `approved`. */
+export type KMeta = { by: string; chat?: string; reason?: string; approved?: boolean };
+export type KLog = KMeta & { at: number; action: "create" | "update" | "delete" | "restore" | "purge"; id: string; name: string; version: number };
+export type KVersion = { item: KItem; changed: string[]; meta?: KMeta };
+/** An agent's change, as a chat message: put to the human (`pending` → `approved`/`rejected`) or done at once. */
+export type KChange = {
+  action: "create" | "update" | "delete";
+  by: string;
+  item: string;
+  name: string;
+  reason: string;
+  state: "pending" | "approved" | "rejected" | "done";
+  proposed?: KItem;
+  from_v: number;
+  to_v: number;
+  changed?: string[];
+  outcome?: boolean;
+};
 
 /** One row of the library: an item or a recap, in the shape the table and the lists show. */
 export type KRow = {
@@ -62,6 +83,8 @@ export type KRow = {
   archived: boolean;
   /** A recap with no summary yet: listed last, faded. */
   pending: boolean;
+  /** In the trash since (ms; 0: not). */
+  deleted: number;
   item?: KItem;
   recap?: KRecap;
 };
@@ -116,6 +139,17 @@ export const bodyLabel = (kind: KKind) => t(`know.body.${kind}`);
 export const fieldValue = (it: KItem, key: string) => it.fields.find((f) => f.key === key)?.value ?? "";
 
 let data: KData | null = null;
+/** Secrets asked for from the keyring (to show or copy): `<id>/<key>` → it, or null if none. */
+const secrets = new Map<string, string | null>();
+const secretWaiters = new Map<string, ((v: string | null) => void)[]>();
+/** A secret kept in the keyring, for the human to see or copy. */
+export function askSecret(id: string, key: string): Promise<string | null> {
+  return new Promise((done) => {
+    const k = `${id}/${key}`;
+    secretWaiters.set(k, [...(secretWaiters.get(k) ?? []), done]);
+    send({ t: "knowledge_secret", id, key });
+  });
+}
 const history = new Map<string, KVersion[]>();
 let lastSaved: KItem | null = null;
 const subs = new Set<() => void>();
@@ -140,6 +174,13 @@ export function onKnowledgeEvent(m: { t: string; [k: string]: unknown }) {
     case "knowledge_history":
       history.set(m.id as string, m.versions as KVersion[]);
       break;
+    case "knowledge_secret": {
+      const k = `${m.id}/${m.key}`;
+      secrets.set(k, (m.value as string | null) ?? null);
+      secretWaiters.get(k)?.forEach((f) => f((m.value as string | null) ?? null));
+      secretWaiters.delete(k);
+      return;
+    }
   }
   changed();
 }
@@ -173,6 +214,7 @@ export function rowsOf(d: KData): KRow[] {
     verified: it.verified,
     archived: !!it.archived,
     pending: false,
+    deleted: it.deleted ?? 0,
     item: it,
   }));
   const recaps: KRow[] = d.recaps.map((r) => ({
@@ -187,6 +229,7 @@ export function rowsOf(d: KData): KRow[] {
     verified: 0,
     archived: !!r.recap.hidden,
     pending: !r.recap.chapters.length,
+    deleted: 0,
     recap: r,
   }));
   return [...items, ...recaps];

@@ -24,11 +24,14 @@ import {
   useFocusKey,
   useHistory,
   useKnowledge,
+  askSecret,
   usesOf,
   type KData,
   type KFieldType,
+  type KField,
   type KItem,
   type KKind,
+  type KRules,
   type KRow,
 } from "./knowledge";
 import { openForeignRecap } from "./recaps";
@@ -58,7 +61,11 @@ export function KnowledgeView({ panel }: { panel: string }) {
   const groups = useMemo(() => groupsOf(rows), [rows]);
   const [q, setQ] = useState("");
   const [by, setBy] = useState<GroupBy>("group");
-  const [archived, setArchived] = useState(false);
+  // What is listed: what is in use, what was archived, or the trash.
+  const [view, setView] = useState<"live" | "archived" | "trash">("live");
+  const archived = view === "archived";
+  const inView = (r: KRow) => (view === "trash" ? r.deleted > 0 : !r.deleted && (archived ? r.archived : !r.archived));
+  const [rulesAt, setRulesAt] = useState<HTMLElement | null>(null);
   // One kind only (the chips under the bar, as in a chat's Materials), or all.
   const [kind, setKind] = useState<KRow["kind"] | "all">("all");
   const [sort, setSort] = useState<{ col: Col; up: boolean }>({
@@ -81,7 +88,7 @@ export function KnowledgeView({ panel }: { panel: string }) {
   }, [focus, d]);
 
   const shown = useMemo(() => {
-    const list = rows.filter((r) => (archived ? r.archived : !r.archived) && (kind === "all" || r.kind === kind) && matches(r, q));
+    const list = rows.filter((r) => inView(r) && (kind === "all" || r.kind === kind) && matches(r, q));
     const dir = sort.up ? 1 : -1;
     const val = (r: KRow): string | number => {
       switch (sort.col) {
@@ -100,7 +107,7 @@ export function KnowledgeView({ panel }: { panel: string }) {
       }
     };
     return list.sort((a, b) => Number(a.pending) - Number(b.pending) || (val(a) < val(b) ? -dir : val(a) > val(b) ? dir : 0));
-  }, [rows, q, archived, kind, sort, d]);
+  }, [rows, q, view, kind, sort, d]);
 
   // By group: a tree (BBU, then BBU/連線 under it), each row under its own group, a group's count
   // all that is in it; folding a group folds what is under it.
@@ -171,9 +178,17 @@ export function KnowledgeView({ panel }: { panel: string }) {
             <option value="none">{t("know.by.none")}</option>
           </select>
         </label>
-        <button className={`kn-chip${archived ? " on" : ""}`} aria-pressed={archived} onClick={() => (setArchived((v) => !v), setSel(new Set()))}>
+        <button className={`kn-chip${archived ? " on" : ""}`} aria-pressed={archived} onClick={() => (setView(archived ? "live" : "archived"), setSel(new Set()))}>
           <Icon name="archive" size={13} /> {t("know.archived")}
         </button>
+        <button className={`kn-chip${view === "trash" ? " on" : ""}`} aria-pressed={view === "trash"} onClick={() => (setView(view === "trash" ? "live" : "trash"), setSel(new Set()))}>
+          <Icon name="trash" size={13} /> {t("know.trash")}
+          {rows.some((r) => r.deleted) && <span className="dim">{rows.filter((r) => r.deleted).length}</span>}
+        </button>
+        <button className="kn-chip" title={t("know.rulesTitle")} onClick={(e) => setRulesAt(rulesAt ? null : e.currentTarget)}>
+          <Icon name="agents" size={13} /> {t("know.rules")}
+        </button>
+        {rulesAt && d && <RulesMenu at={rulesAt} rules={d.rules} onClose={() => setRulesAt(null)} />}
         <button className="kn-add" onClick={() => setAdding({ group: "" })}>
           <Icon name="add" size={14} /> {t("know.add")}
         </button>
@@ -181,7 +196,7 @@ export function KnowledgeView({ panel }: { panel: string }) {
 
       <div className="td-chips kn-kinds-bar" role="radiogroup" aria-label={t("know.col.kind")}>
         {(["all", ...KINDS] as (KRow["kind"] | "all")[]).map((k) => {
-          const n = rows.filter((r) => (archived ? r.archived : !r.archived) && (k === "all" || r.kind === k)).length;
+          const n = rows.filter((r) => inView(r) && (k === "all" || r.kind === k)).length;
           return (
             <button key={k} type="button" role="radio" aria-checked={kind === k} className={kind === k ? "on" : ""} onClick={() => (setKind(k), setSel(new Set()))}>
               {k !== "all" && <Icon name={KIND_ICON[k]} size={12} />}
@@ -192,12 +207,22 @@ export function KnowledgeView({ panel }: { panel: string }) {
         })}
       </div>
 
-      {picked.length > 0 && <SelBar d={d} rows={rows.filter((r) => picked.includes(r.key))} groups={groups} archived={archived} onMove={(g) => moveTo(picked, g)} onClear={() => setSel(new Set())} />}
+      {picked.length > 0 && (
+        <SelBar
+          d={d}
+          rows={rows.filter((r) => picked.includes(r.key))}
+          groups={groups}
+          archived={archived}
+          trash={view === "trash"}
+          onMove={(g) => moveTo(picked, g)}
+          onClear={() => setSel(new Set())}
+        />
+      )}
 
       {!d ? (
         <p className="dim kn-empty">{t("common.loading")}</p>
       ) : !shown.length ? (
-        <p className="dim kn-empty">{q ? t("know.noneFound") : archived ? t("know.noneArchived") : t("know.empty")}</p>
+        <p className="dim kn-empty">{q ? t("know.noneFound") : view === "trash" ? t("know.noneTrash") : archived ? t("know.noneArchived") : t("know.empty")}</p>
       ) : (
         <div className="kn-scroll">
           <table className="kn-table">
@@ -346,13 +371,45 @@ export function KnowledgeView({ panel }: { panel: string }) {
 }
 
 /** What can be done to the ticked rows at once. */
-function SelBar({ d, rows, groups, archived, onMove, onClear }: { d: KData | null; rows: KRow[]; groups: string[]; archived: boolean; onMove: (g: string) => void; onClear: () => void }) {
+function SelBar({
+  d,
+  rows,
+  groups,
+  archived,
+  trash,
+  onMove,
+  onClear,
+}: {
+  d: KData | null;
+  rows: KRow[];
+  groups: string[];
+  archived: boolean;
+  trash: boolean;
+  onMove: (g: string) => void;
+  onClear: () => void;
+}) {
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const [name, setName] = useState("");
   const [sure, setSure] = useState(false);
   const ids = rows.map((r) => r.key);
   const used = d ? rows.reduce((n, r) => n + usesOf(d, r), 0) : 0;
+  // Items go to the trash at once; a recap (or what is in the trash) goes for good, so asks twice.
+  const forGood = trash || rows.some((r) => r.recap);
   useEffect(() => setSure(false), [ids.join()]);
+  if (trash)
+    return (
+      <div className="kn-selbar">
+        <b>{t("know.picked", { n: rows.length })}</b>
+        <button onClick={() => (send({ t: "knowledge_restore", ids }), onClear())}>
+          <Icon name="rewind" size={14} /> {t("know.restoreItem")}
+        </button>
+        <button className={sure ? "danger" : ""} onClick={() => (sure ? (send({ t: "knowledge_purge", ids }), onClear()) : setSure(true))}>
+          <Icon name="trash" size={14} /> {sure ? t("know.purgeSure") : t("know.purge")}
+        </button>
+        <span className="kn-spacer" />
+        <button onClick={onClear}>{t("common.cancel")}</button>
+      </div>
+    );
   return (
     <div className="kn-selbar">
       <b>{t("know.picked", { n: rows.length })}</b>
@@ -362,7 +419,7 @@ function SelBar({ d, rows, groups, archived, onMove, onClear }: { d: KData | nul
       <button onClick={() => (send({ t: "knowledge_archive", ids, archived: !archived }), onClear())}>
         <Icon name={archived ? "unarchive" : "archive"} size={14} /> {t(archived ? "know.unarchive" : "know.archive")}
       </button>
-      <button className={sure ? "danger" : ""} onClick={() => (sure ? (send({ t: "knowledge_delete", ids }), onClear()) : setSure(true))}>
+      <button className={sure ? "danger" : ""} onClick={() => (sure || !forGood ? (send({ t: "knowledge_delete", ids }), onClear()) : setSure(true))}>
         <Icon name="trash" size={14} /> {sure ? (used ? t("know.deleteUsed", { n: used }) : t("know.deleteSure")) : t("know.delete")}
       </button>
       <span className="kn-spacer" />
@@ -396,6 +453,30 @@ function SelBar({ d, rows, groups, archived, onMove, onClear }: { d: KData | nul
         </FloatMenu>
       )}
     </div>
+  );
+}
+
+/** What agents may do without asking: each of add, change, delete is asked each time or done at once. */
+function RulesMenu({ at, rules, onClose }: { at: HTMLElement; rules: KRules; onClose: () => void }) {
+  const set = (k: keyof KRules, v: "auto" | "ask") => send({ t: "knowledge_rules", rules: { ...rules, [k]: v } });
+  return (
+    <FloatMenu anchor={at} onClose={onClose} className="kn-rules">
+      <b>{t("know.rulesTitle")}</b>
+      <p className="dim">{t("know.rulesAbout")}</p>
+      {(["create", "update", "delete"] as (keyof KRules)[]).map((k) => (
+        <div key={k} className="kn-rule">
+          <span>{t(`know.rule.${k}`)}</span>
+          <div className="kn-seg" role="radiogroup" aria-label={t(`know.rule.${k}`)}>
+            {(["ask", "auto"] as const).map((v) => (
+              <button key={v} role="radio" aria-checked={rules[k] === v} className={rules[k] === v ? "on" : ""} onClick={() => set(k, v)}>
+                {t(`know.rule.${v}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+      <p className="dim">{t("know.rulesLog")}</p>
+    </FloatMenu>
   );
 }
 
@@ -444,6 +525,13 @@ function Drawer({ d, row, panel, onClose, onEdit }: { d: KData; row: KRow; panel
         {uses > 0 && ` · ${t("know.usedBy", { n: uses })}`}
         {row.archived && ` · ${t("know.archivedTag")}`}
       </p>
+      {it?.deleted ? (
+        <p className="kn-deleted">
+          <Icon name="trash" size={13} /> {t("know.deletedBy", { who: who(it.deleted_by ?? ""), when: when(it.deleted) })}
+          {it.deleted_why && <span>「{it.deleted_why}」</span>}
+          <span className="dim">{t("know.trashDays")}</span>
+        </p>
+      ) : null}
       {it && (
         <div className="kn-dtabs" role="tablist">
           <button role="tab" aria-selected={tab === "view"} className={tab === "view" ? "on" : ""} onClick={() => setTab("view")}>
@@ -528,36 +616,78 @@ function Drawer({ d, row, panel, onClose, onEdit }: { d: KData; row: KRow; panel
           </button>
         )}
         <span className="kn-spacer" />
-        <button
-          onClick={() =>
-            send({
-              t: "knowledge_archive",
-              ids: [row.key],
-              archived: !row.archived,
-            })
-          }
-        >
-          <Icon name={row.archived ? "unarchive" : "archive"} size={14} /> {t(row.archived ? "know.unarchive" : "know.archive")}
-        </button>
-        <button className={sure ? "danger" : ""} onClick={() => (sure ? (send({ t: "knowledge_delete", ids: [row.key] }), onClose()) : setSure(true))}>
-          <Icon name="trash" size={14} /> {sure ? (uses ? t("know.deleteUsed", { n: uses }) : t("know.deleteSure")) : t("know.delete")}
-        </button>
+        {it?.deleted ? (
+          <>
+            <button onClick={() => send({ t: "knowledge_restore", ids: [it.id] })}>
+              <Icon name="rewind" size={14} /> {t("know.restoreItem")}
+            </button>
+            <button className={sure ? "danger" : ""} onClick={() => (sure ? (send({ t: "knowledge_purge", ids: [it.id] }), onClose()) : setSure(true))}>
+              <Icon name="trash" size={14} /> {sure ? t("know.purgeSure") : t("know.purge")}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              onClick={() =>
+                send({
+                  t: "knowledge_archive",
+                  ids: [row.key],
+                  archived: !row.archived,
+                })
+              }
+            >
+              <Icon name={row.archived ? "unarchive" : "archive"} size={14} /> {t(row.archived ? "know.unarchive" : "know.archive")}
+            </button>
+            <button className={sure ? "danger" : ""} onClick={() => (sure || it ? (send({ t: "knowledge_delete", ids: [row.key] }), onClose()) : setSure(true))}>
+              <Icon name="trash" size={14} /> {sure ? (uses ? t("know.deleteUsed", { n: uses }) : t("know.deleteSure")) : t("know.delete")}
+            </button>
+          </>
+        )}
       </div>
     </aside>
   );
 }
 
 /** An item's fields as they read: secrets only as the link to the vault, never a value. */
+/** A secret typed in, kept in the system keyring: hidden until asked for, here only (never to agents). */
+function KeptSecret({ id, field }: { id: string; field: string }) {
+  const [shown, setShown] = useState<string | null>(null);
+  useEffect(() => setShown(null), [id, field]);
+  const get = async () => {
+    const v = await askSecret(id, field);
+    if (v === null) toast(t("know.notInKeyring"));
+    return v;
+  };
+  return (
+    <span className="kn-secret kept">
+      <Icon name="lock" size={13} />
+      <span className="mono">{shown ?? "••••••••"}</span>
+      <span className="dim">{t("know.inKeyring")}</span>
+      <button onClick={async () => setShown(shown === null ? await get() : null)}>{shown === null ? t("know.show") : t("know.hide")}</button>
+      <button
+        onClick={async () => {
+          const v = await get();
+          if (v !== null && (await copyText(v))) toast(t("code.copied"), true);
+        }}
+      >
+        {t("code.copy")}
+      </button>
+    </span>
+  );
+}
+
 export function ItemView({ it, sections = false }: { it: KItem; sections?: boolean }) {
   const dl = (
     <dl>
       {it.fields
-        .filter((f) => f.value.trim())
+        .filter((f) => f.value.trim() || f.kept)
         .map((f) => (
           <Fragment key={f.key}>
             <dt>{f.label || f.key}</dt>
             <dd className={f.type === "code" || f.type === "multiline" ? "pre" : ""}>
-              {f.type === "secret" ? (
+              {f.kept ? (
+                <KeptSecret id={it.id} field={f.key} />
+              ) : f.type === "secret" ? (
                 <span className="kn-secret">
                   <Icon name="lock" size={13} /> {t("know.inVault")} <span className="dim mono">{f.value}</span>
                 </span>
@@ -578,7 +708,7 @@ export function ItemView({ it, sections = false }: { it: KItem; sections?: boole
     const fence = "```";
     return (
       <>
-        {it.fields.some((f) => f.value.trim()) && (
+        {it.fields.some((f) => f.value.trim() || f.kept) && (
           <section className="tc-sec kn-view">
             <span>{t("know.fields")}</span>
             {dl}
@@ -636,7 +766,10 @@ function History({ it }: { it: KItem }) {
         return (
           <li key={v.item.version} className={pick === v.item.version ? "on" : ""}>
             <button onClick={() => setPick(pick === v.item.version ? null : v.item.version)}>
-              <b>v{v.item.version}</b> <span>{who(v.item.by)}</span> <span className="dim">{when(v.item.updated)}</span>
+              <b>v{v.item.version}</b> <span>{who(v.meta?.by ?? v.item.by)}</span>
+              {v.meta?.approved && <span className="kn-tag">{t("know.approvedByYou")}</span>}
+              <span className="dim">{when(v.item.updated)}</span>
+              {v.meta?.reason && <span className="kn-why">「{v.meta.reason}」</span>}
               <span className="dim kn-changed">{before ? v.changed.map((k) => it.fields.find((f) => f.key === k)?.label || t(`know.f.${k}`)).join("、") || "—" : t("know.created")}</span>
             </button>
             {pick === v.item.version && (
@@ -674,7 +807,8 @@ function History({ it }: { it: KItem }) {
     </ol>
   );
 }
-function diffValue(it: KItem, key: string) {
+export function diffValue(it: KItem, key: string) {
+  if (it.fields.find((x) => x.key === key)?.kept) return t("know.secretChanged");
   if (key === "name") return it.name;
   if (key === "group") return it.group || t("know.noGroup");
   if (key === "tags") return it.tags.join(", ");
@@ -683,11 +817,79 @@ function diffValue(it: KItem, key: string) {
   return f?.type === "secret" ? (f.value ? t("know.inVault") : "") : (f?.value ?? "");
 }
 
+/** A secret field: typed in (to the system keyring) or a link into a vault. */
+function SecretInput({ f, typed, onTyped, onLink }: { f: KField; typed: string | undefined; onTyped: (v: string | undefined) => void; onLink: (v: string) => void }) {
+  const [mode, setMode] = useState<"typed" | "link">(f.value && !f.kept ? "link" : "typed");
+  // Kept already and not being replaced: say so, and offer to change or clear it.
+  const keptNow = f.kept && typed === undefined;
+  const pick = (m: "typed" | "link") => {
+    setMode(m);
+    if (m === "link") onTyped(f.kept ? "" : undefined);
+    else (onLink(""), onTyped(undefined));
+  };
+  return (
+    <div className="kn-secret-input">
+      <div className="kn-seg" role="radiogroup" aria-label={f.label}>
+        {(["typed", "link"] as const).map((m) => (
+          <button key={m} type="button" role="radio" aria-checked={mode === m} className={mode === m ? "on" : ""} onClick={() => pick(m)}>
+            {t(m === "typed" ? "know.secretTyped" : "know.secretLink")}
+          </button>
+        ))}
+      </div>
+      {mode === "link" ? (
+        <input className="mono" value={f.value} onChange={(e) => onLink(e.target.value)} placeholder={t("know.secretHint")} spellCheck={false} />
+      ) : keptNow ? (
+        <div className="kn-kept">
+          <Icon name="lock" size={13} /> <span className="mono">••••••••</span> <span className="dim">{t("know.inKeyring")}</span>
+          <button type="button" onClick={() => onTyped("")}>
+            {t("know.secretClear")}
+          </button>
+          <button type="button" onClick={() => onTyped(" ")}>
+            {t("know.secretChange")}
+          </button>
+        </div>
+      ) : typed === "" && f.kept ? (
+        <div className="kn-kept">
+          <span className="dim">{t("know.secretWillClear")}</span>
+          <button type="button" onClick={() => onTyped(undefined)}>
+            {t("common.cancel")}
+          </button>
+        </div>
+      ) : (
+        <input
+          type="password"
+          autoComplete="new-password"
+          value={(typed ?? "").trimStart()}
+          onChange={(e) => onTyped(e.target.value || (f.kept ? " " : undefined))}
+          placeholder={t("know.secretTypeHint")}
+        />
+      )}
+      <span className="field-hint">{t(mode === "link" ? "know.secretNote" : "know.secretKeyringNote")}</span>
+    </div>
+  );
+}
+
 const TYPES: KFieldType[] = ["text", "multiline", "url", "code", "select", "date", "secret"];
 
 /** Add or change an item: its kind's fields, fields of one's own, a group (or none), tags. */
-function ItemForm({ initial, groups, onClose, onSaved }: { initial: KItem; groups: string[]; onClose: () => void; onSaved: (id: string) => void }) {
+export function ItemForm({
+  initial,
+  groups,
+  onClose,
+  onSaved,
+  submit,
+  title,
+}: {
+  initial: KItem;
+  groups: string[];
+  onClose: () => void;
+  onSaved: (id: string) => void;
+  submit?: (item: KItem, secrets: Record<string, string>) => void;
+  title?: string;
+}) {
   const [it, setIt] = useState<KItem>(initial);
+  // Secrets typed in this time (field key → it; "" clears one kept), for the keyring, never the item.
+  const [typed, setTyped] = useState<Record<string, string>>({});
   const [tags, setTags] = useState(initial.tags.join(", "));
   const [extra, setExtra] = useState<{ label: string; type: KFieldType }>({
     label: "",
@@ -745,26 +947,27 @@ function ItemForm({ initial, groups, onClose, onSaved }: { initial: KItem; group
   const save = () => {
     if (!it.name.trim()) return toast(t("knowledge.err.noName"));
     // A secret takes where the vault keeps it, never the secret (the daemon refuses it too).
-    const bad = it.fields.find((f) => f.type === "secret" && f.value.trim() && !/^[a-z0-9+.-]+:\/\/\S+$/i.test(f.value.trim()));
+    const bad = it.fields.find((f) => f.type === "secret" && !typed[f.key] && f.value.trim() && !/^[a-z0-9+.-]+:\/\/\S+$/i.test(f.value.trim()));
     if (bad) return toast(t("knowledge.err.secret", { field: bad.label || bad.key }));
+    const item = {
+      ...it,
+      group: cleanGroup(it.group),
+      tags: tags
+        .split(/[,，]/)
+        .map((x) => x.trim())
+        .filter(Boolean),
+    };
+    // " " only opened the box to change a kept one: nothing typed, nothing to change.
+    const secrets = Object.fromEntries(Object.entries(typed).filter(([, v]) => v === "" || v.trim()));
+    if (submit) return submit(item, secrets);
     waiting.current = true;
-    send({
-      t: "knowledge_save",
-      item: {
-        ...it,
-        group: cleanGroup(it.group),
-        tags: tags
-          .split(/[,，]/)
-          .map((x) => x.trim())
-          .filter(Boolean),
-      },
-    });
+    send({ t: "knowledge_save", item, secrets });
   };
   return (
-    <Modal title={initial.id ? t("know.editTitle", { name: initial.name }) : t("know.newTitle", { kind: kindName(it.kind) })} onClose={onClose} escape={false}>
+    <Modal title={title ?? (initial.id ? t("know.editTitle", { name: initial.name }) : t("know.newTitle", { kind: kindName(it.kind) }))} onClose={onClose} escape={false}>
       <form className="poll-form kn-form" onSubmit={(e) => (e.preventDefault(), save())}>
         <h3>
-          <Icon name={KIND_ICON[it.kind]} size={16} /> {initial.id ? t("know.editTitle", { name: initial.name }) : t("know.newTitle", { kind: kindName(it.kind) })}
+          <Icon name={KIND_ICON[it.kind]} size={16} /> {title ?? (initial.id ? t("know.editTitle", { name: initial.name }) : t("know.newTitle", { kind: kindName(it.kind) }))}
         </h3>
         <label className="field">
           <span>{t("know.col.name")}</span>
@@ -816,17 +1019,23 @@ function ItemForm({ initial, groups, onClose, onSaved }: { initial: KItem; group
               </select>
             ) : f.type === "multiline" || f.type === "code" ? (
               <textarea className={f.type === "code" ? "mono" : ""} rows={3} value={f.value} onChange={(e) => set(f.key, e.target.value)} spellCheck={f.type !== "code"} />
-            ) : (
-              <input
-                type={f.type === "date" ? "date" : "text"}
-                className={f.type === "secret" ? "mono" : ""}
-                value={f.value}
-                onChange={(e) => set(f.key, e.target.value)}
-                placeholder={f.type === "secret" ? t("know.secretHint") : undefined}
-                spellCheck={false}
+            ) : f.type === "secret" ? (
+              <SecretInput
+                f={f}
+                typed={typed[f.key]}
+                onTyped={(v) =>
+                  setTyped((p) => {
+                    const n = { ...p };
+                    if (v === undefined) delete n[f.key];
+                    else n[f.key] = v;
+                    return n;
+                  })
+                }
+                onLink={(v) => set(f.key, v)}
               />
+            ) : (
+              <input type={f.type === "date" ? "date" : "text"} value={f.value} onChange={(e) => set(f.key, e.target.value)} spellCheck={false} />
             )}
-            {f.type === "secret" && <span className="field-hint">{t("know.secretNote")}</span>}
           </label>
         ))}
         <div className="kn-addfield">

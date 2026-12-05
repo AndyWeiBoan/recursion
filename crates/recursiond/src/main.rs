@@ -253,12 +253,22 @@ enum In {
     /// Knowledge (knowledge.rs): every item and recap, the groups each project sees, what chats reference.
     KnowledgeList,
     /// Save an item (new without an id).
-    KnowledgeSave { item: knowledge::Item },
+    KnowledgeSave { item: knowledge::Item, #[serde(default)] secrets: std::collections::BTreeMap<String, String> },
     /// Move items and recaps into a group ("" is none): a new name makes the group.
     KnowledgeMove { ids: Vec<String>, group: String },
     KnowledgeArchive { ids: Vec<String>, archived: bool },
-    /// Delete items and recaps for good.
+    /// Items to the trash; recaps deleted for good.
     KnowledgeDelete { ids: Vec<String> },
+    /// Items out of the trash.
+    KnowledgeRestore { ids: Vec<String> },
+    /// Items in the trash deleted for good.
+    KnowledgePurge { ids: Vec<String> },
+    /// A secret kept in the keyring, for the human to see or copy (never to agents).
+    KnowledgeSecret { id: String, key: String },
+    /// What agents may do without asking.
+    KnowledgeRules { rules: knowledge::Rules },
+    /// The human's yes (perhaps with the item changed first) or no to an agent's proposal in `panel`'s message `msg`.
+    KnowledgeDecide { panel: String, msg: String, approve: bool, #[serde(default)] item: Option<knowledge::Item>, #[serde(default)] secrets: std::collections::BTreeMap<String, String> },
     /// Mark a data source or connection as checked just now.
     KnowledgeVerify { id: String },
     /// The groups a project's agents see.
@@ -407,6 +417,7 @@ impl App {
 
     /// Everything Knowledge shows.
     fn knowledge_list(&self) -> serde_json::Value {
+        knowledge::empty_old_trash();
         let names = self.project_names();
         let recaps: Vec<serde_json::Value> = knowledge::recap_projects()
             .into_iter()
@@ -420,7 +431,7 @@ impl App {
             st.sessions.iter().map(|s| serde_json::json!({ "id": s.id, "name": s.name, "home": s.home })).collect()
         };
         let scopes: HashMap<String, Vec<String>> = names.iter().map(|(id, name)| (id.clone(), knowledge::scope(id, name))).collect();
-        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs() })
+        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs(), "rules": knowledge::rules(), "log": knowledge::log_lines(200) })
     }
 
     /// Recaps changed from Knowledge: their chats' lists, and Knowledge itself.
@@ -433,13 +444,60 @@ impl App {
         self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
     }
 
-    /// `knowledge_search` and `knowledge_read`, for an agent in `panel`.
-    pub fn knowledge_tool(&self, panel: &str, name: &str, args: &serde_json::Value) -> Result<String, String> {
+    /// The Knowledge tools, for agent `member` (`alias`) in `panel`: search and read what the chat
+    /// can see; add, change and delete items, done at once or put to the human (`knowledge::rules`).
+    pub fn knowledge_tool(&self, panel: &str, member: &str, alias: &str, name: &str, args: &serde_json::Value) -> Result<String, String> {
         let (project, pname) = self.state.lock().unwrap().session_of_panel(panel).map(|s| (s.id.clone(), s.name.clone())).ok_or("This chat is no longer open.")?;
         let names = self.project_names();
         let seen = knowledge::visible(knowledge::entries(&names), &knowledge::scope(&project, &pname), &knowledge::refs(panel));
+        let reason = args["reason"].as_str().unwrap_or("").trim().to_string();
+        let meta = knowledge::Meta { by: alias.to_string(), chat: panel.to_string(), reason: reason.clone(), approved: false };
+        // An item this chat may change: one it can see, not a recap.
+        let mine = |id: &str| -> Result<knowledge::Item, String> {
+            seen.iter().find(|e| e.id == id).and_then(|e| e.item.clone()).ok_or_else(|| format!("No item `{id}` this chat can change (recaps can't be changed here). Find ids with knowledge_search."))
+        };
+        let rules = knowledge::rules();
         match name {
             "knowledge_search" => Ok(knowledge::search(seen, args["query"].as_str().unwrap_or(""), args["kind"].as_str().filter(|k| !k.is_empty()))),
+            "knowledge_write" | "knowledge_delete" if reason.is_empty() => Err("Say why in `reason`: the human sees it and it is kept with the change.".into()),
+            "knowledge_write" => {
+                let id = args["id"].as_str().map(str::trim).filter(|i| !i.is_empty());
+                let base = id.map(&mine).transpose()?;
+                let item = knowledge::from_agent(base.as_ref(), args)?;
+                let action = if base.is_some() { "update" } else { "create" };
+                let what: Vec<String> = base.as_ref().map(|b| knowledge::diff(b, &item)).unwrap_or_default();
+                if base.is_some() && what.is_empty() {
+                    return Ok("Nothing to change: it already says that.".into());
+                }
+                let mut change = knowledge::Change { action: action.into(), by: alias.into(), item: item.id.clone(), name: item.name.clone(), reason, from_v: base.as_ref().map(|b| b.version).unwrap_or(0), changed: what, ..Default::default() };
+                if rules.asks(action) {
+                    change.state = "pending".into();
+                    change.proposed = Some(item);
+                    self.hub.post_knowledge(panel, member, change);
+                    return Ok("Put to the human: they approve or reject it in the chat, and you will see which there. Don't repeat it meanwhile.".into());
+                }
+                let saved = knowledge::save(item, &meta, &Default::default())?;
+                change.state = "done".into();
+                change.item = saved.id.clone();
+                change.to_v = saved.version;
+                self.hub.post_knowledge(panel, member, change);
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                Ok(format!("Saved: `{}` \"{}\" v{}.", saved.id, saved.name, saved.version))
+            }
+            "knowledge_delete" => {
+                let it = mine(args["id"].as_str().unwrap_or("").trim())?;
+                let mut change = knowledge::Change { action: "delete".into(), by: alias.into(), item: it.id.clone(), name: it.name.clone(), reason, from_v: it.version, ..Default::default() };
+                if rules.asks("delete") {
+                    change.state = "pending".into();
+                    self.hub.post_knowledge(panel, member, change);
+                    return Ok("Put to the human: they approve or reject it in the chat, and you will see which there.".into());
+                }
+                knowledge::trash(&[it.id.clone()], &meta)?;
+                change.state = "done".into();
+                self.hub.post_knowledge(panel, member, change);
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                Ok(format!("Deleted \"{}\": it is in the trash, where the human can bring it back.", it.name))
+            }
             _ => {
                 let id = args["id"].as_str().unwrap_or("").trim();
                 let e = seen.into_iter().find(|e| e.id == id).ok_or_else(|| format!("No knowledge `{id}` this chat can see. Find ids with knowledge_search."))?;
@@ -450,6 +508,41 @@ impl App {
                 })
             }
         }
+    }
+
+    /// The human's answer to an agent's proposal: applied (as it was, or as the human changed it)
+    /// on a yes; on a no, only said. An item changed since the proposal is not overwritten.
+    fn knowledge_decide(&self, panel: &str, msg: &str, approve: bool, edited: Option<knowledge::Item>, secrets: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+        let mut change = self.hub.knowledge_change(panel, msg).ok_or_else(|| tr!("knowledge.err.noProposal"))?;
+        if change.state != "pending" {
+            return Err(tr!("knowledge.err.decided"));
+        }
+        if !approve {
+            change.state = "rejected".into();
+            self.hub.knowledge_decided(panel, msg, change);
+            return Ok(());
+        }
+        let current = knowledge::items().into_iter().find(|x| x.id == change.item && x.deleted == 0);
+        if change.action != "create" {
+            let now = current.as_ref().ok_or_else(|| tr!("knowledge.err.gone"))?;
+            if now.version != change.from_v {
+                return Err(tr!("knowledge.err.stale", from = change.from_v, to = now.version));
+            }
+        }
+        let meta = knowledge::Meta { by: change.by.clone(), chat: panel.to_string(), reason: change.reason.clone(), approved: true };
+        if change.action == "delete" {
+            knowledge::trash(&[change.item.clone()], &meta)?;
+        } else {
+            let item = edited.or_else(|| change.proposed.clone()).ok_or_else(|| tr!("knowledge.err.noProposal"))?;
+            let saved = knowledge::save(item, &meta, secrets)?;
+            change.item = saved.id.clone();
+            change.name = saved.name.clone();
+            change.to_v = saved.version;
+        }
+        change.state = "approved".into();
+        self.hub.knowledge_decided(panel, msg, change);
+        self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+        Ok(())
     }
 
     fn mark_changed(&self) {
@@ -1262,8 +1355,8 @@ impl App {
                 reply = Some(self.knowledge_list().to_string());
                 changed = false;
             }
-            KnowledgeSave { item } => {
-                let item = knowledge::save(item, "")?;
+            KnowledgeSave { item, secrets } => {
+                let item = knowledge::save(item, &knowledge::Meta::human(), &secrets)?;
                 reply = Some(serde_json::json!({ "t": "knowledge_saved", "item": item }).to_string());
                 self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
                 changed = false;
@@ -1278,8 +1371,34 @@ impl App {
                 self.knowledge_recaps_changed(&ids);
                 changed = false;
             }
+            KnowledgeRestore { ids } => {
+                knowledge::restore(&ids, &knowledge::Meta::human())?;
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgePurge { ids } => {
+                // Only from the trash.
+                let ids: Vec<String> = knowledge::items().into_iter().filter(|x| x.deleted != 0 && ids.contains(&x.id)).map(|x| x.id).collect();
+                knowledge::remove(&ids, &knowledge::Meta::human())?;
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgeSecret { id, key } => {
+                let value = knowledge::secret_get(&id, &key);
+                reply = Some(serde_json::json!({ "t": "knowledge_secret", "id": id, "key": key, "value": value }).to_string());
+                changed = false;
+            }
+            KnowledgeRules { rules } => {
+                knowledge::set_rules(&rules)?;
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                changed = false;
+            }
+            KnowledgeDecide { panel, msg, approve, item, secrets } => {
+                self.knowledge_decide(&panel, &msg, approve, item, &secrets)?;
+                changed = false;
+            }
             KnowledgeDelete { ids } => {
-                knowledge::remove(&ids)?;
+                knowledge::trash(&ids, &knowledge::Meta::human())?;
                 for (project, id) in ids.iter().filter_map(|i| knowledge::parse_recap_id(i)) {
                     // Through its chat when it has one, so the chat marks it deleted too.
                     let chat = recaps::index(&project).into_iter().find(|r| r.id == id).map(|r| r.chat);
