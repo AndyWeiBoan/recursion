@@ -42,6 +42,7 @@ export function Bar({ done, total }: { done: number; total: number }) {
 }
 
 export function who(id: string, members: Member[]) {
+  if (id === "auto") return tr("todo.auto");
   return id === "you" ? tr("todo.you") : "@" + (members.find((m) => m.id === id)?.alias ?? "?");
 }
 

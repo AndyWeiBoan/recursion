@@ -680,7 +680,8 @@ fn hand_out(l: &mut Plan, members: &[Member], busy: &mut Vec<String>, health: &d
         t.state = TaskState::Doing;
         t.worker = Some(m.id.clone());
         t.attempts += 1;
-        event(t, "auto", "claim", None);
+        // Taken for it: the log says who has it (the run says Recursion handed it out).
+        event(t, &m.id, "claim", None);
         busy.push(m.id.clone());
         auto.why.clear();
         wakes.push(Wake { member: m.id.clone(), task: task.clone(), brief });
