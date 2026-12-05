@@ -1,0 +1,794 @@
+// 任務: Home's page of every chat's workflows and todo lists, and a chat's own in its 素材 › 任務.
+// One table per tab (Workflow, 待辦清單); a row picked rises into a card filling the table's room
+// while the others fold away: a workflow's overview, its runs by version, its triggers (later), and
+// writing it; a todo list's tasks. A run lives under its workflow only. What waits for the human
+// says so on the tab and leads its card. Writing a workflow's steps is Home's: a chat's card sends
+// you there.
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { onMessage, send, useWorkspace } from "./client";
+import { t as tr } from "./i18n";
+import { Icon } from "./icons";
+import type { Member, Plan, Task } from "./types";
+import { WorkflowForm } from "./Workflows";
+import { stepsOf, useWorkflows, type Spec, type Workflow } from "./workflows";
+import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph } from "./Todos";
+import { labels, steps as stepsIn } from "./tasks";
+
+type Who = Member;
+type Chat = { id: string; name: string; members: Who[] };
+type Proj = { id: string; name: string; home: boolean; cwd: string; chats: string[]; named: Chat[]; workflows: Workflow[]; plans: { panel: string; chat: string; plan: Plan }[] };
+type Overview = { off: boolean; projects: Proj[] };
+
+/** A plan as the page shows it: where it is, and who its members are. */
+type PlanAt = { panel: string; chat: string; project: string; plan: Plan; members: Who[] };
+/** A workflow as the page shows it: where it is written from, where it may run, its runs. */
+type WfAt = { w: Workflow; project: string; edit: string; runIn: { id: string; name: string; project: string }[]; runs: PlanAt[]; members: Who[] };
+
+let last: Overview | null = null;
+function useOverview(on: boolean): Overview | null {
+  const [o, setO] = useState<Overview | null>(last);
+  useEffect(() => {
+    if (!on) return;
+    const off = onMessage((m) => {
+      if (m.t === "auto_overview") setO((last = m as unknown as Overview));
+      else if (m.t === "ws_todos" || m.t === "workflows_changed" || m.t === "workspace") send({ t: "auto_overview" });
+    });
+    send({ t: "auto_overview" });
+    return off;
+  }, [on]);
+  return o;
+}
+
+/** Open Home's 任務 at a workflow (to write it), or at a new one (from a plan's tasks). */
+type Focus = { workflow?: string; edit?: boolean; seed?: { panel: string; name: string; steps: Spec[][] } };
+let focus: Focus | null = null;
+const focusSubs = new Set<() => void>();
+export function openTasks(f: Focus) {
+  focus = f;
+  focusSubs.forEach((s) => s());
+  send({ t: "home_page", kind: "automation" });
+}
+const useFocus = () =>
+  useSyncExternalStore(
+    (f) => (focusSubs.add(f), () => focusSubs.delete(f)),
+    () => focus,
+  );
+
+const go = (panel: string) => send({ t: "panel_focus", panel });
+const waitingIn = (plans: PlanAt[]) => plans.flatMap((p) => p.plan.items.filter((t) => t.state === "waiting").map((t) => ({ at: p, t })));
+const aliasOf = (members: Who[], id?: string) => (!id ? "" : id === "you" ? tr("task.you") : "@" + (members.find((m) => m.id === id)?.alias ?? "?"));
+
+/** Home's page. */
+export function TasksPage() {
+  const o = useOverview(true);
+  if (!o) return <div className="tk-page dim">{tr("common.loading")}</div>;
+  const plans: PlanAt[] = o.projects.flatMap((p) => p.plans.map((x) => ({ ...x, project: p.home ? "Home" : p.name, members: p.named.find((c) => c.id === x.panel)?.members ?? [] })));
+  const wfs: WfAt[] = o.projects.flatMap((p) =>
+    p.workflows.map((w) => ({
+      w,
+      project: p.home ? tr("wf.shared") : p.name,
+      // Written from a chat of its project (the one it belongs to), else the project itself.
+      edit: w.chats.find((c) => p.chats.includes(c)) ?? p.chats[0] ?? p.id,
+      // Run in a chat: the project's; a shared one, any project's.
+      runIn: (p.home ? o.projects : [p]).flatMap((q) => q.named.map((c) => ({ id: c.id, name: c.name, project: q.home ? "Home" : q.name }))),
+      runs: plans.filter((x) => x.plan.from?.workflow === w.id),
+      members: p.named.find((c) => c.id === (w.chats.find((x) => p.chats.includes(x)) ?? p.chats[0]))?.members ?? [],
+    })),
+  );
+  const todos = plans.filter((x) => !x.plan.from);
+  const home = o.projects.find((p) => p.home);
+  const places = [...o.projects].sort((a, b) => Number(b.home) - Number(a.home)).map((p) => ({ panel: p.chats[0] ?? p.id, label: p.home ? tr("au.homeShared") : p.name, shared: p.home }));
+  return (
+    <div className="tk-page">
+      <Tasks
+        wfs={wfs}
+        todos={todos}
+        home
+        newPanel={places[0]?.panel ?? home?.id ?? ""}
+        places={places}
+        off={o.off}
+        projects={o.projects.filter((p) => !p.home || p.workflows.length).map((p) => (p.home ? tr("wf.shared") : p.name))}
+      />
+    </div>
+  );
+}
+
+/** A chat's 素材 › 任務. */
+export function ChatTasks({ panel, query = "" }: { panel: string; query?: string }) {
+  const ws = useWorkspace(panel);
+  const all = useWorkflows(panel);
+  if (!ws) return null;
+  const members: Who[] = ws.members;
+  const lists = ws.todo_lists ?? [];
+  const at = (plan: Plan): PlanAt => ({ panel, chat: "", project: "", plan, members });
+  const mine = (all ?? []).filter((w) => w.chats.includes(panel) || w.draft?.chat === panel || lists.some((l) => l.from?.workflow === w.id));
+  const wfs: WfAt[] = mine.map((w) => ({ w, project: "", edit: panel, runIn: [{ id: panel, name: "", project: "" }], runs: lists.filter((l) => l.from?.workflow === w.id).map(at), members }));
+  return <Tasks wfs={wfs} todos={lists.filter((l) => !l.from).map(at)} newPanel={panel} chat={panel} query={query} others={(all ?? []).filter((w) => !mine.includes(w) && w.version > 0)} />;
+}
+
+function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others, query }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; projects?: string[]; chat?: string; others?: Workflow[]; query?: string }) {
+  const [tab, setTab] = useState<"wf" | "todo">("wf");
+  const [open, setOpen] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [fresh, setFresh] = useState<Focus["seed"] | "blank" | null>(null);
+  const [q, setQ] = useState("");
+  const [proj, setProj] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+  const f = useFocus();
+  // Sent here to write a workflow, or to make one from a plan.
+  useEffect(() => {
+    if (!home || !f) return;
+    focus = null;
+    setTab("wf");
+    if (f.seed) (setFresh(f.seed), setOpen("new"), setEditing(true));
+    else if (f.workflow) (setOpen(f.workflow), setEditing(!!f.edit));
+  }, [f, home]);
+  const close = () => (setOpen(null), setEditing(false), setFresh(null));
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || document.querySelector(".todo-card, .wf-ov")) return;
+      if (editing && open !== "new") setEditing(false);
+      else close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, editing]);
+  // A chat's drawer has its own search box above.
+  const words = (chat ? query ?? "" : q).trim().toLowerCase();
+  const hit = (s: string) => !words || s.toLowerCase().includes(words);
+  const shownWf = wfs.filter((x) => hit(x.w.name) && (!proj || x.project === proj));
+  const openTodos = todos.filter((x) => !finished(x.plan));
+  const doneTodos = todos.filter((x) => finished(x.plan));
+  const shownTodo = (done ? doneTodos : openTodos).filter((x) => hit(x.plan.name) && (!proj || x.project === proj));
+  const waitWf = waitingIn(wfs.flatMap((x) => x.runs)).length;
+  const waitTodo = waitingIn(todos).length;
+  const pick = (t: "wf" | "todo") => (close(), setTab(t));
+  const fresher = () => (close(), setTab("wf"), chat ? openTasks({ seed: { panel: chat, name: "", steps: [[{ text: "" }]] } }) : (setFresh("blank"), setOpen("new"), setEditing(true)));
+  return (
+    <div className={`tk${home ? " tk-home" : " tk-chat"}`}>
+      <div className="tk-head">
+        {home && (
+          <h2>
+            <Icon name="todoList" size={18} /> {tr("kind.automation")}
+          </h2>
+        )}
+        <div className="tk-tabs" role="tablist">
+          <button className={tab === "wf" ? "on" : ""} onClick={() => pick("wf")} role="tab" aria-selected={tab === "wf"}>
+            <Icon name="workflow" size={13} /> Workflow <span className="tk-n">{wfs.length}</span>
+            {waitWf > 0 && <span className="tk-badge">{waitWf}</span>}
+          </button>
+          <button className={tab === "todo" ? "on" : ""} onClick={() => pick("todo")} role="tab" aria-selected={tab === "todo"}>
+            <Icon name="todoList" size={13} /> {tr("todo.partPlans")} <span className="tk-n">{openTodos.length}</span>
+            {waitTodo > 0 && <span className="tk-badge">{waitTodo}</span>}
+          </button>
+        </div>
+        <span className="tk-sp" />
+        {home && (
+          <label className={`tk-switch${off ? "" : " on"}`} title={tr(off ? "au.switchOffHint" : "au.switchOnHint")}>
+            <input type="checkbox" checked={!off} onChange={() => send({ t: "auto_off", off: !off })} />
+            <span className="tk-sw" /> {tr("tk.autoRun")}
+          </label>
+        )}
+        {chat && <NewMenu chat={chat} others={others ?? []} onNewWorkflow={fresher} />}
+      </div>
+      <div className={`tk-stage${open ? " focus" : ""}`}>
+        <div className="tk-tools">
+          {home && (
+            <span className="tk-search">
+              <Icon name="search" size={12} />
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr(tab === "wf" ? "tk.searchWf" : "tk.searchTodo")} />
+            </span>
+          )}
+          {tab === "todo" && (
+            <span className="tk-chips">
+              <button className={!done ? "on" : ""} onClick={() => setDone(false)}>{tr("tk.going", { n: openTodos.length })}</button>
+              <button className={done ? "on" : ""} onClick={() => setDone(true)}>{tr("tk.done", { n: doneTodos.length })}</button>
+            </span>
+          )}
+          {home && projects && projects.length > 1 && (
+            <span className="tk-chips">
+              <button className={!proj ? "on" : ""} onClick={() => setProj(null)}>{tr("tk.allProjects")}</button>
+              {projects.map((p) => (
+                <button key={p} className={proj === p ? "on" : ""} onClick={() => setProj(p)}>{p}</button>
+              ))}
+            </span>
+          )}
+          <span className="tk-sp" />
+          {home && tab === "wf" && (
+            <button className="tk-btn pri" onClick={fresher}>
+              <Icon name="add" size={12} /> {tr("tk.newWf")}
+            </button>
+          )}
+        </div>
+        {tab === "wf" ? (
+          <Table cols="wf" head={[tr("au.colName"), tr("au.colVersion"), ...(home ? [tr("au.colWhere")] : []), tr("tk.colThis"), ...(home ? [tr("tk.colLast")] : []), ""]} empty={wfs.length ? tr("todo.searchNone") : tr(home ? "au.emptyTitle" : "tk.noWfHere")} n={shownWf.length + (open === "new" ? 1 : 0)}>
+            {open === "new" && home && (
+              <Row key="new" id="new" open={open} setOpen={setOpen} cols="wf">
+                <NewWorkflowCard seed={fresh && fresh !== "blank" ? fresh : null} panel={fresh && fresh !== "blank" ? fresh.panel : newPanel} places={places} onClose={close} />
+              </Row>
+            )}
+            {shownWf.map((x) => (
+              <Row key={x.w.id} id={x.w.id} open={open} setOpen={(v) => (setEditing(false), setOpen(v))} cols="wf">
+                <WorkflowCard x={x} home={!!home} editing={editing && open === x.w.id} setEditing={setEditing} onClose={close} />
+              </Row>
+            ))}
+          </Table>
+        ) : (
+          <Table cols="todo" head={[tr("au.colName"), ...(home ? [tr("tk.colWhere")] : []), tr("tk.colProgress"), ...(home ? [tr("tk.colState"), tr("tk.colUpdated")] : [])]} empty={todos.length ? tr("todo.searchNone") : tr("todo.noLists")} n={shownTodo.length}>
+            {shownTodo.map((x) => (
+              <Row key={x.plan.id} id={x.plan.id} open={open} setOpen={setOpen} cols="todo">
+                <TodoCard x={x} home={!!home} onClose={close} />
+              </Row>
+            ))}
+          </Table>
+        )}
+        {tab === "todo" && chat && !open && <NewPlan panel={chat} />}
+      </div>
+    </div>
+  );
+}
+
+function Table({ cols, head, empty, n, children }: { cols: "wf" | "todo"; head: string[]; empty: string; n: number; children: React.ReactNode }) {
+  return (
+    <div className={`tk-table tk-${cols}`}>
+      <div className="tk-thead">
+        {head.map((h, i) => (
+          <span key={i}>{h}</span>
+        ))}
+      </div>
+      <div className="tk-rows">
+        {children}
+        {n === 0 && <p className="tk-empty">{empty}</p>}
+      </div>
+    </div>
+  );
+}
+
+/** A row that rises into its card: the others fold away (CSS), this one slides up from where it
+ *  was and its card grows to fill the table's room. */
+function Row({ id, open, setOpen, cols, children }: { id: string; open: string | null; setOpen: (v: string | null) => void; cols: string; children: React.ReactNode }) {
+  const el = useRef<HTMLDivElement>(null);
+  const top = useRef<number | null>(null);
+  const picked = open === id;
+  useLayoutEffect(() => {
+    const row = el.current;
+    if (!row || !picked) return;
+    const card = row.querySelector<HTMLElement>(".tk-card");
+    const stage = row.closest<HTMLElement>(".tk-stage");
+    if (!card || !stage) return;
+    const fit = () => {
+      const head = row.querySelector<HTMLElement>(".tk-tr")?.offsetHeight ?? 44;
+      card.style.height = `${Math.max(160, stage.clientHeight - head - 2)}px`;
+    };
+    fit();
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!reduce && top.current !== null) {
+      const now = stage.getBoundingClientRect().top;
+      row.animate([{ transform: `translateY(${top.current - now}px)` }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
+      card.animate([{ opacity: 0.3, height: "0px" }, { opacity: 1, height: card.style.height }], { duration: 340, easing: "cubic-bezier(.2,.8,.2,1)" });
+    }
+    top.current = null;
+    const ro = new ResizeObserver(fit);
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, [picked]);
+  return (
+    <div
+      ref={el}
+      className={`tk-item${picked ? " picked" : ""}`}
+      data-cols={cols}
+      onClickCapture={(e) => {
+        if (picked || (e.target as HTMLElement).closest("[data-stop]")) return;
+        if (!(e.target as HTMLElement).closest(".tk-tr")) return;
+        top.current = el.current?.getBoundingClientRect().top ?? null;
+        setOpen(id);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** A workflow: its row, and its card once picked. */
+function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home: boolean; editing: boolean; setEditing: (v: boolean) => void; onClose: () => void }) {
+  const { w } = x;
+  const [tab, setTab] = useState<"ov" | "runs" | "trg">("ov");
+  const [menu, setMenu] = useState(false);
+  const now = x.runs.filter((r) => r.plan.from?.version === w.version);
+  const waits = waitingIn(x.runs);
+  const latest = [...x.runs].sort((a, b) => b.plan.created - a.plan.created)[0];
+  const edit = () => (home ? (setTab("ov"), setEditing(true)) : openTasks({ workflow: w.id, edit: true }));
+  return (
+    <>
+      <div className="tk-tr">
+        <span className="tk-name">
+          <b>{w.name}</b>
+          {w.draft && <span className="tk-tag draft">{tr("wf.draftBy", { who: w.draft.by })}</span>}
+          {waits.length > 0 && (
+            <span className="tk-tag wait">
+              <Icon name="ask" size={11} /> {waits.length}
+            </span>
+          )}
+        </span>
+        <span>{w.version > 0 ? <span className="tk-ver">v{w.version}</span> : <span className="dim">—</span>}</span>
+        {home && <span className="tk-cell">{x.project}</span>}
+        <span className="tk-cell">{now.length ? <Tally runs={now} /> : w.version > 0 ? tr("wf.notRunYet") : tr("tk.notPublished")}</span>
+        {home && <span className="tk-cell mono">{latest ? when(latest.plan.created) : "—"}</span>}
+        <span className="tk-acts" data-stop>
+          {!editing && (
+            <span className="tk-only-open">
+              <button className="tk-btn" onClick={edit} title={tr(home ? "wf.edit" : "tk.editInHome")}>
+                <Icon name="edit" size={12} /> {tr(w.draft ? "wf.openDraft" : "wf.edit")}
+              </button>
+            </span>
+          )}
+          {w.version > 0 && !editing && <RunButton x={x} compact={!home} />}
+          {home && !editing && (
+            <span className="tk-only-open tk-menuwrap">
+              <button className="icon-btn" onClick={() => setMenu((m) => !m)} aria-label={tr("tk.more")}>
+                <Icon name="more" size={14} />
+              </button>
+              {menu && (
+                <span className="tk-menu" onMouseLeave={() => setMenu(false)}>
+                  <button onClick={() => (setMenu(false), send({ t: "workflow_save", panel: x.edit, scope: w.scope, name: tr("tk.copyName", { name: w.name }), note: w.note, steps: w.steps }))}>
+                    <Icon name="copy" size={12} /> {tr("tk.copy")}
+                  </button>
+                  <button className="danger" onClick={() => (setMenu(false), confirm(tr("tk.deleteConfirm", { name: w.name })) && (send({ t: w.version === 0 ? "workflow_discard" : "workflow_delete", panel: x.edit, id: w.id }), onClose()))}>
+                    <Icon name="trash" size={12} /> {tr("tk.deleteWf")}
+                  </button>
+                </span>
+              )}
+            </span>
+          )}
+          <span className="tk-only-open">
+            <button className="icon-btn" onClick={onClose} aria-label={tr("common.close")} title={tr("tk.backHint")}>
+              <Icon name="close" size={14} />
+            </button>
+          </span>
+        </span>
+      </div>
+      <div className="tk-card">
+        {editing ? (
+          <div className="tk-cbody">
+            <div className="tk-info">
+              <Icon name="edit" size={13} />
+              {w.version > 0 ? tr("tk.editingNote", { v: w.version, next: w.version + 1 }) : tr("tk.draftNote")}
+            </div>
+            <WorkflowForm panel={x.edit} id={w.id} inline onClose={() => setEditing(false)} />
+          </div>
+        ) : (
+          <>
+            <div className="tk-ctabs">
+              <button className={tab === "ov" ? "on" : ""} onClick={() => setTab("ov")}>{tr("tk.overview")}</button>
+              <button className={tab === "runs" ? "on" : ""} onClick={() => setTab("runs")}>
+                {tr("tk.runs")} <span className="tk-n">{x.runs.length}</span>
+              </button>
+              {home && <button className={tab === "trg" ? "on" : ""} onClick={() => setTab("trg")}>{tr("tk.triggers")}</button>}
+            </div>
+            <div className="tk-cbody">
+              {tab === "ov" && (
+                <>
+                  {waits.map(({ at, t }) => (
+                    <Ask key={t.id} at={at} t={t} />
+                  ))}
+                  {w.draft && (
+                    <div className="tk-info">
+                      <Icon name="workflow" size={13} />
+                      <span>
+                        {tr("tk.draftFrom", { who: w.draft.by })}
+                        {w.draft.why && <> — {w.draft.why}</>}
+                      </span>
+                    </div>
+                  )}
+                  {w.note && <p className="tk-note">{w.note}</p>}
+                  <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} last={latest?.plan} />
+                  {latest && (
+                    <>
+                      <div className="tk-sec">{tr("tk.latest")}</div>
+                      <RunRow r={latest} home={home} defaultOpen />
+                    </>
+                  )}
+                  {!home && <p className="tk-hint">{tr("tk.editHint")}</p>}
+                </>
+              )}
+              {tab === "runs" && <Runs x={x} home={home} />}
+              {tab === "trg" && (
+                <div className="tk-next">
+                  <Icon name="clock" size={14} /> {tr("tk.triggersLater")}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** A new workflow, written in its card right away. */
+function NewWorkflowCard({ seed, panel, places, onClose }: { seed: Focus["seed"] | null; panel: string; places?: { panel: string; label: string; shared: boolean }[]; onClose: () => void }) {
+  return (
+    <>
+      <div className="tk-tr">
+        <span className="tk-name">
+          <b>{seed?.name || tr("tk.newWf")}</b>
+          <span className="tk-tag draft">{tr("tk.unsaved")}</span>
+        </span>
+        <span />
+        <span />
+        <span />
+        <span />
+        <span className="tk-acts" data-stop>
+          <button className="icon-btn" onClick={onClose} aria-label={tr("common.close")}>
+            <Icon name="close" size={14} />
+          </button>
+        </span>
+      </div>
+      <div className="tk-card">
+        <div className="tk-cbody">
+          <WorkflowForm panel={panel} seed={seed ? { name: seed.name, steps: seed.steps } : undefined} places={seed ? undefined : places} inline onClose={onClose} />
+        </div>
+      </div>
+    </>
+  );
+}
+
+function RunButton({ x, compact }: { x: WfAt; compact?: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (!x.runIn.length) return <span className="dim tk-cell" title={tr("au.noChat")}>{tr("au.noChatShort")}</span>;
+  const run = (panel: string) => (send({ t: "workflow_run", panel, id: x.w.id }), setOpen(false));
+  return (
+    <span className="tk-menuwrap">
+      <button className="tk-btn run" onClick={() => (x.runIn.length === 1 ? run(x.runIn[0].id) : setOpen((o) => !o))} title={tr("wf.runHint")}>
+        <Icon name="play" size={12} />
+        {!compact && ` ${tr(x.runIn.length === 1 ? "wf.run" : "au.runIn")}`}
+      </button>
+      {open && (
+        <span className="tk-menu" onMouseLeave={() => setOpen(false)}>
+          {x.runIn.map((c) => (
+            <button key={c.id} onClick={() => run(c.id)}>
+              {c.project} › {c.name || tr("kind.workspace")}
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** A workflow's steps: a list or the graph. */
+function StepsView({ steps, members, last }: { steps: Spec[][]; members: Who[]; last?: Plan }) {
+  const [graph, setGraph] = useState(false);
+  // The graph draws a plan: the steps as tasks, colored as the latest run went.
+  let n = 0;
+  const plan = {
+    id: "wf",
+    name: "",
+    kind: "workflow",
+    items: steps.flatMap((s, si) =>
+      s.map((t) => {
+        const ran = last?.items[n];
+        n++;
+        return { id: `s${si}-${n}`, num: n, text: t.text || "…", group: s.length > 1 ? si + 1 : 0, detach: t.detach, state: ran?.state ?? "todo", by: "you", created: 0, worker: ran?.done_by ?? ran?.worker } as Task;
+      }),
+    ),
+  } as unknown as Plan;
+  const lb = labels(plan.items);
+  const st = stepsIn(plan.items);
+  return (
+    <>
+      <div className="tk-sec">
+        {tr("tk.steps")}
+        <span className="tk-sp" />
+        <span className="tk-seg">
+          <button className={!graph ? "on" : ""} onClick={() => setGraph(false)} title={tr("tk.asList")}>
+            <Icon name="todoList" size={12} />
+          </button>
+          <button className={graph ? "on" : ""} onClick={() => setGraph(true)} title={tr("tk.asGraph")}>
+            <Icon name="workflow" size={12} />
+          </button>
+        </span>
+      </div>
+      {graph ? (
+        <div className="tk-graph">
+          <TaskGraph panel="" list={plan} members={members} />
+        </div>
+      ) : (
+        <div className="tk-steps">
+          {st.map((ids, si) => (
+            <div key={si} className="tk-step">
+              {ids.map((i) => {
+                const t = steps.flat()[i];
+                return (
+                  <div key={i} className="tk-spec">
+                    <span className="tk-num">{lb[i]}</span>
+                    <span className="tk-stext">{t.text || "…"}</span>
+                    <span className="tk-cell">{specWho(t, members)}</span>
+                    <span className="tk-cell">
+                      {t.detach && <span className="tk-tag">{tr("task.ff")}</span>}
+                      {(t.checks?.length ?? 0) > 0 && <span className="tk-tag">{tr("tk.checksN", { n: t.checks!.length })}</span>}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+function specWho(t: Spec, members: Who[]) {
+  const a = t.assign;
+  const base = a && typeof a === "object" && "member" in a ? aliasOf(members, a.member) : tr("wf.anyone");
+  return t.rel === "other" ? `${base} · ${tr("auto.rel.other")}` : t.rel === "same" ? `${base} · ${tr("auto.rel.same")}` : base;
+}
+
+/** A workflow's runs, the version on now first, each version's apart. */
+function Runs({ x, home }: { x: WfAt; home: boolean }) {
+  if (!x.runs.length) return <p className="tk-empty">{tr("tk.noRuns")}</p>;
+  const versions = [...new Set(x.runs.map((r) => r.plan.from?.version ?? 0))].sort((a, b) => b - a);
+  return (
+    <>
+      {versions.map((v) => {
+        const of = x.runs.filter((r) => (r.plan.from?.version ?? 0) === v).sort((a, b) => b.plan.created - a.plan.created);
+        const hist = x.w.history.find((h) => h.version === v);
+        return (
+          <div key={v} className="tk-version">
+            <div className="tk-vhead">
+              <b>v{v}</b>
+              <Tally runs={of} />
+              {v === x.w.version && <span className="dim">{tr("tk.thisVersion")}</span>}
+              {hist && <span className="dim">{when(hist.at)} · {hist.by ? tr("tk.byDraft", { who: hist.by }) : tr("task.you")}</span>}
+            </div>
+            {of.map((r) => (
+              <RunRow key={r.plan.id} r={r} home={home} />
+            ))}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function RunRow({ r, home, defaultOpen }: { r: PlanAt; home: boolean; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(!!defaultOpen);
+  const l = r.plan;
+  const o = outcome(l);
+  const waiting = l.items.some((t) => t.state === "waiting");
+  const p = progress(l);
+  const lb = labels(l.items);
+  const how = l.from?.card ? tr("tk.byCard") : tr("tk.byHand");
+  return (
+    <div className={`tk-run${open ? " open" : ""}`}>
+      <button className="tk-rh" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <Icon name={open ? "dropdown" : "expand"} size={11} />
+        <span className={`tk-tag ${waiting ? "wait" : o === "ok" ? "ok" : o === "failed" ? "err" : "run"}`}>{tr(waiting ? "tk.st.wait" : `tk.st.${o}`)}</span>
+        <span className="mono">#{l.num}</span>
+        <span className="tk-cell">{home ? `${r.project} › ${r.chat || tr("kind.workspace")} · ` : ""}{how}</span>
+        <span className="tk-prog">
+          <MiniBar l={l} /> {p.done}/{p.total}
+        </span>
+        <span className="tk-cell mono">{when(l.created)}</span>
+      </button>
+      {open && (
+        <div className="tk-rd">
+          {l.items.map((t, i) => (
+            <div key={t.id} className="tk-rt">
+              <StateMark t={t} />
+              <span className="tk-stext">
+                <span className="tk-num">{lb[i]}</span> {t.text}
+                {t.state === "waiting" && t.wait && <span className="tk-why"> — {t.wait}</span>}
+                {t.state === "failed" && t.error && <span className="tk-why err"> — {t.error}</span>}
+                {t.state === "done" && t.result && <span className="tk-why"> — {t.result}</span>}
+              </span>
+              <span className="tk-cell">{aliasOf(r.members, t.done_by ?? t.worker)}</span>
+            </div>
+          ))}
+          <div className="tk-ract">
+            <AutoRun panel={r.panel} list={l} compact />
+            <span className="tk-sp" />
+            <button className="tk-btn" onClick={() => go(r.panel)}>
+              <Icon name="chat" size={12} /> {tr("au.goChat")}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Something a run or a todo list waits on the human for, with the way to answer it. */
+function Ask({ at, t }: { at: PlanAt; t: Task }) {
+  const allow = t.log?.[t.log.length - 1]?.what === "allow";
+  return (
+    <div className="tk-ask">
+      <Icon name="ask" size={14} />
+      <div>
+        <b>
+          #{at.plan.num} · {t.text}
+        </b>{" "}
+        <span>{t.wait || tr("task.state.waiting")}</span>
+        <div className="tk-askrow">
+          {allow ? (
+            <button className="tk-btn pri" onClick={() => send({ t: "plan_check_allow", panel: at.panel, list: at.plan.id, id: t.id })}>{tr("tk.allow")}</button>
+          ) : (
+            <button className="tk-btn" onClick={() => send({ t: "plan_task_resume", panel: at.panel, list: at.plan.id, id: t.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
+          )}
+          <button className="tk-btn" onClick={() => go(at.panel)}>
+            <Icon name="chat" size={12} /> {tr("au.goChat")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A todo list: its row, and its tasks once picked. */
+function TodoCard({ x, home, onClose }: { x: PlanAt; home: boolean; onClose: () => void }) {
+  const l = x.plan;
+  const p = progress(l);
+  const waits = waitingIn([x]);
+  const running = !!l.auto && !l.auto.paused;
+  const [graph, setGraph] = useState(false);
+  const members = x.members;
+  return (
+    <>
+      <div className="tk-tr">
+        <span className="tk-name">
+          <b>{l.name}</b>
+          {waits.length > 0 && (
+            <span className="tk-tag wait">
+              <Icon name="ask" size={11} /> {waits.length}
+            </span>
+          )}
+        </span>
+        {home && <span className="tk-cell">{x.project} › {x.chat || tr("kind.workspace")}</span>}
+        <span className="tk-prog">
+          <MiniBar l={l} /> {p.done}/{p.total}
+        </span>
+        {home && <span>{running ? <span className="tk-tag run">{tr("auto.running")}</span> : finished(l) ? <span className="tk-tag ok">{tr("tk.st.ok")}</span> : <span className="dim">—</span>}</span>}
+        {home && <span className="tk-cell mono">{when(Math.max(l.created, ...l.items.map((t) => t.log?.[t.log.length - 1]?.at ?? t.created)))}</span>}
+        <span className="tk-acts tk-only-open" data-stop>
+          <button className="icon-btn" onClick={onClose} aria-label={tr("common.close")}>
+            <Icon name="close" size={14} />
+          </button>
+        </span>
+      </div>
+      <div className="tk-card">
+        <div className="tk-ctabs">
+          <button className="on">{tr("tk.tasks")}</button>
+          <span className="tk-sp" />
+          <span className="tk-seg">
+            <button className={!graph ? "on" : ""} onClick={() => setGraph(false)} title={tr("tk.asList")}>
+              <Icon name="todoList" size={12} />
+            </button>
+            <button className={graph ? "on" : ""} onClick={() => setGraph(true)} title={tr("tk.asGraph")}>
+              <Icon name="workflow" size={12} />
+            </button>
+          </span>
+        </div>
+        <div className="tk-cbody">
+          {waits.map(({ at, t }) => (
+            <Ask key={t.id} at={at} t={t} />
+          ))}
+          {graph ? (
+            <div className="tk-graph">
+              <TaskGraph panel={x.panel} list={l} members={members} />
+            </div>
+          ) : (
+            <div className="todos tk-peek">
+              <Peek panel={x.panel} list={l} members={members} query="" />
+            </div>
+          )}
+          <div className="tk-ract">
+            <AutoRun panel={x.panel} list={l} />
+            <span className="tk-sp" />
+            {l.items.length > 0 && (
+              <button className="tk-btn" onClick={() => openTasks({ seed: { panel: x.panel, name: l.name, steps: stepsOf(l.items, stepsIn(l.items)) } })}>
+                <Icon name="workflow" size={12} /> {tr("wf.fromPlan")}
+              </button>
+            )}
+            {home && (
+              <button className="tk-btn" onClick={() => go(x.panel)}>
+                <Icon name="chat" size={12} /> {tr("au.goChat")}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** The chat's one ＋: a todo list, a run of another workflow, a new workflow (written in Home). */
+function NewMenu({ chat, others, onNewWorkflow }: { chat: string; others: Workflow[]; onNewWorkflow: () => void }) {
+  const [open, setOpen] = useState<null | "menu" | "run">(null);
+  return (
+    <span className="tk-menuwrap">
+      <button className="icon-btn" onClick={() => setOpen(open ? null : "menu")} aria-label={tr("todo.add")} title={tr("todo.add")}>
+        <Icon name="add" size={14} />
+      </button>
+      {open === "menu" && (
+        <span className="tk-menu right" onMouseLeave={() => setOpen(null)}>
+          <button onClick={() => (setOpen(null), document.querySelector<HTMLInputElement>(".tk-newplan input")?.focus())}>
+            <Icon name="todoList" size={12} /> {tr("todo.addPlan")}
+          </button>
+          <button onClick={() => setOpen("run")} disabled={!others.length}>
+            <Icon name="play" size={12} /> {tr("wf.startOther")}
+          </button>
+          <button onClick={() => (setOpen(null), onNewWorkflow())}>
+            <Icon name="workflow" size={12} /> {tr("tk.newWfHome")}
+          </button>
+        </span>
+      )}
+      {open === "run" && (
+        <span className="tk-menu right" onMouseLeave={() => setOpen(null)}>
+          {others.map((w) => (
+            <button key={w.id} onClick={() => (send({ t: "workflow_run", panel: chat, id: w.id }), setOpen(null))}>
+              <Icon name="play" size={12} /> {w.name} <span className="dim">{w.scope === "shared" ? tr("wf.shared") : `v${w.version}`}</span>
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function NewPlan({ panel }: { panel: string }) {
+  const [v, setV] = useState("");
+  return (
+    <label className="tk-newplan">
+      <Icon name="add" size={12} />
+      <input
+        value={v}
+        onChange={(e) => setV(e.target.value)}
+        placeholder={tr("todo.newList")}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || !v.trim()) return;
+          send({ t: "todo_list_create", panel, name: v.trim(), kind: "workflow" });
+          setV("");
+        }}
+      />
+    </label>
+  );
+}
+
+function Tally({ runs }: { runs: PlanAt[] | Plan[] }) {
+  const plans = (runs as (PlanAt | Plan)[]).map((r) => ("plan" in r ? r.plan : r));
+  const n = { ok: 0, failed: 0, going: 0 };
+  plans.forEach((l) => n[outcome(l)]++);
+  return (
+    <span className="tk-tally" title={tally(plans)}>
+      {n.ok > 0 && <span className="o">✓ {n.ok}</span>}
+      {n.failed > 0 && <span className="x">✕ {n.failed}</span>}
+      {n.going > 0 && <span className="w">● {n.going}</span>}
+    </span>
+  );
+}
+
+function MiniBar({ l }: { l: Plan }) {
+  const total = l.items.length || 1;
+  const ok = l.items.filter((t) => t.state === "done").length;
+  const bad = l.items.filter((t) => t.state === "failed" && !t.ignored).length;
+  return (
+    <span className="tk-bar" aria-hidden="true">
+      <i className="g" style={{ width: `${(ok / total) * 100}%` }} />
+      <i className="r" style={{ width: `${(bad / total) * 100}%` }} />
+    </span>
+  );
+}
+
+function when(ms: number) {
+  if (!ms) return "—";
+  const d = new Date(ms);
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return d.toTimeString().slice(0, 5);
+  const y = new Date(today.getTime() - 864e5);
+  if (d.toDateString() === y.toDateString()) return tr("tk.yesterday");
+  return `${d.getMonth() + 1}/${String(d.getDate()).padStart(2, "0")}`;
+}
+
+

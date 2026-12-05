@@ -1,4 +1,4 @@
-import { AutomationView } from "./Automation";
+import { TasksPage } from "./TasksPage";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openThreads } from "./threadsUI";
 import { FileBody } from "./Files";
@@ -296,7 +296,7 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
         {panel.kind === "welcome" && <WelcomeView focused={focused} />}
         {panel.kind === "dashboard" && <DashboardView />}
         {panel.kind === "knowledge" && <KnowledgeView panel={panel.id} />}
-        {panel.kind === "automation" && <AutomationView />}
+        {panel.kind === "automation" && <TasksPage />}
         {file !== null ? (
           <FileBody panel={panel.id} path={file} />
         ) : docId ? (

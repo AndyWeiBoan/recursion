@@ -1,77 +1,12 @@
-// Workflows in a chat: the ones that belong to it (made here, or set to run here) first in its
-// Tasks, any of the project's to start, a card run with one, and the editor where the human
-// writes one, saves a version, or publishes an agent's draft.
+// Workflows: a card run with one, and the form where the human writes one, saves a version, or
+// publishes an agent's draft (in its card on the 任務 page, or over a chat).
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
-import type { Member, Plan } from "./types";
+import type { Member } from "./types";
 import { openWorkflow, useEditing, useWorkflows, type Check, type Place, type Spec, type Workflow } from "./workflows";
-
-const runs = (lists: Plan[], id: string) => lists.filter((l) => l.from?.workflow === id);
-
-/** At the top of a chat's Tasks: its workflows, and starting any other. */
-export function ChatWorkflows({ panel }: { panel: string }) {
-  const all = useWorkflows(panel);
-  const ws = useWorkspace(panel);
-  const [more, setMore] = useState(false);
-  if (!all || !ws) return null;
-  const lists = ws.todo_lists ?? [];
-  const mine = all.filter((w) => w.chats.includes(panel) || w.draft?.chat === panel);
-  const others = all.filter((w) => !mine.includes(w) && w.version > 0);
-  return (
-    <div className="wf-chat">
-      {mine.length > 0 && <div className="wf-head">{tr("wf.inChat")}</div>}
-      {mine.map((w) => {
-        const r = runs(lists, w.id);
-        const last = r[r.length - 1];
-        return (
-          <div key={w.id} className="wf-row">
-            <Icon name="workflow" size={13} />
-            <button className="wf-name" onClick={() => openWorkflow({ panel, id: w.id })} title={tr("wf.edit")}>
-              {w.name}
-            </button>
-            {w.draft ? <span className="task-tag">{tr("wf.draft")}</span> : <span className="dim">v{w.version}</span>}
-            {last && <span className="dim wf-last">{tr("wf.runs", { n: r.length })}</span>}
-            <span className="wf-sp" />
-            {w.draft ? (
-              <button className="task-hold" onClick={() => openWorkflow({ panel, id: w.id })}>{tr("wf.openDraft")}</button>
-            ) : (
-              <button className="auto-btn" onClick={() => send({ t: "workflow_run", panel, id: w.id })} title={tr("wf.runHint")}>
-                <Icon name="auto" size={12} /> {tr("wf.run")}
-              </button>
-            )}
-          </div>
-        );
-      })}
-      <div className="wf-row wf-start">
-        <button className="link-btn" onClick={() => setMore((m) => !m)} aria-expanded={more}>
-          <Icon name={more ? "dropdown" : "expand"} size={11} /> {tr("wf.startOther")}
-        </button>
-        <span className="wf-sp" />
-        <button className="link-btn" onClick={() => openWorkflow({ panel })}>
-          <Icon name="add" size={12} /> {tr("wf.new")}
-        </button>
-      </div>
-      {more && (
-        <div className="wf-more">
-          {others.length === 0 && <p className="dim">{tr("wf.none")}</p>}
-          {others.map((w) => (
-            <div key={w.id} className="wf-row">
-              <button className="wf-name" onClick={() => openWorkflow({ panel, id: w.id })}>{w.name}</button>
-              <span className="dim">{w.scope === "shared" ? tr("wf.shared") : `v${w.version}`}</span>
-              <span className="wf-sp" />
-              <button className="auto-btn" onClick={() => (send({ t: "workflow_run", panel, id: w.id }), setMore(false))}>
-                <Icon name="auto" size={12} /> {tr("wf.run")}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
 /** On a task (a card): run a workflow for it; the card shows the run while it goes. */
 export function CardRun({ panel, list, item }: { panel: string; list: string; item: string }) {
@@ -113,10 +48,12 @@ const blank = (): Spec => ({ text: "", assign: "anyone", rel: "any" });
  *  human's save is a version; an agent's draft is published from here. */
 export function WorkflowEditorLayer() {
   const e = useEditing();
-  return e ? <WorkflowEditor key={`${e.panel}/${e.id ?? "new"}`} panel={e.panel} id={e.id} seed={e.seed} places={e.places} /> : null;
+  return e ? <WorkflowForm key={`${e.panel}/${e.id ?? "new"}`} panel={e.panel} id={e.id} seed={e.seed} places={e.places} onClose={() => openWorkflow(null)} /> : null;
 }
 
-function WorkflowEditor({ panel, id, seed, places }: { panel: string; id?: string; seed?: { name: string; steps: Spec[][] }; places?: Place[] }) {
+/** Writing a workflow: its name, what it is for, its steps (who does each, how each is checked).
+ *  Over the chat (`inline` off), or in its card on the 任務 page. */
+export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { panel: string; id?: string; seed?: { name: string; steps: Spec[][] }; places?: Place[]; onClose: () => void; inline?: boolean }) {
   const all = useWorkflows(panel);
   const ws = useWorkspace(panel);
   const w: Workflow | undefined = id ? all?.find((x) => x.id === id) : undefined;
@@ -139,7 +76,8 @@ function WorkflowEditor({ panel, id, seed, places }: { panel: string; id?: strin
     setLoaded(true);
   }, [w, loaded]);
   useEffect(() => {
-    const onKey = (k: KeyboardEvent) => k.key === "Escape" && openWorkflow(null);
+    if (inline) return;
+    const onKey = (k: KeyboardEvent) => k.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
@@ -153,7 +91,7 @@ function WorkflowEditor({ panel, id, seed, places }: { panel: string; id?: strin
     if (w?.draft) send({ t: "workflow_publish", panel, id: w.id, edited: { name, note, steps: filled } });
     else if (!w && places?.length) send({ t: "workflow_save", panel: places[place].panel, scope: places[place].shared ? "shared" : "project", name, note, steps: filled });
     else send({ t: "workflow_save", panel, id: w?.id, scope, name, note, steps: filled });
-    openWorkflow(null);
+    onClose();
   };
   const graph = useMemo(
     () =>
@@ -172,22 +110,25 @@ function WorkflowEditor({ panel, id, seed, places }: { panel: string; id?: strin
       )),
     [filled, members],
   );
-  return createPortal(
-    <div className="wf-ov" onPointerDown={(e) => e.target === e.currentTarget && openWorkflow(null)}>
-      <div className="wf-ed" role="dialog" aria-label={name || tr("wf.new")}>
-        <header className="wf-edhead">
-          <Icon name="workflow" size={14} />
-          <input className="wf-title" value={name} placeholder={tr("wf.namePh")} onChange={(e) => setName(e.target.value)} />
-          {w?.draft ? <span className="task-tag">{tr("wf.draftBy", { who: w.draft.by })}</span> : w ? <span className="dim">v{w.version}</span> : null}
-          <span className="wf-sp" />
-          <button className="tc-x" onClick={() => openWorkflow(null)} aria-label={tr("common.close")}>
-            <Icon name="close" />
-          </button>
-        </header>
+  const form = (
+      <>
+        {inline && (
+          <div className="wf-namebox">
+            <label>
+              <span className="dim">{tr("wf.nameLabel")}</span>
+              <input className="in" value={name} placeholder={tr("wf.namePh")} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <label>
+              <span className="dim">{tr("wf.noteLabel")}</span>
+              <input className="in" value={note} placeholder={tr("wf.notePh")} onChange={(e) => setNote(e.target.value)} />
+            </label>
+            {w?.draft && <span className="task-tag">{tr("wf.draftBy", { who: w.draft.by })}</span>}
+          </div>
+        )}
         {w?.draft?.why && <div className="wf-why">{tr("wf.draftWhy", { why: w.draft.why })}</div>}
         <div className="wf-body">
           <div className="wf-steps">
-            <input className="wf-note" value={note} placeholder={tr("wf.notePh")} onChange={(e) => setNote(e.target.value)} />
+            {!inline && <input className="wf-note" value={note} placeholder={tr("wf.notePh")} onChange={(e) => setNote(e.target.value)} />}
             {steps.map((s, si) => (
               <div key={si} className="wf-step">
                 <div className="wf-stephead">
@@ -287,6 +228,7 @@ function WorkflowEditor({ panel, id, seed, places }: { panel: string; id?: strin
         </div>
         <footer className="wf-foot">
           {err && <span className="wf-err">{err}</span>}
+          {inline && !err && (cmds.length ? <span className="dim wf-cmds">{tr("wf.willRun")} {cmds.filter(Boolean).map((c) => <code key={c}>{c}</code>)}</span> : <span className="dim">{tr("wf.runsNothing")}</span>)}
           {!w && places?.length ? (
             <label className="wf-place">
               {tr("wf.placeLabel")}
@@ -303,10 +245,26 @@ function WorkflowEditor({ panel, id, seed, places }: { panel: string; id?: strin
             </select>
           )}
           <span className="wf-sp" />
-          {w && <button className="danger" onClick={() => (send({ t: w.draft && w.version === 0 ? "workflow_discard" : w.draft ? "workflow_discard" : "workflow_delete", panel, id: w.id }), openWorkflow(null))}>{tr(w.draft ? "wf.discard" : "common.delete")}</button>}
-          <button onClick={() => openWorkflow(null)}>{tr("common.cancel")}</button>
+          {w && <button className="danger" onClick={() => (send({ t: w.draft && w.version === 0 ? "workflow_discard" : w.draft ? "workflow_discard" : "workflow_delete", panel, id: w.id }), onClose())}>{tr(w.draft ? "wf.discard" : "common.delete")}</button>}
+          <button onClick={() => onClose()}>{tr("common.cancel")}</button>
           <button className="primary" onClick={save}>{tr(w?.draft ? "wf.publish" : "wf.save")}</button>
         </footer>
+      </>
+  );
+  if (inline) return <div className="wf-inline">{form}</div>;
+  return createPortal(
+    <div className="wf-ov" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="wf-ed" role="dialog" aria-label={name || tr("wf.new")}>
+        <header className="wf-edhead">
+          <Icon name="workflow" size={14} />
+          <input className="wf-title" value={name} placeholder={tr("wf.namePh")} onChange={(e) => setName(e.target.value)} />
+          {w?.draft ? <span className="task-tag">{tr("wf.draftBy", { who: w.draft.by })}</span> : w ? <span className="dim">v{w.version}</span> : null}
+          <span className="wf-sp" />
+          <button className="tc-x" onClick={() => onClose()} aria-label={tr("common.close")}>
+            <Icon name="close" />
+          </button>
+        </header>
+        {form}
       </div>
     </div>,
     document.body,
