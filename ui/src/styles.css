@@ -2331,6 +2331,7 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .wf-taskline { display: flex; align-items: center; gap: 6px; padding: 6px 10px; }
 .wf-taskline input { flex: 1; min-width: 0; font-size: 13px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); }
 .wf-taskline select, .wf-foot select { font-size: 12px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); }
+.wf-taskline select { flex: none; width: 150px; text-overflow: ellipsis; }
 .wf-detail { display: flex; flex-direction: column; gap: 8px; padding: 2px 10px 10px 10px; font-size: 12.5px; }
 .wf-detail label { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: start; color: var(--dim); }
 .wf-detail label.wf-inline { display: flex; align-items: center; gap: 6px; color: var(--fg); }
