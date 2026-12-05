@@ -1,4 +1,7 @@
 {
+  "au.steps": "{n} 個步驟",
+  "au.runIn": "執行…",
+  "au.noChatShort": "沒有開著的聊天",
   "au.newFor": "建在哪個專案",
   "au.intro": "「自動執行」的計畫會自己叫醒 agent 一步一步做下去。這一頁集中看它們：哪些在跑、哪些停下來等你，以及所有的 workflow。",
   "au.switchOn": "自動執行：開",
@@ -16,7 +19,7 @@
   "au.noWait": "沒有等你的事",
   "au.workflows": "Workflow",
   "au.goChat": "到聊天",
-  "au.noChat": "這個專案沒有開著的聊天：開一個聊天才能執行或編輯",
+  "au.noChat": "要在聊天裡執行：先開一個聊天",
   "au.homeShared": "共用（所有專案）",
   "au.nothing": "還沒有 workflow：在聊天的素材 › Tasks 新增，或請 agent 把做過的事存成 workflow",
   "au.paused": "已暫停",

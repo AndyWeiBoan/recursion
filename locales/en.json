@@ -1,4 +1,7 @@
 {
+  "au.steps": "{n} steps",
+  "au.runIn": "Run in…",
+  "au.noChatShort": "No chat open",
   "au.newFor": "For which project",
   "au.intro": "Plans set to run by themselves wake their agents step by step. Here: what runs, what waits for you, and every workflow.",
   "au.switchOn": "Running by itself: on",
