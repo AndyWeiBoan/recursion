@@ -2795,3 +2795,5 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .wf-tried.ok { color: var(--ok); }
 .wf-tried.bad { color: var(--err); }
 .wf-tried pre { margin: 4px 0 0; max-height: 120px; overflow: auto; padding: 6px 8px; border-radius: 6px; background: var(--sunken); color: var(--fg-2); font-size: 11.5px; white-space: pre-wrap; }
+.wf-check-prompt { align-items: flex-start; }
+.wf-check-prompt textarea { flex: 1; min-width: 0; }

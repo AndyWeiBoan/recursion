@@ -452,7 +452,8 @@ impl Hub {
     /// with what went wrong, up to its retries, then waits for the human.
     fn run_checks(self: &Arc<Self>, panel: &str) {
         let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return };
-        let (todo, waits): (Vec<(String, String, Vec<Check>)>, bool) = self.with_ws(panel, |ws| {
+        type Todo = (String, String, Vec<Check>, String, String, String);
+        let (todo, waits): (Vec<Todo>, bool) = self.with_ws(panel, |ws| {
             let (mut out, mut waits) = (vec![], false);
             for l in ws.todo_lists.iter_mut() {
                 // A workflow's commands the human saw when they saved it are allowed wherever it runs.
@@ -461,7 +462,10 @@ impl Hub {
                     let unapproved: Vec<String> = t.checks.iter().filter_map(|c| match c { Check::Cmd { cmd, .. } if !checks_allowed(&cwd, cmd) && !wf.as_ref().is_some_and(|w| checks_allowed(w, cmd)) => Some(cmd.clone()), _ => None }).collect();
                     if unapproved.is_empty() {
                         event(t, "auto", "checking", None);
-                        out.push((l.id.clone(), t.id.clone(), t.checks.clone()));
+                        // What rules and judges look at: the run's folder, the task, what came of it.
+                        let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
+                        let what = format!("{}{}", t.text, if t.goal.is_empty() { String::new() } else { format!("\nGoal: {}", t.goal) });
+                        out.push((l.id.clone(), t.id.clone(), t.checks.clone(), dir, what, t.result.clone()));
                     } else {
                         t.state = TaskState::Waiting;
                         t.wait = tr!("auto.wait.allow", cmd = unapproved.join("；"));
@@ -476,12 +480,56 @@ impl Hub {
         if waits || !todo.is_empty() {
             self.emit_todos(panel);
         }
-        for (list, item, checks) in todo {
+        for (list, item, checks, dir, what, result) in todo {
             let (hub, panel, cwd) = (self.clone(), panel.to_string(), cwd.clone());
             tokio::spawn(async move {
-                let failed = check_all(&cwd, &checks).await;
+                let mut failed = check_all(&cwd, &dir, &result, &checks).await;
+                // Criteria in words last (they cost a model call): only once the rest passed.
+                for c in &checks {
+                    if failed.is_some() {
+                        break;
+                    }
+                    if let Check::Prompt { text } = c {
+                        failed = hub.judge(&panel, &dir, &what, &result, text).await;
+                    }
+                }
                 hub.checked(&panel, &list, &item, failed, &cwd);
             });
+        }
+    }
+
+    /// A criterion in words, judged by a small model apart from the agent that did the task (it
+    /// doesn't mark its own work): the task, what came of it, the files of its run (a little of
+    /// each). None: it holds; else why not. No Claude account to judge on: said so, for the human.
+    pub(super) async fn judge(&self, panel: &str, dir: &str, what: &str, result: &str, criterion: &str) -> Option<String> {
+        // On a chat's Claude agent's account, else any logged-in Claude account.
+        let account = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.kind == crate::workspace::AgentKind::Claude).map(|m| m.account.clone())).flatten().or_else(|| self.accounts.list().into_iter().find(|a| a.kind == crate::workspace::AgentKind::Claude && a.logged_in).map(|a| a.id));
+        let Some(account) = account else { return Some("The judge is wrong: no Claude account to judge with".into()) };
+        let judge: Member = match serde_json::from_value(serde_json::json!({ "id": "judge", "kind": "claude", "alias": "judge", "model": JUDGE_MODEL, "account": account })) {
+            Ok(m) => m,
+            Err(e) => return Some(format!("The judge is wrong: {e}")),
+        };
+        let mut files = String::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().is_file()).take(5) {
+            let text: String = std::fs::read_to_string(e.path()).unwrap_or_default().chars().take(4000).collect();
+            files.push_str(&format!("\n--- {} ---\n{text}\n", e.file_name().to_string_lossy()));
+        }
+        let prompt = format!(
+            "You check one task's result against a criterion, for a workflow. Judge only by the criterion.\n\nCriterion: {criterion}\n\nTask: {what}\n\nWhat its agent said came of it:\n{result}\n{}\nAnswer with one line only: PASS, or FAIL: <why, in one sentence, in the criterion's language>.",
+            if files.is_empty() { String::new() } else { format!("\nThe files it made:{files}") }
+        );
+        let env = self.env().await;
+        let cwd = if dir.is_empty() { ".".to_string() } else { dir.to_string() };
+        match super::threads::claude_turn(&env, &self.accounts, &judge, super::threads::Start::Fresh, &cwd, &prompt, None).await {
+            Ok((text, _)) => {
+                let line = text.trim().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+                if line.to_uppercase().starts_with("PASS") {
+                    None
+                } else {
+                    Some(format!("The judge found it falls short of \"{criterion}\": {}", line.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == ':' || c == ' ').trim()))
+                }
+            }
+            Err(e) => Some(format!("The judge is wrong: {e}")),
         }
     }
 
@@ -703,9 +751,10 @@ fn allow_check(cwd: &str, cmd: &str) -> Result<(), String> {
 }
 
 /// Runs the checks in order; the first that fails says why (its output's end).
-async fn check_all(cwd: &str, checks: &[Check]) -> Option<String> {
+async fn check_all(cwd: &str, _dir: &str, _result: &str, checks: &[Check]) -> Option<String> {
     for c in checks {
         match c {
+            Check::Prompt { .. } | Check::Rule { .. } => {}
             Check::File { path } => {
                 if !std::path::Path::new(cwd).join(path).exists() {
                     return Some(format!("`{path}` isn't there."));
@@ -745,6 +794,9 @@ async fn check_all(cwd: &str, checks: &[Check]) -> Option<String> {
     None
 }
 
+/// The small model criteria in words are judged on.
+const JUDGE_MODEL: &str = "haiku";
+
 /// Where a step's output is: `./x` the project's (from its folder, as checks take paths), any
 /// other name in the run's folder.
 pub fn out_path(dir: &str, o: &str) -> String {
@@ -757,7 +809,7 @@ pub fn out_path(dir: &str, o: &str) -> String {
 /// A failed check that says the command itself is wrong (not found, not runnable, bad shell
 /// syntax), not what was made: no use sending the agent back to fix its work.
 fn check_broken(why: &str) -> bool {
-    why.contains("exit status: 127") || why.contains("exit status: 126") || why.contains("didn't start") || why.to_lowercase().contains("syntax error")
+    why.contains("exit status: 127") || why.contains("exit status: 126") || why.contains("didn't start") || why.to_lowercase().contains("syntax error") || why.starts_with("The rule is wrong") || why.starts_with("The judge is wrong")
 }
 
 /// The human tries a check command before saving: run once in the project's folder (a minute at
@@ -1063,12 +1115,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("out.txt"), "x").unwrap();
         let cwd = dir.to_string_lossy().to_string();
-        assert_eq!(check_all(&cwd, &[Check::File { path: "out.txt".into() }, Check::Cmd { cmd: "test -s out.txt".into(), timeout_s: None }]).await, None);
-        let why = check_all(&cwd, &[Check::Cmd { cmd: "echo boom; exit 3".into(), timeout_s: None }]).await.unwrap();
+        assert_eq!(check_all(&cwd, "", "", &[Check::File { path: "out.txt".into() }, Check::Cmd { cmd: "test -s out.txt".into(), timeout_s: None }]).await, None);
+        let why = check_all(&cwd, "", "", &[Check::Cmd { cmd: "echo boom; exit 3".into(), timeout_s: None }]).await.unwrap();
         assert!(why.contains("boom"), "{why}");
-        assert!(check_all(&cwd, &[Check::File { path: "nope".into() }]).await.unwrap().contains("nope"));
+        assert!(check_all(&cwd, "", "", &[Check::File { path: "nope".into() }]).await.unwrap().contains("nope"));
         // A command that can't run is told apart from one that ran and failed.
-        assert!(check_broken(&check_all(&cwd, &[Check::Cmd { cmd: "no-such-command-xyz".into(), timeout_s: None }]).await.unwrap()));
+        assert!(check_broken(&check_all(&cwd, "", "", &[Check::Cmd { cmd: "no-such-command-xyz".into(), timeout_s: None }]).await.unwrap()));
         assert!(!check_broken(&why));
         assert_eq!(out_path("/r", "./docs/a.md"), "docs/a.md");
         assert_eq!(out_path("/r", "a.md"), "/r/a.md");

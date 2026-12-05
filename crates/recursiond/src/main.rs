@@ -634,6 +634,7 @@ impl App {
                     let checks = v["done_when"].as_array().map(|a| a.iter().filter_map(|c| c.as_str()).filter_map(|c| match c.split_once(':') {
                         Some(("cmd", x)) => Some(workflows::Check::Cmd { cmd: x.trim().to_string(), timeout_s: None }),
                         Some(("file", x)) => Some(workflows::Check::File { path: x.trim().to_string() }),
+                        Some(("prompt", x)) => Some(workflows::Check::Prompt { text: x.trim().to_string() }),
                         _ => None,
                     }).collect()).unwrap_or_default();
                     // Knowledge items by name or id; an unknown one is said, not dropped quietly.
