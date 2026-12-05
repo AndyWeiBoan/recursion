@@ -2,7 +2,7 @@
 // publishes an agent's draft (in its card on the 任務 page, or over a chat).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { send, useWorkspace } from "./client";
+import { onMessage, send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
@@ -246,14 +246,14 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                                     value={c.kind === "cmd" ? c.cmd : c.path}
                                     onChange={(e) => set(si, ti, { checks: (t.checks ?? []).map((x, i) => (i !== ci ? x : x.kind === "cmd" ? { ...x, cmd: e.target.value } : { ...x, path: e.target.value })) })}
                                   />
+                                  {c.kind === "cmd" && <TryCheck panel={panel} cmd={c.cmd} />}
                                   <button className="link-btn" onClick={() => set(si, ti, { checks: (t.checks ?? []).filter((_, i) => i !== ci) })} aria-label={tr("common.delete")}>
                                     <Icon name="close" size={11} />
                                   </button>
                                 </span>
                               ))}
                               <span>
-                                <button className="link-btn" onClick={() => set(si, ti, { checks: [...(t.checks ?? []), { kind: "cmd", cmd: "" }] })}>＋ {tr("wf.checkCmd")}</button>{" "}
-                                <button className="link-btn" onClick={() => set(si, ti, { checks: [...(t.checks ?? []), { kind: "file", path: "" }] })}>＋ {tr("wf.checkFile")}</button>
+                                <button className="link-btn" onClick={() => set(si, ti, { checks: [...(t.checks ?? []), { kind: "cmd", cmd: "" }] })}>＋ {tr("wf.checkCmd")}</button>
                               </span>
                             </span>
                           </div>
@@ -398,11 +398,35 @@ function FitBox({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** ▶ beside a check command: runs it once in the project's folder now, and says how it went
+ *  (a typo shows before the workflow is saved, not after its runs fail). */
+function TryCheck({ panel, cmd }: { panel: string; cmd: string }) {
+  const [res, setRes] = useState<{ ok: boolean; out: string } | "running" | null>(null);
+  useEffect(() => setRes(null), [cmd]);
+  useEffect(() => {
+    if (res !== "running") return;
+    return onMessage((m) => m.t === "check_tried" && m.panel === panel && m.cmd === cmd && setRes({ ok: !!m.ok, out: String(m.out ?? "") }));
+  }, [res, panel, cmd]);
+  return (
+    <>
+      <button className="link-btn" disabled={!cmd.trim() || res === "running"} onClick={() => (setRes("running"), send({ t: "check_try", panel, cmd }))} title={tr("wf.tryHint")}>
+        {res === "running" ? "…" : `▶ ${tr("wf.try")}`}
+      </button>
+      {res && res !== "running" && (
+        <span className={`wf-tried${res.ok ? " ok" : " bad"}`} title={res.out}>
+          {res.ok ? `✓ ${tr("wf.tryOk")}` : `✕ ${tr("wf.tryBad")}`}
+          <pre>{res.out}</pre>
+        </span>
+      )}
+    </>
+  );
+}
+
 /** The files a step makes, by name in its run's folder: added with Enter, taken off with ×. */
 function Outputs({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
   const [draft, setDraft] = useState("");
   const add = () => {
-    const v = draft.trim().replace(/^\.\//, "");
+    const v = draft.trim();
     if (v && !v.startsWith("/") && !v.includes("..") && !value.includes(v)) onChange([...value, v]);
     setDraft("");
   };

@@ -797,7 +797,8 @@ impl Hub {
                         for &j in &again {
                             let u = &mut l.items[j];
                             let mut files = vec![];
-                            for o in &u.outputs {
+                            // The project's own files stay where they are (git keeps their rounds).
+                            for o in u.outputs.iter().filter(|o| !o.starts_with("./")) {
                                 let (from, to) = (std::path::Path::new(&dir).join(o), std::path::Path::new(&dir).join(format!("round-{n}")).join(o));
                                 if !dir.is_empty() && from.exists() {
                                     let _ = std::fs::create_dir_all(to.parent().unwrap_or(&to));

@@ -243,6 +243,7 @@ export type Cmd =
   | { t: "role_delete"; panel: string; id: string }
   | { t: "run_files"; panel: string; plan: string }
   | { t: "auto_limits"; limits: AutoLimits }
+  | { t: "check_try"; panel: string; cmd: string }
   | { t: "plan_check_allow"; panel: string; list: string; id: string }
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }

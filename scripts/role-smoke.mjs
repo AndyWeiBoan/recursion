@@ -86,6 +86,12 @@ check(ov?.projects.some((x) => x.roles?.some((r) => r.id === saved.id)), "Home's
 send({ t: "role_save", panel, role: { ...ov.projects.flatMap((x) => x.roles ?? []).find((r) => r.id === saved.id) }, scope: "shared" });
 await sleep(400);
 check(!existsSync(join(proj, ".recursion", "roles", `${saved.id}.json`)) && existsSync(join(home, "roles", `${saved.id}.json`)), "a role made shared moves to every project's");
+// A check command tried before saving: whether it passes, and what it printed.
+send({ t: "check_try", panel, cmd: "echo hi" });
+const tried = await until((m) => m.t === "check_tried" && m.cmd === "echo hi");
+send({ t: "check_try", panel, cmd: "no-such-command-xyz" });
+const bad = await until((m) => m.t === "check_tried" && m.cmd === "no-such-command-xyz");
+check(tried?.ok === true && /hi/.test(tried.out) && bad?.ok === false && /127/.test(bad.out), "a check command can be tried first");
 send({ t: "role_delete", panel, id: saved.id });
 await sleep(400);
 check(!existsSync(join(home, "roles", `${saved.id}.json`)), "a role can be deleted");
