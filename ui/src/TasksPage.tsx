@@ -46,7 +46,8 @@ function useOverview(on: boolean): Overview | null {
 }
 
 /** Open Home's 任務 at a workflow (to write it), or at a new one (from a plan's tasks). */
-type Focus = { workflow?: string; edit?: boolean; seed?: { panel: string; name: string; steps: Spec[][] } };
+/** `role`: open 角色 at that role (from a step that names it). */
+type Focus = { workflow?: string; edit?: boolean; seed?: { panel: string; name: string; steps: Spec[][] }; role?: string };
 let focus: Focus | null = null;
 const focusSubs = new Set<() => void>();
 export function openTasks(f: Focus) {
@@ -159,6 +160,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
   useEffect(() => {
     if (!home || !f) return;
     focus = null;
+    if (f.role) return (close(), setTab("role"), setOpen(f.role));
     setTab("wf");
     if (f.seed) (setFresh(f.seed), setOpen("new"), setEditing(true));
     else if (f.workflow) (setOpen(f.workflow), setEditing(!!f.edit));
