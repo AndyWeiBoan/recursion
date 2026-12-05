@@ -239,11 +239,53 @@ function DeleteButton({ onDelete }: { onDelete: () => void }) {
 }
 
 /** A plan folded out in the list: its tasks, one line each (number, state, task, who), a task
- *  opening its card, and a box to add more at the end. Ordering, selecting and the graph are in
- *  its own view (↗). */
+ *  opening its card, and a box to add more at the end. The everyday acts are here too: a todo
+ *  list's state mark ticks it, a row deletes on hover, and a todo list has its 完成區 at the end.
+ *  Ordering, selecting and the graph are in its own view (完整畫面). */
 function Peek({ panel, list, members, fresh, query }: { panel: string; list: TodoList; members: Member[]; fresh?: boolean; query: string }) {
   const items = list.items.filter((t) => !t.archived && hit(t.text, query));
+  const away = list.items.filter((t) => t.archived && hit(t.text, query));
+  const [awayOpen, setAwayOpen] = useState(false);
   const lb = labels(list.items);
+  const flow = list.kind === "workflow";
+  const tick = (t: Todo, done: boolean) => send({ t: "todo_tick", panel, list: list.id, ids: [t.id], done });
+  const archive = (t: Todo, put: boolean) => send({ t: "todo_archive", panel, list: list.id, ids: [t.id], put });
+  const remove = (t: Todo) => send({ t: "todo_remove", panel, list: list.id, ids: [t.id] });
+  const row = (t: Todo) => {
+    const by = actor(t);
+    const mine = t.state === "doing" && t.worker === "you";
+    // As in the plan's own view: a todo list's mark is its tick (not while an agent is on it).
+    const tickable = !flow && !t.archived && (t.state === "todo" || t.state === "done" || mine);
+    return (
+      <li
+        key={t.id}
+        data-state={t.state}
+        // Dragged: this task, as in the plan's own view (not the whole plan, its row's).
+        onPointerDown={(e) => (e.stopPropagation(), pin(box.current), startRefDrag(e, panel, { ref: { kind: "todo", id: list.id, item: t.id, title: t.text } }, `${lb[list.items.indexOf(t)]} ${t.text}`))}
+        // WebKit reads a press and drag as selecting text, and scrolls the list along.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => openTodoCard({ panel, list: list.id, item: t.id })} title={tr("todo.peekOpen")}>
+        <span className="task-num">{t.archived ? "–" : lb[list.items.indexOf(t)]}</span>
+        {tickable ? (
+          <button className="task-tick" onClick={(e) => (e.stopPropagation(), tick(t, t.state !== "done"))} title={tr(t.state === "done" ? "task.untickHint" : "task.tickHint")} aria-label={tr(t.state === "done" ? "task.untickHint" : "task.tickHint")}>
+            <StateMark t={t} />
+          </button>
+        ) : (
+          <StateMark t={t} />
+        )}
+        <span className="todo-peek-text">{t.text}</span>
+        {by && <Who id={by} members={members} />}
+        <span className="todo-peek-acts" onClick={(e) => e.stopPropagation()}>
+          {!flow && (t.archived ? (
+            <button className="task-hold" onClick={() => archive(t, false)}>{tr("task.unarchive")}</button>
+          ) : t.state === "done" ? (
+            <button className="task-hold" onClick={() => archive(t, true)}>{tr("task.archive")}</button>
+          ) : null)}
+          {t.state !== "doing" && <DeleteButton onDelete={() => remove(t)} />}
+        </span>
+      </li>
+    );
+  };
   // A long plan shows about ten lines and scrolls; it opens at its first task not done yet.
   const box = useRef<HTMLUListElement>(null);
   useLayoutEffect(() => {
@@ -254,25 +296,16 @@ function Peek({ panel, list, members, fresh, query }: { panel: string; list: Tod
   return (
     <>
     <ul className="todo-peek" ref={box}>
-      {items.map((t) => {
-        const by = actor(t);
-        return (
-          <li
-            key={t.id}
-            data-state={t.state}
-            // Dragged: this task, as in the plan's own view (not the whole plan, its row's).
-            onPointerDown={(e) => (e.stopPropagation(), pin(box.current), startRefDrag(e, panel, { ref: { kind: "todo", id: list.id, item: t.id, title: t.text } }, `${lb[list.items.indexOf(t)]} ${t.text}`))}
-            // WebKit reads a press and drag as selecting text, and scrolls the list along.
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => openTodoCard({ panel, list: list.id, item: t.id })} title={tr("todo.peekOpen")}>
-            <span className="task-num">{lb[list.items.indexOf(t)]}</span>
-            <StateMark t={t} />
-            <span className="todo-peek-text">{t.text}</span>
-            {by && <Who id={by} members={members} />}
-          </li>
-        );
-      })}
+      {items.map(row)}
     </ul>
+    {!flow && away.length > 0 && (
+      <div className="todo-peek-away">
+        <button className="todo-peek-awayhead" onClick={() => setAwayOpen((o) => !o)} aria-expanded={awayOpen}>
+          <Icon name={awayOpen ? "dropdown" : "expand"} size={11} /> {tr("todo.away")} <span className="dim">{away.length}</span>
+        </button>
+        {awayOpen && <ul className="todo-peek">{away.map(row)}</ul>}
+      </div>
+    )}
     {!query && <div className="todo-peek-add">
       <AddBox focus={fresh} detach={list.kind === "workflow"} placeholder={tr(items.length ? "todo.addPlaceholder" : "task.firstPlaceholder")} onAdd={(text, detach) => send({ t: "todo_add", panel, list: list.id, text, detach })} />
     </div>}
@@ -356,7 +389,7 @@ function Lists({ panel, lists, members, open, query }: { panel: string; lists: T
                   ({p.done}/{p.total})
                 </span>
                 <button className="todo-openplan" onClick={(e) => (e.stopPropagation(), open(l.id))} title={tr("todo.openPlan")} aria-label={tr("todo.openPlan")}>
-                  <Icon name="open" size={13} />
+                  <Icon name="open" size={13} /> {tr("todo.fullView")}
                 </button>
                 <QuoteButton panel={panel} p={ref} />
                 <DeleteButton onDelete={() => send({ t: "todo_list_remove", panel, list: l.id })} />

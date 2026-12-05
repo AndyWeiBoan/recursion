@@ -1187,7 +1187,7 @@ button.link { padding: 0; border: 0; background: none; color: var(--or); text-de
    fold takes it back, so it slides from and to nothing */
 .todo-listrow > .collapse { margin-top: -5px; }
 .todo-fold { flex: none; display: grid; place-items: center; width: 14px; color: var(--dim); }
-.todo-openplan { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; color: var(--dim); }
+.todo-openplan { flex: none; display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 6px; border-radius: 5px; color: var(--dim); font-size: 11.5px; white-space: nowrap; }
 .todo-openplan:hover { background: var(--sel); color: var(--fg); }
 .todo-peek { list-style: none; margin: 4px 0 2px; padding: 0 0 0 22px; display: grid; gap: 1px; cursor: default; max-height: 268px; overflow-y: auto; overscroll-behavior: contain; }
 .todo-peek li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 6px; border-radius: 6px; font-size: 12.5px; cursor: pointer; user-select: none; -webkit-user-select: none; }
@@ -1197,6 +1197,15 @@ button.link { padding: 0; border: 0; background: none; color: var(--or); text-de
 .todo-peek .task-who { flex: none; }
 .todo-peek:empty { display: none; }
 .todo-peek-add { margin: 4px 0 4px 22px; cursor: default; }
+.todo-peek .task-tick { flex: none; display: inline-flex; padding: 0; border-radius: 4px; }
+.todo-peek .task-tick:hover { background: var(--sel); }
+.todo-peek-acts { flex: none; display: none; align-items: center; gap: 4px; }
+.todo-peek li:hover .todo-peek-acts, .todo-peek-acts:focus-within { display: inline-flex; }
+.todo-peek-acts .task-hold { font-size: 11.5px; }
+.todo-peek-away { margin: 2px 0 2px 22px; }
+.todo-peek-awayhead { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; font-size: 12px; color: var(--dim); }
+.todo-peek-awayhead:hover { background: var(--sel); color: var(--fg); }
+.todo-peek-away .todo-peek { padding-left: 0; }
 .todo-listmain { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .todo-listname { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .todo-head .todo-listname { flex: none; }
