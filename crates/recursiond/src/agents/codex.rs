@@ -152,7 +152,7 @@ impl Hub {
         let rpc = Arc::new(Rpc::new());
         self.procs.lock().unwrap().insert(
             (panel.to_string(), m.id.clone()),
-            Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: Some(rpc.clone()), mcp: enabled.clone(), spec: super::spec(m), skills: skills.clone() },
+            Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: Some(rpc.clone()), mcp: enabled.clone(), spec: super::spec(m), skills: skills.clone(), ro: self.files_ro(panel, &m.id) },
         );
 
         let err_buf = Arc::new(Mutex::new(String::new()));
@@ -217,6 +217,8 @@ impl Hub {
         self.write(panel, &m.id, json!({ "jsonrpc": "2.0", "method": "initialized" })).await?;
         rpc.call(self, panel, &m.id, "skills/extraRoots/set", json!({ "extraRoots": [skills_dir.join("skills")] })).await?;
         let (approval, sandbox) = m.mode.codex();
+        // Its roles only read: Codex's sandbox says so.
+        let sandbox = if self.files_ro(panel, &m.id) { "read-only" } else { sandbox };
         // Recursion's own server and the ones the session turned on; Codex's own others are switched off.
         let mut mcp = self.mcps.codex_config(&enabled, crate::accounts::dir(&self.accounts.resolve(AgentKind::Codex, m.account.as_deref())));
         mcp.insert("recursion".into(), json!({ "url": self.mcp_url(panel, &m.id) }));
@@ -611,7 +613,7 @@ mod issue_regressions {
         let child = Arc::new(tokio::sync::Mutex::new(child));
         let rpc = Arc::new(Rpc::new());
         *rpc.thread_id.lock().unwrap() = Some("test-thread".into());
-        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation: 1, codex: Some(rpc.clone()), mcp: vec![], spec: crate::agents::spec(&member), skills: vec![] });
+        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation: 1, codex: Some(rpc.clone()), mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false });
         let responder = tokio::spawn(async move {
             loop {
                 let id = rpc.pending.lock().unwrap().keys().next().copied();

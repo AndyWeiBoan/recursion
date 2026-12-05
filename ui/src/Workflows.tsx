@@ -6,7 +6,7 @@ import { send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
-import { openWorkflow, useEditing, useWorkflows, type Check, type Place, type Spec, type Workflow } from "./workflows";
+import { openWorkflow, useEditing, useRoles, useWorkflows, type Check, type Place, type Role, type Spec, type Workflow } from "./workflows";
 
 /** On a task (a card): run a workflow for it; the card shows the run while it goes. */
 export function CardRun({ panel, list, item }: { panel: string; list: string; item: string }) {
@@ -82,6 +82,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const members: Member[] = ws?.members ?? [];
+  const roles = useRoles(panel);
   const set = (si: number, ti: number, patch: Partial<Spec>) => setSteps((s) => s.map((st, a) => (a !== si ? st : st.map((t, b) => (b !== ti ? t : { ...t, ...patch })))));
   const filled = steps.map((s) => s.filter((t) => t.text.trim())).filter((s) => s.length);
   const cmds = filled.flat().flatMap((t) => (t.checks ?? []).filter((c): c is Extract<Check, { kind: "cmd" }> => c.kind === "cmd").map((c) => c.cmd));
@@ -118,13 +119,13 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
             {s.map((t, k) => (
               <div key={k} className={`wf-node${t.detach ? " dash" : ""}`}>
                 {t.text.replace("{卡片}", "").trim() || "…"}
-                <small>{who(t, members)}</small>
+                <small>{who(t, members, roles)}</small>
               </div>
             ))}
           </div>
         </div>
       )),
-    [filled, members],
+    [filled, members, roles],
   );
   const form = (
       <>
@@ -164,11 +165,19 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
                     <div key={ti} className={`wf-task${isOpen ? " open" : ""}`}>
                       <div className="wf-taskline">
                         <input value={t.text} placeholder={tr("wf.taskPh")} onChange={(e) => set(si, ti, { text: e.target.value })} />
-                        <select value={typeof t.assign === "object" && "member" in t.assign ? t.assign.member : ""} onChange={(e) => set(si, ti, { assign: e.target.value ? { member: e.target.value } : "anyone" })} title={tr("wf.who")}>
+                        <select value={whoValue(t)} onChange={(e) => set(si, ti, { assign: whoAssign(e.target.value) })} title={tr("wf.who")}>
                           <option value="">{tr("auto.anyone")}</option>
-                          {members.map((m) => (
-                            <option key={m.id} value={m.id}>@{m.alias}</option>
-                          ))}
+                          <optgroup label={tr("role.members")}>
+                            {members.map((m) => (
+                              <option key={m.id} value={"m:" + m.id}>@{m.alias}</option>
+                            ))}
+                          </optgroup>
+                          <optgroup label={tr("role.title")}>
+                            {roles.map((r) => (
+                              <option key={r.id} value={"r:" + r.id}>{r.name}</option>
+                            ))}
+                            {typeof t.assign === "object" && "role" in t.assign && !roles.some((r) => r.id === (t.assign as { role: string }).role) && <option value={"r:" + t.assign.role}>{tr("role.gone")}</option>}
+                          </optgroup>
                         </select>
                         <button className="link-btn" onClick={() => setOpen(isOpen ? null : key)} aria-expanded={isOpen}>
                           {tr("wf.more")}
@@ -319,8 +328,16 @@ function FitBox({ children }: { children: React.ReactNode }) {
   );
 }
 
-function who(t: Spec, members: Member[]) {
+const whoValue = (t: Spec) => (typeof t.assign !== "object" ? "" : "member" in t.assign ? "m:" + t.assign.member : "r:" + t.assign.role);
+const whoAssign = (v: string): Spec["assign"] => (v.startsWith("m:") ? { member: v.slice(2) } : v.startsWith("r:") ? { role: v.slice(2) } : "anyone");
+
+/** Who does a step, in words: anyone, @someone, or a role's name. */
+export function whoWords(t: Spec, members: Member[], roles: Role[]) {
   const a = t.assign;
-  const base = a && typeof a === "object" && "member" in a ? `@${members.find((m) => m.id === a.member)?.alias ?? "?"}` : tr("wf.anyone");
+  return a && typeof a === "object" ? ("member" in a ? `@${members.find((m) => m.id === a.member)?.alias ?? "?"}` : tr("role.as", { name: roles.find((r) => r.id === a.role)?.name ?? "?" })) : tr("wf.anyone");
+}
+
+function who(t: Spec, members: Member[], roles: Role[]) {
+  const base = whoWords(t, members, roles);
   return t.rel === "other" ? `${base} · ${tr("auto.rel.other")}` : t.rel === "same" ? `${base} · ${tr("auto.rel.same")}` : base;
 }

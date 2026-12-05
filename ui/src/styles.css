@@ -2565,3 +2565,52 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-specmore { grid-column: 2 / -1; padding: 2px 0 4px; font-size: 12.5px; color: var(--fg-2); }
 .tk-specmore p { margin: 2px 0; white-space: pre-wrap; }
 .tk-specmore b { color: var(--dim); font-weight: 600; margin-right: 6px; }
+
+/* 任務 › 角色 (Roles.tsx): a row each, its card a form written in place. */
+.tk-role .tk-thead, .tk-role .tk-tr { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1.1fr) 96px 110px 40px; }
+.tk-chat .tk-role .tk-thead, .tk-chat .tk-role .tk-tr { grid-template-columns: minmax(0, 1fr) 90px 40px; }
+.tk-role .tk-item.picked .tk-tr > :nth-child(n + 2):not(.tk-acts) { visibility: hidden; }
+.tk-role .tk-name { gap: 8px; min-width: 0; }
+.tk-role .tk-name .tk-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.rl-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--or) 45%, transparent); color: var(--or); font-weight: 600; font-size: 12.5px; white-space: nowrap; flex: none; }
+.rl-tags { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.rl-tag { font-size: 11px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line-strong); color: var(--fg-2); white-space: nowrap; }
+.rl-tag.off { text-decoration: line-through; color: var(--dim); }
+.rl-tag.ro { border-color: color-mix(in srgb, var(--warn) 50%, transparent); color: var(--warn); }
+.rl-warn { color: var(--warn); font-size: 12px; }
+.rl-body { padding-top: 12px; }
+.rl-grid { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px 14px; align-items: start; max-width: 820px; }
+.rl-grid > label { color: var(--dim); font-size: 12.5px; padding-top: 6px; }
+.rl-grid input:not([type]), .rl-grid textarea, .rl-grid select { width: 100%; background: var(--sunken); border: 1px solid var(--line-strong); border-radius: 7px; padding: 5px 8px; color: var(--fg); font: inherit; font-size: 13px; }
+.rl-grid textarea { resize: vertical; min-height: 72px; }
+.rl-grid select { width: auto; }
+.rl-hint { margin: 4px 0 0; font-size: 11.5px; color: var(--dim); }
+.rl-seg button { padding: 2px 10px; font-size: 12px; }
+.rl-lock { display: flex; align-items: center; gap: 6px; margin: 2px 0 6px; font-size: 12px; color: var(--warn); }
+.rl-perms { border: 1px solid var(--line-strong); border-radius: 9px; overflow: hidden; }
+.rl-pg { padding: 7px 10px; border-bottom: 1px solid var(--line); }
+.rl-pg:last-child { border-bottom: 0; }
+.rl-pg.later { opacity: 0.55; }
+.rl-pgline { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+.rl-pgline b { width: 104px; flex: none; font-weight: 600; }
+.rl-pgline .dim { flex: 1; min-width: 0; font-size: 12px; }
+.rl-pg.danger b { color: var(--err); }
+.rl-pad { margin-left: 42px; }
+.rl-sw { width: 32px; height: 18px; flex: none; border-radius: 9px; background: var(--line-strong); position: relative; }
+.rl-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--fg); transition: left 0.15s; }
+.rl-sw.on { background: var(--ok); }
+.rl-sw.on::after { left: 16px; }
+.rl-sw:disabled { cursor: not-allowed; }
+.rl-tools { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 0 2px 146px; font-size: 12px; }
+.rl-tools label { display: inline-flex; align-items: center; gap: 5px; }
+.rl-chat { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 3px 0; font-size: 12.5px; }
+.rl-chat > .dim { min-width: 110px; }
+.rl-who { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 9px; border-radius: 99px; border: 1px solid var(--line-strong); font-size: 12px; color: var(--dim); }
+.rl-who:hover { color: var(--fg); }
+.rl-who.on { border-color: var(--or); color: var(--fg); background: color-mix(in srgb, var(--or) 12%, transparent); }
+.rl-mine { display: flex; gap: 6px; flex-wrap: wrap; }
+.rl-log { font-size: 12px; display: flex; flex-direction: column; gap: 2px; padding-top: 5px; }
+.rl-log .mono { margin-right: 6px; }
+.rl-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; max-width: 820px; }
+.tk-btn.danger { color: var(--err); }
+.tk-btn:disabled { opacity: 0.5; cursor: default; }

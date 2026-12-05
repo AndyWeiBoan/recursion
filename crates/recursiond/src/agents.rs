@@ -92,6 +92,8 @@ struct Proc {
     spec: Spec,
     /// The Skills it was started with: the same.
     skills: Vec<String>,
+    /// Started to only read files (its roles say so): the same.
+    ro: bool,
 }
 
 type Spec = (Option<String>, Option<String>, PermMode);
@@ -879,7 +881,7 @@ impl Hub {
         }
         let alias = self.check_alias(panel, &alias, None)?;
         let account = (account != crate::accounts::default_id(kind)).then_some(account);
-        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new() };
+        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new() };
         self.with_ws(panel, |ws| ws.members.push(member.clone()));
         self.rt(panel, |r| r.roster_version += 1);
         self.emit(json!({ "t": "ws_member", "panel": panel, "member": member }));
@@ -1022,6 +1024,45 @@ impl Hub {
         if self.rt(panel, |r| r.missed.remove(member) | r.pending.remove(member)) {
             self.queue_round(panel, Some(vec![member.to_string()]), cwd, None);
         }
+    }
+
+    /// The roles a member holds (roles.rs), as they are written now.
+    pub fn member_roles(&self, panel: &str, member: &str) -> Vec<crate::roles::Role> {
+        let ids = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.roles.clone())).unwrap_or_default();
+        if ids.is_empty() {
+            return vec![];
+        }
+        let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return vec![] };
+        crate::roles::list(&cwd).into_iter().filter(|r| ids.contains(&r.id)).collect()
+    }
+
+    /// Whether a member's roles leave it only reading files.
+    pub(crate) fn files_ro(&self, panel: &str, member: &str) -> bool {
+        crate::roles::read_only(&self.member_roles(panel, member))
+    }
+
+    /// Whether a member's roles let it use one of Recursion's tools.
+    pub fn tool_allowed(&self, panel: &str, member: &str, tool: &str) -> bool {
+        crate::roles::allows(&self.member_roles(panel, member), tool)
+    }
+
+    /// The human puts roles on an agent (none: as it always was). What its roles let it do with
+    /// files reaches it when its process next starts, before its next turn.
+    pub fn set_roles(&self, panel: &str, member: &str, roles: Vec<String>) -> Result<(), String> {
+        let (alias, old) = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| (m.alias.clone(), m.roles.clone()))).ok_or_else(|| tr!("err.noAgent"))?;
+        let mut roles = roles;
+        roles.dedup();
+        if roles == old {
+            return Ok(());
+        }
+        self.update_member(panel, member, |m| m.roles = roles.clone());
+        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
+        let all = crate::roles::list(&cwd);
+        let names: Vec<String> = roles.iter().filter_map(|id| all.iter().find(|r| &r.id == id).map(|r| r.name.clone())).collect();
+        let line = if names.is_empty() { tr!("role.cleared", alias = alias) } else { tr!("role.set", alias = alias, roles = names.join(&tr!("common.listSep"))) };
+        self.system(panel, "system", line, false);
+        self.kick(panel);
+        Ok(())
     }
 
     /// Changes what an agent may do without asking. Its process restarts (the conversation is
@@ -1984,7 +2025,7 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
         self.rt(panel, |r| r.turn_first.remove(&m.id));
         // The session's MCP servers, or its model, effort or mode changed since it started: start
         // it again (its conversation resumes).
-        let stale = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).is_some_and(|p| p.mcp != self.member_mcp(panel, &m.id) || p.spec != spec(m) || p.skills != self.member_skills(panel, &m.id));
+        let stale = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).is_some_and(|p| p.mcp != self.member_mcp(panel, &m.id) || p.spec != spec(m) || p.skills != self.member_skills(panel, &m.id) || p.ro != self.files_ro(panel, &m.id));
         if stale {
             self.kill(panel, &m.id).await;
         }
@@ -2092,6 +2133,11 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
         let config = crate::mcp::write_run_config(&format!("{panel}-{}", m.id), &json!({ "mcpServers": servers }))?;
         cmd.args(["--mcp-config", &config, "--strict-mcp-config", "--allowedTools"]);
         cmd.args(servers.keys().map(|n| format!("mcp__{n}")));
+        // Its roles only read: none of Claude's own tools that change files or run commands.
+        let ro = self.files_ro(panel, &m.id);
+        if ro {
+            cmd.args(["--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit"]);
+        }
         match (&m.model, &m.cli_session_id) {
             (Some(model), _) => {
                 cmd.args(["--model", model]);
@@ -2132,7 +2178,7 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
         let stderr = child.stderr.take().unwrap();
         let generation = self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let child = Arc::new(tokio::sync::Mutex::new(child));
-        self.procs.lock().unwrap().insert((panel.to_string(), m.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, mcp: enabled, spec: spec(m), skills });
+        self.procs.lock().unwrap().insert((panel.to_string(), m.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, mcp: enabled, spec: spec(m), skills, ro });
 
         let base_cost = m.cost_usd;
         let (hub, panel_s, member_s, cwd_s) = (self.clone(), panel.to_string(), m.id.clone(), dir.clone());

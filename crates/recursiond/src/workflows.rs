@@ -304,7 +304,7 @@ pub fn commands(w: &Workflow) -> Vec<String> {
 }
 
 /// What the agents read of a workflow.
-pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String) -> String {
+pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String, roles: &dyn Fn(&str) -> String) -> String {
     let steps_text = |steps: &[Vec<Spec>]| {
         steps
             .iter()
@@ -316,7 +316,7 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String) -> String {
                         let place = if s.len() > 1 { format!("{}.{}", i + 1, k + 1) } else { format!("{}", i + 1) };
                         let who = match &t.assign {
                             Assign::Member(m) => format!(" — by @{}", names(m)),
-                            Assign::Role(r) => format!(" — by role {r}"),
+                            Assign::Role(r) => format!(" — by whoever holds the role {}", roles(r)),
                             Assign::Anyone => String::new(),
                         };
                         let rel = match t.rel {
@@ -362,7 +362,7 @@ pub fn tools() -> serde_json::Value {
             "how": { "type": "string" },
             "references": { "type": "string" },
             "dont_wait": { "type": "boolean", "description": "The next step goes on without waiting for it" },
-            "who": { "type": "string", "description": "\"anyone\" (default: whoever is free), or a member as @alias" },
+            "who": { "type": "string", "description": "\"anyone\" (default: whoever is free), a member as @alias, or a role as role:<name> (whoever holds it)" },
             "after": { "type": "string", "enum": ["any", "same", "other"], "description": "Tie to the step before: the same member goes on, or another one (a review)" },
             "done_when": { "type": "array", "items": { "type": "string" }, "description": "Checks the human will see before publishing: \"cmd: <command that must succeed>\" or \"file: <path that must exist>\"" }
         },
@@ -424,7 +424,7 @@ mod tests {
         assert!(get(&cwd, &n.id).is_none());
         // What an agent reads of it carries each step's goal and how.
         let g = save(&cwd, None, "project", "goals", "", vec![vec![Spec { goal: "find the bug".into(), how: "read the log".into(), ..spec("look") }]], None).unwrap();
-        let read = for_agent(&g, &|_| "x".into());
+        let read = for_agent(&g, &|_| "x".into(), &|_| "r".into());
         assert!(read.contains("Goal: find the bug") && read.contains("How: read the log"), "{read}");
         assert!(save(&cwd, None, "project", "  ", "", vec![vec![spec("x")]], None).is_err());
         assert!(save(&cwd, None, "project", "e", "", vec![vec![spec("  ")]], None).is_err());

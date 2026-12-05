@@ -341,10 +341,19 @@ To revise it, call doc_write again with id \"{}\".",
                 "serverInfo": { "name": "recursion", "version": env!("CARGO_PKG_VERSION") }
             }),
             "ping" => json!({}),
-            "tools/list" => json!({ "tools": tools() }),
+            // Only what its roles let it use (roles.rs); asked anyway, said no.
+            "tools/list" => {
+                let all = tools();
+                let shown: Vec<&Value> = all.as_array().map(|a| a.iter().filter(|t| self.hub.tool_allowed(panel, member, t["name"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
+                json!({ "tools": shown })
+            }
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("");
-                self.call_tool(panel, member, alias, name, &params["arguments"]).await
+                if self.hub.tool_allowed(panel, member, name) {
+                    self.call_tool(panel, member, alias, name, &params["arguments"]).await
+                } else {
+                    text(format!("Your roles in this chat don't let you use {name}; only the human can change that."), true)
+                }
             }
             m => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("method not found: {m}") } })),
         };
