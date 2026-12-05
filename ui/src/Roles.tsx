@@ -84,7 +84,7 @@ function Carries({ r, set }: { r: Role; set: (p: Partial<Role>) => void }) {
           <span className="rl-cname">{tr("role.instructions")}</span>
           <textarea className="rl-in" rows={3} value={r.instructions ?? ""} onChange={(e) => set({ instructions: e.target.value })} placeholder={tr("role.instructionsPh")} />
         </div>
-        <div ref={pickRef}>
+        <div>
         <div className="rl-crow">
           <span className="rl-cname">Skills</span>
           <span className="rl-chips">
@@ -96,11 +96,11 @@ function Carries({ r, set }: { r: Role; set: (p: Partial<Role>) => void }) {
                 </button>
               </span>
             ))}
-            <button type="button" className="rl-add" onClick={() => (setQ(""), setPicking(picking === "skill" ? null : "skill"))}>＋ Skill</button>
+            <button type="button" className="rl-add" data-opens onClick={() => (setQ(""), setPicking(picking === "skill" ? null : "skill"))}>＋ Skill</button>
           </span>
         </div>
         {picking && (
-          <div className="rl-picker">
+          <div className="rl-picker" ref={pickRef}>
             <input className="rl-in" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("role.findSkill")} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setPicking(null))} />
             <div className="rl-plist2">
               {choices.map((c) => (
@@ -309,12 +309,12 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                     </div>
                   ))}
                   {!who.length && <p className="rl-warn">{tr("role.noHolder")}</p>}
-                  <div ref={addRef}>
-                  <button type="button" className="rl-add" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
+                  <div>
+                  <button type="button" className="rl-add" data-opens onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
                     ＋ {tr("role.assign")}
                   </button>
                   {adding && (
-                    <div className="rl-picker">
+                    <div className="rl-picker" ref={addRef}>
                       <input className="rl-in" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("role.findAgent")} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setAdding(false))} />
                       <div className="rl-plist2">
                         {pickable.map(({ c, ms }) => (

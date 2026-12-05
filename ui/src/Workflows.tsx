@@ -377,7 +377,7 @@ function KnowledgePick({ value, onChange }: { value: string[]; onChange: (v: str
   const words = q.trim().toLowerCase();
   const shown = items.filter((i) => !words || i.name.toLowerCase().includes(words) || i.group.toLowerCase().includes(words));
   return (
-    <span className="wf-know" ref={ref}>
+    <span className="wf-know">
       <span className="wf-know-chips">
         {value.map((id) => (
           <span key={id} className="wf-know-chip">
@@ -387,10 +387,10 @@ function KnowledgePick({ value, onChange }: { value: string[]; onChange: (v: str
             </button>
           </span>
         ))}
-        <button type="button" className="link-btn" onClick={() => (setQ(""), setOpen((o) => !o))} aria-expanded={open}>＋ {tr("wf.addKnowledge")}</button>
+        <button type="button" className="link-btn" data-opens onClick={() => (setQ(""), setOpen((o) => !o))} aria-expanded={open}>＋ {tr("wf.addKnowledge")}</button>
       </span>
       {open && (
-        <span className="wf-know-pop">
+        <span className="wf-know-pop" ref={ref}>
           <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("wf.findKnowledge")} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setOpen(false))} />
           <span className="wf-know-list">
             {shown.map((i) => (
