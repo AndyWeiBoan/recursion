@@ -5,6 +5,7 @@
 // says so on the tab and leads its card. Writing a workflow's steps is Home's: a chat's card sends
 // you there.
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { onMessage, send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
@@ -361,14 +362,14 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
                 <Icon name="more" size={14} />
               </button>
               {menu && (
-                <span className="tk-menu" onMouseLeave={() => setMenu(false)}>
+                <Pop onClose={() => setMenu(false)}>
                   <button onClick={() => (setMenu(false), send({ t: "workflow_save", panel: x.edit, scope: w.scope, name: tr("tk.copyName", { name: w.name }), note: w.note, steps: w.steps }))}>
                     <Icon name="copy" size={12} /> {tr("tk.copy")}
                   </button>
                   <button className="danger" onClick={() => (setMenu(false), confirm(tr("tk.deleteConfirm", { name: w.name })) && (send({ t: w.version === 0 ? "workflow_discard" : "workflow_delete", panel: x.edit, id: w.id }), onClose()))}>
                     <Icon name="trash" size={12} /> {tr("tk.deleteWf")}
                   </button>
-                </span>
+                </Pop>
               )}
             </span>
           )}
@@ -476,13 +477,13 @@ function RunButton({ x, compact }: { x: WfAt; compact?: boolean }) {
         {!compact && ` ${tr(x.runIn.length === 1 ? "wf.run" : "au.runIn")}`}
       </button>
       {open && (
-        <span className="tk-menu" onMouseLeave={() => setOpen(false)}>
+        <Pop onClose={() => setOpen(false)}>
           {x.runIn.map((c) => (
             <button key={c.id} onClick={() => run(c.id)}>
               {c.project} › {c.name || tr("kind.workspace")}
             </button>
           ))}
-        </span>
+        </Pop>
       )}
     </span>
   );
@@ -742,6 +743,25 @@ function TodoCard({ x, home, onClose }: { x: PlanAt; home: boolean; onClose: () 
   );
 }
 
+/** A menu off a button, over everything (a row clips what hangs out of it): below the button, its right edge to the button's. */
+function Pop({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  const here = useRef<HTMLSpanElement>(null);
+  const [at, setAt] = useState<{ top: number; right: number } | null>(null);
+  useLayoutEffect(() => {
+    const r = here.current?.parentElement?.getBoundingClientRect();
+    if (r) setAt({ top: r.bottom + 4, right: window.innerWidth - r.right });
+  }, []);
+  useEffect(() => {
+    const away = (e: PointerEvent) => {
+      const t = e.target as HTMLElement;
+      if (!t.closest(".tk-pop") && !here.current?.parentElement?.contains(t)) onClose();
+    };
+    window.addEventListener("pointerdown", away, true);
+    return () => window.removeEventListener("pointerdown", away, true);
+  }, [onClose]);
+  return <span ref={here} hidden>{at && createPortal(<span className="tk-menu tk-pop" style={{ top: at.top, right: at.right }}>{children}</span>, document.body)}</span>;
+}
+
 /** The chat's one ＋: a todo list, a run of another workflow, a new workflow (written in Home). */
 function NewMenu({ chat, others, onNewWorkflow }: { chat: string; others: Workflow[]; onNewWorkflow: () => void }) {
   const [open, setOpen] = useState<null | "menu" | "run">(null);
@@ -751,7 +771,7 @@ function NewMenu({ chat, others, onNewWorkflow }: { chat: string; others: Workfl
         <Icon name="add" size={14} />
       </button>
       {open === "menu" && (
-        <span className="tk-menu right" onMouseLeave={() => setOpen(null)}>
+        <Pop onClose={() => setOpen(null)}>
           <button onClick={() => (setOpen(null), document.querySelector<HTMLInputElement>(".tk-newplan input")?.focus())}>
             <Icon name="todoList" size={12} /> {tr("todo.addPlan")}
           </button>
@@ -761,16 +781,16 @@ function NewMenu({ chat, others, onNewWorkflow }: { chat: string; others: Workfl
           <button onClick={() => (setOpen(null), onNewWorkflow())}>
             <Icon name="workflow" size={12} /> {tr("tk.newWfHome")}
           </button>
-        </span>
+        </Pop>
       )}
       {open === "run" && (
-        <span className="tk-menu right" onMouseLeave={() => setOpen(null)}>
+        <Pop onClose={() => setOpen(null)}>
           {others.map((w) => (
             <button key={w.id} onClick={() => (send({ t: "workflow_run", panel: chat, id: w.id }), setOpen(null))}>
               <Icon name="play" size={12} /> {w.name} <span className="dim">{w.scope === "shared" ? tr("wf.shared") : `v${w.version}`}</span>
             </button>
           ))}
-        </span>
+        </Pop>
       )}
     </span>
   );
