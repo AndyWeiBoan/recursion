@@ -391,7 +391,6 @@ function Lists({ panel, lists, members, open, query }: { panel: string; lists: P
           <span className="todo-fold" aria-hidden="true">
             <Icon name={unfolded ? "dropdown" : "expand"} size={12} />
           </span>
-          <KindMark kind={l.kind} run={!!l.from} />
           <Editable className="todo-listname" text={l.name} onSave={(name) => send({ t: "todo_list_rename", panel, list: l.id, name })} />
           {stop && <span className="task-stopped-tag">{tr("task.stoppedTag")}</span>}
           <AutoRun panel={panel} list={l} compact />
@@ -417,21 +416,26 @@ function Lists({ panel, lists, members, open, query }: { panel: string; lists: P
   return (
     <div className="todos">
       {shownWf.length > 0 && (
-        <section className="todo-part">
-          <h4 className="todo-parttitle">{tr("todo.partRuns")}</h4>
+        <Fold panel={panel} id="runs" title={tr("todo.partRuns")} icon="workflow" n={shownWf.length} part>
           {shownWf.map((w) => (
             <WorkflowRuns key={w.id} panel={panel} w={w} runs={seen.filter((l) => l.from?.workflow === w.id)} row={row} />
           ))}
-        </section>
+        </Fold>
       )}
-      <section className="todo-part">
-        <h4 className="todo-parttitle">{tr("todo.partPlans")}</h4>
+      <Fold panel={panel} id="plans" title={tr("todo.partPlans")} icon="todoList" n={plain.length} part>
         {lists.length === 0 && <p className="todo-empty">{tr("todo.noLists")}</p>}
         {lists.length > 0 && seen.length === 0 && <p className="todo-empty">{tr("todo.searchNone")}</p>}
-        {active.length > 0 && <div className="todo-parthead">{tr("todo.partOpen", { n: active.length })}</div>}
-        <ul className="todo-lists">{active.map(row)}</ul>
-        {done.length > 0 && <Finished n={done.length}>{done.map(row)}</Finished>}
-      </section>
+        {active.length > 0 && (
+          <Fold panel={panel} id="open" title={tr("todo.partOpen")} n={active.length} opened>
+            <ul className="todo-lists">{active.map(row)}</ul>
+          </Fold>
+        )}
+        {done.length > 0 && (
+          <Fold panel={panel} id="done" title={tr("todo.partDone")} n={done.length}>
+            <ul className="todo-lists">{done.map(row)}</ul>
+          </Fold>
+        )}
+      </Fold>
       <NewMenu panel={panel} others={all.filter((w) => !mineIds.has(w.id) && w.version > 0)} />
     </div>
   );
@@ -440,18 +444,51 @@ function Lists({ panel, lists, members, open, query }: { panel: string; lists: P
 /** A plan with every task through (and not running): it goes to the plans done. */
 const finished = (l: Plan) => l.items.length > 0 && !l.auto && l.items.every((t) => through(t) || t.archived);
 
-/** The plans done, folded away. */
-function Finished({ n, children }: { n: number; children: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
+// Which parts of the Tasks tab are folded, per chat.
+const folds = new Map<string, Map<string, boolean>>();
+
+/** A part of the Tasks tab, or a part within one: its title folds it (open at first when `opened`, or a top `part`). */
+function Fold({ panel, id, title, icon, n, part, opened, children }: { panel: string; id: string; title: string; icon?: IconName; n: number; part?: boolean; opened?: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(() => folds.get(panel)?.get(id) ?? (!!part || !!opened));
+  const flip = () =>
+    setOpen((o) => {
+      const m = folds.get(panel) ?? new Map<string, boolean>();
+      m.set(id, !o);
+      folds.set(panel, m);
+      return !o;
+    });
   return (
-    <>
-      <button className="todo-parthead todo-partfold" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        <Icon name={open ? "dropdown" : "expand"} size={11} /> {tr("todo.partDone", { n })}
+    <section className={part ? "todo-part" : "todo-sub"}>
+      <button className={part ? "todo-parttitle" : "todo-parthead todo-partfold"} onClick={flip} aria-expanded={open}>
+        <Icon name={open ? "dropdown" : "expand"} size={11} />
+        {icon && <Icon name={icon} size={13} />}
+        <span>{title}</span>
+        <span className="todo-partn">{n}</span>
       </button>
-      <Collapse open={open}>
-        <ul className="todo-lists">{children}</ul>
-      </Collapse>
-    </>
+      <Collapse open={open}>{children}</Collapse>
+    </section>
+  );
+}
+
+/** How a run went: through, stopped at a failed task, or still going. */
+const outcome = (l: Plan): "ok" | "failed" | "going" => (finished(l) ? "ok" : stopper(l.items) >= 0 ? "failed" : "going");
+
+/** How a workflow's runs went, in words: only what there is (3 through · 1 failed). */
+function tally(runs: Plan[]) {
+  const n = { ok: 0, failed: 0, going: 0 };
+  runs.forEach((l) => n[outcome(l)]++);
+  return (["ok", "failed", "going"] as const).filter((k) => n[k] > 0).map((k) => tr(`wf.run.${k}`, { n: n[k] })).join(" · ");
+}
+
+/** A workflow's runs as one bar: how many went through, failed, are going. */
+function RunsBar({ runs }: { runs: Plan[] }) {
+  const n = { ok: 0, failed: 0, going: 0 };
+  runs.forEach((l) => n[outcome(l)]++);
+  const total = runs.length;
+  return (
+    <span className="wf-runsbar" aria-hidden="true">
+      {(["ok", "failed", "going"] as const).map((k) => n[k] > 0 && <span key={k} className={`r-${k}`} style={{ width: `${(n[k] / total) * 100}%` }} />)}
+    </span>
   );
 }
 
@@ -463,16 +500,10 @@ function WorkflowRuns({ panel, w, runs, row }: { panel: string; w: Workflow; run
   return (
     <div className="wf-group">
       <div className="wf-row">
-        <Icon name="workflow" size={13} />
         <button className="wf-name" onClick={() => openWorkflow({ panel, id: w.id })} title={tr("wf.edit")}>
           {w.name}
         </button>
         {w.draft ? <span className="task-tag">{tr("wf.draft")}</span> : <span className="dim">v{w.version}</span>}
-        {over.length > 0 && (
-          <button className="link-btn wf-past" onClick={() => setPast((o) => !o)} aria-expanded={past}>
-            <Icon name={past ? "dropdown" : "expand"} size={11} /> {tr("wf.pastRuns", { n: over.length })}
-          </button>
-        )}
         <span className="wf-sp" />
         <button className="icon-btn" onClick={() => openWorkflow({ panel, id: w.id })} title={tr(w.draft ? "wf.openDraft" : "wf.edit")} aria-label={tr(w.draft ? "wf.openDraft" : "wf.edit")}>
           <Icon name="edit" size={13} />
@@ -483,6 +514,19 @@ function WorkflowRuns({ panel, w, runs, row }: { panel: string; w: Workflow; run
           </button>
         )}
       </div>
+      {runs.length > 0 && (
+        <>
+          <RunsBar runs={runs} />
+          <div className="wf-meta">
+            <span className="dim">{tally(runs)}</span>
+            {over.length > 0 && (
+              <button className="link-btn wf-past" onClick={() => setPast((o) => !o)} aria-expanded={past}>
+                <Icon name={past ? "dropdown" : "expand"} size={11} /> {tr("wf.pastRuns", { n: over.length })}
+              </button>
+            )}
+          </div>
+        </>
+      )}
       {going.length > 0 && <ul className="todo-lists wf-runs">{going.map(row)}</ul>}
       <Collapse open={past}>
         <ul className="todo-lists wf-runs">{over.map(row)}</ul>
