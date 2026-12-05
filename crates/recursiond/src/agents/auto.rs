@@ -618,14 +618,27 @@ impl Hub {
         };
         let fill = |s: &str| match &card_text { Some(c) => s.replace("{卡片}", c), None => s.replace("{卡片}", "").trim().to_string() };
         let plan = self.todo_list_create(panel, &name, PlanKind::Workflow)?;
+        // Its own folder for what its steps make; a step's outputs are checked to be there.
+        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
+        let dir = run_dir(&cwd, &plan.id);
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.to_string_lossy().to_string();
         let steps: Vec<Vec<NewTask>> = w
             .steps
             .iter()
-            .map(|s| s.iter().map(|t| NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks: t.checks.clone(), retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }).collect())
+            .map(|s| {
+                s.iter()
+                    .map(|t| {
+                        let mut checks = t.checks.clone();
+                        checks.extend(t.outputs.iter().map(|o| Check::File { path: format!("{dir}/{o}") }));
+                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
+                    })
+                    .collect()
+            })
             .collect();
         self.todo_add(panel, &plan.id, "you", steps)?;
         self.with_list(panel, &plan.id, |l| {
-            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string() });
+            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string(), dir: dir.clone() });
             Ok(())
         })?;
         self.plan_auto(panel, &plan.id, true)?;
@@ -729,6 +742,11 @@ async fn check_all(cwd: &str, checks: &[Check]) -> Option<String> {
         }
     }
     None
+}
+
+/// A run's own folder, for the files its steps make.
+pub fn run_dir(cwd: &str, plan: &str) -> std::path::PathBuf {
+    std::path::Path::new(cwd).join(".recursion").join("runs").join(plan)
 }
 
 fn done_count(l: &Plan) -> usize {
@@ -872,6 +890,13 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
             out.push_str(&format!("\n{name}:\n{}", v.trim()));
         }
     }
+    // Its run's folder: where what it makes goes; what it is to make there (checked).
+    if let Some(dir) = l.from.as_ref().map(|f| f.dir.as_str()).filter(|d| !d.is_empty()) {
+        out.push_str(&format!("\nThis run's folder (put files you make for it here): {dir}"));
+        if !t.outputs.is_empty() {
+            out.push_str(&format!("\nMake these (checked when you say it's done): {}", t.outputs.iter().map(|o| format!("{dir}/{o}")).collect::<Vec<_>>().join(", ")));
+        }
+    }
     // This step's data sources (Knowledge items), by name, for knowledge_read.
     if !t.knowledge.is_empty() {
         let all = crate::knowledge::items();
@@ -884,6 +909,12 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
     if let Some(prev) = at.checked_sub(1).map(|p| &st[p]) {
         for &j in prev.iter().filter(|&&j| !l.items[j].result.trim().is_empty()) {
             out.push_str(&format!("\nWhat came of {} \"{}\": {}", lb[j], l.items[j].text, l.items[j].result.trim()));
+        }
+        // And the files the step before made: its declared outputs and what its agents listed.
+        let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
+        let files: Vec<String> = prev.iter().flat_map(|&j| l.items[j].outputs.iter().map(|o| format!("{dir}/{o}")).chain(l.items[j].files.iter().cloned())).fold(vec![], |mut v, f| (if !v.contains(&f) { v.push(f) }, v).1);
+        if !files.is_empty() {
+            out.push_str(&format!("\nFiles from the step before: {}", files.join(", ")));
         }
     }
     if t.attempts > 0 {
@@ -908,7 +939,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None }
@@ -1001,6 +1032,21 @@ mod tests {
         let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes.len(), 4);
         assert!(!l.auto.as_ref().unwrap().paused);
+    }
+
+    #[test]
+    fn a_run_step_is_told_its_folder_its_outputs_and_the_files_before_it() {
+        let mut a = task("a", 1, TaskState::Done);
+        (a.outputs, a.files) = (vec!["report.md".into()], vec!["/tmp/x.csv".into()]);
+        let mut b = task("b", 0, TaskState::Todo);
+        b.outputs = vec!["review.md".into()];
+        let mut l = plan(vec![a, b]);
+        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into() });
+        let (wakes, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        let told = &wakes[0].brief;
+        assert!(told.contains("folder (put files you make for it here): /p/.recursion/runs/p"), "{told}");
+        assert!(told.contains("Make these (checked when you say it's done): /p/.recursion/runs/p/review.md"), "{told}");
+        assert!(told.contains("Files from the step before: /p/.recursion/runs/p/report.md, /tmp/x.csv"), "{told}");
     }
 
     #[test]

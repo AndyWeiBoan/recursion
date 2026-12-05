@@ -247,6 +247,8 @@ enum In {
     /// The human writes a role (new without an id), for this chat's project or every project.
     RoleSave { panel: String, role: roles::Role, #[serde(default)] scope: String },
     RoleDelete { panel: String, id: String },
+    /// The files in a run's folder (what its steps made).
+    RunFiles { panel: String, plan: String },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
@@ -632,7 +634,8 @@ impl App {
                     // Knowledge items by name or id; an unknown one is said, not dropped quietly.
                     let all = knowledge::items();
                     let knowledge = v["knowledge"].as_array().map(|a| a.iter().filter_map(|k| k.as_str()).map(|k| all.iter().find(|i| i.id == k.trim() || i.name.eq_ignore_ascii_case(k.trim())).map(|i| i.id.clone()).ok_or_else(|| format!("No Knowledge item {k}: see knowledge_search."))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
-                    Ok(workflows::Spec { knowledge, text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None, gate: v["human_passes"].as_bool().unwrap_or(false), timeout_m: None })
+                    let outputs = v["outputs"].as_array().map(|a| a.iter().filter_map(|o| o.as_str()).map(|o| o.trim().trim_start_matches("./").to_string()).filter(|o| !o.is_empty() && !o.starts_with('/') && !o.contains("..")).collect()).unwrap_or_default();
+                    Ok(workflows::Spec { knowledge, outputs, text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None, gate: v["human_passes"].as_bool().unwrap_or(false), timeout_m: None })
                 };
                 let steps = args["steps"].as_array().ok_or("Give `steps`: each a task, or a list of tasks to run alongside.")?.iter().map(|s| match s.as_array() { Some(a) => a.iter().map(spec).collect::<Result<Vec<_>, _>>(), None => spec(s).map(|t| vec![t]) }).collect::<Result<Vec<_>, _>>()?;
                 let w = workflows::draft(&cwd, args["workflow"].as_str(), args["name"].as_str().unwrap_or(""), args["note"].as_str().unwrap_or(""), steps, alias, &why, panel)?;
@@ -1669,6 +1672,29 @@ impl App {
                 let r = roles::save(&self.cwd_of(&panel)?, role, &scope)?;
                 reply = Some(serde_json::json!({ "t": "role_saved", "panel": panel, "id": r.id }).to_string());
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                changed = false;
+            }
+            RunFiles { panel, plan } => {
+                let cwd = self.cwd_of(&panel)?;
+                let dir = agents::run_dir(&cwd, &plan);
+                let mut files = vec![];
+                // Every file under it, by path from the project folder (as file_open takes them).
+                let mut todo = vec![dir.clone()];
+                while let Some(d) = todo.pop() {
+                    for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                        let (p, meta) = (e.path(), e.metadata().ok());
+                        if meta.as_ref().is_some_and(|m| m.is_dir()) {
+                            todo.push(p);
+                        } else if let Some(m) = meta {
+                            let rel = p.strip_prefix(&cwd).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
+                            let name = p.strip_prefix(&dir).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
+                            let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+                            files.push(serde_json::json!({ "path": rel, "name": name, "size": m.len(), "at": at }));
+                        }
+                    }
+                }
+                files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+                reply = Some(serde_json::json!({ "t": "run_files", "panel": panel, "plan": plan, "files": files }).to_string());
                 changed = false;
             }
             RoleDelete { panel, id } => {

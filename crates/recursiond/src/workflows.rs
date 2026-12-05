@@ -26,6 +26,10 @@ pub struct Spec {
     /// Knowledge items (ids) for whoever does it: this step's data sources, whichever role runs it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub knowledge: Vec<String>,
+    /// Files it makes, in its run's folder (`report.md`, `data/out.csv`): checked to be there when
+    /// it's said to be done, and given to the steps after it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detach: bool,
     #[serde(default)]
@@ -651,6 +655,7 @@ pub fn tools() -> serde_json::Value {
             "goal": { "type": "string" },
             "how": { "type": "string" },
             "references": { "type": "string" },
+            "outputs": { "type": "array", "items": { "type": "string" }, "description": "Files this step makes, relative to its run's folder (e.g. \"report.md\"): checked when it's done, handed to the steps after" },
             "knowledge": { "type": "array", "items": { "type": "string" }, "description": "Knowledge items (names or ids) whoever does it should use: this step's data sources" },
             "dont_wait": { "type": "boolean", "description": "The next step goes on without waiting for it" },
             "who": { "type": "string", "description": "\"anyone\" (default: whoever is free), a member as @alias, or a role as role:<name> (whoever holds it)" },

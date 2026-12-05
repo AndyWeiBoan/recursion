@@ -58,6 +58,13 @@ send({ t: "workflow_save", panel, scope: "project", name: "review", note: "", st
 const wf = await until((m) => m.t === "workflow_saved");
 send({ t: "workflow_run", panel, id: wf.id });
 const run = (await until((m) => m.t === "workflow_started"))?.plan;
+// A run has its own folder for what its steps make, listed by run_files.
+const runDir = join(proj, ".recursion", "runs", run);
+check(existsSync(runDir), "a run gets its own folder");
+writeFileSync(join(runDir, "report.md"), "hi");
+send({ t: "run_files", panel, plan: run });
+const listedFiles = await until((m) => m.t === "run_files" && m.plan === run);
+check(listedFiles?.files?.[0]?.name === "report.md" && listedFiles.files[0].path === `.recursion/runs/${run}/report.md`, "run_files lists what is in it, by path from the project");
 const said = await until((m) => m.t === "ws_msg" && m.msg.kind === "run" && /審查/.test(m.msg.text ?? ""), 8000);
 check(!!said, "a role nobody holds stops its step with a reason");
 check(!msgs.some((m) => m.t === "ws_msg" && m.msg.kind === "run" && m.msg.woke), "nobody was woken");

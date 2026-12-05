@@ -640,6 +640,7 @@ function StepsView({ steps, members, roles, run, children, w, panel }: { steps: 
                       )}
                       {t.detach && <span className="tk-tag">{tr("task.ff")}</span>}
                       {(t.knowledge?.length ?? 0) > 0 && <span className="tk-tag" title={tr("wf.addKnowledge")}>📚 {t.knowledge!.length}</span>}
+                      {(t.outputs?.length ?? 0) > 0 && <span className="tk-tag" title={t.outputs!.join("\n")}>📄 {t.outputs!.length}</span>}
                       {(t.checks?.length ?? 0) > 0 && <span className="tk-tag">{tr("tk.checksN", { n: t.checks!.length })}</span>}
                     </span>
                     <QuoteButton panel={panel} p={wfRef(w, lb[i], t.text)} />
@@ -750,6 +751,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
               <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
             </div>
           ))}
+          <RunOutputs r={r} />
           <div className="tk-ract">
             <AutoRun panel={r.panel} list={l} compact />
             <span className="tk-sp" />
@@ -761,6 +763,49 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
             )}
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+/** What a run's steps made: the files in its folder (asked for again as its tasks change), then
+ *  any other files its agents listed. A click opens one in the app's viewer. */
+function RunOutputs({ r }: { r: PlanAt }) {
+  const l = r.plan;
+  const [files, setFiles] = useState<{ path: string; name: string; size: number; at: number }[] | null>(null);
+  const stamp = l.items.map((t) => `${t.state}${t.files?.length ?? 0}`).join();
+  useEffect(() => {
+    if (!l.from?.dir) return;
+    const off = onMessage((m) => m.t === "run_files" && m.plan === l.id && setFiles((m as unknown as { files: typeof files }).files));
+    send({ t: "run_files", panel: r.panel, plan: l.id });
+    return off;
+  }, [l.id, r.panel, stamp]);
+  if (!l.from?.dir) return null;
+  const dir = l.from.dir;
+  const other = [...new Set(l.items.flatMap((t) => t.files ?? []))].filter((f) => !f.startsWith(dir));
+  const size = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+  return (
+    <div className="tk-outs">
+      <div className="tk-outs-h">
+        <Icon name="file" size={12} /> {tr("tk.outputs")} {files && files.length > 0 && <span className="dim">{files.length}</span>}
+      </div>
+      {files?.map((f) => (
+        <button key={f.path} className="tk-out" onClick={() => send({ t: "file_open", panel: r.panel, path: f.path })} title={f.path}>
+          <span className="mono">{f.name}</span>
+          <span className="dim">{size(f.size)}</span>
+          <span className="dim mono">{when(f.at)}</span>
+        </button>
+      ))}
+      {files && !files.length && !other.length && <p className="dim tk-outs-none">{tr("tk.noOutputs")}</p>}
+      {other.length > 0 && (
+        <>
+          <div className="tk-outs-sub dim">{tr("tk.outputsOutside")}</div>
+          {other.map((f) => (
+            <button key={f} className="tk-out" onClick={() => send({ t: "file_open", panel: r.panel, path: f })} title={f}>
+              <span className="mono">{f}</span>
+            </button>
+          ))}
+        </>
       )}
     </div>
   );
