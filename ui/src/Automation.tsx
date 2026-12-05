@@ -5,7 +5,7 @@ import { onMessage, send } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Plan } from "./types";
-import { openWorkflow } from "./workflows";
+import { openWorkflow, type Place } from "./workflows";
 
 type Overview = {
   off: boolean;
@@ -45,7 +45,6 @@ export function AutomationView() {
         <Icon name="workflow" size={18} />
         <h2>{tr("kind.automation")}</h2>
       </header>
-      <p className="dim au-intro">{tr("au.flow")}</p>
       {(o.off || waiting.length > 0 || active.length > 0) && (
       <div className={`au-switch${o.off ? " off" : ""}`}>
         <span className="au-main">
@@ -74,39 +73,7 @@ export function AutomationView() {
         ))}
       </section>}
 
-      <section className="au-sec">
-        <h3>
-          {tr("au.workflows")}
-          <span className="wf-sp" />
-          <NewWorkflow projects={o.projects} />
-        </h3>
-        {o.projects.every((p) => p.workflows.length === 0) && <p className="dim">{tr("au.nothing")}</p>}
-        {o.projects
-          .filter((p) => p.workflows.length > 0)
-          .map((p) => (
-            <div key={p.id} className="au-proj">
-              <div className="au-projname">{p.home ? tr("au.homeShared") : p.name}</div>
-              {p.workflows.map((w) => {
-                // Edited in a chat of the project (the one it belongs to), else by the project itself.
-                const chat = w.chats.find((c) => p.chats.includes(c)) ?? p.chats[0];
-                // Run in a chat: the project's; a shared one, any project's.
-                const where = (p.home ? o.projects : [p]).flatMap((q) => q.named.map((c) => ({ ...c, project: q.home ? "Home" : q.name })));
-                return (
-                  <div key={w.id} className="au-row">
-                    <Icon name="workflow" size={13} />
-                    <span className="au-main">
-                      <b>{w.name}</b>
-                      {w.draft ? <span className="task-tag">{tr("wf.draftBy", { who: w.draft.by })}</span> : <span className="dim"> · v{w.version}</span>}
-                      <span className="dim"> · {tr("au.steps", { n: w.steps })}</span>
-                    </span>
-                    <button className="task-hold" onClick={() => openWorkflow({ panel: chat ?? p.id, id: w.id })}>{tr(w.draft ? "wf.openDraft" : "wf.edit")}</button>
-                    {w.version > 0 && <RunIn id={w.id} chats={where} go={go} />}
-                  </div>
-                );
-              })}
-            </div>
-          ))}
-      </section>
+      <WorkflowTable o={o} go={go} />
       {active.length > 0 && <section className="au-sec">
         <h3>{tr("au.running")}</h3>
         {active.map((r) => {
@@ -134,25 +101,81 @@ export function AutomationView() {
   );
 }
 
-/** A new workflow from Home: for which project (or shared by all), then the editor. */
-function NewWorkflow({ projects }: { projects: Overview["projects"] }) {
-  const [open, setOpen] = useState(false);
+type Proj = Overview["projects"][number];
+
+/** Where a new workflow from Home may go: shared by every project first, then each project. */
+const placesOf = (projects: Proj[]): Place[] =>
+  [...projects].sort((a, b) => Number(b.home) - Number(a.home)).map((p) => ({ panel: p.chats[0] ?? p.id, label: p.home ? tr("au.homeShared") : p.name, shared: p.home }));
+
+/** Every workflow, one row each: where it is kept, its version, steps, what runs of it now; edit it, run it. With none yet: how to make the first. */
+function WorkflowTable({ o, go }: { o: Overview; go: (panel: string) => void }) {
+  const places = placesOf(o.projects);
+  const fresh = () => places.length && openWorkflow({ panel: places[0].panel, places });
+  const rows = o.projects.flatMap((p) => p.workflows.map((w) => ({ p, w })));
+  if (!rows.length)
+    return (
+      <div className="au-empty">
+        <Icon name="workflow" size={28} />
+        <h3>{tr("au.emptyTitle")}</h3>
+        <p className="dim">{tr("au.flow")}</p>
+        <button className="primary" onClick={fresh}>
+          <Icon name="add" size={13} /> {tr("au.emptyNew")}
+        </button>
+        <p className="dim au-emptyhint">{tr("au.emptyAgent")}</p>
+      </div>
+    );
+  const running = (id: string) => o.projects.flatMap((p) => p.runs).filter((r) => r.plan.from?.workflow === id && r.plan.auto).length;
   return (
-    <span className="wf-cardmenu au-new">
-      <button className="link-btn" onClick={() => setOpen((o) => !o)}>
-        <Icon name="add" size={12} /> {tr("wf.new")}
-      </button>
-      {open && (
-        <span className="wf-menu">
-          <span className="dim au-menuhead">{tr("au.newFor")}</span>
-          {projects.map((p) => (
-            <button key={p.id} onClick={() => (openWorkflow({ panel: p.chats[0] ?? p.id }), setOpen(false))}>
-              {p.home ? tr("au.homeShared") : p.name}
-            </button>
-          ))}
-        </span>
-      )}
-    </span>
+    <section className="au-sec">
+      <h3>
+        {tr("au.workflows")} <span className="au-count">{rows.length}</span>
+        <span className="wf-sp" />
+        <button className="link-btn" onClick={fresh}>
+          <Icon name="add" size={12} /> {tr("wf.new")}
+        </button>
+      </h3>
+      <table className="au-table">
+        <thead>
+          <tr>
+            <th>{tr("au.colName")}</th>
+            <th className="au-narrow">{tr("au.colWhere")}</th>
+            <th className="au-narrow">{tr("au.colVersion")}</th>
+            <th className="au-narrow">{tr("au.colSteps")}</th>
+            <th className="au-narrow">{tr("au.colRunning")}</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ p, w }) => {
+            // Edited in a chat of the project (the one it belongs to), else by the project itself.
+            const chat = w.chats.find((c) => p.chats.includes(c)) ?? p.chats[0];
+            // Run in a chat: the project's; a shared one, any project's.
+            const where = (p.home ? o.projects : [p]).flatMap((q) => q.named.map((c) => ({ ...c, project: q.home ? "Home" : q.name })));
+            const n = running(w.id);
+            return (
+              <tr key={w.id} onDoubleClick={() => openWorkflow({ panel: chat ?? p.id, id: w.id })}>
+                <td>
+                  <span className="au-name">
+                    <Icon name="workflow" size={13} /> <b>{w.name}</b>
+                    {w.draft && <span className="task-tag">{tr("wf.draftBy", { who: w.draft.by })}</span>}
+                  </span>
+                </td>
+                <td className="au-narrow dim">{p.home ? tr("wf.shared") : p.name}</td>
+                <td className="au-narrow dim">{w.version > 0 ? `v${w.version}` : "—"}</td>
+                <td className="au-narrow dim">{w.steps}</td>
+                <td className="au-narrow">{n > 0 ? <span className="auto-tag">{tr("au.runningN", { n })}</span> : <span className="dim">—</span>}</td>
+                <td className="au-acts">
+                  <button className="icon-btn" onClick={() => openWorkflow({ panel: chat ?? p.id, id: w.id })} title={tr(w.draft ? "wf.openDraft" : "wf.edit")} aria-label={tr(w.draft ? "wf.openDraft" : "wf.edit")}>
+                    <Icon name="edit" size={13} />
+                  </button>
+                  {w.version > 0 && <RunIn id={w.id} chats={where} go={go} />}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </section>
   );
 }
 
@@ -164,7 +187,7 @@ function RunIn({ id, chats, go }: { id: string; chats: { id: string; name: strin
   return (
     <span className="wf-cardmenu au-new">
       <button className="auto-btn" onClick={() => (chats.length === 1 ? run(chats[0].id) : setOpen((o) => !o))}>
-        <Icon name="auto" size={12} /> {tr(chats.length === 1 ? "wf.run" : "au.runIn")}
+        <Icon name="play" size={12} /> {tr(chats.length === 1 ? "wf.run" : "au.runIn")}
       </button>
       {open && (
         <span className="wf-menu">

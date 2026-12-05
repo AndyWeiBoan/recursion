@@ -7,7 +7,7 @@ import { send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member, Plan } from "./types";
-import { openWorkflow, useEditing, useWorkflows, type Check, type Spec, type Workflow } from "./workflows";
+import { openWorkflow, useEditing, useWorkflows, type Check, type Place, type Spec, type Workflow } from "./workflows";
 
 const runs = (lists: Plan[], id: string) => lists.filter((l) => l.from?.workflow === id);
 
@@ -113,10 +113,10 @@ const blank = (): Spec => ({ text: "", assign: "anyone", rel: "any" });
  *  human's save is a version; an agent's draft is published from here. */
 export function WorkflowEditorLayer() {
   const e = useEditing();
-  return e ? <WorkflowEditor key={`${e.panel}/${e.id ?? "new"}`} panel={e.panel} id={e.id} seed={e.seed} /> : null;
+  return e ? <WorkflowEditor key={`${e.panel}/${e.id ?? "new"}`} panel={e.panel} id={e.id} seed={e.seed} places={e.places} /> : null;
 }
 
-function WorkflowEditor({ panel, id, seed }: { panel: string; id?: string; seed?: { name: string; steps: Spec[][] } }) {
+function WorkflowEditor({ panel, id, seed, places }: { panel: string; id?: string; seed?: { name: string; steps: Spec[][] }; places?: Place[] }) {
   const all = useWorkflows(panel);
   const ws = useWorkspace(panel);
   const w: Workflow | undefined = id ? all?.find((x) => x.id === id) : undefined;
@@ -125,6 +125,7 @@ function WorkflowEditor({ panel, id, seed }: { panel: string; id?: string; seed?
   const [note, setNote] = useState(source.note);
   const [steps, setSteps] = useState<Spec[][]>(() => JSON.parse(JSON.stringify(source.steps)));
   const [scope, setScope] = useState<"project" | "shared">("project");
+  const [place, setPlace] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState("");
   // The workflow arrived after the editor opened (asked for just now).
@@ -150,6 +151,7 @@ function WorkflowEditor({ panel, id, seed }: { panel: string; id?: string; seed?
     if (!name.trim()) return setErr(tr("wf.err.noName"));
     if (!filled.length) return setErr(tr("wf.err.empty"));
     if (w?.draft) send({ t: "workflow_publish", panel, id: w.id, edited: { name, note, steps: filled } });
+    else if (!w && places?.length) send({ t: "workflow_save", panel: places[place].panel, scope: places[place].shared ? "shared" : "project", name, note, steps: filled });
     else send({ t: "workflow_save", panel, id: w?.id, scope, name, note, steps: filled });
     openWorkflow(null);
   };
@@ -285,7 +287,16 @@ function WorkflowEditor({ panel, id, seed }: { panel: string; id?: string; seed?
         </div>
         <footer className="wf-foot">
           {err && <span className="wf-err">{err}</span>}
-          {!w && (
+          {!w && places?.length ? (
+            <label className="wf-place">
+              {tr("wf.placeLabel")}
+              <select value={place} onChange={(e) => setPlace(Number(e.target.value))}>
+                {places.map((p, i) => (
+                  <option key={p.panel} value={i}>{p.label}</option>
+                ))}
+              </select>
+            </label>
+          ) : !w && (
             <select value={scope} onChange={(e) => setScope(e.target.value as "project" | "shared")}>
               <option value="project">{tr("wf.scopeProject")}</option>
               <option value="shared">{tr("wf.scopeShared")}</option>

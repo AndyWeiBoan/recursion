@@ -473,13 +473,12 @@ function WorkflowRuns({ panel, w, runs, row }: { panel: string; w: Workflow; run
           </button>
         )}
         <span className="wf-sp" />
-        {w.draft ? (
-          <button className="task-hold" onClick={() => openWorkflow({ panel, id: w.id })}>
-            {tr("wf.openDraft")}
-          </button>
-        ) : (
+        <button className="icon-btn" onClick={() => openWorkflow({ panel, id: w.id })} title={tr(w.draft ? "wf.openDraft" : "wf.edit")} aria-label={tr(w.draft ? "wf.openDraft" : "wf.edit")}>
+          <Icon name="edit" size={13} />
+        </button>
+        {!w.draft && (
           <button className="auto-btn" onClick={() => send({ t: "workflow_run", panel, id: w.id })} title={tr("wf.runHint")}>
-            <Icon name="auto" size={12} /> {tr("wf.run")}
+            <Icon name="play" size={12} /> {tr("wf.run")}
           </button>
         )}
       </div>
@@ -515,7 +514,7 @@ function NewMenu({ panel, others }: { panel: string; others: Workflow[] }) {
             <Icon name="workflow" size={13} /> <b>{tr("wf.new")}</b> <span>{tr("todo.addWorkflowHint")}</span>
           </button>
           <button onClick={() => setWhat("run")} disabled={!others.length}>
-            <Icon name="auto" size={13} /> <b>{tr("wf.startOther")}</b> <span>{others.length ? tr("todo.addRunHint") : tr("wf.none")}</span>
+            <Icon name="play" size={13} /> <b>{tr("wf.startOther")}</b> <span>{others.length ? tr("todo.addRunHint") : tr("wf.none")}</span>
           </button>
         </div>
       )}
@@ -530,7 +529,7 @@ function NewMenu({ panel, others }: { panel: string; others: Workflow[] }) {
               <span className="dim">{w.scope === "shared" ? tr("wf.shared") : `v${w.version}`}</span>
               <span className="wf-sp" />
               <button className="auto-btn" onClick={() => (send({ t: "workflow_run", panel, id: w.id }), setWhat(null))}>
-                <Icon name="auto" size={12} /> {tr("wf.run")}
+                <Icon name="play" size={12} /> {tr("wf.run")}
               </button>
             </div>
           ))}
