@@ -98,6 +98,7 @@ pub struct NewTask {
     pub note: String,
     pub refs: String,
     pub knowledge: Vec<String>,
+    pub outputs: Vec<String>,
     pub detach: bool,
     /// From a workflow: who it goes to, its tie to the step before, its checks.
     pub assign: crate::workspace::Assign,
@@ -212,6 +213,8 @@ impl Hub {
                         note: n.note.trim().to_string(),
                         refs: n.refs.trim().to_string(),
                         knowledge: n.knowledge.clone(),
+                        outputs: n.outputs.clone(),
+                        files: vec![],
                         result: String::new(),
                         error: String::new(),
                         ignored: None,
@@ -752,6 +755,10 @@ impl Hub {
                     if t.state != TaskState::Doing || t.worker.as_deref() != Some(member) {
                         return Err(format!("{lb} isn't yours: take it with task_claim first."));
                     }
+                    // The files it says it made: shown on the run, handed to the steps after.
+                    if done {
+                        t.files = args["files"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect()).unwrap_or_default();
+                    }
                     // It has checks (from its workflow): done once they pass (agents/auto.rs).
                     if done && !t.checks.is_empty() {
                         t.result = text.clone();
@@ -870,7 +877,7 @@ or if the plan is stopped at a failed task (claiming that failed task is how you
         {
             "name": "task_done",
             "description": "Finish a task you took, saying what came of it.",
-            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "result": { "type": "string", "description": "Markdown: what you made or found, and where it is" } }, "required": ["plan", "task", "result"] }
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "result": { "type": "string", "description": "Markdown: what you made or found, and where it is" }, "files": { "type": "array", "items": { "type": "string" }, "description": "Files you made for it (paths), shown on the run and handed to the steps after" } }, "required": ["plan", "task", "result"] }
         },
         {
             "name": "task_fail",
@@ -906,6 +913,8 @@ mod tests {
             note: String::new(),
             refs: String::new(),
             knowledge: vec![],
+            outputs: vec![],
+            files: vec![],
             result: String::new(),
             error: String::new(),
             ignored: None,

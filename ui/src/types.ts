@@ -241,6 +241,7 @@ export type Cmd =
   | { t: "ws_member_roles"; panel: string; member: string; roles: string[] }
   | { t: "role_save"; panel: string; role: unknown; scope: string }
   | { t: "role_delete"; panel: string; id: string }
+  | { t: "run_files"; panel: string; plan: string }
   | { t: "plan_check_allow"; panel: string; list: string; id: string }
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }
@@ -445,6 +446,10 @@ export interface Task {
   goal?: string;
   note?: string;
   refs?: string;
+  /** A run's step: files it is to make in the run's folder, and those its agent said it made. */
+  outputs?: string[];
+  files?: string[];
+  knowledge?: string[];
   result?: string;
   /** Why it failed. */
   error?: string;
@@ -487,7 +492,7 @@ export interface Plan {
   /** Running by itself (Recursion hands its tasks out); `paused`, and why. */
   auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number; held?: boolean };
   /** A run of a workflow: which, which version, the card it is for. */
-  from?: { workflow: string; version: number; card?: { list: string; item: string }; how?: string };
+  from?: { workflow: string; version: number; card?: { list: string; item: string }; how?: string; dir?: string };
 }
 
 export interface Poll {

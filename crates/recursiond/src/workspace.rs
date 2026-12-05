@@ -608,6 +608,12 @@ pub struct Task {
     /// Knowledge items (ids) whoever does it is pointed to: a workflow step's data sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub knowledge: Vec<String>,
+    /// A run's step: the files it is to make in the run's folder; and the files its agent said it
+    /// made (task_done), wherever they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub result: String,
     /// Why it failed (the last time).
@@ -754,6 +760,9 @@ pub struct PlanFrom {
     /// How it started, for the human ("" by hand): a trigger's words, or 立刻跑一次.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub how: String,
+    /// Its own folder for what its steps make (`<project>/.recursion/runs/<plan id>`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

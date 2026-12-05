@@ -245,6 +245,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                             Knowledge
                             <KnowledgePick value={t.knowledge ?? []} onChange={(v) => set(si, ti, { knowledge: v.length ? v : undefined })} />
                           </div>
+                          <div className="wf-row">
+                            {tr("wf.outputs")}
+                            <Outputs value={t.outputs ?? []} onChange={(v) => set(si, ti, { outputs: v.length ? v : undefined })} />
+                          </div>
                           <label>
                             {tr("wf.stepTimeout")}
                             <select value={t.timeout_m ?? 0} onChange={(e) => set(si, ti, { timeout_m: Number(e.target.value) || undefined })}>
@@ -363,6 +367,32 @@ function FitBox({ children }: { children: React.ReactNode }) {
         {children}
       </div>
     </div>
+  );
+}
+
+/** The files a step makes, by name in its run's folder: added with Enter, taken off with ×. */
+function Outputs({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const [draft, setDraft] = useState("");
+  const add = () => {
+    const v = draft.trim().replace(/^\.\//, "");
+    if (v && !v.startsWith("/") && !v.includes("..") && !value.includes(v)) onChange([...value, v]);
+    setDraft("");
+  };
+  return (
+    <span className="wf-know">
+      <span className="wf-know-chips">
+        {value.map((f) => (
+          <span key={f} className="wf-know-chip mono">
+            {f}
+            <button type="button" onClick={() => onChange(value.filter((x) => x !== f))} aria-label={tr("common.delete")}>
+              <Icon name="close" size={9} />
+            </button>
+          </span>
+        ))}
+        <input className="wf-out-in mono" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())} onBlur={add} placeholder={tr("wf.outputsPh")} />
+      </span>
+      <span className="dim wf-out-hint">{tr("wf.outputsHint")}</span>
+    </span>
   );
 }
 
