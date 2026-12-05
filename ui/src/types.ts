@@ -454,7 +454,7 @@ export interface Task {
   outputs?: string[];
   files?: string[];
   /** What its agents' turns cost while they held it. */
-  spent?: { turns: number; input: number; output: number; cost_usd: number; ms: number };
+  spent?: { turns: number; input: number; cached?: number; output: number; cost_usd: number; ms: number };
   /** A run's step that may send it back: to which step (0 the first), at most, how often so far. */
   back_to?: number;
   back_max?: number;

@@ -1821,6 +1821,7 @@
   "tk.lim.min": "min",
   "tk.lim.reset": "Defaults",
   "tk.tokens": "{n} tokens",
+  "tk.cachedPart": " ({n} cached)",
   "tk.noOutputs": "No files made in this run yet",
   "tk.outputsOutside": "Other files its agents listed",
   "wf.addKnowledge": "Data source",

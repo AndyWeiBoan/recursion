@@ -1803,6 +1803,7 @@
   "tk.lim.min": "分鐘沒更新",
   "tk.lim.reset": "恢復預設",
   "tk.tokens": "{n} tokens",
+  "tk.cachedPart": "（快取 {n}）",
   "tk.noOutputs": "這次執行還沒有產出檔案",
   "tk.outputsOutside": "agent 回報的其他檔案",
   "wf.addKnowledge": "資料來源",
