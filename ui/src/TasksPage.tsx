@@ -131,6 +131,8 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
   const [q, setQ] = useState("");
   const [proj, setProj] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  // Asked for a new todo list from ＋: its name box, focused (on the todo lists' tab).
+  const [naming, setNaming] = useState(0);
   const f = useFocus();
   // Sent here to write a workflow, or to make one from a plan.
   useEffect(() => {
@@ -209,7 +211,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
             <span className="tk-sw" /> {tr("tk.autoRun")}
           </label>
         )}
-        {chat && <NewMenu chat={chat} others={others ?? []} onNewWorkflow={fresher} />}
+        {chat && <NewMenu chat={chat} others={others ?? []} onNewWorkflow={fresher} onNewPlan={() => (close(), setTab("todo"), setDone(false), setNaming((n) => n + 1))} />}
       </div>
       <div className={`tk-stage${open ? " focus" : ""}`}>
         <div className="tk-tools">
@@ -262,7 +264,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
             ))}
           </Table>
         )}
-        {tab === "todo" && chat && !open && <NewPlan panel={chat} />}
+        {tab === "todo" && chat && !open && <NewPlan panel={chat} focus={naming} />}
       </div>
     </div>
   );
@@ -788,7 +790,7 @@ function Pop({ onClose, children }: { onClose: () => void; children: React.React
 }
 
 /** The chat's one ＋: a todo list, a run of another workflow, a new workflow (written in Home). */
-function NewMenu({ chat, others, onNewWorkflow }: { chat: string; others: Workflow[]; onNewWorkflow: () => void }) {
+function NewMenu({ chat, others, onNewWorkflow, onNewPlan }: { chat: string; others: Workflow[]; onNewWorkflow: () => void; onNewPlan: () => void }) {
   const [open, setOpen] = useState<null | "menu" | "run">(null);
   return (
     <span className="tk-menuwrap">
@@ -797,14 +799,14 @@ function NewMenu({ chat, others, onNewWorkflow }: { chat: string; others: Workfl
       </button>
       {open === "menu" && (
         <Pop onClose={() => setOpen(null)}>
-          <button onClick={() => (setOpen(null), document.querySelector<HTMLInputElement>(".tk-newplan input")?.focus())}>
+          <button onClick={() => (setOpen(null), onNewPlan())}>
             <Icon name="todoList" size={12} /> {tr("todo.addPlan")}
           </button>
           <button onClick={() => setOpen("run")} disabled={!others.length}>
             <Icon name="play" size={12} /> {tr("wf.startOther")}
           </button>
           <button onClick={() => (setOpen(null), onNewWorkflow())}>
-            <Icon name="workflow" size={12} /> {tr("tk.newWfHome")}
+            <Icon name="workflow" size={12} /> {tr("tk.newWf")}
           </button>
         </Pop>
       )}
@@ -821,12 +823,15 @@ function NewMenu({ chat, others, onNewWorkflow }: { chat: string; others: Workfl
   );
 }
 
-function NewPlan({ panel }: { panel: string }) {
+function NewPlan({ panel, focus }: { panel: string; focus: number }) {
   const [v, setV] = useState("");
+  const box = useRef<HTMLInputElement>(null);
+  useEffect(() => void (focus && box.current?.focus()), [focus]);
   return (
     <label className="tk-newplan">
       <Icon name="add" size={12} />
       <input
+        ref={box}
         value={v}
         onChange={(e) => setV(e.target.value)}
         placeholder={tr("todo.newList")}
