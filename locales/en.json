@@ -182,7 +182,6 @@
   "auto.skip.noHolder": "nobody in this chat holds the role {role}",
   "role.set": "@{alias} now holds: {roles}",
   "role.cleared": "@{alias} holds no role now",
-  "role.onlyShared": "Shared roles only (set a role's scope to shared)",
   "role.noneYet": "No roles yet (add them in Home › Tasks › Roles)",
   "role.scopeHint": "Shared workflows take shared roles only; shared, any project's chats can hold it.",
   "role.assign": "Assign",

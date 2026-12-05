@@ -84,7 +84,7 @@ const waitingIn = (plans: PlanAt[]) => plans.flatMap((p) => p.plan.items.filter(
 export function TasksPage() {
   const o = useOverview(true);
   if (!o) return <div className="tk-page dim">{tr("common.loading")}</div>;
-  const shared = o.projects.find((p) => p.home)?.roles ?? [];
+  const everyRole: Role[] = o.projects.flatMap((p) => (p.roles ?? []).map((r) => (p.home ? r : { ...r, where: p.name })));
   const plans: PlanAt[] = o.projects.flatMap((p) => p.plans.map((x) => ({ ...x, project: p.home ? "Home" : p.name, members: p.named.find((c) => c.id === x.panel)?.members ?? [] })));
   const wfs: WfAt[] = o.projects.flatMap((p) =>
     p.workflows.map((w) => ({
@@ -96,7 +96,8 @@ export function TasksPage() {
       runIn: (p.home ? o.projects : [p]).flatMap((q) => q.named.map((c) => ({ id: c.id, name: c.name, project: q.home ? "Home" : q.name }))),
       runs: plans.filter((x) => x.plan.from?.workflow === w.id),
       members: p.named.find((c) => c.id === (w.chats.find((x) => p.chats.includes(x)) ?? p.chats[0]))?.members ?? [],
-      roles: p.home ? shared : [...(p.roles ?? []), ...shared],
+      // Home writes any workflow: every role there is, each project's named in the menu.
+      roles: everyRole,
     })),
   );
   // A project's roles may be held in its chats; shared ones, in any project's.
@@ -301,7 +302,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, projects, chat, others
           <Table cols="wf" head={[tr("au.colName"), tr("au.colVersion"), ...(home ? [tr("au.colWhere")] : []), tr("tk.colThis"), ...(home ? [tr("tk.colLast")] : []), ""]} empty={wfs.length ? tr("todo.searchNone") : tr(home ? "au.emptyTitle" : "tk.noWfHere")} n={shownWf.length + (open === "new" ? 1 : 0)}>
             {open === "new" && home && (
               <Row key="new" id="new" open={open} setOpen={setOpen} cols="wf" keep>
-                <NewWorkflowCard seed={fresh && fresh !== "blank" ? fresh : null} panel={fresh && fresh !== "blank" ? fresh.panel : newPanel} places={places} onClose={close} />
+                <NewWorkflowCard seed={fresh && fresh !== "blank" ? fresh : null} panel={fresh && fresh !== "blank" ? fresh.panel : newPanel} places={places} roles={roles?.map((x) => (x.r.scope === "shared" ? x.r : { ...x.r, where: x.project }))} onClose={close} />
               </Row>
             )}
             {shownWf.map((x) => (
@@ -455,7 +456,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
               <Icon name="edit" size={13} />
               {w.version > 0 ? tr("tk.editingNote", { v: w.version, next: w.version + 1 }) : tr("tk.draftNote")}
             </div>
-            <WorkflowForm panel={x.edit} id={w.id} inline onClose={() => setEditing(false)} />
+            <WorkflowForm panel={x.edit} id={w.id} inline roles={x.roles} onClose={() => setEditing(false)} />
           </div>
         ) : (
           <>
@@ -501,7 +502,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
 }
 
 /** A new workflow, written in its card right away. */
-function NewWorkflowCard({ seed, panel, places, onClose }: { seed: Focus["seed"] | null; panel: string; places?: { panel: string; label: string; shared: boolean }[]; onClose: () => void }) {
+function NewWorkflowCard({ seed, panel, places, roles, onClose }: { seed: Focus["seed"] | null; panel: string; places?: { panel: string; label: string; shared: boolean }[]; roles?: Role[]; onClose: () => void }) {
   return (
     <>
       <div className="tk-tr">
@@ -521,7 +522,7 @@ function NewWorkflowCard({ seed, panel, places, onClose }: { seed: Focus["seed"]
       </div>
       <div className="tk-card">
         <div className="tk-cbody">
-          <WorkflowForm panel={panel} seed={seed ? { name: seed.name, steps: seed.steps } : undefined} places={seed ? undefined : places} inline onClose={onClose} />
+          <WorkflowForm panel={panel} seed={seed ? { name: seed.name, steps: seed.steps } : undefined} places={seed ? undefined : places} inline roles={roles} onClose={onClose} />
         </div>
       </div>
     </>

@@ -53,7 +53,8 @@ export function WorkflowEditorLayer() {
 
 /** Writing a workflow: its name, what it is for, its steps (who does each, how each is checked).
  *  Over the chat (`inline` off), or in its card on the 任務 page. */
-export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { panel: string; id?: string; seed?: { name: string; steps: Spec[][] }; places?: Place[]; onClose: () => void; inline?: boolean }) {
+/** `roles`: the roles its steps may name, when not its chat's project's (Home: every project's). */
+export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: given }: { panel: string; id?: string; seed?: { name: string; steps: Spec[][] }; places?: Place[]; onClose: () => void; inline?: boolean; roles?: Role[] }) {
   const all = useWorkflows(panel);
   const ws = useWorkspace(panel);
   const w: Workflow | undefined = id ? all?.find((x) => x.id === id) : undefined;
@@ -82,10 +83,9 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const members: Member[] = ws?.members ?? [];
-  // A shared workflow runs in any project: only shared roles mean the same there.
-  const isShared = w ? w.scope === "shared" : places?.length ? !!places[place]?.shared : scope === "shared";
   const projectRoles = useRoles(!w && places?.length ? places[place]?.panel ?? panel : panel);
-  const roles = isShared ? projectRoles.filter((r) => r.scope === "shared") : projectRoles;
+  // A project's role in a shared workflow: its steps go to that role where that project runs it.
+  const roles = given ?? projectRoles;
   const set = (si: number, ti: number, patch: Partial<Spec>) => setSteps((s) => s.map((st, a) => (a !== si ? st : st.map((t, b) => (b !== ti ? t : { ...t, ...patch })))));
   const filled = steps.map((s) => s.filter((t) => t.text.trim())).filter((s) => s.length);
   const cmds = filled.flat().flatMap((t) => (t.checks ?? []).filter((c): c is Extract<Check, { kind: "cmd" }> => c.kind === "cmd").map((c) => c.cmd));
@@ -179,9 +179,9 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline }: { pan
                           )}
                           <optgroup label={tr("role.title")}>
                             {roles.map((r) => (
-                              <option key={r.id} value={"r:" + r.id}>{r.name}</option>
+                              <option key={r.id} value={"r:" + r.id}>{r.where ? `${r.name} · ${r.where}` : r.name}</option>
                             ))}
-                            {!roles.length && <option disabled value="-">{tr(isShared ? "role.onlyShared" : "role.noneYet")}</option>}
+                            {!roles.length && <option disabled value="-">{tr("role.noneYet")}</option>}
                             {typeof t.assign === "object" && "role" in t.assign && !roles.some((r) => r.id === (t.assign as { role: string }).role) && <option value={"r:" + t.assign.role}>{tr("role.gone")}</option>}
                           </optgroup>
                         </select>
