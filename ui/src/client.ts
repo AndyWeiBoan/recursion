@@ -4,6 +4,7 @@ import { syncTheme } from "./theme";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { onRecapEvent } from "./recaps";
 import { onKnowledgeEvent } from "./knowledge";
+import { onWorkflowEvent } from "./workflows";
 import { agentBrowse } from "./browsers";
 import { setThreadView } from "./threadsUI";
 import type { Account, AgentKind, ChatSkill, Cmd, Member, Msg, State, TermInfo, Workspace } from "./types";
@@ -229,6 +230,13 @@ export async function connect() {
         case "recap_changed":
           onRecapEvent(m);
           if (m.t === "recap_changed") onKnowledgeEvent({ t: "knowledge_changed" });
+          break;
+        case "workflows":
+        case "workflows_changed":
+          onWorkflowEvent(m);
+          break;
+        case "workflow_started":
+        case "workflow_saved":
           break;
         case "knowledge":
         case "knowledge_saved":

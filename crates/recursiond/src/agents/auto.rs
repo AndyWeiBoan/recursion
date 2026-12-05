@@ -280,8 +280,8 @@ impl Hub {
     /// with what went wrong, up to its retries, then waits for the human.
     fn run_checks(self: &Arc<Self>, panel: &str) {
         let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return };
-        let todo: Vec<(String, String, Vec<Check>)> = self.with_ws(panel, |ws| {
-            let mut out = vec![];
+        let (todo, waits): (Vec<(String, String, Vec<Check>)>, bool) = self.with_ws(panel, |ws| {
+            let (mut out, mut waits) = (vec![], false);
             for l in ws.todo_lists.iter_mut() {
                 for t in l.items.iter_mut().filter(|t| t.state == TaskState::Doing && t.log.last().is_some_and(|e| e.what == "check")) {
                     let unapproved: Vec<String> = t.checks.iter().filter_map(|c| match c { Check::Cmd { cmd, .. } if !checks_allowed(&cwd, cmd) => Some(cmd.clone()), _ => None }).collect();
@@ -292,12 +292,16 @@ impl Hub {
                         t.state = TaskState::Waiting;
                         t.wait = tr!("auto.wait.allow", cmd = unapproved.join("；"));
                         event(t, "auto", "allow", None);
+                        waits = true;
                     }
                 }
             }
-            out
+            (out, waits)
         });
-        self.emit_todos(panel);
+        // Told only when something changed: telling looks again (`kick`).
+        if waits || !todo.is_empty() {
+            self.emit_todos(panel);
+        }
         for (list, item, checks) in todo {
             let (hub, panel, cwd) = (self.clone(), panel.to_string(), cwd.clone());
             tokio::spawn(async move {

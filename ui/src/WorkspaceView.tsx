@@ -1,4 +1,5 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
+import { openWorkflow } from "./workflows";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { FloatMenu } from "./SessionTree";
@@ -1439,7 +1440,20 @@ const MessageView = memo(function MessageView({
     );
   }
   if (m.kind === "system") return <div className="m-sys">{m.text}</div>;
-  if (m.kind === "run") return <div className={`m-sys m-run${m.to ? " woke" : ""}`} title={m.brief || undefined}>{m.text}</div>;
+  if (m.kind === "run") {
+    if (!m.text) return null;
+    const wf = m.plan.startsWith("wf:") ? m.plan.slice(3) : null;
+    return (
+      <div className={`m-sys m-run${m.to ? " woke" : ""}`} title={m.brief || undefined}>
+        {m.text}
+        {wf && (
+          <button className="link-btn" onClick={() => openWorkflow({ panel, id: wf })}>
+            {" "}{tr("wf.openDraft")}
+          </button>
+        )}
+      </div>
+    );
+  }
   if (m.kind === "relogin") {
     return (
       <div className={`m-guard m-relogin${m.resolved ? " done" : ""}`}>
