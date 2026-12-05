@@ -242,6 +242,7 @@ export type Cmd =
   | { t: "role_save"; panel: string; role: unknown; scope: string }
   | { t: "role_delete"; panel: string; id: string }
   | { t: "run_files"; panel: string; plan: string }
+  | { t: "auto_limits"; limits: AutoLimits }
   | { t: "plan_check_allow"; panel: string; list: string; id: string }
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }
@@ -436,6 +437,9 @@ export interface TaskEvent {
 
 /** A task of a plan (a todo list). Next to each other with the same non-zero `group`, tasks are
  *  one step, run alongside; `detach`: the next step doesn't wait for it. */
+/** When running plans stop waking an agent (%, and minutes for stale usage). */
+export type AutoLimits = { five_hour: number; week: number; context: number; stale_min: number };
+
 export interface Task {
   id: string;
   num: number;

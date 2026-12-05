@@ -158,6 +158,47 @@ pub fn doc_url(id: &str) -> String {
     format!("doc:{id}")
 }
 
+/// When running plans stop waking an agent: the human's to set (Home › 任務).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct AutoLimits {
+    /// 5-hour quota used (%) past which it isn't woken: what is left is the human's.
+    #[serde(default = "d_five")]
+    pub five_hour: u32,
+    /// The week's quota used (%): the 5-hour window refills, the week doesn't soon.
+    #[serde(default = "d_week")]
+    pub week: u32,
+    /// Context used (%): past it, it would compact mid-task.
+    #[serde(default = "d_ctx")]
+    pub context: u32,
+    /// Minutes since its usage was last heard of: older is unknown, no wakes on it.
+    #[serde(default = "d_stale")]
+    pub stale_min: u32,
+}
+fn d_five() -> u32 {
+    70
+}
+fn d_week() -> u32 {
+    95
+}
+fn d_ctx() -> u32 {
+    80
+}
+fn d_stale() -> u32 {
+    15
+}
+impl Default for AutoLimits {
+    fn default() -> Self {
+        AutoLimits { five_hour: d_five(), week: d_week(), context: d_ctx(), stale_min: d_stale() }
+    }
+}
+impl AutoLimits {
+    /// Within sense: a share is 10–100%, staleness 1–240 minutes.
+    pub fn clamped(self) -> Self {
+        AutoLimits { five_hour: self.five_hour.clamp(10, 100), week: self.week.clamp(10, 100), context: self.context.clamp(10, 100), stale_min: self.stale_min.clamp(1, 240) }
+    }
+}
+
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
     pub sessions: Vec<Session>,
@@ -176,6 +217,9 @@ pub struct State {
     /// Every plan running by itself held: nobody new is woken (Home's 自動化).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_off: bool,
+    /// When running plans stop waking an agent (its quota, its context, stale usage).
+    #[serde(default)]
+    pub auto_limits: AutoLimits,
     /// Sessions and chats the human closed, newest last: they can be opened again until deleted.
     #[serde(default)]
     pub closed: Vec<Closed>,

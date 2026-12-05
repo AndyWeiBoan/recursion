@@ -21,14 +21,6 @@ use crate::workflows::Check;
 use crate::workspace::{now_ms, Assign, Auto, Body, CardRef, Member, MemberStatus, Plan, PlanFrom, PlanKind, Rel, TaskState};
 use std::sync::Arc;
 
-/// The share of an account's 5-hour quota left to the human: no wakes past it.
-const RESERVE: f64 = 0.30;
-/// The week's quota: no wakes once it is nearly gone (the 5-hour window refills, the week doesn't soon).
-const WEEK_MAX: f64 = 0.95;
-/// Past this share of its context a member isn't woken (it would compact mid-task).
-const CONTEXT_MAX: f64 = 0.80;
-/// Usage older than this (the provider stopped answering) is unknown: no new wakes on it.
-const USAGE_STALE_MS: u64 = 15 * 60 * 1000;
 /// Wakes in a row with no task done before the plan pauses.
 const IDLE_WAKES: u32 = 3;
 
@@ -60,7 +52,7 @@ impl Hub {
     }
 
     /// Something about the plans changed: look at the chat's running ones soon.
-    pub(super) fn kick(&self, panel: &str) {
+    pub fn kick(&self, panel: &str) {
         self.kicked.lock().unwrap().insert(panel.to_string());
         self.kick_notify.notify_one();
     }
@@ -169,16 +161,17 @@ impl Hub {
 
     /// Why a member can't be woken now (None: it can), and how much quota and context it has used.
     fn health(&self, m: &Member) -> (Option<String>, f64, f64) {
+        let lim = *self.auto_limits.lock().unwrap();
         let ctx = if m.context_window > 0 { m.context_used as f64 / m.context_window as f64 } else { 0.0 };
         let account = self.accounts.get(&self.accounts.resolve(m.kind, m.account.as_deref()));
         let usage = |k: &str| account.as_ref().and_then(|a| a.usage.get(k).copied()).unwrap_or(0.0);
         let (used, week) = (usage("five_hour"), usage("seven_day"));
         let why = match &account {
             Some(a) if a.expired.is_some() || !a.logged_in => Some(tr!("auto.skip.login", alias = m.alias)),
-            Some(a) if a.usage_at > 0 && now_ms().saturating_sub(a.usage_at) > USAGE_STALE_MS => Some(tr!("auto.skip.unknown", alias = m.alias)),
-            _ if used >= 1.0 - RESERVE => Some(tr!("auto.skip.quota", alias = m.alias, pct = (used * 100.0).round() as u64)),
-            _ if week >= WEEK_MAX => Some(tr!("auto.skip.week", alias = m.alias, pct = (week * 100.0).round() as u64)),
-            _ if ctx >= CONTEXT_MAX => Some(tr!("auto.skip.context", alias = m.alias, pct = (ctx * 100.0).round() as u64)),
+            Some(a) if a.usage_at > 0 && now_ms().saturating_sub(a.usage_at) > lim.stale_min as u64 * 60_000 => Some(tr!("auto.skip.unknown", alias = m.alias)),
+            _ if used * 100.0 >= lim.five_hour as f64 => Some(tr!("auto.skip.quota", alias = m.alias, pct = (used * 100.0).round() as u64)),
+            _ if week * 100.0 >= lim.week as f64 => Some(tr!("auto.skip.week", alias = m.alias, pct = (week * 100.0).round() as u64)),
+            _ if ctx * 100.0 >= lim.context as f64 => Some(tr!("auto.skip.context", alias = m.alias, pct = (ctx * 100.0).round() as u64)),
             _ => None,
         };
         (why, used, ctx)
