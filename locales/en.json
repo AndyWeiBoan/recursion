@@ -1803,7 +1803,7 @@
   "wf.gate": "Once done, I pass it before the run goes on",
   "wf.checkPrompt": "Criterion",
   "wf.checkPromptPh": "In words, e.g. under 100 words, with a twist at the end. Judged apart by a small model (Haiku)",
-  "wf.checkRule": "Rule (Starlark)",
+  "wf.checkRule": "Rule (Starlark, not yet)",
   "wf.checkRuleSoon": "Starlark rules come in a later version",
   "wf.try": "Try",
   "wf.tryHint": "Run it once in the project's folder now",
