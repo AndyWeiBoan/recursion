@@ -23,6 +23,7 @@ mod polls;
 mod rewind;
 mod threads;
 mod plans;
+mod auto;
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;
@@ -285,6 +286,9 @@ pub struct Hub {
     mcp_lookup: std::sync::OnceLock<Box<dyn Fn(&str) -> Vec<String> + Send + Sync>>,
     /// A chat → what its agents are told about its project (guides.rs `brief`), set by the app.
     project_lookup: std::sync::OnceLock<Box<dyn Fn(&str) -> Option<Project> + Send + Sync>>,
+    /// Chats whose running plans should be looked at (agents/auto.rs), and the bell for it.
+    kicked: Mutex<HashSet<String>>,
+    kick_notify: tokio::sync::Notify,
 }
 
 fn mid() -> String {
@@ -315,6 +319,8 @@ impl Hub {
             mcps: crate::mcp::Mcps::load(),
             mcp_lookup: Default::default(),
             project_lookup: Default::default(),
+            kicked: Default::default(),
+            kick_notify: tokio::sync::Notify::new(),
         })
     }
 
@@ -627,6 +633,9 @@ impl Hub {
     /// The human decided on a proposal: the card says how, and a line tells the agents.
     pub fn knowledge_decided(&self, panel: &str, id: &str, change: crate::knowledge::Change) {
         self.update_msg(panel, id, |m| m.body = Body::Knowledge { change: change.clone() });
+        if let Some(from) = self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.id == id).map(|m| m.from.clone())) {
+            self.auto_decided(panel, &from);
+        }
         let line = crate::knowledge::Change { outcome: true, proposed: None, ..change };
         self.push_msg(panel, msg("system", Body::Knowledge { change: line }, false));
     }
@@ -1506,6 +1515,9 @@ impl Hub {
             self.share_mentioned_files(&panel, &member, &text, &cwd);
         }
         let again = self.rt(&panel, |r| r.pending.remove(&member));
+        if !again {
+            self.auto_turn_ended(&panel, &member, &cwd);
+        }
         if again {
             self.trigger(&panel, &member, &cwd).await;
         } else {
@@ -1645,6 +1657,7 @@ impl Hub {
                 }
             });
             self.update_member(&p.panel, &p.member, |m| m.status = MemberStatus::Thinking);
+        self.auto_member_asks(&p.panel, &p.member, None);
             return Ok(());
         }
         let (state, response) = match decision {
@@ -1662,6 +1675,7 @@ impl Hub {
             }
         });
         self.update_member(&p.panel, &p.member, |m| m.status = MemberStatus::Thinking);
+        self.auto_member_asks(&p.panel, &p.member, None);
         Ok(())
     }
 
@@ -1840,6 +1854,8 @@ impl Hub {
                     b @ (Body::Poll { .. } | Body::PollClosed { .. }) => Self::poll_line(b, &ws.polls, &names),
                     // A proposal still waiting says so in its outcome line, not twice.
                     Body::Knowledge { change } if change.outcome || change.state != "pending" => Some(change.for_agent()),
+                    // A plan running by itself woke this member (or reminds it): what it is told.
+                    Body::Run { to: Some(to), brief, .. } if *to == m.id && !brief.is_empty() => Some(format!("[#{} Recursion → @{}]: {brief}", x.seq, m.alias)),
                     Body::Doc { doc, title, updated } => Some(format!(
                         "[@{} {} document `{doc}` \"{title}\" — read it with doc_read]",
                         names.get(&x.from).cloned().unwrap_or_else(|| "agent".into()),
@@ -2405,6 +2421,7 @@ impl ClaudeReader {
                     let tool = req["display_name"].as_str().or(req["tool_name"].as_str()).unwrap_or("tool").to_string();
                     let (summary, detail) = summarize_tool(req["tool_name"].as_str().unwrap_or(""), &req["input"], &self.cwd);
                     let waiting = if summary.is_empty() { tool.clone() } else { summary.clone() };
+                    hub.auto_member_asks(&panel, &member, Some(&waiting));
                     let msg_id = self.new_msg(Body::Permission { request_id: request_id.clone(), tool, summary, detail, state: PermState::Pending }, false);
                     hub.perms.lock().unwrap().insert(request_id, PendingPerm { panel: panel.clone(), member: member.clone(), msg_id, input: req["input"].clone(), suggestions: req["permission_suggestions"].clone(), codex_request: None });
                     hub.update_member(&panel, &member, |m| {

@@ -212,6 +212,33 @@ function TodoCard({ panel, list, item }: Open) {
         {by ? <Who id={by} members={ws.members} /> : <span>{tr("task.nobody")}</span>}
         <span>· {order}</span>
       </div>
+      {/* Who it goes to when the plan runs by itself: settled before it starts. */}
+      {todo.state === "todo" && !todo.archived && (
+        <div className="tc-meta tc-assign">
+          <label>
+            {tr("auto.assign")}{" "}
+            <select
+              value={typeof todo.assign === "object" && "member" in todo.assign ? todo.assign.member : ""}
+              onChange={(e) => send({ t: "todo_update", panel, list, id: item, assign: e.target.value ? { member: e.target.value } : "anyone" })}
+            >
+              <option value="">{tr("auto.anyone")}</option>
+              {ws.members.map((m) => (
+                <option key={m.id} value={m.id}>@{m.alias}</option>
+              ))}
+            </select>
+          </label>
+          {si > 0 && (
+            <label>
+              {tr("auto.rel")}{" "}
+              <select value={todo.rel ?? "any"} onChange={(e) => send({ t: "todo_update", panel, list, id: item, rel: e.target.value as "any" | "same" | "other" })}>
+                <option value="any">{tr("auto.rel.any")}</option>
+                <option value="same">{tr("auto.rel.same")}</option>
+                <option value="other">{tr("auto.rel.other")}</option>
+              </select>
+            </label>
+          )}
+        </div>
+      )}
       {editing !== null ? (
         <div className="tc-body tc-form">
           {PARTS.map((k, n) => (

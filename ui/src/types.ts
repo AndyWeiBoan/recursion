@@ -229,12 +229,14 @@ export type Cmd =
   | { t: "todo_list_rename"; panel: string; list: string; name: string }
   | { t: "todo_list_remove"; panel: string; list: string }
   | { t: "todo_add"; panel: string; list: string; text: string; detach?: boolean }
-  | { t: "todo_update"; panel: string; list: string; id: string; text?: string; detach?: boolean; goal?: string; note?: string; refs?: string; result?: string }
+  | { t: "todo_update"; panel: string; list: string; id: string; text?: string; detach?: boolean; goal?: string; note?: string; refs?: string; result?: string; assign?: "anyone" | { member: string } | { role: string }; rel?: "any" | "same" | "other" }
   | { t: "todo_group" | "todo_ungroup" | "todo_remove"; panel: string; list: string; ids: string[] }
   | { t: "todo_ignore"; panel: string; list: string; id: string }
   | { t: "todo_tick"; panel: string; list: string; ids: string[]; done: boolean }
   | { t: "todo_archive"; panel: string; list: string; ids: string[]; put: boolean; index?: number }
   | { t: "todo_hold"; panel: string; list: string; id: string; on: boolean }
+  | { t: "plan_auto"; panel: string; list: string; on: boolean }
+  | { t: "plan_task_resume"; panel: string; list: string; id: string }
   | { t: "todo_move"; panel: string; list: string; id: string; index: number }
   | { t: "todo_place"; panel: string; list: string; id: string; step: number; into?: number }
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
@@ -379,6 +381,8 @@ export type Msg = { id: string; ts: number; from: string; seq: number; to?: stri
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }
   | { kind: "system"; text: string }
+  /** What a plan running by itself did; `to`: the member it woke (it was told `brief`). */
+  | { kind: "run"; plan: string; task?: string; text: string; to?: string; brief?: string }
   | { kind: "error"; text: string }
   | { kind: "guard"; text: string; resolved: boolean }
   | { kind: "relogin"; account: string; name: string; text: string; resolved: boolean }
@@ -396,7 +400,7 @@ export interface Vote {
   ts: number;
 }
 
-export type TaskState = "todo" | "doing" | "done" | "failed";
+export type TaskState = "todo" | "doing" | "done" | "failed" | "waiting";
 
 /** What happened to a task, logged by Recursion as it happened. */
 export interface TaskEvent {
@@ -440,6 +444,8 @@ export interface Task {
   rel?: "any" | "same" | "other";
   attempts?: number;
   retries?: number;
+  /** While waiting: what for. */
+  wait?: string;
 }
 
 /** A todo list (one task at a time, in order) or a workflow (steps, alongside). */
@@ -453,6 +459,8 @@ export interface Plan {
   kind?: PlanKind;
   items: Task[];
   created: number;
+  /** Running by itself (Recursion hands its tasks out); `paused`, and why. */
+  auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number };
 }
 
 export interface Poll {

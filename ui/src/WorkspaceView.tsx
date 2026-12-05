@@ -1439,6 +1439,7 @@ const MessageView = memo(function MessageView({
     );
   }
   if (m.kind === "system") return <div className="m-sys">{m.text}</div>;
+  if (m.kind === "run") return <div className={`m-sys m-run${m.to ? " woke" : ""}`} title={m.brief || undefined}>{m.text}</div>;
   if (m.kind === "relogin") {
     return (
       <div className={`m-guard m-relogin${m.resolved ? " done" : ""}`}>

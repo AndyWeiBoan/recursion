@@ -195,6 +195,9 @@ pub enum Body {
     PollClosed { poll: String },
     /// An agent's change to Knowledge: done, or put to the human (knowledge.rs).
     Knowledge { change: crate::knowledge::Change },
+    /// What a plan running by itself did (agents/auto.rs): a line for the human, and, when it
+    /// wakes a member (`to`), what that member is told.
+    Run { plan: String, #[serde(default, skip_serializing_if = "Option::is_none")] task: Option<String>, text: String, #[serde(default, skip_serializing_if = "Option::is_none")] to: Option<String>, #[serde(default, skip_serializing_if = "String::is_empty")] brief: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -544,6 +547,8 @@ pub enum TaskState {
     /// Its agent gave up on it, saying why (`error`). The plan stops until it is done after all
     /// or someone ignores it.
     Failed,
+    /// Stopped until the human decides something (`wait` says what); the rest of the plan goes on.
+    Waiting,
 }
 
 /// Who let a failed task go, and why.
@@ -630,6 +635,9 @@ pub struct Task {
     /// How many times it may be started again before it waits for the human (None: the default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retries: Option<u32>,
+    /// While waiting: what for, for the human.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wait: String,
 }
 
 /// Who a task goes to when a plan runs by itself.
@@ -706,6 +714,27 @@ pub struct Plan {
     #[serde(default)]
     pub v: u32,
     pub created: u64,
+    /// Running by itself: Recursion hands its tasks out and wakes the agents (agents/auto.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<Auto>,
+}
+
+/// A plan running by itself.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Auto {
+    /// Paused (by the human, or because it stopped getting anywhere): nobody is woken.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// Why it is paused, or what it is waiting for, for the human.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// Wakes since a task last got done (or failed): three without, and it pauses.
+    #[serde(default)]
+    pub idle_wakes: u32,
+    /// How many tasks were through when it last looked: more now is progress.
+    #[serde(default)]
+    pub done_seen: usize,
+    pub started: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1075,7 +1104,7 @@ impl Workspace {
                 if !w.todos.is_empty() && w.todo_lists.is_empty() {
                     let items = std::mem::take(&mut w.todos);
                     w.next_list = 1;
-                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms() });
+                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms(), auto: None });
                 }
                 for l in w.todo_lists.iter_mut() {
                     // A list from before plans is a todo list (what was put away was done, and shows so).

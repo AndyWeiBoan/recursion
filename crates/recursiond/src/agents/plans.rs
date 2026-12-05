@@ -31,7 +31,7 @@ pub fn steps(items: &[Task]) -> Vec<Vec<usize>> {
 
 /// A task's place: its step's number, then (in a step of several) its own: 2, 2.1, 2.2… (What's
 /// put away has none.)
-fn labels(items: &[Task]) -> Vec<String> {
+pub(super) fn labels(items: &[Task]) -> Vec<String> {
     let mut out = vec![String::new(); items.len()];
     for (si, s) in steps(items).iter().enumerate() {
         for (k, &i) in s.iter().enumerate() {
@@ -47,12 +47,12 @@ pub fn place(items: &[Task], id: &str) -> Option<String> {
 }
 
 /// Done, or failed and let go.
-fn through(t: &Task) -> bool {
+pub(super) fn through(t: &Task) -> bool {
     t.state == TaskState::Done || (t.state == TaskState::Failed && t.ignored.is_some())
 }
 
 /// The step open now: the first with a task to wait for that isn't through (all of them: past the end).
-fn open_step(items: &[Task], steps: &[Vec<usize>]) -> usize {
+pub(super) fn open_step(items: &[Task], steps: &[Vec<usize>]) -> usize {
     steps.iter().position(|s| s.iter().any(|&i| !items[i].detach && !through(&items[i]))).unwrap_or(steps.len())
 }
 
@@ -62,7 +62,7 @@ fn started(items: &[Task]) -> bool {
 }
 
 /// The failed task the plan is stopped at.
-fn stopper(items: &[Task]) -> Option<usize> {
+pub(super) fn stopper(items: &[Task]) -> Option<usize> {
     items.iter().position(|t| t.state == TaskState::Failed && t.ignored.is_none() && !t.archived)
 }
 
@@ -86,7 +86,7 @@ fn progress(l: &Plan) -> String {
     format!("{}/{}", l.items.iter().filter(|t| t.state == TaskState::Done).count(), l.items.len())
 }
 
-fn event(t: &mut Task, by: &str, what: &str, msg: Option<String>) {
+pub(super) fn event(t: &mut Task, by: &str, what: &str, msg: Option<String>) {
     t.log.push(TaskEvent { at: now_ms(), by: by.to_string(), what: what.to_string(), msg });
 }
 
@@ -110,17 +110,24 @@ pub struct TaskPatch {
     pub refs: Option<String>,
     pub result: Option<String>,
     pub detach: Option<bool>,
+    /// Who it goes to when the plan runs by itself, and its tie to the step before.
+    pub assign: Option<crate::workspace::Assign>,
+    pub rel: Option<crate::workspace::Rel>,
 }
 
 impl Hub {
-    fn emit_todos(&self, panel: &str) {
+    pub(super) fn emit_todos(&self, panel: &str) {
         let lists = self.with_ws(panel, |ws| ws.todo_lists.clone());
+        let running = lists.iter().any(|l| l.auto.as_ref().is_some_and(|a| !a.paused));
         self.emit(json!({ "t": "ws_todos", "panel": panel, "lists": lists }));
         self.mark_dirty(panel);
+        if running {
+            self.kick(panel);
+        }
     }
 
     /// Changes one plan (found by id, #number or name) and tells everyone.
-    fn with_list<R>(&self, panel: &str, list: &str, f: impl FnOnce(&mut Plan) -> Result<R, String>) -> Result<R, String> {
+    pub(super) fn with_list<R>(&self, panel: &str, list: &str, f: impl FnOnce(&mut Plan) -> Result<R, String>) -> Result<R, String> {
         let r = self.with_ws(panel, |ws| match find_list(&mut ws.todo_lists, list) {
             Some(l) => f(l),
             None => Err(format!("No plan `{list}`. Use task_plans to see them.")),
@@ -144,7 +151,7 @@ impl Hub {
                 return Err(format!("There is already a plan named {name}."));
             }
             ws.next_list += 1;
-            let l = Plan { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms() };
+            let l = Plan { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms(), auto: None };
             ws.todo_lists.push(l.clone());
             Ok(l)
         })?;
@@ -210,6 +217,7 @@ impl Hub {
                         rel: Default::default(),
                         attempts: 0,
                         retries: None,
+                        wait: String::new(),
                     };
                     ids.push(t.id.clone());
                     // Above the 完成區, which stays at the end.
@@ -237,6 +245,12 @@ impl Hub {
             }
             if let Some(d) = p.detach {
                 t.detach = d;
+            }
+            if let Some(a) = p.assign {
+                t.assign = a;
+            }
+            if let Some(r) = p.rel {
+                t.rel = r;
             }
             for (field, v) in [(&mut t.goal, p.goal), (&mut t.note, p.note), (&mut t.refs, p.refs), (&mut t.result, p.result)] {
                 if let Some(v) = v {
@@ -543,6 +557,7 @@ impl Hub {
                     (TaskState::Done, _) => "[x]",
                     (TaskState::Failed, false) => "[!]",
                     (TaskState::Failed, true) => "[-]",
+                    (TaskState::Waiting, _) => "[?]",
                 };
                 out.push_str(&format!("\n  {} {mark} {}", lb[i], t.text));
                 if t.detach {
@@ -557,6 +572,7 @@ impl Hub {
                             out.push_str(&format!(" (ignored by {}{})", self.who(panel, &g.by), if g.why.is_empty() { String::new() } else { format!(": {}", g.why) }));
                         }
                     }
+                    TaskState::Waiting => out.push_str(&format!(" — {} is on it, waiting for the human: {}", self.who(panel, t.worker.as_deref().unwrap_or("")), t.wait)),
                     TaskState::Todo => {}
                 }
                 // The cards go with task_read only: every turn would otherwise carry them all.
@@ -853,6 +869,7 @@ mod tests {
             rel: Default::default(),
             attempts: 0,
             retries: None,
+            wait: String::new(),
         }
     }
 
@@ -875,7 +892,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0 }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None }));
         let order = || hub.with_ws(p, |ws| labels(&ws.todo_lists[0].items).iter().zip(&ws.todo_lists[0].items).map(|(l, t)| format!("{l}{}", t.id)).collect::<Vec<_>>().join(" "));
         hub.todo_place(p, "l", "d", 1, Some(1)).unwrap(); // into the group, between b and c
         assert_eq!(order(), "1a 2.1b 2.2d 2.3c");
@@ -893,7 +910,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0 }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None }));
         let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.id.clone()).collect::<String>());
         hub.todo_move(p, "l", "d", 0).unwrap();
         assert_eq!(order(), "abdc");
@@ -908,7 +925,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p2";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0 }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None }));
         let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| format!("{}{}", t.id, if t.archived { "*" } else { "" })).collect::<String>());
         // One of them can't go (someone is on it): none goes.
         assert!(hub.todo_archive(p, "l", &["b".into(), "c".into()], true, None).is_err());

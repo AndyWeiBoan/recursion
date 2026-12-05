@@ -331,6 +331,10 @@ enum In {
     /// Into a todo list's 完成區, or out of it to `index`.
     TodoArchive { panel: String, list: String, ids: Vec<String>, put: bool, #[serde(default)] index: Option<usize> },
     TodoHold { panel: String, list: String, id: String, on: bool },
+    /// A plan runs by itself (Recursion hands its tasks out and wakes the agents), or pauses.
+    PlanAuto { panel: String, list: String, on: bool },
+    /// A task waiting for the human is handed out again.
+    PlanTaskResume { panel: String, list: String, id: String },
     /// A todo list's task dragged to `index`; a workflow's, before it starts, into a step's group or
     /// as a step of its own.
     TodoMove { panel: String, list: String, id: String, index: usize },
@@ -1602,6 +1606,14 @@ impl App {
                 self.hub.todo_hold(&panel, &list, &id, on)?;
                 changed = false;
             }
+            PlanAuto { panel, list, on } => {
+                self.hub.plan_auto(&panel, &list, on)?;
+                changed = false;
+            }
+            PlanTaskResume { panel, list, id } => {
+                self.hub.plan_task_resume(&panel, &list, &id)?;
+                changed = false;
+            }
             TodoMove { panel, list, id, index } => {
                 self.hub.todo_move(&panel, &list, &id, index)?;
                 changed = false;
@@ -1849,6 +1861,8 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
+    // Plans running by themselves: their tasks handed out as they may start (agents/auto.rs).
+    tokio::spawn(app.hub.clone().auto_loop());
     // Debounced transcript saver.
     {
         let hub = app.hub.clone();

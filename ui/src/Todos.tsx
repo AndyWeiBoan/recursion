@@ -274,6 +274,7 @@ function Peek({ panel, list, members, fresh, query }: { panel: string; list: Pla
           <StateMark t={t} />
         )}
         <span className="todo-peek-text">{t.text}</span>
+        <Waiting panel={panel} list={list} t={t} />
         {by && <Who id={by} members={members} />}
         <span className="todo-peek-acts" onClick={(e) => e.stopPropagation()}>
           {!flow && (t.archived ? (
@@ -385,6 +386,7 @@ function Lists({ panel, lists, members, open, query }: { panel: string; lists: P
                 <KindMark kind={l.kind} />
                 <Editable className="todo-listname" text={l.name} onSave={(name) => send({ t: "todo_list_rename", panel, list: l.id, name })} />
                 {stop && <span className="task-stopped-tag">{tr("task.stoppedTag")}</span>}
+                <AutoRun panel={panel} list={l} />
                 <span className="todo-count">
                   ({p.done}/{p.total})
                 </span>
@@ -430,7 +432,38 @@ function NewPlan({ panel }: { panel: string }) {
   );
 }
 
-const STATE_ICON: Record<string, IconName> = { todo: "taskTodo", doing: "busy", done: "taskDone", failed: "taskFailed", ignored: "taskIgnored" };
+const STATE_ICON: Record<string, IconName> = { todo: "taskTodo", doing: "busy", done: "taskDone", failed: "taskFailed", ignored: "taskIgnored", waiting: "ask" };
+
+/** Running by itself: Recursion hands the plan's tasks out and wakes the agents. Start, pause,
+ *  and why it is paused or waiting. */
+function AutoRun({ panel, list }: { panel: string; list: Plan }) {
+  const a = list.auto;
+  const running = !!a && !a.paused;
+  const left = list.items.some((t) => !t.archived && t.state !== "done" && !(t.state === "failed" && t.ignored));
+  if (!a && !left) return null;
+  return (
+    <span className="auto-run" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+      {running && <span className="auto-tag" title={a?.why || undefined}><Icon name="auto" size={11} /> {tr("auto.running")}</span>}
+      {a?.paused && <span className="auto-tag off" title={a.why || undefined}>{tr("auto.pausedTag")}{a.why ? ` · ${a.why}` : ""}</span>}
+      {left && (
+        <button className="auto-btn" onClick={() => send({ t: "plan_auto", panel, list: list.id, on: !running })} title={tr(running ? "auto.pauseHint" : "auto.startHint")}>
+          <Icon name={running ? "stop" : "auto"} size={12} /> {tr(running ? "auto.pause" : "auto.start")}
+        </button>
+      )}
+    </span>
+  );
+}
+
+/** A task waiting for the human: what for, and handing it out again. */
+function Waiting({ panel, list, t }: { panel: string; list: Plan; t: Task }) {
+  if (t.state !== "waiting") return null;
+  return (
+    <span className="task-wait" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+      <span className="task-tag" title={t.wait}>{t.wait || tr("task.state.waiting")}</span>
+      <button className="task-hold" onClick={() => send({ t: "plan_task_resume", panel, list: list.id, id: t.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
+    </span>
+  );
+}
 function StateMark({ t }: { t: Task }) {
   const s = t.state === "failed" && t.ignored ? "ignored" : t.state;
   return (
@@ -563,6 +596,7 @@ function PlanView({ panel, list, members, back }: { panel: string; list: Plan; m
               {tr("task.ignore")}
             </button>
           ))}
+        <Waiting panel={panel} list={list} t={t} />
         {!flow && !t.archived && t.state === "todo" && st.findIndex((s) => s.includes(i)) > open && <span className="task-who">{tr("task.waitFor", { n: open + 1 })}</span>}
         {mine ? (
           <>
@@ -613,6 +647,7 @@ function PlanView({ panel, list, members, back }: { panel: string; list: Plan; m
         <span className="todo-count">
           ({p.done}/{p.total})
         </span>
+        <AutoRun panel={panel} list={list} />
         {view === "list" && items.length > 0 && (
           <button className={`task-select${selecting ? " on" : ""}`} onClick={() => (selecting ? endSelect() : setSelecting(true))}>
             {tr(selecting ? "task.selectEnd" : "task.select")}
