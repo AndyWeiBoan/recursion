@@ -22,6 +22,7 @@ mod pty;
 mod recaps;
 mod gitstats;
 mod repos;
+mod termtool;
 mod reposcan;
 mod stats;
 mod usage;

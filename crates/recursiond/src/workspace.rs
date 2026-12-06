@@ -1385,6 +1385,7 @@ pub fn display_tool_name(name: &str) -> String {
         Some("knowledge_write") => format!("📚 {}", tr!("tool.knowledgeWrite")),
         Some("knowledge_delete") => format!("📚 {}", tr!("tool.knowledgeDelete")),
         Some("browse_open") => format!("🌐 {}", tr!("tool.browseOpen")),
+        Some("terminal_open") => format!("⌨ {}", tr!("tool.terminalOpen")),
         Some("browse_read") => format!("🌐 {}", tr!("tool.browseRead")),
         Some("browse_click") => format!("🌐 {}", tr!("tool.browseClick")),
         Some("browse_fill") => format!("🌐 {}", tr!("tool.browseFill")),
@@ -1424,6 +1425,7 @@ pub fn summarize_tool(name: &str, input: &serde_json::Value, cwd: &str) -> (Stri
         _ if recursion_tool(name) == Some("doc_read") => s("id"),
         _ if recursion_tool(name) == Some("doc_list") => String::new(),
         _ if recursion_tool(name) == Some("browse_open") => s("url"),
+        _ if recursion_tool(name) == Some("terminal_open") => input["command"].as_str().or(input["cwd"].as_str()).unwrap_or("").to_string(),
         _ if recursion_tool(name) == Some("browse_click") => format!("#{}", input.get("ref").map(|v| v.to_string()).unwrap_or_default()),
         _ if recursion_tool(name) == Some("browse_fill") => {
             format!("#{} ← {}", input.get("ref").map(|v| v.to_string()).unwrap_or_default(), s("value").chars().take(60).collect::<String>())

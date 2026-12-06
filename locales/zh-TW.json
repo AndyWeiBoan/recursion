@@ -2234,5 +2234,6 @@
   "audit.linkOut": "連到 repo 外面的連結",
   "audit.big": "很大的檔案",
   "audit.unpinned": "MCP 每次啟動都下載沒有固定版本的套件",
-  "audit.mcpSecret": "MCP 需要金鑰或 token"
+  "audit.mcpSecret": "MCP 需要金鑰或 token",
+  "tool.terminalOpen": "開終端機"
 }

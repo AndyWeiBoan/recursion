@@ -134,7 +134,8 @@ pub fn group(tool: &str) -> Option<&'static str> {
         "doc_write" | "diagram_write" | "recap_write" | "file_share" | "knowledge_write" | "knowledge_delete" => "materials",
         "workflow_write" => "workflows",
         t if t.starts_with("task_") || t == "poll_vote" => "tasks",
-        t if t.starts_with("browse_") => "browser",
+        // Panels it opens beside the chat for the human to see: its browser, a terminal.
+        t if t.starts_with("browse_") || t == "terminal_open" => "browser",
         _ => return None,
     })
 }

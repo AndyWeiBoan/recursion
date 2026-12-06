@@ -2252,5 +2252,6 @@
   "audit.linkOut": "A link out of the repo",
   "audit.big": "A very large file",
   "audit.unpinned": "An MCP server fetched at each start, of no fixed version",
-  "audit.mcpSecret": "An MCP server that needs a key or token"
+  "audit.mcpSecret": "An MCP server that needs a key or token",
+  "tool.terminalOpen": "Open a terminal"
 }
