@@ -2023,5 +2023,9 @@
   "wf.kind.replaceAsk": "This kind replaces the branches written by hand. Go on?",
   "wf.relSameAs": "Whoever did step {n}",
   "wf.relNotOf": "Not whoever did step {n}",
-  "task.process": "How it went"
+  "task.process": "How it went",
+  "tk.stuck": "Nobody can take step {step}:",
+  "tk.anyone": "Anyone may do it",
+  "tk.anyoneHint": "Drop its tie to the step before: whoever is free takes it",
+  "tk.stuckLimits": "or ease the dispatch rules (⚙ top right)"
 }

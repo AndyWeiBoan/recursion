@@ -711,6 +711,8 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
   const p = progress(l);
   const lb = labels(l.items);
   const how = l.from?.how || (l.from?.card ? tr("tk.byCard") : tr("tk.byHand"));
+  // Running, nobody taking its next step (the run says why): that step.
+  const stuck = l.auto && !l.auto.paused && l.auto.why && !l.items.some((t) => t.state === "doing" || t.state === "waiting") ? l.items.find((t) => t.state === "todo" && !t.archived) : undefined;
   return (
     <div className={`tk-run${open ? " open" : ""}`}>
       <div className="tk-rh" {...refAt(r.panel, planRef(l))} role="button" tabIndex={0} onClick={() => setOpen((v) => !v)} onKeyDown={(e) => e.key === "Enter" && setOpen((v) => !v)} aria-expanded={open}>
@@ -777,6 +779,23 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
           {l.vars && Object.keys(l.vars).length > 0 && <p className="dim tk-vars mono">{Object.entries(l.vars).map(([k, v]) => `${k} = ${v}`).join(" · ")}</p>}
           {l.ended && <p className={`tk-vars ${l.ended.ok ? "ok" : "err"}`}>{l.ended.at_step ? tr(l.ended.ok ? "tk.ended" : "tk.endedFail", { step: l.ended.at_step, why: l.ended.why || "—" }) : `${l.ended.ok ? "✓" : "✕"} ${l.ended.why}`}</p>}
           {l.auto?.why && <p className="tk-why-run tk-why-block">{l.auto.why.replace(/^⚙\s*/, "")}</p>}
+          {/* Nobody could take a step: what can be done about it, right here. */}
+          {stuck && (
+            <span className="tk-waitrow tk-stuck" data-stop>
+              <span className="dim">{tr("tk.stuck", { step: lb[l.items.indexOf(stuck)] })}</span>
+              <Reassign panel={r.panel} list={l.id} t={stuck} members={r.members} roles={roles ?? []} />
+              <button className="tk-btn tk-waitbtn" onClick={() => send({ t: "todo_update", panel: r.panel, list: l.id, id: stuck.id, rel: "any" })} disabled={(stuck.rel ?? "any") === "any"} title={tr("tk.anyoneHint")}>
+                {tr("tk.anyone")}
+              </button>
+              <button className="tk-btn tk-waitbtn" onClick={() => send({ t: "plan_task_skip", panel: r.panel, list: l.id, id: stuck.id })} title={tr("tk.skipHint")}>
+                {tr("tk.skip")}
+              </button>
+              <button className="tk-btn tk-waitbtn" onClick={() => void ask(tr("tk.endAsk")).then((ok) => ok && send({ t: "plan_end", panel: r.panel, list: l.id }))} title={tr("tk.endHint")}>
+                {tr("tk.end")}
+              </button>
+              <span className="dim">{tr("tk.stuckLimits")}</span>
+            </span>
+          )}
           <RunOutputs r={r} />
           <div className="tk-ract">
             <AutoRun panel={r.panel} list={l} compact />

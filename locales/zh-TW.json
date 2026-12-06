@@ -2005,5 +2005,9 @@
   "wf.kind.replaceAsk": "換成這個類型，會取代現在自訂的分支，確定嗎？",
   "wf.relSameAs": "跟第 {n} 步同一人",
   "wf.relNotOf": "不能是第 {n} 步的人",
-  "task.process": "過程"
+  "task.process": "過程",
+  "tk.stuck": "第 {step} 步沒人能接：",
+  "tk.anyone": "這步不限誰做",
+  "tk.anyoneHint": "拿掉「換人做／同一人」的限制，誰有空誰接",
+  "tk.stuckLimits": "或到右上角 ⚙ 放寬派工規則"
 }
