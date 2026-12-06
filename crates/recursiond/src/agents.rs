@@ -1481,7 +1481,7 @@ impl Hub {
         m.to = if all { vec![] } else { targeted.clone() };
         m.files = files;
         m.refs = refs;
-        m.asks = asks.into_iter().filter(|a| a == "doc" || a == "todo" || a == "workflow" || a == "terminal").collect();
+        m.asks = asks.into_iter().filter(|a| ["doc", "todo", "workflow", "nvim", "vscode"].contains(&a.as_str())).collect();
         // Only a Skill one of its agents has.
         m.skill = skill.filter(|s| members.iter().any(|x| self.member_skills(panel, &x.id).contains(s)));
         m.via = via;
@@ -2016,7 +2016,8 @@ impl Hub {
                                 "doc" => "\n(the human asks for this as a document: write it with the `doc_write` tool, then keep your chat reply short)",
                                 "todo" => "\n(the human asks for this as a todo list: unless another agent has already laid it out (check the plans first), add its tasks in order with `task_add`, kind \"todo\" (each step one task: they're done one at a time; give each a goal, and how and references where useful), then take them in turn with `task_claim` and finish each with `task_done`)",
                                 "workflow" => "\n(the human asks for this as a workflow: unless another agent has already laid it out (check the plans first), lay it out in steps with `task_add`, kind \"workflow\" (tasks that can run alongside in one step; mark the ones nobody needs to wait for dont_wait; give each a goal, and how and references where useful), then take tasks with `task_claim` and finish them with `task_done`)",
-                                "terminal" => "\n(the human asks to be shown this in a terminal: open one with the `terminal_open` tool, e.g. command `nvim +LINE -- path` for a file at a line, then say in a line what you opened; never run an editor in your own shell)",
+                                "nvim" => "\n(the human asks to be shown this in Neovim: open the files at their lines with the `file_open` tool, editor \"nvim\", then say in a line what you opened; never run an editor in your own shell)",
+                                "vscode" => "\n(the human asks to be shown this in VS Code: open the files at their lines with the `file_open` tool, editor \"vscode\", then say in a line what you opened)",
                                 _ => "",
                             });
                         }
@@ -2814,9 +2815,9 @@ fn group_prompt(alias: &str) -> String {
          project's dev server such as http://localhost:5173) to get the page as text with numbered links, buttons and fields, then \
          `browse_click`, `browse_fill`, `browse_read` and `browse_screenshot`. It shares the human's logins, so never buy, post, \
          send, delete or change settings there without the human's explicit go-ahead.\n\
-         - To show the human something in a terminal or an editor (a file at a line, a log to follow), open one next to the \
-         chat with `terminal_open` (e.g. command `nvim +206 -- ui/src/App.tsx`). Never start an interactive program (nvim, vim, \
-         less, top, a REPL) in your own shell: no one sees it there, and it never returns.\n\
+         - To show the human a file at a line, open it in their editor with `file_open`; for anything else in a terminal (a log \
+         to follow), `terminal_open`. Never start an interactive program (nvim, vim, less, top, a REPL) in your own shell: no \
+         one sees it there, and it never returns.\n\
          - The human may start a poll: vote with `poll_vote` (option letter and a one-sentence reason), then keep your reply \
          to a sentence. You don't see the others' votes until it closes; `poll_list` / `poll_read` show past results.\n\
          - Reply in the human's language."

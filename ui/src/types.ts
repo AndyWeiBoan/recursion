@@ -413,7 +413,7 @@ export interface ReplyRef {
 }
 
 /** What the human asked the agents to make of a message (the composer's menu). */
-export type Ask = "doc" | "todo" | "workflow" | "terminal";
+export type Ask = "doc" | "todo" | "workflow" | "nvim" | "vscode";
 
 export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; usage?: TurnUsage; run?: { plan: string; task: string } } & (
   | { kind: "text"; text: string }

@@ -146,6 +146,12 @@ impl App {
         if name.starts_with("browse_") {
             return self.browse(panel, member, name, args).await;
         }
+        if name == "file_open" {
+            return match self.file_tool(panel, args) {
+                Ok(t) => text(t, false),
+                Err(e) => text(e, true),
+            };
+        }
         if name == "terminal_open" {
             return match self.terminal_tool(panel, args) {
                 Ok(t) => text(t, false),

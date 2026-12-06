@@ -2254,6 +2254,9 @@
   "audit.unpinned": "An MCP server fetched at each start, of no fixed version",
   "audit.mcpSecret": "An MCP server that needs a key or token",
   "tool.terminalOpen": "Open a terminal",
-  "ask.terminal": "Open in a terminal",
-  "ask.terminalHint": "Have an agent open a terminal tab for you, e.g. nvim at a file's line"
+  "tool.fileOpen": "Open files",
+  "ask.nvim": "Open in Neovim",
+  "ask.nvimHint": "Have an agent open the files at their lines in Neovim, in a new terminal tab",
+  "ask.vscode": "Open in VS Code",
+  "ask.vscodeHint": "Have an agent open the files at their lines in VS Code, with the project"
 }

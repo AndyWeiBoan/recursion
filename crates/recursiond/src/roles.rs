@@ -135,7 +135,7 @@ pub fn group(tool: &str) -> Option<&'static str> {
         "workflow_write" => "workflows",
         t if t.starts_with("task_") || t == "poll_vote" => "tasks",
         // Panels it opens beside the chat for the human to see: its browser, a terminal.
-        t if t.starts_with("browse_") || t == "terminal_open" => "browser",
+        t if t.starts_with("browse_") || t == "terminal_open" || t == "file_open" => "browser",
         _ => return None,
     })
 }

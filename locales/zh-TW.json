@@ -2236,6 +2236,9 @@
   "audit.unpinned": "MCP 每次啟動都下載沒有固定版本的套件",
   "audit.mcpSecret": "MCP 需要金鑰或 token",
   "tool.terminalOpen": "開終端機",
-  "ask.terminal": "在終端機打開",
-  "ask.terminalHint": "讓 agent 開一個終端機分頁給你看，例如用 nvim 打開某個檔案的某一行"
+  "tool.fileOpen": "打開檔案",
+  "ask.nvim": "用 Neovim 打開",
+  "ask.nvimHint": "讓 agent 開一個終端機分頁，用 Neovim 打開相關檔案並跳到那一行",
+  "ask.vscode": "用 VS Code 打開",
+  "ask.vscodeHint": "讓 agent 用 VS Code 打開相關檔案（連同專案），跳到那一行"
 }
