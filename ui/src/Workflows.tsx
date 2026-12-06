@@ -264,7 +264,8 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                       </div>
                       {isOpen && (
                         <div className="wf-detail">
-                          {t.script && (
+                          <div className="wf-sec">① {tr("wf.sec.do")}</div>
+                          {t.script ? (
                             <>
                               <div className="wf-row">
                                 {tr("wf.script")}
@@ -290,6 +291,30 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                                   </span>
                                 </span>
                               </div>
+                            </>
+                          ) : (
+                            <>
+                          <label>
+                            {tr("task.part.goal")}
+                            <textarea rows={2} value={t.goal ?? ""} onChange={(e) => set(si, ti, { goal: e.target.value })} />
+                          </label>
+                          <label>
+                            {tr("task.part.note")}
+                            <textarea rows={2} value={t.how ?? ""} onChange={(e) => set(si, ti, { how: e.target.value })} />
+                          </label>
+                          <label>
+                            {tr("task.part.refs")}
+                            <textarea rows={2} value={t.refs ?? ""} onChange={(e) => set(si, ti, { refs: e.target.value })} placeholder={tr("wf.refsPh")} />
+                          </label>
+                          <div className="wf-row">
+                            Knowledge
+                            <KnowledgePick value={t.knowledge ?? []} onChange={(v) => set(si, ti, { knowledge: v.length ? v : undefined })} />
+                          </div>
+                            </>
+                          )}
+                          <div className="wf-sec">② {tr("wf.sec.give")}</div>
+                          {t.script && (
+                            <>
                               <div className="wf-row">
                                 {tr("wf.var")}
                                 <span className="wf-var">
@@ -307,22 +332,12 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                             </>
                           )}
                           <div className="wf-row">
-                            {tr("wf.branches")}
-                            <Branches value={t.branches ?? []} onChange={(b) => set(si, ti, { branches: b.length ? b : undefined })} script={!!t.script} here={si} count={steps.length} />
+                            {tr(t.script ? "wf.outputsScript" : "wf.outputs")}
+                            <Outputs value={(t.outputs ?? []).filter((o) => o !== t.file)} onChange={(v) => set(si, ti, { outputs: v.length ? v : undefined })} />
                           </div>
-                          {si > 0 && !t.script && (
-                            <div className="wf-row">
-                              {tr("auto.rel")}
-                              <span className="wf-seg">
-                                {(["any", "same", "other"] as const).map((r) => (
-                                  <button key={r} className={(t.rel ?? "any") === r ? "on" : ""} onClick={() => set(si, ti, { rel: r })}>
-                                    {tr(`auto.rel.${r}`)}
-                                  </button>
-                                ))}
-                              </span>
-                            </div>
-                          )}
-                          {!t.script && (<>
+                          {!t.script && (
+                            <>
+                              <div className="wf-sec">③ {tr("wf.sec.pass")} <span className="dim">{tr("wf.sec.passHint")}</span></div>
                           <div className="wf-row">
                             {tr("wf.checks")}
                             <span className="wf-checks">
@@ -364,27 +379,27 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                               </span>
                             </span>
                           </div>
-                          <label>
-                            {tr("task.part.goal")}
-                            <textarea rows={2} value={t.goal ?? ""} onChange={(e) => set(si, ti, { goal: e.target.value })} />
-                          </label>
-                          <label>
-                            {tr("task.part.note")}
-                            <textarea rows={2} value={t.how ?? ""} onChange={(e) => set(si, ti, { how: e.target.value })} />
-                          </label>
-                          <label>
-                            {tr("task.part.refs")}
-                            <textarea rows={2} value={t.refs ?? ""} onChange={(e) => set(si, ti, { refs: e.target.value })} placeholder={tr("wf.refsPh")} />
-                          </label>
+                            </>
+                          )}
+                          <div className="wf-sec">{t.script ? "③" : "④"} {tr("wf.sec.then")} <span className="dim">{tr("wf.sec.thenHint")}</span></div>
                           <div className="wf-row">
-                            Knowledge
-                            <KnowledgePick value={t.knowledge ?? []} onChange={(v) => set(si, ti, { knowledge: v.length ? v : undefined })} />
+                            {tr("wf.branches")}
+                            <BranchKind value={t.branches ?? []} onChange={(b) => set(si, ti, { branches: b.length ? b : undefined })} script={!!t.script} here={si} count={steps.length} />
                           </div>
-                          </>)}
-                          <div className="wf-row">
-                            {tr(t.script ? "wf.outputsScript" : "wf.outputs")}
-                            <Outputs value={(t.outputs ?? []).filter((o) => o !== t.file)} onChange={(v) => set(si, ti, { outputs: v.length ? v : undefined })} />
-                          </div>
+                          <details className="wf-adv">
+                            <summary>{tr("wf.sec.more")}</summary>
+                          {si > 0 && !t.script && (
+                            <div className="wf-row">
+                              {tr("auto.rel")}
+                              <span className="wf-seg">
+                                {(["any", "same", "other"] as const).map((r) => (
+                                  <button key={r} className={(t.rel ?? "any") === r ? "on" : ""} onClick={() => set(si, ti, { rel: r })}>
+                                    {tr(`auto.rel.${r}`)}
+                                  </button>
+                                ))}
+                              </span>
+                            </div>
+                          )}
                           <label>
                             {tr("wf.stepTimeout")}
                             <select value={t.timeout_m ?? 0} onChange={(e) => set(si, ti, { timeout_m: Number(e.target.value) || undefined })}>
@@ -397,6 +412,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                           <label className="wf-inline">
                             <input type="checkbox" checked={!!t.detach} onChange={(e) => set(si, ti, { detach: e.target.checked })} /> {tr("wf.detach")}
                           </label>
+                          </details>
                         </div>
                       )}
                     </div>
@@ -809,6 +825,108 @@ function Branches({ value, onChange, script, here, count }: { value: Branch[]; o
         <button className="link-btn" onClick={add}>＋ {tr("wf.br.add")}</button>
         {!script && <span className="dim"> {tr(mode === "rule" ? "wf.br.ruleHint" : "wf.br.outcomeHint")}</span>}
       </span>
+    </span>
+  );
+}
+
+/** Where a branch goes, picked: a step, the end (done or failed), or the human. */
+function GotoPick({ value, onChange, count }: { value: Goto; onChange: (g: Goto) => void; count: number }) {
+  return (
+    <select value={value.kind === "step" ? `s${value.n}` : value.kind} onChange={(e) => onChange(e.target.value.startsWith("s") ? { kind: "step", n: Number(e.target.value.slice(1)) } : { kind: e.target.value as "done" | "fail" | "wait" })}>
+      {Array.from({ length: count }, (_, n) => (
+        <option key={n} value={`s${n}`}>{tr("wf.stepN", { n: n + 1 })}</option>
+      ))}
+      <option value="done">{tr("wf.br.to.done")}</option>
+      <option value="fail">{tr("wf.br.to.fail")}</option>
+      <option value="wait">{tr("wf.br.to.wait")}</option>
+    </select>
+  );
+}
+
+type Kind = "next" | "review" | "cond" | "quiet" | "custom";
+
+/** What a step's branches are, read back: one of the usual shapes, or written by hand. */
+function kindOf(b: Branch[], script: boolean, here: number): Kind {
+  if (!b.length) return "next";
+  const [x, y] = b;
+  if (!script && b.length === 1 && x.when.kind === "outcome" && x.to.kind === "step" && x.to.n <= here) return "review";
+  if (!script && b.length === 2 && x.when.kind === "rule" && y.when.kind === "else") return "cond";
+  if (script && b.length === 2 && x.when.kind === "contains" && y.when.kind === "else") return "cond";
+  if (script && b.length === 1 && x.when.kind === "empty" && x.to.kind === "done") return "quiet";
+  return "custom";
+}
+
+/** Where a step goes once it is through, by kind: on to the next (most steps), a review that can
+ *  send it back, a condition (a rule, or what a script printed) with an otherwise, a script that
+ *  ends the run when it finds nothing; or branches written by hand. */
+function BranchKind({ value, onChange, script, here, count }: { value: Branch[]; onChange: (v: Branch[]) => void; script: boolean; here: number; count: number }) {
+  const [custom, setCustom] = useState(false);
+  const found = kindOf(value, script, here);
+  const kind: Kind = custom ? "custom" : found;
+  const kinds: Kind[] = script ? ["next", "quiet", "cond", "custom"] : ["next", ...(here > 0 ? (["review"] as Kind[]) : []), "cond", "custom"];
+  const pick = (k: Kind) => {
+    setCustom(k === "custom");
+    if (k === "custom" || k === kind) return;
+    if (value.length && found === "custom" && !confirm(tr("wf.kind.replaceAsk"))) return;
+    if (k === "next") onChange([]);
+    if (k === "review") onChange([{ when: { kind: "outcome", name: tr("wf.backOutcome") }, to: { kind: "step", n: Math.max(0, here - 1) } }]);
+    if (k === "quiet") onChange([{ when: { kind: "empty" }, to: { kind: "done" } }]);
+    if (k === "cond") onChange([{ when: script ? { kind: "contains", text: "" } : { kind: "rule", code: "" }, to: { kind: "done" } }, { when: { kind: "else" }, to: { kind: "fail" } }]);
+  };
+  const put = (k: number, b: Partial<Branch>) => onChange(value.map((x, i) => (i === k ? { ...x, ...b } : x)));
+  return (
+    <span className="wf-branches">
+      <span className="wf-seg">
+        {kinds.map((k) => (
+          <button key={k} className={kind === k ? "on" : ""} onClick={() => pick(k)} title={tr(`wf.kind.${k}Hint`)}>
+            {tr(`wf.kind.${k}`)}
+          </button>
+        ))}
+      </span>
+      {kind === "next" && <span className="dim wf-br-def">{tr(script ? "wf.kind.nextScript" : "wf.kind.nextAgent")}</span>}
+      {kind === "quiet" && <span className="dim wf-br-def">{tr("wf.kind.quietSays")}</span>}
+      {kind === "review" && value[0].to.kind === "step" && (
+        <span className="wf-br">
+          {tr("wf.kind.reviewBack")}
+          <select value={value[0].to.n} onChange={(e) => put(0, { to: { kind: "step", n: Number(e.target.value) } })}>
+            {Array.from({ length: here + 1 }, (_, n) => (
+              <option key={n} value={n}>{tr("wf.stepN", { n: n + 1 })}</option>
+            ))}
+          </select>
+          <span className="wf-br-max">
+            {tr("wf.br.max")}
+            <select value={value[0].max ?? 3} onChange={(e) => put(0, { max: Number(e.target.value) === 3 ? undefined : Number(e.target.value) })}>
+              {[1, 2, 3, 5, 10].map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
+            </select>
+            {tr("wf.br.times")}
+          </span>
+          <span className="dim wf-br-def">{tr("wf.kind.reviewSays", { name: value[0].when.kind === "outcome" ? value[0].when.name : "" })}</span>
+        </span>
+      )}
+      {kind === "cond" && (
+        <>
+          <span className="wf-br wf-br-rule">
+            {script ? (
+              <>
+                {tr("wf.kind.condPrints")}
+                <input className="mono" value={value[0].when.kind === "contains" ? value[0].when.text : ""} placeholder={tr("wf.br.containsPh")} onChange={(e) => put(0, { when: { kind: "contains", text: e.target.value } })} />
+              </>
+            ) : (
+              <>
+                {tr("wf.kind.condRule")}
+                <textarea className="mono" rows={2} spellCheck={false} value={value[0].when.kind === "rule" ? value[0].when.code : ""} placeholder={tr("wf.br.rulePh")} onChange={(e) => put(0, { when: { kind: "rule", code: e.target.value } })} />
+              </>
+            )}
+            → <GotoPick value={value[0].to} onChange={(to) => put(0, { to, max: undefined })} count={count} />
+          </span>
+          <span className="wf-br">
+            {tr("wf.kind.condElse")} → <GotoPick value={value[1].to} onChange={(to) => put(1, { to, max: undefined })} count={count} />
+          </span>
+        </>
+      )}
+      {kind === "custom" && <Branches value={value} onChange={onChange} script={script} here={here} count={count} />}
     </span>
   );
 }

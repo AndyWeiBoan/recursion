@@ -2781,6 +2781,14 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .tk-vars.err { color: var(--err); }
 /* A step's branches: where its run goes when something holds; a script's command and its variable. */
 .wf-branches { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--fg-2); }
+/* A step's detail in the order it is thought through: what, what it hands over, when it passes,
+   where it goes; the rest folded away. */
+.wf-sec { margin: 10px 0 2px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12.5px; font-weight: 600; color: var(--fg); display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.wf-sec:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.wf-sec .dim { font-weight: 400; font-size: 12px; }
+.wf-adv { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.wf-adv > summary { cursor: pointer; font-size: 12.5px; color: var(--dim); padding: 2px 4px; }
+.wf-adv[open] > summary { margin-bottom: 4px; }
 /* Each branch its own box: when it wraps, what wraps stays inside it. */
 .wf-br { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; }
 .wf-br-max { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--dim); }
