@@ -360,6 +360,33 @@ pub fn save(mut item: Item, meta: &Meta, secrets: &BTreeMap<String, String>) -> 
     Ok(item)
 }
 
+/// New items (no secrets) in one go: the list written once, not once each (a repo's collection
+/// can be a hundred documents and more).
+pub fn create_many(items: Vec<Item>, meta: &Meta) -> Result<Vec<String>, String> {
+    let _l = lock();
+    let mut all: Vec<Item> = read("items.json");
+    let now = crate::workspace::now_ms();
+    let hist = dir().join("history");
+    std::fs::create_dir_all(&hist).map_err(|e| e.to_string())?;
+    let mut made = vec![];
+    for mut item in items {
+        check(&item)?;
+        item.name = item.name.trim().to_string();
+        item.group = clean_group(&item.group);
+        item.id = format!("k{}", crate::model::new_id());
+        (item.version, item.created, item.updated, item.by) = (1, now, now, meta.by.clone());
+        let v = Version { changed: changed(None, &item), item: item.clone(), meta: meta.clone() };
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(hist.join(format!("{}.jsonl", item.id))).map_err(|e| e.to_string())?;
+        writeln!(f, "{}", serde_json::to_string(&v).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        log("create", &item, meta);
+        made.push(item.id.clone());
+        all.push(item);
+    }
+    write("items.json", &all)?;
+    Ok(made)
+}
+
 // The system keyring, one entry per secret field: service "recursion-knowledge", user
 // "<item id>/<field key>". Tests keep theirs in memory, never in the human's keyring.
 const KEYRING: &str = "recursion-knowledge";

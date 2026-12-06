@@ -2217,5 +2217,6 @@
   "repos.rule.collection": "The same .md in 3 folders or more (*/DESIGN.md) → a Knowledge collection, with an index Skill if you like (a guess)",
   "repos.rule.frontmatter": "Other .md with a name and description up top → a Skill (a guess)",
   "repos.rule.docsFolder": ".md in docs/, prompts/, templates/… → Knowledge (a guess)",
-  "repos.rule.skipped": "README, LICENSE, code, images → not listed"
+  "repos.rule.skipped": "README, LICENSE, code, images → not listed",
+  "repos.applying": "Applying…"
 }

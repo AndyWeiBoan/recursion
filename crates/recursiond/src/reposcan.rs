@@ -212,6 +212,9 @@ pub fn apply(key: &str, picks: &[Pick], index: &[String]) -> Result<Value, Strin
     let (mut added, mut removed) = (0, 0);
     let meta = crate::knowledge::Meta { by: String::new(), chat: String::new(), reason: format!("from {key}"), approved: false };
     let mut notes_out = vec![];
+    // Knowledge taken in and let go of in one go each, after.
+    let notes = crate::knowledge::items();
+    let mut drop_ids: Vec<String> = vec![];
     for p in &pieces {
         let Some(pick) = picks.iter().find(|x| x.path == p.path) else { continue };
         if pick.on == p.taken {
@@ -236,8 +239,7 @@ pub fn apply(key: &str, picks: &[Pick], index: &[String]) -> Result<Value, Strin
                     Some(g) => format!("{} · {}", p.name, g.trim_end_matches(".md")),
                     None => p.name.clone(),
                 };
-                let item = crate::knowledge::Item { kind: "note".into(), name, group: repo.to_string(), tags: vec![tag(key, &p.path)], body, ..Default::default() };
-                notes_out.push(crate::knowledge::save(item, &meta, &Default::default())?.id);
+                notes_out.push(crate::knowledge::Item { kind: "note".into(), name, group: repo.to_string(), tags: vec![tag(key, &p.path)], body, ..Default::default() });
             }
             // MCP servers are taken in by the caller (`mcp_edit`), into the running list.
             ("skill", false) if p.why == "command" || p.why == "frontmatter" => library::remove(Kind::Skill, &own_name(key, p))?,
@@ -254,8 +256,8 @@ pub fn apply(key: &str, picks: &[Pick], index: &[String]) -> Result<Value, Strin
                 }
             }
             ("know", false) => {
-                let ids: Vec<String> = crate::knowledge::items().into_iter().filter(|n| n.tags.contains(&tag(key, &p.path))).map(|n| n.id).collect();
-                crate::knowledge::trash(&ids, &meta)?;
+                let t = tag(key, &p.path);
+                drop_ids.extend(notes.iter().filter(|n| n.deleted == 0 && n.tags.contains(&t)).map(|n| n.id.clone()));
             }
             _ => continue,
         }
@@ -264,6 +266,10 @@ pub fn apply(key: &str, picks: &[Pick], index: &[String]) -> Result<Value, Strin
         } else {
             removed += 1;
         }
+    }
+    let made = if notes_out.is_empty() { vec![] } else { crate::knowledge::create_many(notes_out, &meta)? };
+    if !drop_ids.is_empty() {
+        crate::knowledge::trash(&drop_ids, &meta)?;
     }
     // Index Skills: each document of the collection on a line, where the download keeps it.
     for g in index {
@@ -282,7 +288,7 @@ pub fn apply(key: &str, picks: &[Pick], index: &[String]) -> Result<Value, Strin
         library::write(Kind::Skill, &name, &description, &body, fresh)?;
         added += 1;
     }
-    Ok(json!({ "added": added, "removed": removed, "notes": notes_out.len() }))
+    Ok(json!({ "added": added, "removed": removed, "notes": made.len() }))
 }
 
 /// An MCP server a repo's `.mcp.json` describes (`path`: "<file>#<name>"), to add to the list.

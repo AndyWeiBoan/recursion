@@ -28,6 +28,8 @@ export function ReposPane() {
   const [ticks, setTicks] = useState<Ticks>({});
   const [index, setIndex] = useState<Record<string, Record<string, boolean>>>({});
   const [scans, setScans] = useState<Record<string, RepoPiece[]>>({});
+  // Repos being applied: each is through when its sorting comes back.
+  const [applying, setApplying] = useState<string[]>([]);
   const busy = asked !== null && (result?.n ?? 0) <= asked;
   // A repo just added: opened.
   useEffect(() => {
@@ -51,9 +53,11 @@ export function ReposPane() {
     for (const [repo, ps] of Object.entries(scans)) {
       const picks = ps.filter(usable).filter((p) => on(repo, p) !== p.taken).map((p) => ({ path: p.path, on: on(repo, p) }));
       const groups = [...new Set(ps.filter((p) => p.group && on(repo, p)).map((p) => p.group!))].filter((g) => index[repo]?.[g] ?? true);
-      if (picks.length || groups.length) send({ t: "library_repo_apply", repo, picks, index: groups });
+      if (picks.length || groups.length) {
+        send({ t: "library_repo_apply", repo, picks, index: groups });
+        setApplying((a) => [...a, repo]);
+      }
     }
-    setTicks({});
   };
 
   return (
@@ -98,7 +102,14 @@ export function ReposPane() {
                 set={(ps, v) => set(key, ps, v)}
                 index={index[key] ?? {}}
                 setIndex={(g, v) => setIndex((x) => ({ ...x, [key]: { ...x[key], [g]: v } }))}
-                scanned={(ps) => setScans((x) => (x[key] === ps ? x : { ...x, [key]: ps }))}
+                scanned={(ps) => {
+                  setScans((x) => (x[key] === ps ? x : { ...x, [key]: ps }));
+                  // Applied: its ticks are what it has now.
+                  if (applying.includes(key)) {
+                    setApplying((a) => a.filter((r) => r !== key));
+                    setTicks((x) => ({ ...x, [key]: {} }));
+                  }
+                }}
               />
             ))}
           </div>
@@ -112,11 +123,11 @@ export function ReposPane() {
               ))}
             </span>
             <span className="sp" />
-            <button disabled={!changes.length} onClick={() => setTicks({})}>
+            <button disabled={!changes.length || applying.length > 0} onClick={() => setTicks({})}>
               {t("repos.undo")}
             </button>
-            <button className="primary" disabled={!changes.length} onClick={apply}>
-              {changes.length ? t("repos.apply", { n: changes.length }) : t("repos.applied0")}
+            <button className="primary" disabled={!changes.length || applying.length > 0} onClick={apply}>
+              {applying.length ? t("repos.applying") : changes.length ? t("repos.apply", { n: changes.length }) : t("repos.applied0")}
             </button>
           </div>
           <Rules />

@@ -2199,5 +2199,6 @@
   "repos.rule.collection": "同名 md 出現在 3 個以上資料夾（如 */DESIGN.md）→ 資料合集，可加索引 Skill（推測）",
   "repos.rule.frontmatter": "其他開頭有 name、description 的 md → Skill（推測）",
   "repos.rule.docsFolder": "docs/、prompts/、templates/ 等資料夾裡的 md → 資料（推測）",
-  "repos.rule.skipped": "README、LICENSE、程式碼、圖片 → 不列出"
+  "repos.rule.skipped": "README、LICENSE、程式碼、圖片 → 不列出",
+  "repos.applying": "套用中…"
 }
