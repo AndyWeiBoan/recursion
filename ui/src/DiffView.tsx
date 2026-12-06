@@ -94,6 +94,7 @@ function Merge({ side, unified }: { side: Side; unified: boolean }) {
   return <div className="diff-cm" ref={host} />;
 }
 
+/** The floating diff window: one at a time, over everything, the chat usable under it. */
 export function DiffView() {
   const o = useStore(() => open);
   const files = useStore(() => (open ? sides.get(open.id) : undefined));
@@ -106,6 +107,19 @@ export function DiffView() {
     return () => removeEventListener("keydown", key);
   }, [o]);
   const cur = useMemo(() => files?.find((f) => f.path === o?.file) ?? files?.[0], [files, o?.file]);
+  // A window floating over the app, moved by its title bar and sized by its corner: the chat
+  // stays usable under it.
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const drag = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    const box = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
+    const dx = e.clientX - box.left;
+    const dy = e.clientY - box.top;
+    const move = (ev: PointerEvent) => setPos({ x: Math.max(0, Math.min(innerWidth - 120, ev.clientX - dx)), y: Math.max(0, Math.min(innerHeight - 40, ev.clientY - dy)) });
+    const up = () => (removeEventListener("pointermove", move), removeEventListener("pointerup", up));
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+  };
   if (!o) return null;
   const pick = (file: string) => ((open = { ...o, file }), changed());
   const flip = () => {
@@ -115,9 +129,8 @@ export function DiffView() {
     } catch {}
   };
   return createPortal(
-    <div className="diff-scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="diff-box" role="dialog" aria-modal="true" aria-label={t("diff.title")}>
-        <header className="diff-head">
+    <div className="diff-float" role="dialog" aria-label={t("diff.title")} style={pos ? { left: pos.x, top: pos.y, right: "auto", bottom: "auto" } : undefined}>
+        <header className="diff-head" onPointerDown={drag}>
           <b>{t("diff.title")}</b>
           {cur && <code className="dim">{cur.path}</code>}
           <span className="diff-sp" />
@@ -156,7 +169,6 @@ export function DiffView() {
           )}
           <div className="diff-main">{!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? <Merge key={`${cur.path}/${unified}`} side={cur} unified={unified} /> : null}</div>
         </div>
-      </div>
     </div>,
     document.body,
   );

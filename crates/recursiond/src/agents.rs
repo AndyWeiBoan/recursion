@@ -539,7 +539,7 @@ impl Hub {
         if let Some(before) = self.rt(panel, |r| r.edits.remove(member)).filter(|b| !b.is_empty()) {
             let root = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
             if let Some((id, files)) = crate::changes::record(panel, &root, before) {
-                self.push_msg(panel, msg(member, Body::Changes { changes: id, files }, false));
+                self.push_msg(panel, msg(member, Body::Changes { changes: id, changed: files }, false));
             }
         }
         // Nothing of its is still being written once its turn is over (a tool call cut short by a

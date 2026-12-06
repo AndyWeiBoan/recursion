@@ -2277,5 +2277,8 @@
   "diff.fileHint": "Click for the diff; right-click to open in Neovim or VS Code",
   "diff.new": "new",
   "diff.gone": "deleted",
-  "changes.gone": "These changes are no longer kept"
+  "changes.gone": "These changes are no longer kept",
+  "diff.toolOpen": "View change",
+  "diff.toolHint": "See this file's change and the code around it in a floating window",
+  "diff.notYet": "The change shows once this turn ends"
 }

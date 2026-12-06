@@ -97,6 +97,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_changes_card_is_saved_and_read_back() {
+        // Its fields sit flattened beside the message's own: none may share a name with them.
+        let mut m: crate::workspace::Message = serde_json::from_value(serde_json::json!({ "id": "m1", "ts": 1, "from": "a", "seq": 3, "streaming": false, "kind": "text", "text": "" })).unwrap();
+        m.body = crate::workspace::Body::Changes { changes: "c1".into(), changed: vec![Changed { path: "a.rs".into(), add: 1, del: 2, new: false, gone: false }] };
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!((v["id"].as_str(), v["changes"].as_str()), (Some("m1"), Some("c1")));
+        let back: crate::workspace::Message = serde_json::from_value(v).unwrap();
+        assert_eq!(back.id, "m1");
+        assert!(matches!(back.body, crate::workspace::Body::Changes { ref changed, .. } if changed[0].del == 2));
+    }
+
+    #[test]
     fn a_turns_changes_are_counted_and_kept() {
         let root = std::env::temp_dir().join(format!("recursiond-changes-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();

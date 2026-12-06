@@ -26,7 +26,7 @@ import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
 import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
 import { dropEditorSel, selWhere, toCodeSel, useEditorSel } from "./editorSel";
-import { ChangesCard } from "./DiffView";
+import { ChangesCard, openDiff } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
@@ -1470,7 +1470,7 @@ const MessageView = memo(function MessageView({
     );
   }
   if (m.kind === "system") return <div className="m-sys">{m.text}</div>;
-  if (m.kind === "changes") return <ChangesCard panel={panel} id={m.changes} files={m.files} />;
+  if (m.kind === "changes") return <ChangesCard panel={panel} id={m.changes} files={m.changed} />;
   if (m.kind === "run") {
     if (!m.text) return null;
     const wf = m.plan.startsWith("wf:") ? m.plan.slice(3) : null;
@@ -1645,6 +1645,20 @@ function TextPart({ panel, m, who, byId, aliases, threads }: { panel: string; m:
 
 type ToolMsg = Extract<Msg, { kind: "tool" }>;
 
+/** Tools that change a file: theirs is a change to look over (DiffView). */
+const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+/** The change an edit made, in its turn's record: the floating diff, at that file. Until the turn ends there is none yet. */
+function showEdit(el: HTMLElement, m: ToolMsg) {
+  const panel = el.closest<HTMLElement>("[data-panel]")?.dataset.panel;
+  const msgs = panel ? getWorkspace(panel)?.messages ?? [] : [];
+  const path = m.summary.split(/\s/)[0];
+  const at = msgs.findIndex((x) => x.id === m.id);
+  const card = msgs.slice(at + 1).find((x): x is Extract<Msg, { kind: "changes" }> => x.kind === "changes" && x.from === m.from && x.changed.some((f) => f.path === path || f.path.endsWith(`/${path}`) || path.endsWith(f.path)));
+  if (!panel || !card) return toast(tr("diff.notYet"));
+  const f = card.changed.find((f) => f.path === path || f.path.endsWith(`/${path}`) || path.endsWith(f.path));
+  openDiff(panel, card.changes, f?.path);
+}
+
 function ToolView({ m }: { m: Msg }) {
   const [open, setOpen] = useState(false);
   if (m.kind !== "tool") return null;
@@ -1656,7 +1670,14 @@ function ToolView({ m }: { m: Msg }) {
         <b>{m.name}</b>
         {m.summary && <span className="m-tool-sum">{m.summary}</span>}
       </button>
-      <div className="m-tool-res"><Icon name="result" size={12} /> {m.result == null ? tr("tool.running") : firstLine || tr("tool.noOutput")}</div>
+      <div className="m-tool-res">
+        <Icon name="result" size={12} /> {m.result == null ? tr("tool.running") : firstLine || tr("tool.noOutput")}
+        {EDITS.has(m.name) && m.summary && (
+          <button className="m-tool-diff" onClick={(e) => showEdit(e.currentTarget, m)} title={tr("diff.toolHint")}>
+            <Icon name="code" size={12} /> {tr("diff.toolOpen")}
+          </button>
+        )}
+      </div>
       {open && (
         <div className="m-tool-detail">
           {m.detail && <pre>{m.detail}</pre>}
