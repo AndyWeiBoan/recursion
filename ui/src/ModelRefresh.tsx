@@ -5,10 +5,13 @@ import { t } from "./i18n";
 import { Icon } from "./icons";
 import type { AgentKind } from "./types";
 
-export function ModelRefresh({ kind }: { kind: AgentKind }) {
-  const { loading } = useModels(kind);
+/** `also`: another CLI asked at the same time (a picker listing both). */
+export function ModelRefresh({ kind, also }: { kind: AgentKind; also?: AgentKind }) {
+  const a = useModels(kind);
+  const b = useModels(also ?? kind);
+  const loading = a.loading || b.loading;
   return (
-    <button type="button" className="model-refresh" onClick={() => refreshModels(kind)} disabled={loading} title={t("agent.refreshModels")} aria-label={t("agent.refreshModels")}>
+    <button type="button" className="model-refresh" onClick={() => (refreshModels(kind), also && refreshModels(also))} disabled={loading} title={t("agent.refreshModels")} aria-label={t("agent.refreshModels")}>
       <Icon name={loading ? "busy" : "reload"} size={13} />
     </button>
   );
