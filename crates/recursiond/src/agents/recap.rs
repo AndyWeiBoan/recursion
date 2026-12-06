@@ -110,7 +110,12 @@ impl Hub {
             (msgs.first().map(|m| m.seq), to, msgs, threads, ws.names())
         });
         let (Some(from), Some(to)) = (from, to) else { return Err(tr!("recap.err.where")) };
-        if msgs.iter().any(|m| m.streaming) || !msgs.iter().any(|m| m.seq == to) {
+        // Still being written (an answer, or a run's step at work out of sight): said who, to wait for.
+        if let Some(m) = msgs.iter().find(|m| m.streaming) {
+            let who = names.get(&m.from).cloned().unwrap_or_default();
+            return Err(if m.run.is_some() { tr!("recap.err.runWriting", who = who) } else { tr!("recap.err.writing", who = who) });
+        }
+        if !msgs.iter().any(|m| m.seq == to) {
             return Err(tr!("recap.err.where"));
         }
         let id = recaps::index(project).iter().map(|r| r.id).max().unwrap_or(0).max(self.with_ws(panel, |ws| ws.recaps.iter().map(|r| r.id).max().unwrap_or(0))) + 1;
