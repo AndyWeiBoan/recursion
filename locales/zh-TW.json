@@ -2082,7 +2082,7 @@
   "wt.err.lock": "這個 worktree 已鎖定，先解鎖才能釋放",
   "wt.err.use": "還有專案開在這裡：{why}",
   "wt.err.dirty": "有沒提交的改動，先 commit 或 stash：{why}",
-  "wt.err.ignored": "有被 git 忽略、但無法重建的檔案：{why}",
+  "wt.err.ignored": "有被 git 忽略的機密或資料檔：{why}",
   "wt.err.young": "閒置未滿 7 天",
   "dash.tab.project": "專案活動",
   "wt.released": "已釋放，分支 {branch} 保留著",
@@ -2133,7 +2133,7 @@
   "wt.s.free": "可釋放",
   "wt.s.young": "閒置未滿 7 天",
   "wt.s.dirty": "有沒提交的改動",
-  "wt.s.ignored": "有無法重建的忽略檔",
+  "wt.s.ignored": "有機密或資料檔",
   "wt.s.use": "使用中",
   "wt.s.lock": "已鎖定",
   "wt.s.gone": "資料夾已遺失",
@@ -2143,5 +2143,12 @@
   "chat.muteAll": "全部靜音",
   "chat.unmuteAll": "全部解除靜音",
   "agent.muted": "已將 {who} 靜音",
-  "agent.unmuted": "已解除 {who} 的靜音"
+  "agent.unmuted": "已解除 {who} 的靜音",
+  "wt.build": "編譯產物",
+  "wt.clean": "清掉",
+  "wt.cleanHint": "只刪 target/、node_modules/ 這類能重新產生的資料夾；worktree、分支和程式碼都留著，下次編譯會重新產生（比較慢）。",
+  "wt.cleanAsk": "清掉 {path} 的編譯產物（約 {size}）？\nworktree 和程式碼都留著，下次編譯會重新產生。",
+  "wt.cleanAll": "清全部編譯產物（{size}）",
+  "wt.cleanAllAsk": "清掉 {n} 個 worktree 的編譯產物（約 {size}）？\n正在使用的不會動；被其他 worktree 共用的 node_modules 也會保留。",
+  "wt.cleaned": "已清掉編譯產物，約 {size}"
 }

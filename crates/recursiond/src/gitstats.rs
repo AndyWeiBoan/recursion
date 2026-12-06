@@ -183,40 +183,90 @@ fn last_used(t: &Tree) -> u64 {
     commit.max(index)
 }
 
-/// Why a worktree can't be let go of now, if anything stops it: not there, locked, in use, changes
-/// not committed, ignored files nothing can build again (a `.env`).
-fn blocked(t: &Tree, in_use: &[String]) -> Option<(String, String)> {
+/// Ignored files worth keeping: secrets and local data, which nothing builds again. Anything else
+/// git ignores (build output, generated code, caches) goes with the folder.
+fn worth_keeping(f: &str) -> bool {
+    let name = f.rsplit('/').next().unwrap_or(f).to_lowercase();
+    (name == ".env" || (name.starts_with(".env.") && !name.ends_with(".example") && !name.ends_with(".sample")))
+        || [".pem", ".key", ".p12", ".pfx", ".sqlite", ".sqlite3", ".db"].iter().any(|e| name.ends_with(e))
+        || name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
+        || name.starts_with("credentials")
+}
+
+/// A worktree's state now: why it can't be let go of, if anything stops it (not there, locked,
+/// in use, changes not committed, ignored files worth keeping), and its build output (ignored
+/// folders anything builds again, like `target/`) with how big it is.
+fn inspect(t: &Tree, in_use: &[String]) -> (Option<(String, String)>, Vec<PathBuf>) {
     if !t.path.exists() {
-        return Some(("gone".into(), String::new()));
-    }
-    if t.locked {
-        return Some(("lock".into(), String::new()));
-    }
-    if let Some(who) = in_use.iter().find(|u| Path::new(u).starts_with(&t.path)) {
-        return Some(("use".into(), who.clone()));
+        return (Some(("gone".into(), String::new())), vec![]);
     }
     let status = git(&t.path, &["status", "--porcelain", "--ignored", "--untracked-files=normal"]).unwrap_or_default();
-    let (mut changed, mut untracked, mut kept) = (0, 0, Vec::new());
+    let (mut changed, mut untracked, mut kept, mut build) = (0, 0, Vec::new(), Vec::new());
     for l in status.lines() {
+        let f = l.get(3..).unwrap_or("").trim_end_matches('/');
+        let rebuilt = REBUILT.iter().any(|r| f == *r || f.ends_with(&format!("/{r}")));
         match &l[..2.min(l.len())] {
+            // A link to a shared node_modules is not work of its own.
+            "??" if rebuilt && t.path.join(f).is_symlink() => {}
             "??" => untracked += 1,
-            "!!" => {
-                let f = l[3..].trim_end_matches('/');
-                if !REBUILT.iter().any(|r| f == *r || f.ends_with(&format!("/{r}"))) {
-                    kept.push(f.to_string());
-                }
-            }
+            "!!" if rebuilt => build.push(t.path.join(f)),
+            "!!" if worth_keeping(f) => kept.push(f.to_string()),
+            "!!" => {}
             _ => changed += 1,
         }
     }
-    if changed + untracked > 0 {
-        return Some(("dirty".into(), json!({ "changed": changed, "untracked": untracked }).to_string()));
-    }
-    if !kept.is_empty() {
+    let why = if t.locked {
+        Some(("lock".into(), String::new()))
+    } else if let Some(who) = in_use.iter().find(|u| Path::new(u).starts_with(&t.path)) {
+        Some(("use".into(), who.clone()))
+    } else if changed + untracked > 0 {
+        Some(("dirty".into(), json!({ "changed": changed, "untracked": untracked }).to_string()))
+    } else if !kept.is_empty() {
         kept.truncate(5);
-        return Some(("ignored".into(), kept.join(", ")));
+        Some(("ignored".into(), kept.join(", ")))
+    } else {
+        None
+    };
+    (why, build)
+}
+
+fn blocked(t: &Tree, in_use: &[String]) -> Option<(String, String)> {
+    inspect(t, in_use).0
+}
+
+/// Folders programs are working in now (Linux: each process's working folder), so a worktree a
+/// dev server or a terminal is in counts as in use.
+pub fn busy_dirs() -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit())).filter_map(|e| std::fs::read_link(e.path().join("cwd")).ok()).map(|p| p.to_string_lossy().to_string()).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Remove a worktree's build output (ignored folders anything builds again): the worktree,
+/// its branch and its work stay. Not while it is in use.
+pub fn clean_build(repo: &str, path: &str, in_use: &[String]) -> Result<u64, String> {
+    let t = trees(Path::new(repo)).into_iter().find(|t| t.path == Path::new(path)).ok_or_else(|| crate::tr!("wt.err.notFound"))?;
+    if in_use.iter().any(|u| Path::new(u).starts_with(&t.path)) {
+        return Err(crate::tr!("wt.err.use", why = ""));
     }
-    None
+    let (_, build) = inspect(&t, &[]);
+    // What another worktree links to (a shared node_modules) stays: it would break there.
+    let shared: Vec<PathBuf> = trees(Path::new(repo))
+        .iter()
+        .filter(|o| o.path != t.path)
+        .flat_map(|o| REBUILT.iter().filter_map(|r| std::fs::read_link(o.path.join(r)).ok()))
+        .filter_map(|l| l.canonicalize().ok())
+        .collect();
+    let mut freed = 0;
+    for d in build.iter().filter(|d| d.starts_with(&t.path) && !d.is_symlink() && !d.canonicalize().is_ok_and(|c| shared.contains(&c))) {
+        freed += size(d);
+        if d.is_dir() {
+            std::fs::remove_dir_all(d).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(freed)
 }
 
 /// One project as the tab shows it.
@@ -273,14 +323,16 @@ pub fn report(projects: &[Project], in_use: &[String], now: u64, days: u64, tz_m
             .filter(|t| !t.main)
             .map(|t| {
                 let used = last_used(&t);
-                let (state, why) = match blocked(&t, in_use) {
+                let (stop, build) = inspect(&t, in_use);
+                let build_bytes: u64 = build.iter().filter(|d| !d.is_symlink()).map(|d| size(d)).sum();
+                let (state, why) = match stop {
                     Some(b) => b,
                     None if now.saturating_sub(used) < IDLE_DAYS * 86_400_000 => ("young".into(), String::new()),
                     None => ("free".into(), String::new()),
                 };
                 let bytes = if state == "gone" { 0 } else { size(&t.path) };
                 json!({
-                    "path": t.path, "branch": t.branch, "head": t.head.get(..8).unwrap_or(&t.head), "used": used, "bytes": bytes,
+                    "path": t.path, "branch": t.branch, "head": t.head.get(..8).unwrap_or(&t.head), "used": used, "bytes": bytes, "build": build_bytes,
                     "merged": t.branch.as_deref().map(|b| landed(&main, &trunk, b)), "state": state, "why": why,
                 })
             })
@@ -391,6 +443,11 @@ mod tests {
         std::fs::write(wt.join(".env"), "SECRET=1").unwrap();
         assert_eq!(blocked(&trees(&main)[1], &[]).map(|b| b.0).as_deref(), Some("ignored"));
         std::fs::remove_file(wt.join(".env")).unwrap();
+        // Build output is counted, and goes without the worktree going.
+        let (_, build) = inspect(&trees(&main)[1], &[]);
+        assert_eq!(build, vec![wt.join("node_modules")]);
+        assert!(clean_build(main.to_str().unwrap(), trees(&main)[1].path.to_str().unwrap(), &[]).unwrap() > 0);
+        assert!(!wt.join("node_modules").exists() && wt.exists());
         assert_eq!(blocked(&trees(&main)[1], &[wt.join("sub").to_string_lossy().to_string()]).map(|b| b.0).as_deref(), Some("use"));
 
         // Let go: the folder goes (node_modules with it), the branch stays.

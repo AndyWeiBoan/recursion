@@ -130,6 +130,9 @@ export async function connect() {
           home = { ...home, git: m };
           homeSubs.forEach((f) => f());
           break;
+        case "worktree_cleaned":
+          toast(t("wt.cleaned", { size: m.freed < 1e9 ? `${Math.round(m.freed / 1e6)} MB` : `${(m.freed / 1e9).toFixed(1)} GB` }));
+          break;
         case "worktree_released":
           toast(t("wt.released", { branch: m.branch }));
           break;
@@ -417,7 +420,7 @@ export type StatsRow = {
   daily: [number, number][];
 };
 /** Home's Dashboard, "Project activity" (gitstats.rs). */
-export type GitTree = { path: string; branch: string | null; head: string; used: number; bytes: number; merged: boolean | null; state: "free" | "young" | "dirty" | "ignored" | "use" | "lock" | "gone"; why: string };
+export type GitTree = { path: string; branch: string | null; head: string; used: number; bytes: number; /** Of it, build output (target/, node_modules/…) that can go on its own. */ build: number; merged: boolean | null; state: "free" | "young" | "dirty" | "ignored" | "use" | "lock" | "gone"; why: string };
 export type GitCommit = { hash: string; at: number; subject: string; agent: boolean; add: number; del: number; n: number; files: [string, number, number][] };
 export type GitProject = { id: string; name: string; git: boolean; repo?: string; trunk?: string; commits?: number; agent?: number; files?: number; add?: number; del?: number;
   /** Each day, oldest first: [commits, by agents, lines added, lines removed, files changed]. */

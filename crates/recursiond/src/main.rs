@@ -432,6 +432,8 @@ enum In {
     /// folder is gone, or mark one not to be touched.
     WorktreeRelease { repo: String, path: String },
     WorktreePrune { repo: String },
+    /// Remove a worktree's build output (`target/`, `node_modules/`…): the worktree stays.
+    WorktreeCleanBuild { repo: String, path: String },
     WorktreeLock { repo: String, path: String, on: bool },
     /// The human opened something counted there (a Knowledge item): `kind` "know", `name` its id.
     StatsView { kind: String, name: String },
@@ -529,7 +531,8 @@ impl App {
     fn git_projects(&self) -> (Vec<gitstats::Project>, Vec<String>) {
         let st = self.state.lock().unwrap();
         let projects: Vec<gitstats::Project> = st.sessions.iter().filter(|s| !s.home).map(|s| gitstats::Project { id: s.id.clone(), name: s.name.clone(), cwd: s.cwd.clone() }).collect();
-        let in_use = st.sessions.iter().map(|s| s.cwd.clone()).collect();
+        let mut in_use: Vec<String> = st.sessions.iter().map(|s| s.cwd.clone()).collect();
+        in_use.extend(gitstats::busy_dirs());
         (projects, in_use)
     }
 
@@ -1430,6 +1433,13 @@ impl App {
                 let p = path.clone();
                 let branch = tokio::task::spawn_blocking(move || gitstats::release(&repo, &p, &in_use)).await.map_err(|e| e.to_string())??;
                 reply = Some(serde_json::json!({ "t": "worktree_released", "path": path, "branch": branch }).to_string());
+                changed = false;
+            }
+            WorktreeCleanBuild { repo, path } => {
+                let (_, in_use) = self.git_projects();
+                let p = path.clone();
+                let freed = tokio::task::spawn_blocking(move || gitstats::clean_build(&repo, &p, &in_use)).await.map_err(|e| e.to_string())??;
+                reply = Some(serde_json::json!({ "t": "worktree_cleaned", "path": path, "freed": freed }).to_string());
                 changed = false;
             }
             WorktreePrune { repo } => {

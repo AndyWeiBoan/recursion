@@ -244,6 +244,17 @@ function Trees({ repos, again }: { repos: GitProject[]; again: () => void }) {
     list.forEach((x) => send({ t: "worktree_release", repo: x.repo, path: x.path }));
     again();
   };
+  const cleanBuild = async (x: Row) => {
+    if (!(await ask(t("wt.cleanAsk", { size: gb(x.build), path: x.path })))) return;
+    send({ t: "worktree_clean_build", repo: x.repo, path: x.path });
+    again();
+  };
+  const builds = trees.filter((x) => x.build > 0 && x.state !== "use" && x.state !== "gone");
+  const cleanAll = async () => {
+    if (!(await ask(t("wt.cleanAllAsk", { n: builds.length, size: gb(builds.reduce((a, x) => a + x.build, 0)) })))) return;
+    builds.forEach((x) => send({ t: "worktree_clean_build", repo: x.repo, path: x.path }));
+    again();
+  };
   const why = (x: GitTree) => {
     if (x.state === "dirty") {
       try {
@@ -265,6 +276,9 @@ function Trees({ repos, again }: { repos: GitProject[]; again: () => void }) {
             {t("wt.prune")}
           </button>
         )}
+        <button className="dproj-btn" disabled={!builds.length} title={t("wt.cleanHint")} onClick={cleanAll}>
+          {t("wt.cleanAll", { size: gb(builds.reduce((a, x) => a + x.build, 0)) })}
+        </button>
         <button className="dproj-btn pri" disabled={!free.length} onClick={() => release(free)}>
           {t("wt.releaseAll")}
         </button>
@@ -279,6 +293,7 @@ function Trees({ repos, again }: { repos: GitProject[]; again: () => void }) {
               {repos.length > 1 && <th>{t("proj.project")}</th>}
               <th className="n">{t("wt.idle")}</th>
               <th className="n">{t("wt.size")}</th>
+              <th className="n">{t("wt.build")}</th>
               <th>{t("wt.merged")}</th>
               <th>{t("wt.state")}</th>
               <th />
@@ -297,6 +312,16 @@ function Trees({ repos, again }: { repos: GitProject[]; again: () => void }) {
                   {x.used > 0 && <div className="dim">{ago(x.used)}</div>}
                 </td>
                 <td className="n">{gb(x.bytes)}</td>
+                <td className="n">
+                  {x.build > 0 ? gb(x.build) : "—"}
+                  {x.build > 0 && x.state !== "use" && x.state !== "gone" && (
+                    <div>
+                      <button className="dproj-btn" title={t("wt.cleanHint")} onClick={() => cleanBuild(x)}>
+                        {t("wt.clean")}
+                      </button>
+                    </div>
+                  )}
+                </td>
                 <td className="dim">{x.merged === null ? "—" : x.merged ? t("wt.yes") : t("wt.no")}</td>
                 <td>
                   <span className={`dtool-pill wt-${x.state}`}>{t(`wt.s.${x.state}`)}</span>

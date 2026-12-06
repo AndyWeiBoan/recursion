@@ -118,6 +118,7 @@ export type Cmd =
   | { t: "git_report"; days: number; tz: number }
   | { t: "worktree_release"; repo: string; path: string }
   | { t: "worktree_prune"; repo: string }
+  | { t: "worktree_clean_build"; repo: string; path: string }
   | { t: "worktree_lock"; repo: string; path: string; on: boolean }
   | { t: "session_close"; session: string }
   | { t: "closed_reopen"; id: string }

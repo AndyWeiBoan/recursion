@@ -2100,7 +2100,7 @@
   "wt.err.lock": "It is locked: unlock it first",
   "wt.err.use": "A project is open in it: {why}",
   "wt.err.dirty": "It has changes not committed: commit or stash them first: {why}",
-  "wt.err.ignored": "It has ignored files nothing can build again: {why}",
+  "wt.err.ignored": "It has ignored secrets or data files: {why}",
   "wt.err.young": "Idle less than 7 days",
   "dash.tab.project": "Project activity",
   "wt.released": "Let go of; branch {branch} kept",
@@ -2151,7 +2151,7 @@
   "wt.s.free": "Can let go",
   "wt.s.young": "Idle under 7 days",
   "wt.s.dirty": "Changes not committed",
-  "wt.s.ignored": "Ignored files to keep",
+  "wt.s.ignored": "Has secrets or data files",
   "wt.s.use": "In use",
   "wt.s.lock": "Locked",
   "wt.s.gone": "Folder missing",
@@ -2161,5 +2161,12 @@
   "chat.muteAll": "Mute all",
   "chat.unmuteAll": "Unmute all",
   "agent.muted": "Muted {who}",
-  "agent.unmuted": "Unmuted {who}"
+  "agent.unmuted": "Unmuted {who}",
+  "wt.build": "Build output",
+  "wt.clean": "Clean",
+  "wt.cleanHint": "Removes only folders that can be made again (target/, node_modules/…): the worktree, its branch and its code stay; the next build makes them again (slower).",
+  "wt.cleanAsk": "Remove the build output of {path} (about {size})?\nThe worktree and its code stay; the next build makes it again.",
+  "wt.cleanAll": "Clean all build output ({size})",
+  "wt.cleanAllAsk": "Remove the build output of {n} worktrees (about {size})?\nOnes in use aren't touched, nor a node_modules another worktree shares.",
+  "wt.cleaned": "Build output removed: about {size}"
 }
