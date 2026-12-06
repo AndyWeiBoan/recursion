@@ -136,18 +136,18 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .app { display: flex; height: 100%; position: relative; --side-w: 220px; --corner-w: 148px; }
 /* Fixed top-left cluster next to the traffic lights (like Rex): stays put while the sidebar slides. */
 .corner { position: absolute; top: 0; left: 0; height: var(--titlebar); width: var(--corner-w); z-index: 30; display: flex; align-items: center; gap: 2px; padding-left: 82px; }
-.side-slot { flex: none; width: var(--side-w); overflow: hidden; transition: width .22s cubic-bezier(.2, .8, .2, 1); }
-.no-sidebar .side-slot { width: 0; }
-.side-slot > .sidebar { width: var(--side-w); height: 100%; transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
-.no-sidebar .side-slot > .sidebar { transform: translateX(calc(-1 * var(--side-w))); }
+/* Reserve the sidebar's width once; only the sidebar moves during the transition. */
+.side-slot { position: absolute; inset: 0 auto 0 0; width: var(--side-w); overflow: hidden; z-index: 10; transition: transform .22s cubic-bezier(.2, .8, .2, 1), visibility 0s; }
+.no-sidebar .side-slot { transform: translateX(-100%); visibility: hidden; pointer-events: none; transition-delay: 0s, .22s; }
+.side-slot > .sidebar { height: 100%; }
+.app > .main { margin-left: var(--side-w); }
+.app.no-sidebar > .main { margin-left: 0; }
 .main, .empty { flex: 1; }
-.main > .tabs, .empty > .tabs { transition: padding-left .22s cubic-bezier(.2, .8, .2, 1); }
 .no-sidebar .main > .tabs, .no-sidebar .empty > .tabs { padding-left: var(--corner-w); }
 .side-resize { position: absolute; top: 0; bottom: 0; left: calc(var(--side-w) - 3px); width: 6px; z-index: 25; cursor: col-resize; }
 .side-resize:hover, .side-resizing .side-resize { background: linear-gradient(to right, transparent 2px, var(--or) 2px, var(--or) 4px, transparent 4px); }
 .side-resizing, .side-resizing * { cursor: col-resize !important; user-select: none; }
-.side-resizing .side-slot, .side-resizing .side-slot > .sidebar { transition: none; }
-@media (prefers-reduced-motion: reduce) { .side-slot, .side-slot > .sidebar, .main > .tabs, .empty > .tabs { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .side-slot { transition: none; } }
 
 /* sidebar */
 .sidebar { background: var(--sidebar); border-right: 1px solid var(--line); display: grid; grid-template-rows: var(--titlebar) minmax(0, 1fr) auto; min-width: 0; }
