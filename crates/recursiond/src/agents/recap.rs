@@ -20,8 +20,21 @@ const WRITER_MODEL: &str = "sonnet";
 static WRITER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 /// A model a writer may be set to run on: one the CLI offers ("opus", "claude-opus-5-5[1m]"), nothing that could
 /// pass for an option.
+/// A Codex model is kept as "codex:<model>"; a Claude one as it is.
 pub fn writer_model_ok(m: &str) -> bool {
+    let m = m.strip_prefix("codex:").unwrap_or(m);
     !m.is_empty() && m.len() <= 80 && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._[]".contains(c))
+}
+
+/// Which kind of agent writes, and on what model (None: the agent's own).
+fn writer_pick() -> (AgentKind, Option<String>) {
+    match WRITER.read().unwrap().clone() {
+        Some(m) => match m.strip_prefix("codex:") {
+            Some(c) => (AgentKind::Codex, Some(c.to_string())),
+            None => (AgentKind::Claude, Some(m)),
+        },
+        None => (AgentKind::Claude, Some(WRITER_MODEL.into())),
+    }
 }
 
 /// The human's pick of the writer's model (`None`: WRITER_MODEL).
@@ -34,7 +47,7 @@ fn model_name(id: &str) -> String {
     ["opus", "sonnet", "haiku", "fable"].iter().find(|f| id.contains(*f)).map(|f| f[..1].to_uppercase() + &f[1..]).unwrap_or_else(|| id.to_string())
 }
 fn writer_model() -> String {
-    WRITER.read().unwrap().clone().unwrap_or_else(|| WRITER_MODEL.into())
+    writer_pick().1.filter(|_| writer_pick().0 == AgentKind::Claude).unwrap_or_else(|| WRITER_MODEL.into())
 }
 /// The most of one message the writer is handed; the rest is cut.
 const SAID_MAX: usize = 800;
@@ -241,7 +254,8 @@ impl Hub {
         }
         let writer = writer
             .filter(|w| self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == *w)))
-            .or_else(|| self.with_ws(panel, |ws| ws.members.iter().max_by_key(|m| m.kind == AgentKind::Claude).map(|m| m.id.clone())))
+            // One of the kind picked in Settings (Claude unless Codex was), else whoever there is.
+            .or_else(|| self.with_ws(panel, |ws| ws.members.iter().max_by_key(|m| m.kind == writer_pick().0).map(|m| m.id.clone())))
             .ok_or_else(|| tr!("recap.err.noWriter"))?;
         let since = now_ms();
         self.making(panel, |p| *p = Some(Pending { id, from: r.from, to: r.to, project: r.project.clone(), writer: Some(writer.clone()), since, ..Default::default() }));
@@ -273,8 +287,10 @@ impl Hub {
         let (from, to) = (r.from, r.to);
         let writer = self.recap_pending(panel).and_then(|(_, _, w)| w);
         let mut m = writer.and_then(|w| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == w).cloned())).ok_or_else(|| tr!("recap.err.noWriter"))?;
-        if m.kind == AgentKind::Claude {
-            m.model = Some(writer_model());
+        match (m.kind, writer_pick()) {
+            (AgentKind::Claude, _) => m.model = Some(writer_model()),
+            (AgentKind::Codex, (AgentKind::Codex, Some(model))) => m.model = Some(model),
+            _ => {}
         }
         // Shown while it writes: Sonnet, Opus, Haiku, or a Codex writer's own.
         let model = match m.kind {

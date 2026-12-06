@@ -1514,7 +1514,7 @@
   "recap.make.account": "On {who}'s account",
   "settings.recapGroup": "Recap summaries",
   "settings.recapModel": "Model",
-  "settings.recapModelHint": "Which model writes the summary of an archived chat, on an agent's Claude account. Sonnet is quick and enough; Opus is more thorough but costs more and takes longer.",
+  "settings.recapModelHint": "The model archived chats are summed up on. A Claude one: a Claude agent of the chat writes; a ChatGPT one: a Codex agent does (with none of that kind in the chat, whoever is there). Sonnet is enough and quick; Opus is finer, slower and costs more.",
   "settings.recapSonnet": "Sonnet (default)",
   "recap.make.draftTitle": "Summary draft · #{from}–#{to}",
   "recap.make.editHint": "Drafted by {who}. Click any text to change it; hover a decision, to-do or term to remove it.",

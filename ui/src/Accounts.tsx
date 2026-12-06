@@ -95,34 +95,42 @@ function Row({ a, all, same, onLogin }: { a: Account; all: Account[]; same?: Acc
 }
 
 /** The accounts page of the settings. */
-/** The model archived chats are summed up on: one the Claude CLI offers (Sonnet unless picked). */
+/** The model archived chats are summed up on: any the Claude or the Codex CLI offers (Sonnet unless
+ *  picked). A Codex one is kept as "codex:<model>": a Codex agent of the chat writes then. */
 function RecapModel() {
   const { state } = useSnapshot();
-  const list = useModels("claude");
+  const claude = useModels("claude");
+  const codex = useModels("codex");
   const saved = state?.recap_model ?? "";
   // The CLI's own default is no pick here: unpicked is Sonnet. One picked that the CLI no longer lists still shows.
-  const offered = list.models.filter((x) => x.value);
-  const options = !saved || offered.some((x) => x.value === saved) ? offered : [...offered, { value: saved, label: saved, description: "", efforts: [] }];
+  const opts = [...claude.models.filter((x) => x.value).map((x) => ({ value: x.value, label: x.label, description: x.description, group: "Claude" })), ...codex.models.filter((x) => x.value).map((x) => ({ value: `codex:${x.value}`, label: x.label, description: x.description, group: "ChatGPT" }))];
+  const options = !saved || opts.some((x) => x.value === saved) ? opts : [...opts, { value: saved, label: saved.replace(/^codex:/, ""), description: "", group: saved.startsWith("codex:") ? "ChatGPT" : "Claude" }];
+  const error = claude.error || codex.error;
   return (
     <label className="field acct-recap">
       <span className="field-label-row">
         <span className="field-label">{t("settings.recapModel")}</span>
         <ModelRefresh kind="claude" />
+        <ModelRefresh kind="codex" />
       </span>
       <div className="select-wrap">
         <select value={saved} onChange={(e) => setRecapModel(e.target.value || null)}>
           <option value="">{t("settings.recapSonnet")}</option>
-          {options.map((x) => (
-            <option key={x.value} value={x.value} title={x.description}>
-              {x.label}
-            </option>
+          {(["Claude", "ChatGPT"] as const).map((g) => (
+            <optgroup key={g} label={g}>
+              {options.filter((x) => x.group === g).map((x) => (
+                <option key={x.value} value={x.value} title={x.description}>
+                  {x.label}
+                </option>
+              ))}
+            </optgroup>
           ))}
         </select>
         <span className="chev" aria-hidden="true">
           <Icon name="dropdown" size={14} />
         </span>
       </div>
-      <span className="field-hint">{list.error ? list.error : t("settings.recapModelHint")}</span>
+      <span className="field-hint">{error ? error : t("settings.recapModelHint")}</span>
     </label>
   );
 }
