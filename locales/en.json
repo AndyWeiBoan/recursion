@@ -2027,5 +2027,7 @@
   "tk.stuck": "Nobody can take step {step}:",
   "tk.anyone": "Anyone may do it",
   "tk.anyoneHint": "Drop its tie to the step before: whoever is free takes it",
-  "tk.stuckLimits": "or ease the dispatch rules (⚙ top right)"
+  "tk.stuckLimits": "or ease the dispatch rules (⚙ top right)",
+  "recap.err.writing": "@{who} is still answering: put it away once it's done",
+  "recap.err.runWriting": "@{who} is at work on a run's step (its card shows how it goes): put it away once it's done"
 }

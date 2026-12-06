@@ -2009,5 +2009,7 @@
   "tk.stuck": "第 {step} 步沒人能接：",
   "tk.anyone": "這步不限誰做",
   "tk.anyoneHint": "拿掉「換人做／同一人」的限制，誰有空誰接",
-  "tk.stuckLimits": "或到右上角 ⚙ 放寬派工規則"
+  "tk.stuckLimits": "或到右上角 ⚙ 放寬派工規則",
+  "recap.err.writing": "@{who} 還在回覆，等它寫完再封存",
+  "recap.err.runWriting": "@{who} 正在做 Run 的步驟（過程在任務卡片裡），等它做完再封存"
 }
