@@ -80,6 +80,9 @@ export function onWorkflowEvent(m: { t: string; panel?: string; list?: Workflow[
     changed();
   } else if (m.t === "workflows_changed") {
     for (const p of watching.keys()) send({ t: "workflow_list", panel: p });
+    // Nobody shows the others now: forgotten, so the next to open one waits for them afresh
+    // (an editor opened on what was kept would start from an older version).
+    for (const p of [...lists.keys()]) if (!watching.has(p)) (lists.delete(p), roleLists.delete(p));
   }
 }
 
