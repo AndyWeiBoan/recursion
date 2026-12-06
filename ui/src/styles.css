@@ -2347,7 +2347,9 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .kn-scope-row .dim { font-size: 12px; }
 
 /* A chat's Materials › Knowledge (KnowledgePane.tsx). */
-.kp { padding: 0 12px 16px; }
+.kp { padding: 0 12px 16px; flex: 1; min-height: 0; overflow-y: auto; }
+/* Inside Knowledge's list, the recaps scroll with it, not on their own. */
+.kp .recap-pane { overflow: visible; padding: 4px 0 16px; }
 .kp .td-chips { padding: 0 0 8px; }
 .kp-section { display: flex; align-items: center; justify-content: space-between; margin: 12px 0 4px; font-size: 12px; font-weight: 600; color: var(--dim); }
 .kp-link { color: var(--dim); display: inline-flex; align-items: center; gap: 3px; font-size: 12px; }
