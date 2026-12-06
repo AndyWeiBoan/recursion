@@ -2489,6 +2489,8 @@ struct ClaudeReader {
     tools: HashMap<String, String>,
     /// Each call's tool and input as the CLI named them, for the Dashboard's counts (stats.rs).
     calls: HashMap<String, (String, Value)>,
+    /// A tool call's input as it streams in, by its block: (tool, the JSON so far), to see an edit's file before the edit runs.
+    tool_json: HashMap<u64, (String, String)>,
     streamed_api_ids: HashSet<String>,
     turn_text: String,
     turn_text_ids: Vec<String>,
@@ -2500,7 +2502,7 @@ struct ClaudeReader {
 
 impl ClaudeReader {
     fn new(hub: Arc<Hub>, panel: String, member: String, generation: u64, cwd: String, base_cost: f64) -> Self {
-        Self { hub, panel, member, generation, cwd, base_cost, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), calls: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
+        Self { hub, panel, member, generation, cwd, base_cost, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), calls: HashMap::new(), tool_json: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
     }
 
     fn new_msg(&mut self, body: Body, streaming: bool) -> String {
@@ -2604,6 +2606,7 @@ impl ClaudeReader {
                             }
                             "tool_use" => {
                                 let tid = block["id"].as_str().unwrap_or("").to_string();
+                                self.tool_json.insert(idx, (block["name"].as_str().unwrap_or("").to_string(), String::new()));
                                 let name = display_tool_name(block["name"].as_str().unwrap_or("tool"));
                                 let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name, summary: String::new(), detail: String::new(), result: None, is_error: false, size: None }, true);
                                 self.tools.insert(tid, id.clone());
@@ -2614,6 +2617,11 @@ impl ClaudeReader {
                     }
                     "content_block_delta" => {
                         let idx = ev["index"].as_u64().unwrap_or(0);
+                        if ev["delta"]["type"] == "input_json_delta" {
+                            if let (Some((_, j)), Some(part)) = (self.tool_json.get_mut(&idx), ev["delta"]["partial_json"].as_str()) {
+                                j.push_str(part);
+                            }
+                        }
                         if ev["delta"]["type"] == "text_delta" {
                             if let (Some(id), Some(t)) = (self.blocks.get(&idx).cloned(), ev["delta"]["text"].as_str()) {
                                 let t = t.to_string();
@@ -2629,6 +2637,13 @@ impl ClaudeReader {
                     }
                     "content_block_stop" => {
                         let idx = ev["index"].as_u64().unwrap_or(0);
+                        // An edit's whole input is in: its file as it is now, before the CLI runs it.
+                        if let Some((name, j)) = self.tool_json.remove(&idx) {
+                            if matches!(name.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+                                let input: Value = serde_json::from_str(&j).unwrap_or(Value::Null);
+                                hub.note_edit(&panel, &member, input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or(""));
+                            }
+                        }
                         if let Some(id) = self.blocks.get(&idx).cloned() {
                             let is_text = hub.with_ws(&panel, |ws| matches!(ws.message_mut(&id).map(|m| &m.body), Some(Body::Text { .. })));
                             if is_text {

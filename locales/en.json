@@ -2276,7 +2276,7 @@
   "diff.open": "View diff",
   "diff.fileHint": "Click for the diff; right-click to open in Neovim or VS Code",
   "diff.new": "new",
-  "diff.gone": "deleted",
+  "diff.gone": "This change's record is gone",
   "changes.gone": "These changes are no longer kept",
   "diff.toolOpen": "View change",
   "diff.toolHint": "See this file's change and the code around it in a floating window",

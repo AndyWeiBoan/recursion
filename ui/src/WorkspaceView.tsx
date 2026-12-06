@@ -1654,7 +1654,8 @@ function showEdit(el: HTMLElement, m: ToolMsg) {
   const path = m.summary.split(/\s/)[0];
   const at = msgs.findIndex((x) => x.id === m.id);
   const card = msgs.slice(at + 1).find((x): x is Extract<Msg, { kind: "changes" }> => x.kind === "changes" && x.from === m.from && x.changed.some((f) => f.path === path || f.path.endsWith(`/${path}`) || path.endsWith(f.path)));
-  if (!panel || !card) return toast(tr("diff.notYet"));
+  // None: its turn is still going (nothing it said after), or its record is gone.
+  if (!panel || !card) return toast(tr(msgs.slice(at + 1).some((x) => x.from === m.from && x.kind === "text") ? "diff.gone" : "diff.notYet"));
   const f = card.changed.find((f) => f.path === path || f.path.endsWith(`/${path}`) || path.endsWith(f.path));
   openDiff(panel, card.changes, f?.path);
 }
@@ -1670,14 +1671,12 @@ function ToolView({ m }: { m: Msg }) {
         <b>{m.name}</b>
         {m.summary && <span className="m-tool-sum">{m.summary}</span>}
       </button>
-      <div className="m-tool-res">
-        <Icon name="result" size={12} /> {m.result == null ? tr("tool.running") : firstLine || tr("tool.noOutput")}
-        {EDITS.has(m.name) && m.summary && (
-          <button className="m-tool-diff" onClick={(e) => showEdit(e.currentTarget, m)} title={tr("diff.toolHint")}>
-            <Icon name="code" size={12} /> {tr("diff.toolOpen")}
-          </button>
-        )}
-      </div>
+      {EDITS.has(m.name) && m.summary && (
+        <button className="m-tool-diff" onClick={(e) => showEdit(e.currentTarget, m)} title={tr("diff.toolHint")}>
+          <Icon name="code" size={12} /> {tr("diff.toolOpen")}
+        </button>
+      )}
+      <div className="m-tool-res"><Icon name="result" size={12} /> {m.result == null ? tr("tool.running") : firstLine || tr("tool.noOutput")}</div>
       {open && (
         <div className="m-tool-detail">
           {m.detail && <pre>{m.detail}</pre>}

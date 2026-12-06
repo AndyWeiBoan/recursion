@@ -2258,7 +2258,7 @@
   "diff.open": "看 diff",
   "diff.fileHint": "按一下看 diff；右鍵用 Neovim 或 VS Code 打開",
   "diff.new": "新增",
-  "diff.gone": "刪除",
+  "diff.gone": "這次改動的紀錄不在了",
   "changes.gone": "這次改動的紀錄已經不在了",
   "diff.toolOpen": "看變更",
   "diff.toolHint": "在浮動視窗看這個檔案的變更和周圍的程式碼",
