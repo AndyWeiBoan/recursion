@@ -110,8 +110,7 @@ function RecapModel() {
     <label className="field acct-recap">
       <span className="field-label-row">
         <span className="field-label">{t("settings.recapModel")}</span>
-        <ModelRefresh kind="claude" />
-        <ModelRefresh kind="codex" />
+        <ModelRefresh kind="claude" also="codex" />
       </span>
       <div className="select-wrap">
         <select value={saved} onChange={(e) => setRecapModel(e.target.value || null)}>
