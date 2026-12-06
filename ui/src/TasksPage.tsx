@@ -748,6 +748,12 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
                 {(t.rounds?.length ?? 0) > 0 && <span className="tk-tag tk-backs" title={tr("tk.roundsHint")}>{tr("task.roundN", { n: t.rounds!.length + 1 })}</span>}
                 {t.state === "waiting" && t.wait && <span className="tk-why"> — {t.wait}</span>}
                 {t.state === "waiting" && t.error && <span className="tk-why err"> — {t.error}</span>}
+                {/* Waiting for the human: answered right here, on a line of its own (as on the overview). */}
+                {t.state === "waiting" && (
+                  <span className="tk-waitrow" data-stop onClick={(e) => e.stopPropagation()}>
+                    <WaitActs panel={r.panel} list={l.id} t={t} />
+                  </span>
+                )}
                 {t.state === "failed" && t.error && <span className="tk-why err"> — {t.error}</span>}
                 {t.state === "done" && t.skipped && <span className="tk-why"> — {tr("tk.skipped", { why: t.skipped })}</span>}
                 {t.state === "done" && !t.skipped && t.result && <span className="tk-why"> — {t.result}</span>}
@@ -760,8 +766,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
                     <Icon name="rewind" size={12} />
                   </button>
                 )}
-                {/* Waiting for the human: answered right here, as on the overview. */}
-                {t.state === "waiting" && <WaitActs panel={r.panel} list={l.id} t={t} />}
+
                 {l.auto && (t.state === "todo" || t.state === "doing") && <Reassign panel={r.panel} list={l.id} t={t} members={r.members} roles={roles ?? []} />}
               </span>
               <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
