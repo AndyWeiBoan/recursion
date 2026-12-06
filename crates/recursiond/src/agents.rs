@@ -499,6 +499,12 @@ impl Hub {
     /// Close an agent's turn: record what it cost on the turn's first message.
     fn finish_turn(&self, panel: &str, member: &str, usage: Option<TurnUsage>) {
         let (first, start) = self.rt(panel, |r| (r.turn_first.remove(member), r.turn_start.remove(member)));
+        // Nothing of its is still being written once its turn is over (a tool call cut short by a
+        // stop never heard its end): left so, it would hold up a recap for good.
+        let open: Vec<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| m.from == member && m.streaming).map(|m| m.id.clone()).collect());
+        for id in open {
+            self.update_msg(panel, &id, |m| m.streaming = false);
+        }
         if let (Some(id), Some(mut u)) = (first, usage) {
             u.started = start.map(|s| s.0);
             u.trigger = start.and_then(|s| s.1);
