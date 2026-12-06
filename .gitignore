@@ -8,3 +8,4 @@ src-tauri/gen/
 .env
 /dist/
 /src-tauri/binaries/
+/.recursion/runs/
