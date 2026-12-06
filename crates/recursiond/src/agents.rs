@@ -1481,7 +1481,7 @@ impl Hub {
         m.to = if all { vec![] } else { targeted.clone() };
         m.files = files;
         m.refs = refs;
-        m.asks = asks.into_iter().filter(|a| a == "doc" || a == "todo" || a == "workflow").collect();
+        m.asks = asks.into_iter().filter(|a| a == "doc" || a == "todo" || a == "workflow" || a == "terminal").collect();
         // Only a Skill one of its agents has.
         m.skill = skill.filter(|s| members.iter().any(|x| self.member_skills(panel, &x.id).contains(s)));
         m.via = via;
@@ -2016,6 +2016,7 @@ impl Hub {
                                 "doc" => "\n(the human asks for this as a document: write it with the `doc_write` tool, then keep your chat reply short)",
                                 "todo" => "\n(the human asks for this as a todo list: unless another agent has already laid it out (check the plans first), add its tasks in order with `task_add`, kind \"todo\" (each step one task: they're done one at a time; give each a goal, and how and references where useful), then take them in turn with `task_claim` and finish each with `task_done`)",
                                 "workflow" => "\n(the human asks for this as a workflow: unless another agent has already laid it out (check the plans first), lay it out in steps with `task_add`, kind \"workflow\" (tasks that can run alongside in one step; mark the ones nobody needs to wait for dont_wait; give each a goal, and how and references where useful), then take tasks with `task_claim` and finish them with `task_done`)",
+                                "terminal" => "\n(the human asks to be shown this in a terminal: open one with the `terminal_open` tool, e.g. command `nvim +LINE -- path` for a file at a line, then say in a line what you opened; never run an editor in your own shell)",
                                 _ => "",
                             });
                         }

@@ -719,6 +719,7 @@ const ASKS: { id: Ask; icon: IconName; label: string; hint: string }[] = [
   { id: "doc", icon: "doc", get label() { return tr("ask.doc"); }, get hint() { return tr("ask.docHint"); } },
   { id: "todo", icon: "todo", get label() { return tr("ask.todo"); }, get hint() { return tr("ask.todoHint"); } },
   { id: "workflow", icon: "workflow", get label() { return tr("ask.workflow"); }, get hint() { return tr("ask.workflowHint"); } },
+  { id: "terminal", icon: "terminal", get label() { return tr("ask.terminal"); }, get hint() { return tr("ask.terminalHint"); } },
 ];
 // A plan is one kind or the other: asking for one takes the other back.
 const OTHER_PLAN: Partial<Record<Ask, Ask>> = { todo: "workflow", workflow: "todo" };

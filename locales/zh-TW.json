@@ -2235,5 +2235,7 @@
   "audit.big": "很大的檔案",
   "audit.unpinned": "MCP 每次啟動都下載沒有固定版本的套件",
   "audit.mcpSecret": "MCP 需要金鑰或 token",
-  "tool.terminalOpen": "開終端機"
+  "tool.terminalOpen": "開終端機",
+  "ask.terminal": "在終端機打開",
+  "ask.terminalHint": "讓 agent 開一個終端機分頁給你看，例如用 nvim 打開某個檔案的某一行"
 }

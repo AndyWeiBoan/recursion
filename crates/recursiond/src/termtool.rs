@@ -1,5 +1,5 @@
-//! The `terminal_open` MCP tool: an agent opens a terminal beside the chat, where the human sees
-//! it, and runs a command there (most often an editor at a line: `nvim +206 -- ui/src/App.tsx`).
+//! The `terminal_open` MCP tool: an agent opens a terminal in a tab of its own, where the human
+//! sees it, and runs a command there (most often an editor at a line: `nvim +206 -- ui/src/App.tsx`).
 //! Only in the chat's own place: its project's folder (or a folder in it), or Home for a chat in
 //! Home; never another project's, never outside.
 
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub fn tools() -> Vec<Value> {
     vec![json!({
         "name": "terminal_open",
-        "description": "Open a terminal next to the chat, where the human sees it and can type, and run a command in it. Use it (never your own \
+        "description": "Open a terminal in a tab of its own beside the chat's, where the human sees it and can type, and run a command in it. Use it (never your own \
 shell, where an editor is unseen and never returns) when the human asks to open a file in an editor or to be shown something in a terminal, e.g. a file at a line: command \"nvim +206 -- ui/src/App.tsx\" (or the editor the human \
 named: \"code -g ui/src/App.tsx:206\"). It opens in this chat's project folder (Home's, for a chat in Home), or a folder inside it given as \
 `cwd`; nowhere else. Each call opens a new terminal; the human closes it when done. Don't use it to run your own work (use your shell for that).",
@@ -51,10 +51,14 @@ impl App {
             return Err("One command, on one line.".into());
         }
         let title = args["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(60).collect::<String>());
+        // A tab of its own in the chat's project, brought to the front (the chat isn't split).
         let panel = {
             let mut st = self.state.lock().unwrap();
-            let p = st.split_panel(chat, crate::model::Dir::Row, crate::model::PanelKind::Terminal).map_err(|e| e.to_string())?;
+            let session = st.session_of_panel(chat).map(|s| s.id.clone()).ok_or("This chat is no longer open.")?;
+            let w = st.create_window(&session, crate::model::PanelKind::Terminal).map_err(|e| e.to_string())?;
+            let p = st.sessions.iter().find(|s| s.id == session).and_then(|s| s.windows.iter().find(|x| x.id == w)).and_then(|x| x.panel_ids().into_iter().next()).ok_or("The terminal didn't open.")?;
             if let Some(t) = &title {
+                let _ = st.rename_window(&session, &w, t.clone());
                 let _ = st.set_panel_title(&p, t.clone());
             }
             p
@@ -71,7 +75,7 @@ impl App {
             self.pending_cmd.lock().unwrap().insert(panel.clone(), line);
         }
         self.mark_changed();
-        Ok(format!("Opened a terminal next to the chat in {}{}.", dir.display(), command.map(|c| format!(", running: {c}")).unwrap_or_default()))
+        Ok(format!("Opened a terminal in a new tab, in {}{}.", dir.display(), command.map(|c| format!(", running: {c}")).unwrap_or_default()))
     }
 }
 
