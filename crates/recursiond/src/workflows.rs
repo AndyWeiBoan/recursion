@@ -113,6 +113,11 @@ pub enum Cond {
     Contains { text: String },
     /// Its agent finished it with this outcome (task_done's `outcome`).
     Outcome { name: String },
+    /// Its agent finished it, and this Starlark comes to True on what it made (tools/recursion-rules):
+    /// Recursion judges, not the agent. A step's branches are its agent's outcomes or rules, not both.
+    Rule { code: String },
+    /// It finished and nothing else held (none picked, no rule, nothing in what it printed).
+    Else,
 }
 
 /// Where a branch goes: a step (0 the first), or the end of the run (done or failed), or the human.
@@ -494,14 +499,24 @@ fn clean(steps: Vec<Vec<Spec>>) -> Result<Vec<Vec<Spec>>, String> {
             if !t.file.is_empty() && (t.file.starts_with('/') || t.file.contains("..")) {
                 return Err(crate::tr!("wf.err.file", step = i + 1));
             }
+            let has = |f: fn(&Cond) -> bool| t.branches.iter().any(|b| f(&b.when));
+            if has(|c| matches!(c, Cond::Outcome { .. })) && has(|c| matches!(c, Cond::Rule { .. })) {
+                return Err(crate::tr!("wf.err.branchMix", step = i + 1));
+            }
+            if t.branches.iter().filter(|b| b.when == Cond::Else).count() > 1 {
+                return Err(crate::tr!("wf.err.branchElse", step = i + 1));
+            }
             for b in &t.branches {
+                if matches!(&b.when, Cond::Rule { code } if code.trim().is_empty()) {
+                    return Err(crate::tr!("wf.err.branchRule", step = i + 1));
+                }
                 if matches!(b.to, Goto::Step { n } if n >= steps.len()) {
                     return Err(crate::tr!("wf.err.branchTo", step = i + 1));
                 }
                 if t.script.is_none() && matches!(b.when, Cond::Empty | Cond::Contains { .. }) {
                     return Err(crate::tr!("wf.err.branchScript", step = i + 1));
                 }
-                if t.script.is_some() && matches!(b.when, Cond::Outcome { .. }) {
+                if t.script.is_some() && matches!(b.when, Cond::Outcome { .. } | Cond::Rule { .. }) {
                     return Err(crate::tr!("wf.err.branchAgent", step = i + 1));
                 }
             }
@@ -729,6 +744,8 @@ pub fn branch_words(b: &Branch) -> String {
         Cond::Empty => "it prints nothing".to_string(),
         Cond::Contains { text } => format!("what it prints has \"{text}\""),
         Cond::Outcome { name } => format!("its outcome is \"{name}\""),
+        Cond::Rule { code } => format!("the rule `{}` holds", code.replace('\n', "; ")),
+        Cond::Else => "nothing else holds".to_string(),
     };
     let to = match &b.to {
         Goto::Step { n } => format!("to step {}{}", n + 1, b.max.map(|m| format!(" (at most {m} times)")).unwrap_or_default()),
@@ -870,6 +887,10 @@ mod tests {
         assert!(clean(vec![vec![script(vec![Branch { when: Cond::Outcome { name: "x".into() }, to: Goto::Done, max: None }])]]).is_err(), "a script picks no outcome");
         assert!(clean(vec![vec![Spec { branches: vec![Branch { when: Cond::Empty, to: Goto::Done, max: None }], ..spec("agent") }]]).is_err(), "an agent prints nothing to look at");
         assert!(clean(vec![vec![Spec { script: Some(Script::Cmd { cmd: " ".into() }), ..spec("empty") }]]).is_err());
+        let agent = |b: Vec<Cond>| clean(vec![vec![Spec { branches: b.into_iter().map(|when| Branch { when, to: Goto::Done, max: None }).collect(), ..spec("judge") }]]);
+        assert!(agent(vec![Cond::Rule { code: "True".into() }, Cond::Else]).is_ok());
+        assert!(agent(vec![Cond::Outcome { name: "ok".into() }, Cond::Rule { code: "True".into() }]).is_err(), "the agent judges, or rules do: not both");
+        assert!(agent(vec![Cond::Else, Cond::Else]).is_err());
         let mut v = std::collections::BTreeMap::new();
         v.insert("issue".to_string(), "12".to_string());
         assert_eq!(fill_vars("fix #{issue} ({卡片})", &v), "fix #12 ({卡片})");

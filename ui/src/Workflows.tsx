@@ -241,7 +241,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                         <input value={t.text} placeholder={tr("wf.taskPh")} onChange={(e) => set(si, ti, { text: e.target.value })} />
                         <WhoPicker
                           value={t.script ? "s:" : whoValue(t)}
-                          onPick={(v) => set(si, ti, v === "s:" ? { script: t.script ?? { kind: "cmd", cmd: "" }, assign: "anyone", rel: "any", branches: (t.branches ?? []).filter((b) => b.when.kind !== "outcome") } : { script: undefined, var: undefined, file: undefined, assign: whoAssign(v), branches: (t.branches ?? []).filter((b) => b.when.kind === "outcome" || b.when.kind === "failed") })}
+                          onPick={(v) => set(si, ti, v === "s:" ? { script: t.script ?? { kind: "cmd", cmd: "" }, assign: "anyone", rel: "any", branches: (t.branches ?? []).filter((b) => b.when.kind !== "outcome" && b.when.kind !== "rule") } : { script: undefined, var: undefined, file: undefined, assign: whoAssign(v), branches: (t.branches ?? []).filter((b) => b.when.kind !== "empty" && b.when.kind !== "contains") })}
                           members={members}
                           roles={roles}
                           script
@@ -727,36 +727,58 @@ function branchMark(b: Branch) {
 }
 
 function condWords(c: Cond) {
-  return c.kind === "outcome" ? `「${c.name || "…"}」` : c.kind === "contains" ? tr("wf.br.containsShort", { text: c.text || "…" }) : tr(`wf.br.when.${c.kind}`);
+  return c.kind === "outcome" ? `「${c.name || "…"}」` : c.kind === "contains" ? tr("wf.br.containsShort", { text: c.text || "…" }) : c.kind === "rule" ? tr("wf.br.ruleShort") : tr(`wf.br.when.${c.kind}`);
 }
 
 function gotoWords(g: Goto) {
   return g.kind === "step" ? tr("wf.stepN", { n: g.n + 1 }) : tr(`wf.br.to.${g.kind}`);
 }
 
-/** Where a step's run goes when something holds, the first that does; else on to the next step
- *  (a failure waits for the human). A script's success comes first: what it printed is looked at
- *  only once it succeeded. Going back to a step (this one or before) has a most-times. */
+/** Where a step's run goes when something holds, the first that does; else "其他" (if set), else on
+ *  to the next step (a failure waits for the human). An agent's step is judged one way: by its
+ *  agent (it picks an outcome) or by rules (Starlark on what it made), not both. A script's success
+ *  comes first: what it printed is looked at only once it succeeded. Going back has a most-times. */
 function Branches({ value, onChange, script, here, count }: { value: Branch[]; onChange: (v: Branch[]) => void; script: boolean; here: number; count: number }) {
-  const conds: Cond["kind"][] = script ? ["empty", "contains", "failed"] : ["outcome", "failed"];
+  const [mode, setMode] = useState<"agent" | "rule">(() => (value.some((b) => b.when.kind === "rule") ? "rule" : "agent"));
+  const judged: Cond["kind"] = script ? "empty" : mode === "rule" ? "rule" : "outcome";
+  const conds: Cond["kind"][] = script ? ["empty", "contains", "failed", "else"] : [judged, "failed", "else"];
+  const blankCond = (k: Cond["kind"]): Cond => (k === "outcome" ? { kind: "outcome", name: "" } : k === "contains" ? { kind: "contains", text: "" } : k === "rule" ? { kind: "rule", code: "" } : ({ kind: k } as Cond));
   const put = (k: number, b: Partial<Branch>) => onChange(value.map((x, i) => (i === k ? { ...x, ...b } : x)));
   const goto = (v: string): Goto => (v.startsWith("s") ? { kind: "step", n: Number(v.slice(1)) } : { kind: v as "done" | "fail" | "wait" });
   const gotoValue = (g: Goto) => (g.kind === "step" ? `s${g.n}` : g.kind);
-  const add = () => onChange([...value, { when: script ? { kind: "empty" } : { kind: "outcome", name: "" }, to: { kind: "done" } }]);
+  const add = () => onChange([...value, { when: blankCond(judged), to: { kind: "done" } }]);
+  // Switching how it is judged drops the other way's branches (they can't both decide).
+  const switchMode = (m: "agent" | "rule") => {
+    if (m === mode) return;
+    const other = m === "rule" ? "outcome" : "rule";
+    if (value.some((b) => b.when.kind === other) && !confirm(tr("wf.br.modeAsk"))) return;
+    setMode(m);
+    onChange(value.filter((b) => b.when.kind !== other));
+  };
   return (
     <span className="wf-branches">
+      {!script && (
+        <span className="wf-seg">
+          {(["agent", "rule"] as const).map((m) => (
+            <button key={m} className={mode === m ? "on" : ""} onClick={() => switchMode(m)} title={tr(`wf.br.mode.${m}Hint`)}>
+              {tr(`wf.br.mode.${m}`)}
+            </button>
+          ))}
+        </span>
+      )}
       <span className="dim wf-br-def">{tr(script ? "wf.br.defaultScript" : "wf.br.defaultAgent")}</span>
       {value.map((b, k) => {
         const back = b.to.kind === "step" && b.to.n <= here;
         return (
-          <span key={k} className="wf-br">
-            <select value={b.when.kind} onChange={(e) => put(k, { when: e.target.value === "outcome" ? { kind: "outcome", name: "" } : e.target.value === "contains" ? { kind: "contains", text: "" } : ({ kind: e.target.value } as Cond) })}>
+          <span key={k} className={`wf-br${b.when.kind === "rule" ? " wf-br-rule" : ""}`}>
+            <select value={b.when.kind} onChange={(e) => put(k, { when: blankCond(e.target.value as Cond["kind"]) })}>
               {conds.map((c) => (
                 <option key={c} value={c}>{tr(`wf.br.when.${c}`)}</option>
               ))}
             </select>
             {b.when.kind === "outcome" && <input value={b.when.name} placeholder={tr("wf.br.outcomePh")} onChange={(e) => put(k, { when: { kind: "outcome", name: e.target.value } })} />}
             {b.when.kind === "contains" && <input className="mono" value={b.when.text} placeholder={tr("wf.br.containsPh")} onChange={(e) => put(k, { when: { kind: "contains", text: e.target.value } })} />}
+            {b.when.kind === "rule" && <textarea className="mono" rows={2} spellCheck={false} value={b.when.code} placeholder={tr("wf.br.rulePh")} onChange={(e) => put(k, { when: { kind: "rule", code: e.target.value } })} />}
             →
             <select value={gotoValue(b.to)} onChange={(e) => put(k, { to: goto(e.target.value), max: undefined })}>
               {Array.from({ length: count }, (_, n) => (
@@ -785,7 +807,7 @@ function Branches({ value, onChange, script, here, count }: { value: Branch[]; o
       })}
       <span>
         <button className="link-btn" onClick={add}>＋ {tr("wf.br.add")}</button>
-        {!script && value.some((b) => b.when.kind === "outcome") && <span className="dim"> {tr("wf.br.outcomeHint")}</span>}
+        {!script && <span className="dim"> {tr(mode === "rule" ? "wf.br.ruleHint" : "wf.br.outcomeHint")}</span>}
       </span>
     </span>
   );
