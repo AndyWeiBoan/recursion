@@ -1896,8 +1896,8 @@
   "auto.wait.script": "腳本失敗了，等你處理",
   "auto.wait.badScript": "腳本可能寫錯了，等你修正",
   "auto.jump": "⚙ 「{plan}」{task} 跳到第 {to} 步",
-  "auto.ended": "⚙ 「{plan}」在 {task} 提早完成",
-  "auto.endedFail": "⚙ 「{plan}」在 {task} 結束：失敗",
+  "auto.ended": "⚙ 「{plan}」照 {task} 的分支成功結束",
+  "auto.endedFail": "⚙ 「{plan}」照 {task} 的分支失敗結束",
   "auto.branchWait": "⚙ 「{plan}」{task} 等你決定怎麼往下",
   "auto.failBranch": "失敗了，照分支往下走",
   "auto.scriptDone": "⚙ 「{plan}」{task} 腳本跑完了",
@@ -1940,6 +1940,6 @@
   "task.event.script_failed": "腳本失敗",
   "task.event.allowed": "你允許了",
   "tk.skipped": "略過：{why}",
-  "tk.ended": "提早完成（第 {step} 步）：{why}",
-  "tk.endedFail": "結束，失敗（第 {step} 步）：{why}"
+  "tk.ended": "✓ 照分支成功結束（第 {step} 步）：{why}",
+  "tk.endedFail": "✕ 照分支失敗結束（第 {step} 步）：{why}"
 }

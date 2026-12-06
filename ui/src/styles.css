@@ -2772,6 +2772,10 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .tk-cost { color: var(--dim-2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .wf-back { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--fg-2); }
 .wf-backmark { color: var(--warn) !important; }
+/* A run's variables and how a branch ended it: plain, not a warning. */
+.tk-vars { margin: 4px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; white-space: pre-wrap; }
+.tk-vars.ok { color: var(--ok); }
+.tk-vars.err { color: var(--err); }
 /* A step's branches: where its run goes when something holds; a script's command and its variable. */
 .wf-branches { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--fg-2); }
 .wf-br { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

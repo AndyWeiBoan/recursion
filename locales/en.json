@@ -1914,8 +1914,8 @@
   "auto.wait.script": "Its script failed: your call",
   "auto.wait.badScript": "Its script looks wrong: fix it",
   "auto.jump": "⚙ \"{plan}\" {task} goes on at step {to}",
-  "auto.ended": "⚙ \"{plan}\" finished early at {task}",
-  "auto.endedFail": "⚙ \"{plan}\" ended at {task}: failed",
+  "auto.ended": "⚙ \"{plan}\" ended by {task}'s branch, done",
+  "auto.endedFail": "⚙ \"{plan}\" ended by {task}'s branch, failed",
   "auto.branchWait": "⚙ \"{plan}\" {task} waits for you to say how it goes on",
   "auto.failBranch": "Failed; the run goes on by its branch",
   "auto.scriptDone": "⚙ \"{plan}\" {task}: its script ran",
@@ -1958,6 +1958,6 @@
   "task.event.script_failed": "script failed",
   "task.event.allowed": "you allowed it",
   "tk.skipped": "skipped: {why}",
-  "tk.ended": "Finished early (step {step}): {why}",
-  "tk.endedFail": "Ended, failed (step {step}): {why}"
+  "tk.ended": "✓ Ended by a branch, done (step {step}): {why}",
+  "tk.endedFail": "✕ Ended by a branch, failed (step {step}): {why}"
 }

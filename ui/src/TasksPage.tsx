@@ -746,6 +746,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
                 {(t.backs ?? 0) > 0 && <span className="tk-tag wait tk-backs">↩ {tr("tk.backs", { n: t.backs!, max: t.branches?.find((b) => b.to.kind === "step")?.max ?? t.back_max ?? 3 })}</span>}
                 {(t.rounds?.length ?? 0) > 0 && <span className="tk-tag tk-backs" title={tr("tk.roundsHint")}>{tr("task.roundN", { n: t.rounds!.length + 1 })}</span>}
                 {t.state === "waiting" && t.wait && <span className="tk-why"> — {t.wait}</span>}
+                {t.state === "waiting" && t.error && <span className="tk-why err"> — {t.error}</span>}
                 {t.state === "failed" && t.error && <span className="tk-why err"> — {t.error}</span>}
                 {t.state === "done" && t.skipped && <span className="tk-why"> — {tr("tk.skipped", { why: t.skipped })}</span>}
                 {t.state === "done" && !t.skipped && t.result && <span className="tk-why"> — {t.result}</span>}
@@ -764,8 +765,8 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
               <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
             </div>
           ))}
-          {l.vars && Object.keys(l.vars).length > 0 && <p className="dim tk-why-block mono">{Object.entries(l.vars).map(([k, v]) => `${k} = ${v}`).join(" · ")}</p>}
-          {l.ended && <p className={`tk-why-block ${l.ended.ok ? "" : "tk-why-run"}`}>{tr(l.ended.ok ? "tk.ended" : "tk.endedFail", { step: l.ended.at_step, why: l.ended.why || "—" })}</p>}
+          {l.vars && Object.keys(l.vars).length > 0 && <p className="dim tk-vars mono">{Object.entries(l.vars).map(([k, v]) => `${k} = ${v}`).join(" · ")}</p>}
+          {l.ended && <p className={`tk-vars ${l.ended.ok ? "ok" : "err"}`}>{tr(l.ended.ok ? "tk.ended" : "tk.endedFail", { step: l.ended.at_step, why: l.ended.why || "—" })}</p>}
           {l.auto?.why && <p className="tk-why-run tk-why-block">{l.auto.why.replace(/^⚙\s*/, "")}</p>}
           <RunOutputs r={r} />
           <div className="tk-ract">
