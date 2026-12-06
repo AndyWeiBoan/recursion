@@ -243,8 +243,10 @@ export function DiffView() {
                 return (
                   <li key={f.path} className={f.path === cur?.path ? "on" : ""}>
                     <button className="diff-file loc-tag" data-path={f.path} data-line={firstChange(f)} onClick={() => pick(f.path)} title={f.path}>
-                      <b>{f.path.split("/").pop()}</b>
-                      <span className="dim">{f.path.split("/").slice(0, -1).join("/") || "."}</span>
+                      <span className="diff-fname">
+                        <b>{f.path.split("/").pop()}</b>
+                        <span className="dim">{f.path.split("/").slice(0, -1).join("/") || "."}</span>
+                      </span>
                       <span className="diff-n">
                         <span className="dash-down">+{c.add}</span> <span className="dash-up">−{c.del}</span>
                       </span>
