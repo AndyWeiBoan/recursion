@@ -1953,7 +1953,7 @@ body.page-hidden .brand { animation: none !important; }
 .dproj-lines { display: inline-flex; height: 5px; border-radius: 3px; overflow: hidden; vertical-align: middle; margin-left: 6px; animation: dash-fill .7s cubic-bezier(.2, .7, .3, 1) both; }
 .dproj-lines i:first-child { background: var(--ok); }
 .dproj-lines i:last-child { background: var(--pk); }
-.dproj-trees-h { margin-top: 12px !important; flex-wrap: wrap; }
+.dproj-trees-h { margin: 0 0 8px !important; flex-wrap: wrap; font-size: 13px !important; color: var(--fg) !important; font-weight: 600 !important; }
 .dproj-trees-h .dim { font-weight: 400; }
 .dproj-trees-h .dproj-btn:first-of-type { margin-left: auto; }
 .dproj-trees td.dash-name { max-width: 360px; }

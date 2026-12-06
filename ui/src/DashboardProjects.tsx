@@ -105,7 +105,7 @@ export function ProjectsReport({ days, session, tick, stamp, onAsk }: { days: nu
                 {shown === p.id && p.git && (
                   <tr className="dtool-detail">
                     <td colSpan={6}>
-                      <Project p={p} again={again} />
+                      <Project p={p} />
                     </td>
                   </tr>
                 )}
@@ -114,13 +114,16 @@ export function ProjectsReport({ days, session, tick, stamp, onAsk }: { days: nu
           </tbody>
         </table>
       </div>
+      <div className="dash-card dproj">
+        <Trees repos={repos} again={again} />
+      </div>
       <p className="dim dtool-note">{t("proj.note")}</p>
     </Fragment>
   );
 }
 
-/** One project: each day, the files changed most, its latest commits, its worktrees. */
-function Project({ p, again }: { p: GitProject; again: () => void }) {
+/** One project: each day, the files changed most, its latest commits. */
+function Project({ p }: { p: GitProject }) {
   const [metric, setMetric] = useState<Metric>("commits");
   const [commit, setCommit] = useState<string | null>(null);
   const daily = p.daily ?? [];
@@ -223,21 +226,22 @@ function Project({ p, again }: { p: GitProject; again: () => void }) {
           </tbody>
         </table>
       )}
-      <Trees p={p} again={again} />
     </div>
   );
 }
 
-/** A project's worktrees: how big, how idle, and whether each can be let go of now (and why not). */
-function Trees({ p, again }: { p: GitProject; again: () => void }) {
-  const trees = p.trees ?? [];
+/** Every project's worktrees, a section of their own: how big, when last used, and whether each can be let go of now (and why not). */
+function Trees({ repos, again }: { repos: GitProject[]; again: () => void }) {
+  // Every project's, the most recently used first; each with its repo and project to act on.
+  const trees = repos.flatMap((p) => (p.trees ?? []).map((x) => ({ ...x, repo: p.repo ?? "", project: p.name }))).sort((a, b) => b.used - a.used);
   const free = trees.filter((x) => x.state === "free");
-  const repo = p.repo ?? "";
-  const release = async (list: GitTree[]) => {
+  const gone = [...new Set(trees.filter((x) => x.state === "gone").map((x) => x.repo))];
+  type Row = (typeof trees)[number];
+  const release = async (list: Row[]) => {
     const size = gb(list.reduce((a, x) => a + x.bytes, 0));
     const names = list.map((x) => `• ${x.path}  ⎇ ${x.branch ?? t("wt.newBranch")}`).join("\n");
     if (!(await ask(t("wt.releaseAsk", { n: list.length, size, names })))) return;
-    list.forEach((x) => send({ t: "worktree_release", repo, path: x.path }));
+    list.forEach((x) => send({ t: "worktree_release", repo: x.repo, path: x.path }));
     again();
   };
   const why = (x: GitTree) => {
@@ -256,8 +260,8 @@ function Trees({ p, again }: { p: GitProject; again: () => void }) {
       <h4 className="dproj-trees-h">
         {t("proj.trees")}
         {trees.length > 0 && <span className="dim">{t("wt.summary", { n: trees.length, size: gb(trees.reduce((a, x) => a + x.bytes, 0)), free: free.length, freeSize: gb(free.reduce((a, x) => a + x.bytes, 0)) })}</span>}
-        {trees.some((x) => x.state === "gone") && (
-          <button className="dproj-btn" onClick={() => (send({ t: "worktree_prune", repo }), again())}>
+        {gone.length > 0 && (
+          <button className="dproj-btn" onClick={() => (gone.forEach((repo) => send({ t: "worktree_prune", repo })), again())}>
             {t("wt.prune")}
           </button>
         )}
@@ -272,6 +276,7 @@ function Trees({ p, again }: { p: GitProject; again: () => void }) {
           <thead>
             <tr>
               <th>{t("wt.folder")}</th>
+              {repos.length > 1 && <th>{t("proj.project")}</th>}
               <th className="n">{t("wt.idle")}</th>
               <th className="n">{t("wt.size")}</th>
               <th>{t("wt.merged")}</th>
@@ -286,6 +291,7 @@ function Trees({ p, again }: { p: GitProject; again: () => void }) {
                   <code>{x.path}</code>
                   <div className="dim">⎇ {x.branch ?? t("wt.detached", { head: x.head })}</div>
                 </td>
+                {repos.length > 1 && <td className="dim">{x.project}</td>}
                 <td className="n">
                   {x.used ? new Date(x.used).toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—"}
                   {x.used > 0 && <div className="dim">{ago(x.used)}</div>}
@@ -303,7 +309,7 @@ function Trees({ p, again }: { p: GitProject; again: () => void }) {
                     </button>
                   )}{" "}
                   {x.state !== "gone" && (
-                    <button className="dproj-btn" title={x.state === "lock" ? t("wt.unlockHint") : t("wt.lockHint")} onClick={() => (send({ t: "worktree_lock", repo, path: x.path, on: x.state !== "lock" }), again())}>
+                    <button className="dproj-btn" title={x.state === "lock" ? t("wt.unlockHint") : t("wt.lockHint")} onClick={() => (send({ t: "worktree_lock", repo: x.repo, path: x.path, on: x.state !== "lock" }), again())}>
                       {x.state === "lock" ? t("wt.unlock") : "🔒"}
                     </button>
                   )}
