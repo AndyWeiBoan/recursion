@@ -382,7 +382,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                           </div>
                           </>)}
                           <div className="wf-row">
-                            {tr("wf.outputs")}
+                            {tr(t.script ? "wf.outputsScript" : "wf.outputs")}
                             <Outputs value={(t.outputs ?? []).filter((o) => o !== t.file)} onChange={(v) => set(si, ti, { outputs: v.length ? v : undefined })} />
                           </div>
                           <label>
