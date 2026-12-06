@@ -2772,6 +2772,49 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .tk-cost { color: var(--dim-2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .wf-back { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--fg-2); }
 .wf-backmark { color: var(--warn) !important; }
+.tc-process > summary { cursor: pointer; }
+.tc-proc { margin: 6px 0; padding-left: 8px; border-left: 2px solid var(--line); font-size: 12.5px; }
+.tc-proc-tool { color: var(--fg-2); }
+.tc-proc-tool.err { border-left-color: var(--err); }
+.tc-script { margin: 4px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); font-size: 12.5px; white-space: pre-wrap; overflow-x: auto; }
+.tc-result-bad { border-color: var(--err) !important; background: color-mix(in srgb, var(--err) 10%, transparent) !important; }
+.tc-endedhere { margin: 6px 0 0; color: var(--err); font-size: 12.5px; }
+.tk-waitrow { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
+.tk-stuck { align-items: center; margin: 4px 0 8px; }
+.tk-stuck .tk-reassign { display: inline-flex; }
+.tk-waitrow .tk-waitbtn { white-space: nowrap; flex: none; }
+.tk-waitrow .tk-gate { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+/* A run's variables and how a branch ended it: plain, not a warning. */
+.tk-vars { margin: 4px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; white-space: pre-wrap; }
+.tk-vars.ok { color: var(--ok); }
+.tk-vars.err { color: var(--err); }
+/* A step's branches: where its run goes when something holds; a script's command and its variable. */
+.wf-branches { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--fg-2); }
+/* A step's detail in the order it is thought through: what, what it hands over, when it passes,
+   where it goes; the rest folded away. */
+.wf-sec { margin: 10px 0 2px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12.5px; font-weight: 600; color: var(--fg); display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.wf-sec:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.wf-sec .dim { font-weight: 400; font-size: 12px; }
+.wf-adv { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.wf-adv > summary { cursor: pointer; font-size: 12.5px; color: var(--dim); padding: 2px 4px; }
+.wf-adv[open] > summary { margin-bottom: 4px; }
+/* Each branch its own box: when it wraps, what wraps stays inside it. */
+.wf-br { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; }
+.wf-br-max { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--dim); }
+.wf-br-x { margin-left: auto; }
+.wf-br input { width: 9em; min-width: 0; }
+.wf-br-rule textarea { flex: 1 1 14em; min-width: 0; }
+.wf-br-def { font-size: 12px; }
+.wf-script { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--fg-2); }
+.wf-script textarea { width: 100%; }
+.wf-var { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wf-var input { width: 9em; }
+/* Asked before a run by hand: the variables its steps use. */
+.wf-vars { background: var(--menu); border: 1px solid var(--line-strong); border-radius: 12px; padding: 16px; width: min(420px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3); }
+.wf-vars h3 { margin: 0; font-size: 14px; }
+.wf-vars label { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; }
+.wf-vars p { margin: 0; font-size: 12px; }
+.wf-vars footer { display: flex; justify-content: flex-end; gap: 8px; }
 .tk-backs { margin-left: 6px; vertical-align: 1px; }
 /* A task's earlier rounds (its run was sent back), newest first. */
 .tc-rounds { display: flex; flex-direction: column; gap: 8px; }

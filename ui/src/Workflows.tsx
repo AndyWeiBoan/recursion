@@ -3,13 +3,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { onMessage, send, useWorkspace } from "./client";
+import { ask } from "./ask";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
-import type { Member } from "./types";
+import type { Branch, Cond, Goto, Member } from "./types";
 import { openTasks } from "./TasksPage";
-import { useKnowledge } from "./knowledge";
+import { useKnowledge } from "./knowledgeStore";
 import { useDismiss } from "./dismiss";
-import { openWorkflow, useEditing, useRoles, useWorkflows, type Check, type Place, type Role, type Spec, type Workflow } from "./workflows";
+import { openWorkflow, useEditing, useRoles, useWorkflows, varsWanted, type Check, type Place, type Role, type Spec, type Workflow } from "./workflowStore";
 
 /** On a task (a card): run a workflow for it; the card shows the run while it goes. */
 export function CardRun({ panel, list, item }: { panel: string; list: string; item: string }) {
@@ -35,7 +36,7 @@ export function CardRun({ panel, list, item }: { panel: string; list: string; it
       {open && (
         <span className="wf-menu">
           {ready.map((w) => (
-            <button key={w.id} onClick={() => (send({ t: "workflow_run", panel, id: w.id, card: { list, item } }), setOpen(false))}>
+            <button key={w.id} onClick={() => (runWorkflow(panel, w, { list, item }), setOpen(false))}>
               {w.name}
             </button>
           ))}
@@ -51,7 +52,63 @@ const blank = (): Spec => ({ text: "", assign: "anyone", rel: "any" });
  *  human's save is a version; an agent's draft is published from here. */
 export function WorkflowEditorLayer() {
   const e = useEditing();
-  return e ? <WorkflowForm key={`${e.panel}/${e.id ?? "new"}`} panel={e.panel} id={e.id} seed={e.seed} places={e.places} onClose={() => openWorkflow(null)} /> : null;
+  return (
+    <>
+      {e && <WorkflowForm key={`${e.panel}/${e.id ?? "new"}`} panel={e.panel} id={e.id} seed={e.seed} places={e.places} onClose={() => openWorkflow(null)} />}
+      <RunVarsLayer />
+    </>
+  );
+}
+
+/** Runs a workflow in a chat. Its steps use variables nothing in it sets: asked for first. */
+type Asking = { panel: string; w: Workflow; card?: { list: string; item: string }; names: string[] };
+let asking: Asking | null = null;
+const askSubs = new Set<() => void>();
+export function runWorkflow(panel: string, w: Workflow, card?: { list: string; item: string }) {
+  const names = varsWanted(w.steps);
+  if (!names.length) return send({ t: "workflow_run", panel, id: w.id, card });
+  asking = { panel, w, card, names };
+  askSubs.forEach((f) => f());
+}
+
+function RunVarsLayer() {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const f = () => tick((n) => n + 1);
+    askSubs.add(f);
+    return () => void askSubs.delete(f);
+  }, []);
+  const a = asking;
+  const [vals, setVals] = useState<Record<string, string>>({});
+  useEffect(() => setVals({}), [a]);
+  if (!a) return null;
+  const close = () => ((asking = null), tick((n) => n + 1));
+  const go = () => {
+    const vars = Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+    send({ t: "workflow_run", panel: a.panel, id: a.w.id, card: a.card, vars });
+    close();
+  };
+  return createPortal(
+    <div className="wf-ov" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="wf-vars" role="dialog" aria-label={tr("wf.vars.title", { name: a.w.name })} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <h3>{tr("wf.vars.title", { name: a.w.name })}</h3>
+        {a.names.map((n, i) => (
+          <label key={n}>
+            <span className="mono">{n}</span>
+            <input className="in" autoFocus={i === 0} value={vals[n] ?? ""} onChange={(e) => setVals({ ...vals, [n]: e.target.value })} onKeyDown={(e) => e.key === "Enter" && go()} />
+          </label>
+        ))}
+        <p className="dim">{tr("wf.vars.hint")}</p>
+        <footer>
+          <button onClick={close}>{tr("common.cancel")}</button>
+          <button className="primary" onClick={go}>
+            <Icon name="play" size={12} /> {tr("wf.run")}
+          </button>
+        </footer>
+      </div>
+    </div>,
+    document.body,
+  );
 }
 
 /** Writing a workflow: its name, what it is for, its steps (who does each, how each is checked).
@@ -70,17 +127,21 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
   const [place, setPlace] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState("");
-  // The workflow arrived after the editor opened (asked for just now).
-  const [loaded, setLoaded] = useState(!id || !!w);
+  // What it was opened on: the workflow may arrive after the editor opened, or the list it came
+  // from was behind (saved elsewhere since). A newer one is taken in unless it was written on.
+  const stamp = (x?: Workflow) => (x ? `${x.version}/${x.draft?.at ?? 0}/${x.updated}` : "");
+  const was = useRef({ stamp: stamp(w), json: JSON.stringify({ name: source.name, note: source.note, steps: source.steps }) });
   useEffect(() => {
-    if (loaded || !w) return;
+    if (!w || stamp(w) === was.current.stamp) return;
     const s = w.draft ?? w;
+    const edited = was.current.stamp !== "" && JSON.stringify({ name, note, steps }) !== was.current.json;
+    was.current = { stamp: stamp(w), json: edited ? was.current.json : JSON.stringify({ name: s.name, note: s.note, steps: s.steps }) };
+    if (edited) return;
     setName(s.name);
     setNote(s.note);
     setSteps(JSON.parse(JSON.stringify(s.steps)));
     setTimeout_(w.timeout_m ?? 0);
-    setLoaded(true);
-  }, [w, loaded]);
+  }, [w]);
   useEffect(() => {
     if (inline) return;
     const onKey = (k: KeyboardEvent) => k.key === "Escape" && onClose();
@@ -93,9 +154,9 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
   const roles = given ?? projectRoles;
   const set = (si: number, ti: number, patch: Partial<Spec>) => setSteps((s) => s.map((st, a) => (a !== si ? st : st.map((t, b) => (b !== ti ? t : { ...t, ...patch })))));
   // Written on since it opened: leaving for a role's settings asks first.
-  const dirty = name !== source.name || note !== source.note || JSON.stringify(steps) !== JSON.stringify(source.steps);
+  const dirty = JSON.stringify({ name, note, steps }) !== was.current.json;
   const filled = steps.map((s) => s.filter((t) => t.text.trim())).filter((s) => s.length);
-  const cmds = filled.flat().flatMap((t) => (t.checks ?? []).filter((c): c is Extract<Check, { kind: "cmd" }> => c.kind === "cmd").map((c) => c.cmd));
+  const cmds = filled.flat().flatMap((t) => [...(t.checks ?? []).filter((c): c is Extract<Check, { kind: "cmd" }> => c.kind === "cmd").map((c) => c.cmd), ...(t.script?.kind === "cmd" ? [t.script.cmd] : [])]);
   const save = () => {
     if (!name.trim()) return setErr(tr("wf.err.noName"));
     if (!filled.length) return setErr(tr("wf.err.empty"));
@@ -130,8 +191,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
             {s.map((t, k) => (
               <div key={k} className={`wf-node${t.detach ? " dash" : ""}${t.gate ? " gate" : ""}`}>
                 {t.gate && <Icon name="lock" size={10} />} {t.text.replace("{卡片}", "").trim() || "…"}
-                <small>{who(t, members, roles)}</small>
-                {t.back_to !== undefined && <small className="wf-backmark">↩ {tr("wf.backMark", { n: t.back_to + 1, max: t.back_max ?? 3 })}</small>}
+                <small>{t.script ? tr("wf.script") : who(t, members, roles)}</small>
+                {(t.branches ?? []).map((b, k) => (
+                  <small key={k} className="wf-backmark">{branchMark(b)}</small>
+                ))}
               </div>
             ))}
           </div>
@@ -177,10 +240,16 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                     <div key={ti} className={`wf-task${isOpen ? " open" : ""}`}>
                       <div className="wf-taskline">
                         <input value={t.text} placeholder={tr("wf.taskPh")} onChange={(e) => set(si, ti, { text: e.target.value })} />
-                        <WhoPicker value={whoValue(t)} onPick={(v) => set(si, ti, { assign: whoAssign(v) })} members={members} roles={roles} />
+                        <WhoPicker
+                          value={t.script ? "s:" : whoValue(t)}
+                          onPick={(v) => set(si, ti, v === "s:" ? { script: t.script ?? { kind: "cmd", cmd: "" }, assign: "anyone", rel: "any", branches: (t.branches ?? []).filter((b) => b.when.kind !== "outcome" && b.when.kind !== "rule") } : { script: undefined, var: undefined, file: undefined, assign: whoAssign(v), branches: (t.branches ?? []).filter((b) => b.when.kind !== "empty" && b.when.kind !== "contains") })}
+                          members={members}
+                          roles={roles}
+                          script
+                        />
                         {/* A role's step: its role's settings a click away (Home › 任務 › 角色). */}
                         {typeof t.assign === "object" && "role" in t.assign && roles.some((r) => r.id === (t.assign as { role: string }).role) && (
-                          <button className="wf-gate" onClick={() => (!dirty || confirm(tr("wf.leaveUnsaved"))) && (onClose(), openTasks({ role: (t.assign as { role: string }).role }))} title={tr("wf.roleSettings")} aria-label={tr("wf.roleSettings")}>
+                          <button className="wf-gate" onClick={() => void (dirty ? ask(tr("wf.leaveUnsaved")) : Promise.resolve(true)).then((ok) => ok && (onClose(), openTasks({ role: (t.assign as { role: string }).role })))} title={tr("wf.roleSettings")} aria-label={tr("wf.roleSettings")}>
                             <Icon name="settings" size={12} />
                           </button>
                         )}
@@ -196,45 +265,80 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                       </div>
                       {isOpen && (
                         <div className="wf-detail">
-                          {si > 0 && (
-                            <div className="wf-row">
-                              {tr("auto.rel")}
-                              <span className="wf-seg">
-                                {(["any", "same", "other"] as const).map((r) => (
-                                  <button key={r} className={(t.rel ?? "any") === r ? "on" : ""} onClick={() => set(si, ti, { rel: r })}>
-                                    {tr(`auto.rel.${r}`)}
-                                  </button>
-                                ))}
-                              </span>
-                            </div>
+                          <div className="wf-sec">① {tr("wf.sec.do")}</div>
+                          {t.script ? (
+                            <>
+                              <div className="wf-row">
+                                {tr("wf.script")}
+                                <span className="wf-script">
+                                  <span className="wf-seg">
+                                    {(["cmd", "star"] as const).map((k) => (
+                                      <button key={k} className={t.script!.kind === k ? "on" : ""} onClick={() => t.script!.kind !== k && set(si, ti, { script: k === "cmd" ? { kind: "cmd", cmd: "" } : { kind: "star", code: "" } })}>
+                                        {tr(k === "cmd" ? "wf.scriptCmd" : "wf.scriptStar")}
+                                      </button>
+                                    ))}
+                                  </span>
+                                  <textarea
+                                    className="mono"
+                                    rows={4}
+                                    spellCheck={false}
+                                    value={t.script.kind === "cmd" ? t.script.cmd : t.script.code}
+                                    placeholder={tr(t.script.kind === "cmd" ? "wf.scriptPh" : "wf.starPh")}
+                                    onChange={(e) => set(si, ti, { script: t.script!.kind === "cmd" ? { kind: "cmd", cmd: e.target.value } : { kind: "star", code: e.target.value } })}
+                                  />
+                                  <span>
+                                    {t.script.kind === "cmd" ? <TryCheck panel={panel} cmd={t.script.cmd} /> : <TryRule panel={panel} code={t.script.code} workflow={id} script />}
+                                    <span className="dim"> {tr(t.script.kind === "cmd" ? "wf.scriptHint" : "wf.starHint")}</span>
+                                  </span>
+                                </span>
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                          <label>
+                            {tr("task.part.goal")}
+                            <textarea rows={2} value={t.goal ?? ""} onChange={(e) => set(si, ti, { goal: e.target.value })} />
+                          </label>
+                          <label>
+                            {tr("task.part.note")}
+                            <textarea rows={2} value={t.how ?? ""} onChange={(e) => set(si, ti, { how: e.target.value })} />
+                          </label>
+                          <label>
+                            {tr("task.part.refs")}
+                            <textarea rows={2} value={t.refs ?? ""} onChange={(e) => set(si, ti, { refs: e.target.value })} placeholder={tr("wf.refsPh")} />
+                          </label>
+                          <div className="wf-row">
+                            Knowledge
+                            <KnowledgePick value={t.knowledge ?? []} onChange={(v) => set(si, ti, { knowledge: v.length ? v : undefined })} />
+                          </div>
+                            </>
                           )}
-                          {si > 0 && (
-                            <div className="wf-row">
-                              {tr("wf.back")}
-                              <span className="wf-back">
-                                <label className="wf-inline">
-                                  <input type="checkbox" checked={t.back_to !== undefined} onChange={(e) => set(si, ti, { back_to: e.target.checked ? 0 : undefined, back_max: undefined })} />
-                                  {tr("wf.backTo")}
-                                </label>
-                                {t.back_to !== undefined && (
-                                  <>
-                                    <select value={t.back_to} onChange={(e) => set(si, ti, { back_to: Number(e.target.value) })}>
-                                      {Array.from({ length: si }, (_, k) => (
-                                        <option key={k} value={k}>{tr("wf.stepN", { n: k + 1 })}</option>
-                                      ))}
-                                    </select>
-                                    {tr("wf.backMax")}
-                                    <select value={t.back_max ?? 3} onChange={(e) => set(si, ti, { back_max: Number(e.target.value) === 3 ? undefined : Number(e.target.value) })}>
-                                      {[1, 2, 3, 5, 10].map((n) => (
-                                        <option key={n} value={n}>{n}</option>
-                                      ))}
-                                    </select>
-                                    {tr("wf.backTimes")}
-                                  </>
-                                )}
-                              </span>
-                            </div>
+                          <div className="wf-sec">② {tr("wf.sec.give")}</div>
+                          {t.script && (
+                            <>
+                              <div className="wf-row">
+                                {tr("wf.var")}
+                                <span className="wf-var">
+                                  <input className="mono" value={t.var ?? ""} placeholder={tr("wf.varPh")} onChange={(e) => set(si, ti, { var: e.target.value.replace(/[^A-Za-z0-9_-]/g, "") || undefined })} />
+                                  <span className="dim">{t.var ? tr("wf.varHint", { name: `{${t.var}}` }) : tr("wf.varNone")}</span>
+                                </span>
+                              </div>
+                              <div className="wf-row">
+                                {tr("wf.file")}
+                                <span className="wf-var">
+                                  <input className="mono" value={t.file ?? ""} placeholder={tr("wf.filePh")} onChange={(e) => set(si, ti, { file: e.target.value.trim() || undefined })} />
+                                  <span className="dim">{t.file ? tr("wf.fileHint") : tr("wf.fileNone")}</span>
+                                </span>
+                              </div>
+                            </>
                           )}
+                          <div className="wf-row">
+                            {tr(t.script ? "wf.outputsScript" : "wf.outputs")}
+                            <Outputs value={(t.outputs ?? []).filter((o) => o !== t.file)} onChange={(v) => set(si, ti, { outputs: v.length ? v : undefined })} />
+                          </div>
+                          {!t.script && (
+                            <>
+                              <div className="wf-sec">③ {tr("wf.sec.pass")} <span className="dim">{tr("wf.sec.passHint")}</span></div>
                           <div className="wf-row">
                             {tr("wf.checks")}
                             <span className="wf-checks">
@@ -276,30 +380,41 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                               </span>
                             </span>
                           </div>
-                          <label>
-                            {tr("task.part.goal")}
-                            <textarea rows={2} value={t.goal ?? ""} onChange={(e) => set(si, ti, { goal: e.target.value })} />
-                          </label>
-                          <label>
-                            {tr("task.part.note")}
-                            <textarea rows={2} value={t.how ?? ""} onChange={(e) => set(si, ti, { how: e.target.value })} />
-                          </label>
-                          <label>
-                            {tr("task.part.refs")}
-                            <textarea rows={2} value={t.refs ?? ""} onChange={(e) => set(si, ti, { refs: e.target.value })} placeholder={tr("wf.refsPh")} />
-                          </label>
+                            </>
+                          )}
+                          <div className="wf-sec">{t.script ? "③" : "④"} {tr("wf.sec.then")} <span className="dim">{tr("wf.sec.thenHint")}</span></div>
                           <div className="wf-row">
-                            Knowledge
-                            <KnowledgePick value={t.knowledge ?? []} onChange={(v) => set(si, ti, { knowledge: v.length ? v : undefined })} />
+                            {tr("wf.branches")}
+                            <BranchKind value={t.branches ?? []} onChange={(b) => set(si, ti, { branches: b.length ? b : undefined })} script={!!t.script} here={si} count={steps.length} />
                           </div>
-                          <div className="wf-row">
-                            {tr("wf.outputs")}
-                            <Outputs value={t.outputs ?? []} onChange={(v) => set(si, ti, { outputs: v.length ? v : undefined })} />
-                          </div>
+                          <details className="wf-adv">
+                            <summary>{tr("wf.sec.more")}</summary>
+                          {si > 0 && !t.script && (
+                            <div className="wf-row">
+                              {tr("auto.rel")}
+                              <span className="wf-var">
+                                <span className="wf-seg">
+                                  {(["any", "same", "other"] as const).map((r) => (
+                                    <button key={r} className={(t.rel ?? "any") === r ? "on" : ""} onClick={() => set(si, ti, { rel: r, rel_to: r === "any" ? undefined : t.rel_to })}>
+                                      {tr(`auto.rel.${r}`)}
+                                    </button>
+                                  ))}
+                                </span>
+                                {/* Which step it is tied to: the one before, or any earlier one. */}
+                                {(t.rel ?? "any") !== "any" && si > 1 && (
+                                  <select value={t.rel_to ?? si - 1} onChange={(e) => set(si, ti, { rel_to: Number(e.target.value) === si - 1 ? undefined : Number(e.target.value) })}>
+                                    {Array.from({ length: si }, (_, n) => (
+                                      <option key={n} value={n}>{tr(t.rel === "same" ? "wf.relSameAs" : "wf.relNotOf", { n: n + 1 })}</option>
+                                    ))}
+                                  </select>
+                                )}
+                              </span>
+                            </div>
+                          )}
                           <label>
                             {tr("wf.stepTimeout")}
                             <select value={t.timeout_m ?? 0} onChange={(e) => set(si, ti, { timeout_m: Number(e.target.value) || undefined })}>
-                              <option value={0}>{timeout ? tr("wf.timeoutSame", { t: minutes(timeout) }) : tr("wf.timeoutNone")}</option>
+                              <option value={0}>{t.script ? tr("wf.scriptTimeout") : timeout ? tr("wf.timeoutSame", { t: minutes(timeout) }) : tr("wf.timeoutNone")}</option>
                               {LIMITS.map((m) => (
                                 <option key={m} value={m}>{minutes(m)}</option>
                               ))}
@@ -308,6 +423,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                           <label className="wf-inline">
                             <input type="checkbox" checked={!!t.detach} onChange={(e) => set(si, ti, { detach: e.target.checked })} /> {tr("wf.detach")}
                           </label>
+                          </details>
                         </div>
                       )}
                     </div>
@@ -419,7 +535,7 @@ function FitBox({ children }: { children: React.ReactNode }) {
 
 /** ▶ beside a rule: runs it now on the workflow's latest run (its folder, its last result), or on
  *  nothing when it hasn't run, to show it parses and comes out as meant. */
-function TryRule({ panel, code, workflow }: { panel: string; code: string; workflow?: string }) {
+function TryRule({ panel, code, workflow, script }: { panel: string; code: string; workflow?: string; script?: boolean }) {
   const [res, setRes] = useState<{ ok: boolean; out: string; onRun: boolean } | "running" | null>(null);
   useEffect(() => setRes(null), [code]);
   useEffect(() => {
@@ -428,7 +544,7 @@ function TryRule({ panel, code, workflow }: { panel: string; code: string; workf
   }, [res, panel, code]);
   return (
     <>
-      <button className="link-btn" disabled={!code.trim() || res === "running"} onClick={() => (setRes("running"), send({ t: "rule_try", panel, code, workflow }))} title={tr("wf.ruleTryHint")}>
+      <button className="link-btn" disabled={!code.trim() || res === "running"} onClick={() => (setRes("running"), send({ t: "rule_try", panel, code, workflow, script }))} title={tr("wf.ruleTryHint")}>
         {res === "running" ? "…" : `▶ ${tr("wf.try")}`}
       </button>
       {res && res !== "running" && (
@@ -537,18 +653,20 @@ function KnowledgePick({ value, onChange }: { value: string[]; onChange: (v: str
  *  on top, members, then roles by where they are (shared ones first), each with its duty. */
 /** Who does a step: anyone, a member or a role, found by typing. `children` is the button's face
  *  instead of who it is now (a run's 改派). */
-export function WhoPicker({ value, onPick, members, roles, children, title }: { value: string; onPick: (v: string) => void; members: Member[]; roles: Role[]; children?: React.ReactNode; title?: string }) {
+/** `script`: a workflow's step may also be a script, done by Recursion itself (value "s:"). */
+export function WhoPicker({ value, onPick, members, roles, children, title, script }: { value: string; onPick: (v: string) => void; members: Member[]; roles: Role[]; children?: React.ReactNode; title?: string; script?: boolean }) {
   const btn = useRef<HTMLButtonElement>(null);
   const [at, setAt] = useState<{ left: number; top: number; up: boolean } | null>(null);
   const [q, setQ] = useState("");
   const [hi, setHi] = useState(0);
   const role = value.startsWith("r:") ? roles.find((r) => r.id === value.slice(2)) : undefined;
-  const label = !value ? tr("auto.anyone") : value.startsWith("m:") ? `@${members.find((m) => m.id === value.slice(2))?.alias ?? "?"}` : role ? tr("role.as", { name: role.name }) : tr("role.gone");
+  const label = !value ? tr("auto.anyone") : value === "s:" ? tr("wf.script") : value.startsWith("m:") ? `@${members.find((m) => m.id === value.slice(2))?.alias ?? "?"}` : role ? tr("role.as", { name: role.name }) : tr("role.gone");
   const words = q.trim().toLowerCase();
   const hit = (...xs: (string | undefined)[]) => !words || xs.some((x) => x?.toLowerCase().includes(words));
   type Opt = { v: string; text: string; sub?: string; head?: string };
   const opts: Opt[] = [];
   if (hit(tr("auto.anyone"))) opts.push({ v: "", text: tr("auto.anyone") });
+  if (script && hit(tr("wf.script"))) opts.push({ v: "s:", text: tr("wf.script"), sub: tr("wf.scriptSub") });
   members.filter((m) => hit(m.alias)).forEach((m, i) => opts.push({ v: "m:" + m.id, text: "@" + m.alias, head: i === 0 ? tr("role.members") : undefined }));
   const places = [...new Set(roles.map((r) => r.where ?? ""))].sort((a, b) => (a ? 1 : 0) - (b ? 1 : 0) || a.localeCompare(b));
   for (const p of places)
@@ -628,4 +746,198 @@ export function whoWords(t: Spec, members: Member[], roles: Role[]) {
 function who(t: Spec, members: Member[], roles: Role[]) {
   const base = whoWords(t, members, roles);
   return t.rel === "other" ? `${base} · ${tr("auto.rel.other")}` : t.rel === "same" ? `${base} · ${tr("auto.rel.same")}` : base;
+}
+
+/** A branch on the graph, short: "空的 → ✓". */
+function branchMark(b: Branch) {
+  return `↪ ${condWords(b.when)} → ${gotoWords(b.to)}`;
+}
+
+function condWords(c: Cond) {
+  return c.kind === "outcome" ? `「${c.name || "…"}」` : c.kind === "contains" ? tr("wf.br.containsShort", { text: c.text || "…" }) : c.kind === "rule" ? tr("wf.br.ruleShort") : tr(`wf.br.when.${c.kind}`);
+}
+
+function gotoWords(g: Goto) {
+  return g.kind === "step" ? tr("wf.stepN", { n: g.n + 1 }) : tr(`wf.br.to.${g.kind}`);
+}
+
+/** Where a step's run goes when something holds, the first that does; else "其他" (if set), else on
+ *  to the next step (a failure waits for the human). An agent's step is judged one way: by its
+ *  agent (it picks an outcome) or by rules (Starlark on what it made), not both. A script's success
+ *  comes first: what it printed is looked at only once it succeeded. Going back has a most-times. */
+function Branches({ value, onChange, script, here, count }: { value: Branch[]; onChange: (v: Branch[]) => void; script: boolean; here: number; count: number }) {
+  const [mode, setMode] = useState<"agent" | "rule">(() => (value.some((b) => b.when.kind === "rule") ? "rule" : "agent"));
+  const judged: Cond["kind"] = script ? "empty" : mode === "rule" ? "rule" : "outcome";
+  const conds: Cond["kind"][] = script ? ["empty", "contains", "failed", "else"] : [judged, "failed", "else"];
+  const blankCond = (k: Cond["kind"]): Cond => (k === "outcome" ? { kind: "outcome", name: "" } : k === "contains" ? { kind: "contains", text: "" } : k === "rule" ? { kind: "rule", code: "" } : ({ kind: k } as Cond));
+  const put = (k: number, b: Partial<Branch>) => onChange(value.map((x, i) => (i === k ? { ...x, ...b } : x)));
+  const goto = (v: string): Goto => (v.startsWith("s") ? { kind: "step", n: Number(v.slice(1)) } : { kind: v as "done" | "fail" | "wait" });
+  const gotoValue = (g: Goto) => (g.kind === "step" ? `s${g.n}` : g.kind);
+  const add = () => onChange([...value, { when: blankCond(judged), to: { kind: "done" } }]);
+  // Switching how it is judged drops the other way's branches (they can't both decide).
+  const switchMode = async (m: "agent" | "rule") => {
+    if (m === mode) return;
+    const other = m === "rule" ? "outcome" : "rule";
+    if (value.some((b) => b.when.kind === other) && !(await ask(tr("wf.br.modeAsk")))) return;
+    setMode(m);
+    onChange(value.filter((b) => b.when.kind !== other));
+  };
+  return (
+    <span className="wf-branches">
+      {!script && (
+        <span className="wf-seg">
+          {(["agent", "rule"] as const).map((m) => (
+            <button key={m} className={mode === m ? "on" : ""} onClick={() => switchMode(m)} title={tr(`wf.br.mode.${m}Hint`)}>
+              {tr(`wf.br.mode.${m}`)}
+            </button>
+          ))}
+        </span>
+      )}
+      <span className="dim wf-br-def">{tr(script ? "wf.br.defaultScript" : "wf.br.defaultAgent")}</span>
+      {value.map((b, k) => {
+        const back = b.to.kind === "step" && b.to.n <= here;
+        return (
+          <span key={k} className={`wf-br${b.when.kind === "rule" ? " wf-br-rule" : ""}`}>
+            <select value={b.when.kind} onChange={(e) => put(k, { when: blankCond(e.target.value as Cond["kind"]) })}>
+              {conds.map((c) => (
+                <option key={c} value={c}>{tr(`wf.br.when.${c}`)}</option>
+              ))}
+            </select>
+            {b.when.kind === "outcome" && <input value={b.when.name} placeholder={tr("wf.br.outcomePh")} onChange={(e) => put(k, { when: { kind: "outcome", name: e.target.value } })} />}
+            {b.when.kind === "contains" && <input className="mono" value={b.when.text} placeholder={tr("wf.br.containsPh")} onChange={(e) => put(k, { when: { kind: "contains", text: e.target.value } })} />}
+            {b.when.kind === "rule" && <textarea className="mono" rows={2} spellCheck={false} value={b.when.code} placeholder={tr("wf.br.rulePh")} onChange={(e) => put(k, { when: { kind: "rule", code: e.target.value } })} />}
+            →
+            <select value={gotoValue(b.to)} onChange={(e) => put(k, { to: goto(e.target.value), max: undefined })}>
+              {Array.from({ length: count }, (_, n) => (
+                <option key={n} value={`s${n}`}>{tr("wf.stepN", { n: n + 1 })}</option>
+              ))}
+              <option value="done">{tr("wf.br.to.done")}</option>
+              <option value="fail">{tr("wf.br.to.fail")}</option>
+              <option value="wait">{tr("wf.br.to.wait")}</option>
+            </select>
+            {back && (
+              <span className="wf-br-max" title={tr("wf.br.maxHint")}>
+                {tr("wf.br.max")}
+                <select value={b.max ?? 3} onChange={(e) => put(k, { max: Number(e.target.value) === 3 ? undefined : Number(e.target.value) })}>
+                  {[1, 2, 3, 5, 10].map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+                {tr("wf.br.times")}
+              </span>
+            )}
+            <button className="link-btn wf-br-x" onClick={() => onChange(value.filter((_, i) => i !== k))} aria-label={tr("common.delete")}>
+              <Icon name="close" size={11} />
+            </button>
+          </span>
+        );
+      })}
+      <span>
+        <button className="link-btn" onClick={add}>＋ {tr("wf.br.add")}</button>
+        {!script && <span className="dim"> {tr(mode === "rule" ? "wf.br.ruleHint" : "wf.br.outcomeHint")}</span>}
+      </span>
+    </span>
+  );
+}
+
+/** Where a branch goes, picked: a step, the end (done or failed), or the human. */
+function GotoPick({ value, onChange, count }: { value: Goto; onChange: (g: Goto) => void; count: number }) {
+  return (
+    <select value={value.kind === "step" ? `s${value.n}` : value.kind} onChange={(e) => onChange(e.target.value.startsWith("s") ? { kind: "step", n: Number(e.target.value.slice(1)) } : { kind: e.target.value as "done" | "fail" | "wait" })}>
+      {Array.from({ length: count }, (_, n) => (
+        <option key={n} value={`s${n}`}>{tr("wf.stepN", { n: n + 1 })}</option>
+      ))}
+      <option value="done">{tr("wf.br.to.done")}</option>
+      <option value="fail">{tr("wf.br.to.fail")}</option>
+      <option value="wait">{tr("wf.br.to.wait")}</option>
+    </select>
+  );
+}
+
+type Kind = "next" | "review" | "cond" | "quiet" | "custom";
+
+/** What a step's branches are, read back: one of the usual shapes, or written by hand. */
+function kindOf(b: Branch[], script: boolean, here: number): Kind {
+  if (!b.length) return "next";
+  const [x, y] = b;
+  if (!script && b.length === 1 && x.when.kind === "outcome" && x.to.kind === "step" && x.to.n <= here) return "review";
+  if (!script && b.length === 2 && x.when.kind === "rule" && y.when.kind === "else") return "cond";
+  if (script && b.length === 2 && x.when.kind === "contains" && y.when.kind === "else") return "cond";
+  if (script && b.length === 1 && x.when.kind === "empty" && x.to.kind === "done") return "quiet";
+  return "custom";
+}
+
+/** Where a step goes once it is through, by kind: on to the next (most steps), a review that can
+ *  send it back, a condition (a rule, or what a script printed) with an otherwise, a script that
+ *  ends the run when it finds nothing; or branches written by hand. */
+function BranchKind({ value, onChange, script, here, count }: { value: Branch[]; onChange: (v: Branch[]) => void; script: boolean; here: number; count: number }) {
+  const [custom, setCustom] = useState(false);
+  const found = kindOf(value, script, here);
+  const kind: Kind = custom ? "custom" : found;
+  const kinds: Kind[] = script ? ["next", "quiet", "cond", "custom"] : ["next", ...(here > 0 ? (["review"] as Kind[]) : []), "cond", "custom"];
+  const pick = async (k: Kind) => {
+    if (k === "custom" || k === kind) return setCustom(k === "custom");
+    if (value.length && found === "custom" && !(await ask(tr("wf.kind.replaceAsk")))) return;
+    setCustom(false);
+    if (k === "next") onChange([]);
+    if (k === "review") onChange([{ when: { kind: "outcome", name: tr("wf.backOutcome") }, to: { kind: "step", n: Math.max(0, here - 1) } }]);
+    if (k === "quiet") onChange([{ when: { kind: "empty" }, to: { kind: "done" } }]);
+    if (k === "cond") onChange([{ when: script ? { kind: "contains", text: "" } : { kind: "rule", code: "" }, to: { kind: "done" } }, { when: { kind: "else" }, to: { kind: "fail" } }]);
+  };
+  const put = (k: number, b: Partial<Branch>) => onChange(value.map((x, i) => (i === k ? { ...x, ...b } : x)));
+  return (
+    <span className="wf-branches">
+      <span className="wf-seg">
+        {kinds.map((k) => (
+          <button key={k} className={kind === k ? "on" : ""} onClick={() => pick(k)} title={tr(`wf.kind.${k}Hint`)}>
+            {tr(`wf.kind.${k}`)}
+          </button>
+        ))}
+      </span>
+      {kind === "next" && <span className="dim wf-br-def">{tr(script ? "wf.kind.nextScript" : "wf.kind.nextAgent")}</span>}
+      {kind === "quiet" && <span className="dim wf-br-def">{tr("wf.kind.quietSays")}</span>}
+      {kind === "review" && value[0].to.kind === "step" && (
+        <span className="wf-br">
+          {tr("wf.kind.reviewBack")}
+          <select value={value[0].to.n} onChange={(e) => put(0, { to: { kind: "step", n: Number(e.target.value) } })}>
+            {Array.from({ length: here + 1 }, (_, n) => (
+              <option key={n} value={n}>{tr("wf.stepN", { n: n + 1 })}</option>
+            ))}
+          </select>
+          <span className="wf-br-max">
+            {tr("wf.br.max")}
+            <select value={value[0].max ?? 3} onChange={(e) => put(0, { max: Number(e.target.value) === 3 ? undefined : Number(e.target.value) })}>
+              {[1, 2, 3, 5, 10].map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
+            </select>
+            {tr("wf.br.times")}
+          </span>
+          <span className="dim wf-br-def">{tr("wf.kind.reviewSays", { name: value[0].when.kind === "outcome" ? value[0].when.name : "" })}</span>
+        </span>
+      )}
+      {kind === "cond" && (
+        <>
+          <span className="wf-br wf-br-rule">
+            {script ? (
+              <>
+                {tr("wf.kind.condPrints")}
+                <input className="mono" value={value[0].when.kind === "contains" ? value[0].when.text : ""} placeholder={tr("wf.br.containsPh")} onChange={(e) => put(0, { when: { kind: "contains", text: e.target.value } })} />
+              </>
+            ) : (
+              <>
+                {tr("wf.kind.condRule")}
+                <textarea className="mono" rows={2} spellCheck={false} value={value[0].when.kind === "rule" ? value[0].when.code : ""} placeholder={tr("wf.br.rulePh")} onChange={(e) => put(0, { when: { kind: "rule", code: e.target.value } })} />
+              </>
+            )}
+            → <GotoPick value={value[0].to} onChange={(to) => put(0, { to, max: undefined })} count={count} />
+          </span>
+          <span className="wf-br">
+            {tr("wf.kind.condElse")} → <GotoPick value={value[1].to} onChange={(to) => put(1, { to, max: undefined })} count={count} />
+          </span>
+        </>
+      )}
+      {kind === "custom" && <Branches value={value} onChange={onChange} script={script} here={here} count={count} />}
+    </span>
+  );
 }

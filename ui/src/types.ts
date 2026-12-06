@@ -199,12 +199,12 @@ export type Cmd =
   | { t: "recap_index"; panel: string }
   | { t: "recap_messages"; panel: string; id: number }
   | { t: "knowledge_list" }
-  | { t: "knowledge_save"; item: import("./knowledge").KItem; secrets?: Record<string, string> }
+  | { t: "knowledge_save"; item: import("./knowledgeStore").KItem; secrets?: Record<string, string> }
   | { t: "knowledge_restore"; ids: string[] }
   | { t: "knowledge_purge"; ids: string[] }
   | { t: "knowledge_secret"; id: string; key: string }
-  | { t: "knowledge_rules"; rules: import("./knowledge").KRules }
-  | { t: "knowledge_decide"; panel: string; msg: string; approve: boolean; item?: import("./knowledge").KItem; secrets?: Record<string, string> }
+  | { t: "knowledge_rules"; rules: import("./knowledgeStore").KRules }
+  | { t: "knowledge_decide"; panel: string; msg: string; approve: boolean; item?: import("./knowledgeStore").KItem; secrets?: Record<string, string> }
   | { t: "knowledge_move"; ids: string[]; group: string }
   | { t: "knowledge_archive"; ids: string[]; archived: boolean }
   | { t: "knowledge_delete"; ids: string[] }
@@ -244,22 +244,24 @@ export type Cmd =
   | { t: "run_files"; panel: string; plan: string }
   | { t: "auto_limits"; limits: AutoLimits }
   | { t: "check_try"; panel: string; cmd: string }
-  | { t: "rule_try"; panel: string; code: string; workflow?: string }
+  | { t: "rule_try"; panel: string; code: string; workflow?: string; script?: boolean }
   | { t: "plan_check_allow"; panel: string; list: string; id: string }
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }
   | { t: "auto_off"; off: boolean }
-  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflows").Spec[][]; timeout_m?: number }
-  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflows").Spec[][]; timeout_m?: number } }
-  | { t: "trigger_set"; panel: string; id: string; trigger: import("./workflows").Trigger }
+  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number }
+  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number } }
+  | { t: "trigger_set"; panel: string; id: string; trigger: import("./workflowStore").Trigger }
   | { t: "trigger_delete"; panel: string; id: string; trigger: string }
   | { t: "trigger_run_now"; panel: string; id: string; trigger: string }
   | { t: "plan_gate"; panel: string; list: string; id: string; pass: boolean; note?: string }
-  | { t: "plan_task_assign"; panel: string; list: string; id: string; assign: import("./workflows").Assign }
+  | { t: "plan_task_assign"; panel: string; list: string; id: string; assign: import("./workflowStore").Assign }
   | { t: "workflow_discard"; panel: string; id: string }
   | { t: "workflow_delete"; panel: string; id: string }
   | { t: "workflow_pin"; panel: string; id: string; on: boolean }
-  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string } }
+  | { t: "plan_task_skip"; panel: string; list: string; id: string }
+  | { t: "plan_end"; panel: string; list: string }
+  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string }; vars?: Record<string, string> }
   | { t: "todo_move"; panel: string; list: string; id: string; index: number }
   | { t: "todo_place"; panel: string; list: string; id: string; step: number; into?: number }
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
@@ -401,7 +403,7 @@ export interface ReplyRef {
 /** What the human asked the agents to make of a message (the composer's menu). */
 export type Ask = "doc" | "todo" | "workflow";
 
-export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; usage?: TurnUsage } & (
+export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; usage?: TurnUsage; run?: { plan: string; task: string } } & (
   | { kind: "text"; text: string }
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }
@@ -414,7 +416,7 @@ export type Msg = { id: string; ts: number; from: string; seq: number; to?: stri
   | { kind: "doc"; doc: string; title: string; updated: boolean }
   | { kind: "poll"; poll: string }
   | { kind: "poll_closed"; poll: string }
-  | { kind: "knowledge"; change: import("./knowledge").KChange }
+  | { kind: "knowledge"; change: import("./knowledgeStore").KChange }
 );
 
 export interface Vote {
@@ -482,6 +484,8 @@ export interface Task {
   assign?: "anyone" | { member: string } | { role: string };
   /** Its tie to the step before: whoever did it, or someone else (absent: either). */
   rel?: "any" | "same" | "other";
+  /** The step (0 the first) `rel` is about; absent: the step before. */
+  rel_to?: number;
   attempts?: number;
   retries?: number;
   /** While waiting: what for. */
@@ -490,7 +494,23 @@ export interface Task {
   gate?: boolean;
   /** Minutes without a sign of life before its agent is reminded. */
   timeout_m?: number;
+  /** A run's step done by Recursion itself (no agent), what it prints kept as `var`. */
+  script?: Script;
+  var?: string;
+  file?: string;
+  /** Where the run goes from here when something holds; how often each went back so far. */
+  branches?: Branch[];
+  hits?: number[];
+  /** Not done: a branch went past it, or the run ended before it (why). */
+  skipped?: string;
 }
+
+/** A script step's: a command run in the project's folder, or Starlark. */
+export type Script = { kind: "cmd"; cmd: string } | { kind: "star"; code: string };
+/** A way out of a step: when `when` holds the run goes `to` (a step from 0, the end done or failed, or the human). */
+export type Cond = { kind: "failed" } | { kind: "empty" } | { kind: "contains"; text: string } | { kind: "outcome"; name: string } | { kind: "rule"; code: string } | { kind: "else" };
+export type Goto = { kind: "step"; n: number } | { kind: "done" } | { kind: "fail" } | { kind: "wait" };
+export type Branch = { when: Cond; to: Goto; max?: number };
 
 /** A todo list (one task at a time, in order) or a workflow (steps, alongside). */
 export type PlanKind = "todo" | "workflow";
@@ -507,6 +527,10 @@ export interface Plan {
   auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number; held?: boolean };
   /** A run of a workflow: which, which version, the card it is for. */
   from?: { workflow: string; version: number; card?: { list: string; item: string }; how?: string; dir?: string };
+  /** A run's variables (`{issue}` in its steps). */
+  vars?: Record<string, string>;
+  /** A branch ended the run before its last step: done or failed, why, at which step. */
+  ended?: { ok: boolean; why: string; at_step: string; at: number };
 }
 
 export interface Poll {

@@ -10,7 +10,7 @@ import { send, useWorkspace } from "./client";
 import { openTodoCard } from "./TodoCard";
 import { CardRun } from "./Workflows";
 import { ChatTasks, openTasks } from "./TasksPage";
-import { stepsOf } from "./workflows";
+import { stepsOf } from "./workflowStore";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
 import { t as tr } from "./i18n";
 import type { Member, PlanKind, Task, Plan } from "./types";
@@ -345,7 +345,7 @@ const hit = (text: string, query: string) => {
 export const finished = (l: Plan) => l.items.length > 0 && !l.auto && l.items.every((t) => through(t) || t.archived);
 
 /** How a run went: through, stopped at a failed task, or still going. */
-export const outcome = (l: Plan): "ok" | "failed" | "going" => (finished(l) ? "ok" : stopper(l.items) >= 0 ? "failed" : "going");
+export const outcome = (l: Plan): "ok" | "failed" | "going" => (finished(l) ? (l.ended && !l.ended.ok ? "failed" : "ok") : stopper(l.items) >= 0 ? "failed" : "going");
 
 /** How a workflow's runs went, in words: only what there is (3 through · 1 failed). */
 export function tally(runs: Plan[]) {
@@ -401,11 +401,15 @@ function Waiting({ panel, list, t }: { panel: string; list: Plan; t: Task }) {
     </span>
   );
 }
-export function StateMark({ t }: { t: Task }) {
+/** `endedRun`: the step a branch ended its run at, as failed: it shows failed, whatever it did. */
+export function StateMark({ t, endedRun }: { t: Task; endedRun?: boolean }) {
   const s = t.state === "failed" && t.ignored ? "ignored" : t.state;
+  // Skipped by a branch: looks let go, says skipped.
+  const shown = endedRun ? "failed" : t.state === "done" && t.skipped ? "ignored" : s;
+  const words = endedRun ? tr("task.state.endedRun") : t.state === "done" && t.skipped ? tr("task.state.skipped") : tr(`task.state.${s}`);
   return (
-    <span className={`task-st s-${s}`} aria-label={tr(`task.state.${s}`)} title={tr(`task.state.${s}`)}>
-      <Icon name={STATE_ICON[s]} size={15} />
+    <span className={`task-st s-${shown}`} aria-label={words} title={words}>
+      <Icon name={STATE_ICON[shown]} size={15} />
     </span>
   );
 }

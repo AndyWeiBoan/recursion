@@ -20,8 +20,21 @@ const WRITER_MODEL: &str = "sonnet";
 static WRITER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 /// A model a writer may be set to run on: one the CLI offers ("opus", "claude-opus-5-5[1m]"), nothing that could
 /// pass for an option.
+/// A Codex model is kept as "codex:<model>"; a Claude one as it is.
 pub fn writer_model_ok(m: &str) -> bool {
+    let m = m.strip_prefix("codex:").unwrap_or(m);
     !m.is_empty() && m.len() <= 80 && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._[]".contains(c))
+}
+
+/// Which kind of agent writes, and on what model (None: the agent's own).
+fn writer_pick() -> (AgentKind, Option<String>) {
+    match WRITER.read().unwrap().clone() {
+        Some(m) => match m.strip_prefix("codex:") {
+            Some(c) => (AgentKind::Codex, Some(c.to_string())),
+            None => (AgentKind::Claude, Some(m)),
+        },
+        None => (AgentKind::Claude, Some(WRITER_MODEL.into())),
+    }
 }
 
 /// The human's pick of the writer's model (`None`: WRITER_MODEL).
@@ -34,7 +47,7 @@ fn model_name(id: &str) -> String {
     ["opus", "sonnet", "haiku", "fable"].iter().find(|f| id.contains(*f)).map(|f| f[..1].to_uppercase() + &f[1..]).unwrap_or_else(|| id.to_string())
 }
 fn writer_model() -> String {
-    WRITER.read().unwrap().clone().unwrap_or_else(|| WRITER_MODEL.into())
+    writer_pick().1.filter(|_| writer_pick().0 == AgentKind::Claude).unwrap_or_else(|| WRITER_MODEL.into())
 }
 /// The most of one message the writer is handed; the rest is cut.
 const SAID_MAX: usize = 800;
@@ -110,8 +123,19 @@ impl Hub {
             (msgs.first().map(|m| m.seq), to, msgs, threads, ws.names())
         });
         let (Some(from), Some(to)) = (from, to) else { return Err(tr!("recap.err.where")) };
-        if msgs.iter().any(|m| m.streaming) || !msgs.iter().any(|m| m.seq == to) {
+        // Still being written (an answer, or a run's step at work out of sight): said who, to wait
+        // for. One whose writer isn't at work any more was cut short: it is done as it is.
+        let working: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.status != crate::workspace::MemberStatus::Idle).map(|m| m.id.clone()).collect());
+        if let Some(m) = msgs.iter().find(|m| m.streaming && working.contains(&m.from)) {
+            let who = names.get(&m.from).cloned().unwrap_or_default();
+            return Err(if m.run.is_some() { tr!("recap.err.runWriting", who = who) } else { tr!("recap.err.writing", who = who) });
+        }
+        if !msgs.iter().any(|m| m.seq == to) {
             return Err(tr!("recap.err.where"));
+        }
+        let mut msgs = msgs;
+        for m in msgs.iter_mut() {
+            m.streaming = false;
         }
         let id = recaps::index(project).iter().map(|r| r.id).max().unwrap_or(0).max(self.with_ws(panel, |ws| ws.recaps.iter().map(|r| r.id).max().unwrap_or(0))) + 1;
         let recap = recaps::made(id, project, panel, label, from, to, &msgs);
@@ -230,7 +254,8 @@ impl Hub {
         }
         let writer = writer
             .filter(|w| self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == *w)))
-            .or_else(|| self.with_ws(panel, |ws| ws.members.iter().max_by_key(|m| m.kind == AgentKind::Claude).map(|m| m.id.clone())))
+            // One of the kind picked in Settings (Claude unless Codex was), else whoever there is.
+            .or_else(|| self.with_ws(panel, |ws| ws.members.iter().max_by_key(|m| m.kind == writer_pick().0).map(|m| m.id.clone())))
             .ok_or_else(|| tr!("recap.err.noWriter"))?;
         let since = now_ms();
         self.making(panel, |p| *p = Some(Pending { id, from: r.from, to: r.to, project: r.project.clone(), writer: Some(writer.clone()), since, ..Default::default() }));
@@ -262,8 +287,10 @@ impl Hub {
         let (from, to) = (r.from, r.to);
         let writer = self.recap_pending(panel).and_then(|(_, _, w)| w);
         let mut m = writer.and_then(|w| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == w).cloned())).ok_or_else(|| tr!("recap.err.noWriter"))?;
-        if m.kind == AgentKind::Claude {
-            m.model = Some(writer_model());
+        match (m.kind, writer_pick()) {
+            (AgentKind::Claude, _) => m.model = Some(writer_model()),
+            (AgentKind::Codex, (AgentKind::Codex, Some(model))) => m.model = Some(model),
+            _ => {}
         }
         // Shown while it writes: Sonnet, Opus, Haiku, or a Codex writer's own.
         let model = match m.kind {
@@ -614,8 +641,10 @@ talked about first:\n{terms}",
         let last = new.last()?.id;
         let mut text = String::new();
         for r in new {
-            // One who was there remembers them; one who joined after has only this summary.
-            let was_there = seen >= r.to;
+            // One who was there remembers them; one who joined after has only this summary. Its
+            // last messages may not have reached it yet (sent between its turns): seeing the
+            // first of them is being there.
+            let was_there = seen >= r.from;
             text.push_str(&format!(
                 "[Recursion] Messages #{}–#{} of this chat were put away as recap {}: they are no longer in the chat and the human no longer sees them there. {} Read them with chat_read (their numbers work as before), or the file {}.\n",
                 r.from,

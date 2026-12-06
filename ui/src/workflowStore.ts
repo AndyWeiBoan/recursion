@@ -2,12 +2,27 @@
 // Asked for per chat (its project's), again whenever any changes.
 import { useEffect, useSyncExternalStore } from "react";
 import { send } from "./client";
-import type { Task } from "./types";
+import type { Branch, Script, Task } from "./types";
 
 export type Assign = "anyone" | { member: string } | { role: string };
 export type Rel = "any" | "same" | "other";
 export type Check = { kind: "cmd"; cmd: string; timeout_s?: number } | { kind: "file"; path: string } | { kind: "prompt"; text: string } | { kind: "rule"; code: string };
-export type Spec = { text: string; goal?: string; how?: string; refs?: string; knowledge?: string[]; outputs?: string[]; back_to?: number; back_max?: number; detach?: boolean; assign?: Assign; rel?: Rel; checks?: Check[]; retries?: number; gate?: boolean; timeout_m?: number };
+export type Spec = { text: string; goal?: string; how?: string; refs?: string; knowledge?: string[]; outputs?: string[]; script?: Script; var?: string; file?: string; branches?: Branch[]; detach?: boolean; assign?: Assign; rel?: Rel; rel_to?: number; checks?: Check[]; retries?: number; gate?: boolean; timeout_m?: number };
+export type { Branch, Script };
+
+/** `{name}` in a run's words: its variable, as it is now ({卡片} is the card's, put in when it starts). */
+export const fillVars = (s: string, vars?: Record<string, string>) => (vars ? Object.entries(vars).reduce((x, [k, v]) => x.split(`{${k}}`).join(v), s) : s);
+
+/** The variables a workflow's steps use that nothing in it sets: asked for when it is run by hand. */
+export function varsWanted(steps: Spec[][]): string[] {
+  const set = new Set(steps.flat().map((t) => t.var).filter(Boolean));
+  const out: string[] = [];
+  for (const t of steps.flat()) {
+    const words = [t.text, t.goal, t.how, t.refs, t.script?.kind === "cmd" ? t.script.cmd : t.script?.code].filter(Boolean).join(" ");
+    for (const m of words.matchAll(/\{([A-Za-z_][\w-]*)\}/g)) if (!set.has(m[1]) && !out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
+}
 /** When a trigger starts a run (local time): every day, some weekdays (0 Sunday), every n seconds, minutes or hours (`hours`: as first kept), or a cron. */
 export type When = { kind: "daily"; at: string } | { kind: "weekly"; days: number[]; at: string } | { kind: "every"; n: number; unit: "s" | "m" | "h" } | { kind: "hours"; n: number } | { kind: "cron"; expr: string };
 export type Fired = { at: number; what: "ran" | "missed" | "skipped" | "now"; why?: string; run?: string };
@@ -65,6 +80,9 @@ export function onWorkflowEvent(m: { t: string; panel?: string; list?: Workflow[
     changed();
   } else if (m.t === "workflows_changed") {
     for (const p of watching.keys()) send({ t: "workflow_list", panel: p });
+    // Nobody shows the others now: forgotten, so the next to open one waits for them afresh
+    // (an editor opened on what was kept would start from an older version).
+    for (const p of [...lists.keys()]) if (!watching.has(p)) (lists.delete(p), roleLists.delete(p));
   }
 }
 

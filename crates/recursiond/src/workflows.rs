@@ -30,18 +30,35 @@ pub struct Spec {
     /// it's said to be done, and given to the steps after it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<String>,
-    /// A step earlier (0 the first) it may send the run back to, when what came before isn't good
-    /// enough: those steps are done again, at most `back_max` times (then the human decides).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// How sending the run back was kept before branches (read once, then a branch: `migrate`).
+    #[serde(default, skip_serializing)]
     pub back_to: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub back_max: Option<u32>,
+    /// Done by Recursion itself, no agent woken: a command or Starlark. What it prints is its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<Script>,
+    /// A script's: what it printed is kept as this run variable (`{issue}` in the steps after).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub var: String,
+    /// A script's: what it printed is written to this file too (a name: in its run's folder; `./x`
+    /// the project's), one of its outputs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// Where the run goes from here when something holds (the first that does); else on to the
+    /// next step, and a failure waits for the human.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<Branch>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detach: bool,
     #[serde(default)]
     pub assign: Assign,
     #[serde(default)]
     pub rel: Rel,
+    /// The step (0 the first) `rel` is about: the same one as, or not, whoever did it. None: the
+    /// step before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel_to: Option<usize>,
     /// How to tell it is done, checked when its agent says it is (see agents/checks.rs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<Check>,
@@ -65,6 +82,76 @@ pub enum Check {
     Rule { code: String },
     /// A criterion in words, judged by a small model apart from its agent.
     Prompt { text: String },
+}
+
+/// A script step's: a command run in the project's folder (whatever the machine has: python3,
+/// node, gh…; the human allows it when saving the workflow), or Starlark (tools/recursion-rules:
+/// nothing to install, no network, no files written).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Script {
+    Cmd { cmd: String },
+    Star { code: String },
+}
+
+/// A way out of a step: when `when` holds, the run goes `to`. Going back to an earlier step does
+/// those steps again, at most `max` times (BACK_MAX if not said), then the human decides.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Branch {
+    pub when: Cond,
+    pub to: Goto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u32>,
+}
+
+/// What a branch waits for. A script's success is looked at first: what it printed only once it
+/// succeeded (a `gh` that couldn't reach GitHub prints nothing too).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Cond {
+    /// It failed: a script's exit status, an agent's task_fail.
+    Failed,
+    /// A script succeeded and printed nothing.
+    Empty,
+    /// A script succeeded and printed this.
+    Contains { text: String },
+    /// Its agent finished it with this outcome (task_done's `outcome`).
+    Outcome { name: String },
+    /// Its agent finished it, and this Starlark comes to True on what it made (tools/recursion-rules):
+    /// Recursion judges, not the agent. A step's branches are its agent's outcomes or rules, not both.
+    Rule { code: String },
+    /// It finished and nothing else held (none picked, no rule, nothing in what it printed).
+    Else,
+}
+
+/// Where a branch goes: a step (0 the first), or the end of the run (done or failed), or the human.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Goto {
+    Step { n: usize },
+    Done,
+    Fail,
+    Wait,
+}
+
+impl Spec {
+    /// What older workflows kept apart as one: sending back is a branch on an outcome.
+    pub fn migrate(&mut self) {
+        if let Some(n) = self.back_to.take() {
+            if !self.branches.iter().any(|b| matches!(b.when, Cond::Outcome { .. }) && matches!(b.to, Goto::Step { .. })) {
+                self.branches.push(Branch { when: Cond::Outcome { name: crate::tr!("wf.backOutcome") }, to: Goto::Step { n }, max: self.back_max });
+            }
+        }
+        self.back_max = None;
+    }
+}
+
+/// `{name}` in a step's words or command: its run's variable, as it is now.
+pub fn fill_vars(s: &str, vars: &std::collections::BTreeMap<String, String>) -> String {
+    if vars.is_empty() || !s.contains('{') {
+        return s.to_string();
+    }
+    vars.iter().fold(s.to_string(), |s, (k, v)| s.replace(&format!("{{{k}}}"), v))
 }
 
 /// What an agent proposed: not run until the human publishes it.
@@ -348,6 +435,7 @@ fn read_dir(dir: &Path, scope: &str) -> Vec<Workflow> {
         w.scope = scope.to_string();
         // Files to be there were checks once; now they are a step's outputs (`./` the project's).
         for t in w.steps.iter_mut().chain(w.draft.iter_mut().flat_map(|d| d.steps.iter_mut())).flatten() {
+            t.migrate();
             let (files, rest): (Vec<Check>, Vec<Check>) = std::mem::take(&mut t.checks).into_iter().partition(|c| matches!(c, Check::File { path } if !path.starts_with('/')));
             t.checks = rest;
             for c in files {
@@ -399,11 +487,47 @@ fn write(cwd: &str, w: &Workflow) -> Result<(), String> {
 fn clean(steps: Vec<Vec<Spec>>) -> Result<Vec<Vec<Spec>>, String> {
     let steps: Vec<Vec<Spec>> = steps
         .into_iter()
-        .map(|s| s.into_iter().map(|mut t| (t.text = t.text.trim().to_string(), t).1).filter(|t| !t.text.is_empty()).collect::<Vec<_>>())
+        .map(|s| s.into_iter().map(|mut t| (t.text = t.text.trim().to_string(), t.migrate(), t).2).filter(|t| !t.text.is_empty()).collect::<Vec<_>>())
         .filter(|s: &Vec<Spec>| !s.is_empty())
         .collect();
     if steps.is_empty() {
         return Err(crate::tr!("wf.err.empty"));
+    }
+    for (i, s) in steps.iter().enumerate() {
+        for t in s {
+            match &t.script {
+                Some(Script::Cmd { cmd }) if cmd.trim().is_empty() => return Err(crate::tr!("wf.err.noScript", step = i + 1)),
+                Some(Script::Star { code }) if code.trim().is_empty() => return Err(crate::tr!("wf.err.noScript", step = i + 1)),
+                _ => {}
+            }
+            if !t.file.is_empty() && (t.file.starts_with('/') || t.file.contains("..")) {
+                return Err(crate::tr!("wf.err.file", step = i + 1));
+            }
+            let has = |f: fn(&Cond) -> bool| t.branches.iter().any(|b| f(&b.when));
+            if has(|c| matches!(c, Cond::Outcome { .. })) && has(|c| matches!(c, Cond::Rule { .. })) {
+                return Err(crate::tr!("wf.err.branchMix", step = i + 1));
+            }
+            if t.branches.iter().filter(|b| b.when == Cond::Else).count() > 1 {
+                return Err(crate::tr!("wf.err.branchElse", step = i + 1));
+            }
+            for b in &t.branches {
+                if matches!(&b.when, Cond::Rule { code } if code.trim().is_empty()) {
+                    return Err(crate::tr!("wf.err.branchRule", step = i + 1));
+                }
+                if matches!(&b.when, Cond::Outcome { name } if name.trim().is_empty()) || matches!(&b.when, Cond::Contains { text } if text.is_empty()) {
+                    return Err(crate::tr!("wf.err.branchName", step = i + 1));
+                }
+                if matches!(b.to, Goto::Step { n } if n >= steps.len()) {
+                    return Err(crate::tr!("wf.err.branchTo", step = i + 1));
+                }
+                if t.script.is_none() && matches!(b.when, Cond::Empty | Cond::Contains { .. }) {
+                    return Err(crate::tr!("wf.err.branchScript", step = i + 1));
+                }
+                if t.script.is_some() && matches!(b.when, Cond::Outcome { .. } | Cond::Rule { .. }) {
+                    return Err(crate::tr!("wf.err.branchAgent", step = i + 1));
+                }
+            }
+        }
     }
     Ok(steps)
 }
@@ -613,9 +737,30 @@ pub fn when_words(w: &When) -> String {
     }
 }
 
-/// The commands a workflow's checks run (the human sees them when saving it).
+/// The commands a workflow's checks and script steps run (the human sees them when saving it).
 pub fn commands(w: &Workflow) -> Vec<String> {
-    w.steps.iter().flatten().flat_map(|t| &t.checks).filter_map(|c| match c { Check::Cmd { cmd, .. } => Some(cmd.clone()), _ => None }).collect()
+    let checks = w.steps.iter().flatten().flat_map(|t| &t.checks).filter_map(|c| match c { Check::Cmd { cmd, .. } => Some(cmd.clone()), _ => None });
+    let scripts = w.steps.iter().flatten().filter_map(|t| match &t.script { Some(Script::Cmd { cmd }) => Some(cmd.clone()), _ => None });
+    checks.chain(scripts).collect()
+}
+
+/// A branch in words, for agents.
+pub fn branch_words(b: &Branch) -> String {
+    let when = match &b.when {
+        Cond::Failed => "it fails".to_string(),
+        Cond::Empty => "it prints nothing".to_string(),
+        Cond::Contains { text } => format!("what it prints has \"{text}\""),
+        Cond::Outcome { name } => format!("its outcome is \"{name}\""),
+        Cond::Rule { code } => format!("the rule `{}` holds", code.replace('\n', "; ")),
+        Cond::Else => "nothing else holds".to_string(),
+    };
+    let to = match &b.to {
+        Goto::Step { n } => format!("to step {}{}", n + 1, b.max.map(|m| format!(" (at most {m} times)")).unwrap_or_default()),
+        Goto::Done => "the run ends, done".into(),
+        Goto::Fail => "the run ends, failed".into(),
+        Goto::Wait => "the human decides".into(),
+    };
+    format!("when {when}: {to}")
 }
 
 /// What the agents read of a workflow.
@@ -640,10 +785,19 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String, roles: &dyn Fn(&s
                             Rel::Any => "",
                         };
                         let checks: Vec<String> = t.checks.iter().map(|c| match c { Check::Cmd { cmd, .. } => format!("`{cmd}` succeeds"), Check::File { path } => format!("`{path}` exists"), Check::Rule { code } => format!("the rule `{}` holds", code.replace('\n', "; ")), Check::Prompt { text } => format!("a judge finds: {text}") }).collect();
+                        let who = match &t.script { Some(Script::Cmd { cmd }) => format!(" — a script Recursion runs: `{cmd}`"), Some(Script::Star { .. }) => " — a Starlark script Recursion runs".to_string(), None => who };
+                        let rel = match (t.rel, t.rel_to) {
+                            (Rel::Same, Some(n)) => format!(" — same one as step {}", n + 1),
+                            (Rel::Other, Some(n)) => format!(" — not whoever did step {}", n + 1),
+                            _ => rel.to_string(),
+                        };
                         let mut line = format!("  {place} {}{who}{rel}{}{}{}", t.text, if t.detach { " — don't wait for it" } else { "" }, if checks.is_empty() { String::new() } else { format!(" — done when {}", checks.join(" and ")) }, if t.gate { " — the human passes it before the run goes on" } else { "" });
                         // What each step is for and how, as the one doing it will be told.
-                        if let Some(b) = t.back_to {
-                            line.push_str(&format!(" — may send the run back to step {} (at most {} times)", b + 1, t.back_max.unwrap_or(BACK_MAX)));
+                        if !t.var.is_empty() {
+                            line.push_str(&format!(" — what it prints is {{{}}}", t.var));
+                        }
+                        for b in &t.branches {
+                            line.push_str(&format!(" — {}", branch_words(b)));
                         }
                         if !t.knowledge.is_empty() {
                             let all = crate::knowledge::items();
@@ -731,6 +885,27 @@ mod tests {
 
     fn spec(t: &str) -> Spec {
         Spec { text: t.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn sending_back_kept_before_is_a_branch_and_branches_are_checked_when_saved() {
+        let mut old: Spec = serde_json::from_str(r#"{"text":"review","back_to":0,"back_max":2}"#).unwrap();
+        old.migrate();
+        assert_eq!(old.branches, vec![Branch { when: Cond::Outcome { name: crate::tr!("wf.backOutcome") }, to: Goto::Step { n: 0 }, max: Some(2) }]);
+        assert!(!serde_json::to_string(&old).unwrap().contains("back_to"), "written as a branch from now on");
+        let script = |b: Vec<Branch>| Spec { script: Some(Script::Cmd { cmd: "gh issue list".into() }), branches: b, ..spec("find") };
+        assert!(clean(vec![vec![script(vec![Branch { when: Cond::Empty, to: Goto::Done, max: None }])], vec![spec("fix")]]).is_ok());
+        assert!(clean(vec![vec![script(vec![Branch { when: Cond::Failed, to: Goto::Step { n: 5 }, max: None }])]]).is_err(), "no step 6");
+        assert!(clean(vec![vec![script(vec![Branch { when: Cond::Outcome { name: "x".into() }, to: Goto::Done, max: None }])]]).is_err(), "a script picks no outcome");
+        assert!(clean(vec![vec![Spec { branches: vec![Branch { when: Cond::Empty, to: Goto::Done, max: None }], ..spec("agent") }]]).is_err(), "an agent prints nothing to look at");
+        assert!(clean(vec![vec![Spec { script: Some(Script::Cmd { cmd: " ".into() }), ..spec("empty") }]]).is_err());
+        let agent = |b: Vec<Cond>| clean(vec![vec![Spec { branches: b.into_iter().map(|when| Branch { when, to: Goto::Done, max: None }).collect(), ..spec("judge") }]]);
+        assert!(agent(vec![Cond::Rule { code: "True".into() }, Cond::Else]).is_ok());
+        assert!(agent(vec![Cond::Outcome { name: "ok".into() }, Cond::Rule { code: "True".into() }]).is_err(), "the agent judges, or rules do: not both");
+        assert!(agent(vec![Cond::Else, Cond::Else]).is_err());
+        let mut v = std::collections::BTreeMap::new();
+        v.insert("issue".to_string(), "12".to_string());
+        assert_eq!(fill_vars("fix #{issue} ({卡片})", &v), "fix #12 ({卡片})");
     }
 
     #[test]

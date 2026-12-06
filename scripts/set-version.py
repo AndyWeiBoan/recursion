@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Set the version everywhere: the app compares tauri.conf.json's with latest.json's.
-Used by release.sh and by the x86_64 Linux build on GitHub (which builds the release's version
-before release.sh commits it)."""
+Used by the release workflow and release-local.sh, and by the x86_64 Linux build on GitHub (which builds the release's version
+before the version is committed)."""
 import re
 import sys
 

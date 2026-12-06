@@ -12,6 +12,11 @@
 //!
 //! recursiond writes `{"code", "cwd", "dir", "result"}` on stdin and reads one line back:
 //! `{"outcome": "pass" | "fail" | "broken", "why"}`.
+//!
+//! A script step's Starlark (`"mode": "script"`, with the run's `vars`) is the same, but what its
+//! last line comes to is what it printed (`output`): a string as it is, None or True nothing, False
+//! a failure, anything else as JSON. `var(name)` reads a run variable; `end("why")` ends the run
+//! there, done (`"outcome": "end"`).
 
 use starlark::environment::{GlobalsBuilder, LibraryExtension, Module};
 use starlark::eval::Evaluator;
@@ -24,7 +29,12 @@ use std::path::{Path, PathBuf};
 thread_local! {
     /// The project's folder and the run's, for the built-ins.
     static WHERE: RefCell<(PathBuf, PathBuf)> = RefCell::new(Default::default());
+    /// A script's run variables, for `var`.
+    static VARS: RefCell<serde_json::Map<String, serde_json::Value>> = RefCell::new(Default::default());
 }
+
+/// What `end("why")` raises, to be told from other errors.
+const END: &str = "__recursion_end__:";
 
 /// A path as rules write it: "./x" the project's, any other name in the run's folder; never above them.
 fn place(path: &str) -> anyhow::Result<PathBuf> {
@@ -66,6 +76,14 @@ fn builtins(builder: &mut GlobalsBuilder) {
     fn matches(pattern: &str, text: &str) -> anyhow::Result<bool> {
         Ok(regex::Regex::new(pattern)?.is_match(text))
     }
+    /// A run variable ("" if it has none by that name).
+    fn var(name: &str) -> anyhow::Result<String> {
+        Ok(VARS.with(|v| v.borrow().get(name).map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).unwrap_or_default()))
+    }
+    /// A script ends its run here, done, saying why.
+    fn end(why: &str) -> anyhow::Result<starlark::values::none::NoneType> {
+        anyhow::bail!("{END}{why}")
+    }
 }
 
 /// How a rule came out: passed, didn't (why, in its own words), or is itself wrong (it doesn't
@@ -100,6 +118,46 @@ fn check(code: &str, cwd: &Path, dir: &Path, result: &str) -> Outcome {
     }
 }
 
+/// How a script came out: what it printed, the run's end it asked for (why), a failure, or broken.
+#[derive(Debug, PartialEq)]
+enum Scripted {
+    Out(String),
+    End(String),
+    Fail(String),
+    Broken(String),
+}
+
+fn script(code: &str, cwd: &Path, dir: &Path, result: &str, vars: serde_json::Map<String, serde_json::Value>) -> Scripted {
+    WHERE.with(|w| *w.borrow_mut() = (cwd.to_path_buf(), dir.to_path_buf()));
+    VARS.with(|v| *v.borrow_mut() = vars);
+    let ast = match AstModule::parse("script.star", code.to_string(), &Dialect::Standard) {
+        Ok(a) => a,
+        Err(e) => return Scripted::Broken(format!("the script doesn't parse: {e}")),
+    };
+    let globals = GlobalsBuilder::extended_by(&[LibraryExtension::Json]).with(builtins).build();
+    let out = Module::with_temp_heap(|module| {
+        module.set("result", module.heap().alloc(result));
+        let mut eval = Evaluator::new(&module);
+        let v = eval.eval_module(ast, &globals).map_err(|e| e.to_string())?;
+        Ok::<_, String>(if v.is_none() {
+            Ok(String::new())
+        } else if let Some(b) = v.unpack_bool() {
+            if b { Ok(String::new()) } else { Err(()) }
+        } else if let Some(s) = v.unpack_str() {
+            Ok(s.to_string())
+        } else {
+            Ok(v.to_json().unwrap_or_else(|_| v.to_str()))
+        })
+    });
+    match out {
+        Ok(Ok(s)) => Scripted::Out(s),
+        Ok(Err(())) => Scripted::Fail("the script came to False".into()),
+        Err(e) if e.contains(END) => Scripted::End(e.split(END).nth(1).unwrap_or("").lines().next().unwrap_or("").trim().to_string()),
+        Err(e) if e.contains("fail:") => Scripted::Fail(e.lines().find(|l| l.contains("fail:")).map(|l| l.trim().trim_start_matches("error:").trim().to_string()).unwrap_or(e)),
+        Err(e) => Scripted::Broken(e),
+    }
+}
+
 fn main() {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
@@ -107,6 +165,17 @@ fn main() {
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let (cwd, dir) = (PathBuf::from(s("cwd")), s("dir"));
     let dir = if dir.is_empty() { cwd.clone() } else { PathBuf::from(dir) };
+    if s("mode") == "script" {
+        let vars = v["vars"].as_object().cloned().unwrap_or_default();
+        let (outcome, why, output) = match script(&s("code"), &cwd, &dir, &s("result"), vars) {
+            Scripted::Out(o) => ("pass", String::new(), o),
+            Scripted::End(w) => ("end", w, String::new()),
+            Scripted::Fail(w) => ("fail", w, String::new()),
+            Scripted::Broken(w) => ("broken", w, String::new()),
+        };
+        println!("{}", serde_json::json!({ "outcome": outcome, "why": why, "output": output }));
+        return;
+    }
     let (outcome, why) = match check(&s("code"), &cwd, &dir, &s("result")) {
         Outcome::Pass => ("pass", String::new()),
         Outcome::Fail(w) => ("fail", w),
@@ -136,5 +205,19 @@ mod tests {
         assert!(matches!(run("read(\"../etc/passwd\")"), Outcome::Broken(_)));
         assert!(matches!(run("42"), Outcome::Broken(_)));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn scripts_print_what_they_come_to_read_variables_and_may_end_the_run() {
+        let dir = std::env::temp_dir();
+        let vars = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string()))).collect();
+        let run = |code: &str, v: serde_json::Map<String, serde_json::Value>| script(code, &dir, &dir, "12\n15", v);
+        assert_eq!(run("result.split(\"\\n\")[0]", vars(&[])), Scripted::Out("12".into()));
+        assert_eq!(run("\"bug #\" + var(\"issue\")", vars(&[("issue", "7")])), Scripted::Out("bug #7".into()));
+        assert_eq!(run("None", vars(&[])), Scripted::Out(String::new()));
+        assert_eq!(run("{\"vars\": {\"n\": 1}}", vars(&[])), Scripted::Out("{\"vars\":{\"n\":1}}".into()));
+        assert_eq!(run("False", vars(&[])), Scripted::Fail("the script came to False".into()));
+        assert_eq!(run("end(\"nothing to do\")", vars(&[])), Scripted::End("nothing to do".into()));
+        assert!(matches!(run("x +", vars(&[])), Scripted::Broken(_)));
     }
 }

@@ -252,7 +252,7 @@ enum In {
     /// The human tries a check command in this chat's project before saving it.
     CheckTry { panel: String, cmd: String },
     /// The human tries a rule before saving: on the latest run's folder of a workflow, if any.
-    RuleTry { panel: String, code: String, #[serde(default)] workflow: Option<String> },
+    RuleTry { panel: String, code: String, #[serde(default)] workflow: Option<String>, #[serde(default)] script: bool },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
@@ -363,6 +363,10 @@ enum In {
     PlanTaskResume { panel: String, list: String, id: String },
     /// One task of a run done again (see `plan_task_redo`).
     PlanTaskRedo { panel: String, list: String, id: String },
+    /// A waiting task let go: the run goes on without it.
+    PlanTaskSkip { panel: String, list: String, id: String },
+    /// A run ended by the human: failed, the rest skipped.
+    PlanEnd { panel: String, list: String },
     /// The human allows a task's check commands in this project; the checks run.
     PlanCheckAllow { panel: String, list: String, id: String },
     /// Home's 自動化: every project's workflows, the plans running (or waiting) in the chats open,
@@ -392,7 +396,7 @@ enum In {
     /// Shown first in this chat's Tasks, or not.
     WorkflowPin { panel: String, id: String, on: bool },
     /// Runs a workflow in this chat (for a card, if given): a plan that runs by itself.
-    WorkflowRun { panel: String, id: String, #[serde(default)] card: Option<workspace::CardRef> },
+    WorkflowRun { panel: String, id: String, #[serde(default)] card: Option<workspace::CardRef>, #[serde(default)] vars: std::collections::BTreeMap<String, String> },
     /// A todo list's task dragged to `index`; a workflow's, before it starts, into a step's group or
     /// as a step of its own.
     TodoMove { panel: String, list: String, id: String, index: usize },
@@ -547,7 +551,7 @@ impl App {
                     } else if !t.overlap && self.hub.running_of(&t.chat, &w.id) {
                         fired("skipped", i18n::t("trig.skip.running"), String::new());
                     } else {
-                        match self.hub.workflow_run(&t.chat, &w, None, &workflows::when_words(&t.when)) {
+                        match self.hub.workflow_run(&t.chat, &w, None, &workflows::when_words(&t.when), Default::default()) {
                             Ok(plan) => fired("ran", String::new(), plan),
                             Err(e) => fired("skipped", e, String::new()),
                         }
@@ -647,7 +651,7 @@ impl App {
                     // A step number (1 the first) as written; the workflow keeps it from 0.
                     let back_to = v["back_to"].as_u64().filter(|n| *n >= 1).map(|n| n as usize - 1);
                     let back_max = v["back_max"].as_u64().map(|n| n.clamp(1, 20) as u32);
-                    Ok(workflows::Spec { knowledge, outputs, back_to, back_max, text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None, gate: v["human_passes"].as_bool().unwrap_or(false), timeout_m: None })
+                    Ok(workflows::Spec { knowledge, outputs, back_to, back_max, text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None, gate: v["human_passes"].as_bool().unwrap_or(false), timeout_m: None, ..Default::default() })
                 };
                 let steps = args["steps"].as_array().ok_or("Give `steps`: each a task, or a list of tasks to run alongside.")?.iter().map(|s| match s.as_array() { Some(a) => a.iter().map(spec).collect::<Result<Vec<_>, _>>(), None => spec(s).map(|t| vec![t]) }).collect::<Result<Vec<_>, _>>()?;
                 let w = workflows::draft(&cwd, args["workflow"].as_str(), args["name"].as_str().unwrap_or(""), args["note"].as_str().unwrap_or(""), steps, alias, &why, panel)?;
@@ -1691,15 +1695,19 @@ impl App {
                 reply = Some(serde_json::json!({ "t": "check_tried", "panel": panel, "cmd": cmd, "ok": ok, "out": out }).to_string());
                 changed = false;
             }
-            RuleTry { panel, code, workflow } => {
+            RuleTry { panel, code, workflow, script } => {
                 let cwd = self.cwd_of(&panel)?;
                 // The latest run of the workflow, if it has one: its folder and last result to try on.
                 let last = workflow.and_then(|w| self.hub.all_plans().into_iter().filter(|(_, l)| l.from.as_ref().is_some_and(|f| f.workflow == w)).max_by_key(|(_, l)| l.created));
                 let (dir, result) = last.map(|(_, l)| (l.from.map(|f| f.dir).unwrap_or_default(), l.items.iter().rev().find(|t| !t.result.is_empty()).map(|t| t.result.clone()).unwrap_or_default())).unwrap_or_default();
-                let (ok, out) = match agents::run_rule(&cwd, &dir, &result, &code).await {
-                    Ok(None) => (true, String::new()),
-                    Ok(Some(w)) => (false, w),
-                    Err(w) => (false, format!("✗ {w}")),
+                let (ok, out) = if script {
+                    agents::try_star_script(&cwd, &dir, &result, &code).await
+                } else {
+                    match agents::run_rule(&cwd, &dir, &result, &code).await {
+                        Ok(None) => (true, String::new()),
+                        Ok(Some(w)) => (false, w),
+                        Err(w) => (false, format!("✗ {w}")),
+                    }
                 };
                 reply = Some(serde_json::json!({ "t": "rule_tried", "panel": panel, "code": code, "ok": ok, "out": out, "on_run": !dir.is_empty() }).to_string());
                 changed = false;
@@ -1896,6 +1904,14 @@ impl App {
                 self.hub.plan_task_redo(&panel, &list, &id)?;
                 changed = false;
             }
+            PlanTaskSkip { panel, list, id } => {
+                self.hub.plan_task_skip(&panel, &list, &id)?;
+                changed = false;
+            }
+            PlanEnd { panel, list } => {
+                self.hub.plan_end(&panel, &list)?;
+                changed = false;
+            }
             PlanCheckAllow { panel, list, id } => {
                 self.hub.plan_check_allow(&panel, &list, &id)?;
                 changed = false;
@@ -1953,9 +1969,9 @@ impl App {
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                 changed = false;
             }
-            WorkflowRun { panel, id, card } => {
+            WorkflowRun { panel, id, card, vars } => {
                 let w = workflows::get(&self.cwd_of(&panel)?, &id).ok_or_else(|| i18n::t("wf.err.gone"))?;
-                let plan = self.hub.workflow_run(&panel, &w, card, "")?;
+                let plan = self.hub.workflow_run(&panel, &w, card, "", vars)?;
                 reply = Some(serde_json::json!({ "t": "workflow_started", "panel": panel, "plan": plan }).to_string());
                 changed = false;
             }
@@ -1978,7 +1994,7 @@ impl App {
                 let w = workflows::get(&cwd, &id).ok_or_else(|| i18n::t("wf.err.gone"))?;
                 let t = w.triggers.iter().find(|t| t.id == trigger).cloned().ok_or_else(|| i18n::t("wf.err.gone"))?;
                 self.cwd_of(&t.chat).map_err(|_| i18n::t("trig.err.chat"))?;
-                let plan = self.hub.workflow_run(&t.chat, &w, None, &i18n::t("trig.now"))?;
+                let plan = self.hub.workflow_run(&t.chat, &w, None, &i18n::t("trig.now"), Default::default())?;
                 workflows::fired(&cwd, &id, &trigger, workflows::Fired { at: workspace::now_ms(), what: "now".into(), why: String::new(), run: plan.clone() });
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                 reply = Some(serde_json::json!({ "t": "workflow_started", "panel": t.chat, "plan": plan }).to_string());

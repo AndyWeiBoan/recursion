@@ -313,6 +313,9 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
     return c;
   }, [ws?.threads]);
 
+  // What agents said doing a run's step is that step's (its card shows it), not the chat's.
+  const chat = useMemo(() => (ws?.messages ?? []).filter((m) => !m.run), [ws?.messages]);
+
   if (!ws) return <div className="ws"><div className="ws-log" /></div>;
 
   return (
@@ -324,7 +327,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
           </div>
         ) : (
           <div className="ws-main">
-            <Transcript panel={panel} messages={ws.messages} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} />
+            <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} />
           </div>
         )}
         <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />

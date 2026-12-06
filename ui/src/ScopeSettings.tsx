@@ -17,7 +17,7 @@ import { StatusDot, statusLine } from "./Mcp";
 import { PickList, PickTabs, layered, type Below, type Layer, type Overrides } from "./PickList";
 import { openSettings } from "./Settings";
 import { Icon } from "./icons";
-import { cleanGroup, groupsOf, rowsOf, useKnowledge } from "./knowledge";
+import { cleanGroup, groupsOf, rowsOf, useKnowledge } from "./knowledgeStore";
 
 // Which session's settings are open; outside React so the sidebar menu can open them.
 let openId: string | null = null;

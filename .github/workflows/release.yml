@@ -1,0 +1,145 @@
+# A release, built and published on GitHub: macOS (Apple silicon), Linux arm64 and x86_64 built
+# alongside, each signed with the updater key; then latest.json, the packages uploaded to the
+# public AndyWeiBoan/recursion-releases (whose latest.json installed apps check), and the version
+# bump committed to main.
+#   gh workflow run release.yml -f version=0.1.57            # from main
+#   gh workflow run release.yml -f version=0.1.57 -f publish=false   # build only, to try it
+# A tag `release-test-*` pushed builds that commit without publishing anything.
+#
+# Secrets: TAURI_SIGNING_PRIVATE_KEY (the updater key, ~/.tauri/recursion-updater.key: never a new
+# one, or installed apps stop updating) and RELEASES_TOKEN (a token that may write releases of
+# recursion-releases).
+name: release
+run-name: release ${{ inputs.version || github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release (e.g. 0.1.57)
+        required: true
+      ref:
+        description: Commit or branch to build
+        default: main
+      publish:
+        description: Publish (off builds only)
+        type: boolean
+        default: true
+  push:
+    tags: ["release-test-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: macos-arm64
+            runner: macos-15
+            bundles: app,dmg
+          - name: linux-arm64
+            # The oldest supported Ubuntu: the packages need its glibc or newer.
+            runner: ubuntu-22.04-arm
+            bundles: appimage,rpm,deb
+          - name: linux-x86_64
+            runner: ubuntu-22.04
+            bundles: appimage,rpm,deb
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      # macOS doesn't tell knowledge.ts from Knowledge.tsx: an import of one gets the other.
+      - name: No two UI modules differing only in case
+        shell: bash
+        run: |
+          dup=$(git ls-files 'ui/src/*.ts' 'ui/src/*.tsx' | tr '[:upper:]' '[:lower:]' | sed -E 's/\.tsx?$//' | sort | uniq -d)
+          [ -z "$dup" ] || { echo "files differing only in case: $dup"; exit 1; }
+      - name: System libraries
+        if: startsWith(matrix.runner, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf file
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+          # The rules program builds into the same target folder (scripts/sidecar.sh).
+          workspaces: |
+            . -> target
+      - run: pnpm install --frozen-lockfile
+      - name: Version
+        # A test build keeps the version it has.
+        if: inputs.version != ''
+        run: python3 scripts/set-version.py "${{ inputs.version }}"
+      - name: Build
+        env:
+          CI: "true"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        # macOS: signed ad hoc (no Apple identity yet), as release-local.sh did.
+        run: pnpm tauri build --bundles ${{ matrix.bundles }} ${{ startsWith(matrix.runner, 'macos') && '--config ''{"bundle":{"macOS":{"signingIdentity":"-"}}}''' || '' }}
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir out
+          cd target/release/bundle
+          if [ -d macos ]; then
+            cp macos/Recursion.app.tar.gz macos/Recursion.app.tar.gz.sig dmg/*.dmg ../../../out/
+            tar tzf macos/Recursion.app.tar.gz | grep -q 'MacOS/recursion-rules$' || { echo "recursion-rules is missing from the app"; exit 1; }
+          else
+            cp appimage/*.AppImage appimage/*.AppImage.sig rpm/*.rpm rpm/*.rpm.sig deb/*.deb deb/*.deb.sig ../../../out/
+            rpm -qlp rpm/*.rpm 2>/dev/null | grep -q '/usr/bin/recursion-rules$' || dpkg -c deb/*.deb | grep -q 'usr/bin/recursion-rules$' || { echo "recursion-rules is missing from the packages"; exit 1; }
+          fi
+          ls -l ../../../out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: latest.json
+        run: python3 scripts/latest-json.py "${{ inputs.version }}" out
+      - name: Upload to recursion-releases
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          v="${{ inputs.version }}"
+          gh release create "v$v" --repo AndyWeiBoan/recursion-releases --title "Recursion $v" --notes "" \
+            out/latest.json out/Recursion.app.tar.gz out/*.dmg out/*.AppImage out/*.rpm out/*.deb
+          echo "published https://github.com/AndyWeiBoan/recursion-releases/releases/tag/v$v" >> "$GITHUB_STEP_SUMMARY"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Commit the version
+        run: |
+          v="${{ inputs.version }}"
+          python3 scripts/set-version.py "$v"
+          cargo metadata --format-version 1 >/dev/null
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock package.json src-tauri/tauri.conf.json
+          git commit -m "Release $v"
+          # main may have moved while this built: the bump goes on top.
+          git pull --rebase origin main
+          git push origin HEAD:main
