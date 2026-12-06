@@ -1833,6 +1833,13 @@ impl App {
                 for r in &know {
                     self.know_stat(&panel, "you", "", &r.id, "ref", 0);
                 }
+                // One of this chat's own recaps, by its number: the same recap in Knowledge.
+                let project = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()).unwrap_or_default();
+                for r in refs.iter().filter(|r| r.kind == workspace::RefKind::Recap) {
+                    if let Ok(n) = r.id.parse::<u64>() {
+                        self.know_stat(&panel, "you", "", &knowledge::recap_id(&project, n), "ref", 0);
+                    }
+                }
                 if let Some(sk) = skill.as_deref().filter(|s| !s.is_empty()) {
                     stats::record(stats::Event { at: workspace::now_ms(), chat: panel.clone(), who: "you".into(), kind: "skill".into(), name: sk.trim_start_matches('/').into(), act: "ref".into(), ok: Some(true), ..Default::default() });
                 }
