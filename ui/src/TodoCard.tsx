@@ -150,6 +150,7 @@ function TodoCard({ panel, list, item }: Open) {
   const order = todo.archived
     ? tr("task.isAway")
     : l.kind === "workflow" ? tr(si > 0 ? "task.after" : "task.first", { n: si }) + tr(todo.detach ? "task.notWaited" : "task.waited") : tr(si > 0 ? "task.afterItem" : "task.first", { n: si });
+  const process = ws.messages.filter((m) => m.run?.task === item);
   // A branch ended its run here as failed: it reads failed; a step skipped reads skipped.
   const endedHere = !!l.ended && !l.ended.ok && l.ended.at_step === label;
   const stateKey = endedHere ? "failed" : todo.state === "done" && todo.skipped ? "ignored" : todo.state === "failed" && todo.ignored ? "ignored" : todo.state;
@@ -318,6 +319,26 @@ function TodoCard({ panel, list, item }: Open) {
                 )}
               </div>
             </section>
+          )}
+          {/* What its agent said and did on it (a run's step): kept here, not in the chat. */}
+          {process.length > 0 && (
+            <details className="tc-sec tc-process">
+              <summary>
+                {tr("task.process")} <span className="dim">{process.length}</span>
+              </summary>
+              {process.map((m) =>
+                m.kind === "text" ? (
+                  <div key={m.id} className="tc-proc">
+                    <span className="dim">{who(m.from, ws.members)}</span>
+                    {md(m.text)}
+                  </div>
+                ) : m.kind === "tool" ? (
+                  <div key={m.id} className={`tc-proc tc-proc-tool${m.is_error ? " err" : ""}`}>
+                    <span className="mono">{m.name}</span> <span className="dim">{m.summary}</span>
+                  </div>
+                ) : null,
+              )}
+            </details>
           )}
           {!!todo.rounds?.length && (
             <section className="tc-sec">

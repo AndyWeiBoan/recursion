@@ -2022,5 +2022,6 @@
   "wf.kind.condElse": "Otherwise",
   "wf.kind.replaceAsk": "This kind replaces the branches written by hand. Go on?",
   "wf.relSameAs": "Whoever did step {n}",
-  "wf.relNotOf": "Not whoever did step {n}"
+  "wf.relNotOf": "Not whoever did step {n}",
+  "task.process": "How it went"
 }

@@ -2004,5 +2004,6 @@
   "wf.kind.condElse": "其他",
   "wf.kind.replaceAsk": "換成這個類型，會取代現在自訂的分支，確定嗎？",
   "wf.relSameAs": "跟第 {n} 步同一人",
-  "wf.relNotOf": "不能是第 {n} 步的人"
+  "wf.relNotOf": "不能是第 {n} 步的人",
+  "task.process": "過程"
 }
