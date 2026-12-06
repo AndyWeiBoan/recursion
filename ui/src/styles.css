@@ -1933,6 +1933,7 @@ body.page-hidden .brand { animation: none !important; }
 .dtool-spark > i { transform-origin: bottom; animation: dash-grow .6s cubic-bezier(.2, .7, .3, 1) both; }
 @keyframes dtool-in { from { opacity: 0; transform: translateY(4px); } }
 @media (prefers-reduced-motion: reduce) { .dtool-row, .dtool-bar, .dtool-cat i, .dtool-spark > i { animation: none; } }
+.muted-tag { font-size: 11px; margin-left: 4px; opacity: .8; }
 .dproj { display: grid; gap: 4px; }
 .dproj h4 { display: flex; align-items: center; gap: 8px; }
 .dproj-mini { margin-left: auto; font-size: 11px; }

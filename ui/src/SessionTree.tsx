@@ -91,6 +91,11 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
           )}
           {/* Working: its badge blinks. Between turns with background work running: a still ring,
               and how many. Waiting for the human says so: nothing moves then. */}
+          {!editing && m.muted && (
+            <span className="muted-tag" title={t("agent.mutedHint")}>
+              🔇
+            </span>
+          )}
           {!editing && bg && <span className="bg-tag" title={bgList(m)}>{t("status.bgN", { n: m.bg_tasks!.length })}</span>}
           {!editing &&
             (m.status === "waiting_permission" ? (
@@ -120,7 +125,8 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
           <Icon name="stop" />
         </button>
       )}
-      {!editing && !busy && (
+      {/* Its menu, while it answers too: it can be muted then (it finishes that answer). */}
+      {!editing && (
         <button
           ref={more}
           className="sess-more"
@@ -140,6 +146,9 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
           <button onClick={() => (setMenu(false), setEditing(true))}>{t("common.rename")}</button>
           <button disabled={!m.cli_session_id} title={t("agent.compactHint")} onClick={() => (setMenu(false), send({ t: "ws_compact", panel, member: m.id }))}>
             {t("agent.compact")}
+          </button>
+          <button title={m.muted ? undefined : t("agent.mutedHint")} onClick={() => (setMenu(false), send({ t: "ws_mute", panel, member: m.id, on: !m.muted }))}>
+            {m.muted ? t("agent.unmute") : t("agent.mute")}
           </button>
           <div className="menu-sep" />
           <EffortMenu panel={panel} m={m} done={() => setMenu(false)} />
@@ -307,6 +316,12 @@ function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; o
           </button>
           <button disabled={!compactable.length} title={t("chat.compactAllHint")} onClick={() => (close(), compactable.forEach((m) => send({ t: "ws_compact", panel: p.id, member: m.id })))}>
             {t("chat.compactAll")}
+          </button>
+          <button disabled={!agents || members.every((m) => m.muted)} title={t("agent.mutedHint")} onClick={() => (close(), send({ t: "ws_mute", panel: p.id, on: true }))}>
+            {t("chat.muteAll")}
+          </button>
+          <button disabled={!members.some((m) => m.muted)} onClick={() => (close(), send({ t: "ws_mute", panel: p.id, on: false }))}>
+            {t("chat.unmuteAll")}
           </button>
           <div className="menu-sep" />
         </>

@@ -406,6 +406,8 @@ enum In {
     TodoRemove { panel: String, list: String, ids: Vec<String> },
     /// Stop one agent's reply; the rest of the round goes on.
     WsStopAgent { panel: String, member: String },
+    /// Mute an agent (`member`), or every agent of the chat (none given), or let them speak again.
+    WsMute { panel: String, #[serde(default)] member: Option<String>, on: bool },
     WsSendNow { panel: String },
     /// Take back a human message still waiting in the queue, to the human's box.
     WsUnqueue { panel: String, msg: String },
@@ -2138,6 +2140,11 @@ impl App {
             }
             WsStopAgent { panel, member } => {
                 self.hub.stop_member(&panel, &member).await;
+                changed = false;
+            }
+            WsMute { panel, member, on } => {
+                let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
+                self.hub.mute(&panel, member.as_deref(), on, cwd).await?;
                 changed = false;
             }
             WsSendNow { panel } => {

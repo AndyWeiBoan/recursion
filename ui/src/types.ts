@@ -228,6 +228,7 @@ export type Cmd =
   | { t: "files_grant"; panel: string; paths: string[] }
   | { t: "image_paste"; panel: string; data: string; mime: string }
   | { t: "ws_stop_agent"; panel: string; member: string }
+  | { t: "ws_mute"; panel: string; member?: string; on: boolean }
   | { t: "poll_create"; panel: string; question: string; description: string; options: string[]; vote?: number | null }
   | { t: "poll_vote"; panel: string; poll: string; option: number }
   | { t: "poll_close"; panel: string; poll: string }
@@ -344,6 +345,8 @@ export interface Member {
   context_window?: number;
   /** Claude's background work still running after its turn ended: it wakes itself when one finishes. */
   bg_tasks?: BgTask[];
+  /** Muted by the human: it doesn't speak in the chat, only does a run's tasks. */
+  muted?: boolean;
 }
 
 export interface BgTask {

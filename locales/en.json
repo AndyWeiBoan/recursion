@@ -2154,5 +2154,12 @@
   "wt.s.ignored": "Ignored files to keep",
   "wt.s.use": "In use",
   "wt.s.lock": "Locked",
-  "wt.s.gone": "Folder missing"
+  "wt.s.gone": "Folder missing",
+  "agent.mute": "Mute",
+  "agent.unmute": "Unmute",
+  "agent.mutedHint": "Muted: it doesn't speak in the chat, not even named with @; it still does its workflow tasks, and reads what it missed once unmuted.",
+  "chat.muteAll": "Mute all",
+  "chat.unmuteAll": "Unmute all",
+  "agent.muted": "Muted {who}",
+  "agent.unmuted": "Unmuted {who}"
 }

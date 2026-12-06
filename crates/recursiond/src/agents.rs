@@ -965,7 +965,7 @@ impl Hub {
         }
         let alias = self.check_alias(panel, &alias, None)?;
         let account = (account != crate::accounts::default_id(kind)).then_some(account);
-        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new() };
+        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false };
         self.with_ws(panel, |ws| ws.members.push(member.clone()));
         self.rt(panel, |r| r.roster_version += 1);
         self.emit(json!({ "t": "ws_member", "panel": panel, "member": member }));
@@ -1416,9 +1416,21 @@ impl Hub {
         self.emit(self.round_state(panel));
     }
 
+    /// The agents messages go to: the muted ones aside (no one waits for them), but for one a
+    /// run woke for a task.
+    fn speakers(&self, panel: &str) -> Vec<String> {
+        self.with_ws(panel, |ws| {
+            ws.members
+                .iter()
+                .filter(|m| !m.muted || ws.messages.iter().rev().take_while(|x| x.seq > m.seen).any(|x| matches!(&x.body, Body::Run { woke: Some(w), .. } if *w == m.id)))
+                .map(|m| m.id.clone())
+                .collect()
+        })
+    }
+
     /// Who is answering, and each waiting batch with the agents it waits for.
     pub fn round_state(&self, panel: &str) -> Value {
-        let members: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).collect());
+        let members = self.speakers(panel);
         self.rt(panel, |r| json!({ "t": "ws_round", "panel": panel, "active": !r.busy.is_empty(), "waiting": r.waiting(&members) }))
     }
 
@@ -1557,7 +1569,7 @@ impl Hub {
     /// "Interrupt and send now": everything waiting goes out at once, taking its agents' locks
     /// by force. Only those agents are interrupted; the others keep answering.
     pub async fn send_now(self: &Arc<Self>, panel: &str, cwd: String) {
-        let members: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).collect());
+        let members = self.speakers(panel);
         let needs = self.rt(panel, |r| r.force(&members));
         let answering: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.status != MemberStatus::Idle && needs.contains(&m.id)).map(|m| m.id.clone()).collect());
         for m in answering {
@@ -1569,7 +1581,7 @@ impl Hub {
     /// Send every waiting batch whose agents are all free and that no earlier waiting batch
     /// needs one of: it takes their locks.
     async fn pump(self: &Arc<Self>, panel: &str, cwd: &str) {
-        let members: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).collect());
+        let members = self.speakers(panel);
         let go = self.rt(panel, |r| r.release(&members));
         self.emit_round(panel);
         for t in go {
@@ -1582,6 +1594,12 @@ impl Hub {
         let Some(m) = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).cloned()) else { return };
         if m.status != MemberStatus::Idle {
             self.rt(panel, |r| r.pending.insert(member.to_string()));
+            return;
+        }
+        // Muted: it sits out (and reads what it missed once it may speak again), unless a run woke
+        // it for a task, which it does out of the chat's sight.
+        if m.muted && !self.with_ws(panel, |ws| ws.messages.iter().rev().take_while(|x| x.seq > m.seen).any(|x| matches!(&x.body, Body::Run { woke: Some(w), .. } if *w == m.id))) {
+            spawn_member_done(self.clone(), panel.to_string(), member.to_string(), cwd.to_string());
             return;
         }
         // Its account needs a new login: starting it would only fail. It is left out of this
@@ -1736,6 +1754,32 @@ impl Hub {
         self.rt(panel, |r| r.pending.remove(member));
         self.interrupt(panel, member).await;
         self.system(panel, "system", &tr!("agent.stopped", alias = alias), false);
+    }
+
+    /// Mute one agent (`member`), or all of them, or let them speak again. One muted while it
+    /// answers finishes that answer; what the human sends meanwhile doesn't wait for it. One let
+    /// speak again doesn't answer at once, but reads what it missed on its next turn.
+    pub async fn mute(self: &Arc<Self>, panel: &str, member: Option<&str>, on: bool, cwd: String) -> Result<(), String> {
+        let changed: Vec<String> = self.with_ws(panel, |ws| {
+            let mut out = Vec::new();
+            for m in ws.members.iter_mut().filter(|m| member.is_none_or(|x| m.id == x) && m.muted != on) {
+                m.muted = on;
+                out.push(format!("@{}", m.alias));
+            }
+            out
+        });
+        if member.is_some() && changed.is_empty() && !self.with_ws(panel, |ws| ws.members.iter().any(|m| Some(m.id.as_str()) == member)) {
+            return Err(tr!("err.noMember"));
+        }
+        if changed.is_empty() {
+            return Ok(());
+        }
+        self.mark_dirty(panel);
+        self.emit(self.snapshot(panel));
+        self.system(panel, "system", &tr!(if on { "agent.muted" } else { "agent.unmuted" }, who = changed.join(" ")), false);
+        // What waited for a muted one goes now.
+        self.pump(panel, &cwd).await;
+        Ok(())
     }
 
     /// Interrupt one agent's turn, killing it if it doesn't stop within a few seconds.
@@ -2809,6 +2853,39 @@ mod reply_marker_tests {
         assert_eq!(rest, "台灣最高的山是**玉山**");
         assert!(leading_quote("> ok\n\nyes").is_none(), "too short to trust");
         assert!(leading_quote("no quote").is_none());
+    }
+}
+
+#[cfg(test)]
+mod mute_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_muted_agent_finishes_its_answer_and_no_one_waits_for_it_but_a_run_still_wakes_it() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        for (id, alias) in [("a", "claude"), ("b", "codex")] {
+            let m: Member = serde_json::from_value(json!({ "id": id, "alias": alias, "kind": "claude" })).unwrap();
+            hub.with_ws(&panel, |ws| ws.members.push(m));
+        }
+        // @claude is answering when the human mutes it: it isn't stopped.
+        hub.update_member(&panel, "a", |m| m.status = MemberStatus::Thinking);
+        hub.rt(&panel, |r| r.busy.insert("a".into()));
+        hub.mute(&panel, Some("a"), true, "/tmp".into()).await.unwrap();
+        assert!(hub.with_ws(&panel, |ws| ws.members[0].muted && ws.members[0].status == MemberStatus::Thinking));
+        // A message to everyone goes to @codex at once, not waiting for @claude.
+        hub.rt(&panel, |r| r.queue.push(Batch { to: None, msgs: vec![("m1".into(), 1)], open: false }));
+        let members = hub.speakers(&panel);
+        assert_eq!(members, vec!["b".to_string()]);
+        assert_eq!(hub.rt(&panel, |r| r.release(&members)), vec!["b".to_string()]);
+        // A run waking it for a task: it is among those messages go to.
+        let mut w = msg("system", Body::Run { plan: "p".into(), task: None, text: String::new(), woke: Some("a".into()), brief: String::new() }, false);
+        w.seq = 0;
+        hub.push_msg(&panel, w);
+        assert_eq!(hub.speakers(&panel), vec!["a".to_string(), "b".to_string()]);
+        // Everyone again.
+        hub.mute(&panel, None, false, "/tmp".into()).await.unwrap();
+        assert!(hub.with_ws(&panel, |ws| ws.members.iter().all(|m| !m.muted)));
     }
 }
 

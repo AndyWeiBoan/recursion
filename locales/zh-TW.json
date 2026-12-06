@@ -2136,5 +2136,12 @@
   "wt.s.ignored": "有無法重建的忽略檔",
   "wt.s.use": "使用中",
   "wt.s.lock": "已鎖定",
-  "wt.s.gone": "資料夾已遺失"
+  "wt.s.gone": "資料夾已遺失",
+  "agent.mute": "靜音",
+  "agent.unmute": "解除靜音",
+  "agent.mutedHint": "靜音中：不在聊天裡發言，@ 它也不回；workflow 的任務照常做。解除後會補看錯過的訊息。",
+  "chat.muteAll": "全部靜音",
+  "chat.unmuteAll": "全部解除靜音",
+  "agent.muted": "已將 {who} 靜音",
+  "agent.unmuted": "已解除 {who} 的靜音"
 }
