@@ -1946,5 +1946,15 @@
   "wf.file": "輸出存成檔案",
   "wf.filePh": "例如 res.txt",
   "wf.fileHint": "印出來的內容存進這次 Run 的資料夾，算成產出、交給下一步；./ 開頭是專案裡的檔案",
-  "wf.fileNone": "留空就不存檔"
+  "wf.fileNone": "留空就不存檔",
+  "auto.skip.byYou": "你略過了",
+  "auto.skippedByYou": "⚙ 「{plan}」{task} 你略過了，繼續往下",
+  "auto.skip.endedByYou": "你結束了這次 Run",
+  "auto.endedByYouWhy": "你結束了這次 Run",
+  "auto.endedByYou": "⚙ 「{plan}」你結束了這次 Run（算失敗）",
+  "tk.skip": "略過這步",
+  "tk.skipHint": "當作做完，繼續下一步",
+  "tk.end": "結束這次 Run",
+  "tk.endHint": "算失敗結束，剩下的步驟都略過",
+  "tk.endAsk": "結束這次 Run？剩下的步驟都會略過，算失敗。"
 }

@@ -383,7 +383,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                           </>)}
                           <div className="wf-row">
                             {tr("wf.outputs")}
-                            <Outputs value={t.outputs ?? []} onChange={(v) => set(si, ti, { outputs: v.length ? v : undefined })} />
+                            <Outputs value={(t.outputs ?? []).filter((o) => o !== t.file)} onChange={(v) => set(si, ti, { outputs: v.length ? v : undefined })} />
                           </div>
                           <label>
                             {tr("wf.stepTimeout")}

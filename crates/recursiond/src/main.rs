@@ -363,6 +363,10 @@ enum In {
     PlanTaskResume { panel: String, list: String, id: String },
     /// One task of a run done again (see `plan_task_redo`).
     PlanTaskRedo { panel: String, list: String, id: String },
+    /// A waiting task let go: the run goes on without it.
+    PlanTaskSkip { panel: String, list: String, id: String },
+    /// A run ended by the human: failed, the rest skipped.
+    PlanEnd { panel: String, list: String },
     /// The human allows a task's check commands in this project; the checks run.
     PlanCheckAllow { panel: String, list: String, id: String },
     /// Home's 自動化: every project's workflows, the plans running (or waiting) in the chats open,
@@ -1898,6 +1902,14 @@ impl App {
             }
             PlanTaskRedo { panel, list, id } => {
                 self.hub.plan_task_redo(&panel, &list, &id)?;
+                changed = false;
+            }
+            PlanTaskSkip { panel, list, id } => {
+                self.hub.plan_task_skip(&panel, &list, &id)?;
+                changed = false;
+            }
+            PlanEnd { panel, list } => {
+                self.hub.plan_end(&panel, &list)?;
                 changed = false;
             }
             PlanCheckAllow { panel, list, id } => {
