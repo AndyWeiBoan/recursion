@@ -1957,5 +1957,7 @@
   "tk.end": "結束這次 Run",
   "tk.endHint": "算失敗結束，剩下的步驟都略過",
   "tk.endAsk": "結束這次 Run？剩下的步驟都會略過，算失敗。",
-  "wf.outputsScript": "其他產出"
+  "wf.outputsScript": "其他產出",
+  "task.state.endedRun": "照分支失敗結束",
+  "tk.endedHere": "✕ 照分支在這一步失敗結束"
 }

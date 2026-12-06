@@ -401,11 +401,12 @@ function Waiting({ panel, list, t }: { panel: string; list: Plan; t: Task }) {
     </span>
   );
 }
-export function StateMark({ t }: { t: Task }) {
+/** `endedRun`: the step a branch ended its run at, as failed: it shows failed, whatever it did. */
+export function StateMark({ t, endedRun }: { t: Task; endedRun?: boolean }) {
   const s = t.state === "failed" && t.ignored ? "ignored" : t.state;
   // Skipped by a branch: looks let go, says skipped.
-  const shown = t.state === "done" && t.skipped ? "ignored" : s;
-  const words = t.state === "done" && t.skipped ? tr("task.state.skipped") : tr(`task.state.${s}`);
+  const shown = endedRun ? "failed" : t.state === "done" && t.skipped ? "ignored" : s;
+  const words = endedRun ? tr("task.state.endedRun") : t.state === "done" && t.skipped ? tr("task.state.skipped") : tr(`task.state.${s}`);
   return (
     <span className={`task-st s-${shown}`} aria-label={words} title={words}>
       <Icon name={STATE_ICON[shown]} size={15} />
