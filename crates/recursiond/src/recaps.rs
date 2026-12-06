@@ -15,8 +15,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// At most this many characters in a summary.
 pub const SUMMARY_MAX: usize = 100;
-/// At most this many chapters in a recap.
-pub const CHAPTERS_MAX: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Mark {
@@ -282,8 +280,8 @@ pub fn validate(d: &Draft, chat: &str, from: u64, to: u64) -> Result<(), String>
     if n == 0 || n > SUMMARY_MAX {
         return Err(format!("summary must be 1–{SUMMARY_MAX} characters (it is {n})"));
     }
-    if d.chapters.is_empty() || d.chapters.len() > CHAPTERS_MAX {
-        return Err(format!("1–{CHAPTERS_MAX} chapters (there are {})", d.chapters.len()));
+    if d.chapters.is_empty() {
+        return Err("at least one chapter".into());
     }
     let mut next = from;
     for (i, c) in d.chapters.iter().enumerate() {
@@ -496,7 +494,11 @@ mod tests {
         assert!(validate(&draft(vec![ch(10, 15), ch(15, 20)]), "c", 10, 20).is_err(), "no overlap");
         assert!(validate(&draft(vec![ch(10, 18)]), "c", 10, 20).unwrap_err().contains("end at #20"));
         assert!(validate(&draft(vec![ch(11, 20)]), "c", 10, 20).is_err(), "from the start");
-        assert!(validate(&draft((0..21).map(|i| ch(i, i)).collect()), "c", 0, 20).unwrap_err().contains("1–20"));
+        assert!(validate(&draft(vec![]), "c", 1, 50).is_err(), "at least one chapter");
+        let mut many = draft((1..=50).map(|i| ch(i, i)).collect());
+        settle_chapters(&mut many, 1, 50);
+        assert!(validate(&many, "c", 1, 50).is_ok());
+        assert_eq!(many.chapters.len(), 50);
     }
 
     #[test]

@@ -327,7 +327,6 @@ impl Hub {
 
         let cuts = parts(&shown);
         let whole = cuts.len() == 1;
-        let shares = share(&cuts.iter().map(|(lo, hi)| hi - lo).collect::<Vec<_>>(), recaps::CHAPTERS_MAX);
         // How far the answers have come, all parts together, a few times a second at most.
         let written: Vec<std::sync::atomic::AtomicUsize> = cuts.iter().map(|_| std::sync::atomic::AtomicUsize::new(0)).collect();
         let shown_at = std::sync::Mutex::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
@@ -349,12 +348,10 @@ impl Hub {
             let job = Part {
                 a,
                 b,
-                chapters: shares[i],
                 // Fewer than this many terms is sent back, but never more than the part holds.
                 terms_min: (if whole { 15 } else { 5 }).min(common).min(part.len() / 20),
                 transcript: lines[lo..hi].join("\n"),
                 cands,
-                len: part.len(),
             };
             let (m, env, dir, known, report) = (&m, &env, &dir, &known, &report);
             async move { self.write_part(panel, r, m, env, dir, known, &job, whole, &|c| report(i, c)).await }
@@ -373,22 +370,17 @@ impl Hub {
             d.glossary = merge_terms(std::mem::take(&mut d.glossary), &shown, GLOSSARY_MAX);
             d
         } else {
-            let (mut chapters, merged) = fewer_chapters(done.iter().flat_map(|d| d.chapters.clone()).collect(), recaps::CHAPTERS_MAX);
+            let mut chapters = Vec::new();
+            let mut terms = Vec::new();
+            for d in done {
+                chapters.extend(d.chapters);
+                terms.extend(d.glossary);
+            }
             // The parts' terms, the most talked about first; the last turn picks those worth keeping.
-            let pool = merge_terms(done.into_iter().flat_map(|d| d.glossary).collect(), &shown, GLOSSARY_MAX * 2);
-            match self.write_head(panel, r, &m, &env, &dir, &chapters, &merged, &pool).await? {
+            let pool = merge_terms(terms, &shown, GLOSSARY_MAX * 2);
+            match self.write_head(panel, r, &m, &env, &dir, &chapters, &pool).await? {
                 Some(head) => {
                     let (title, summary) = (head.title, head.summary);
-                    // A chapter made of two, written again as one.
-                    for w in head.rewrite {
-                        if let Some(c) = w.chapter.checked_sub(1).filter(|k| merged.contains(k)).and_then(|k| chapters.get_mut(k)) {
-                            // Only from its own messages: a number outside it keeps the two descriptions as they were.
-                            let inside = cites(&w.desc).iter().all(|n| (c.from..=c.to).contains(n));
-                            if !w.title.trim().is_empty() && !w.desc.trim().is_empty() && inside {
-                                (c.title, c.desc) = (w.title.trim().into(), w.desc.trim().into());
-                            }
-                        }
-                    }
                     // The picked terms, described as things stand at the end of the stretch.
                     let mut glossary: Vec<recaps::Term> = head
                         .terms
@@ -464,26 +456,21 @@ impl Hub {
         Err(tr!("recap.err.draft", why = last))
     }
 
-    /// The title and summary of a recap written in parts, from the parts' chapters; the chapters
-    /// made of two written again as one; and which of the parts' terms the glossary keeps, described
-    /// as things stand at the end. None: cancelled.
+    /// The title, summary and glossary of a recap written in parts. None: cancelled.
     #[allow(clippy::too_many_arguments)]
-    async fn write_head(&self, panel: &str, r: &RecapRef, m: &crate::workspace::Member, env: &AgentEnv, dir: &str, chapters: &[recaps::Chapter], merged: &[usize], pool: &[recaps::Term]) -> Result<Option<Head>, String> {
+    async fn write_head(&self, panel: &str, r: &RecapRef, m: &crate::workspace::Member, env: &AgentEnv, dir: &str, chapters: &[recaps::Chapter], pool: &[recaps::Term]) -> Result<Option<Head>, String> {
         let list = chapters
             .iter()
             .enumerate()
-            .map(|(k, c)| format!("{}. #{}–#{} {}: {}{}", k + 1, c.from, c.to, c.title, c.desc, if merged.contains(&k) { "  [two chapters made one: write it again as one]" } else { "" }))
+            .map(|(k, c)| format!("{}. #{}–#{} {}: {}", k + 1, c.from, c.to, c.title, c.desc))
             .collect::<Vec<_>>()
             .join("\n");
         let terms = pool.iter().map(|t| format!("{}: {}", t.name, t.desc)).collect::<Vec<_>>().join("\n");
         let mut ask = format!(
             "Messages #{}–#{} of a chat were put away as a recap, written in parts; its chapters and the terms the parts found are below. \
-Answer with only a JSON object, nothing around it: {{\"title\": \"…\", \"summary\": \"…\", \"rewrite\": [{{\"chapter\": N, \"title\": \"…\", \"desc\": \"…\"}}], \
+Answer with only a JSON object, nothing around it: {{\"title\": \"…\", \"summary\": \"…\", \
 \"terms\": [{{\"name\": \"…\", \"desc\": \"…\"}}]}}. Write in the language the chapters are in.
 - title: a few words for the whole. summary: at most {} characters: what happened and what came of it.
-- rewrite: each chapter marked [two chapters made one], by its number: one title that names what it covers (both things, if they \
-are two), and one or two short sentences made only from its own description (nothing from other chapters), keeping the [N] message \
-numbers it has. Leave every other chapter as it is.
 - terms: the {}–{} names from the list (as written there) most worth finding later: the ideas, features, parts of the code and designs \
 the stretch is about, from all of it, not only its start; not everyday words (main, Home), nor the words on a button or a state shown on screen (永久刪除, 還沒總結). desc: one \
 line, as things stand at the end of the stretch (\"#40 slow switching, fixed in 0.1.48\", not \"still slow\").\n\nChapters:\n{list}\n\nTerms, the most \
@@ -709,18 +696,7 @@ struct Head {
     title: String,
     summary: String,
     #[serde(default)]
-    rewrite: Vec<Rewrite>,
-    #[serde(default)]
     terms: Vec<Picked>,
-}
-
-#[derive(serde::Deserialize)]
-struct Rewrite {
-    chapter: usize,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    desc: String,
 }
 
 /// A term kept, by name; its desc, as things stand at the end, if written.
@@ -731,25 +707,21 @@ struct Picked {
     desc: String,
 }
 
-/// A part of a recap to be written: messages #a–#b, how many chapters it gets, at least how many
-/// terms, and the names that come up most in it.
+/// A part of a recap to be written: messages #a–#b and the names that come up most in it.
 struct Part {
     a: u64,
     b: u64,
-    chapters: usize,
     terms_min: usize,
     transcript: String,
     cands: Vec<(String, usize)>,
-    /// Its messages.
-    len: usize,
 }
 
 /// Up to this many messages are written in one go; more are cut into parts of about PART_LEN.
 const PART_MAX: usize = 400;
 const PART_LEN: usize = 350;
-/// At most this many parts (each gets at least a chapter of the 20).
+/// At most this many parts.
 const PARTS_MAX: usize = 10;
-/// A chapter longer than this many messages (or 1.5 times its part's average, if more) is too long.
+/// Suggested chapter length in messages.
 const CHAPTER_LEN: usize = 200;
 
 /// Where a stretch is cut into parts, as index ranges into its messages: each cut before a message
@@ -827,45 +799,6 @@ fn is_name(w: &str) -> bool {
     !hash && !w.contains(['/', ' ', '\n', '~', '$', '=']) && !w.starts_with(['-', '.'])
 }
 
-/// `total` shared out by size (largest remainders), at least one each.
-fn share(sizes: &[usize], total: usize) -> Vec<usize> {
-    let sum: usize = sizes.iter().sum::<usize>().max(1);
-    let mut got: Vec<usize> = sizes.iter().map(|s| (s * total / sum).max(1)).collect();
-    let mut rest: Vec<usize> = (0..sizes.len()).collect();
-    rest.sort_by_key(|&i| std::cmp::Reverse(sizes[i] * total % sum));
-    for &i in rest.iter().cycle().take(sizes.len() * 2) {
-        if got.iter().sum::<usize>() >= total {
-            break;
-        }
-        got[i] += 1;
-    }
-    got
-}
-
-/// At most `max` chapters: the two neighbours smallest together become one, with both titles and
-/// descriptions for the last turn to write as one (`write_head`); which those are, by index.
-fn fewer_chapters(mut cs: Vec<recaps::Chapter>, max: usize) -> (Vec<recaps::Chapter>, Vec<usize>) {
-    let mut merged: Vec<usize> = Vec::new();
-    while cs.len() > max {
-        let i = (0..cs.len() - 1).min_by_key(|&i| cs[i + 1].to - cs[i].from).unwrap();
-        let b = cs.remove(i + 1);
-        let a = &mut cs[i];
-        a.title = format!("{}、{}", a.title.trim(), b.title.trim());
-        a.desc = format!("{}；{}", a.desc.trim().trim_end_matches('。'), b.desc.trim());
-        a.to = b.to;
-        a.marks.extend(b.marks);
-        merged.retain(|&k| k != i + 1);
-        for k in merged.iter_mut().filter(|k| **k > i + 1) {
-            *k -= 1;
-        }
-        if !merged.contains(&i) {
-            merged.push(i);
-        }
-    }
-    merged.sort();
-    (cs, merged)
-}
-
 /// The parts' terms as one glossary: the same name once, its sources together; the most cited first.
 fn merge_terms(terms: Vec<recaps::Term>, ms: &[&crate::workspace::Message], max: usize) -> Vec<recaps::Term> {
     let mut out: Vec<recaps::Term> = Vec::new();
@@ -921,8 +854,7 @@ fn chapter_text(transcript: &str, from: u64, to: u64) -> String {
     out
 }
 
-/// What a part must be besides fitting its range: no more chapters than it gets, none too long,
-/// enough terms.
+/// Check each chapter's citations and version numbers, and the part's glossary size.
 fn part_fits(d: &Draft, job: &Part) -> Result<(), String> {
     // What a chapter tells, it tells with where in it each thing happens.
     for (k, c) in d.chapters.iter().enumerate() {
@@ -939,12 +871,6 @@ fn part_fits(d: &Draft, job: &Part) -> Result<(), String> {
         let said = chapter_text(&job.transcript, c.from, c.to);
         if let Some(v) = versions(&c.title).into_iter().find(|v| !said.contains(v.as_str())) {
             return Err(format!("chapter {} (#{}–#{}) names {v} in its title, which its messages don't mention: title it by what happens within it", k + 1, c.from, c.to));
-        }
-    }
-    let longest = CHAPTER_LEN.max(job.len * 3 / (2 * job.chapters.max(1)));
-    if d.chapters.len() < job.chapters {
-        if let Some((k, c)) = d.chapters.iter().enumerate().find(|(_, c)| (c.to - c.from + 1) as usize > longest) {
-            return Err(format!("chapter {} (#{}–#{}) is longer than {longest} messages: split it where one thing ends and the next begins", k + 1, c.from, c.to));
         }
     }
     if d.glossary.len() < job.terms_min {
@@ -979,7 +905,7 @@ Answer with only a JSON object, nothing around it:
 
 Rules:
 - Write in the language the human writes in.
-{head}- chapters: about {n}, in order and end to end: the first starts at #{a}, each starts right after the one before ends, the last ends \
+{head}- chapters: use as many as the material needs, in order and end to end: the first starts at #{a}, each starts right after the one before ends, the last ends \
 at #{b}. One chapter per thing that happened, so the human can find each again; a chapter over about {len} messages usually holds \
 several things: split it. title: what that one thing is, not a list of several. desc: one or two short sentences (about 60 \
 characters in Chinese, 30 words in English), each thing it tells followed by the number of the message where it happens, as [N] \
@@ -998,7 +924,6 @@ your own): each source is checked to contain the name as you write it.
 The messages (#N author: text; long ones cut, tool calls left out, so numbers skip; an indented [side thread #n] under a message is a side discussion of it, \
 part of that message: cite the message's own number for it):
 {transcript}",
-        n = job.chapters,
         len = CHAPTER_LEN,
         transcript = job.transcript,
     )
@@ -1202,23 +1127,12 @@ mod tests {
     }
 
     #[test]
-    fn chapters_are_shared_out_to_the_whole_and_merged_down_to_it() {
-        assert_eq!(share(&[330, 330, 330, 330, 330, 330, 330, 330, 330, 330], 20), vec![2; 10]);
-        assert_eq!(share(&[500, 300, 100], 20).iter().sum::<usize>(), 20);
-        assert!(share(&[1, 1000], 20)[0] >= 1);
-        let ch = |from, to, t: &str| Chapter { title: t.into(), desc: t.into(), from, to, marks: vec![] };
-        let (c, merged) = fewer_chapters(vec![ch(1, 100, "a"), ch(101, 110, "b"), ch(111, 120, "c"), ch(121, 300, "d")], 3);
-        assert_eq!(c.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>(), vec![(1, 100), (101, 120), (121, 300)]);
-        assert_eq!((c[1].title.as_str(), merged), ("b、c", vec![1]));
-    }
-
-    #[test]
     fn a_version_in_a_title_is_one_its_messages_name() {
         assert_eq!(versions("0.1.44/0.1.45 發版與 #40"), vec!["0.1.44", "0.1.45"]);
         let t = "#10 human: 發 0.1.45\n#11 @a: 好\n  [side thread #1 on \"x\"]\n#20 @a: 0.1.46 發好了";
         assert_eq!(chapter_text(t, 10, 11).contains("0.1.45"), true);
         assert!(!chapter_text(t, 10, 11).contains("0.1.46"));
-        let job = Part { a: 10, b: 20, chapters: 2, terms_min: 0, transcript: t.into(), cands: vec![], len: 3 };
+        let job = Part { a: 10, b: 20, terms_min: 0, transcript: t.into(), cands: vec![] };
         let ch = |from, to, t: &str| Chapter { title: t.into(), desc: format!("d [{from}]"), from, to, marks: vec![] };
         let ok = Draft { title: String::new(), summary: String::new(), chapters: vec![ch(10, 19, "0.1.45 發版"), ch(20, 20, "0.1.46")], glossary: vec![] };
         assert!(part_fits(&ok, &job).is_ok());
@@ -1249,7 +1163,7 @@ mod tests {
         let d = parse_draft("Here it is:\n```json\n{\"title\":\"t\",\"summary\":\"s\",\"chapters\":[{\"title\":\"c\",\"from\":1,\"to\":2}]}\n```").unwrap();
         assert_eq!((d.title.as_str(), d.chapters[0].to), ("t", 2));
         assert!(parse_draft("no json here").is_err());
-        let job = Part { a: 3, b: 9, chapters: 20, terms_min: 0, transcript: "#3 human: hi".into(), cands: vec![("recap-ui".into(), 4)], len: 7 };
+        let job = Part { a: 3, b: 9, terms_min: 0, transcript: "#3 human: hi".into(), cands: vec![("recap-ui".into(), 4)] };
         let p = part_prompt("chat1", 3, 9, &job, true, &["Starlark".into()]);
         assert!(p.contains("#3–#9") && p.contains("chat1:N") && p.contains("Starlark") && p.contains("#3 human: hi") && p.contains("recap-ui (4)"));
     }
