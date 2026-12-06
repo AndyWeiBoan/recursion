@@ -675,7 +675,19 @@ impl Hub {
             let lb = labels(&l.items);
             let (name, id) = (l.name.clone(), l.id.clone());
             let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
-            // Its outputs must be there, as an agent's are.
+            // What it printed goes to its file first (when it went), then its outputs must be there.
+            let file = l.items[i].file.clone();
+            let ran = match ran {
+                Ran::Ok(out) if !file.is_empty() => {
+                    let path = std::path::Path::new(cwd).join(out_path(&dir, &file));
+                    let _ = path.parent().map(std::fs::create_dir_all);
+                    match std::fs::write(&path, &out) {
+                        Ok(()) => Ran::Ok(out),
+                        Err(e) => Ran::Failed(format!("`{file}` couldn't be written: {e}"), out),
+                    }
+                }
+                r => r,
+            };
             let ran = match ran {
                 Ran::Ok(out) => match l.items[i].outputs.iter().find(|o| !std::path::Path::new(cwd).join(out_path(&dir, o)).exists()) {
                     Some(o) => Ran::Failed(format!("`{o}` isn't there."), out),
@@ -820,7 +832,7 @@ impl Hub {
                     .map(|t| {
                         let mut checks = t.checks.clone();
                         checks.extend(t.outputs.iter().map(|o| Check::File { path: out_path(&dir, o) }));
-                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.clone(), script: t.script.clone(), var: t.var.clone(), branches: t.branches.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
+                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.iter().cloned().chain(Some(t.file.clone()).filter(|f| !f.is_empty() && !t.outputs.contains(f))).collect(), script: t.script.clone(), var: t.var.clone(), file: t.file.clone(), branches: t.branches.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
                     })
                     .collect()
             })
@@ -1359,7 +1371,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), branches: vec![], hits: vec![], skipped: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), file: String::new(), branches: vec![], hits: vec![], skipped: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None, vars: Default::default(), ended: None }
@@ -1519,6 +1531,17 @@ mod tests {
         let mut l = plan(vec![find.clone(), fix.clone()]);
         let (wakes, _, scripts) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         assert!(wakes.is_empty() && scripts == vec!["find".to_string()] && l.items[0].state == TaskState::Doing);
+        // What it printed goes to its file too, when it has one.
+        let dir = std::env::temp_dir().join(format!("recursiond-test-scriptfile-{}", std::process::id()));
+        let mut lf = plan(vec![Task { file: "found.txt".into(), outputs: vec!["found.txt".into()], ..find.clone() }]);
+        lf.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: dir.to_string_lossy().to_string() });
+        lf.items[0].state = TaskState::Doing;
+        hub.with_ws(p, |ws| ws.todo_lists.push(lf));
+        hub.scripted(p, "p", "find", Ran::Ok("12\n".into()), "/");
+        assert_eq!(std::fs::read_to_string(dir.join("found.txt")).ok().as_deref(), Some("12\n"));
+        assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items[0].state), TaskState::Done);
+        let _ = std::fs::remove_dir_all(&dir);
+        hub.with_ws(p, |ws| ws.todo_lists.clear());
         // It printed an issue: kept as {issue}, and the next step is about it.
         hub.with_ws(p, |ws| ws.todo_lists.push(l.clone()));
         hub.scripted(p, "p", "find", Ran::Ok("12\n".into()), "/");

@@ -668,6 +668,9 @@ pub struct Task {
     pub script: Option<crate::workflows::Script>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub var: String,
+    /// A script's: the file what it printed is written to (also among its outputs).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
     /// Where the run goes from here when something holds, and how often each went back so far.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub branches: Vec<crate::workflows::Branch>,

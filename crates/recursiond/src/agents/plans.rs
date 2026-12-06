@@ -249,6 +249,7 @@ pub struct NewTask {
     /// From a workflow: a script step's, and where the run goes from it.
     pub script: Option<crate::workflows::Script>,
     pub var: String,
+    pub file: String,
     pub branches: Vec<crate::workflows::Branch>,
     /// From a workflow: who it goes to, its tie to the step before, its checks.
     pub assign: crate::workspace::Assign,
@@ -373,6 +374,7 @@ impl Hub {
                         hits: vec![0; n.branches.len()],
                         script: n.script.clone(),
                         var: n.var.clone(),
+                        file: n.file.clone(),
                         branches: n.branches.clone(),
                         skipped: String::new(),
                         result: String::new(),
@@ -1136,6 +1138,7 @@ mod tests {
             rounds: vec![],
             script: None,
             var: String::new(),
+            file: String::new(),
             branches: vec![],
             hits: vec![],
             skipped: String::new(),

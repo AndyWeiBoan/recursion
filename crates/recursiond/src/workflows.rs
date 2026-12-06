@@ -41,6 +41,10 @@ pub struct Spec {
     /// A script's: what it printed is kept as this run variable (`{issue}` in the steps after).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub var: String,
+    /// A script's: what it printed is written to this file too (a name: in its run's folder; `./x`
+    /// the project's), one of its outputs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
     /// Where the run goes from here when something holds (the first that does); else on to the
     /// next step, and a failure waits for the human.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -486,6 +490,9 @@ fn clean(steps: Vec<Vec<Spec>>) -> Result<Vec<Vec<Spec>>, String> {
                 Some(Script::Cmd { cmd }) if cmd.trim().is_empty() => return Err(crate::tr!("wf.err.noScript", step = i + 1)),
                 Some(Script::Star { code }) if code.trim().is_empty() => return Err(crate::tr!("wf.err.noScript", step = i + 1)),
                 _ => {}
+            }
+            if !t.file.is_empty() && (t.file.starts_with('/') || t.file.contains("..")) {
+                return Err(crate::tr!("wf.err.file", step = i + 1));
             }
             for b in &t.branches {
                 if matches!(b.to, Goto::Step { n } if n >= steps.len()) {
