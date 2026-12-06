@@ -252,8 +252,19 @@ pub struct Message {
     /// What the whole turn cost; set on the turn's first message when the turn ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TurnUsage>,
+    /// Said while doing a task of a running plan (a run's step): kept with that task, out of the
+    /// chat, and not handed to the other agents (each step sees what its run hands it, no more).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunTag>,
     #[serde(flatten)]
     pub body: Body,
+}
+
+/// The task of a running plan a message was said doing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RunTag {
+    pub plan: String,
+    pub task: String,
 }
 
 impl Message {
@@ -712,6 +723,9 @@ pub struct Task {
     /// Whether it goes to whoever did the step before, or to someone else (a review).
     #[serde(default, skip_serializing_if = "Rel::is_any")]
     pub rel: Rel,
+    /// The step (0 the first) `rel` is about; None: the step before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel_to: Option<usize>,
     /// How many times it was started: a check that fails, or a stop and redo, starts it again.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub attempts: u32,
@@ -1480,7 +1494,7 @@ mod tests {
 
     #[test]
     fn message_roundtrip_flattens_body() {
-        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, usage: None, body: Body::Text { text: "hi".into() } };
+        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, usage: None, run: None, body: Body::Text { text: "hi".into() } };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["kind"], "text");
         assert_eq!(v["text"], "hi");

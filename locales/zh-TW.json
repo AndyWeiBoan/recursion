@@ -305,7 +305,7 @@
   "auto.skip.week": "@{alias} 本週額度已用 {pct}%",
   "auto.assign": "自動執行時誰做",
   "auto.anyone": "誰都可以（挑閒的）",
-  "auto.rel": "跟上一步",
+  "auto.rel": "跟前面的步驟",
   "auto.rel.any": "不限",
   "auto.rel.same": "同一人接著做",
   "auto.rel.other": "換人做",
@@ -2002,5 +2002,8 @@
   "wf.kind.condRule": "規則成立",
   "wf.kind.condPrints": "輸出包含",
   "wf.kind.condElse": "其他",
-  "wf.kind.replaceAsk": "換成這個類型，會取代現在自訂的分支，確定嗎？"
+  "wf.kind.replaceAsk": "換成這個類型，會取代現在自訂的分支，確定嗎？",
+  "wf.relSameAs": "跟第 {n} 步同一人",
+  "wf.relNotOf": "不能是第 {n} 步的人",
+  "task.process": "過程"
 }

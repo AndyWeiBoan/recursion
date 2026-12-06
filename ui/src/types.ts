@@ -403,7 +403,7 @@ export interface ReplyRef {
 /** What the human asked the agents to make of a message (the composer's menu). */
 export type Ask = "doc" | "todo" | "workflow";
 
-export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; usage?: TurnUsage } & (
+export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; usage?: TurnUsage; run?: { plan: string; task: string } } & (
   | { kind: "text"; text: string }
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }
@@ -484,6 +484,8 @@ export interface Task {
   assign?: "anyone" | { member: string } | { role: string };
   /** Its tie to the step before: whoever did it, or someone else (absent: either). */
   rel?: "any" | "same" | "other";
+  /** The step (0 the first) `rel` is about; absent: the step before. */
+  rel_to?: number;
   attempts?: number;
   retries?: number;
   /** While waiting: what for. */

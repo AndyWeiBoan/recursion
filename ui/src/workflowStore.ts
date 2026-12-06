@@ -7,7 +7,7 @@ import type { Branch, Script, Task } from "./types";
 export type Assign = "anyone" | { member: string } | { role: string };
 export type Rel = "any" | "same" | "other";
 export type Check = { kind: "cmd"; cmd: string; timeout_s?: number } | { kind: "file"; path: string } | { kind: "prompt"; text: string } | { kind: "rule"; code: string };
-export type Spec = { text: string; goal?: string; how?: string; refs?: string; knowledge?: string[]; outputs?: string[]; script?: Script; var?: string; file?: string; branches?: Branch[]; detach?: boolean; assign?: Assign; rel?: Rel; checks?: Check[]; retries?: number; gate?: boolean; timeout_m?: number };
+export type Spec = { text: string; goal?: string; how?: string; refs?: string; knowledge?: string[]; outputs?: string[]; script?: Script; var?: string; file?: string; branches?: Branch[]; detach?: boolean; assign?: Assign; rel?: Rel; rel_to?: number; checks?: Check[]; retries?: number; gate?: boolean; timeout_m?: number };
 export type { Branch, Script };
 
 /** `{name}` in a run's words: its variable, as it is now ({卡片} is the card's, put in when it starts). */

@@ -307,7 +307,7 @@ fn mid() -> String {
 }
 
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
-    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, usage: None, body }
+    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, usage: None, run: None, body }
 }
 
 impl Hub {
@@ -810,6 +810,14 @@ impl Hub {
     fn push_msg(&self, panel: &str, mut msg: Message) -> Message {
         // The first thing an agent says in a turn opens it (the UI starts a new header there).
         let speaking = msg.from != "you" && !matches!(msg.body, Body::System { .. }) && self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == msg.from && m.status != MemberStatus::Idle));
+        // Said while on a task of a running plan: that task's, out of the chat. Its words and tool
+        // calls only: what asks the human (a permission) or makes something (a document, a poll)
+        // stays in the chat.
+        if speaking && msg.run.is_none() && matches!(msg.body, Body::Text { .. } | Body::Tool { .. }) {
+            msg.run = self.with_ws(panel, |ws| {
+                ws.todo_lists.iter().filter(|l| l.auto.is_some() && l.from.is_some()).find_map(|l| l.items.iter().find(|t| t.state == crate::workspace::TaskState::Doing && t.worker.as_deref() == Some(msg.from.as_str())).map(|t| crate::workspace::RunTag { plan: l.id.clone(), task: t.id.clone() }))
+            });
+        }
         if speaking {
             msg.turn = self.rt(panel, |r| !r.turn_first.contains_key(&msg.from));
             if msg.turn {
@@ -1868,7 +1876,8 @@ impl Hub {
         let (batch, upto, images, held) = self.with_ws(panel, |ws| {
             let names = ws.names();
             let upto = waiting.unwrap_or(ws.next_seq + 1);
-            let new = |x: &&Message| ((x.seq > m.seen && x.seq < upto) || late.contains(&x.seq)) && (x.from != m.id || x.from_thread.is_some());
+            // Others' work on a run's step isn't handed on: each step gets what its run gives it.
+            let new = |x: &&Message| ((x.seq > m.seen && x.seq < upto) || late.contains(&x.seq)) && (x.from != m.id || x.from_thread.is_some()) && (x.run.is_none() || x.from == m.id);
             let (held, unseen): (Vec<&Message>, Vec<&Message>) = ws.messages.iter().filter(new).partition(|x| answering.contains(&x.from));
             let held: HashSet<u64> = held.iter().map(|x| x.seq).collect();
             // `seen` is the last seq handed over, so the next delivery starts after it.

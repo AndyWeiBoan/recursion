@@ -392,12 +392,22 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                           {si > 0 && !t.script && (
                             <div className="wf-row">
                               {tr("auto.rel")}
-                              <span className="wf-seg">
-                                {(["any", "same", "other"] as const).map((r) => (
-                                  <button key={r} className={(t.rel ?? "any") === r ? "on" : ""} onClick={() => set(si, ti, { rel: r })}>
-                                    {tr(`auto.rel.${r}`)}
-                                  </button>
-                                ))}
+                              <span className="wf-var">
+                                <span className="wf-seg">
+                                  {(["any", "same", "other"] as const).map((r) => (
+                                    <button key={r} className={(t.rel ?? "any") === r ? "on" : ""} onClick={() => set(si, ti, { rel: r, rel_to: r === "any" ? undefined : t.rel_to })}>
+                                      {tr(`auto.rel.${r}`)}
+                                    </button>
+                                  ))}
+                                </span>
+                                {/* Which step it is tied to: the one before, or any earlier one. */}
+                                {(t.rel ?? "any") !== "any" && si > 1 && (
+                                  <select value={t.rel_to ?? si - 1} onChange={(e) => set(si, ti, { rel_to: Number(e.target.value) === si - 1 ? undefined : Number(e.target.value) })}>
+                                    {Array.from({ length: si }, (_, n) => (
+                                      <option key={n} value={n}>{tr(t.rel === "same" ? "wf.relSameAs" : "wf.relNotOf", { n: n + 1 })}</option>
+                                    ))}
+                                  </select>
+                                )}
                               </span>
                             </div>
                           )}
