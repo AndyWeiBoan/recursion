@@ -2073,5 +2073,6 @@
   "stats.cat.args": "參數錯誤",
   "stats.cat.exit": "指令本身失敗",
   "stats.cat.other": "其他",
-  "dash.refresh": "重新整理"
+  "dash.refresh": "重新整理",
+  "dash.updated": "更新於 {time}"
 }

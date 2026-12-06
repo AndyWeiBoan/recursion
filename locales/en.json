@@ -2091,5 +2091,6 @@
   "stats.cat.args": "Bad arguments",
   "stats.cat.exit": "Command failed",
   "stats.cat.other": "Other",
-  "dash.refresh": "Refresh"
+  "dash.refresh": "Refresh",
+  "dash.updated": "Updated {time}"
 }

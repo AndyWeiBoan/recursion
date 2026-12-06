@@ -94,6 +94,10 @@ export function DashboardView() {
   // Asked for again at once by the button; it turns until the answer is in (a moment at least, to show the press was taken).
   const [tick, setTick] = useState(0);
   const [spin, setSpin] = useState(0);
+  // When the tab's numbers last came in.
+  const [at, setAt] = useState<Record<string, number>>({});
+  useEffect(() => setAt((a) => ({ ...a, usage: Date.now() })), [report]);
+  useEffect(() => setAt((a) => ({ ...a, tools: Date.now() })), [stats]);
   useEffect(() => {
     if (!spin) return;
     const id = window.setTimeout(() => setSpin(0), Math.max(0, spin + 600 - Date.now()));
@@ -138,6 +142,9 @@ export function DashboardView() {
         <button className={`usage-refresh${spin ? " spinning" : ""}`} onClick={() => (setSpin(Date.now()), setTick((n) => n + 1))} title={t("dash.refresh")} aria-label={t("dash.refresh")}>
           <Icon name="reload" size={14} />
         </button>
+        {at[tab] && (tab === "usage" ? report : stats) && (
+          <span className="dash-at dim">{t("dash.updated", { time: new Date(at[tab]).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) })}</span>
+        )}
         <span className="dash-note">{t("dash.local")}</span>
       </div>
       <div className="dtool-tabs" role="tablist">
