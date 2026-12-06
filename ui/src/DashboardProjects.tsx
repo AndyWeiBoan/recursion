@@ -286,7 +286,10 @@ function Trees({ p, again }: { p: GitProject; again: () => void }) {
                   <code>{x.path}</code>
                   <div className="dim">⎇ {x.branch ?? t("wt.detached", { head: x.head })}</div>
                 </td>
-                <td className="n">{x.used ? ago(x.used) : "—"}</td>
+                <td className="n">
+                  {x.used ? new Date(x.used).toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—"}
+                  {x.used > 0 && <div className="dim">{ago(x.used)}</div>}
+                </td>
                 <td className="n">{gb(x.bytes)}</td>
                 <td className="dim">{x.merged === null ? "—" : x.merged ? t("wt.yes") : t("wt.no")}</td>
                 <td>

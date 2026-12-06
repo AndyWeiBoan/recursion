@@ -171,10 +171,11 @@ fn walk(dir: &Path) -> u64 {
     total
 }
 
-/// When a worktree was last worked in: its last commit, or its index (written by any add, checkout or status).
+/// When a worktree was last worked in: its last commit, or the last move of its HEAD (a commit,
+/// checkout or reset). Not its index: any `git status` run over all of them writes that.
 fn last_used(t: &Tree) -> u64 {
     let commit = git(&t.path, &["log", "-1", "--format=%ct"]).and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0) * 1000;
-    let index = git(&t.path, &["rev-parse", "--path-format=absolute", "--git-path", "index"])
+    let index = git(&t.path, &["rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD"])
         .and_then(|p| std::fs::metadata(p.trim()).ok()?.modified().ok())
         .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
