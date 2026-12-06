@@ -16,7 +16,9 @@ import { html } from "@codemirror/lang-html";
 import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { t } from "./i18n";
-import { send } from "./client";
+import { getSnapshot, send, toast } from "./client";
+import { quoteCode } from "./editorSel";
+import { leaves } from "./types";
 import { Icon } from "./icons";
 import type { ChangedFile } from "./types";
 
@@ -97,11 +99,23 @@ function hbar(editor: EditorView, bar: HTMLElement) {
   return () => (ro.disconnect(), editor.scrollDOM.removeEventListener("scroll", onCode), bar.removeEventListener("scroll", onBar));
 }
 
-function Merge({ side, unified, fold }: { side: Side; unified: boolean; fold: boolean }) {
+/** Lines selected on a side: "a" before, "b" after; their first and last line and text (null: none). */
+type Picked = { side: "a" | "b"; from: number; to: number; text: string } | null;
+
+function Merge({ side, unified, fold, onPick }: { side: Side; unified: boolean; fold: boolean; onPick: (p: Picked) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const barA = useRef<HTMLDivElement>(null);
   const barB = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // What is selected, to quote in the chat: the lines it touches, on which side.
+    const picks = (which: "a" | "b") =>
+      EditorView.updateListener.of((u) => {
+        if (!u.selectionSet) return;
+        const r = u.state.selection.main;
+        if (r.empty) return onPick(null);
+        const from = u.state.doc.lineAt(r.from), to = u.state.doc.lineAt(r.to);
+        onPick({ side: which, from: from.number, to: to.number, text: u.state.doc.sliceString(from.from, to.to) });
+      });
     const base: Extension[] = [lineNumbers(), lang(side.path), look, syntaxHighlighting(highlight), syntaxHighlighting(defaultHighlightStyle, { fallback: true }), EditorView.editable.of(false), EditorState.readOnly.of(true)];
     // The whole file, as VS Code shows it; folded to the changes and a few lines around them if asked.
     const collapse = fold ? { margin: 4, minSize: 6 } : undefined;
@@ -109,14 +123,14 @@ function Merge({ side, unified, fold }: { side: Side; unified: boolean; fold: bo
     // Opened at the first change, in the middle of the view.
     const first = (v: EditorView, at: number | undefined) => at !== undefined && requestAnimationFrame(() => v.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) }));
     if (unified) {
-      const v = new EditorView({ parent: host.current!, state: EditorState.create({ doc: side.after, extensions: [...base, unifiedMergeView({ original: side.before, mergeControls: false, collapseUnchanged: collapse })] }) });
+      const v = new EditorView({ parent: host.current!, state: EditorState.create({ doc: side.after, extensions: [...base, picks("b"), unifiedMergeView({ original: side.before, mergeControls: false, collapseUnchanged: collapse })] }) });
       const a = side.after.split("\n"), b = side.before.split("\n");
       let i = 0;
       while (i < a.length && i < b.length && a[i] === b[i]) i++;
       first(v, i < a.length ? v.state.doc.line(Math.min(i + 1, v.state.doc.lines)).from : undefined);
       undo.push(hbar(v, barB.current!), () => v.destroy());
     } else {
-      const v = new MergeView({ parent: host.current!, a: { doc: side.before, extensions: base }, b: { doc: side.after, extensions: base }, collapseUnchanged: collapse, gutter: true, highlightChanges: true });
+      const v = new MergeView({ parent: host.current!, a: { doc: side.before, extensions: [...base, picks("a")] }, b: { doc: side.after, extensions: [...base, picks("b")] }, collapseUnchanged: collapse, gutter: true, highlightChanges: true });
       first(v.b, v.chunks[0]?.fromB);
       undo.push(hbar(v.a, barA.current!), hbar(v.b, barB.current!), () => v.destroy());
     }
@@ -173,6 +187,7 @@ export function DiffView() {
   const [sideW, dragSide] = useDragSize("recursion.diffSide", 300, 200, 560);
   const [split, dragSplit] = useDragSize("recursion.diffSplit", 50, 20, 80);
   const pane = useRef<HTMLDivElement>(null);
+  const [picked, setPicked] = useState<Picked>(null);
   const cols = useRef<HTMLDivElement>(null);
   const close = () => ((open = null), changed());
   useEffect(() => {
@@ -188,6 +203,17 @@ export function DiffView() {
   }, [o?.panel, cur?.path, base]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = base === "git" ? gitSide : cur;
   if (!o) return null;
+  // Picked lines into the chat box of this chat's project, as a quote: the window closes to type the question.
+  const quote = (path: string, p: NonNullable<Picked>) => {
+    const st = getSnapshot();
+    const session = st.state?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(o.panel)))?.id;
+    if (!session) return;
+    const ft = path.split(".").pop() ?? "";
+    quoteCode(session, { rel: p.side === "a" ? `${path} (${t("diff.before")})` : path, from: p.from, to: p.to, text: p.text, func: "", ft });
+    setPicked(null);
+    close();
+    toast(t("diff.quoted"), true);
+  };
   const pick = (file: string) => ((open = { ...o, file }), changed());
   const flip = () => {
     setUnified(!unified);
@@ -263,7 +289,17 @@ export function DiffView() {
             )}
           </aside>
           <section className="diff-main">
-            {cur && <div className="rv-head diff-path"><b>{cur.path}</b></div>}
+            {cur && (
+              <div className="rv-head diff-path">
+                <b>{cur.path}</b>
+                {picked && (
+                  <button className="diff-quote" onClick={() => quote(cur.path, picked)} title={t("diff.quoteHint")}>
+                    <Icon name="reply" size={12} /> {t("diff.quote", { from: picked.from, to: picked.to })}
+                    {picked.side === "a" && <span className="dim"> · {t("diff.before")}</span>}
+                  </button>
+                )}
+              </div>
+            )}
             <div className="diff-pane" ref={pane}>
               {!unified && (
                 <div
@@ -276,7 +312,7 @@ export function DiffView() {
                   }
                 />
               )}
-              {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
+              {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} onPick={setPicked} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
             </div>
           </section>
         </div>

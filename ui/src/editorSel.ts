@@ -15,6 +15,12 @@ export function onEditorSelection(m: { session: string; rel: string; from: numbe
   changed();
 }
 
+/** Lines picked elsewhere (the diff window) to quote: shown in the project's chat boxes like a Neovim selection. */
+export function quoteCode(session: string, sel: Omit<EditorSel, "at">) {
+  bySession.set(session, { ...sel, at: Date.now() });
+  changed();
+}
+
 /** Set aside (✕) or sent: gone until something new is selected. */
 export function dropEditorSel(session: string) {
   if (bySession.delete(session)) changed();

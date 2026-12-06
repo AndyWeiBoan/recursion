@@ -2241,7 +2241,7 @@
   "ask.nvimHint": "讓 agent 開一個終端機分頁，用 Neovim 打開相關檔案並跳到那一行",
   "ask.vscode": "用 VS Code 打開",
   "ask.vscodeHint": "讓 agent 用 VS Code 打開相關檔案（連同專案），跳到那一行",
-  "editorSel.from": "Neovim 選取",
+  "editorSel.from": "引用",
   "editorSel.lines": "{n} 行，送出時一起附上",
   "editorSel.drop": "不附上",
   "editorSel.show": "看選取的程式碼",
@@ -2269,5 +2269,9 @@
   "diff.fold": "只看改動",
   "diff.foldHint": "收起沒改的部分，只留改動上下幾行",
   "diff.files": "檔案",
-  "diff.turnOpen": "看這一輪的變更"
+  "diff.turnOpen": "看這一輪的變更",
+  "diff.quote": "引用第 {from}–{to} 行到聊天",
+  "diff.quoteHint": "把選取的行放進聊天輸入框，像 Neovim 選取那樣附上位置和摘錄",
+  "diff.before": "改前",
+  "diff.quoted": "已放進聊天輸入框，打你的問題再送出"
 }
