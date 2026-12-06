@@ -2001,12 +2001,33 @@ body.page-hidden .brand { animation: none !important; }
 .m-tool-diff { margin: 0 0 2px 22px; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--bl); padding: 0 6px; border-radius: 5px; }
 .m-tool-diff:hover { background: color-mix(in srgb, var(--bl) 12%, transparent); }
 .changes-tag { font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--side); color: var(--dim); }
-.diff-view .rv-index { display: flex; flex-direction: column; gap: 10px; }
+.modal.recap-view.diff-view { width: calc(100vw - 32px); height: calc(100vh - 32px); max-width: none; }
+.diff-cols { position: relative; }
+.diff-view .rv-index { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+/* Grips: the list's edge, and where the two sides meet; dragged to size them. */
+.diff-grip { position: absolute; top: 0; bottom: 0; width: 6px; z-index: 5; cursor: col-resize; }
+.diff-grip:hover { background: linear-gradient(to right, transparent 2px, var(--or) 2px, var(--or) 4px, transparent 4px); }
+.diff-grip.split { left: calc(var(--diff-split) - 3px); }
+.diff-pane { position: relative; }
+.diff-cm .cm-mergeViewEditor:first-child { flex: 0 0 var(--diff-split); }
+.diff-cm .cm-mergeViewEditor:last-child { flex: 1 1 0; }
+.diff-cm .cm-scroller::-webkit-scrollbar { height: 0; }
+.diff-cm.one .cm-scroller::-webkit-scrollbar { width: 10px; }
+.diff-cm.one .cm-scroller::-webkit-scrollbar-thumb { background: var(--line-mid); border-radius: 5px; }
+.diff-cm .cm-mergeView::-webkit-scrollbar, .diff-hbar::-webkit-scrollbar { width: 10px; height: 10px; }
+.diff-cm .cm-mergeView::-webkit-scrollbar-thumb, .diff-hbar::-webkit-scrollbar-thumb { background: var(--line-mid); border-radius: 5px; }
+.diff-hbars { position: absolute; left: 0; right: 10px; bottom: 0; display: flex; z-index: 4; }
+.diff-hbar { overflow-x: auto; overflow-y: hidden; height: 12px; }
+.diff-hbar > div { height: 1px; }
+.diff-hbars > .diff-hbar:first-child:not(:last-child) { flex: 0 0 var(--diff-split); }
+.diff-hbars > .diff-hbar:last-child { flex: 1; }
+.diff-pane { flex-direction: column; }
+.diff-cm { flex: 1; min-height: 0; padding-bottom: 12px; }
 .diff-opts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .diff-fold { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dim); }
 .diff-file { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; width: 100%; padding: 6px 10px; text-align: left; font-size: 12.5px; }
-.diff-file b { font: 500 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.diff-file .dim { grid-column: 1; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-file b { font: 500 12.5px var(--mono); overflow-wrap: anywhere; }
+.diff-file .dim { grid-column: 1; font-size: 11px; overflow-wrap: anywhere; }
 .diff-n { grid-column: 2; grid-row: 1 / span 2; align-self: center; font: 11.5px var(--mono); }
 .diff-open { margin-top: auto; display: flex; gap: 8px; }
 .diff-open button { flex: 1; font-size: 12.5px; border: 1px solid var(--line-mid); border-radius: 8px; padding: 6px 10px; }
@@ -2014,7 +2035,7 @@ body.page-hidden .brand { animation: none !important; }
 .diff-view .diff-main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; padding: 18px 0 0; }
 .diff-path { padding: 0 52px 8px 16px; }
 .diff-pane { min-width: 0; min-height: 0; display: flex; border-top: 1px solid var(--line-mid); }
-.diff-cm { flex: 1; min-width: 0; height: 100%; }
+.diff-cm { min-width: 0; }
 .diff-cm .cm-mergeView { height: 100%; overflow-y: auto; }
 .diff-cm .cm-mergeViewEditors { display: flex; min-height: 100%; }
 .diff-cm .cm-mergeViewEditor { flex: 1 1 0; min-width: 0; }

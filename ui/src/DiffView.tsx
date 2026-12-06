@@ -81,14 +81,31 @@ const highlight = HighlightStyle.define([
   { tag: [tags.typeName, tags.className], color: "var(--warn)" },
 ]);
 
+/** A side's horizontal scrollbar, kept at the bottom of the window (the code's own is at the end of
+ *  the file, far down): it and the side's code move together. */
+function hbar(editor: EditorView, bar: HTMLElement) {
+  const inner = bar.firstElementChild as HTMLElement;
+  const size = () => (inner.style.width = `${editor.scrollDOM.scrollWidth}px`);
+  let from: "bar" | "code" | null = null;
+  const onCode = () => from !== "bar" && ((from = "code"), (bar.scrollLeft = editor.scrollDOM.scrollLeft), requestAnimationFrame(() => (from = null)));
+  const onBar = () => from !== "code" && ((from = "bar"), (editor.scrollDOM.scrollLeft = bar.scrollLeft), requestAnimationFrame(() => (from = null)));
+  editor.scrollDOM.addEventListener("scroll", onCode);
+  bar.addEventListener("scroll", onBar);
+  const ro = new ResizeObserver(size);
+  ro.observe(editor.contentDOM);
+  size();
+  return () => (ro.disconnect(), editor.scrollDOM.removeEventListener("scroll", onCode), bar.removeEventListener("scroll", onBar));
+}
+
 function Merge({ side, unified, fold }: { side: Side; unified: boolean; fold: boolean }) {
   const host = useRef<HTMLDivElement>(null);
+  const barA = useRef<HTMLDivElement>(null);
+  const barB = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const base: Extension[] = [lineNumbers(), lang(side.path), look, syntaxHighlighting(highlight), syntaxHighlighting(defaultHighlightStyle, { fallback: true }), EditorView.editable.of(false), EditorState.readOnly.of(true)];
-    // A few lines around each change; what is the same between is folded, to open on a click.
     // The whole file, as VS Code shows it; folded to the changes and a few lines around them if asked.
     const collapse = fold ? { margin: 4, minSize: 6 } : undefined;
-    let destroy: () => void;
+    const undo: (() => void)[] = [];
     // Opened at the first change, in the middle of the view.
     const first = (v: EditorView, at: number | undefined) => at !== undefined && requestAnimationFrame(() => v.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) }));
     if (unified) {
@@ -97,15 +114,51 @@ function Merge({ side, unified, fold }: { side: Side; unified: boolean; fold: bo
       let i = 0;
       while (i < a.length && i < b.length && a[i] === b[i]) i++;
       first(v, i < a.length ? v.state.doc.line(Math.min(i + 1, v.state.doc.lines)).from : undefined);
-      destroy = () => v.destroy();
+      undo.push(hbar(v, barB.current!), () => v.destroy());
     } else {
       const v = new MergeView({ parent: host.current!, a: { doc: side.before, extensions: base }, b: { doc: side.after, extensions: base }, collapseUnchanged: collapse, gutter: true, highlightChanges: true });
       first(v.b, v.chunks[0]?.fromB);
-      destroy = () => v.destroy();
+      undo.push(hbar(v.a, barA.current!), hbar(v.b, barB.current!), () => v.destroy());
     }
-    return () => destroy();
+    return () => undo.forEach((f) => f());
   }, [side, unified, fold]);
-  return <div className="diff-cm" ref={host} />;
+  return (
+    <>
+      <div className={`diff-cm${unified ? " one" : ""}`} ref={host} />
+      <div className={`diff-hbars${unified ? " one" : ""}`}>
+        {!unified && (
+          <div className="diff-hbar" ref={barA}>
+            <div />
+          </div>
+        )}
+        <div className="diff-hbar" ref={barB}>
+          <div />
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Drag to set a width (px, or % of `of`): kept for next time under `key`. */
+function useDragSize(key: string, start: number, min: number, max: number) {
+  const [v, setV] = useState(() => {
+    const n = Number(localStorage.getItem(key));
+    return n >= min && n <= max ? n : start;
+  });
+  const drag = (e: React.PointerEvent, toValue: (x: number) => number) => {
+    e.preventDefault();
+    const move = (ev: PointerEvent) => setV(Math.max(min, Math.min(max, toValue(ev.clientX))));
+    const up = (ev: PointerEvent) => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      try {
+        localStorage.setItem(key, String(Math.max(min, Math.min(max, toValue(ev.clientX)))));
+      } catch {}
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+  };
+  return [v, drag] as const;
 }
 
 /** The floating diff window: one at a time, over everything, the chat usable under it. */
@@ -116,6 +169,11 @@ export function DiffView() {
   // Against git's last commit (VS Code's working tree), or only what the turn changed.
   const [base, setBase] = useState<"git" | "turn">("git");
   const [fold, setFold] = useState(false);
+  // The list's width and where the two sides meet: dragged, and kept.
+  const [sideW, dragSide] = useDragSize("recursion.diffSide", 300, 200, 560);
+  const [split, dragSplit] = useDragSize("recursion.diffSplit", 50, 20, 80);
+  const pane = useRef<HTMLDivElement>(null);
+  const cols = useRef<HTMLDivElement>(null);
   const close = () => ((open = null), changed());
   useEffect(() => {
     if (!o) return;
@@ -148,7 +206,8 @@ export function DiffView() {
         <button className="modal-x" onClick={close} aria-label={t("common.close")}>
           <Icon name="close" />
         </button>
-        <div className="rv-cols">
+        <div className="rv-cols diff-cols" ref={cols} style={{ gridTemplateColumns: `${sideW}px minmax(0, 1fr)`, "--diff-split": `${split}%` } as React.CSSProperties}>
+          <div className="diff-grip side" style={{ left: sideW - 3 }} onPointerDown={(e) => dragSide(e, (x) => x - cols.current!.getBoundingClientRect().left)} />
           <aside className="rv-index">
             <h3>{t("diff.title")}</h3>
             {files && totals && (
@@ -203,7 +262,20 @@ export function DiffView() {
           </aside>
           <section className="diff-main">
             {cur && <div className="rv-head diff-path"><b>{cur.path}</b></div>}
-            <div className="diff-pane">{!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}</div>
+            <div className="diff-pane" ref={pane}>
+              {!unified && (
+                <div
+                  className="diff-grip split"
+                  onPointerDown={(e) =>
+                    dragSplit(e, (x) => {
+                      const r = pane.current!.getBoundingClientRect();
+                      return ((x - r.left) / r.width) * 100;
+                    })
+                  }
+                />
+              )}
+              {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
+            </div>
           </section>
         </div>
       </div>
