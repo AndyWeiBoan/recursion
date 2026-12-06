@@ -506,7 +506,7 @@ export interface Task {
 /** A script step's: a command run in the project's folder, or Starlark. */
 export type Script = { kind: "cmd"; cmd: string } | { kind: "star"; code: string };
 /** A way out of a step: when `when` holds the run goes `to` (a step from 0, the end done or failed, or the human). */
-export type Cond = { kind: "failed" } | { kind: "empty" } | { kind: "contains"; text: string } | { kind: "outcome"; name: string };
+export type Cond = { kind: "failed" } | { kind: "empty" } | { kind: "contains"; text: string } | { kind: "outcome"; name: string } | { kind: "rule"; code: string } | { kind: "else" };
 export type Goto = { kind: "step"; n: number } | { kind: "done" } | { kind: "fail" } | { kind: "wait" };
 export type Branch = { when: Cond; to: Goto; max?: number };
 

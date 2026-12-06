@@ -2783,6 +2783,7 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .wf-branches { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--fg-2); }
 .wf-br { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wf-br input { width: 9em; min-width: 0; }
+.wf-br-rule textarea { flex: 1 1 14em; min-width: 0; }
 .wf-br-def { font-size: 12px; }
 .wf-script { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--fg-2); }
 .wf-script textarea { width: 100%; }

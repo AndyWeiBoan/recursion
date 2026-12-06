@@ -388,6 +388,11 @@ impl Hub {
             if pass {
                 t.state = TaskState::Done;
                 event(t, "you", "passed", None);
+                if let Some(k) = t.branches.iter().position(|b| b.when == Cond::Else) {
+                    let result = t.result.clone();
+                    let went = go(l, i, k, &result);
+                    return Ok((id, task.clone(), went_line(&name, &task, &went)));
+                }
                 return Ok((id, task.clone(), tr!("auto.passed", plan = name, task = task)));
             }
             let last = std::mem::take(&mut t.result);
@@ -500,7 +505,7 @@ impl Hub {
     /// with what went wrong, up to its retries, then waits for the human.
     fn run_checks(self: &Arc<Self>, panel: &str) {
         let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return };
-        type Todo = (String, String, Vec<Check>, String, String, String);
+        type Todo = (String, String, Vec<Check>, String, String, String, Vec<String>);
         let (todo, waits): (Vec<Todo>, bool) = self.with_ws(panel, |ws| {
             let (mut out, mut waits) = (vec![], false);
             for l in ws.todo_lists.iter_mut() {
@@ -513,7 +518,8 @@ impl Hub {
                         // What rules and judges look at: the run's folder, the task, what came of it.
                         let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
                         let what = format!("{}{}", t.text, if t.goal.is_empty() { String::new() } else { format!("\nGoal: {}", t.goal) });
-                        out.push((l.id.clone(), t.id.clone(), t.checks.clone(), dir, what, t.result.clone()));
+                        let rules = t.branches.iter().map(|b| match &b.when { Cond::Rule { code } => code.clone(), _ => String::new() }).collect();
+                        out.push((l.id.clone(), t.id.clone(), t.checks.clone(), dir, what, t.result.clone(), rules));
                     } else {
                         t.state = TaskState::Waiting;
                         t.wait = tr!("auto.wait.allow", cmd = unapproved.join("；"));
@@ -528,7 +534,7 @@ impl Hub {
         if waits || !todo.is_empty() {
             self.emit_todos(panel);
         }
-        for (list, item, checks, dir, what, result) in todo {
+        for (list, item, checks, dir, what, result, rules) in todo {
             let (hub, panel, cwd) = (self.clone(), panel.to_string(), cwd.clone());
             tokio::spawn(async move {
                 let mut failed = check_all(&cwd, &dir, &result, &checks).await;
@@ -541,7 +547,24 @@ impl Hub {
                         failed = hub.judge(&panel, &dir, &what, &result, text).await;
                     }
                 }
-                hub.checked(&panel, &list, &item, failed, &cwd);
+                // Passed: the branch whose rule holds (the first), judged here, not by the agent.
+                let mut hit = None;
+                if failed.is_none() {
+                    for (k, code) in rules.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+                        match run_rule(&cwd, &dir, &result, code).await {
+                            Ok(None) => {
+                                hit = Some(k);
+                                break;
+                            }
+                            Ok(Some(_)) => {}
+                            Err(why) => {
+                                failed = Some(format!("The rule is wrong: {why}"));
+                                break;
+                            }
+                        }
+                    }
+                }
+                hub.checked(&panel, &list, &item, failed, &cwd, hit);
             });
         }
     }
@@ -582,7 +605,8 @@ impl Hub {
     }
 
     /// How a task's checks went (None: all passed).
-    fn checked(self: &Arc<Self>, panel: &str, list: &str, item: &str, failed: Option<String>, cwd: &str) {
+    /// `hit`: the branch a rule chose (else "其他", if the step has one).
+    fn checked(self: &Arc<Self>, panel: &str, list: &str, item: &str, failed: Option<String>, cwd: &str, hit: Option<usize>) {
         let mut back: Option<(String, String, String)> = None;
         let mut line: Option<(String, Option<String>, String)> = None;
         let _ = self.with_list(panel, list, |l| {
@@ -592,6 +616,19 @@ impl Hub {
             let t = &mut l.items[i];
             let task = format!("{}「{}」", lb[i], t.text);
             let who = t.worker.clone().unwrap_or_default();
+            // Passed, with a branch to take (a rule's, else "其他"): the run goes that way at once.
+            let route = if failed.is_none() { hit.or_else(|| t.branches.iter().position(|b| b.when == Cond::Else)) } else { None };
+            if let Some(k) = route {
+                t.state = TaskState::Done;
+                t.done_by = Some(who.clone());
+                t.worker = None;
+                t.error.clear();
+                event(t, &who, "done", None);
+                let result = t.result.clone();
+                let went = go(l, i, k, &result);
+                line = Some((plan, Some(task.clone()), went_line(&name, &task, &went)));
+                return Ok(());
+            }
             match failed {
                 None if t.gate => {
                     t.state = TaskState::Waiting;
@@ -795,7 +832,7 @@ impl Hub {
                 Cond::Empty => out.is_empty(),
                 Cond::Contains { text } => !text.is_empty() && out.contains(text.as_str()),
                 _ => false,
-            });
+            }).or_else(|| l.items[i].branches.iter().position(|b| b.when == Cond::Else));
             if let Some(k) = hit {
                 let went = go(l, i, k, &out);
                 return Ok(Some((id, task.clone(), went_line(&name, &task, &went))));
@@ -1363,6 +1400,9 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
             _ => None,
         })
         .collect();
+    if let (false, Some(b)) = (outcomes.is_empty(), t.branches.iter().find(|b| b.when == Cond::Else)) {
+        out.push_str(&format!("\nIf none of the outcomes below holds, finish it as usual (no `outcome`): {}.", crate::workflows::branch_words(b).split_once(": ").map(|x| x.1).unwrap_or("")));
+    }
     if !outcomes.is_empty() {
         out.push_str(&format!("\nBesides finishing it as usual, you may finish it with one of these outcomes (task_done with `outcome`, saying why in result): {}. Pick one only when it holds. A judgment is an outcome, not a failure: task_fail only when you can't do the task.", outcomes.join("; ")));
     }
@@ -1618,6 +1658,33 @@ mod tests {
         hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
         hub.scripted(p, "p", "find", Ran::Ok("{\"end\": \"all fixed\"}".into()), "/");
         assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone()).is_some_and(|e| e.why == "all fixed"));
+    }
+
+    #[tokio::test]
+    async fn a_rule_that_holds_or_otherwise_takes_the_run_its_way_once_checks_pass() {
+        use crate::workflows::{Branch, Goto};
+        let hub = Arc::new(Hub::new());
+        let p = "p";
+        let mut r = task("r", 0, TaskState::Doing);
+        r.worker = Some("m".into());
+        r.branches = vec![Branch { when: Cond::Rule { code: "True".into() }, to: Goto::Done, max: None }, Branch { when: Cond::Else, to: Goto::Fail, max: None }];
+        let fresh = |r: Task| {
+            let mut l = plan(vec![r, task("next", 0, TaskState::Todo)]);
+            l.id = "x".into();
+            l
+        };
+        // The rule held: done, the run over.
+        hub.with_ws(p, |ws| ws.todo_lists.push(fresh(r.clone())));
+        hub.checked(p, "x", "r", None, "/", Some(0));
+        assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone()).is_some_and(|e| e.ok));
+        // None held: "其他", failed.
+        hub.with_ws(p, |ws| ws.todo_lists[0] = fresh(r.clone()));
+        hub.checked(p, "x", "r", None, "/", None);
+        assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone()).is_some_and(|e| !e.ok));
+        // A check that didn't pass goes back to its agent, as always: no branch.
+        hub.with_ws(p, |ws| ws.todo_lists[0] = fresh(r.clone()));
+        hub.checked(p, "x", "r", Some("`x` failed".into()), "/", None);
+        assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.is_none() && ws.todo_lists[0].items[0].state == TaskState::Doing));
     }
 
     #[test]

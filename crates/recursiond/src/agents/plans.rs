@@ -965,8 +965,9 @@ impl Hub {
                             return Ok(lb);
                         }
                     }
-                    // It has checks (from its workflow): done once they pass (agents/auto.rs).
-                    if done && !t.checks.is_empty() {
+                    // It has checks (from its workflow), or rules to judge where the run goes: done
+                    // once they pass, then on by the rule that holds (agents/auto.rs).
+                    if done && (!t.checks.is_empty() || t.branches.iter().any(|b| matches!(b.when, crate::workflows::Cond::Rule { .. }))) {
                         t.result = text.clone();
                         event(t, member, "check", msg);
                         checking = true;
@@ -989,6 +990,13 @@ impl Hub {
                         t.done_by = Some(member.to_string());
                         t.result = text.clone();
                         t.error.clear();
+                        // Finished as usual: "其他", when the step has one.
+                        if let Some(k) = t.branches.iter().position(|b| b.when == crate::workflows::Cond::Else) {
+                            event(t, member, "done", msg);
+                            let went = go(l, i, k, &text);
+                            branched = Some((l.id.clone(), l.name.clone(), format!("{lb}「{}」", crate::workflows::fill_vars(&l.items[i].text, &l.vars)), went));
+                            return Ok(lb);
+                        }
                     } else if fail {
                         t.state = TaskState::Failed;
                         t.error = text.clone();
