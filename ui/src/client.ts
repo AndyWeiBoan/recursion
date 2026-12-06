@@ -126,6 +126,13 @@ export async function connect() {
           home = { ...home, stats: m };
           homeSubs.forEach((f) => f());
           break;
+        case "git_report":
+          home = { ...home, git: m };
+          homeSubs.forEach((f) => f());
+          break;
+        case "worktree_released":
+          toast(t("wt.released", { branch: m.branch }));
+          break;
         case "ws_thread":
           wsUpdate(m.panel, (w) => {
             const list = w.threads ?? [];
@@ -409,9 +416,16 @@ export type StatsRow = {
   /** Each day, oldest first: [count, failed]. */
   daily: [number, number][];
 };
+/** Home's Dashboard, "Project activity" (gitstats.rs). */
+export type GitTree = { path: string; branch: string | null; head: string; used: number; bytes: number; merged: boolean | null; state: "free" | "young" | "dirty" | "ignored" | "use" | "lock" | "gone"; why: string };
+export type GitCommit = { hash: string; at: number; subject: string; agent: boolean; add: number; del: number; n: number; files: [string, number, number][] };
+export type GitProject = { id: string; name: string; git: boolean; repo?: string; trunk?: string; commits?: number; agent?: number; files?: number; add?: number; del?: number;
+  /** Each day, oldest first: [commits, by agents, lines added, lines removed, files changed]. */
+  daily?: [number, number, number, number, number][]; top?: [string, number, number, number][]; recent?: GitCommit[]; trees?: GitTree[] };
+export type GitReport = { days: number; projects: GitProject[] };
 export type StatsKind = "cli" | "mcp" | "skill" | "know";
 export type StatsReport = { days: number; session?: string | null; runs?: string; kinds: Record<StatsKind, StatsRow[]> };
-let home: { sending: boolean; sent: number; recent: RecentChat[] | null; report: UsageReport | null; stats: StatsReport | null } = { sending: false, sent: 0, recent: null, report: null, stats: null };
+let home: { sending: boolean; sent: number; recent: RecentChat[] | null; report: UsageReport | null; stats: StatsReport | null; git: GitReport | null } = { sending: false, sent: 0, recent: null, report: null, stats: null, git: null };
 const homeSubs = new Set<() => void>();
 /** `rid`: the same for the same question sent again, so the daemon makes its chat only once. */
 export function askFromHome(text: string, agents: { kind: AgentKind; alias: string; account?: string | null }[], rid: string) {

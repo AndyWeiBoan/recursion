@@ -19,6 +19,7 @@ mod mcp;
 mod model;
 mod pty;
 mod recaps;
+mod gitstats;
 mod repos;
 mod stats;
 mod usage;
@@ -423,6 +424,13 @@ enum In {
     UsageReport { days: u64, #[serde(default)] session: Option<String>, #[serde(default)] tz: i64 },
     /// Home's Dashboard, "Tools & data" (stats.rs): `runs` "all", "only" or "none".
     StatsReport { days: u64, #[serde(default)] session: Option<String>, #[serde(default)] tz: i64, #[serde(default)] runs: String },
+    /// Home's Dashboard, "Project activity" (gitstats.rs): every project's commits and worktrees.
+    GitReport { days: u64, #[serde(default)] tz: i64 },
+    /// Let a worktree of `repo` go (its folder removed, its branch kept), forget the ones whose
+    /// folder is gone, or mark one not to be touched.
+    WorktreeRelease { repo: String, path: String },
+    WorktreePrune { repo: String },
+    WorktreeLock { repo: String, path: String, on: bool },
     /// The human opened something counted there (a Knowledge item): `kind` "know", `name` its id.
     StatsView { kind: String, name: String },
     ThreadOpen { panel: String, msg: String, quote: String, text: String },
@@ -512,6 +520,15 @@ impl App {
             }
         }
         list
+    }
+
+    /// The projects (Home aside), and the folders worked in now (each project's own: one opened on
+    /// a worktree is using it).
+    fn git_projects(&self) -> (Vec<gitstats::Project>, Vec<String>) {
+        let st = self.state.lock().unwrap();
+        let projects: Vec<gitstats::Project> = st.sessions.iter().filter(|s| !s.home).map(|s| gitstats::Project { id: s.id.clone(), name: s.name.clone(), cwd: s.cwd.clone() }).collect();
+        let in_use = st.sessions.iter().map(|s| s.cwd.clone()).collect();
+        (projects, in_use)
     }
 
     /// Everything Knowledge shows.
@@ -1397,6 +1414,28 @@ impl App {
                 let now = workspace::now_ms();
                 let report = tokio::task::spawn_blocking(move || stats::report(&stats::since(now.saturating_sub(days * 86_400_000)), &places, &names, now, days, tz, session.as_deref(), &runs)).await.map_err(|e| e.to_string())?;
                 reply = Some(report.to_string());
+                changed = false;
+            }
+            GitReport { days, tz } => {
+                let (projects, in_use) = self.git_projects();
+                let now = workspace::now_ms();
+                let report = tokio::task::spawn_blocking(move || gitstats::report(&projects, &in_use, now, days, tz)).await.map_err(|e| e.to_string())?;
+                reply = Some(report.to_string());
+                changed = false;
+            }
+            WorktreeRelease { repo, path } => {
+                let (_, in_use) = self.git_projects();
+                let p = path.clone();
+                let branch = tokio::task::spawn_blocking(move || gitstats::release(&repo, &p, &in_use)).await.map_err(|e| e.to_string())??;
+                reply = Some(serde_json::json!({ "t": "worktree_released", "path": path, "branch": branch }).to_string());
+                changed = false;
+            }
+            WorktreePrune { repo } => {
+                gitstats::prune(&repo)?;
+                changed = false;
+            }
+            WorktreeLock { repo, path, on } => {
+                gitstats::lock(&repo, &path, on)?;
                 changed = false;
             }
             StatsView { kind, name } => {

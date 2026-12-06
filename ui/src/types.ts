@@ -115,6 +115,10 @@ export type Cmd =
   | { t: "usage_report"; days: number; session?: string | null; tz: number }
   | { t: "stats_report"; days: number; session?: string | null; tz: number; runs: string }
   | { t: "stats_view"; kind: string; name: string }
+  | { t: "git_report"; days: number; tz: number }
+  | { t: "worktree_release"; repo: string; path: string }
+  | { t: "worktree_prune"; repo: string }
+  | { t: "worktree_lock"; repo: string; path: string; on: boolean }
   | { t: "session_close"; session: string }
   | { t: "closed_reopen"; id: string }
   | { t: "mcp_list" }
