@@ -150,7 +150,10 @@ function TodoCard({ panel, list, item }: Open) {
   const order = todo.archived
     ? tr("task.isAway")
     : l.kind === "workflow" ? tr(si > 0 ? "task.after" : "task.first", { n: si }) + tr(todo.detach ? "task.notWaited" : "task.waited") : tr(si > 0 ? "task.afterItem" : "task.first", { n: si });
-  const stateKey = todo.state === "failed" && todo.ignored ? "ignored" : todo.state;
+  // A branch ended its run here as failed: it reads failed; a step skipped reads skipped.
+  const endedHere = !!l.ended && !l.ended.ok && l.ended.at_step === label;
+  const stateKey = endedHere ? "failed" : todo.state === "done" && todo.skipped ? "ignored" : todo.state === "failed" && todo.ignored ? "ignored" : todo.state;
+  const stateWords = endedHere ? tr("task.state.endedRun") : todo.state === "done" && todo.skipped ? tr("task.state.skipped") : tr(`task.state.${stateKey}`);
   // Links open outside; right-click one to copy it.
   const links = {
     onClick: (e: React.MouseEvent) => {
@@ -210,10 +213,10 @@ function TodoCard({ panel, list, item }: Open) {
         </button>
       </header>
       <div className="tc-meta">
-        <span className={`tc-pill s-${stateKey}`}>{tr(`task.state.${stateKey}`)}</span>
+        <span className={`tc-pill s-${stateKey}`}>{stateWords}</span>
         {todo.detach && <span className="task-ff">{tr("task.ff")}</span>}
         {(st[si]?.length ?? 0) > 1 && <span className="task-tag">{tr("task.parallel")}</span>}
-        {by ? <Who id={by} members={ws.members} /> : <span>{tr("task.nobody")}</span>}
+        {todo.script ? <span>{tr("wf.script")}</span> : by ? <Who id={by} members={ws.members} /> : <span>{tr("task.nobody")}</span>}
         <span>· {order}</span>
       </div>
       {/* Who it goes to when the plan runs by itself: settled before it starts. */}
@@ -263,7 +266,15 @@ function TodoCard({ panel, list, item }: Open) {
         </div>
       ) : (
         <div className="tc-body">
-          {PARTS.slice(0, 3).some((k) => parts[k]) ? (
+          {/* A script step: what it runs, and where what it prints goes. */}
+          {todo.script ? (
+            <section className="tc-sec">
+              <span>{tr("wf.script")} · {tr(todo.script.kind === "cmd" ? "wf.scriptCmd" : "wf.scriptStar")}</span>
+              <pre className="tc-script mono">{todo.script.kind === "cmd" ? todo.script.cmd : todo.script.code}</pre>
+              {(todo.var || todo.file) && <p className="dim">{[todo.var && `${tr("wf.var")}：{${todo.var}}`, todo.file && `${tr("wf.file")}：${todo.file}`].filter(Boolean).join(" · ")}</p>}
+              {todo.skipped && <p className="dim">{tr("tk.skipped", { why: todo.skipped })}</p>}
+            </section>
+          ) : PARTS.slice(0, 3).some((k) => parts[k]) ? (
             PARTS.slice(0, 3)
               .filter((k) => parts[k])
               .map((k) => (
@@ -281,9 +292,10 @@ function TodoCard({ panel, list, item }: Open) {
             <section className="tc-sec">
               <span>
                 {tr("task.part.result")}
-                {parts.result && todo.done_by ? ` · ${who(todo.done_by, ws.members)}` : ""}
+                {parts.result && todo.done_by && !todo.script ? ` · ${who(todo.done_by, ws.members)}` : ""}
               </span>
-              {parts.result ? md(parts.result, "tc-result") : <p className="dim">{tr("task.resultLater")}</p>}
+              {parts.result ? md(parts.result, endedHere ? "tc-result tc-result-bad" : "tc-result") : <p className="dim">{tr("task.resultLater")}</p>}
+              {endedHere && <p className="tc-endedhere">{tr("tk.endedHere")}</p>}
             </section>
           )}
           {todo.state === "failed" && (
