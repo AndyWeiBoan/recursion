@@ -8,8 +8,8 @@ import { send, useLibrary, useLibraryText, useRepoResult, useRepoScan, type Repo
 import { ask } from "./ask";
 
 type Kind = RepoPiece["kind"];
-const KINDS: Kind[] = ["skill", "rule", "mcp", "role", "know"];
-const COLOR: Record<Kind, string> = { skill: "var(--or)", rule: "var(--ok)", mcp: "var(--pk)", role: "var(--dim)", know: "var(--bl)" };
+const KINDS: Kind[] = ["skill", "instr", "rule", "mcp", "role", "know"];
+const COLOR: Record<Kind, string> = { skill: "var(--or)", instr: "var(--warn)", rule: "var(--ok)", mcp: "var(--pk)", role: "var(--dim)", know: "var(--bl)" };
 /** How many of a group show before "more". */
 const SHOWN = 6;
 /** Roles belong to a project: taken in from its roles page (not here, yet). */
@@ -41,11 +41,18 @@ export function ReposPane() {
   }, [busy, asked, result?.repo]);
 
   const on = (repo: string, p: RepoPiece) => ticks[repo]?.[p.path] ?? p.taken;
-  const set = (repo: string, ps: RepoPiece[], v: boolean) => setTicks((x) => ({ ...x, [repo]: { ...x[repo], ...Object.fromEntries(ps.filter(usable).map((p) => [p.path, v])) } }));
+  const put = (repo: string, ps: RepoPiece[], v: boolean) => setTicks((x) => ({ ...x, [repo]: { ...x[repo], ...Object.fromEntries(ps.filter(usable).map((p) => [p.path, v])) } }));
+  // Ticking something the safety check found dangerous: asked once more, naming it.
+  const set = async (repo: string, ps: RepoPiece[], v: boolean) => {
+    const risky = v ? ps.filter((p) => usable(p) && p.risk === "high" && !on(repo, p)) : [];
+    if (risky.length && !(await ask(t("repos.riskAsk", { n: risky.length, names: risky.slice(0, 5).map((p) => `• ${p.name}`).join("\n") })))) return;
+    put(repo, ps, v);
+  };
   const all = Object.entries(scans).flatMap(([r, ps]) => ps.filter(usable).map((p) => [r, p] as const));
   const ticked = all.filter(([r, p]) => on(r, p)).length;
   const changes = all.filter(([r, p]) => on(r, p) !== p.taken);
-  const willHave = (k: Kind) => all.filter(([r, p]) => p.kind === k && on(r, p)).length;
+  // Instructions are taken in as rules.
+  const willHave = (k: Kind) => all.filter(([r, p]) => (p.kind === k || (k === "rule" && p.kind === "instr")) && on(r, p)).length;
 
   const apply = async () => {
     const drops = changes.filter(([, p]) => p.taken).length;
@@ -80,7 +87,15 @@ export function ReposPane() {
                 type="checkbox"
                 checked={all.length > 0 && ticked === all.length}
                 ref={(e) => e && (e.indeterminate = ticked > 0 && ticked < all.length)}
-                onChange={(e) => Object.entries(scans).forEach(([r, ps]) => set(r, ps, e.target.checked))}
+                onChange={(e) => {
+                  const v = e.target.checked;
+                  // Asked once for all repos' dangerous ones, not once a repo.
+                  const risky = v ? Object.entries(scans).flatMap(([r, ps]) => ps.filter((p) => usable(p) && p.risk === "high" && !on(r, p))) : [];
+                  void (async () => {
+                    if (risky.length && !(await ask(t("repos.riskAsk", { n: risky.length, names: risky.slice(0, 5).map((p) => `• ${p.name}`).join("\n") })))) return;
+                    Object.entries(scans).forEach(([r, ps]) => put(r, ps, v));
+                  })();
+                }}
               />{" "}
               {t("repos.all")}
             </label>
@@ -148,7 +163,8 @@ function Repo({ repo, sub, open, toggle, on, set, index, setIndex, scanned }: {
   setIndex: (g: string, v: boolean) => void;
   scanned: (ps: RepoPiece[]) => void;
 }) {
-  const scan = useRepoScan(repo);
+  const [again, setAgain] = useState(0);
+  const scan = useRepoScan(repo, again);
   const pieces = scan?.pieces;
   useEffect(() => {
     if (pieces) scanned(pieces);
@@ -158,6 +174,7 @@ function Repo({ repo, sub, open, toggle, on, set, index, setIndex, scanned }: {
   const ps = (pieces ?? []).filter(usable);
   const n = ps.filter(on).length;
   const counts = KINDS.map((k) => [k, (pieces ?? []).filter((p) => p.kind === k).length] as const).filter(([, c]) => c > 0);
+  const risks = (["high", "mid"] as const).map((l) => [l, (pieces ?? []).filter((p) => p.risk === l).length] as const).filter(([, c]) => c > 0);
   const remove = async () => {
     if (await ask(t("repos.removeAsk", { repo }))) send({ t: "library_repo_remove", repo });
   };
@@ -190,7 +207,14 @@ function Repo({ repo, sub, open, toggle, on, set, index, setIndex, scanned }: {
               </i>
             ))
           )}
-          <div className="dim repos-sub">{t("repos.ticked", { n, of: ps.length })}</div>
+          <div className="dim repos-sub">
+            {risks.map(([l, c]) => (
+              <span key={l} className={`repos-risk ${l}`}>
+                {t(`repos.risk.${l}`)} {c}
+              </span>
+            ))}
+            {t("repos.ticked", { n, of: ps.length })}
+          </div>
         </div>
       </div>
       {open && pieces && (
@@ -214,7 +238,7 @@ function Repo({ repo, sub, open, toggle, on, set, index, setIndex, scanned }: {
                       <input type="checkbox" disabled={!c.length} checked={c.length > 0 && cn === c.length} ref={(e) => e && (e.indeterminate = cn > 0 && cn < c.length)} onChange={(e) => set(c, e.target.checked)} />
                       {t(`repos.k.${k}`)}
                       {g && <span className="dim"> · {t("repos.collection", { name: g, n: list.length })}</span>}
-                      <span className="repos-why dim">{k === "role" ? t("repos.roleLater") : !list[0].sure ? t("repos.guess") : ""}</span>
+                      <span className="repos-why dim">{k === "role" ? t("repos.roleLater") : k === "instr" ? t("repos.instrHint") : !list[0].sure ? t("repos.guess") : ""}</span>
                     </div>
                     {shown.map((p) => (
                       <div key={p.path} className={`repos-it${curPiece?.path === p.path ? " cur" : ""}`} onClick={() => setCur(p.path)} title={t(`repos.why.${p.why}`)}>
@@ -223,6 +247,8 @@ function Repo({ repo, sub, open, toggle, on, set, index, setIndex, scanned }: {
                           {p.name}
                           <span className="dim repos-path">{p.path}</span>
                           {p.taken && <span className="repos-in">{t("repos.in")}</span>}
+                          {p.risk && p.risk !== "low" && <span className={`repos-risk ${p.risk}`}>{t(`repos.risk.${p.risk}`)}</span>}
+                          {p.deps && p.deps.length > 0 && <span className="repos-deps" title={p.deps.join(", ")}>{t("repos.deps")}</span>}
                         </span>
                       </div>
                     ))}
@@ -240,9 +266,14 @@ function Repo({ repo, sub, open, toggle, on, set, index, setIndex, scanned }: {
                 );
               });
             })}
-            <button className="repos-ghost danger" onClick={remove}>
-              {t("repos.remove")}
-            </button>
+            <div className="repos-actions">
+              <button className="repos-ghost" onClick={() => setAgain((n) => n + 1)} title={t("repos.rescanHint")}>
+                ↻ {t("repos.rescan")}
+              </button>
+              <button className="repos-ghost danger" onClick={remove}>
+                {t("repos.remove")}
+              </button>
+            </div>
           </div>
           {curPiece && scan && <Preview root={scan.root} p={curPiece} />}
         </div>
@@ -266,6 +297,24 @@ function Preview({ root, p }: { root: string; p: RepoPiece }) {
         {!p.sure && ` · ${t("repos.guess")}`}
       </div>
       {p.description && <div>{p.description}</div>}
+      {p.findings && p.findings.length > 0 ? (
+        <div className="repos-findings">
+          <b>{t("repos.audit")}</b>
+          {p.findings.map((f, i) => (
+            <div key={i} className={`repos-finding ${f.level}`}>
+              <span className={`repos-risk ${f.level}`}>{t(`repos.risk.${f.level}`)}</span> {t(`audit.${f.rule}`)}
+              <div className="dim repos-path">
+                {f.file}
+                {f.line > 0 && `:${f.line}`}
+              </div>
+              {f.text && <code>{f.text}</code>}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="dim">✓ {t("repos.auditClean")}</div>
+      )}
+      {p.deps && p.deps.length > 0 && <div className="dim">{t("repos.depsHint", { files: p.deps.join("、") })}</div>}
       {(md || p.kind === "skill") && <pre>{text ?? "…"}</pre>}
     </div>
   );
@@ -280,7 +329,7 @@ function Rules() {
       </button>
       {open && (
         <ul className="dim">
-          {(["skill", "command", "subagent", "ruleFile", "cursorRule", "mcpJson", "collection", "frontmatter", "docsFolder", "skipped"] as const).map((w) => (
+          {(["skill", "command", "subagent", "instrFile", "ruleFile", "cursorRule", "mcpJson", "collection", "frontmatter", "docsFolder", "skipped"] as const).map((w) => (
             <li key={w}>{t(`repos.rule.${w}`)}</li>
           ))}
         </ul>

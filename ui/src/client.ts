@@ -954,7 +954,7 @@ export interface SkillRepo {
 /** One thing found in a downloaded repo (reposcan.rs), sorted into what Recursion uses. */
 export interface RepoPiece {
   path: string;
-  kind: "skill" | "rule" | "mcp" | "role" | "know";
+  kind: "skill" | "instr" | "rule" | "mcp" | "role" | "know";
   /** Its format is known; else a guess. */
   sure: boolean;
   why: string;
@@ -962,6 +962,11 @@ export interface RepoPiece {
   description: string;
   group?: string;
   taken: boolean;
+  /** The safety check's findings (audit.rs), the worst first, and that worst level. */
+  findings?: { level: "high" | "mid" | "low"; rule: string; file: string; line: number; text: string }[];
+  risk?: "high" | "mid" | "low";
+  /** What it needs installed before its scripts run. */
+  deps?: string[];
 }
 const repoScans = new Map<string, { root: string; pieces: RepoPiece[] }>();
 /** A repo's pieces, asked for when first shown (and on `again`). */

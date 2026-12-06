@@ -5,6 +5,7 @@
 
 mod accounts;
 mod agents;
+mod audit;
 mod browse;
 mod diagram;
 mod docs;

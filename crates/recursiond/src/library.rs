@@ -208,6 +208,10 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     } else {
         std::fs::create_dir_all(to)?;
         for e in std::fs::read_dir(from)?.flatten() {
+            // A link inside is not followed: it could reach anything on this computer.
+            if e.file_type().is_ok_and(|t| t.is_symlink()) {
+                continue;
+            }
             copy(&e.path(), &to.join(e.file_name()))?;
         }
         Ok(())

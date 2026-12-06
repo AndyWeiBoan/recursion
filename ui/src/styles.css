@@ -1976,6 +1976,18 @@ body.page-hidden .brand { animation: none !important; }
 .repos-pv pre { margin: 0; background: var(--sunken); border-radius: 8px; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: 11.5px/1.5 var(--mono); max-height: 300px; overflow: auto; color: var(--fg-soft, var(--fg)); }
 .repos-foot { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--dim); flex-wrap: wrap; }
 .repos-foot b { font-weight: 500; margin-left: 8px; }
+.repos-risk { font-size: 10.5px; margin-left: 6px; padding: 0 6px; border-radius: 8px; white-space: nowrap; }
+.repos-risk.high { color: var(--pk); background: color-mix(in srgb, var(--pk) 16%, transparent); }
+.repos-risk.mid { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.repos-risk.low { color: var(--dim); background: var(--side); }
+.repos-sub .repos-risk { margin: 0 6px 0 0; }
+.repos-deps { font-size: 10.5px; margin-left: 6px; padding: 0 6px; border-radius: 8px; color: var(--bl); background: color-mix(in srgb, var(--bl) 14%, transparent); }
+.repos-actions { display: flex; gap: 8px; margin-top: 4px; }
+.repos-findings { display: grid; gap: 6px; }
+.repos-finding { border-left: 2px solid var(--line); padding-left: 8px; }
+.repos-finding.high { border-color: var(--pk); }
+.repos-finding.mid { border-color: var(--warn); }
+.repos-finding code { display: block; font: 11px var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; color: var(--fg); }
 .repos-rules ul { margin: 6px 0 0; padding-left: 18px; font-size: 12px; display: grid; gap: 3px; }
 @media (max-width: 760px) { .repos-inner { grid-template-columns: 1fr; padding-left: 4px; } .repos-pv { border-left: 0; padding-left: 0; } }
 .muted-tag { font-size: 11px; margin-left: 4px; opacity: .8; }

@@ -25,12 +25,12 @@ const COLLECTION_MIN: usize = 3;
 /// The most of a document a Knowledge note takes.
 const NOTE_MAX: usize = 200_000;
 
-/// One thing found in a repo.
+/// One thing found in a repo. Its kind: "skill", "instr" (a repo's own instructions to agents:
+/// AGENTS.md, CLAUDE.md), "rule" (other tools' rule files), "mcp", "role" or "know".
 #[derive(Debug, Clone, Serialize)]
 pub struct Piece {
     /// Inside the repo ("skills/taste", "design-md/stripe/DESIGN.md").
     pub path: String,
-    /// "skill", "rule", "mcp", "role" or "know".
     pub kind: &'static str,
     /// Its format is known (else it is a guess).
     pub sure: bool,
@@ -43,9 +43,18 @@ pub struct Piece {
     pub group: Option<String>,
     /// Taken in already.
     pub taken: bool,
+    /// What the safety check found (audit.rs), the worst first, and that worst level.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<crate::audit::Finding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<&'static str>,
+    /// What it needs installed before its scripts run ("package.json", "requirements.txt"…).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deps: Vec<String>,
 }
 
-const RULE_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".clinerules", ".windsurfrules"];
+const INSTR_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+const RULE_FILES: &[&str] = &[".cursorrules", ".clinerules", ".windsurfrules"];
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "dist", "build", "vendor", ".venv", "__pycache__", ".next"];
 const SKIP_FILES: &[&str] = &["readme.md", "license.md", "license", "contributing.md", "changelog.md", "code_of_conduct.md", "security.md"];
 
@@ -87,7 +96,7 @@ pub fn scan(key: &str) -> Vec<Piece> {
     let mut used: Vec<PathBuf> = vec![];
     let text = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
     let push = |out: &mut Vec<Piece>, path: String, kind, sure, why, name: String, description: String, group: Option<String>| {
-        out.push(Piece { path, kind, sure, why, name, description, group, taken: false });
+        out.push(Piece { path, kind, sure, why, name, description, group, taken: false, findings: vec![], risk: None, deps: vec![] });
     };
 
     // Skills: a folder with a SKILL.md (its other files go with it).
@@ -112,6 +121,9 @@ pub fn scan(key: &str) -> Vec<Piece> {
         } else if r.contains(".claude/agents/") && md {
             let fr = library::front(&text(f));
             Some(("role", true, "subagent", fr.name.clone().unwrap_or(stem.clone()), fr.description))
+        } else if INSTR_FILES.contains(&name.as_str()) {
+            // Written for that repo itself, most often: taken in only if the human means to.
+            Some(("instr", true, "instrFile", name.clone(), library::first_line(&library::front(&text(f)).body)))
         } else if RULE_FILES.contains(&name.as_str()) || r.ends_with(".github/copilot-instructions.md") {
             Some(("rule", true, "ruleFile", name.clone(), library::first_line(&library::front(&text(f)).body)))
         } else if r.contains(".cursor/rules/") && lower.ends_with(".mdc") {
@@ -168,6 +180,22 @@ pub fn scan(key: &str) -> Vec<Piece> {
         }
     }
 
+    // The safety check, and what a Skill needs installed.
+    for p in &mut out {
+        let (file, server) = p.path.split_once('#').map(|(f, n)| (f.to_string(), Some(n.to_string()))).unwrap_or((p.path.clone(), None));
+        let abs = root.join(&file);
+        p.findings = match &server {
+            Some(n) => {
+                let v: Value = serde_json::from_str(&text(&abs)).unwrap_or(Value::Null);
+                crate::audit::mcp(&file, n, &v["mcpServers"][n])
+            }
+            None => crate::audit::check(&root, &abs),
+        };
+        p.risk = crate::audit::worst(&p.findings);
+        if p.kind == "skill" && abs.is_dir() {
+            p.deps = ["package.json", "requirements.txt", "pyproject.toml", "Pipfile", "Gemfile", "go.mod", "Cargo.toml"].iter().filter(|f| abs.join(f).is_file()).map(|f| f.to_string()).collect();
+        }
+    }
     // What is taken in already.
     let skills = library::list(Kind::Skill);
     let rules = library::list(Kind::Rule);
@@ -177,7 +205,7 @@ pub fn scan(key: &str) -> Vec<Piece> {
         p.taken = match p.kind {
             "skill" if p.why == "command" || p.why == "frontmatter" => skills.iter().any(|s| s.name == own_name(key, p)),
             "skill" => skills.iter().any(|s| s.from == abs),
-            "rule" => rules.iter().any(|s| s.from == abs),
+            "rule" | "instr" => rules.iter().any(|s| s.from == abs),
             "know" => notes.iter().any(|n| n.deleted == 0 && n.tags.contains(&tag(key, &p.path))),
             "mcp" => crate::mcp::Mcps::load().names().contains(&p.name),
             _ => false,
@@ -229,7 +257,7 @@ pub fn apply(key: &str, picks: &[Pick], index: &[String]) -> Result<Value, Strin
             ("skill", true) => {
                 library::import(Kind::Skill, &[abs.to_string_lossy().to_string()], false)?;
             }
-            ("rule", true) => {
+            ("rule" | "instr", true) => {
                 let base = slug(&format!("{repo}-{}", p.name.trim_start_matches('.').trim_end_matches(".md").trim_end_matches(".mdc")));
                 library::import_named(Kind::Rule, &[(abs.to_string_lossy().to_string(), Some(base))], false)?;
             }
@@ -249,7 +277,7 @@ pub fn apply(key: &str, picks: &[Pick], index: &[String]) -> Result<Value, Strin
                     library::remove(Kind::Skill, &s.name)?;
                 }
             }
-            ("rule", false) => {
+            ("rule" | "instr", false) => {
                 let abs = abs.to_string_lossy().to_string();
                 if let Some(s) = library::list(Kind::Rule).into_iter().find(|s| s.from == abs) {
                     library::remove(Kind::Rule, &s.name)?;
@@ -337,7 +365,7 @@ mod tests {
         assert!(find("skills/taste/ref.md").is_none(), "a Skill's own files go with it");
         assert_eq!(find(".claude/commands/ship.md"), Some(("skill", true, "command")));
         assert_eq!(find(".claude/agents/reviewer.md"), Some(("role", true, "subagent")));
-        assert_eq!(find("AGENTS.md"), Some(("rule", true, "ruleFile")));
+        assert_eq!(find("AGENTS.md"), Some(("instr", true, "instrFile")));
         assert_eq!(find(".cursor/rules/react.mdc"), Some(("rule", true, "cursorRule")));
         assert_eq!(find(".mcp.json#docs"), Some(("mcp", true, "mcpJson")));
         assert_eq!(find("design-md/stripe/DESIGN.md"), Some(("know", false, "collection")));
