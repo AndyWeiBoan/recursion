@@ -737,7 +737,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
             <div key={t.id} className="tk-rt" {...refAt(r.panel, taskRef(l, t, lb[i]))} onClick={(e) => plainClick(e) && openTodoCard({ panel: r.panel, list: l.id, item: t.id })}>
               <span className="tk-mark">
                 <Grip panel={r.panel} p={taskRef(l, t, lb[i])} label={`${lb[i]} ${t.text}`} />
-                <StateMark t={t} />
+                <StateMark t={t} endedRun={!!l.ended && !l.ended.ok && l.ended.at_step === lb[i]} />
               </span>
               <span className="tk-stext">
                 <span className="tk-num">{lb[i]}</span> {fillVars(t.text, l.vars)}
@@ -750,9 +750,10 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
                 {t.state === "failed" && t.error && <span className="tk-why err"> — {t.error}</span>}
                 {t.state === "done" && t.skipped && <span className="tk-why"> — {tr("tk.skipped", { why: t.skipped })}</span>}
                 {t.state === "done" && !t.skipped && t.result && <span className="tk-why"> — {t.result}</span>}
+                {l.ended && !l.ended.ok && l.ended.at_step === lb[i] && <span className="tk-why err"> — {tr("tk.endedHere")}</span>}
               </span>
               <span className="tk-cell tk-runwho">
-                {(t.done_by ?? t.worker) && <WhoMark id={(t.done_by ?? t.worker)!} members={r.members} />}
+                {!t.script && (t.done_by ?? t.worker) && <WhoMark id={(t.done_by ?? t.worker)!} members={r.members} />}
                 {(t.state === "done" || t.state === "failed") && (
                   <button className={`tk-redo${t.state === "failed" ? " failed" : ""}`} data-stop onClick={() => send({ t: "plan_task_redo", panel: r.panel, list: l.id, id: t.id })} title={tr("tk.redoHint")}>
                     <Icon name="rewind" size={12} />

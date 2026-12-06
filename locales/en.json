@@ -1975,5 +1975,7 @@
   "tk.end": "End the run",
   "tk.endHint": "End it as failed; the rest is skipped",
   "tk.endAsk": "End this run? What is left is skipped, and it counts as failed.",
-  "wf.outputsScript": "Other outputs"
+  "wf.outputsScript": "Other outputs",
+  "task.state.endedRun": "Ended the run by a branch, failed",
+  "tk.endedHere": "✕ a branch ended the run here, failed"
 }
