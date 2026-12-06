@@ -94,8 +94,7 @@ const drafts = new Map<string, { text: string; files?: string[] }>();
  *  (the other panels hide), so what it was before has to outlive that. */
 const drawerWas = new Map<string, boolean>();
 
-/** The drawer sliding in and out like the sidebar: in when `open` (from off to the right, its
- *  room made as it comes), out when not, and only then gone. Seen for the first time: no slide. */
+/** The drawer stays mounted until it slides out. The chat resizes only on mount and unmount. */
 function useSlide(panel: string, open: boolean) {
   const was = useRef(drawerWas.has(panel) ? drawerWas.get(panel)! : open).current;
   drawerWas.set(panel, open);
@@ -114,7 +113,7 @@ function useSlide(panel: string, open: boolean) {
     return () => (cancelAnimationFrame(a), cancelAnimationFrame(b), clearTimeout(gone));
   }, [open]);
   const onEnd = (e: React.TransitionEvent) => {
-    if (e.target === e.currentTarget && e.propertyName === "margin-right" && !open) setMounted(false);
+    if (e.target === e.currentTarget && e.propertyName === "transform" && !open) setMounted(false);
   };
   return { mounted, away, onEnd };
 }
