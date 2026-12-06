@@ -1356,13 +1356,15 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
         .iter()
         .enumerate()
         .filter_map(|(k, b)| match (&b.when, &b.to) {
+            // Used up: still the one to pick when it holds; the human decides then, not the agent.
+            (Cond::Outcome { name }, crate::workflows::Goto::Step { .. }) if t.hits.get(k).copied().unwrap_or(0) >= b.max.unwrap_or(crate::workflows::BACK_MAX) => Some(format!("\"{name}\" (it went back as often as it may: pick it anyway when it holds, and the human decides; don't task_fail for it)")),
             (Cond::Outcome { name }, crate::workflows::Goto::Step { .. }) => Some(format!("\"{name}\" ({}, {} of {} times used)", crate::workflows::branch_words(b).split_once(": ").map(|x| x.1).unwrap_or(""), t.hits.get(k).copied().unwrap_or(0), b.max.unwrap_or(crate::workflows::BACK_MAX))),
             (Cond::Outcome { name }, _) => Some(format!("\"{name}\" ({})", crate::workflows::branch_words(b).split_once(": ").map(|x| x.1).unwrap_or(""))),
             _ => None,
         })
         .collect();
     if !outcomes.is_empty() {
-        out.push_str(&format!("\nBesides finishing it as usual, you may finish it with one of these outcomes (task_done with `outcome`, saying why in result): {}. Pick one only when it holds.", outcomes.join("; ")));
+        out.push_str(&format!("\nBesides finishing it as usual, you may finish it with one of these outcomes (task_done with `outcome`, saying why in result): {}. Pick one only when it holds. A judgment is an outcome, not a failure: task_fail only when you can't do the task.", outcomes.join("; ")));
     }
     if t.branches.iter().any(|b| b.when == Cond::Failed) {
         out.push_str("\nIf it can't be done, task_fail saying why: this run has a way on for that.");
