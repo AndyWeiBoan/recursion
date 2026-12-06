@@ -1056,7 +1056,8 @@ async fn run_script(cwd: &str, dir: &str, script: &Script, vars: &std::collectio
                 // The run ends here, done: the last line it printed says why.
                 Some(78) => Ran::End(stdout.trim().lines().last().unwrap_or("").to_string(), stdout),
                 Some(126) | Some(127) => Ran::Broken(why, stdout),
-                _ if why.to_lowercase().contains("syntax error") => Ran::Broken(why, stdout),
+                // The shell couldn't read it (any language it speaks: "sh: -c: …").
+                _ if shell_broken(&why) => Ran::Broken(why, stdout),
                 _ => Ran::Failed(why, stdout),
             }
         }
@@ -1086,10 +1087,15 @@ pub fn out_path(dir: &str, o: &str) -> String {
     }
 }
 
+/// The shell itself couldn't read a command (bad syntax), in whatever language it says so.
+fn shell_broken(why: &str) -> bool {
+    why.to_lowercase().contains("syntax error") || why.contains("語法錯誤") || why.contains("sh: -c:") || why.contains("sh: 1: Syntax")
+}
+
 /// A failed check that says the command itself is wrong (not found, not runnable, bad shell
 /// syntax), not what was made: no use sending the agent back to fix its work.
 fn check_broken(why: &str) -> bool {
-    why.contains("exit status: 127") || why.contains("exit status: 126") || why.contains("didn't start") || why.to_lowercase().contains("syntax error") || why.starts_with("The rule is wrong") || why.starts_with("The judge is wrong")
+    why.contains("exit status: 127") || why.contains("exit status: 126") || why.contains("didn't start") || shell_broken(why) || why.starts_with("The rule is wrong") || why.starts_with("The judge is wrong")
 }
 
 /// The human tries a check command before saving: run once in the project's folder (a minute at
@@ -1552,6 +1558,7 @@ mod tests {
         assert_eq!(run_script("/", "", &cmd("echo nothing left; exit 78"), &vars, "", 1).await, Ran::End("nothing left".into(), "nothing left\n".into()));
         assert!(matches!(run_script("/", "", &cmd("exit 3"), &vars, "", 1).await, Ran::Failed(..)));
         assert!(matches!(run_script("/", "", &cmd("no-such-command-here"), &vars, "", 1).await, Ran::Broken(..)));
+        assert!(matches!(run_script("/", "", &cmd("echo 1 >> > x"), &vars, "", 1).await, Ran::Broken(..)), "the shell can't read it");
     }
 
     #[test]
