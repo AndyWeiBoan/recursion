@@ -11,6 +11,7 @@ import { currentFonts, setFonts, TERM_SIZES, useFonts } from "./appearance";
 import { Modal } from "./WorkspaceView";
 import { UpdateSection, useAppVersion } from "./Update";
 import { McpPane } from "./Mcp";
+import { ReposPane } from "./Repos";
 import { LibraryPane } from "./Library";
 import { PickTabs } from "./PickList";
 import { Icon, type IconName } from "./icons";
@@ -28,15 +29,15 @@ const PAGES: { id: SettingsPage; label: string; icon: IconName }[] = [
 let open: SettingsPage | null = null;
 const subs = new Set<() => void>();
 /** The Resources page's tab. */
-export type ResourceTab = "mcp" | "skill" | "rule";
-let resTab: ResourceTab = "mcp";
+export type ResourceTab = "repos" | "mcp" | "skill" | "rule";
+let resTab: ResourceTab = "repos";
 export function openSettings(page: SettingsPage = "general", tab?: ResourceTab) {
   open = page;
   if (tab) resTab = tab;
   subs.forEach((f) => f());
 }
 
-/** MCP servers, Skills and rules for the agents: one page, a tab each, laid out alike. */
+/** Git repos taken in, MCP servers, Skills and rules for the agents: one page, a tab each. */
 function Resources() {
   // Outside React like the page, so "manage…" in a project's settings can open it on a tab.
   const tab = useSyncExternalStore(
@@ -48,6 +49,7 @@ function Resources() {
     <>
       <PickTabs
         tabs={[
+          { id: "repos", label: "Repos" },
           { id: "mcp", label: "MCP" },
           { id: "skill", label: "Skills" },
           { id: "rule", label: t("lib.rules") },
@@ -55,7 +57,7 @@ function Resources() {
         on={tab}
         pick={pick}
       />
-      <div className="res-tab">{tab === "mcp" ? <McpPane /> : <LibraryPane key={tab} kind={tab} />}</div>
+      <div className="res-tab">{tab === "repos" ? <ReposPane /> : tab === "mcp" ? <McpPane /> : <LibraryPane key={tab} kind={tab} />}</div>
     </>
   );
 }

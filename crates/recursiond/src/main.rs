@@ -21,6 +21,7 @@ mod pty;
 mod recaps;
 mod gitstats;
 mod repos;
+mod reposcan;
 mod stats;
 mod usage;
 mod workspace;
@@ -198,6 +199,10 @@ enum In {
     LibraryRepoAdd { url: String, #[serde(default)] branch: Option<String> },
     LibraryRepoCheck,
     LibraryRepoRemove { repo: String },
+    /// What a downloaded repo holds, sorted into Skills, rules, MCP servers, roles and Knowledge (reposcan.rs).
+    LibraryRepoScan { repo: String },
+    /// Take in what is ticked of a repo, let go of what isn't any more; index Skills for these collections.
+    LibraryRepoApply { repo: String, picks: Vec<reposcan::Pick>, #[serde(default)] index: Vec<String> },
     /// One's text, for its preview: in the library (`name`) or found on this computer (`path`).
     LibraryRead { kind: library::Kind, #[serde(default)] name: Option<String>, #[serde(default)] path: Option<String> },
     /// What one agent works with, for its info card (see agents/info.rs).
@@ -1231,6 +1236,31 @@ impl App {
             LibraryRepoRemove { repo } => {
                 repos::remove(&repo)?;
                 self.hub.broadcast(self.library_msg(library::Kind::Skill).await?);
+                changed = false;
+            }
+            LibraryRepoScan { repo } => {
+                let r = repo.clone();
+                let pieces = tokio::task::spawn_blocking(move || reposcan::scan(&r)).await.map_err(|e| e.to_string())?;
+                reply = Some(serde_json::json!({ "t": "library_repo_scan", "repo": repo, "root": repos::dir_of(&repo), "pieces": pieces }).to_string());
+                changed = false;
+            }
+            LibraryRepoApply { repo, picks, index } => {
+                // MCP servers into the running list (not unticked: other projects may use them).
+                for p in picks.iter().filter(|p| p.on && p.path.contains('#')) {
+                    if let Some((name, edit)) = reposcan::mcp_edit(&repo, &p.path) {
+                        if !self.hub.mcps.names().contains(&name) {
+                            self.hub.mcps.save_server(&name, None, edit)?;
+                        }
+                    }
+                }
+                let r = repo.clone();
+                let done = tokio::task::spawn_blocking(move || reposcan::apply(&r, &picks, &index)).await.map_err(|e| e.to_string())??;
+                self.hub.broadcast(self.library_msg(library::Kind::Skill).await?);
+                self.hub.broadcast(self.library_msg(library::Kind::Rule).await?);
+                self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                let r = repo.clone();
+                let pieces = tokio::task::spawn_blocking(move || reposcan::scan(&r)).await.map_err(|e| e.to_string())?;
+                reply = Some(serde_json::json!({ "t": "library_repo_scan", "repo": repo, "root": repos::dir_of(&repo), "pieces": pieces, "done": done }).to_string());
                 changed = false;
             }
             LibraryRead { kind, name, path } => {

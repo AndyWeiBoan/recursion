@@ -165,6 +165,8 @@ export type Cmd =
   | { t: "library_repo_add"; url: string; branch?: string }
   | { t: "library_repo_check" }
   | { t: "library_repo_remove"; repo: string }
+  | { t: "library_repo_scan"; repo: string }
+  | { t: "library_repo_apply"; repo: string; picks: { path: string; on: boolean }[]; index: string[] }
   | { t: "library_read"; kind: "skill" | "rule"; name: string | null; path: string | null }
   | { t: "guides_list"; session: string }
   | { t: "agent_info"; panel: string; member: string }

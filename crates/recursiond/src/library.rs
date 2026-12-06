@@ -131,13 +131,13 @@ pub fn codex_dir(account: Option<PathBuf>) -> PathBuf {
 }
 
 /// The frontmatter's fields we read: `name`, `description`, and a rule's file patterns.
-struct Front {
-    name: Option<String>,
-    description: String,
-    paths: Vec<String>,
-    body: String,
+pub(crate) struct Front {
+    pub(crate) name: Option<String>,
+    pub(crate) description: String,
+    pub(crate) paths: Vec<String>,
+    pub(crate) body: String,
 }
-fn front(text: &str) -> Front {
+pub(crate) fn front(text: &str) -> Front {
     let mut f = Front { name: None, description: String::new(), paths: vec![], body: text.to_string() };
     let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else { return f };
     let Some(end) = rest.find("\n---") else { return f };
@@ -332,7 +332,7 @@ pub fn scan(kind: Kind, projects: &[String]) -> Vec<Found> {
     out
 }
 
-fn first_line(s: &str) -> String {
+pub(crate) fn first_line(s: &str) -> String {
     s.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("").chars().take(120).collect()
 }
 
@@ -368,10 +368,15 @@ pub fn list(kind: Kind) -> Vec<Item> {
 /// its own, with a number when another original took it first. `own`: copied once from a folder
 /// the human picked, to be Recursion's own from then on.
 pub fn import(kind: Kind, paths: &[String], own: bool) -> Result<Vec<String>, String> {
+    import_named(kind, &paths.iter().map(|p| (p.clone(), None)).collect::<Vec<_>>(), own)
+}
+
+/// `import`, each under the name given when it is first taken in (else its own).
+pub fn import_named(kind: Kind, paths: &[(String, Option<String>)], own: bool) -> Result<Vec<String>, String> {
     let mut meta = load();
     std::fs::create_dir_all(dir(kind)).map_err(|e| e.to_string())?;
     let mut done = vec![];
-    for p in paths {
+    for (p, named) in paths {
         let src = Path::new(p);
         if !src.exists() {
             return Err(format!("{p} not found"));
@@ -380,9 +385,10 @@ pub fn import(kind: Kind, paths: &[String], own: bool) -> Result<Vec<String>, St
         let name = match lib.iter().find(|(_, e)| e.from == *p) {
             Some((n, _)) => n.clone(),
             None => {
-                let base = match kind {
-                    Kind::Skill => skill_name(src),
-                    Kind::Rule => src.file_stem().unwrap_or_default().to_string_lossy().to_string(),
+                let base = match (named, kind) {
+                    (Some(n), _) => n.clone(),
+                    (None, Kind::Skill) => skill_name(src),
+                    (None, Kind::Rule) => src.file_stem().unwrap_or_default().to_string_lossy().to_string(),
                 };
                 let base: String = base.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
                 let mut name = base.clone();

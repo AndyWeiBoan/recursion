@@ -304,6 +304,11 @@ export async function connect() {
           libraries.set(m.kind, { items: m.items, found: m.found, repos: m.repos ?? {} });
           librarySubs.forEach((f) => f());
           break;
+        case "library_repo_scan":
+          repoScans.set(m.repo, { root: m.root, pieces: m.pieces as RepoPiece[] });
+          if (m.done) toast(t("repos.applied", { added: m.done.added, removed: m.done.removed }));
+          librarySubs.forEach((f) => f());
+          break;
         case "library_repo":
           repoResult = { n: (repoResult?.n ?? 0) + 1, did: m.did, repo: m.repo ?? undefined, moved: m.moved, error: m.error };
           librarySubs.forEach((f) => f());
@@ -945,6 +950,24 @@ export interface SkillRepo {
   sha: string;
   at: number;
   via: "git" | "archive";
+}
+/** One thing found in a downloaded repo (reposcan.rs), sorted into what Recursion uses. */
+export interface RepoPiece {
+  path: string;
+  kind: "skill" | "rule" | "mcp" | "role" | "know";
+  /** Its format is known; else a guess. */
+  sure: boolean;
+  why: string;
+  name: string;
+  description: string;
+  group?: string;
+  taken: boolean;
+}
+const repoScans = new Map<string, { root: string; pieces: RepoPiece[] }>();
+/** A repo's pieces, asked for when first shown (and on `again`). */
+export function useRepoScan(repo: string, again = 0) {
+  useEffect(() => send({ t: "library_repo_scan", repo }), [repo, again]);
+  return useLibraryStore(() => repoScans.get(repo));
 }
 /** What adding or checking repos came to: for whoever asked, numbered so each one shows. */
 export interface RepoResult {
