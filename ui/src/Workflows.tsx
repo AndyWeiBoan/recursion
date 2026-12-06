@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { onMessage, send, useWorkspace } from "./client";
+import { ask } from "./ask";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Branch, Cond, Goto, Member } from "./types";
@@ -248,7 +249,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                         />
                         {/* A role's step: its role's settings a click away (Home › 任務 › 角色). */}
                         {typeof t.assign === "object" && "role" in t.assign && roles.some((r) => r.id === (t.assign as { role: string }).role) && (
-                          <button className="wf-gate" onClick={() => (!dirty || confirm(tr("wf.leaveUnsaved"))) && (onClose(), openTasks({ role: (t.assign as { role: string }).role }))} title={tr("wf.roleSettings")} aria-label={tr("wf.roleSettings")}>
+                          <button className="wf-gate" onClick={() => void (dirty ? ask(tr("wf.leaveUnsaved")) : Promise.resolve(true)).then((ok) => ok && (onClose(), openTasks({ role: (t.assign as { role: string }).role })))} title={tr("wf.roleSettings")} aria-label={tr("wf.roleSettings")}>
                             <Icon name="settings" size={12} />
                           </button>
                         )}
@@ -764,10 +765,10 @@ function Branches({ value, onChange, script, here, count }: { value: Branch[]; o
   const gotoValue = (g: Goto) => (g.kind === "step" ? `s${g.n}` : g.kind);
   const add = () => onChange([...value, { when: blankCond(judged), to: { kind: "done" } }]);
   // Switching how it is judged drops the other way's branches (they can't both decide).
-  const switchMode = (m: "agent" | "rule") => {
+  const switchMode = async (m: "agent" | "rule") => {
     if (m === mode) return;
     const other = m === "rule" ? "outcome" : "rule";
-    if (value.some((b) => b.when.kind === other) && !confirm(tr("wf.br.modeAsk"))) return;
+    if (value.some((b) => b.when.kind === other) && !(await ask(tr("wf.br.modeAsk")))) return;
     setMode(m);
     onChange(value.filter((b) => b.when.kind !== other));
   };
@@ -864,10 +865,10 @@ function BranchKind({ value, onChange, script, here, count }: { value: Branch[];
   const found = kindOf(value, script, here);
   const kind: Kind = custom ? "custom" : found;
   const kinds: Kind[] = script ? ["next", "quiet", "cond", "custom"] : ["next", ...(here > 0 ? (["review"] as Kind[]) : []), "cond", "custom"];
-  const pick = (k: Kind) => {
-    setCustom(k === "custom");
-    if (k === "custom" || k === kind) return;
-    if (value.length && found === "custom" && !confirm(tr("wf.kind.replaceAsk"))) return;
+  const pick = async (k: Kind) => {
+    if (k === "custom" || k === kind) return setCustom(k === "custom");
+    if (value.length && found === "custom" && !(await ask(tr("wf.kind.replaceAsk")))) return;
+    setCustom(false);
     if (k === "next") onChange([]);
     if (k === "review") onChange([{ when: { kind: "outcome", name: tr("wf.backOutcome") }, to: { kind: "step", n: Math.max(0, here - 1) } }]);
     if (k === "quiet") onChange([{ when: { kind: "empty" }, to: { kind: "done" } }]);

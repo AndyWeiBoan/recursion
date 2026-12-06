@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { send, useLibrary } from "./client";
 import { useDismiss } from "./dismiss";
+import { ask } from "./ask";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
@@ -362,7 +363,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
         </div>
         <div className="rl-cf">
           {!isNew && (
-            <button className="rl-del" onClick={() => confirm(tr("role.deleteConfirm", { name: x.r.name })) && (send({ t: "role_delete", panel: x.panel, id: x.r.id }), onClose())}>
+            <button className="rl-del" onClick={() => void ask(tr("role.deleteConfirm", { name: x.r.name })).then((ok) => ok && (send({ t: "role_delete", panel: x.panel, id: x.r.id }), onClose()))}>
               {tr("common.delete")}
             </button>
           )}
