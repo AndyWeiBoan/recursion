@@ -257,6 +257,7 @@ pub struct NewTask {
     /// From a workflow: who it goes to, its tie to the step before, its checks.
     pub assign: crate::workspace::Assign,
     pub rel: crate::workspace::Rel,
+    pub rel_to: Option<usize>,
     pub checks: Vec<crate::workflows::Check>,
     pub retries: Option<u32>,
     pub gate: bool,
@@ -392,6 +393,7 @@ impl Hub {
                         created: now_ms(),
                         assign: n.assign.clone(),
                         rel: n.rel,
+                        rel_to: n.rel_to,
                         attempts: 0,
                         retries: n.retries,
                         wait: String::new(),
@@ -1165,6 +1167,7 @@ mod tests {
             created: 0,
             assign: Default::default(),
             rel: Default::default(),
+            rel_to: None,
             attempts: 0,
             retries: None,
             wait: String::new(),

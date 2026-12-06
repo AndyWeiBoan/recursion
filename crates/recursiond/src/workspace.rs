@@ -712,6 +712,9 @@ pub struct Task {
     /// Whether it goes to whoever did the step before, or to someone else (a review).
     #[serde(default, skip_serializing_if = "Rel::is_any")]
     pub rel: Rel,
+    /// The step (0 the first) `rel` is about; None: the step before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel_to: Option<usize>,
     /// How many times it was started: a check that fails, or a stop and redo, starts it again.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub attempts: u32,

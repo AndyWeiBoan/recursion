@@ -55,6 +55,10 @@ pub struct Spec {
     pub assign: Assign,
     #[serde(default)]
     pub rel: Rel,
+    /// The step (0 the first) `rel` is about: the same one as, or not, whoever did it. None: the
+    /// step before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel_to: Option<usize>,
     /// How to tell it is done, checked when its agent says it is (see agents/checks.rs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<Check>,
@@ -782,6 +786,11 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String, roles: &dyn Fn(&s
                         };
                         let checks: Vec<String> = t.checks.iter().map(|c| match c { Check::Cmd { cmd, .. } => format!("`{cmd}` succeeds"), Check::File { path } => format!("`{path}` exists"), Check::Rule { code } => format!("the rule `{}` holds", code.replace('\n', "; ")), Check::Prompt { text } => format!("a judge finds: {text}") }).collect();
                         let who = match &t.script { Some(Script::Cmd { cmd }) => format!(" — a script Recursion runs: `{cmd}`"), Some(Script::Star { .. }) => " — a Starlark script Recursion runs".to_string(), None => who };
+                        let rel = match (t.rel, t.rel_to) {
+                            (Rel::Same, Some(n)) => format!(" — same one as step {}", n + 1),
+                            (Rel::Other, Some(n)) => format!(" — not whoever did step {}", n + 1),
+                            _ => rel.to_string(),
+                        };
                         let mut line = format!("  {place} {}{who}{rel}{}{}{}", t.text, if t.detach { " — don't wait for it" } else { "" }, if checks.is_empty() { String::new() } else { format!(" — done when {}", checks.join(" and ")) }, if t.gate { " — the human passes it before the run goes on" } else { "" });
                         // What each step is for and how, as the one doing it will be told.
                         if !t.var.is_empty() {

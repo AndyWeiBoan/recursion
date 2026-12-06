@@ -484,6 +484,8 @@ export interface Task {
   assign?: "anyone" | { member: string } | { role: string };
   /** Its tie to the step before: whoever did it, or someone else (absent: either). */
   rel?: "any" | "same" | "other";
+  /** The step (0 the first) `rel` is about; absent: the step before. */
+  rel_to?: number;
   attempts?: number;
   retries?: number;
   /** While waiting: what for. */

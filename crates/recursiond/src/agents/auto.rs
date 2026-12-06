@@ -914,7 +914,7 @@ impl Hub {
                     .map(|t| {
                         let mut checks = t.checks.clone();
                         checks.extend(t.outputs.iter().map(|o| Check::File { path: out_path(&dir, o) }));
-                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.iter().cloned().chain(Some(t.file.clone()).filter(|f| !f.is_empty() && !t.outputs.contains(f))).collect(), script: t.script.clone(), var: t.var.clone(), file: t.file.clone(), branches: t.branches.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
+                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.iter().cloned().chain(Some(t.file.clone()).filter(|f| !f.is_empty() && !t.outputs.contains(f))).collect(), script: t.script.clone(), var: t.var.clone(), file: t.file.clone(), branches: t.branches.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, rel_to: t.rel_to, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
                     })
                     .collect()
             })
@@ -1282,9 +1282,11 @@ fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy
             continue;
         }
         let task = format!("{}「{}」", lb[i], fill_vars(&l.items[i].text, &l.vars));
-        // Who did the step before: every one of its tasks' members.
+        // Who did the step it is tied to (the one before, or the one it names): every one of its
+        // tasks' members.
         let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
-        let before: Vec<String> = at.checked_sub(1).map(|p| st[p].iter().filter_map(|&j| l.items[j].done_by.clone().or(l.items[j].worker.clone())).filter(|w| w != "you").collect()).unwrap_or_default();
+        let tied = l.items[i].rel_to.filter(|&n| n < at).or(at.checked_sub(1));
+        let before: Vec<String> = tied.map(|p| st[p].iter().filter_map(|&j| l.items[j].done_by.clone().or(l.items[j].worker.clone())).filter(|w| w != "you" && w != "auto").collect()).unwrap_or_default();
         // A role's step: those holding it, the role's way of picking among them.
         let role = match &l.items[i].assign {
             Assign::Role(id) => match roles.iter().find(|r| &r.id == id) {
@@ -1465,7 +1467,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), file: String::new(), branches: vec![], hits: vec![], skipped: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), file: String::new(), branches: vec![], hits: vec![], skipped: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, rel_to: None, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None, vars: Default::default(), ended: None }
@@ -1596,6 +1598,23 @@ mod tests {
         let (wakes, _, _) = hand_out(&mut l, &[member("m1"), m2, m3], &[reviewer], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m3", "a holder, the kind the role prefers first");
         assert!(wakes[0].brief.contains("You do it as 審查") && wakes[0].brief.contains("only find problems"));
+    }
+
+    #[test]
+    fn a_step_tied_to_an_earlier_step_than_the_one_before_goes_by_who_did_that_one() {
+        let mut a = task("a", 0, TaskState::Done);
+        a.done_by = Some("m1".into());
+        let mut b = task("b", 0, TaskState::Done);
+        b.done_by = Some("m2".into());
+        let mut c = task("c", 0, TaskState::Todo);
+        (c.rel, c.rel_to) = (Rel::Same, Some(0));
+        let mut l = plan(vec![a.clone(), b.clone(), c.clone()]);
+        let (wakes, _, _) = hand_out(&mut l, &[member("m1"), member("m2")], &[], &mut vec![], &healthy);
+        assert_eq!(wakes[0].member, "m1", "the one who did step 1, not step 2");
+        (c.rel, c.rel_to) = (Rel::Other, Some(0));
+        let mut l = plan(vec![a, b, c]);
+        let (wakes, _, _) = hand_out(&mut l, &[member("m1"), member("m2")], &[], &mut vec![], &healthy);
+        assert_eq!(wakes[0].member, "m2");
     }
 
     #[test]
