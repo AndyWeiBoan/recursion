@@ -1361,8 +1361,11 @@ function Tally({ runs }: { runs: PlanAt[] | Plan[] }) {
 
 function MiniBar({ l, wide }: { l: Plan; wide?: boolean }) {
   const total = l.items.length || 1;
-  const ok = l.items.filter((t) => t.state === "done").length;
-  const bad = l.items.filter((t) => t.state === "failed" && !t.ignored).length;
+  // A run a branch ended as failed: the step that ended it is the red part; skipped steps are neither.
+  const lb = labels(l.items);
+  const endedAt = (t: Task, i: number) => !!l.ended && !l.ended.ok && lb[i] === l.ended.at_step && t.state !== "failed";
+  const ok = l.items.filter((t, i) => t.state === "done" && !t.skipped && !endedAt(t, i)).length;
+  const bad = l.items.filter((t, i) => (t.state === "failed" && !t.ignored) || endedAt(t, i)).length;
   return (
     <span className={`tk-bar${wide ? " wide" : ""}`} aria-hidden="true">
       <i className="g" style={{ width: `${(ok / total) * 100}%` }} />
