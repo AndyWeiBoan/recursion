@@ -56,18 +56,18 @@ function TopErr({ r }: { r: StatsRow }) {
   return c ? <span className="dtool-pill err">{t(`stats.cat.${c[0]}`)}（{c[1]}）</span> : <span className="dim">—</span>;
 }
 
-export function ToolsReport({ days, session, runs, tick, goTo }: { days: number; session: string | null; runs: string; tick: number; goTo: (panel: string, msg?: string) => void }) {
+export function ToolsReport({ days, session, runs, tick, onAsk, goTo }: { days: number; session: string | null; runs: string; tick: number; onAsk: () => void; goTo: (panel: string, msg?: string) => void }) {
   const { stats } = useHome();
   const [kind, setKind] = useState<StatsKind>("cli");
   const [open, setOpen] = useState<string | null>(null);
   const [q, setQ] = useState("");
   // Asked for again with each new pick, on the refresh button, and every minute while it is on screen.
   useEffect(() => {
-    const ask = () => send({ t: "stats_report", days, session, tz: -new Date().getTimezoneOffset(), runs });
+    const ask = () => (onAsk(), send({ t: "stats_report", days, session, tz: -new Date().getTimezoneOffset(), runs }));
     ask();
     const id = setInterval(ask, 60_000);
     return () => clearInterval(id);
-  }, [days, session, runs, tick]);
+  }, [days, session, runs, tick]); // eslint-disable-line react-hooks/exhaustive-deps
   const r = stats && stats.days === days && (stats.session ?? null) === session && stats.runs === runs ? stats : null;
   if (!r) return <div className="dash-empty dim">{t("dash.loading")}</div>;
 

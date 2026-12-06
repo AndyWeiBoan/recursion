@@ -91,7 +91,7 @@ export function DashboardView() {
     });
   const { report, stats } = useHome();
   const { state } = useSnapshot();
-  // Asked for again at once by the button; it turns until the answer is in (a moment at least, to show the press was taken).
+  // Asked for again at once by the button; it turns while any ask is out, the minute's too (a moment at least, to be seen).
   const [tick, setTick] = useState(0);
   const [spin, setSpin] = useState(0);
   // When the tab's numbers last came in.
@@ -106,7 +106,7 @@ export function DashboardView() {
   // Asked for again with each new pick, and every minute while it is on screen.
   useEffect(() => {
     if (tab !== "usage") return;
-    const ask = () => send({ t: "usage_report", days, session, tz: -new Date().getTimezoneOffset() });
+    const ask = () => (setSpin(Date.now()), send({ t: "usage_report", days, session, tz: -new Date().getTimezoneOffset() }));
     ask();
     const id = setInterval(ask, 60_000);
     return () => clearInterval(id);
@@ -139,11 +139,11 @@ export function DashboardView() {
             <option value="none">{t("stats.runs.none")}</option>
           </select>
         )}
-        <button className={`usage-refresh${spin ? " spinning" : ""}`} onClick={() => (setSpin(Date.now()), setTick((n) => n + 1))} title={t("dash.refresh")} aria-label={t("dash.refresh")}>
+        <button className={`usage-refresh${spin ? " spinning" : ""}`} onClick={() => setTick((n) => n + 1)} title={t("dash.refresh")} aria-label={t("dash.refresh")}>
           <Icon name="reload" size={14} />
         </button>
         {at[tab] && (tab === "usage" ? report : stats) && (
-          <span className="dash-at dim">{t("dash.updated", { time: new Date(at[tab]).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) })}</span>
+          <span key={at[tab]} className="dash-at dim">{t("dash.updated", { time: new Date(at[tab]).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) })}</span>
         )}
         <span className="dash-note">{t("dash.local")}</span>
       </div>
@@ -155,7 +155,7 @@ export function DashboardView() {
         ))}
       </div>
       {tab === "tools" ? (
-        <ToolsReport days={days} session={session} runs={runs} tick={tick} goTo={goTo} />
+        <ToolsReport days={days} session={session} runs={runs} tick={tick} onAsk={() => setSpin(Date.now())} goTo={goTo} />
       ) : !r ? (
         <div className="dash-empty dim">{t("dash.loading")}</div>
       ) : r.total.turns === 0 ? (
