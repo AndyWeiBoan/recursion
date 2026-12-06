@@ -428,7 +428,7 @@ export type Msg = { id: string; ts: number; from: string; seq: number; to?: stri
   | { kind: "system"; text: string }
   /** What a plan running by itself did; `woke`: the member it woke (it was told `brief`). */
   | { kind: "run"; plan: string; task?: string; text: string; woke?: string; brief?: string }
-  | { kind: "changes"; id: string; files: ChangedFile[] }
+  | { kind: "changes"; changes: string; files: ChangedFile[] }
   | { kind: "error"; text: string }
   | { kind: "guard"; text: string; resolved: boolean }
   | { kind: "relogin"; account: string; name: string; text: string; resolved: boolean }
