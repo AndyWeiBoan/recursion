@@ -63,8 +63,17 @@ fn dir() -> PathBuf {
     crate::home().join("run").join("nvim")
 }
 
-/// The socket Neovim `pid` listens on.
+/// The socket the Neovim at `pid` listens on: its own, or (since 0.10 the screen is one process
+/// and the editor another, `nvim --embed`, under it) its child's.
 fn socket(pid: i32) -> Option<PathBuf> {
+    socket_of(pid).or_else(|| children(pid).into_iter().find_map(socket_of))
+}
+
+fn children(pid: i32) -> Vec<i32> {
+    std::process::Command::new("pgrep").arg("-P").arg(pid.to_string()).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()).unwrap_or_default()
+}
+
+fn socket_of(pid: i32) -> Option<PathBuf> {
     let name = format!("nvim.{pid}.");
     let mut roots: Vec<PathBuf> = vec![];
     for v in ["XDG_RUNTIME_DIR", "TMPDIR"] {
