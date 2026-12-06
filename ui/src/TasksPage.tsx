@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { onMessage, send, useWorkspace } from "./client";
+import { ask } from "./ask";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { AutoLimits, Member, Plan, Task } from "./types";
@@ -446,7 +447,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
                   <button onClick={() => (setMenu(false), send({ t: "workflow_save", panel: x.edit, scope: w.scope, name: tr("tk.copyName", { name: w.name }), note: w.note, steps: w.steps }))}>
                     <Icon name="copy" size={12} /> {tr("tk.copy")}
                   </button>
-                  <button className="danger" onClick={() => (setMenu(false), confirm(tr("tk.deleteConfirm", { name: w.name })) && (send({ t: w.version === 0 ? "workflow_discard" : "workflow_delete", panel: x.edit, id: w.id }), onClose()))}>
+                  <button className="danger" onClick={() => (setMenu(false), void ask(tr("tk.deleteConfirm", { name: w.name })).then((ok) => ok && (send({ t: w.version === 0 ? "workflow_discard" : "workflow_delete", panel: x.edit, id: w.id }), onClose())))}>
                     <Icon name="trash" size={12} /> {tr("tk.deleteWf")}
                   </button>
                 </Pop>
@@ -920,7 +921,7 @@ function WaitActs({ panel, list, t }: { panel: string; list: string; t: Task }) 
       <button className="tk-btn tk-waitbtn" data-stop onClick={() => send({ t: "plan_task_skip", ...ids })} title={tr("tk.skipHint")}>
         {tr("tk.skip")}
       </button>
-      <button className="tk-btn tk-waitbtn" data-stop onClick={() => confirm(tr("tk.endAsk")) && send({ t: "plan_end", panel, list })} title={tr("tk.endHint")}>
+      <button className="tk-btn tk-waitbtn" data-stop onClick={() => void ask(tr("tk.endAsk")).then((ok) => ok && send({ t: "plan_end", panel, list }))} title={tr("tk.endHint")}>
         {tr("tk.end")}
       </button>
     </>
