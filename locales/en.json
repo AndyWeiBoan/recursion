@@ -2090,5 +2090,6 @@
   "stats.cat.network": "Network or connection",
   "stats.cat.args": "Bad arguments",
   "stats.cat.exit": "Command failed",
-  "stats.cat.other": "Other"
+  "stats.cat.other": "Other",
+  "dash.refresh": "Refresh"
 }

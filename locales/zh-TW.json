@@ -2072,5 +2072,6 @@
   "stats.cat.network": "網路或連線",
   "stats.cat.args": "參數錯誤",
   "stats.cat.exit": "指令本身失敗",
-  "stats.cat.other": "其他"
+  "stats.cat.other": "其他",
+  "dash.refresh": "重新整理"
 }

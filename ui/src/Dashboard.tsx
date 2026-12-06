@@ -89,8 +89,16 @@ export function DashboardView() {
       } catch {}
       return next;
     });
-  const { report } = useHome();
+  const { report, stats } = useHome();
   const { state } = useSnapshot();
+  // Asked for again at once by the button; it turns until the answer is in (a moment at least, to show the press was taken).
+  const [tick, setTick] = useState(0);
+  const [spin, setSpin] = useState(0);
+  useEffect(() => {
+    if (!spin) return;
+    const id = window.setTimeout(() => setSpin(0), Math.max(0, spin + 600 - Date.now()));
+    return () => window.clearTimeout(id);
+  }, [report, stats]); // eslint-disable-line react-hooks/exhaustive-deps
   // Asked for again with each new pick, and every minute while it is on screen.
   useEffect(() => {
     if (tab !== "usage") return;
@@ -98,7 +106,7 @@ export function DashboardView() {
     ask();
     const id = setInterval(ask, 60_000);
     return () => clearInterval(id);
-  }, [days, session, tab]);
+  }, [days, session, tab, tick]);
   const r = report && report.days === days && (report.session ?? null) === session ? report : null;
 
   return (
@@ -127,6 +135,9 @@ export function DashboardView() {
             <option value="none">{t("stats.runs.none")}</option>
           </select>
         )}
+        <button className={`usage-refresh${spin ? " spinning" : ""}`} onClick={() => (setSpin(Date.now()), setTick((n) => n + 1))} title={t("dash.refresh")} aria-label={t("dash.refresh")}>
+          <Icon name="reload" size={14} />
+        </button>
         <span className="dash-note">{t("dash.local")}</span>
       </div>
       <div className="dtool-tabs" role="tablist">
@@ -137,7 +148,7 @@ export function DashboardView() {
         ))}
       </div>
       {tab === "tools" ? (
-        <ToolsReport days={days} session={session} runs={runs} goTo={goTo} />
+        <ToolsReport days={days} session={session} runs={runs} tick={tick} goTo={goTo} />
       ) : !r ? (
         <div className="dash-empty dim">{t("dash.loading")}</div>
       ) : r.total.turns === 0 ? (
