@@ -2001,21 +2001,19 @@ body.page-hidden .brand { animation: none !important; }
 .m-tool-diff { margin: 0 0 2px 22px; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--bl); padding: 0 6px; border-radius: 5px; }
 .m-tool-diff:hover { background: color-mix(in srgb, var(--bl) 12%, transparent); }
 .changes-tag { font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--side); color: var(--dim); }
-.diff-float { position: fixed; right: 24px; bottom: 24px; z-index: 60; width: min(1100px, calc(100vw - 48px)); height: min(680px, calc(100vh - 48px)); min-width: 360px; min-height: 220px; resize: both; overflow: hidden; background: var(--bg); border: 1px solid var(--line-strong, var(--line)); border-radius: 12px; display: grid; grid-template-rows: auto minmax(0, 1fr); box-shadow: 0 24px 60px -16px rgba(0, 0, 0, .55); }
-.diff-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); min-width: 0; cursor: move; user-select: none; }
-.diff-head code { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.diff-sp { flex: 1; }
-.diff-btn { font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; }
-.diff-btn:hover { background: var(--hover); }
-.diff-btn.on { background: var(--sel); border-color: var(--line-mid); }
-.diff-body { display: grid; grid-template-columns: auto minmax(0, 1fr); min-height: 0; }
-.diff-files { width: 180px; border-right: 1px solid var(--line); overflow-y: auto; padding: 6px; display: grid; align-content: start; gap: 2px; }
-.diff-files button { display: grid; text-align: left; padding: 5px 8px; border-radius: 6px; font-size: 12.5px; }
-.diff-files button small { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.diff-files button.on { background: var(--sel); }
-.diff-files button:hover { background: var(--hover); }
-.diff-main { min-width: 0; min-height: 0; overflow: hidden; display: flex; }
-/* Each side takes its half of the window and the window's height, scrolled together. */
+.diff-view .rv-index { display: flex; flex-direction: column; gap: 10px; }
+.diff-opts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.diff-fold { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dim); }
+.diff-file { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; width: 100%; padding: 6px 10px; text-align: left; font-size: 12.5px; }
+.diff-file b { font: 500 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-file .dim { grid-column: 1; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-n { grid-column: 2; grid-row: 1 / span 2; align-self: center; font: 11.5px var(--mono); }
+.diff-open { margin-top: auto; display: flex; gap: 8px; }
+.diff-open button { flex: 1; font-size: 12.5px; border: 1px solid var(--line-mid); border-radius: 8px; padding: 6px 10px; }
+.diff-open button:hover { background: var(--hover); }
+.diff-view .diff-main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; padding: 18px 0 0; }
+.diff-path { padding: 0 52px 8px 16px; }
+.diff-pane { min-width: 0; min-height: 0; display: flex; border-top: 1px solid var(--line-mid); }
 .diff-cm { flex: 1; min-width: 0; height: 100%; }
 .diff-cm .cm-mergeView { height: 100%; overflow-y: auto; }
 .diff-cm .cm-mergeViewEditors { display: flex; min-height: 100%; }
@@ -2024,7 +2022,6 @@ body.page-hidden .brand { animation: none !important; }
 .diff-cm .cm-editor { width: 100%; }
 .diff-cm > .cm-editor { height: 100%; }
 .diff-cm .cm-scroller { overflow-x: auto; }
-.diff-head .modal-x { position: static; flex: none; }
 .diff-wait { padding: 20px; }
 .sel-tag { margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; max-width: 100%; }
 .sel-tag > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 10px; font-size: 12px; color: var(--dim); text-align: left; }

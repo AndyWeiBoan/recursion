@@ -2267,5 +2267,6 @@
   "diff.vsTurn": "這一輪",
   "diff.baseHint": "與 git 比：跟最後一次 commit 比（同 VS Code 的 Working Tree）；這一輪：只看 agent 這一輪改的",
   "diff.fold": "只看改動",
-  "diff.foldHint": "收起沒改的部分，只留改動上下幾行"
+  "diff.foldHint": "收起沒改的部分，只留改動上下幾行",
+  "diff.files": "檔案"
 }

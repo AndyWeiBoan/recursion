@@ -129,19 +129,6 @@ export function DiffView() {
     if (o && cur && base === "git") send({ t: "git_diff_read", panel: o.panel, path: cur.path });
   }, [o?.panel, cur?.path, base]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = base === "git" ? gitSide : cur;
-  // A window floating over the app, moved by its title bar and sized by its corner: the chat
-  // stays usable under it.
-  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
-  const drag = (e: React.PointerEvent) => {
-    if ((e.target as HTMLElement).closest("button")) return;
-    const box = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
-    const dx = e.clientX - box.left;
-    const dy = e.clientY - box.top;
-    const move = (ev: PointerEvent) => setPos({ x: Math.max(0, Math.min(innerWidth - 120, ev.clientX - dx)), y: Math.max(0, Math.min(innerHeight - 40, ev.clientY - dy)) });
-    const up = () => (removeEventListener("pointermove", move), removeEventListener("pointerup", up));
-    addEventListener("pointermove", move);
-    addEventListener("pointerup", up);
-  };
   if (!o) return null;
   const pick = (file: string) => ((open = { ...o, file }), changed());
   const flip = () => {
@@ -150,61 +137,96 @@ export function DiffView() {
       localStorage.setItem("recursion.diffUnified", unified ? "0" : "1");
     } catch {}
   };
+  // Laid out as the recap viewer is: a list on the left, what is picked on the right.
+  const totals = files?.reduce((n, f) => {
+    const c = countLines(f);
+    return { add: n.add + c.add, del: n.del + c.del };
+  }, { add: 0, del: 0 });
   return createPortal(
-    <div className="diff-float" role="dialog" aria-label={t("diff.title")} style={pos ? { left: pos.x, top: pos.y, right: "auto", bottom: "auto" } : undefined}>
-        <header className="diff-head" onPointerDown={drag}>
-          <b>{t("diff.title")}</b>
-          {cur && <code className="dim">{cur.path}</code>}
-          <span className="diff-sp" />
-          <span className="dash-seg" title={t("diff.baseHint")}>
-            <button className={base === "git" ? "on" : ""} onClick={() => setBase("git")}>
-              {t("diff.vsGit")}
-            </button>
-            <button className={base === "turn" ? "on" : ""} onClick={() => setBase("turn")}>
-              {t("diff.vsTurn")}
-            </button>
-          </span>
-          <button className={`diff-btn${fold ? " on" : ""}`} onClick={() => setFold(!fold)} title={t("diff.foldHint")}>
-            {t("diff.fold")}
-          </button>
-          <span className="dash-seg">
-            <button className={!unified ? "on" : ""} onClick={() => unified && flip()}>
-              {t("diff.split")}
-            </button>
-            <button className={unified ? "on" : ""} onClick={() => !unified && flip()}>
-              {t("diff.unified")}
-            </button>
-          </span>
-          {cur && (
-            <>
-              <button className="diff-btn" onClick={() => send({ t: "editor_open", panel: o.panel, path: cur.path, line: firstChange(cur), editor: "vscode" })}>
-                VS Code
-              </button>
-              <button className="diff-btn" onClick={() => send({ t: "editor_open", panel: o.panel, path: cur.path, line: firstChange(cur), editor: "nvim" })}>
-                Neovim
-              </button>
-            </>
-          )}
-          <button className="modal-x" onClick={close} aria-label={t("common.close")}>
-            <Icon name="close" />
-          </button>
-        </header>
-        <div className="diff-body">
-          {files && files.length > 1 && (
-            <nav className="diff-files">
-              {files.map((f) => (
-                <button key={f.path} className={f.path === cur?.path ? "on" : ""} onClick={() => pick(f.path)} title={f.path}>
-                  <span>{f.path.split("/").pop()}</span>
-                  <small className="dim">{f.path.split("/").slice(0, -1).join("/")}</small>
+    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="modal recap-view diff-view" role="dialog" aria-modal="true" aria-label={t("diff.title")}>
+        <button className="modal-x" onClick={close} aria-label={t("common.close")}>
+          <Icon name="close" />
+        </button>
+        <div className="rv-cols">
+          <aside className="rv-index">
+            <h3>{t("diff.title")}</h3>
+            {files && totals && (
+              <p className="dim rv-meta">
+                {t("diff.card", { n: files.length })} · <span className="dash-down">+{totals.add}</span> <span className="dash-up">−{totals.del}</span>
+              </p>
+            )}
+            <div className="diff-opts">
+              <span className="dash-seg" title={t("diff.baseHint")}>
+                <button className={base === "git" ? "on" : ""} onClick={() => setBase("git")}>
+                  {t("diff.vsGit")}
                 </button>
-              ))}
-            </nav>
-          )}
-          <div className="diff-main">{!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}</div>
+                <button className={base === "turn" ? "on" : ""} onClick={() => setBase("turn")}>
+                  {t("diff.vsTurn")}
+                </button>
+              </span>
+              <span className="dash-seg">
+                <button className={!unified ? "on" : ""} onClick={() => unified && flip()}>
+                  {t("diff.split")}
+                </button>
+                <button className={unified ? "on" : ""} onClick={() => !unified && flip()}>
+                  {t("diff.unified")}
+                </button>
+              </span>
+              <label className="diff-fold" title={t("diff.foldHint")}>
+                <input type="checkbox" checked={fold} onChange={() => setFold(!fold)} /> {t("diff.fold")}
+              </label>
+            </div>
+            <div className="recap-section">{t("diff.files")}</div>
+            <ol className="rv-chapters">
+              {(files ?? []).map((f) => {
+                const c = countLines(f);
+                return (
+                  <li key={f.path} className={f.path === cur?.path ? "on" : ""}>
+                    <button className="diff-file loc-tag" data-path={f.path} data-line={firstChange(f)} onClick={() => pick(f.path)} title={f.path}>
+                      <b>{f.path.split("/").pop()}</b>
+                      <span className="dim">{f.path.split("/").slice(0, -1).join("/") || "."}</span>
+                      <span className="diff-n">
+                        <span className="dash-down">+{c.add}</span> <span className="dash-up">−{c.del}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+            {cur && (
+              <div className="diff-open">
+                <button onClick={() => send({ t: "editor_open", panel: o.panel, path: cur.path, line: firstChange(cur), editor: "vscode" })}>{t("loc.vscode")}</button>
+                <button onClick={() => send({ t: "editor_open", panel: o.panel, path: cur.path, line: firstChange(cur), editor: "nvim" })}>{t("loc.nvim")}</button>
+              </div>
+            )}
+          </aside>
+          <section className="diff-main">
+            {cur && <div className="rv-head diff-path"><b>{cur.path}</b></div>}
+            <div className="diff-pane">{!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}</div>
+          </section>
         </div>
+      </div>
     </div>,
     document.body,
   );
+}
+
+/** Lines added and removed in a file's two sides (for the list; the card has the daemon's count). */
+function countLines(s: Side) {
+  const a = s.before ? s.before.split("\n") : [];
+  const b = s.after ? s.after.split("\n") : [];
+  const seen = new Map<string, number>();
+  for (const l of a) seen.set(l, (seen.get(l) ?? 0) + 1);
+  let add = 0;
+  for (const l of b) {
+    const n = seen.get(l) ?? 0;
+    if (n > 0) seen.set(l, n - 1);
+    else add++;
+  }
+  let del = 0;
+  for (const n of seen.values()) del += n;
+  return { add, del };
 }
 
 /** The first line that differs, to open the file at. */
