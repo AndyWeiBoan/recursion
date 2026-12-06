@@ -310,28 +310,19 @@ function firstChange(s: Side) {
   return i + 1;
 }
 
-/** A turn's changes in the chat: each file's lines added and removed; a click opens the diff. */
+/** A turn's changes in the chat: one button under its words, the files and lines it changed; it opens them all. */
 export function ChangesCard({ panel, id, files }: { panel: string; id: string; files: ChangedFile[] }) {
   const add = files.reduce((n, f) => n + f.add, 0);
   const del = files.reduce((n, f) => n + f.del, 0);
+  const names = files.map((f) => f.path.split("/").pop()).join("、");
   return (
-    <div className="changes-card">
-      <button className="changes-head" onClick={() => openDiff(panel, id)}>
-        <Icon name="code" size={14} />
-        <span>{t("diff.card", { n: files.length })}</span>
-        <span className="dash-down">+{add}</span>
-        <span className="dash-up">−{del}</span>
-        <span className="changes-open">{t("diff.open")}</span>
-      </button>
-      {files.map((f) => (
-        <button key={f.path} className="changes-file loc-tag" data-path={f.path} data-line={1} onClick={() => openDiff(panel, id, f.path)} title={t("diff.fileHint")}>
-          <code>{f.path}</code>
-          {f.new && <span className="changes-tag">{t("diff.new")}</span>}
-          {f.gone && <span className="changes-tag">{t("diff.gone")}</span>}
-          <span className="dash-down">+{f.add}</span>
-          <span className="dash-up">−{f.del}</span>
-        </button>
-      ))}
-    </div>
+    <button className="changes-btn" onClick={() => openDiff(panel, id)} title={files.map((f) => f.path).join("\n")}>
+      <Icon name="code" size={14} />
+      <b>{t("diff.turnOpen")}</b>
+      <span className="dim">{t("diff.card", { n: files.length })}</span>
+      <span className="dash-down">+{add}</span>
+      <span className="dash-up">−{del}</span>
+      <span className="dim changes-names">{names}</span>
+    </button>
   );
 }

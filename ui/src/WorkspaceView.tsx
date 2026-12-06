@@ -1017,7 +1017,7 @@ const Transcript = memo(function Transcript({
     const turns = new Map<string, Msg[]>();
     const inTurn = new Set<string>();
     const open = new Map<string, string>();
-    const own = new Set(["text", "tool", "doc", "permission", "error"]);
+    const own = new Set(["text", "tool", "doc", "permission", "error", "changes"]);
     for (const m of messages) {
       if (m.from === "you" || m.from === "system" || !own.has(m.kind)) continue;
       const cur = open.get(m.from);
@@ -1129,9 +1129,12 @@ const Transcript = memo(function Transcript({
     if (turn) {
       const texts = turn.filter((x) => x.kind === "text");
       const tools = turn.filter((x) => x.kind === "tool");
-      const rest = turn.filter((x) => x.kind !== "text" && x.kind !== "tool");
+      // What the turn changed: one button right under its words, before the tool calls.
+      const changes = turn.filter((x) => x.kind === "changes");
+      const rest = turn.filter((x) => x.kind !== "text" && x.kind !== "tool" && x.kind !== "changes");
       const blocks: { m: Msg; parts?: Msg[]; group?: Msg[] }[] = [
         ...(texts.length ? [{ m: texts[0], parts: texts }] : []),
+        ...changes.map((x) => ({ m: x })),
         ...(tools.length ? [{ m: tools[0], group: tools.length > 1 ? tools : undefined }] : []),
         ...rest.map((x) => ({ m: x })),
       ];

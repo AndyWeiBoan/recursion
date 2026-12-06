@@ -2286,5 +2286,6 @@
   "diff.baseHint": "vs git: against the last commit (VS Code's working tree); this turn: only what the agent changed in it",
   "diff.fold": "Changes only",
   "diff.foldHint": "Fold what didn't change, a few lines kept around each change",
-  "diff.files": "Files"
+  "diff.files": "Files",
+  "diff.turnOpen": "View this turn's changes"
 }

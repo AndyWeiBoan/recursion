@@ -1992,6 +1992,10 @@ body.page-hidden .brand { animation: none !important; }
 @media (max-width: 760px) { .repos-inner { grid-template-columns: 1fr; padding-left: 4px; } .repos-pv { border-left: 0; padding-left: 0; } }
 .md code.loc-tag { cursor: pointer; color: var(--bl); border: 1px solid color-mix(in srgb, var(--bl) 35%, transparent); border-radius: 5px; padding: 0 5px; }
 .md code.loc-tag:hover { background: color-mix(in srgb, var(--bl) 12%, transparent); }
+.changes-btn { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px 44px; padding: 6px 12px; max-width: min(620px, calc(100% - 56px)); border: 1px solid color-mix(in srgb, var(--bl) 40%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--bl) 7%, var(--raised)); font-size: 12.5px; text-align: left; }
+.changes-btn:hover { background: color-mix(in srgb, var(--bl) 14%, var(--raised)); }
+.changes-btn b { color: var(--bl); font-weight: 500; white-space: nowrap; }
+.changes-names { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-family: var(--mono); font-size: 11.5px; }
 .changes-card { margin: 4px 0 8px 44px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; max-width: 620px; background: var(--raised); }
 .changes-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; font-size: 13px; text-align: left; }
 .changes-head:hover, .changes-file:hover { background: var(--hover); }
@@ -2003,6 +2007,7 @@ body.page-hidden .brand { animation: none !important; }
 .changes-tag { font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--side); color: var(--dim); }
 .modal.recap-view.diff-view { width: calc(100vw - 32px); height: calc(100vh - 32px); max-width: none; }
 .diff-cols { position: relative; }
+.diff-view > .modal-x { z-index: 10; }
 .diff-view .rv-index { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 /* Grips: the list's edge, and where the two sides meet; dragged to size them. */
 .diff-grip { position: absolute; top: 0; bottom: 0; width: 6px; z-index: 5; cursor: col-resize; }
