@@ -86,6 +86,152 @@ fn progress(l: &Plan) -> String {
     format!("{}/{}", l.items.iter().filter(|t| t.state == TaskState::Done).count(), l.items.len())
 }
 
+/// Where a branch took a run.
+#[derive(Debug, PartialEq)]
+pub(super) enum Went {
+    /// Back to step `to` (0 the first): those steps are done again; the `n`th time of `max`.
+    Back { to: usize, n: u32, max: u32 },
+    /// It went back as often as it may: the step waits for the human.
+    Maxed(u32),
+    /// On to step `to`, the steps between skipped.
+    Ahead(usize),
+    /// The run is over (done, or failed), what was left skipped.
+    Ended(bool),
+    /// The step waits for the human.
+    Wait,
+}
+
+/// Not done, and nobody waits for it: a branch went past it, or the run ended before it.
+fn skip(t: &mut Task, why: &str) {
+    if through(t) || t.archived {
+        return;
+    }
+    t.state = TaskState::Done;
+    t.worker = None;
+    t.wait.clear();
+    t.skipped = why.to_string();
+    event(t, "auto", "skip", None);
+}
+
+/// The run ends at task `i`, done or failed: what is left of it is skipped.
+pub(super) fn end_run(l: &mut Plan, i: usize, ok: bool, why: &str) {
+    let lb = labels(&l.items);
+    let skipped = crate::tr!("auto.skip.ended", task = lb[i]);
+    for (j, t) in l.items.iter_mut().enumerate() {
+        if j != i {
+            skip(t, &skipped);
+        }
+    }
+    l.ended = Some(crate::workspace::Ended { ok, why: why.trim().to_string(), at_step: lb[i].clone(), at: now_ms() });
+}
+
+/// The run goes by task `i`'s branch `k`: `i` has finished as the branch says (done, or failed and
+/// let go); `why` is what came of it (told to the step it goes back to).
+pub(super) fn go(l: &mut Plan, i: usize, k: usize, why: &str) -> Went {
+    use crate::workflows::Goto;
+    let Some(b) = l.items[i].branches.get(k).cloned() else { return Went::Wait };
+    if l.items[i].hits.len() < l.items[i].branches.len() {
+        let n = l.items[i].branches.len();
+        l.items[i].hits.resize(n, 0);
+    }
+    let st = steps(&l.items);
+    let lb = labels(&l.items);
+    let here = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
+    match b.to {
+        Goto::Step { n: to } if to <= here => {
+            let max = b.max.unwrap_or(crate::workflows::BACK_MAX);
+            if l.items[i].hits[k] >= max {
+                let t = &mut l.items[i];
+                t.state = TaskState::Waiting;
+                t.worker = None;
+                t.wait = crate::tr!("auto.wait.backMax", n = max);
+                return Went::Maxed(max);
+            }
+            let first = st.get(to).cloned().unwrap_or_default();
+            let again: Vec<usize> = st[to..=here].iter().flatten().copied().collect();
+            // This round kept before it is done again: each task's result, who did it, why it was
+            // sent back; its outputs moved to the folder's round-N/.
+            l.items[i].hits[k] += 1;
+            l.items[i].backs += 1;
+            let n = l.items[i].hits[k];
+            let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
+            for &j in &again {
+                let u = &mut l.items[j];
+                let mut files = vec![];
+                // The project's own files stay where they are (git keeps their rounds).
+                for o in u.outputs.iter().filter(|o| !o.starts_with("./")) {
+                    let (from, to) = (std::path::Path::new(&dir).join(o), std::path::Path::new(&dir).join(format!("round-{n}")).join(o));
+                    if !dir.is_empty() && from.exists() {
+                        let _ = std::fs::create_dir_all(to.parent().unwrap_or(&to));
+                        if std::fs::rename(&from, &to).is_ok() {
+                            files.push(format!("round-{n}/{o}"));
+                        }
+                    }
+                }
+                let (result, by) = (u.result.clone(), u.done_by.clone());
+                u.rounds.push(crate::workspace::Round { n, result, by, at: now_ms(), why: if j == i { String::new() } else { why.to_string() }, files });
+            }
+            for &j in &again {
+                let u = &mut l.items[j];
+                u.state = TaskState::Todo;
+                u.worker = None;
+                u.done_by = None;
+                u.ignored = None;
+                u.skipped.clear();
+                u.wait.clear();
+                u.attempts = u.attempts.max(1);
+                // The step it goes back to hears why; the rest only that it's another go.
+                // It hears what it made the round before too, to do better than that.
+                let before = u.rounds.last().map(|r| r.result.trim().to_string()).filter(|r| !r.is_empty()).map(|r| format!("\nWhat came of it that round: {r}")).unwrap_or_default();
+                u.error = if first.contains(&j) { format!("Sent back by {}: {why}{before}", lb[i]) } else { format!("(done again: {} sent the run back){before}", lb[i]) };
+            }
+            // Fewer done now: counting rounds without progress starts over, or the run would
+            // pause as stalled while it redoes them.
+            if let Some(a) = l.auto.as_mut() {
+                (a.done_seen, a.idle_wakes) = (0, 0);
+            }
+            l.ended = None;
+            Went::Back { to, n, max }
+        }
+        Goto::Step { n: to } => {
+            let skipped = crate::tr!("auto.skip.jump", task = lb[i], to = to + 1);
+            for &j in st[here + 1..to.min(st.len())].iter().flatten() {
+                skip(&mut l.items[j], &skipped);
+            }
+            Went::Ahead(to)
+        }
+        Goto::Done | Goto::Fail => {
+            let ok = b.to == Goto::Done;
+            end_run(l, i, ok, why);
+            Went::Ended(ok)
+        }
+        Goto::Wait => {
+            let t = &mut l.items[i];
+            t.state = TaskState::Waiting;
+            t.worker = None;
+            t.wait = crate::tr!("auto.wait.branch");
+            Went::Wait
+        }
+    }
+}
+
+/// The branch an agent's outcome names (case aside).
+pub(super) fn outcome_branch(t: &Task, name: &str) -> Option<usize> {
+    t.branches.iter().position(|b| matches!(&b.when, crate::workflows::Cond::Outcome { name: n } if n.trim().eq_ignore_ascii_case(name.trim())))
+}
+
+/// A run's line about where a branch took it.
+pub(super) fn went_line(plan: &str, task: &str, went: &Went) -> String {
+    match went {
+        Went::Back { to, n, max } => crate::tr!("auto.back", plan = plan, task = task, to = to + 1, n = n, max = max),
+        Went::Maxed(_) => crate::tr!("auto.backMax", plan = plan, task = task),
+        Went::Ahead(to) => crate::tr!("auto.jump", plan = plan, task = task, to = to + 1),
+        Went::Ended(true) => crate::tr!("auto.ended", plan = plan, task = task),
+        Went::Ended(false) => crate::tr!("auto.endedFail", plan = plan, task = task),
+        Went::Wait => crate::tr!("auto.branchWait", plan = plan, task = task),
+    }
+}
+
 pub(super) fn event(t: &mut Task, by: &str, what: &str, msg: Option<String>) {
     t.log.push(TaskEvent { at: now_ms(), by: by.to_string(), what: what.to_string(), msg });
 }
@@ -99,9 +245,11 @@ pub struct NewTask {
     pub refs: String,
     pub knowledge: Vec<String>,
     pub outputs: Vec<String>,
-    pub back_to: Option<usize>,
-    pub back_max: Option<u32>,
     pub detach: bool,
+    /// From a workflow: a script step's, and where the run goes from it.
+    pub script: Option<crate::workflows::Script>,
+    pub var: String,
+    pub branches: Vec<crate::workflows::Branch>,
     /// From a workflow: who it goes to, its tie to the step before, its checks.
     pub assign: crate::workspace::Assign,
     pub rel: crate::workspace::Rel,
@@ -162,7 +310,7 @@ impl Hub {
                 return Err(format!("There is already a plan named {name}."));
             }
             ws.next_list += 1;
-            let l = Plan { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms(), auto: None, from: None };
+            let l = Plan { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms(), auto: None, from: None, vars: Default::default(), ended: None };
             ws.todo_lists.push(l.clone());
             Ok(l)
         })?;
@@ -218,10 +366,15 @@ impl Hub {
                         outputs: n.outputs.clone(),
                         files: vec![],
                         spent: None,
-                        back_to: n.back_to,
-                        back_max: n.back_max,
+                        back_to: None,
+                        back_max: None,
                         backs: 0,
                         rounds: vec![],
+                        hits: vec![0; n.branches.len()],
+                        script: n.script.clone(),
+                        var: n.var.clone(),
+                        branches: n.branches.clone(),
+                        skipped: String::new(),
                         result: String::new(),
                         error: String::new(),
                         ignored: None,
@@ -755,7 +908,7 @@ impl Hub {
                 let msg = self.msg_now(panel, member);
                 let mut checking = false;
                 let mut gated: Option<(String, String, String)> = None;
-                let mut sent_back: Option<(String, String, String, Option<(usize, u32, u32)>)> = None;
+                let mut branched: Option<(String, String, String, Went)> = None;
                 let lb = self.with_list(panel, &list, |l| {
                     let i = find_task(l, &item).ok_or_else(|| format!("No task `{item}` in that plan."))?;
                     let lb = labels(&l.items)[i].clone();
@@ -767,73 +920,48 @@ impl Hub {
                     if done {
                         t.files = args["files"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect()).unwrap_or_default();
                     }
-                    // Sent back: the steps from the one it names to this one are done again, told
-                    // why; past its limit, the human decides.
-                    if done && args["back"].as_bool() == Some(true) {
-                        let Some(to) = t.back_to else { return Err(format!("{lb} can't send the run back: its workflow gives it no step to go back to.")) };
-                        let max = t.back_max.unwrap_or(crate::workflows::BACK_MAX);
-                        if t.backs >= max {
+                    // Kept before branches: a step that may send the run back has that as a branch.
+                    if let (true, Some(n)) = (t.branches.is_empty(), t.back_to.take()) {
+                        t.branches.push(crate::workflows::Branch { when: crate::workflows::Cond::Outcome { name: crate::tr!("wf.backOutcome") }, to: crate::workflows::Goto::Step { n }, max: t.back_max.take() });
+                        t.hits = vec![t.backs];
+                    }
+                    // An outcome its workflow gives it (or `back`, the first that goes back): the run
+                    // goes that way at once, its checks and gate aside (it didn't finish as usual).
+                    let named = args["outcome"].as_str().map(str::trim).filter(|o| !o.is_empty()).map(str::to_string);
+                    let back = args["back"].as_bool() == Some(true);
+                    if done && (named.is_some() || back) {
+                        let k = match &named {
+                            Some(o) => outcome_branch(t, o),
+                            None => t.branches.iter().position(|b| matches!(b.when, crate::workflows::Cond::Outcome { .. }) && matches!(b.to, crate::workflows::Goto::Step { .. })),
+                        };
+                        let Some(k) = k else {
+                            let have: Vec<String> = t.branches.iter().filter_map(|b| match &b.when { crate::workflows::Cond::Outcome { name } => Some(format!("\"{name}\"")), _ => None }).collect();
+                            return Err(if have.is_empty() { format!("{lb} has no outcomes to pick: finish it without `outcome`.") } else { format!("{lb}'s outcomes are {}: pick one of them, or leave `outcome` out to finish it as usual.", have.join(", ")) });
+                        };
+                        let to = match t.branches[k].to { crate::workflows::Goto::Step { n } => Some(n), _ => None };
+                        t.worker = None;
+                        t.state = TaskState::Done;
+                        t.done_by = Some(member.to_string());
+                        t.result = text.clone();
+                        t.error.clear();
+                        let back = to.is_some_and(|n| n <= steps(&l.items).iter().position(|s| s.contains(&i)).unwrap_or(0));
+                        event(&mut l.items[i], member, if back { "back" } else { "branch" }, msg);
+                        let went = go(l, i, k, &text);
+                        branched = Some((l.id.clone(), l.name.clone(), format!("{lb}「{}」", crate::workflows::fill_vars(&l.items[i].text, &l.vars)), went));
+                        return Ok(lb);
+                    }
+                    // Failed, with a way out for that: it is let go, and the run goes that way.
+                    if fail {
+                        if let Some(k) = t.branches.iter().position(|b| b.when == crate::workflows::Cond::Failed) {
                             t.worker = None;
-                            t.state = TaskState::Waiting;
-                            t.done_by = Some(member.to_string());
-                            t.result = text.clone();
-                            t.wait = crate::tr!("auto.wait.backMax", n = max);
-                            event(t, member, "back", msg);
-                            sent_back = Some((l.id.clone(), l.name.clone(), format!("{lb}「{}」", l.items[i].text), None));
+                            t.state = TaskState::Failed;
+                            t.error = text.clone();
+                            t.ignored = Some(Ignored { by: "auto".into(), why: crate::tr!("auto.failBranch") });
+                            event(t, member, "fail", msg);
+                            let went = go(l, i, k, &text);
+                            branched = Some((l.id.clone(), l.name.clone(), format!("{lb}「{}」", crate::workflows::fill_vars(&l.items[i].text, &l.vars)), went));
                             return Ok(lb);
                         }
-                        let st = steps(&l.items);
-                        let here = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
-                        if to >= here {
-                            return Err(format!("{lb} can only send the run back to a step before it."));
-                        }
-                        let first = st.get(to).cloned().unwrap_or_default();
-                        let again: Vec<usize> = st[to..=here].iter().flatten().copied().collect();
-                        let why = text.clone();
-                        // This round kept before it is done again: each task's result, who did it,
-                        // why it was sent back; its outputs moved to the folder's round-N/.
-                        let n = l.items[i].backs + 1;
-                        let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
-                        for &j in &again {
-                            let u = &mut l.items[j];
-                            let mut files = vec![];
-                            // The project's own files stay where they are (git keeps their rounds).
-                            for o in u.outputs.iter().filter(|o| !o.starts_with("./")) {
-                                let (from, to) = (std::path::Path::new(&dir).join(o), std::path::Path::new(&dir).join(format!("round-{n}")).join(o));
-                                if !dir.is_empty() && from.exists() {
-                                    let _ = std::fs::create_dir_all(to.parent().unwrap_or(&to));
-                                    if std::fs::rename(&from, &to).is_ok() {
-                                        files.push(format!("round-{n}/{o}"));
-                                    }
-                                }
-                            }
-                            let result = if j == i { text.clone() } else { u.result.clone() };
-                            let by = if j == i { Some(member.to_string()) } else { u.done_by.clone() };
-                            u.rounds.push(crate::workspace::Round { n, result, by, at: now_ms(), why: if j == i { String::new() } else { why.clone() }, files });
-                        }
-                        for &j in &again {
-                            let u = &mut l.items[j];
-                            u.state = TaskState::Todo;
-                            u.worker = None;
-                            u.done_by = None;
-                            u.ignored = None;
-                            u.attempts = u.attempts.max(1);
-                            // The step it goes back to hears why; the rest only that it's another go.
-                            // It hears what it made the round before too, to do better than that.
-                            let before = u.rounds.last().map(|r| r.result.trim().to_string()).filter(|r| !r.is_empty()).map(|r| format!("\nWhat came of it that round: {r}")).unwrap_or_default();
-                            u.error = if first.contains(&j) { format!("Sent back by {lb}: {why}{before}") } else { format!("(done again: {lb} sent the run back){before}") };
-                        }
-                        // Fewer done now: counting rounds without progress starts over, or the run
-                        // would pause as stalled while it redoes them.
-                        if let Some(a) = l.auto.as_mut() {
-                            (a.done_seen, a.idle_wakes) = (0, 0);
-                        }
-                        let t = &mut l.items[i];
-                        t.backs += 1;
-                        t.result = text.clone();
-                        event(t, member, "back", msg);
-                        sent_back = Some((l.id.clone(), l.name.clone(), format!("{lb}「{}」", l.items[i].text), Some((to + 1, l.items[i].backs, max))));
-                        return Ok(lb);
                     }
                     // It has checks (from its workflow): done once they pass (agents/auto.rs).
                     if done && !t.checks.is_empty() {
@@ -869,17 +997,15 @@ impl Hub {
                     event(t, member, if done { "done" } else if fail { "fail" } else { "release" }, msg);
                     Ok(lb)
                 })?;
-                if let Some((id, plan, task, how)) = sent_back {
-                    match how {
-                        Some((to, n, max)) => {
-                            self.run_line(panel, &id, Some(task.clone()), crate::tr!("auto.back", plan = plan, task = task, to = to, n = n, max = max));
-                            self.kick(panel);
-                            format!("{lb} sent the run back to step {to} ({n} of {max} times): those steps are done again, told why.")
-                        }
-                        None => {
-                            self.run_line(panel, &id, Some(task.clone()), crate::tr!("auto.backMax", plan = plan, task = task));
-                            format!("{lb} has sent the run back as many times as it may: the human decides now.")
-                        }
+                if let Some((id, plan, task, went)) = branched {
+                    self.run_line(panel, &id, Some(task.clone()), went_line(&plan, &task, &went));
+                    self.kick(panel);
+                    match went {
+                        Went::Back { to, n, max } => format!("{lb} sent the run back to step {} ({n} of {max} times): those steps are done again, told why.", to + 1),
+                        Went::Maxed(_) => format!("{lb} has sent the run back as many times as it may: the human decides now."),
+                        Went::Ahead(to) => format!("{lb} done: the run goes on at step {}.", to + 1),
+                        Went::Ended(ok) => format!("{lb} done: the run is over ({}).", if ok { "done" } else { "failed" }),
+                        Went::Wait => format!("{lb}: the human decides how the run goes on."),
                     }
                 } else if let Some((id, plan, task)) = gated {
                     self.run_line(panel, &id, Some(task.clone()), crate::tr!("auto.gate", plan = plan, task = task));
@@ -1008,6 +1134,11 @@ mod tests {
             back_max: None,
             backs: 0,
             rounds: vec![],
+            script: None,
+            var: String::new(),
+            branches: vec![],
+            hits: vec![],
+            skipped: String::new(),
             result: String::new(),
             error: String::new(),
             ignored: None,
@@ -1048,7 +1179,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None }));
         let order = || hub.with_ws(p, |ws| labels(&ws.todo_lists[0].items).iter().zip(&ws.todo_lists[0].items).map(|(l, t)| format!("{l}{}", t.id)).collect::<Vec<_>>().join(" "));
         hub.todo_place(p, "l", "d", 1, Some(1)).unwrap(); // into the group, between b and c
         assert_eq!(order(), "1a 2.1b 2.2d 2.3c");
@@ -1062,13 +1193,43 @@ mod tests {
     }
 
     #[test]
+    fn an_outcome_ends_the_run_or_skips_ahead_and_a_failure_with_a_way_on_takes_it() {
+        use crate::workflows::{Branch, Cond, Goto};
+        use TaskState::*;
+        let hub = Hub::new();
+        let p = "p";
+        let br = |when: Cond, to: Goto| Branch { when, to, max: None };
+        let mut r = task("r", 0, false, Doing);
+        r.worker = Some("m".into());
+        r.branches = vec![br(Cond::Outcome { name: "Duplicate".into() }, Goto::Done), br(Cond::Outcome { name: "Small".into() }, Goto::Step { n: 3 }), br(Cond::Failed, Goto::Step { n: 3 })];
+        let fresh = |r: Task| Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Done), r, task("c", 0, false, Todo), task("notify", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None };
+        let st = |hub: &Hub| hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| (t.state, !t.skipped.is_empty())).collect::<Vec<_>>());
+        // Not one of its outcomes: said, nothing changes.
+        hub.with_ws(p, |ws| ws.todo_lists.push(fresh(r.clone())));
+        assert!(hub.todo_tool(p, "m", "task_done", &json!({ "plan": "#1", "task": "2", "result": "x", "outcome": "nope" })).unwrap_err().contains("\"Duplicate\""));
+        // Ends the run, done: the rest skipped.
+        assert!(hub.todo_tool(p, "m", "task_done", &json!({ "plan": "#1", "task": "2", "result": "same as #3", "outcome": "duplicate" })).unwrap().contains("run is over"));
+        assert_eq!(st(&hub), vec![(Done, false), (Done, false), (Done, true), (Done, true)]);
+        assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone()).is_some_and(|e| e.ok && e.why == "same as #3" && e.at_step == "2"));
+        // On to step 4: step 3 skipped.
+        hub.with_ws(p, |ws| ws.todo_lists[0] = fresh(r.clone()));
+        hub.todo_tool(p, "m", "task_done", &json!({ "plan": "#1", "task": "2", "result": "tiny", "outcome": "Small" })).unwrap();
+        assert_eq!(st(&hub), vec![(Done, false), (Done, false), (Done, true), (Todo, false)]);
+        // Failed, with a way on: let go, and on to step 4.
+        hub.with_ws(p, |ws| ws.todo_lists[0] = fresh(r.clone()));
+        hub.todo_tool(p, "m", "task_fail", &json!({ "plan": "#1", "task": "2", "reason": "can't reach it" })).unwrap();
+        assert_eq!(st(&hub), vec![(Done, false), (Failed, false), (Done, true), (Todo, false)]);
+        assert!(hub.with_ws(p, |ws| stopper(&ws.todo_lists[0].items)).is_none(), "the run isn't stopped at it");
+    }
+
+    #[test]
     fn a_review_sends_the_run_back_then_the_human_decides() {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p";
         let mut r = task("r", 0, false, Doing);
         (r.worker, r.back_to, r.back_max) = (Some("m".into()), Some(0), Some(1));
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Done), r], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Done), r], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None }));
         let done = |back: bool| hub.todo_tool(p, "m", "task_done", &json!({ "plan": "#1", "task": "3", "result": "7/10, the ending falls flat", "back": back }));
         assert!(done(true).unwrap().contains("back to step 1"));
         let st = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| (t.state, t.error.clone(), t.backs)).collect::<Vec<_>>());
@@ -1092,7 +1253,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None }));
         let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.id.clone()).collect::<String>());
         hub.todo_move(p, "l", "d", 0).unwrap();
         assert_eq!(order(), "abdc");
@@ -1107,7 +1268,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p2";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None }));
         let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| format!("{}{}", t.id, if t.archived { "*" } else { "" })).collect::<String>());
         // One of them can't go (someone is on it): none goes.
         assert!(hub.todo_archive(p, "l", &["b".into(), "c".into()], true, None).is_err());
