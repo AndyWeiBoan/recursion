@@ -110,13 +110,19 @@ impl Hub {
             (msgs.first().map(|m| m.seq), to, msgs, threads, ws.names())
         });
         let (Some(from), Some(to)) = (from, to) else { return Err(tr!("recap.err.where")) };
-        // Still being written (an answer, or a run's step at work out of sight): said who, to wait for.
-        if let Some(m) = msgs.iter().find(|m| m.streaming) {
+        // Still being written (an answer, or a run's step at work out of sight): said who, to wait
+        // for. One whose writer isn't at work any more was cut short: it is done as it is.
+        let working: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.status != crate::workspace::MemberStatus::Idle).map(|m| m.id.clone()).collect());
+        if let Some(m) = msgs.iter().find(|m| m.streaming && working.contains(&m.from)) {
             let who = names.get(&m.from).cloned().unwrap_or_default();
             return Err(if m.run.is_some() { tr!("recap.err.runWriting", who = who) } else { tr!("recap.err.writing", who = who) });
         }
         if !msgs.iter().any(|m| m.seq == to) {
             return Err(tr!("recap.err.where"));
+        }
+        let mut msgs = msgs;
+        for m in msgs.iter_mut() {
+            m.streaming = false;
         }
         let id = recaps::index(project).iter().map(|r| r.id).max().unwrap_or(0).max(self.with_ws(panel, |ws| ws.recaps.iter().map(|r| r.id).max().unwrap_or(0))) + 1;
         let recap = recaps::made(id, project, panel, label, from, to, &msgs);
