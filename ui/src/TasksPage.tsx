@@ -766,7 +766,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
             </div>
           ))}
           {l.vars && Object.keys(l.vars).length > 0 && <p className="dim tk-vars mono">{Object.entries(l.vars).map(([k, v]) => `${k} = ${v}`).join(" · ")}</p>}
-          {l.ended && <p className={`tk-vars ${l.ended.ok ? "ok" : "err"}`}>{tr(l.ended.ok ? "tk.ended" : "tk.endedFail", { step: l.ended.at_step, why: l.ended.why || "—" })}</p>}
+          {l.ended && <p className={`tk-vars ${l.ended.ok ? "ok" : "err"}`}>{l.ended.at_step ? tr(l.ended.ok ? "tk.ended" : "tk.endedFail", { step: l.ended.at_step, why: l.ended.why || "—" }) : `${l.ended.ok ? "✓" : "✕"} ${l.ended.why}`}</p>}
           {l.auto?.why && <p className="tk-why-run tk-why-block">{l.auto.why.replace(/^⚙\s*/, "")}</p>}
           <RunOutputs r={r} />
           <div className="tk-ract">
@@ -913,12 +913,32 @@ function WaitActs({ panel, list, t }: { panel: string; list: string; t: Task }) 
   const [note, setNote] = useState("");
   const last = t.log?.[t.log.length - 1]?.what;
   const ids = { panel, list, id: t.id };
-  if (last === "allow") return <button className="tk-btn pri tk-waitbtn" data-stop onClick={() => send({ t: "plan_check_allow", ...ids })}>{tr("tk.allow")}</button>;
+  // Besides what it waits for: go on without it, or end the run (a script that can't work, say).
+  const out = (
+    <>
+      <button className="tk-btn tk-waitbtn" data-stop onClick={() => send({ t: "plan_task_skip", ...ids })} title={tr("tk.skipHint")}>
+        {tr("tk.skip")}
+      </button>
+      <button className="tk-btn tk-waitbtn" data-stop onClick={() => confirm(tr("tk.endAsk")) && send({ t: "plan_end", panel, list })} title={tr("tk.endHint")}>
+        {tr("tk.end")}
+      </button>
+    </>
+  );
+  if (last === "allow")
+    return (
+      <span className="tk-gate" data-stop>
+        <button className="tk-btn pri tk-waitbtn" onClick={() => send({ t: "plan_check_allow", ...ids })}>{tr("tk.allow")}</button>
+        {out}
+      </span>
+    );
   if (last !== "gate")
     return (
-      <button className="tk-btn tk-waitbtn" data-stop onClick={() => send({ t: "plan_task_resume", ...ids })} title={tr("auto.resumeHint")}>
-        {tr("auto.resume")}
-      </button>
+      <span className="tk-gate" data-stop>
+        <button className="tk-btn tk-waitbtn" onClick={() => send({ t: "plan_task_resume", ...ids })} title={tr("auto.resumeHint")}>
+          {tr("auto.resume")}
+        </button>
+        {out}
+      </span>
     );
   return (
     <span className="tk-gate" data-stop>

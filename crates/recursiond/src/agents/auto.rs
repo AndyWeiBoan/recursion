@@ -298,6 +298,51 @@ impl Hub {
         Ok(())
     }
 
+    /// The human lets a waiting (or failed) task go: not done, the run goes on without it.
+    pub fn plan_task_skip(&self, panel: &str, list: &str, item: &str) -> Result<(), String> {
+        let line = self.with_list(panel, list, |l| {
+            let lb = labels(&l.items);
+            let i = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
+            let task = format!("{}「{}」", lb[i], fill_vars(&l.items[i].text, &l.vars));
+            let t = &mut l.items[i];
+            if !matches!(t.state, TaskState::Waiting | TaskState::Failed | TaskState::Todo) {
+                return Err("It is being done, or is through.".into());
+            }
+            t.state = TaskState::Done;
+            t.worker = None;
+            t.wait.clear();
+            t.ignored = None;
+            t.skipped = tr!("auto.skip.byYou");
+            event(t, "you", "skip", None);
+            if let Some(a) = l.auto.as_mut() {
+                (a.paused, a.why, a.idle_wakes) = (false, String::new(), 0);
+            }
+            Ok((l.id.clone(), task.clone(), tr!("auto.skippedByYou", plan = l.name, task = task)))
+        })?;
+        self.run_line(panel, &line.0, Some(line.1), line.2);
+        self.kick(panel);
+        Ok(())
+    }
+
+    /// The human ends a run: failed, what is left of it skipped, nobody woken for it again.
+    pub fn plan_end(&self, panel: &str, list: &str) -> Result<(), String> {
+        let line = self.with_list(panel, list, |l| {
+            let why = tr!("auto.skip.endedByYou");
+            for t in l.items.iter_mut().filter(|t| !through(t) && !t.archived) {
+                t.state = TaskState::Done;
+                t.worker = None;
+                t.wait.clear();
+                t.skipped = why.clone();
+                event(t, "you", "skip", None);
+            }
+            l.ended = Some(crate::workspace::Ended { ok: false, why: tr!("auto.endedByYouWhy"), at_step: String::new(), at: now_ms() });
+            l.auto = None;
+            Ok((l.id.clone(), tr!("auto.endedByYou", plan = l.name)))
+        })?;
+        self.run_line(panel, &line.0, None, line.1);
+        Ok(())
+    }
+
     /// The human has one task of a run (or a plan running by itself) done again: done or failed,
     /// it goes back to be handed out, what came of it last time kept for its next agent; the plan
     /// runs again if it had finished. The rest of the plan stays as it is.
@@ -1571,6 +1616,21 @@ mod tests {
         hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
         hub.scripted(p, "p", "find", Ran::Ok("{\"end\": \"all fixed\"}".into()), "/");
         assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone()).is_some_and(|e| e.why == "all fixed"));
+    }
+
+    #[test]
+    fn the_human_skips_a_waiting_step_or_ends_the_run() {
+        let hub = Arc::new(Hub::new());
+        let p = "p";
+        let mut l = plan(vec![task("a", 0, TaskState::Waiting), task("b", 0, TaskState::Todo), task("c", 0, TaskState::Todo)]);
+        l.id = "r".into();
+        hub.with_ws(p, |ws| ws.todo_lists.push(l));
+        hub.plan_task_skip(p, "r", "a").unwrap();
+        let st = |hub: &Hub| hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| (t.state, !t.skipped.is_empty())).collect::<Vec<_>>());
+        assert_eq!(st(&hub), vec![(TaskState::Done, true), (TaskState::Todo, false), (TaskState::Todo, false)]);
+        hub.plan_end(p, "r").unwrap();
+        assert_eq!(st(&hub), vec![(TaskState::Done, true), (TaskState::Done, true), (TaskState::Done, true)]);
+        assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone().is_some_and(|e| !e.ok) && ws.todo_lists[0].auto.is_none()));
     }
 
     #[tokio::test]

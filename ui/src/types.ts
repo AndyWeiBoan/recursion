@@ -259,6 +259,8 @@ export type Cmd =
   | { t: "workflow_discard"; panel: string; id: string }
   | { t: "workflow_delete"; panel: string; id: string }
   | { t: "workflow_pin"; panel: string; id: string; on: boolean }
+  | { t: "plan_task_skip"; panel: string; list: string; id: string }
+  | { t: "plan_end"; panel: string; list: string }
   | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string }; vars?: Record<string, string> }
   | { t: "todo_move"; panel: string; list: string; id: string; index: number }
   | { t: "todo_place"; panel: string; list: string; id: string; step: number; into?: number }
