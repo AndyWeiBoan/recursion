@@ -449,6 +449,8 @@ impl Reader {
                         let out = item["aggregatedOutput"].as_str().unwrap_or("").to_string();
                         let code = item["exitCode"].as_i64();
                         let status = item["status"].as_str().unwrap_or("");
+                        let failed = code.map(|c| c != 0).unwrap_or(false) || status == "failed" || status == "declined";
+                        hub.stat_call(&panel, &member, &id, "shell", &json!({ "command": item["command"] }), if status == "declined" { "declined" } else { &out }, failed, code);
                         hub.update_msg(&panel, &id, |m| {
                             m.streaming = false;
                             if let Body::Tool { result, is_error, size, .. } = &mut m.body {
@@ -481,6 +483,11 @@ impl Reader {
                         let text: String = text.chars().take(2000).collect();
                         // Failed: the call itself (status / error) or the tool's own answer (isError).
                         let failed = matches!(item["status"].as_str(), Some("failed" | "declined")) || !item["error"].is_null() || r["isError"].as_bool().unwrap_or(false);
+                        if item["type"] == "mcpToolCall" {
+                            let tool = format!("{}.{}", item["server"].as_str().unwrap_or("mcp"), item["tool"].as_str().unwrap_or("tool"));
+                            let said = if item["status"] == "declined" { "declined".to_string() } else { text.clone() };
+                            hub.stat_call(&panel, &member, &id, &tool, &item["arguments"], &said, failed, None);
+                        }
                         hub.update_msg(&panel, &id, |m| {
                             m.streaming = false;
                             if let Body::Tool { result, is_error, size, .. } = &mut m.body {

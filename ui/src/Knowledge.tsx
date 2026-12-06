@@ -505,6 +505,8 @@ function Drawer({ d, row, panel, onClose, onEdit }: { d: KData; row: KRow; panel
   const [sure, setSure] = useState(false);
   const { state } = useSnapshot();
   useEffect(() => (setTab("view"), setSure(false)), [row.key]);
+  // Opened by the human: counted on the Dashboard (stats.rs).
+  useEffect(() => send({ t: "stats_view", kind: "know", name: row.key }), [row.key]);
   const uses = usesOf(d, row);
   const it = row.item;
   const r = row.recap;

@@ -7,6 +7,7 @@ import { BrandMark, Icon } from "./icons";
 import { ago, level, resetIn, UsageRefresh } from "./Usage";
 import { showInChat } from "./ThreadDrawer";
 import { sameLogin } from "./Setup";
+import { ToolsReport } from "./DashboardTools";
 
 const SPANS = [1, 7, 30] as const;
 const KEY = "recursion.dashboard";
@@ -56,12 +57,13 @@ function modelName(model: string) {
   return agent ? t("dash.unknownModel", { agent }) : t("dash.unknownModel.any");
 }
 
-function load(): { days: number; session: string | null } {
+type Pick = { days: number; session: string | null; tab: "usage" | "tools"; runs: "all" | "only" | "none" };
+function load(): Pick {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    return { days: SPANS.includes(v.days) ? v.days : 7, session: v.session ?? null };
+    return { days: SPANS.includes(v.days) ? v.days : 7, session: v.session ?? null, tab: v.tab === "tools" ? "tools" : "usage", runs: ["only", "none"].includes(v.runs) ? v.runs : "all" };
   } catch {
-    return { days: 7, session: null };
+    return { days: 7, session: null, tab: "usage", runs: "all" };
   }
 }
 
@@ -78,8 +80,8 @@ function goTo(panel: string, msg?: string) {
 }
 
 export function DashboardView() {
-  const [{ days, session }, setPick] = useState(load);
-  const pick = (p: Partial<{ days: number; session: string | null }>) =>
+  const [{ days, session, tab, runs }, setPick] = useState(load);
+  const pick = (p: Partial<Pick>) =>
     setPick((prev) => {
       const next = { ...prev, ...p };
       try {
@@ -91,11 +93,12 @@ export function DashboardView() {
   const { state } = useSnapshot();
   // Asked for again with each new pick, and every minute while it is on screen.
   useEffect(() => {
+    if (tab !== "usage") return;
     const ask = () => send({ t: "usage_report", days, session, tz: -new Date().getTimezoneOffset() });
     ask();
     const id = setInterval(ask, 60_000);
     return () => clearInterval(id);
-  }, [days, session]);
+  }, [days, session, tab]);
   const r = report && report.days === days && (report.session ?? null) === session ? report : null;
 
   return (
@@ -117,9 +120,25 @@ export function DashboardView() {
             </option>
           ))}
         </select>
+        {tab === "tools" && (
+          <select className="dash-select" value={runs} onChange={(e) => pick({ runs: e.target.value as Pick["runs"] })}>
+            <option value="all">{t("stats.runs.all")}</option>
+            <option value="only">{t("stats.runs.only")}</option>
+            <option value="none">{t("stats.runs.none")}</option>
+          </select>
+        )}
         <span className="dash-note">{t("dash.local")}</span>
       </div>
-      {!r ? (
+      <div className="dtool-tabs" role="tablist">
+        {(["usage", "tools"] as const).map((k) => (
+          <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => pick({ tab: k })}>
+            {t(`dash.tab.${k}`)}
+          </button>
+        ))}
+      </div>
+      {tab === "tools" ? (
+        <ToolsReport days={days} session={session} runs={runs} goTo={goTo} />
+      ) : !r ? (
         <div className="dash-empty dim">{t("dash.loading")}</div>
       ) : r.total.turns === 0 ? (
         <div className="dashboard-empty">

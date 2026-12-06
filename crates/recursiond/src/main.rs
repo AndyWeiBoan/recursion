@@ -20,6 +20,7 @@ mod model;
 mod pty;
 mod recaps;
 mod repos;
+mod stats;
 mod usage;
 mod workspace;
 
@@ -420,6 +421,10 @@ enum In {
     /// Home's Dashboard: what the agents used over the last `days` days, for one session or all
     /// (`tz`: the human's minutes east of UTC, for where days begin).
     UsageReport { days: u64, #[serde(default)] session: Option<String>, #[serde(default)] tz: i64 },
+    /// Home's Dashboard, "Tools & data" (stats.rs): `runs` "all", "only" or "none".
+    StatsReport { days: u64, #[serde(default)] session: Option<String>, #[serde(default)] tz: i64, #[serde(default)] runs: String },
+    /// The human opened something counted there (a Knowledge item): `kind` "know", `name` its id.
+    StatsView { kind: String, name: String },
     ThreadOpen { panel: String, msg: String, quote: String, text: String },
     ThreadSend { panel: String, thread: String, text: String },
     /// Start a thread again from the human's message at index `at` (see `Hub::thread_rewind`).
@@ -479,6 +484,34 @@ impl App {
     /// Each project's name, by id.
     fn project_names(&self) -> HashMap<String, String> {
         self.state.lock().unwrap().sessions.iter().map(|s| (s.id.clone(), s.name.clone())).collect()
+    }
+
+    /// Every chat, the closed ones too: (panel, title, its project's name or "" for Home, project id, open).
+    fn every_chat(&self) -> Vec<(String, String, String, String, bool)> {
+        let st = self.state.lock().unwrap();
+        let place = |s: &model::Session| if s.home { String::new() } else { s.name.clone() };
+        let mut list = vec![];
+        for s in &st.sessions {
+            for p in st.chats_of(&s.id) {
+                let title = st.panels.get(&p).map(|x| x.title.clone()).unwrap_or_default();
+                list.push((p, title, place(s), s.id.clone(), true));
+            }
+        }
+        for c in &st.closed {
+            match &c.what {
+                model::ClosedWhat::Chat { panel, session, session_name, .. } => {
+                    let home = st.sessions.iter().any(|s| s.id == *session && s.home);
+                    list.push((panel.id.clone(), panel.title.clone(), if home { String::new() } else { session_name.clone() }, session.clone(), false));
+                }
+                model::ClosedWhat::Session { session, panels } => {
+                    for p in panels.iter().filter(|p| p.kind == model::PanelKind::Workspace) {
+                        list.push((p.id.clone(), p.title.clone(), session.name.clone(), session.id.clone(), false));
+                    }
+                }
+                model::ClosedWhat::Agents { .. } => {}
+            }
+        }
+        list
     }
 
     /// Everything Knowledge shows.
@@ -715,7 +748,14 @@ impl App {
         };
         let rules = knowledge::rules();
         match name {
-            "knowledge_search" => Ok(knowledge::search(seen, args["query"].as_str().unwrap_or(""), args["kind"].as_str().filter(|k| !k.is_empty()))),
+            "knowledge_search" => {
+                let out = knowledge::search(seen, args["query"].as_str().unwrap_or(""), args["kind"].as_str().filter(|k| !k.is_empty()));
+                // Each item found counts as a hit: its id starts the line.
+                for id in out.lines().filter_map(|l| l.split_once(" · ").map(|(id, _)| id.to_string())) {
+                    self.know_stat(panel, member, alias, &id, "hit", 0);
+                }
+                Ok(out)
+            }
             "knowledge_write" | "knowledge_delete" if reason.is_empty() => Err("Say why in `reason`: the human sees it and it is kept with the change.".into()),
             "knowledge_write" => {
                 let id = args["id"].as_str().map(str::trim).filter(|i| !i.is_empty());
@@ -758,13 +798,20 @@ impl App {
             _ => {
                 let id = args["id"].as_str().unwrap_or("").trim();
                 let e = seen.into_iter().find(|e| e.id == id).ok_or_else(|| format!("No knowledge `{id}` this chat can see. Find ids with knowledge_search."))?;
-                Ok(match (e.recap, e.item) {
+                let out = match (e.recap, e.item) {
                     (Some((p, r)), _) => knowledge::recap_for_agent(&p, &r),
                     (_, Some(it)) => it.for_agent(),
                     _ => String::new(),
-                })
+                };
+                self.know_stat(panel, member, alias, id, "call", stats::tokens(&out));
+                Ok(out)
             }
         }
+    }
+
+    /// Count something done with a Knowledge item (stats.rs): read, found, referenced.
+    fn know_stat(&self, panel: &str, who: &str, alias: &str, id: &str, act: &str, tok: u64) {
+        stats::record(stats::Event { at: workspace::now_ms(), chat: panel.into(), who: who.into(), alias: alias.into(), kind: "know".into(), name: id.into(), act: act.into(), ok: Some(true), tok, ..Default::default() });
     }
 
     /// The human's answer to an agent's proposal: applied (as it was, or as the human changed it)
@@ -1327,32 +1374,7 @@ impl App {
             }
             UsageReport { days, session, tz } => {
                 // Every chat, the closed ones too: what they used stays used.
-                let list: Vec<(String, String, String, String, bool)> = {
-                    let st = self.state.lock().unwrap();
-                    let place = |s: &model::Session| if s.home { String::new() } else { s.name.clone() };
-                    let mut list = vec![];
-                    for s in &st.sessions {
-                        for p in st.chats_of(&s.id) {
-                            let title = st.panels.get(&p).map(|x| x.title.clone()).unwrap_or_default();
-                            list.push((p, title, place(s), s.id.clone(), true));
-                        }
-                    }
-                    for c in &st.closed {
-                        match &c.what {
-                            model::ClosedWhat::Chat { panel, session, session_name, .. } => {
-                                let home = st.sessions.iter().any(|s| s.id == *session && s.home);
-                                list.push((panel.id.clone(), panel.title.clone(), if home { String::new() } else { session_name.clone() }, session.clone(), false));
-                            }
-                            model::ClosedWhat::Session { session, panels } => {
-                                for p in panels.iter().filter(|p| p.kind == model::PanelKind::Workspace) {
-                                    list.push((p.id.clone(), p.title.clone(), session.name.clone(), session.id.clone(), false));
-                                }
-                            }
-                            model::ClosedWhat::Agents { .. } => {}
-                        }
-                    }
-                    list
-                };
+                let list = self.every_chat();
                 let hub = self.hub.clone();
                 let report = tokio::task::spawn_blocking(move || {
                     let chats: Vec<usage::Chat> = list
@@ -1367,6 +1389,18 @@ impl App {
                 .await
                 .map_err(|e| e.to_string())?;
                 reply = Some(report.to_string());
+                changed = false;
+            }
+            StatsReport { days, session, tz, runs } => {
+                let places: HashMap<String, stats::Place> = self.every_chat().into_iter().map(|(panel, title, place, session, _)| (panel, stats::Place { session, place, title })).collect();
+                let names: HashMap<String, String> = knowledge::items().into_iter().map(|i| (i.id, i.name)).chain(knowledge::recap_projects().into_iter().flat_map(|p| recaps::index(&p).into_iter().map(move |r| (knowledge::recap_id(&p, r.id), if r.draft.title.is_empty() { format!("#{}–#{}", r.from, r.to) } else { r.draft.title.clone() })))).collect();
+                let now = workspace::now_ms();
+                let report = tokio::task::spawn_blocking(move || stats::report(&stats::since(now.saturating_sub(days * 86_400_000)), &places, &names, now, days, tz, session.as_deref(), &runs)).await.map_err(|e| e.to_string())?;
+                reply = Some(report.to_string());
+                changed = false;
+            }
+            StatsView { kind, name } => {
+                stats::record(stats::Event { at: workspace::now_ms(), who: "you".into(), kind, name, act: "view".into(), ok: Some(true), ..Default::default() });
                 changed = false;
             }
             RecentChats => {
@@ -1677,6 +1711,9 @@ impl App {
                 changed = false;
             }
             KnowledgeRefs { panel, add, remove } => {
+                for r in &add {
+                    self.know_stat(&panel, "you", "", &r.id, "ref", 0);
+                }
                 knowledge::set_refs(&panel, add, &remove)?;
                 self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
                 changed = false;
@@ -1793,6 +1830,12 @@ impl App {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 // Knowledge put in a message is referenced by the chat from then on: its agents may read what they were pointed at.
                 let know: Vec<knowledge::Ref> = refs.iter().filter(|r| r.kind == workspace::RefKind::Knowledge).map(|r| knowledge::Ref { id: r.id.clone(), v: knowledge::items().iter().find(|x| x.id == r.id).map(|x| x.version).unwrap_or(0) }).collect();
+                for r in &know {
+                    self.know_stat(&panel, "you", "", &r.id, "ref", 0);
+                }
+                if let Some(sk) = skill.as_deref().filter(|s| !s.is_empty()) {
+                    stats::record(stats::Event { at: workspace::now_ms(), chat: panel.clone(), who: "you".into(), kind: "skill".into(), name: sk.trim_start_matches('/').into(), act: "ref".into(), ok: Some(true), ..Default::default() });
+                }
                 let fresh: Vec<knowledge::Ref> = { let have = knowledge::refs(&panel); know.into_iter().filter(|k| !have.iter().any(|h| h.id == k.id)).collect() };
                 if !fresh.is_empty() {
                     knowledge::set_refs(&panel, fresh, &[])?;

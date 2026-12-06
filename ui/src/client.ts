@@ -122,6 +122,10 @@ export async function connect() {
           home = { ...home, report: m };
           homeSubs.forEach((f) => f());
           break;
+        case "stats_report":
+          home = { ...home, stats: m };
+          homeSubs.forEach((f) => f());
+          break;
         case "ws_thread":
           wsUpdate(m.panel, (w) => {
             const list = w.threads ?? [];
@@ -383,7 +387,31 @@ export interface RecentChat {
 }
 /** Home's Welcome: a question on its way (until the chat is made, or it failed), how many
  * went through, and the chats last talked in. */
-let home: { sending: boolean; sent: number; recent: RecentChat[] | null; report: UsageReport | null } = { sending: false, sent: 0, recent: null, report: null };
+/** Home's Dashboard, "Tools & data" (stats.rs): each kind's rows, the most used first. */
+export type StatsRow = {
+  key: string;
+  name: string;
+  srv: string;
+  calls: number;
+  fails: number;
+  refused: number;
+  /** Worked ÷ (calls − what the human stopped); null with none to count. */
+  rate: number | null;
+  views: number;
+  refs: number;
+  hits: number;
+  human: number;
+  tok: number;
+  last: number;
+  cats: Record<string, number>;
+  errs: { at: number; err: string; cat: string; who: string; chat: string; chat_title: string; place: string; msg: string }[];
+  who: [string, number][];
+  /** Each day, oldest first: [count, failed]. */
+  daily: [number, number][];
+};
+export type StatsKind = "cli" | "mcp" | "skill" | "know";
+export type StatsReport = { days: number; session?: string | null; runs?: string; kinds: Record<StatsKind, StatsRow[]> };
+let home: { sending: boolean; sent: number; recent: RecentChat[] | null; report: UsageReport | null; stats: StatsReport | null } = { sending: false, sent: 0, recent: null, report: null, stats: null };
 const homeSubs = new Set<() => void>();
 /** `rid`: the same for the same question sent again, so the daemon makes its chat only once. */
 export function askFromHome(text: string, agents: { kind: AgentKind; alias: string; account?: string | null }[], rid: string) {

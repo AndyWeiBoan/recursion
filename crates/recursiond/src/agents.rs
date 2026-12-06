@@ -600,6 +600,31 @@ impl Hub {
     }
 
     /// The member's alias, or the one it had if it left the chat.
+    /// Count a call that ended, for the Dashboard (stats.rs): `tool` and `input` as the CLI named
+    /// them, `out` what came back, `code` a command's exit code.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stat_call(&self, panel: &str, member: &str, msg: &str, tool: &str, input: &Value, out: &str, failed: bool, code: Option<i64>) {
+        let Some((kind, name, srv, act)) = crate::stats::classify(tool, input) else { return };
+        let ok = if failed && crate::stats::refused(out) { None } else { Some(!failed) };
+        let run = self.with_ws(panel, |ws| ws.messages.iter().rev().find(|m| m.id == msg).is_some_and(|m| m.run.is_some()));
+        crate::stats::record(crate::stats::Event {
+            at: now_ms(),
+            chat: panel.into(),
+            who: member.into(),
+            alias: self.alias_of(panel, member).unwrap_or_default(),
+            kind: kind.into(),
+            name,
+            srv,
+            act: act.into(),
+            ok,
+            cat: if ok == Some(false) { crate::stats::category(kind, out, code).into() } else { String::new() },
+            err: if ok == Some(false) { crate::stats::excerpt(out) } else { String::new() },
+            tok: crate::stats::tokens(&input.to_string()) + crate::stats::tokens(out),
+            msg: msg.into(),
+            run,
+        });
+    }
+
     pub fn alias_of(&self, panel: &str, member: &str) -> Option<String> {
         self.with_ws(panel, |ws| ws.names().remove(member))
     }
@@ -2360,6 +2385,8 @@ struct ClaudeReader {
     /// content block index → our message id, for the message currently streaming
     blocks: HashMap<u64, String>,
     tools: HashMap<String, String>,
+    /// Each call's tool and input as the CLI named them, for the Dashboard's counts (stats.rs).
+    calls: HashMap<String, (String, Value)>,
     streamed_api_ids: HashSet<String>,
     turn_text: String,
     turn_text_ids: Vec<String>,
@@ -2371,7 +2398,7 @@ struct ClaudeReader {
 
 impl ClaudeReader {
     fn new(hub: Arc<Hub>, panel: String, member: String, generation: u64, cwd: String, base_cost: f64) -> Self {
-        Self { hub, panel, member, generation, cwd, base_cost, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
+        Self { hub, panel, member, generation, cwd, base_cost, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), calls: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
     }
 
     fn new_msg(&mut self, body: Body, streaming: bool) -> String {
@@ -2532,6 +2559,7 @@ impl ClaudeReader {
                             let tid = block["id"].as_str().unwrap_or("").to_string();
                             let name = block["name"].as_str().unwrap_or("tool").to_string();
                             let (summary, detail) = summarize_tool(&name, &block["input"], &self.cwd);
+                            self.calls.insert(tid.clone(), (name.clone(), block["input"].clone()));
                             match self.tools.get(&tid).cloned() {
                                 Some(id) => hub.update_msg(&panel, &id, |m| {
                                     m.streaming = false;
@@ -2563,6 +2591,9 @@ impl ClaudeReader {
                         if let Some(id) = self.tools.get(tid).cloned() {
                             let text = tool_result_text(&block["content"]);
                             let is_err = block["is_error"].as_bool().unwrap_or(false);
+                            if let Some((tool, input)) = self.calls.remove(tid) {
+                                hub.stat_call(&panel, &member, &id, &tool, &input, &text, is_err, None);
+                            }
                             hub.update_msg(&panel, &id, |m| {
                                 m.streaming = false;
                                 if let Body::Tool { result, is_error, size, .. } = &mut m.body {
