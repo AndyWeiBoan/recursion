@@ -3,6 +3,7 @@ import { syncLang, t } from "./i18n";
 import { syncTheme } from "./theme";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { onRecapEvent } from "./recaps";
+import { onEditorSelection } from "./editorSel";
 import { onKnowledgeEvent } from "./knowledgeStore";
 import { onWorkflowEvent } from "./workflowStore";
 import { agentBrowse } from "./browsers";
@@ -254,6 +255,9 @@ export async function connect() {
         case "recap_changed":
           onRecapEvent(m);
           if (m.t === "recap_changed") onKnowledgeEvent({ t: "knowledge_changed" });
+          break;
+        case "editor_selection":
+          onEditorSelection(m);
           break;
         case "workflows":
         case "workflows_changed":

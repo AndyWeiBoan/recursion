@@ -2240,5 +2240,8 @@
   "ask.nvim": "用 Neovim 打開",
   "ask.nvimHint": "讓 agent 開一個終端機分頁，用 Neovim 打開相關檔案並跳到那一行",
   "ask.vscode": "用 VS Code 打開",
-  "ask.vscodeHint": "讓 agent 用 VS Code 打開相關檔案（連同專案），跳到那一行"
+  "ask.vscodeHint": "讓 agent 用 VS Code 打開相關檔案（連同專案），跳到那一行",
+  "editorSel.from": "Neovim 選取",
+  "editorSel.lines": "{n} 行，送出時一起附上",
+  "editorSel.drop": "不附上"
 }

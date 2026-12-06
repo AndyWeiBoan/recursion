@@ -18,6 +18,7 @@ mod workflows;
 mod roles;
 mod mcp;
 mod model;
+mod nvimsel;
 mod pty;
 mod recaps;
 mod gitstats;
@@ -2449,6 +2450,37 @@ async fn main() -> anyhow::Result<()> {
                 if differs {
                     *app.term_infos.lock().unwrap() = infos;
                     let _ = app.changed.send(());
+                }
+            }
+        });
+    }
+
+    // What is selected in a Neovim in one of the terminals, for the chats of its project.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                let fg = app.terms.fg();
+                if !fg.values().any(|(_, n)| n == "nvim") {
+                    continue;
+                }
+                let Ok(found) = tokio::task::spawn_blocking(move || nvimsel::poll(&fg)).await else { continue };
+                for (panel, mut sel) in found {
+                    let (session, cwd) = {
+                        let st = app.state.lock().unwrap();
+                        match st.session_of_panel(&panel) {
+                            Some(s) => (s.id.clone(), s.cwd.clone()),
+                            None => continue,
+                        }
+                    };
+                    let file = sel["file"].as_str().unwrap_or("").to_string();
+                    let rel = std::path::Path::new(&file).strip_prefix(&cwd).map(|p| p.to_string_lossy().to_string()).unwrap_or(file);
+                    sel["rel"] = serde_json::json!(rel);
+                    sel["t"] = serde_json::json!("editor_selection");
+                    sel["session"] = serde_json::json!(session);
+                    sel["panel"] = serde_json::json!(panel);
+                    app.hub.broadcast(sel);
                 }
             }
         });

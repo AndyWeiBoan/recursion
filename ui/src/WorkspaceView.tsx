@@ -25,6 +25,7 @@ import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
 import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
+import { dropEditorSel, selBlock, selWhere, useEditorSel } from "./editorSel";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
@@ -2003,12 +2004,18 @@ function Composer({
     { key: "fmt.bullets", make: (t, a, b) => prefix(t, a, b, "bullet") },
     { key: "fmt.numbers", make: (t, a, b) => prefix(t, a, b, "number") },
   ];
+  // What is selected in a Neovim of this project: goes along with what is sent, unless set aside.
+  const { state: snap } = useSnapshot();
+  const session = snap?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(panel)))?.id;
+  const edSel = useEditorSel(session);
   const submit = () => {
     if ((!text.trim() && !files.length && !refs.length) || disabled) return;
+    const withSel = edSel && !rewindId ? `${text.trim()}\n\n${selBlock(edSel)}` : text;
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
       leaveRewind(false);
-    } else send({ t: "ws_send", panel, text, files, refs, asks, skill: skill ?? undefined });
+    } else send({ t: "ws_send", panel, text: withSel, files, refs, asks, skill: skill ?? undefined });
+    if (edSel && session) dropEditorSel(session);
     setText("");
     setBig(false);
     setHist(null);
@@ -2150,6 +2157,17 @@ function Composer({
           }}
           onClose={(escaped) => (setPicking(false), escaped && ref.current?.focus())}
         />
+      )}
+      {edSel && session && (
+        <div className="cmp-editor-sel" title={edSel.text.slice(0, 600)}>
+          <Icon name="code" size={13} />
+          <span>{tr("editorSel.from")}</span>
+          <b>{selWhere(edSel)}</b>
+          <span className="dim">{tr("editorSel.lines", { n: edSel.to - edSel.from + 1 })}</span>
+          <button onClick={() => dropEditorSel(session)} aria-label={tr("editorSel.drop")} title={tr("editorSel.drop")}>
+            <Icon name="close" size={12} />
+          </button>
+        </div>
       )}
       {files.length + refs.length + asks.length > 0 || skill ? (
         <div className="cmp-files">

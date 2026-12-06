@@ -126,6 +126,18 @@ impl Terms {
         }
     }
 
+    /// Each running terminal's foreground process: its pid and name.
+    pub fn fg(&self) -> HashMap<String, (i32, String)> {
+        let map = self.map.lock().unwrap();
+        map.iter()
+            .filter(|(_, t)| t.alive.load(Ordering::Relaxed))
+            .filter_map(|(id, t)| {
+                let pid = t.master.process_group_leader()? as i32;
+                Some((id.clone(), (pid, process_name(pid)?)))
+            })
+            .collect()
+    }
+
     /// Alive flag and foreground process name for every running terminal.
     pub fn infos(&self) -> HashMap<String, TermInfo> {
         let map = self.map.lock().unwrap();

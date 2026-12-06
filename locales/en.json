@@ -2258,5 +2258,8 @@
   "ask.nvim": "Open in Neovim",
   "ask.nvimHint": "Have an agent open the files at their lines in Neovim, in a new terminal tab",
   "ask.vscode": "Open in VS Code",
-  "ask.vscodeHint": "Have an agent open the files at their lines in VS Code, with the project"
+  "ask.vscodeHint": "Have an agent open the files at their lines in VS Code, with the project",
+  "editorSel.from": "Neovim selection",
+  "editorSel.lines": "{n} lines, sent along",
+  "editorSel.drop": "Don't send it"
 }
