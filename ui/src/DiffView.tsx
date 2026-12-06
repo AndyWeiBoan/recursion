@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { EditorState, type Extension } from "@codemirror/state";
-import { EditorView, lineNumbers } from "@codemirror/view";
+import { EditorView, drawSelection, lineNumbers } from "@codemirror/view";
 import { MergeView, unifiedMergeView } from "@codemirror/merge";
 import { syntaxHighlighting, defaultHighlightStyle, HighlightStyle } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
@@ -64,7 +64,10 @@ function lang(path: string): Extension {
 // Colors from the app's own (styles.css variables), so it follows the theme.
 const look = EditorView.theme({
   "&": { backgroundColor: "var(--bg)", color: "var(--fg)", fontSize: "12.5px" },
-  ".cm-content": { fontFamily: "var(--mono)" },
+  ".cm-content": { fontFamily: "var(--mono)", cursor: "text" },
+  // What is selected (to quote): plain to see over the changes' own colors.
+  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "color-mix(in srgb, var(--bl) 38%, transparent) !important" },
+  ".cm-selectionLayer": { zIndex: "1" },
   ".cm-gutters": { backgroundColor: "var(--bg)", color: "var(--dim)", border: "none" },
   ".cm-changedLine, .cm-insertedLine": { backgroundColor: "color-mix(in srgb, var(--ok) 13%, transparent)" },
   ".cm-deletedChunk, .cm-deletedLine": { backgroundColor: "color-mix(in srgb, var(--pk) 13%, transparent)" },
@@ -116,7 +119,7 @@ function Merge({ side, unified, fold, onPick }: { side: Side; unified: boolean; 
         const from = u.state.doc.lineAt(r.from), to = u.state.doc.lineAt(r.to);
         onPick({ side: which, from: from.number, to: to.number, text: u.state.doc.sliceString(from.from, to.to) });
       });
-    const base: Extension[] = [lineNumbers(), lang(side.path), look, syntaxHighlighting(highlight), syntaxHighlighting(defaultHighlightStyle, { fallback: true }), EditorView.editable.of(false), EditorState.readOnly.of(true)];
+    const base: Extension[] = [lineNumbers(), drawSelection(), lang(side.path), look, syntaxHighlighting(highlight), syntaxHighlighting(defaultHighlightStyle, { fallback: true }), EditorView.editable.of(false), EditorState.readOnly.of(true)];
     // The whole file, as VS Code shows it; folded to the changes and a few lines around them if asked.
     const collapse = fold ? { margin: 4, minSize: 6 } : undefined;
     const undo: (() => void)[] = [];
