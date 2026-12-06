@@ -1972,5 +1972,9 @@
   "wf.br.ruleHint": "交件、驗收通過後，由上往下第一條成立的規則決定往哪走；可以用 read()、result 等",
   "wf.err.branchMix": "第 {step} 步：分支只能用 agent 判斷或規則判斷其中一種",
   "wf.err.branchElse": "第 {step} 步：「其他」只能有一條",
-  "wf.err.branchRule": "第 {step} 步：有一條規則是空的"
+  "wf.err.branchRule": "第 {step} 步：有一條規則是空的",
+  "wf.br.max": "↺ 最多",
+  "wf.br.times": "次",
+  "wf.br.maxHint": "往回重做最多幾次，超過就停下來等你",
+  "wf.err.branchName": "第 {step} 步：有一條分支的選項名稱或文字是空的"
 }

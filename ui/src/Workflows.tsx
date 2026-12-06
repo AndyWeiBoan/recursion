@@ -789,17 +789,17 @@ function Branches({ value, onChange, script, here, count }: { value: Branch[]; o
               <option value="wait">{tr("wf.br.to.wait")}</option>
             </select>
             {back && (
-              <>
-                {tr("wf.backMax")}
+              <span className="wf-br-max" title={tr("wf.br.maxHint")}>
+                {tr("wf.br.max")}
                 <select value={b.max ?? 3} onChange={(e) => put(k, { max: Number(e.target.value) === 3 ? undefined : Number(e.target.value) })}>
                   {[1, 2, 3, 5, 10].map((n) => (
                     <option key={n} value={n}>{n}</option>
                   ))}
                 </select>
-                {tr("wf.backTimes")}
-              </>
+                {tr("wf.br.times")}
+              </span>
             )}
-            <button className="link-btn" onClick={() => onChange(value.filter((_, i) => i !== k))} aria-label={tr("common.delete")}>
+            <button className="link-btn wf-br-x" onClick={() => onChange(value.filter((_, i) => i !== k))} aria-label={tr("common.delete")}>
               <Icon name="close" size={11} />
             </button>
           </span>

@@ -1990,5 +1990,9 @@
   "wf.br.ruleHint": "Once it is finished and checked, the first rule that holds decides where it goes; read(), result and more",
   "wf.err.branchMix": "Step {step}: its branches are judged by its agent or by rules, not both",
   "wf.err.branchElse": "Step {step}: only one Otherwise",
-  "wf.err.branchRule": "Step {step}: a rule is empty"
+  "wf.err.branchRule": "Step {step}: a rule is empty",
+  "wf.br.max": "↺ at most",
+  "wf.br.times": "times",
+  "wf.br.maxHint": "How many times it may go back; then it waits for you",
+  "wf.err.branchName": "Step {step}: a branch's outcome name or text is empty"
 }

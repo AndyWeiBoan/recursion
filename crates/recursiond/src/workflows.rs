@@ -510,6 +510,9 @@ fn clean(steps: Vec<Vec<Spec>>) -> Result<Vec<Vec<Spec>>, String> {
                 if matches!(&b.when, Cond::Rule { code } if code.trim().is_empty()) {
                     return Err(crate::tr!("wf.err.branchRule", step = i + 1));
                 }
+                if matches!(&b.when, Cond::Outcome { name } if name.trim().is_empty()) || matches!(&b.when, Cond::Contains { text } if text.is_empty()) {
+                    return Err(crate::tr!("wf.err.branchName", step = i + 1));
+                }
                 if matches!(b.to, Goto::Step { n } if n >= steps.len()) {
                     return Err(crate::tr!("wf.err.branchTo", step = i + 1));
                 }

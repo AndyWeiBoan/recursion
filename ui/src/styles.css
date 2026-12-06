@@ -2781,7 +2781,10 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .tk-vars.err { color: var(--err); }
 /* A step's branches: where its run goes when something holds; a script's command and its variable. */
 .wf-branches { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--fg-2); }
-.wf-br { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* Each branch its own box: when it wraps, what wraps stays inside it. */
+.wf-br { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; }
+.wf-br-max { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--dim); }
+.wf-br-x { margin-left: auto; }
 .wf-br input { width: 9em; min-width: 0; }
 .wf-br-rule textarea { flex: 1 1 14em; min-width: 0; }
 .wf-br-def { font-size: 12px; }
