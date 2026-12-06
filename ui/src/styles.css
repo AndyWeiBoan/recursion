@@ -1679,7 +1679,7 @@ body.page-hidden .brand { animation: none !important; }
 .repo-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; font-size: 12px; border-top: 1px solid color-mix(in srgb, var(--fg) 3%, transparent); }
 .repo-row:first-child { border-top: 0; }
 .repo-row b { font: 500 12.5px var(--mono); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.repo-row .dim { font: 11.5px var(--mono); white-space: nowrap; }
+.repo-row .dim { font: 11.5px var(--mono); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .repo-row > button, .repo-row .acct-tag { flex: none; }
 .repo-row .sp { flex: 1; }
 .repo-row button { border: 1px solid var(--line-strong); border-radius: 6px; padding: 1px 8px; font-size: 11.5px; }
@@ -1692,6 +1692,10 @@ body.page-hidden .brand { animation: none !important; }
 .lib .pick-meta { display: inline-flex; gap: 6px; align-items: center; }
 .lib-confirm-scrim { z-index: 160; }
 .lib-confirm-box { width: min(440px, 100%); }
+/* A grid's items shrink to it (a long repo name, a wide font): nothing pushes the dialog sideways. */
+.lib-confirm > * { min-width: 0; }
+.lib-confirm .field-hint { overflow-wrap: anywhere; }
+.lib-confirm-box:has(.repo-form) { width: min(600px, 100%); }
 .lib-confirm ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
 .lib-paths { font: 12px var(--mono); color: var(--dim); background: var(--bg); border: 1px solid var(--line-mid); border-radius: 8px; padding: 8px 10px; max-height: 120px; overflow: auto; }
 .lib-quiet { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); }
