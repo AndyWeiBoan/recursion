@@ -122,7 +122,33 @@ const fitTimers = new Map<string, number>();
 
 /** Fit once the size has settled: during the sidebar's slide (or a drag) every frame is a new
  * size, and each fit makes the program inside (nvim…) redraw its whole screen. */
+/** Until then (ms), terminals keep their size: see `holdTerminals`. */
+let heldUntil = 0;
+
+/** The sidebar slides in or out: for `ms` each terminal keeps the size it has, clipped or with room
+ *  to spare, instead of laying out its whole screen again every frame (a full-screen nvim in the
+ *  DOM renderer is thousands of cells), and its program isn't told of every size in between. Then
+ *  each fits once. */
+export function holdTerminals(ms: number) {
+  heldUntil = performance.now() + ms;
+  for (const e of entries.values()) {
+    if (!e.el.isConnected) continue;
+    const r = e.el.getBoundingClientRect();
+    e.el.style.width = `${r.width}px`;
+    e.el.style.height = `${r.height}px`;
+  }
+  window.setTimeout(() => {
+    if (performance.now() < heldUntil - 5) return;
+    for (const [id, e] of entries) {
+      e.el.style.width = "";
+      e.el.style.height = "";
+      fitTerminal(id);
+    }
+  }, ms);
+}
+
 export function fitTerminal(id: string) {
+  if (performance.now() < heldUntil) return;
   clearTimeout(fitTimers.get(id));
   fitTimers.set(
     id,

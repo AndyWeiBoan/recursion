@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "./i18n";
 import { getSnapshot, isMac, send, useAccounts, useRoster, useSnapshot, useToast } from "./client";
 import { KindPicker, type PickRequest } from "./KindPicker";
 import { LayoutView, useDragWidth } from "./Layout";
 import { closePicker, pickerOpen, registerPicker, requestKind } from "./picker";
-import { pruneTerminals } from "./terminals";
+import { holdTerminals, pruneTerminals } from "./terminals";
 import { TodoCardLayer } from "./TodoCard";
 import { WorkflowEditorLayer } from "./Workflows";
 import { AgentInfoLayer } from "./AgentInfo";
@@ -196,6 +196,13 @@ export default function App() {
     shownNews.current = true;
     send({ t: "home_page", kind: "welcome" });
   }, [news, status, state]);
+  // The sidebar slides (.22s): terminals hold their size meanwhile, then fit once.
+  const slid = useRef(sidebar);
+  useLayoutEffect(() => {
+    if (slid.current === sidebar) return;
+    slid.current = sidebar;
+    holdTerminals(260);
+  }, [sidebar]);
   const zoomed = useZoomed();
   useEffect(() => {
     if (zoomed && state && state.panels[zoomed]?.kind !== "workspace") closeThreads(zoomed);
