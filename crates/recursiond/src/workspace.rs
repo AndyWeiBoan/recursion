@@ -208,6 +208,19 @@ pub enum Body {
     Run { plan: String, #[serde(default, skip_serializing_if = "Option::is_none")] task: Option<String>, text: String, #[serde(default, skip_serializing_if = "Option::is_none")] woke: Option<String>, #[serde(default, skip_serializing_if = "String::is_empty")] brief: String },
 }
 
+/// Lines selected in an editor: where (inside the project), the function they are in, and the text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CodeSel {
+    pub file: String,
+    pub from: u64,
+    pub to: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub func: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ft: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
@@ -253,6 +266,9 @@ pub struct Message {
     /// told to load it before answering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<String>,
+    /// Code the human had selected in their editor when sending (nvimsel.rs): shown as a tag, given whole to the agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sel: Option<CodeSel>,
     /// What the whole turn cost; set on the turn's first message when the turn ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TurnUsage>,
@@ -1502,7 +1518,7 @@ mod tests {
 
     #[test]
     fn message_roundtrip_flattens_body() {
-        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, usage: None, run: None, body: Body::Text { text: "hi".into() } };
+        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, sel: None, usage: None, run: None, body: Body::Text { text: "hi".into() } };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["kind"], "text");
         assert_eq!(v["text"], "hi");

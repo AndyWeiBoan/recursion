@@ -25,11 +25,11 @@ import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
 import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
-import { dropEditorSel, selBlock, selWhere, useEditorSel } from "./editorSel";
+import { dropEditorSel, selWhere, toCodeSel, useEditorSel } from "./editorSel";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
-import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Poll, type Round, type Thread, type TurnUsage } from "./types";
+import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Poll, type Round, type Thread, type TurnUsage } from "./types";
 import { markSeen } from "./seen";
 
 // Code blocks get colours: the fence's language when it names one, otherwise a confident guess.
@@ -712,6 +712,23 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
       </button>
       <p className="add-hint">{KIND_INFO[kind].hint}</p>
     </form>
+  );
+}
+
+/** Code selected in the editor, sent with a message: a tag; open, its lines. */
+function SelTag({ sel }: { sel: CodeSel }) {
+  const [open, setOpen] = useState(false);
+  const n = sel.to - sel.from + 1;
+  return (
+    <div className={`sel-tag${open ? " open" : ""}`}>
+      <button onClick={() => setOpen(!open)} title={open ? tr("editorSel.hide") : tr("editorSel.show")}>
+        <Icon name="code" size={13} />
+        <b>{selWhere(sel)}</b>
+        <span className="dim">{tr("editorSel.n", { n })}</span>
+        <Icon name={open ? "dropdown" : "expand"} size={12} />
+      </button>
+      {open && <pre>{sel.text}</pre>}
+    </div>
   );
 }
 
@@ -1413,6 +1430,7 @@ const MessageView = memo(function MessageView({
             <div className="bubble you" data-msg={m.id}>
               {m.reply_to && <ReplyQuote panel={panel} r={m.reply_to} byId={byId} />}
               {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, true, true) }} />}
+              {m.sel && <SelTag sel={m.sel} />}
               {!!(m.files?.length || m.refs?.length || m.asks?.length || m.skill) && (
                 <div className="bubble-files">
                   {m.asks?.map((a) => (
@@ -2009,12 +2027,11 @@ function Composer({
   const session = snap?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(panel)))?.id;
   const edSel = useEditorSel(session);
   const submit = () => {
-    if ((!text.trim() && !files.length && !refs.length) || disabled) return;
-    const withSel = edSel && !rewindId ? `${text.trim()}\n\n${selBlock(edSel)}` : text;
+    if ((!text.trim() && !files.length && !refs.length && !edSel) || disabled) return;
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
       leaveRewind(false);
-    } else send({ t: "ws_send", panel, text: withSel, files, refs, asks, skill: skill ?? undefined });
+    } else send({ t: "ws_send", panel, text, files, refs, asks, skill: skill ?? undefined, sel: edSel ? toCodeSel(edSel) : undefined });
     if (edSel && session) dropEditorSel(session);
     setText("");
     setBig(false);

@@ -1,6 +1,7 @@
 // What the human last selected in a Neovim in one of Recursion's terminals (the daemon's
 // nvimsel.rs), by project: shown above that project's chat boxes, to send along or set aside.
 import { useSyncExternalStore } from "react";
+import type { CodeSel } from "./types";
 
 export type EditorSel = { rel: string; from: number; to: number; text: string; func: string; ft: string; at: number };
 
@@ -27,10 +28,7 @@ export function useEditorSel(session: string | undefined) {
 }
 
 /** Where it is, as the chip and the message say it: "ui/src/App.tsx:206–214 · App()". */
-export const selWhere = (s: EditorSel) => `${s.rel}:${s.from === s.to ? s.from : `${s.from}–${s.to}`}${s.func ? ` · ${s.func}()` : ""}`;
+export const selWhere = (s: { rel?: string; file?: string; from: number; to: number; func?: string }) => `${s.rel ?? s.file}:${s.from === s.to ? s.from : `${s.from}–${s.to}`}${s.func ? ` · ${s.func}()` : ""}`;
 
-/** The selection as it goes with a message: where, then the code. */
-export function selBlock(s: EditorSel) {
-  const fence = s.text.includes("```") ? "~~~~" : "```";
-  return `> 📎 ${selWhere(s)}\n\n${fence}${s.ft}\n${s.text}\n${fence}`;
-}
+/** The selection as it goes with a message (its own field: a tag in the chat, the whole to the agents). */
+export const toCodeSel = (s: EditorSel): CodeSel => ({ file: s.rel, from: s.from, to: s.to, func: s.func, ft: s.ft, text: s.text });

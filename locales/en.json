@@ -2261,5 +2261,8 @@
   "ask.vscodeHint": "Have an agent open the files at their lines in VS Code, with the project",
   "editorSel.from": "Neovim selection",
   "editorSel.lines": "{n} lines, sent along",
-  "editorSel.drop": "Don't send it"
+  "editorSel.drop": "Don't send it",
+  "editorSel.show": "Show the selected code",
+  "editorSel.hide": "Hide",
+  "editorSel.n": "{n} lines"
 }
