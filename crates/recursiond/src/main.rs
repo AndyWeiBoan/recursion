@@ -492,12 +492,39 @@ impl App {
                 recaps::index(&p).into_iter().map(move |r| serde_json::json!({ "key": knowledge::recap_id(&p, r.id), "project": p, "project_name": pname, "group": knowledge::recap_group(&r, &pname), "recap": r }))
             })
             .collect();
+        // Where each recap came from: its chat, open, closed (to reopen) or deleted for good.
+        let mut chats: HashMap<String, serde_json::Value> = HashMap::new();
+        for r in &recaps {
+            let Some(chat) = r["recap"]["chat"].as_str().filter(|c| !chats.contains_key(*c)) else { continue };
+            let source = self.chat_source(chat);
+            chats.insert(chat.to_string(), source);
+        }
         let projects: Vec<serde_json::Value> = {
             let st = self.state.lock().unwrap();
             st.sessions.iter().map(|s| serde_json::json!({ "id": s.id, "name": s.name, "home": s.home })).collect()
         };
         let scopes: HashMap<String, Vec<String>> = names.iter().map(|(id, name)| (id.clone(), knowledge::scope(id, name))).collect();
-        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs(), "rules": knowledge::rules(), "log": knowledge::log_lines(200) })
+        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs(), "rules": knowledge::rules(), "log": knowledge::log_lines(200), "chats": chats })
+    }
+
+    /// A chat as Knowledge names it: open; closed, with the closed entry that reopens it; or gone.
+    fn chat_source(&self, chat: &str) -> serde_json::Value {
+        let (open, closed) = {
+            let st = self.state.lock().unwrap();
+            let open = st.panels.get(chat).map(|p| p.title.clone());
+            let closed = st.closed.iter().rev().find_map(|c| match &c.what {
+                model::ClosedWhat::Chat { panel, .. } if panel.id == chat => Some((c.id.clone(), panel.title.clone())),
+                model::ClosedWhat::Session { panels, .. } => panels.iter().find(|p| p.id == chat).map(|p| (c.id.clone(), p.title.clone())),
+                _ => None,
+            });
+            (open, closed)
+        };
+        let named = |title: String| Some(self.hub.chat_name(chat)).filter(|n| !n.is_empty()).unwrap_or(title);
+        match (open, closed) {
+            (Some(title), _) => serde_json::json!({ "state": "open", "name": named(title) }),
+            (None, Some((id, title))) => serde_json::json!({ "state": "closed", "name": named(title), "closed": id }),
+            (None, None) => serde_json::json!({ "state": "gone" }),
+        }
     }
 
     /// The project folder of a chat (Home's for a Home chat), or of a project by its id (Home's

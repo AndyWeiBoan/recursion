@@ -790,7 +790,8 @@ impl Hub {
 
     /// A chat nobody has written in or joined: closing it keeps nothing.
     pub fn chat_is_empty(&self, panel: &str) -> bool {
-        self.with_ws(panel, |ws| ws.members.is_empty() && ws.messages.is_empty() && ws.former.is_empty())
+        // Recaps count: a chat put away whole has no messages left, but its recaps lead back to it.
+        self.with_ws(panel, |ws| ws.members.is_empty() && ws.messages.is_empty() && ws.former.is_empty() && ws.recaps.is_empty() && ws.recap_making.is_none())
     }
 
     fn mark_dirty(&self, panel: &str) {
@@ -1801,6 +1802,10 @@ impl Hub {
 
     /// Panel closed or switched to another kind: stop agents, optionally drop the transcript.
     pub async fn close_panel(&self, panel: &str, delete: bool) {
+        // A draft waiting to be looked over is saved: no one is in the chat to look at it now.
+        if !delete {
+            self.recap_save_waiting(panel);
+        }
         let members: Vec<String> = self.procs.lock().unwrap().keys().filter(|(p, _)| p == panel).map(|(_, m)| m.clone()).collect();
         for m in members {
             self.kill(panel, &m).await;

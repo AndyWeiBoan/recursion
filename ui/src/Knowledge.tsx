@@ -34,7 +34,8 @@ import {
   type KRules,
   type KRow,
 } from "./knowledgeStore";
-import { openForeignRecap } from "./recaps";
+import { ask } from "./ask";
+import { openForeignRecap, restoreRecap, summarizeRecap, useMaking } from "./recaps";
 import { RecapViewer, uncited } from "./RecapViews";
 import { FloatMenu } from "./SessionTree";
 import { chatsOf } from "./types";
@@ -509,6 +510,27 @@ function Drawer({ d, row, panel, onClose, onEdit }: { d: KData; row: KRow; panel
   const r = row.recap;
   // The chat a recap came from, if it is still open somewhere.
   const chat = r && state ? state.sessions.flatMap((s) => chatsOf(s, state)).find((c) => c.panel === r.recap.chat) : undefined;
+  // Else closed (to reopen) or deleted for good, as the daemon last said: asked again when it opens or closes.
+  const src = r ? d.chats?.[r.recap.chat] : undefined;
+  const srcState = chat ? "open" : src?.state === "open" ? undefined : src?.state;
+  useEffect(() => {
+    if (r) send({ t: "knowledge_list" });
+  }, [r?.recap.chat, !!chat]); // eslint-disable-line react-hooks/exhaustive-deps
+  const srcName = src?.name || r?.recap.chat_label || "";
+  const making = useMaking(r?.recap.chat ?? "");
+  const summing = !!r && making?.id === r.recap.id && !making.error;
+  // Only a chat's latest recap goes back into it: the chat goes on from there.
+  const latest = !!r && d.recaps.filter((x) => x.recap.chat === r.recap.chat).every((x) => x.recap.id <= r.recap.id);
+  const restore = async () => {
+    if (!r) return;
+    const name = srcName || t("know.thatChat");
+    if (srcState === "closed") {
+      if (!src?.closed || !(await ask(t("know.reopenAsk", { name })))) return;
+      send({ t: "closed_reopen", id: src.closed });
+    } else if (!(await ask(t("know.restoreAsk", { name })))) return;
+    restoreRecap(r.recap.chat, r.recap.id);
+    send({ t: "panel_focus", panel: r.recap.chat });
+  };
   return (
     <aside className="kn-drawer" aria-label={row.name}>
       <div className="kn-dhead">
@@ -547,9 +569,11 @@ function Drawer({ d, row, panel, onClose, onEdit }: { d: KData; row: KRow; panel
         {it && tab === "history" && <History it={it} />}
         {r && (
           <div className="kn-recap">
-            {r.recap.summary ? <p>{r.recap.summary}</p> : <p className="dim">{t("know.notSummed")}</p>}
+            {r.recap.summary ? <p>{r.recap.summary}</p> : <p className="dim">{summing ? t("know.summing") : t("know.notSummed")}</p>}
             <p className="dim">
-              {r.project_name || "—"} · #{r.recap.from}–#{r.recap.to} · {t("recap.count", { n: r.recap.count })}
+              {r.project_name || "—"}
+              {(srcName || srcState === "gone") && ` · ${srcState === "gone" ? t("know.chatGone") : srcState === "closed" ? t("know.chatClosed", { name: srcName }) : srcName}`}
+              {` · #${r.recap.from}–#${r.recap.to} · ${t("recap.count", { n: r.recap.count })}`}
             </p>
             {r.recap.chapters.length > 0 && (
               <ol className="kn-chapters">
@@ -610,8 +634,18 @@ function Drawer({ d, row, panel, onClose, onEdit }: { d: KData; row: KRow; panel
             <Icon name="preview" size={14} /> {t("know.readRecap")}
           </button>
         )}
+        {r && srcState && srcState !== "gone" && !r.recap.chapters.length && (
+          <button disabled={summing} onClick={() => summarizeRecap(r.recap.chat, r.recap.id)} title={t("know.summarizeHint")}>
+            <Icon name="recap" size={14} /> {summing ? t("know.summing") : t("know.summarize")}
+          </button>
+        )}
+        {r && srcState && srcState !== "gone" && latest && !summing && (
+          <button onClick={restore} title={t("know.restoreHint")}>
+            <Icon name="rewind" size={14} /> {t("know.restoreRecap")}
+          </button>
+        )}
         {r && chat && (
-          <button onClick={() => send({ t: "panel_focus", panel: chat.panel })} title={t("know.backToChatHint")}>
+          <button onClick={() => send({ t: "panel_focus", panel: chat.panel })}>
             <Icon name="chat" size={14} /> {t("know.backToChat")}
           </button>
         )}

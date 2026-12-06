@@ -58,6 +58,9 @@ const KNOWN_MAX: usize = 200;
 
 use crate::recaps::Making as Pending;
 
+/// The writer's id when it isn't one of the chat's agents.
+const WRITER_ID: &str = "recap-writer";
+
 /// Longest a writer may take over one try before it is stopped.
 const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -186,6 +189,10 @@ impl Hub {
                 p.error = None;
             }
         });
+        // Its chat closed meanwhile: no one to look it over, so it is saved as it is.
+        if self.project_lookup.get().is_some_and(|f| f(panel).is_none()) {
+            return self.recap_save(panel, p.id, draft);
+        }
         let alias = self.alias_of(panel, by).unwrap_or_default();
         self.emit(json!({ "t": "recap_draft", "panel": panel, "id": p.id, "from": p.from, "to": p.to, "by": alias, "draft": draft }));
         Ok(())
@@ -244,19 +251,46 @@ impl Hub {
         draft
     }
 
+    /// Who writes a summary: `writer` if it is in the chat; else one of the kind picked in
+    /// Settings from the chat, else on a logged-in account of that kind (a chat with no agents,
+    /// or closed, can still be summed up); else whoever there is.
+    fn writer_for(&self, panel: &str, writer: Option<String>) -> Result<crate::workspace::Member, String> {
+        let kind = writer_pick().0;
+        let members = self.with_ws(panel, |ws| ws.members.clone());
+        let account = |k: AgentKind| self.accounts.list().into_iter().find(|a| a.kind == k && a.logged_in && a.expired.is_none());
+        let own = |k: AgentKind| {
+            account(k).and_then(|a| serde_json::from_value::<crate::workspace::Member>(json!({ "id": WRITER_ID, "kind": k, "alias": "", "account": a.id })).ok())
+        };
+        writer
+            .and_then(|w| members.iter().find(|m| m.id == w).cloned())
+            .or_else(|| members.iter().find(|m| m.kind == kind).cloned())
+            .or_else(|| own(kind))
+            .or_else(|| members.first().cloned())
+            .or_else(|| own(if kind == AgentKind::Claude { AgentKind::Codex } else { AgentKind::Claude }))
+            .ok_or_else(|| tr!("recap.err.noWriter"))
+    }
+
+    /// A draft waiting to be looked over in a chat no one has open: saved as it is (the human
+    /// reads it in Knowledge, and can have it written again).
+    pub(super) fn recap_save_waiting(&self, panel: &str) {
+        let Some(p) = self.making(panel, |p| p.clone()) else { return };
+        if let Some(d) = p.draft {
+            if let Err(e) = self.recap_save(panel, p.id, d) {
+                tracing::warn!(panel, error = e, "save the waiting recap draft");
+            }
+        }
+    }
+
     /// Have recap `id` summed up: an agent (a Claude one first, on WRITER_MODEL) reads its messages
     /// in a new conversation and answers with the draft as JSON, told what to fix until it fits.
     /// Written in the background; the human looks the draft over and saves it (`recap_save`).
     pub fn recap_summarize(self: &Arc<Self>, panel: &str, id: u64, writer: Option<String>, cwd: String) -> Result<(), String> {
         let r = self.recap_ref(panel, id)?;
-        if self.making(panel, |p| p.is_some()) {
+        // One that failed may be tried again; one still being written may not.
+        if self.making(panel, |p| p.as_ref().is_some_and(|p| p.error.is_none())) {
             return Err(tr!("recap.err.summing"));
         }
-        let writer = writer
-            .filter(|w| self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == *w)))
-            // One of the kind picked in Settings (Claude unless Codex was), else whoever there is.
-            .or_else(|| self.with_ws(panel, |ws| ws.members.iter().max_by_key(|m| m.kind == writer_pick().0).map(|m| m.id.clone())))
-            .ok_or_else(|| tr!("recap.err.noWriter"))?;
+        let writer = self.writer_for(panel, writer)?.id;
         let since = now_ms();
         self.making(panel, |p| *p = Some(Pending { id, from: r.from, to: r.to, project: r.project.clone(), writer: Some(writer.clone()), since, ..Default::default() }));
         self.emit(json!({ "t": "recap_pending", "panel": panel, "id": id, "from": r.from, "to": r.to, "writer": writer, "since": since }));
@@ -286,7 +320,7 @@ impl Hub {
     async fn recap_write_draft(self: &Arc<Self>, panel: &str, r: &RecapRef, cwd: &str) -> Result<(), String> {
         let (from, to) = (r.from, r.to);
         let writer = self.recap_pending(panel).and_then(|(_, _, w)| w);
-        let mut m = writer.and_then(|w| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == w).cloned())).ok_or_else(|| tr!("recap.err.noWriter"))?;
+        let mut m = self.writer_for(panel, writer)?;
         match (m.kind, writer_pick()) {
             (AgentKind::Claude, _) => m.model = Some(writer_model()),
             (AgentKind::Codex, (AgentKind::Codex, Some(model))) => m.model = Some(model),
@@ -536,7 +570,8 @@ talked about first:\n{terms}",
     pub fn recap_save(&self, panel: &str, id: u64, draft: Draft) -> Result<(), String> {
         let r = self.recap_ref(panel, id)?;
         recaps::validate(&draft, panel, r.from, r.to)?;
-        let by = self.making(panel, |p| p.as_ref().filter(|p| p.id == id).and_then(|p| p.writer.clone())).and_then(|w| self.alias_of(panel, &w)).unwrap_or_default();
+        // The agent that wrote it, or the model, when no agent of the chat did.
+        let by = self.making(panel, |p| p.as_ref().filter(|p| p.id == id).map(|p| (p.writer.clone(), p.model.clone()))).and_then(|(w, model)| w.and_then(|w| self.alias_of(panel, &w)).or(model)).unwrap_or_default();
         let saved = recaps::update(&r.project, id, |x| {
             x.draft = draft.clone();
             x.by = by;
@@ -966,6 +1001,23 @@ mod tests {
             let from = if i % 2 == 0 { "a" } else { "you" };
             hub.push_msg(panel, msg(from, Body::Text { text: format!("第 {i} 則 Starlark") }, false));
         }
+    }
+
+    #[tokio::test]
+    async fn a_chat_put_away_whole_is_not_empty_and_a_waiting_draft_is_saved_on_close() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let project = crate::model::new_id();
+        chat(&hub, &panel, 4);
+        hub.recap_clear(&panel, &project, "", None, false, false, "/tmp".into()).await.unwrap();
+        hub.with_ws(&panel, |ws| ws.members.clear());
+        // No agents and no messages left, but a recap: kept among the closed, not deleted.
+        assert!(!hub.chat_is_empty(&panel));
+        let draft = Draft { title: "t".into(), summary: "s".into(), chapters: vec![Chapter { title: "c".into(), desc: String::new(), from: 1, to: 4, marks: vec![] }], glossary: vec![] };
+        hub.making(&panel, |p| *p = Some(Pending { id: 1, from: 1, to: 4, project: project.clone(), draft: Some(draft), ..Default::default() }));
+        hub.close_panel(&panel, false).await;
+        assert!(hub.making(&panel, |p| p.is_none()));
+        assert_eq!(recaps::index(&project)[0].draft.title, "t");
     }
 
     #[tokio::test]
