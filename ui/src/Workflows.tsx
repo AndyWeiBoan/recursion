@@ -241,7 +241,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                         <input value={t.text} placeholder={tr("wf.taskPh")} onChange={(e) => set(si, ti, { text: e.target.value })} />
                         <WhoPicker
                           value={t.script ? "s:" : whoValue(t)}
-                          onPick={(v) => set(si, ti, v === "s:" ? { script: t.script ?? { kind: "cmd", cmd: "" }, assign: "anyone", rel: "any", branches: (t.branches ?? []).filter((b) => b.when.kind !== "outcome") } : { script: undefined, var: undefined, assign: whoAssign(v), branches: (t.branches ?? []).filter((b) => b.when.kind === "outcome" || b.when.kind === "failed") })}
+                          onPick={(v) => set(si, ti, v === "s:" ? { script: t.script ?? { kind: "cmd", cmd: "" }, assign: "anyone", rel: "any", branches: (t.branches ?? []).filter((b) => b.when.kind !== "outcome") } : { script: undefined, var: undefined, file: undefined, assign: whoAssign(v), branches: (t.branches ?? []).filter((b) => b.when.kind === "outcome" || b.when.kind === "failed") })}
                           members={members}
                           roles={roles}
                           script
@@ -295,6 +295,13 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                                 <span className="wf-var">
                                   <input className="mono" value={t.var ?? ""} placeholder={tr("wf.varPh")} onChange={(e) => set(si, ti, { var: e.target.value.replace(/[^A-Za-z0-9_-]/g, "") || undefined })} />
                                   <span className="dim">{t.var ? tr("wf.varHint", { name: `{${t.var}}` }) : tr("wf.varNone")}</span>
+                                </span>
+                              </div>
+                              <div className="wf-row">
+                                {tr("wf.file")}
+                                <span className="wf-var">
+                                  <input className="mono" value={t.file ?? ""} placeholder={tr("wf.filePh")} onChange={(e) => set(si, ti, { file: e.target.value.trim() || undefined })} />
+                                  <span className="dim">{t.file ? tr("wf.fileHint") : tr("wf.fileNone")}</span>
                                 </span>
                               </div>
                             </>

@@ -493,6 +493,7 @@ export interface Task {
   /** A run's step done by Recursion itself (no agent), what it prints kept as `var`. */
   script?: Script;
   var?: string;
+  file?: string;
   /** Where the run goes from here when something holds; how often each went back so far. */
   branches?: Branch[];
   hits?: number[];

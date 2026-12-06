@@ -1959,5 +1959,10 @@
   "task.event.allowed": "you allowed it",
   "tk.skipped": "skipped: {why}",
   "tk.ended": "✓ Ended by a branch, done (step {step}): {why}",
-  "tk.endedFail": "✕ Ended by a branch, failed (step {step}): {why}"
+  "tk.endedFail": "✕ Ended by a branch, failed (step {step}): {why}",
+  "wf.err.file": "Step {step}: its output file goes in the run's folder, or a ./path in the project",
+  "wf.file": "Write its output to",
+  "wf.filePh": "e.g. res.txt",
+  "wf.fileHint": "What it prints goes in this run's folder, one of its outputs, handed to the next step; ./ is the project's",
+  "wf.fileNone": "Empty: no file"
 }

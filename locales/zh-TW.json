@@ -1941,5 +1941,10 @@
   "task.event.allowed": "你允許了",
   "tk.skipped": "略過：{why}",
   "tk.ended": "✓ 照分支成功結束（第 {step} 步）：{why}",
-  "tk.endedFail": "✕ 照分支失敗結束（第 {step} 步）：{why}"
+  "tk.endedFail": "✕ 照分支失敗結束（第 {step} 步）：{why}",
+  "wf.err.file": "第 {step} 步：輸出檔案只能放在這次 Run 的資料夾，或用 ./ 開頭的專案路徑",
+  "wf.file": "輸出存成檔案",
+  "wf.filePh": "例如 res.txt",
+  "wf.fileHint": "印出來的內容存進這次 Run 的資料夾，算成產出、交給下一步；./ 開頭是專案裡的檔案",
+  "wf.fileNone": "留空就不存檔"
 }
