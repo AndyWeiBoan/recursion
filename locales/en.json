@@ -1974,5 +1974,6 @@
   "tk.skipHint": "Go on to the next step without it",
   "tk.end": "End the run",
   "tk.endHint": "End it as failed; the rest is skipped",
-  "tk.endAsk": "End this run? What is left is skipped, and it counts as failed."
+  "tk.endAsk": "End this run? What is left is skipped, and it counts as failed.",
+  "wf.outputsScript": "Other outputs"
 }

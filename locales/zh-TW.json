@@ -1956,5 +1956,6 @@
   "tk.skipHint": "當作做完，繼續下一步",
   "tk.end": "結束這次 Run",
   "tk.endHint": "算失敗結束，剩下的步驟都略過",
-  "tk.endAsk": "結束這次 Run？剩下的步驟都會略過，算失敗。"
+  "tk.endAsk": "結束這次 Run？剩下的步驟都會略過，算失敗。",
+  "wf.outputsScript": "其他產出"
 }
