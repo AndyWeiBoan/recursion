@@ -4,6 +4,7 @@ import { syncTheme } from "./theme";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { onRecapEvent } from "./recaps";
 import { onEditorSelection } from "./editorSel";
+import { onChanges } from "./DiffView";
 import { onKnowledgeEvent } from "./knowledgeStore";
 import { onWorkflowEvent } from "./workflowStore";
 import { agentBrowse } from "./browsers";
@@ -255,6 +256,9 @@ export async function connect() {
         case "recap_changed":
           onRecapEvent(m);
           if (m.t === "recap_changed") onKnowledgeEvent({ t: "knowledge_changed" });
+          break;
+        case "changes":
+          onChanges(m);
           break;
         case "editor_selection":
           onEditorSelection(m);

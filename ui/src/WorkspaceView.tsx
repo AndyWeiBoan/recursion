@@ -26,6 +26,7 @@ import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
 import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
 import { dropEditorSel, selWhere, toCodeSel, useEditorSel } from "./editorSel";
+import { ChangesCard } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
@@ -1469,6 +1470,7 @@ const MessageView = memo(function MessageView({
     );
   }
   if (m.kind === "system") return <div className="m-sys">{m.text}</div>;
+  if (m.kind === "changes") return <ChangesCard panel={panel} id={m.id} files={m.files} />;
   if (m.kind === "run") {
     if (!m.text) return null;
     const wf = m.plan.startsWith("wf:") ? m.plan.slice(3) : null;

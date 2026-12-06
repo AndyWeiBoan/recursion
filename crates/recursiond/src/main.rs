@@ -7,6 +7,7 @@ mod accounts;
 mod agents;
 mod audit;
 mod browse;
+mod changes;
 mod diagram;
 mod docs;
 mod files;
@@ -414,6 +415,8 @@ enum In {
     TodoRemove { panel: String, list: String, ids: Vec<String> },
     /// Stop one agent's reply; the rest of the round goes on.
     WsStopAgent { panel: String, member: String },
+    /// A changes card's two sides (changes.rs), for the diff viewer: answers `changes`.
+    ChangesRead { panel: String, id: String },
     /// Open a file of the chat's project at a line, from a location tag: in Neovim (a new tab) or VS Code.
     EditorOpen { panel: String, path: String, #[serde(default)] line: u64, editor: String },
     /// Mute an agent (`member`), or every agent of the chat (none given), or let them speak again.
@@ -2185,6 +2188,11 @@ impl App {
             }
             WsStopAgent { panel, member } => {
                 self.hub.stop_member(&panel, &member).await;
+                changed = false;
+            }
+            ChangesRead { panel, id } => {
+                let files = changes::load(&panel, &id)?;
+                reply = Some(serde_json::json!({ "t": "changes", "panel": panel, "id": id, "files": files }).to_string());
                 changed = false;
             }
             EditorOpen { panel, path, line, editor } => {

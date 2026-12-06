@@ -2268,5 +2268,14 @@
   "loc.hint": "Click or right-click: open in Neovim or VS Code",
   "loc.nvim": "Open in Neovim",
   "loc.vscode": "Open in VS Code",
-  "loc.copy": "Copy the place"
+  "loc.copy": "Copy the place",
+  "diff.title": "Changes",
+  "diff.split": "Side by side",
+  "diff.unified": "Inline",
+  "diff.card": "Changed {n} files",
+  "diff.open": "View diff",
+  "diff.fileHint": "Click for the diff; right-click to open in Neovim or VS Code",
+  "diff.new": "new",
+  "diff.gone": "deleted",
+  "changes.gone": "These changes are no longer kept"
 }

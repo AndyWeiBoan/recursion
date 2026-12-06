@@ -202,6 +202,9 @@ pub enum Body {
     PollClosed { poll: String },
     /// An agent's change to Knowledge: done, or put to the human (knowledge.rs).
     Knowledge { change: crate::knowledge::Change },
+    /// What an agent changed in the project in a turn (changes.rs): each file's lines added and
+    /// removed; the card opens the two sides.
+    Changes { id: String, files: Vec<crate::changes::Changed> },
     /// What a plan running by itself did (agents/auto.rs): a line for the human, and, when it
     /// wakes a member (`woke`), what that member is told. Not `to`: a body sits flattened in its
     /// message, whose `to` is the human's addressees.

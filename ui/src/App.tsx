@@ -6,6 +6,7 @@ import { LayoutView, useDragWidth } from "./Layout";
 import { closePicker, pickerOpen, registerPicker, requestKind } from "./picker";
 import { holdTerminals, pruneTerminals } from "./terminals";
 import { LocMenu } from "./LocMenu";
+import { DiffView } from "./DiffView";
 import { TodoCardLayer } from "./TodoCard";
 import { WorkflowEditorLayer } from "./Workflows";
 import { AgentInfoLayer } from "./AgentInfo";
@@ -215,6 +216,7 @@ export default function App() {
       style={{ "--side-w": `${side.width}px` } as React.CSSProperties}
     >
       <LocMenu />
+      <DiffView />
       <div className="corner" data-tauri-drag-region>
         <button className="icon-btn" title={`${t("side.title")}（${isMac ? "⌘B" : "Ctrl+Shift+B"}）`} onClick={toggleSidebar} aria-label={t("side.toggle")}>
           <SidebarIcon />

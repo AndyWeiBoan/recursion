@@ -233,6 +233,7 @@ export type Cmd =
   | { t: "ws_stop_agent"; panel: string; member: string }
   | { t: "ws_mute"; panel: string; member?: string; on: boolean }
   | { t: "editor_open"; panel: string; path: string; line: number; editor: "nvim" | "vscode" }
+  | { t: "changes_read"; panel: string; id: string }
   | { t: "poll_create"; panel: string; question: string; description: string; options: string[]; vote?: number | null }
   | { t: "poll_vote"; panel: string; poll: string; option: number }
   | { t: "poll_close"; panel: string; poll: string }
@@ -416,6 +417,8 @@ export interface ReplyRef {
 /** What the human asked the agents to make of a message (the composer's menu). */
 export type Ask = "doc" | "todo" | "workflow" | "nvim" | "vscode";
 
+/** A file an agent changed in a turn (changes.rs): lines added and removed. */
+export type ChangedFile = { path: string; add: number; del: number; new?: boolean; gone?: boolean };
 /** Code selected in the human's editor, sent with a message: a tag in the chat, the whole to the agents. */
 export type CodeSel = { file: string; from: number; to: number; func?: string; ft?: string; text: string };
 export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; usage?: TurnUsage; run?: { plan: string; task: string } } & (
@@ -425,6 +428,7 @@ export type Msg = { id: string; ts: number; from: string; seq: number; to?: stri
   | { kind: "system"; text: string }
   /** What a plan running by itself did; `woke`: the member it woke (it was told `brief`). */
   | { kind: "run"; plan: string; task?: string; text: string; woke?: string; brief?: string }
+  | { kind: "changes"; id: string; files: ChangedFile[] }
   | { kind: "error"; text: string }
   | { kind: "guard"; text: string; resolved: boolean }
   | { kind: "relogin"; account: string; name: string; text: string; resolved: boolean }

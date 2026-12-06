@@ -1992,6 +1992,30 @@ body.page-hidden .brand { animation: none !important; }
 @media (max-width: 760px) { .repos-inner { grid-template-columns: 1fr; padding-left: 4px; } .repos-pv { border-left: 0; padding-left: 0; } }
 .md code.loc-tag { cursor: pointer; color: var(--bl); border: 1px solid color-mix(in srgb, var(--bl) 35%, transparent); border-radius: 5px; padding: 0 5px; }
 .md code.loc-tag:hover { background: color-mix(in srgb, var(--bl) 12%, transparent); }
+.changes-card { margin: 4px 0 8px 44px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; max-width: 620px; background: var(--raised); }
+.changes-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; font-size: 13px; text-align: left; }
+.changes-head:hover, .changes-file:hover { background: var(--hover); }
+.changes-open { margin-left: auto; font-size: 12px; color: var(--bl); }
+.changes-file { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 12px; border-top: 1px solid var(--line); font-size: 12px; text-align: left; }
+.changes-file code { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; margin-right: auto; }
+.changes-tag { font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--side); color: var(--dim); }
+.diff-scrim { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, .45); display: grid; place-items: center; padding: 24px; }
+.diff-box { width: min(1400px, 100%); height: min(900px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; box-shadow: 0 30px 80px -20px rgba(0, 0, 0, .6); }
+.diff-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); min-width: 0; }
+.diff-head code { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.diff-sp { flex: 1; }
+.diff-btn { font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; }
+.diff-btn:hover { background: var(--hover); }
+.diff-body { display: grid; grid-template-columns: auto minmax(0, 1fr); min-height: 0; }
+.diff-files { width: 220px; border-right: 1px solid var(--line); overflow-y: auto; padding: 6px; display: grid; align-content: start; gap: 2px; }
+.diff-files button { display: grid; text-align: left; padding: 5px 8px; border-radius: 6px; font-size: 12.5px; }
+.diff-files button small { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-files button.on { background: var(--sel); }
+.diff-files button:hover { background: var(--hover); }
+.diff-main { min-width: 0; min-height: 0; overflow: auto; }
+.diff-cm { min-height: 100%; }
+.diff-cm .cm-mergeView, .diff-cm > .cm-editor { min-height: 100%; }
+.diff-wait { padding: 20px; }
 .sel-tag { margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; max-width: 100%; }
 .sel-tag > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 10px; font-size: 12px; color: var(--dim); text-align: left; }
 .sel-tag > button:hover { background: var(--hover); }

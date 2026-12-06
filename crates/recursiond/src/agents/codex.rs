@@ -394,6 +394,9 @@ impl Reader {
                         self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Shell".into(), summary: display_command(item), detail: item["command"].as_str().unwrap_or("").to_string(), result: None, is_error: false, size: None }, true);
                     }
                     "fileChange" => {
+                        for c in item["changes"].as_array().into_iter().flatten() {
+                            hub.note_edit(&panel, &member, c["path"].as_str().unwrap_or(""));
+                        }
                         let (summary, detail) = file_changes(item, &self.cwd);
                         self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Edit".into(), summary, detail, result: None, is_error: false, size: None }, true);
                     }

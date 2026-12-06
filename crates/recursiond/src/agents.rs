@@ -136,6 +136,9 @@ const MERGE_WINDOW_MS: u64 = 1500;
 struct Runtime {
     /// The writer of the recap being made, to stop it on cancel (see recap.rs).
     recap_task: Option<tokio::task::AbortHandle>,
+    /// Files each member edited in its turn so far, as they were before its first edit of them
+    /// (None: not there yet), for the turn's changes card (changes.rs).
+    edits: HashMap<String, std::collections::BTreeMap<String, Option<String>>>,
     /// Members answering now: the locks taken.
     busy: HashSet<String>,
     /// Human messages not delivered yet, oldest first.
@@ -513,8 +516,32 @@ impl Hub {
     }
 
     /// Close an agent's turn: record what it cost on the turn's first message.
+    /// An agent is about to edit `path` (as it named it): kept as it is now, the first time in its turn.
+    pub(crate) fn note_edit(&self, panel: &str, member: &str, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        let root = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
+        let abs = if std::path::Path::new(path).is_absolute() { std::path::PathBuf::from(path) } else { std::path::Path::new(&root).join(path) };
+        let key = abs.to_string_lossy().to_string();
+        let noted = self.rt(panel, |r| r.edits.get(member).is_some_and(|m| m.contains_key(&key)));
+        if !noted {
+            let now = crate::changes::read(&abs);
+            self.rt(panel, |r| {
+                r.edits.entry(member.to_string()).or_default().entry(key).or_insert(now);
+            });
+        }
+    }
+
     fn finish_turn(&self, panel: &str, member: &str, usage: Option<TurnUsage>) {
         let (first, start) = self.rt(panel, |r| (r.turn_first.remove(member), r.turn_start.remove(member)));
+        // What it changed in the project: a card to look the changes over.
+        if let Some(before) = self.rt(panel, |r| r.edits.remove(member)).filter(|b| !b.is_empty()) {
+            let root = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
+            if let Some((id, files)) = crate::changes::record(panel, &root, before) {
+                self.push_msg(panel, msg(member, Body::Changes { id, files }, false));
+            }
+        }
         // Nothing of its is still being written once its turn is over (a tool call cut short by a
         // stop never heard its end): left so, it would hold up a recap for good.
         let open: Vec<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| m.from == member && m.streaming).map(|m| m.id.clone()).collect());
@@ -2635,6 +2662,10 @@ impl ClaudeReader {
                             let name = block["name"].as_str().unwrap_or("tool").to_string();
                             let (summary, detail) = summarize_tool(&name, &block["input"], &self.cwd);
                             self.calls.insert(tid.clone(), (name.clone(), block["input"].clone()));
+                            if matches!(name.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+                                let input = &block["input"];
+                                hub.note_edit(&panel, &member, input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or(""));
+                            }
                             match self.tools.get(&tid).cloned() {
                                 Some(id) => hub.update_msg(&panel, &id, |m| {
                                     m.streaming = false;
