@@ -2813,6 +2813,9 @@ fn group_prompt(alias: &str) -> String {
          project's dev server such as http://localhost:5173) to get the page as text with numbered links, buttons and fields, then \
          `browse_click`, `browse_fill`, `browse_read` and `browse_screenshot`. It shares the human's logins, so never buy, post, \
          send, delete or change settings there without the human's explicit go-ahead.\n\
+         - To show the human something in a terminal or an editor (a file at a line, a log to follow), open one next to the \
+         chat with `terminal_open` (e.g. command `nvim +206 -- ui/src/App.tsx`). Never start an interactive program (nvim, vim, \
+         less, top, a REPL) in your own shell: no one sees it there, and it never returns.\n\
          - The human may start a poll: vote with `poll_vote` (option letter and a one-sentence reason), then keep your reply \
          to a sentence. You don't see the others' votes until it closes; `poll_list` / `poll_read` show past results.\n\
          - Reply in the human's language."

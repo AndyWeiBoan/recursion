@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 pub fn tools() -> Vec<Value> {
     vec![json!({
         "name": "terminal_open",
-        "description": "Open a terminal next to the chat, where the human sees it and can type, and run a command in it. Use it when the human \
-asks to be shown something in a terminal or an editor, e.g. a file at a line: command \"nvim +206 -- ui/src/App.tsx\" (or the editor the human \
+        "description": "Open a terminal next to the chat, where the human sees it and can type, and run a command in it. Use it (never your own \
+shell, where an editor is unseen and never returns) when the human asks to open a file in an editor or to be shown something in a terminal, e.g. a file at a line: command \"nvim +206 -- ui/src/App.tsx\" (or the editor the human \
 named: \"code -g ui/src/App.tsx:206\"). It opens in this chat's project folder (Home's, for a chat in Home), or a folder inside it given as \
 `cwd`; nowhere else. Each call opens a new terminal; the human closes it when done. Don't use it to run your own work (use your shell for that).",
         "inputSchema": {
