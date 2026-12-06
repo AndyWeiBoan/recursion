@@ -306,6 +306,22 @@ fn mid() -> String {
     crate::model::new_id()
 }
 
+/// What of a selection goes with a message: all of it when short; else its first lines and its
+/// last, the count of those left out between.
+pub fn excerpt(text: &str) -> String {
+    const HEAD: usize = 6;
+    const TAIL: usize = 2;
+    let lines: Vec<&str> = text.lines().collect();
+    let cut = |l: &&str| l.chars().take(200).collect::<String>();
+    if lines.len() <= HEAD + TAIL {
+        return lines.iter().map(cut).collect::<Vec<_>>().join("\n");
+    }
+    let mut out: Vec<String> = lines[..HEAD].iter().map(cut).collect();
+    out.push(format!("… ({} lines left out)", lines.len() - HEAD - TAIL));
+    out.extend(lines[lines.len() - TAIL..].iter().map(cut));
+    out.join("\n")
+}
+
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
     Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, sel: None, usage: None, run: None, body }
 }
@@ -1485,9 +1501,10 @@ impl Hub {
         // Only a Skill one of its agents has.
         m.skill = skill.filter(|s| members.iter().any(|x| self.member_skills(panel, &x.id).contains(s)));
         m.via = via;
-        // A selection, kept to what an agent can take in.
+        // A selection: where it is, and an excerpt (its first lines and last); the agents read
+        // the file for the rest.
         m.sel = sel.map(|mut c| {
-            c.text = c.text.chars().take(40_000).collect();
+            c.text = excerpt(&c.text);
             c
         });
         // The part of it selected, if one was: what exactly is being answered.
@@ -2030,8 +2047,8 @@ impl Hub {
                         if let Some(c) = &x.sel {
                             let fence = if c.text.contains("```") { "~~~~" } else { "```" };
                             files.push_str(&format!(
-                                "\n(selected in the human's editor: {}:{}–{}{})\n{fence}{}\n{}\n{fence}",
-                                c.file, c.from, c.to, if c.func.is_empty() { String::new() } else { format!(", in {}", c.func) }, c.ft, c.text
+                                "\n(the human selected lines {}–{} of {}{} in their editor; an excerpt below, read the file for the whole)\n{fence}{}\n{}\n{fence}",
+                                c.from, c.to, c.file, if c.func.is_empty() { String::new() } else { format!(", in {}", c.func) }, c.ft, c.text
                             ));
                         }
                         if let Some(s) = x.skill.as_ref().filter(|s| skills.contains(s)) {

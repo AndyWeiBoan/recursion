@@ -184,6 +184,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_long_selection_goes_as_an_excerpt() {
+        let long: String = (1..=654).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let e = crate::agents::excerpt(&long);
+        assert_eq!(e.lines().count(), 9);
+        assert!(e.starts_with("line 1\n") && e.contains("… (646 lines left out)") && e.ends_with("line 654"));
+        assert_eq!(crate::agents::excerpt("a\nb"), "a\nb");
+    }
+
+    #[test]
     fn a_function_is_found_above_a_line() {
         let f = std::env::temp_dir().join(format!("recursiond-nvimsel-{}.rs", std::process::id()));
         std::fs::write(&f, "use x;\n\npub async fn pump(a: u8) {\n    let b = 1;\n    b\n}\n").unwrap();
