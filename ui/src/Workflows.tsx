@@ -126,17 +126,21 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
   const [place, setPlace] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState("");
-  // The workflow arrived after the editor opened (asked for just now).
-  const [loaded, setLoaded] = useState(!id || !!w);
+  // What it was opened on: the workflow may arrive after the editor opened, or the list it came
+  // from was behind (saved elsewhere since). A newer one is taken in unless it was written on.
+  const stamp = (x?: Workflow) => (x ? `${x.version}/${x.draft?.at ?? 0}/${x.updated}` : "");
+  const was = useRef({ stamp: stamp(w), json: JSON.stringify({ name: source.name, note: source.note, steps: source.steps }) });
   useEffect(() => {
-    if (loaded || !w) return;
+    if (!w || stamp(w) === was.current.stamp) return;
     const s = w.draft ?? w;
+    const edited = was.current.stamp !== "" && JSON.stringify({ name, note, steps }) !== was.current.json;
+    was.current = { stamp: stamp(w), json: edited ? was.current.json : JSON.stringify({ name: s.name, note: s.note, steps: s.steps }) };
+    if (edited) return;
     setName(s.name);
     setNote(s.note);
     setSteps(JSON.parse(JSON.stringify(s.steps)));
     setTimeout_(w.timeout_m ?? 0);
-    setLoaded(true);
-  }, [w, loaded]);
+  }, [w]);
   useEffect(() => {
     if (inline) return;
     const onKey = (k: KeyboardEvent) => k.key === "Escape" && onClose();
@@ -149,7 +153,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
   const roles = given ?? projectRoles;
   const set = (si: number, ti: number, patch: Partial<Spec>) => setSteps((s) => s.map((st, a) => (a !== si ? st : st.map((t, b) => (b !== ti ? t : { ...t, ...patch })))));
   // Written on since it opened: leaving for a role's settings asks first.
-  const dirty = name !== source.name || note !== source.note || JSON.stringify(steps) !== JSON.stringify(source.steps);
+  const dirty = JSON.stringify({ name, note, steps }) !== was.current.json;
   const filled = steps.map((s) => s.filter((t) => t.text.trim())).filter((s) => s.length);
   const cmds = filled.flat().flatMap((t) => [...(t.checks ?? []).filter((c): c is Extract<Check, { kind: "cmd" }> => c.kind === "cmd").map((c) => c.cmd), ...(t.script?.kind === "cmd" ? [t.script.cmd] : [])]);
   const save = () => {
