@@ -2280,5 +2280,10 @@
   "changes.gone": "These changes are no longer kept",
   "diff.toolOpen": "View change",
   "diff.toolHint": "See this file's change and the code around it in a floating window",
-  "diff.notYet": "The change shows once this turn ends"
+  "diff.notYet": "The change shows once this turn ends",
+  "diff.vsGit": "vs git",
+  "diff.vsTurn": "This turn",
+  "diff.baseHint": "vs git: against the last commit (VS Code's working tree); this turn: only what the agent changed in it",
+  "diff.fold": "Changes only",
+  "diff.foldHint": "Fold what didn't change, a few lines kept around each change"
 }

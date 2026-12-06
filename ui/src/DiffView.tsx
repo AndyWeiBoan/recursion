@@ -35,6 +35,12 @@ export function openDiff(panel: string, id: string, file?: string) {
   if (!sides.has(id)) send({ t: "changes_read", panel, id });
   changed();
 }
+/** Files as git's last commit has them and as they are now, by `panel/path`. */
+const gitSides = new Map<string, Side>();
+export function onGitDiff(m: { panel: string; path: string; before: string; after: string }) {
+  gitSides.set(`${m.panel}/${m.path}`, { path: m.path, before: m.before, after: m.after });
+  changed();
+}
 /** The daemon's answer: a card's two sides. */
 export function onChanges(m: { id: string; files: Side[] }) {
   sides.set(m.id, m.files);
@@ -75,22 +81,30 @@ const highlight = HighlightStyle.define([
   { tag: [tags.typeName, tags.className], color: "var(--warn)" },
 ]);
 
-function Merge({ side, unified }: { side: Side; unified: boolean }) {
+function Merge({ side, unified, fold }: { side: Side; unified: boolean; fold: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const base: Extension[] = [lineNumbers(), lang(side.path), look, syntaxHighlighting(highlight), syntaxHighlighting(defaultHighlightStyle, { fallback: true }), EditorView.editable.of(false), EditorState.readOnly.of(true)];
     // A few lines around each change; what is the same between is folded, to open on a click.
-    const collapse = { margin: 4, minSize: 6 };
+    // The whole file, as VS Code shows it; folded to the changes and a few lines around them if asked.
+    const collapse = fold ? { margin: 4, minSize: 6 } : undefined;
     let destroy: () => void;
+    // Opened at the first change, in the middle of the view.
+    const first = (v: EditorView, at: number | undefined) => at !== undefined && requestAnimationFrame(() => v.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) }));
     if (unified) {
       const v = new EditorView({ parent: host.current!, state: EditorState.create({ doc: side.after, extensions: [...base, unifiedMergeView({ original: side.before, mergeControls: false, collapseUnchanged: collapse })] }) });
+      const a = side.after.split("\n"), b = side.before.split("\n");
+      let i = 0;
+      while (i < a.length && i < b.length && a[i] === b[i]) i++;
+      first(v, i < a.length ? v.state.doc.line(Math.min(i + 1, v.state.doc.lines)).from : undefined);
       destroy = () => v.destroy();
     } else {
       const v = new MergeView({ parent: host.current!, a: { doc: side.before, extensions: base }, b: { doc: side.after, extensions: base }, collapseUnchanged: collapse, gutter: true, highlightChanges: true });
+      first(v.b, v.chunks[0]?.fromB);
       destroy = () => v.destroy();
     }
     return () => destroy();
-  }, [side, unified]);
+  }, [side, unified, fold]);
   return <div className="diff-cm" ref={host} />;
 }
 
@@ -99,6 +113,9 @@ export function DiffView() {
   const o = useStore(() => open);
   const files = useStore(() => (open ? sides.get(open.id) : undefined));
   const [unified, setUnified] = useState(() => localStorage.getItem("recursion.diffUnified") === "1");
+  // Against git's last commit (VS Code's working tree), or only what the turn changed.
+  const [base, setBase] = useState<"git" | "turn">("git");
+  const [fold, setFold] = useState(false);
   const close = () => ((open = null), changed());
   useEffect(() => {
     if (!o) return;
@@ -107,6 +124,11 @@ export function DiffView() {
     return () => removeEventListener("keydown", key);
   }, [o]);
   const cur = useMemo(() => files?.find((f) => f.path === o?.file) ?? files?.[0], [files, o?.file]);
+  const gitSide = useStore(() => (open && cur ? gitSides.get(`${open.panel}/${cur.path}`) : undefined));
+  useEffect(() => {
+    if (o && cur && base === "git") send({ t: "git_diff_read", panel: o.panel, path: cur.path });
+  }, [o?.panel, cur?.path, base]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = base === "git" ? gitSide : cur;
   // A window floating over the app, moved by its title bar and sized by its corner: the chat
   // stays usable under it.
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
@@ -134,6 +156,17 @@ export function DiffView() {
           <b>{t("diff.title")}</b>
           {cur && <code className="dim">{cur.path}</code>}
           <span className="diff-sp" />
+          <span className="dash-seg" title={t("diff.baseHint")}>
+            <button className={base === "git" ? "on" : ""} onClick={() => setBase("git")}>
+              {t("diff.vsGit")}
+            </button>
+            <button className={base === "turn" ? "on" : ""} onClick={() => setBase("turn")}>
+              {t("diff.vsTurn")}
+            </button>
+          </span>
+          <button className={`diff-btn${fold ? " on" : ""}`} onClick={() => setFold(!fold)} title={t("diff.foldHint")}>
+            {t("diff.fold")}
+          </button>
           <span className="dash-seg">
             <button className={!unified ? "on" : ""} onClick={() => unified && flip()}>
               {t("diff.split")}
@@ -167,7 +200,7 @@ export function DiffView() {
               ))}
             </nav>
           )}
-          <div className="diff-main">{!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? <Merge key={`${cur.path}/${unified}`} side={cur} unified={unified} /> : null}</div>
+          <div className="diff-main">{!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}</div>
         </div>
     </div>,
     document.body,
