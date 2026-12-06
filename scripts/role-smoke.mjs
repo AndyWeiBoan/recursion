@@ -98,6 +98,27 @@ const ruleOk = await until((m) => m.t === "rule_tried" && m.code === 'len("abc")
 send({ t: "rule_try", panel, code: "len(" });
 const ruleBad = await until((m) => m.t === "rule_tried" && m.code === "len(");
 check(ruleOk?.ok === true && ruleBad?.ok === false && /parse/.test(ruleBad.out), "a Starlark rule runs apart, and a broken one says so");
+// Script steps: Recursion runs them, nobody is woken. What one prints is a run variable the next
+// uses; printing nothing ends the run there, done, the rest skipped (a step for an agent too).
+send({ t: "workflow_save", panel, scope: "project", name: "scripts", note: "", steps: [[{ text: "find", script: { kind: "cmd", cmd: "echo 12" }, var: "issue" }], [{ text: "fix #{issue}", script: { kind: "cmd", cmd: "echo fixing {issue} $RUN_ISSUE" } }]] });
+const swf = await until((m) => m.t === "workflow_saved" && m.id !== wf.id);
+send({ t: "workflow_run", panel, id: swf.id });
+const srun = (await until((m) => m.t === "workflow_started" && m.plan !== run))?.plan;
+const sdone = await until((m) => m.t === "ws_todos" && m.lists.some((l) => l.id === srun && !l.auto && l.items.every((t) => t.state === "done")), 10000);
+const sl = sdone?.lists.find((l) => l.id === srun);
+check(sl?.vars?.issue === "12" && /fixing 12 12/.test(sl.items[1].result ?? ""), "a script's output is the next step's {variable}");
+send({ t: "workflow_save", panel, scope: "project", name: "nothing to do", note: "", steps: [[{ text: "find", script: { kind: "cmd", cmd: "true" }, branches: [{ when: { kind: "empty" }, to: { kind: "done" } }] }], [{ text: "fix it" }]] });
+const ewf = await until((m) => m.t === "workflow_saved" && m.id !== wf.id && m.id !== swf.id);
+send({ t: "workflow_run", panel, id: ewf.id });
+const erun = (await until((m) => m.t === "workflow_started" && m.plan !== run && m.plan !== srun))?.plan;
+const edone = await until((m) => m.t === "ws_todos" && m.lists.some((l) => l.id === erun && l.ended), 10000);
+const el = edone?.lists.find((l) => l.id === erun);
+check(el?.ended?.ok === true && !!el.items[1].skipped, "printing nothing ends the run, done, the rest skipped");
+check(!msgs.some((m) => m.t === "ws_msg" && m.msg.kind === "run" && m.msg.woke), "no agent was woken for scripts");
+// A Starlark script step tried before saving: what it comes to is what it prints.
+send({ t: "rule_try", panel, code: '"bug #" + str(1 + 1)', script: true });
+const star = await until((m) => m.t === "rule_tried" && m.code === '"bug #" + str(1 + 1)');
+check(star?.ok === true && star.out === "bug #2", "a Starlark script can be tried first");
 send({ t: "role_delete", panel, id: saved.id });
 await sleep(400);
 check(!existsSync(join(home, "roles", `${saved.id}.json`)), "a role can be deleted");

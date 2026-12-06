@@ -13,11 +13,11 @@
 //! pass it or send it back; the human can give a task to someone else. Every wake and skip is a
 //! line in the chat (`Body::Run`).
 
-use super::plans::{event, labels, open_step, steps, stopper, through};
+use super::plans::{end_run, event, go, labels, open_step, steps, stopper, through, went_line, Went};
 use super::{msg, Hub};
 use crate::i18n::tr;
 use super::plans::NewTask;
-use crate::workflows::Check;
+use crate::workflows::{fill_vars, Check, Cond, Script};
 use crate::workspace::{now_ms, Assign, Auto, Body, CardRef, Member, MemberStatus, Plan, PlanFrom, PlanKind, Rel, TaskState};
 use std::sync::Arc;
 
@@ -113,15 +113,18 @@ impl Hub {
             let health = |m: &Member| self.health(m);
             let roles = crate::roles::list(&cwd);
             // Told only when something changed: telling triggers another look (`kick`).
-            let Some((wakes, lines, changed)) = self.with_ws(panel, |ws| {
+            let Some((wakes, lines, scripts, changed)) = self.with_ws(panel, |ws| {
                 let l = ws.todo_lists.iter_mut().find(|l| l.id == plan)?;
                 let before = serde_json::to_string(&l.auto).ok();
-                let (wakes, lines) = hand_out(l, &members, &roles, &mut busy, &health);
-                let changed = !wakes.is_empty() || serde_json::to_string(&l.auto).ok() != before;
-                Some((wakes, lines, changed))
+                let (wakes, lines, scripts) = hand_out(l, &members, &roles, &mut busy, &health);
+                let changed = !wakes.is_empty() || !scripts.is_empty() || serde_json::to_string(&l.auto).ok() != before;
+                Some((wakes, lines, scripts, changed))
             }) else { continue };
             if changed {
                 self.emit_todos(panel);
+            }
+            for item in scripts {
+                self.start_script(panel, &plan, &item, &cwd);
             }
             if let Some((from, run)) = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == plan && l.auto.is_none()).and_then(|l| l.from.clone().map(|f| (f, l.name.clone())))) {
                 self.card_done(panel, &from, &run);
@@ -607,15 +610,152 @@ impl Hub {
                     allow_check(&cwd, cmd)?;
                 }
             }
+            if let Some(Script::Cmd { cmd }) = &t.script {
+                allow_check(&cwd, cmd)?;
+            }
             if t.state == TaskState::Waiting && t.log.last().is_some_and(|e| e.what == "allow") {
-                t.state = TaskState::Doing;
                 t.wait.clear();
-                event(t, "you", "check", None);
+                // A script is run again from the start; a check goes on being checked.
+                if t.script.is_some() {
+                    t.state = TaskState::Todo;
+                    event(t, "you", "allowed", None);
+                } else {
+                    t.state = TaskState::Doing;
+                    event(t, "you", "check", None);
+                }
             }
             Ok(())
         })?;
         self.kick(panel);
         Ok(())
+    }
+
+    /// Runs a script step of a running plan (taken by `hand_out`): its command (allowed by the human
+    /// when they saved the workflow, or in this project) or its Starlark, the run's variables put in.
+    fn start_script(self: &Arc<Self>, panel: &str, list: &str, item: &str, cwd: &str) {
+        let job = self.with_ws(panel, |ws| {
+            let l = ws.todo_lists.iter_mut().find(|l| l.id == list)?;
+            let i = l.items.iter().position(|t| t.id == item)?;
+            let wf = l.from.as_ref().map(|f| format!("wf:{}", f.workflow));
+            let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
+            // What the step before came to: a Starlark script's `result`.
+            let st = steps(&l.items);
+            let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
+            let before = at.checked_sub(1).map(|p| st[p].iter().map(|&j| l.items[j].result.clone()).filter(|r| !r.is_empty()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+            let vars = l.vars.clone();
+            let t = &mut l.items[i];
+            let minutes = t.timeout_m.filter(|m| *m > 0).unwrap_or(SCRIPT_MINUTES);
+            let script = t.script.clone()?;
+            if let Script::Cmd { cmd } = &script {
+                if !checks_allowed(cwd, cmd) && !wf.as_ref().is_some_and(|w| checks_allowed(w, cmd)) {
+                    t.state = TaskState::Waiting;
+                    t.wait = tr!("auto.wait.allow", cmd = cmd);
+                    event(t, "auto", "allow", None);
+                    return Some(None);
+                }
+            }
+            Some(Some((script, dir, before, vars, minutes)))
+        });
+        let Some(Some((script, dir, before, vars, minutes))) = job else {
+            self.emit_todos(panel);
+            return;
+        };
+        let (hub, panel, list, item, cwd) = (self.clone(), panel.to_string(), list.to_string(), item.to_string(), cwd.to_string());
+        tokio::spawn(async move {
+            let ran = run_script(&cwd, &dir, &script, &vars, &before, minutes).await;
+            hub.scripted(&panel, &list, &item, ran, &cwd);
+        });
+    }
+
+    /// How a script step went: what it printed is its result (and its variable), then the run goes
+    /// by the first branch that holds; else on, or, failed, the human decides.
+    fn scripted(self: &Arc<Self>, panel: &str, list: &str, item: &str, ran: Ran, cwd: &str) {
+        let r = self.with_list(panel, list, |l| {
+            let Some(i) = l.items.iter().position(|t| t.id == item && t.state == TaskState::Doing) else { return Ok(None) };
+            let lb = labels(&l.items);
+            let (name, id) = (l.name.clone(), l.id.clone());
+            let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
+            // Its outputs must be there, as an agent's are.
+            let ran = match ran {
+                Ran::Ok(out) => match l.items[i].outputs.iter().find(|o| !std::path::Path::new(cwd).join(out_path(&dir, o)).exists()) {
+                    Some(o) => Ran::Failed(format!("`{o}` isn't there."), out),
+                    None => Ran::Ok(out),
+                },
+                r => r,
+            };
+            let (out, failed) = match &ran {
+                Ran::Ok(o) | Ran::End(_, o) => (o.trim().to_string(), None),
+                Ran::Failed(w, o) | Ran::Broken(w, o) => (o.trim().to_string(), Some(w.clone())),
+            };
+            // What it printed last, as JSON, may set variables (or end the run: `{"end": "why"}`).
+            let said: Option<serde_json::Value> = out.lines().last().filter(|x| x.trim_start().starts_with('{')).and_then(|x| serde_json::from_str(x).ok());
+            if failed.is_none() {
+                if let Some(vs) = said.as_ref().and_then(|v| v["vars"].as_object()) {
+                    for (k, v) in vs {
+                        l.vars.insert(k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
+                    }
+                }
+                let var = l.items[i].var.clone();
+                if !var.is_empty() {
+                    let printed = if said.is_some() { out.lines().take(out.lines().count().saturating_sub(1)).collect::<Vec<_>>().join("\n") } else { out.clone() };
+                    l.vars.insert(var, printed.trim().to_string());
+                }
+            }
+            let task = format!("{}「{}」", lb[i], fill_vars(&l.items[i].text, &l.vars));
+            let t = &mut l.items[i];
+            t.worker = None;
+            t.result = clip(&out);
+            let end = match &ran {
+                Ran::End(why, _) => Some(why.clone()),
+                Ran::Ok(_) => said.as_ref().and_then(|v| v["end"].as_str()).map(str::to_string),
+                _ => None,
+            };
+            if let Some(why) = failed {
+                t.error = why.clone();
+                if let (false, Some(k)) = (matches!(ran, Ran::Broken(..)), t.branches.iter().position(|b| b.when == Cond::Failed)) {
+                    t.state = TaskState::Failed;
+                    t.ignored = Some(crate::workspace::Ignored { by: "auto".into(), why: tr!("auto.failBranch") });
+                    event(t, "auto", "fail", None);
+                    let went = go(l, i, k, &why);
+                    return Ok(Some((id, task.clone(), went_line(&name, &task, &went))));
+                }
+                // The script itself is wrong (not found, bad syntax): the human fixes the workflow.
+                let broken = matches!(ran, Ran::Broken(..));
+                t.state = TaskState::Waiting;
+                t.wait = tr!(if broken { "auto.wait.badScript" } else { "auto.wait.script" });
+                event(t, "auto", "script_failed", None);
+                return Ok(Some((id, task.clone(), tr!(if broken { "auto.badScript" } else { "auto.scriptFailed" }, plan = name, task = task))));
+            }
+            t.error.clear();
+            t.state = TaskState::Done;
+            t.done_by = Some("auto".into());
+            event(t, "auto", "done", None);
+            if let Some(why) = end {
+                end_run(l, i, true, &why);
+                return Ok(Some((id, task.clone(), went_line(&name, &task, &Went::Ended(true)))));
+            }
+            let hit = l.items[i].branches.iter().position(|b| match &b.when {
+                Cond::Empty => out.is_empty(),
+                Cond::Contains { text } => !text.is_empty() && out.contains(text.as_str()),
+                _ => false,
+            });
+            if let Some(k) = hit {
+                let went = go(l, i, k, &out);
+                return Ok(Some((id, task.clone(), went_line(&name, &task, &went))));
+            }
+            let t = &mut l.items[i];
+            if t.gate {
+                t.state = TaskState::Waiting;
+                t.wait = tr!("auto.wait.gate");
+                event(t, "auto", "gate", None);
+                return Ok(Some((id, task.clone(), tr!("auto.gate", plan = name, task = task))));
+            }
+            Ok(Some((id, task.clone(), tr!("auto.scriptDone", plan = name, task = task))))
+        });
+        if let Ok(Some((plan, task, line))) = r {
+            self.run_line(panel, &plan, Some(task), line);
+        }
+        self.kick(panel);
     }
 
     /// Whether a run of this workflow is still going in this chat.
@@ -652,7 +792,7 @@ impl Hub {
 
     /// Runs a workflow in this chat (for a card, a task of another plan, if given): a plan of its
     /// tasks, running by itself at once. Returns the plan's id.
-    pub fn workflow_run(&self, panel: &str, w: &crate::workflows::Workflow, card: Option<CardRef>, how: &str) -> Result<String, String> {
+    pub fn workflow_run(&self, panel: &str, w: &crate::workflows::Workflow, card: Option<CardRef>, how: &str, vars: std::collections::BTreeMap<String, String>) -> Result<String, String> {
         if w.version == 0 {
             return Err(tr!("wf.err.draftOnly"));
         }
@@ -680,7 +820,7 @@ impl Hub {
                     .map(|t| {
                         let mut checks = t.checks.clone();
                         checks.extend(t.outputs.iter().map(|o| Check::File { path: out_path(&dir, o) }));
-                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.clone(), back_to: t.back_to, back_max: t.back_max, detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
+                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.clone(), script: t.script.clone(), var: t.var.clone(), branches: t.branches.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
                     })
                     .collect()
             })
@@ -688,6 +828,7 @@ impl Hub {
         self.todo_add(panel, &plan.id, "you", steps)?;
         self.with_list(panel, &plan.id, |l| {
             l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string(), dir: dir.clone() });
+            l.vars = vars.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, _)| !k.is_empty()).collect();
             Ok(())
         })?;
         self.plan_auto(panel, &plan.id, true)?;
@@ -803,6 +944,17 @@ async fn check_all(cwd: &str, dir: &str, result: &str, checks: &[Check]) -> Opti
 /// the daemon, the starlark crate would change how it reads JSON). Ok(None): it holds; Ok(Some):
 /// why not; Err: the rule itself is wrong, or the program can't be run.
 pub async fn run_rule(cwd: &str, dir: &str, result: &str, code: &str) -> Result<Option<String>, String> {
+    let v = rules_call(serde_json::json!({ "code": code, "cwd": cwd, "dir": dir, "result": result })).await?;
+    let why = v["why"].as_str().unwrap_or("").to_string();
+    match v["outcome"].as_str() {
+        Some("pass") => Ok(None),
+        Some("fail") => Ok(Some(why)),
+        _ => Err(why),
+    }
+}
+
+/// One call of tools/recursion-rules: what to run on its stdin, what it said back.
+async fn rules_call(input: serde_json::Value) -> Result<serde_json::Value, String> {
     use tokio::io::AsyncWriteExt;
     let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("recursion-rules"))).filter(|p| p.exists());
     let bin = beside.unwrap_or_else(|| std::path::PathBuf::from("recursion-rules"));
@@ -813,7 +965,7 @@ pub async fn run_rule(cwd: &str, dir: &str, result: &str, code: &str) -> Result<
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("recursion-rules didn't start ({e})"))?;
-    let input = serde_json::json!({ "code": code, "cwd": cwd, "dir": dir, "result": result }).to_string();
+    let input = input.to_string();
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(input.as_bytes()).await;
     }
@@ -822,12 +974,103 @@ pub async fn run_rule(cwd: &str, dir: &str, result: &str, code: &str) -> Result<
         Ok(Err(e)) => return Err(format!("recursion-rules: {e}")),
         Err(_) => return Err("it took longer than 10 s".into()),
     };
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "recursion-rules said nothing readable".to_string())?;
-    let why = v["why"].as_str().unwrap_or("").to_string();
-    match v["outcome"].as_str() {
-        Some("pass") => Ok(None),
-        Some("fail") => Ok(Some(why)),
-        _ => Err(why),
+    serde_json::from_slice(&out.stdout).map_err(|_| "recursion-rules said nothing readable".to_string())
+}
+
+/// How long a script step may run when its step doesn't say (minutes): then it is stopped, failed.
+const SCRIPT_MINUTES: u32 = 10;
+
+/// How a script step went: what it printed; the run's end it asked for (exit status 78, or
+/// Starlark's `end("why")`: why, what it printed); a failure (why, what it printed); or the script
+/// itself is wrong (not found, bad syntax).
+#[derive(Debug, PartialEq)]
+enum Ran {
+    Ok(String),
+    End(String, String),
+    Failed(String, String),
+    Broken(String, String),
+}
+
+/// What a step keeps of what a script printed: its end, past 4000 characters.
+fn clip(s: &str) -> String {
+    let n = s.chars().count();
+    if n <= 4000 {
+        return s.to_string();
+    }
+    format!("…{}", s.chars().skip(n - 4000).collect::<String>())
+}
+
+/// Runs a script step: a command in the project's folder (the run's variables put in its words, and
+/// in its environment as RUN_<NAME>; RUN_DIR its run's folder), or Starlark (tools/recursion-rules).
+async fn run_script(cwd: &str, dir: &str, script: &Script, vars: &std::collections::BTreeMap<String, String>, before: &str, minutes: u32) -> Ran {
+    let cmd = match script {
+        Script::Star { code } => {
+            return match rules_call(serde_json::json!({ "mode": "script", "code": fill_vars(code, vars), "cwd": cwd, "dir": dir, "result": before, "vars": vars })).await {
+                Err(why) => Ran::Broken(why, String::new()),
+                Ok(v) => {
+                    let (why, out) = (v["why"].as_str().unwrap_or("").to_string(), v["output"].as_str().unwrap_or("").to_string());
+                    match v["outcome"].as_str() {
+                        Some("pass") => Ran::Ok(out),
+                        Some("end") => Ran::End(why, out),
+                        Some("fail") => Ran::Failed(why, out),
+                        _ => Ran::Broken(why, out),
+                    }
+                }
+            };
+        }
+        Script::Cmd { cmd } => fill_vars(cmd, vars),
+    };
+    let mut c = tokio::process::Command::new("sh");
+    c.arg("-c").arg(&cmd).current_dir(cwd).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    for (k, v) in vars {
+        c.env(format!("RUN_{}", k.to_uppercase()), v);
+    }
+    if !dir.is_empty() {
+        c.env("RUN_DIR", dir);
+    }
+    #[cfg(unix)]
+    c.process_group(0);
+    let child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => return Ran::Broken(format!("`{cmd}` didn't start: {e}"), String::new()),
+    };
+    let pid = child.id();
+    match tokio::time::timeout(std::time::Duration::from_secs(minutes as u64 * 60), child.wait_with_output()).await {
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some(pid) = pid {
+                let _ = std::process::Command::new("kill").arg("-KILL").arg(format!("-{pid}")).status();
+            }
+            Ran::Failed(format!("`{cmd}` took longer than {minutes} min: stopped."), String::new())
+        }
+        Ok(Err(e)) => Ran::Broken(format!("`{cmd}` didn't start: {e}"), String::new()),
+        Ok(Ok(out)) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            if out.status.success() {
+                return Ran::Ok(stdout);
+            }
+            let err = String::from_utf8_lossy(&out.stderr);
+            let tail: Vec<&str> = err.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
+            let why = format!("`{cmd}` failed ({}){}", out.status, if tail.is_empty() { String::new() } else { format!(":\n{}", tail.join("\n")) });
+            match out.status.code() {
+                // The run ends here, done: the last line it printed says why.
+                Some(78) => Ran::End(stdout.trim().lines().last().unwrap_or("").to_string(), stdout),
+                Some(126) | Some(127) => Ran::Broken(why, stdout),
+                _ if why.to_lowercase().contains("syntax error") => Ran::Broken(why, stdout),
+                _ => Ran::Failed(why, stdout),
+            }
+        }
+    }
+}
+
+/// The human tries a Starlark script step before saving: on the workflow's latest run (its folder,
+/// its last result), whether it went, and what it printed (or why not).
+pub async fn try_star_script(cwd: &str, dir: &str, result: &str, code: &str) -> (bool, String) {
+    match run_script(cwd, dir, &Script::Star { code: code.to_string() }, &Default::default(), result, 1).await {
+        Ran::Ok(out) => (true, out),
+        Ran::End(why, _) => (true, format!("end: {why}")),
+        Ran::Failed(why, _) => (false, why),
+        Ran::Broken(why, _) => (false, format!("✗ {why}")),
     }
 }
 
@@ -888,9 +1131,9 @@ fn done_count(l: &Plan) -> usize {
 }
 
 /// Who gets which task of a running plan now (taking those tasks for them), and the lines to show.
-fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64)) -> (Vec<Wake>, Vec<(Option<String>, String)>) {
-    let (mut wakes, mut lines) = (vec![], vec![]);
-    let Some(mut auto) = l.auto.clone() else { return (wakes, lines) };
+fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64)) -> (Vec<Wake>, Vec<(Option<String>, String)>, Vec<String>) {
+    let (mut wakes, mut lines, mut scripts) = (vec![], vec![], vec![]);
+    let Some(mut auto) = l.auto.clone() else { return (wakes, lines, scripts) };
     let say = |auto: &mut Auto, lines: &mut Vec<(Option<String>, String)>, task: Option<String>, why: String| {
         // Said once: the same reason again (every half minute) stays quiet.
         if auto.why != why {
@@ -905,14 +1148,17 @@ fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy
     let lb = labels(&l.items);
     let st = steps(&l.items);
     if l.items.iter().all(|t| through(t) || t.archived) {
-        lines.push((None, tr!("auto.done", plan = l.name)));
+        // Ended by a branch: the line about it was said then.
+        if l.ended.is_none() {
+            lines.push((None, tr!("auto.done", plan = l.name)));
+        }
         l.auto = None;
-        return (wakes, lines);
+        return (wakes, lines, scripts);
     }
     if let Some(f) = stopper(&l.items) {
         say(&mut auto, &mut lines, Some(lb[f].clone()), tr!("auto.stopped", plan = l.name, task = format!("{}「{}」", lb[f], l.items[f].text)));
         l.auto = Some(auto);
-        return (wakes, lines);
+        return (wakes, lines, scripts);
     }
     let open = open_step(&l.items, &st);
     // What may start: the open step's tasks, and earlier ones nobody waits for that never started.
@@ -923,10 +1169,19 @@ fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy
         auto.paused = true;
         say(&mut auto, &mut lines, None, tr!("auto.stalled", plan = l.name, n = IDLE_WAKES));
         l.auto = Some(auto);
-        return (wakes, lines);
+        return (wakes, lines, scripts);
     }
     for i in ready {
-        let task = format!("{}「{}」", lb[i], l.items[i].text);
+        // A script step: Recursion runs it (dispatch), nobody is woken.
+        if l.items[i].script.is_some() {
+            let t = &mut l.items[i];
+            t.state = TaskState::Doing;
+            t.attempts += 1;
+            event(t, "auto", "script", None);
+            scripts.push(t.id.clone());
+            continue;
+        }
+        let task = format!("{}「{}」", lb[i], fill_vars(&l.items[i].text, &l.vars));
         // Who did the step before: every one of its tasks' members.
         let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
         let before: Vec<String> = at.checked_sub(1).map(|p| st[p].iter().filter_map(|&j| l.items[j].done_by.clone().or(l.items[j].worker.clone())).filter(|w| w != "you").collect()).unwrap_or_default();
@@ -1006,7 +1261,7 @@ fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy
         auto.idle_wakes += 1;
     }
     l.auto = Some(auto);
-    (wakes, lines)
+    (wakes, lines, scripts)
 }
 
 /// What a woken member is told: the task (taken for it), its card, what came of the step before.
@@ -1014,20 +1269,40 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
     let t = &l.items[i];
     let mut out = format!(
         "Plan #{} \"{}\" runs by itself, and Recursion took task {} \"{}\" for you: it is yours now (in the task tools: plan \"#{}\", task \"{}\").",
-        l.num, l.name, lb[i], t.text, l.num, lb[i]
+        l.num, l.name, lb[i], fill_vars(&t.text, &l.vars), l.num, lb[i]
     );
     if let Some(r) = role {
         out.push_str(&format!("\n{}", crate::roles::brief(r)));
     }
     for (name, v) in [("Goal", &t.goal), ("How", &t.note), ("References", &t.refs)] {
         if !v.trim().is_empty() {
-            out.push_str(&format!("\n{name}:\n{}", v.trim()));
+            out.push_str(&format!("\n{name}:\n{}", fill_vars(v.trim(), &l.vars)));
         }
+    }
+    if !l.vars.is_empty() {
+        out.push_str(&format!("\nThis run's variables: {}", l.vars.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join(", ")));
     }
     // A step that may send the run back: how, and how many times are left.
     if let Some(to) = t.back_to {
         let max = t.back_max.unwrap_or(crate::workflows::BACK_MAX);
         out.push_str(&format!("\nIf what came before isn't good enough, task_done with back: true and say why in result: steps {}–{} are done again, told why ({} of {max} times used).", to + 1, st.iter().position(|s| s.contains(&i)).unwrap_or(0) + 1, t.backs));
+    }
+    // The outcomes it may finish with, besides finishing as usual: where each takes the run.
+    let outcomes: Vec<String> = t
+        .branches
+        .iter()
+        .enumerate()
+        .filter_map(|(k, b)| match (&b.when, &b.to) {
+            (Cond::Outcome { name }, crate::workflows::Goto::Step { .. }) => Some(format!("\"{name}\" ({}, {} of {} times used)", crate::workflows::branch_words(b).split_once(": ").map(|x| x.1).unwrap_or(""), t.hits.get(k).copied().unwrap_or(0), b.max.unwrap_or(crate::workflows::BACK_MAX))),
+            (Cond::Outcome { name }, _) => Some(format!("\"{name}\" ({})", crate::workflows::branch_words(b).split_once(": ").map(|x| x.1).unwrap_or(""))),
+            _ => None,
+        })
+        .collect();
+    if !outcomes.is_empty() {
+        out.push_str(&format!("\nBesides finishing it as usual, you may finish it with one of these outcomes (task_done with `outcome`, saying why in result): {}. Pick one only when it holds.", outcomes.join("; ")));
+    }
+    if t.branches.iter().any(|b| b.when == Cond::Failed) {
+        out.push_str("\nIf it can't be done, task_fail saying why: this run has a way on for that.");
     }
     // Its run's folder: where what it makes goes; what it is to make there (checked).
     if let Some(dir) = l.from.as_ref().map(|f| f.dir.as_str()).filter(|d| !d.is_empty()) {
@@ -1078,10 +1353,10 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), branches: vec![], hits: vec![], skipped: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
-        Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None }
+        Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None, vars: Default::default(), ended: None }
     }
     fn healthy(_: &Member) -> (Option<String>, f64, f64) {
         (None, 0.1, 0.1)
@@ -1091,7 +1366,7 @@ mod tests {
     fn the_open_step_is_handed_out_to_whoever_is_free() {
         let mut l = plan(vec![task("a", 1, TaskState::Todo), task("b", 1, TaskState::Todo), task("c", 0, TaskState::Todo)]);
         let members = [member("m1"), member("m2")];
-        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         // Step 1's two tasks, one each; step 2 waits.
         assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["m1", "m2"]);
         assert_eq!(l.items[2].state, TaskState::Todo);
@@ -1106,7 +1381,7 @@ mod tests {
         review.rel = Rel::Other;
         let mut l = plan(vec![done, review]);
         let members = [member("m1"), member("m2")];
-        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
 
         let mut done = task("a", 0, TaskState::Done);
@@ -1114,7 +1389,7 @@ mod tests {
         let mut next = task("b", 0, TaskState::Todo);
         next.rel = Rel::Same;
         let mut l = plan(vec![done, next]);
-        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
     }
 
@@ -1123,14 +1398,14 @@ mod tests {
         let mut l = plan(vec![task("a", 0, TaskState::Todo)]);
         let members = [member("m1")];
         let out = |_: &Member| (Some("m1 out of quota".to_string()), 0.9, 0.1);
-        let (wakes, lines) = hand_out(&mut l, &members, &[], &mut vec![], &out);
+        let (wakes, lines, _) = hand_out(&mut l, &members, &[], &mut vec![], &out);
         assert!(wakes.is_empty() && lines.len() == 1 && lines[0].1.contains("m1 out of quota"), "{lines:?}");
-        let (_, lines) = hand_out(&mut l, &members, &[], &mut vec![], &out);
+        let (_, lines, _) = hand_out(&mut l, &members, &[], &mut vec![], &out);
         assert!(lines.is_empty(), "the same reason isn't said twice");
 
         let mut l = plan(vec![task("a", 0, TaskState::Todo)]);
         l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES;
-        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert!(wakes.is_empty() && l.auto.as_ref().unwrap().paused);
     }
 
@@ -1140,9 +1415,9 @@ mod tests {
         t.assign = Assign::Member("m2".into());
         let mut l = plan(vec![t]);
         let members = [member("m1"), member("m2")];
-        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec!["m2".into()], &healthy);
+        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec!["m2".into()], &healthy);
         assert!(wakes.is_empty(), "m2 is busy and the task is m2's");
-        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
     }
 
@@ -1173,7 +1448,7 @@ mod tests {
         let mut l = plan((0..4).map(|k| task(&format!("t{k}"), 1, TaskState::Todo)).collect());
         l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES - 1;
         let members: Vec<Member> = (0..4).map(|k| member(&format!("m{k}"))).collect();
-        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes.len(), 4);
         assert!(!l.auto.as_ref().unwrap().paused);
     }
@@ -1186,7 +1461,7 @@ mod tests {
         b.outputs = vec!["review.md".into()];
         let mut l = plan(vec![a, b]);
         l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into() });
-        let (wakes, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         let told = &wakes[0].brief;
         assert!(told.contains("folder (put files you make for it here): /p/.recursion/runs/p"), "{told}");
         assert!(told.contains("Make these (checked when you say it's done): /p/.recursion/runs/p/review.md"), "{told}");
@@ -1199,14 +1474,14 @@ mod tests {
         let mut t = task("t", 0, TaskState::Todo);
         t.assign = Assign::Role("rv".into());
         let mut l = plan(vec![t.clone()]);
-        let (wakes, lines) = hand_out(&mut l, &[member("m1")], &[reviewer.clone()], &mut vec![], &healthy);
+        let (wakes, lines, _) = hand_out(&mut l, &[member("m1")], &[reviewer.clone()], &mut vec![], &healthy);
         assert!(wakes.is_empty() && lines[0].1.contains("審查"), "nobody holds it: {lines:?}");
         let mut m2 = member("m2");
         m2.roles = vec!["rv".into()];
         let mut m3 = member("m3");
         (m3.roles, m3.kind) = (vec!["rv".into()], crate::workspace::AgentKind::Codex);
         let mut l = plan(vec![t]);
-        let (wakes, _) = hand_out(&mut l, &[member("m1"), m2, m3], &[reviewer], &mut vec![], &healthy);
+        let (wakes, _, _) = hand_out(&mut l, &[member("m1"), m2, m3], &[reviewer], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m3", "a holder, the kind the role prefers first");
         assert!(wakes[0].brief.contains("You do it as 審查") && wakes[0].brief.contains("only find problems"));
     }
@@ -1220,14 +1495,69 @@ mod tests {
         let mut r = task("r", 0, TaskState::Todo);
         r.rel = Rel::Other;
         let mut l = plan(vec![a, b, r]);
-        let (wakes, _) = hand_out(&mut l, &[member("m1"), member("m2"), member("m3")], &[], &mut vec![], &healthy);
+        let (wakes, _, _) = hand_out(&mut l, &[member("m1"), member("m2"), member("m3")], &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m3");
+    }
+
+    #[test]
+    fn a_script_step_is_run_by_recursion_and_goes_by_what_it_printed() {
+        use crate::workflows::{Branch, Goto};
+        let hub = Arc::new(Hub::new());
+        let p = "p";
+        let mut find = task("find", 0, TaskState::Todo);
+        (find.script, find.var) = (Some(Script::Cmd { cmd: "gh issue list".into() }), "issue".into());
+        find.branches = vec![Branch { when: Cond::Empty, to: Goto::Done, max: None }];
+        let mut fix = task("fix", 0, TaskState::Todo);
+        fix.text = "fix #{issue}".into();
+        // Taken for Recursion to run: nobody is woken for it.
+        let mut l = plan(vec![find.clone(), fix.clone()]);
+        let (wakes, _, scripts) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        assert!(wakes.is_empty() && scripts == vec!["find".to_string()] && l.items[0].state == TaskState::Doing);
+        // It printed an issue: kept as {issue}, and the next step is about it.
+        hub.with_ws(p, |ws| ws.todo_lists.push(l.clone()));
+        hub.scripted(p, "p", "find", Ran::Ok("12\n".into()), "/");
+        let l2 = hub.with_ws(p, |ws| ws.todo_lists[0].clone());
+        assert_eq!((l2.items[0].state, l2.vars.get("issue").map(String::as_str), l2.ended.is_none()), (TaskState::Done, Some("12"), true));
+        let mut l3 = l2.clone();
+        let (wakes, _, _) = hand_out(&mut l3, &[member("m1")], &[], &mut vec![], &healthy);
+        assert!(wakes[0].task.contains("fix #12") && wakes[0].brief.contains("fix #12") && wakes[0].brief.contains("issue = 12"));
+        // Nothing printed: the run ends, done, the rest skipped.
+        hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
+        hub.scripted(p, "p", "find", Ran::Ok(String::new()), "/");
+        let l4 = hub.with_ws(p, |ws| ws.todo_lists[0].clone());
+        assert!(l4.ended.as_ref().is_some_and(|e| e.ok) && !l4.items[1].skipped.is_empty());
+        // Failed with no way on for that: the human decides; a script that is itself wrong says so.
+        hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
+        hub.scripted(p, "p", "find", Ran::Failed("`gh` failed (exit status: 1)".into(), String::new()), "/");
+        let t = hub.with_ws(p, |ws| ws.todo_lists[0].items[0].clone());
+        assert_eq!((t.state, t.wait.as_str()), (TaskState::Waiting, tr!("auto.wait.script").as_str()));
+        hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
+        hub.scripted(p, "p", "find", Ran::Broken("`gh` didn't start".into(), String::new()), "/");
+        assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items[0].wait.clone()), tr!("auto.wait.badScript"));
+        // `{"vars": …}` printed last sets several; `{"end": …}` ends the run.
+        hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
+        hub.scripted(p, "p", "find", Ran::Ok("15\n{\"vars\": {\"title\": \"crash\"}}".into()), "/");
+        let v = hub.with_ws(p, |ws| ws.todo_lists[0].vars.clone());
+        assert_eq!((v.get("issue").map(String::as_str), v.get("title").map(String::as_str)), (Some("15"), Some("crash")));
+        hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
+        hub.scripted(p, "p", "find", Ran::Ok("{\"end\": \"all fixed\"}".into()), "/");
+        assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone()).is_some_and(|e| e.why == "all fixed"));
+    }
+
+    #[tokio::test]
+    async fn a_script_command_prints_ends_the_run_or_is_wrong() {
+        let vars: std::collections::BTreeMap<String, String> = [("issue".to_string(), "7".to_string())].into();
+        let cmd = |c: &str| Script::Cmd { cmd: c.into() };
+        assert_eq!(run_script("/", "", &cmd("echo fix {issue} $RUN_ISSUE"), &vars, "", 1).await, Ran::Ok("fix 7 7\n".into()));
+        assert_eq!(run_script("/", "", &cmd("echo nothing left; exit 78"), &vars, "", 1).await, Ran::End("nothing left".into(), "nothing left\n".into()));
+        assert!(matches!(run_script("/", "", &cmd("exit 3"), &vars, "", 1).await, Ran::Failed(..)));
+        assert!(matches!(run_script("/", "", &cmd("no-such-command-here"), &vars, "", 1).await, Ran::Broken(..)));
     }
 
     #[test]
     fn a_finished_plan_stops_running() {
         let mut l = plan(vec![task("a", 0, TaskState::Done)]);
-        let (_, lines) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        let (_, lines, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         assert!(l.auto.is_none() && lines.len() == 1);
     }
 

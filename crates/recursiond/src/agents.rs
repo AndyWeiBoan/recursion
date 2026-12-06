@@ -24,7 +24,7 @@ mod rewind;
 mod threads;
 mod plans;
 mod auto;
-pub use auto::{allow_workflow_checks, run_dir, run_rule, try_check};
+pub use auto::{allow_workflow_checks, run_dir, run_rule, try_check, try_star_script};
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;

@@ -10,11 +10,11 @@ import { onMessage, send, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { AutoLimits, Member, Plan, Task } from "./types";
-import { WhoPicker, whoAssign, whoValue, WorkflowForm } from "./Workflows";
+import { runWorkflow, WhoPicker, whoAssign, whoValue, WorkflowForm } from "./Workflows";
 import { openTodoCard } from "./TodoCard";
 import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
 import { copyText } from "./clipboard";
-import { openWorkflow, stepsOf, useRoles, useWorkflows, type Role, type Spec, type Trigger, type When, type Workflow } from "./workflowStore";
+import { fillVars, openWorkflow, stepsOf, useRoles, useWorkflows, type Role, type Spec, type Trigger, type When, type Workflow } from "./workflowStore";
 import { whoWords } from "./Workflows";
 import { RoleCard, TEMPLATES, blankRole, type RoleAt } from "./Roles";
 import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph, Who as WhoMark } from "./Todos";
@@ -541,7 +541,7 @@ function NewWorkflowCard({ seed, panel, places, roles, onClose }: { seed: Focus[
 function RunButton({ x, compact }: { x: WfAt; compact?: boolean }) {
   const [open, setOpen] = useState(false);
   if (!x.runIn.length) return <span className="dim tk-cell" title={tr("au.noChat")}>{tr("au.noChatShort")}</span>;
-  const run = (panel: string) => (send({ t: "workflow_run", panel, id: x.w.id }), setOpen(false));
+  const run = (panel: string) => (runWorkflow(panel, x.w), setOpen(false));
   return (
     <span className="tk-menuwrap">
       <button className="tk-btn run" onClick={() => (x.runIn.length === 1 ? run(x.runIn[0].id) : setOpen((o) => !o))} title={tr("wf.runHint")}>
@@ -643,7 +643,8 @@ function StepsView({ steps, members, roles, run, children, w, panel }: { steps: 
                       {t.detach && <span className="tk-tag">{tr("task.ff")}</span>}
                       {(t.knowledge?.length ?? 0) > 0 && <span className="tk-tag" title={tr("wf.addKnowledge")}>📚 {t.knowledge!.length}</span>}
                       {(t.outputs?.length ?? 0) > 0 && <span className="tk-tag" title={t.outputs!.join("\n")}>📄 {t.outputs!.length}</span>}
-                      {t.back_to !== undefined && <span className="tk-tag" title={tr("wf.backMark", { n: t.back_to + 1, max: t.back_max ?? 3 })}>↩ {t.back_to + 1}</span>}
+                      {t.script && <span className="tk-tag" title={t.script.kind === "cmd" ? t.script.cmd : t.script.code}>{tr("wf.script")}</span>}
+                      {(t.branches?.length ?? 0) > 0 && <span className="tk-tag" title={tr("wf.branches")}>↪ {t.branches!.length}</span>}
                       {(t.checks?.length ?? 0) > 0 && <span className="tk-tag">{tr("tk.checksN", { n: t.checks!.length })}</span>}
                     </span>
                     <QuoteButton panel={panel} p={wfRef(w, lb[i], t.text)} />
@@ -739,13 +740,15 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
                 <StateMark t={t} />
               </span>
               <span className="tk-stext">
-                <span className="tk-num">{lb[i]}</span> {t.text}
+                <span className="tk-num">{lb[i]}</span> {fillVars(t.text, l.vars)}
+                {t.script && <span className="tk-tag tk-backs">{tr("wf.script")}</span>}
                 {costWords([t]) && <span className="tk-cost"> · {costWords([t])}</span>}
-                {(t.backs ?? 0) > 0 && <span className="tk-tag wait tk-backs">↩ {tr("tk.backs", { n: t.backs!, max: t.back_max ?? 3 })}</span>}
+                {(t.backs ?? 0) > 0 && <span className="tk-tag wait tk-backs">↩ {tr("tk.backs", { n: t.backs!, max: t.branches?.find((b) => b.to.kind === "step")?.max ?? t.back_max ?? 3 })}</span>}
                 {(t.rounds?.length ?? 0) > 0 && <span className="tk-tag tk-backs" title={tr("tk.roundsHint")}>{tr("task.roundN", { n: t.rounds!.length + 1 })}</span>}
                 {t.state === "waiting" && t.wait && <span className="tk-why"> — {t.wait}</span>}
                 {t.state === "failed" && t.error && <span className="tk-why err"> — {t.error}</span>}
-                {t.state === "done" && t.result && <span className="tk-why"> — {t.result}</span>}
+                {t.state === "done" && t.skipped && <span className="tk-why"> — {tr("tk.skipped", { why: t.skipped })}</span>}
+                {t.state === "done" && !t.skipped && t.result && <span className="tk-why"> — {t.result}</span>}
               </span>
               <span className="tk-cell tk-runwho">
                 {(t.done_by ?? t.worker) && <WhoMark id={(t.done_by ?? t.worker)!} members={r.members} />}
@@ -761,6 +764,8 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
               <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
             </div>
           ))}
+          {l.vars && Object.keys(l.vars).length > 0 && <p className="dim tk-why-block mono">{Object.entries(l.vars).map(([k, v]) => `${k} = ${v}`).join(" · ")}</p>}
+          {l.ended && <p className={`tk-why-block ${l.ended.ok ? "" : "tk-why-run"}`}>{tr(l.ended.ok ? "tk.ended" : "tk.endedFail", { step: l.ended.at_step, why: l.ended.why || "—" })}</p>}
           {l.auto?.why && <p className="tk-why-run tk-why-block">{l.auto.why.replace(/^⚙\s*/, "")}</p>}
           <RunOutputs r={r} />
           <div className="tk-ract">
@@ -1309,7 +1314,7 @@ function NewMenu({ chat, others, onNewWorkflow, onNewPlan }: { chat: string; oth
       {open === "run" && (
         <Pop onClose={() => setOpen(null)}>
           {others.map((w) => (
-            <button key={w.id} onClick={() => (send({ t: "workflow_run", panel: chat, id: w.id }), setOpen(null))}>
+            <button key={w.id} onClick={() => (runWorkflow(chat, w), setOpen(null))}>
               <Icon name="play" size={12} /> {w.name} <span className="dim">{w.scope === "shared" ? tr("wf.shared") : `v${w.version}`}</span>
             </button>
           ))}

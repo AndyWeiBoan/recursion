@@ -663,6 +663,20 @@ pub struct Task {
     /// What came of it in the rounds before the run was sent back (oldest first).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rounds: Vec<Round>,
+    /// A run's step done by Recursion itself (no agent), what it prints kept as `var`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<crate::workflows::Script>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub var: String,
+    /// Where the run goes from here when something holds, and how often each went back so far.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<crate::workflows::Branch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hits: Vec<u32>,
+    /// Not done: a branch went past it, or the run ended before it (why, for the human). It counts
+    /// as through.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub skipped: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub result: String,
     /// Why it failed (the last time).
@@ -796,6 +810,23 @@ pub struct Plan {
     /// A run of a workflow (workflows.rs): which, which version, and the card it is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<PlanFrom>,
+    /// A run's variables (`{issue}` in its steps): given when it starts, or printed by its scripts.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub vars: std::collections::BTreeMap<String, String>,
+    /// A branch ended the run before its last step: done or failed, why, at which step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Ended {
+    pub ok: bool,
+    #[serde(default)]
+    pub why: String,
+    /// The step's place (2, 2.1).
+    #[serde(default)]
+    pub at_step: String,
+    pub at: u64,
 }
 
 /// The workflow a plan is a run of.
@@ -1246,7 +1277,7 @@ impl Workspace {
                 if !w.todos.is_empty() && w.todo_lists.is_empty() {
                     let items = std::mem::take(&mut w.todos);
                     w.next_list = 1;
-                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms(), auto: None, from: None });
+                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms(), auto: None, from: None, vars: Default::default(), ended: None });
                 }
                 for l in w.todo_lists.iter_mut() {
                     // A list from before plans is a todo list (what was put away was done, and shows so).
