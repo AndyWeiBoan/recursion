@@ -178,6 +178,9 @@ pub(super) fn go(l: &mut Plan, i: usize, k: usize, why: &str) -> Went {
                 u.done_by = None;
                 u.ignored = None;
                 u.skipped.clear();
+                // What came of it is the round's now (kept above): this round has none yet.
+                u.result.clear();
+                u.files.clear();
                 u.wait.clear();
                 u.attempts = u.attempts.max(1);
                 // The step it goes back to hears why; the rest only that it's another go.

@@ -1400,6 +1400,13 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
             _ => None,
         })
         .collect();
+    // Goal and How are written freely, and may say what passes: how the step is judged is its
+    // branches' to say, told so in so many words (what its words say feeds the agent's pick).
+    if !outcomes.is_empty() {
+        out.push_str("\nHow this step is judged: by the outcomes below, and only by them. Goal and How say what to do; where they also say what passes or fails, take that as what to weigh when you pick an outcome, not as a reason to task_fail. If they and the outcomes disagree, the outcomes decide.");
+    } else if t.branches.iter().any(|b| matches!(b.when, Cond::Rule { .. })) {
+        out.push_str("\nHow this step is judged: by rules Recursion runs on what you make, not by you. Do the work and say plainly what came of it; where Goal or How say what passes, don't decide it yourself and don't task_fail for it.");
+    }
     if let (false, Some(b)) = (outcomes.is_empty(), t.branches.iter().find(|b| b.when == Cond::Else)) {
         out.push_str(&format!("\nIf none of the outcomes below holds, finish it as usual (no `outcome`): {}.", crate::workflows::branch_words(b).split_once(": ").map(|x| x.1).unwrap_or("")));
     }
