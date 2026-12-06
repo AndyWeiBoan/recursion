@@ -302,7 +302,7 @@ function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; o
       {p.kind === "workspace" && (
         <>
           <div className="menu-sep" />
-          <button disabled={!agents || !!busy} title={busy || t("recap.chatHint")} onClick={() => (close(), send({ t: "panel_focus", panel: p.id }), askRecap(p.id, undefined, false))}>
+          <button disabled={!!busy} title={busy || t("recap.chatHint")} onClick={() => (close(), send({ t: "panel_focus", panel: p.id }), askRecap(p.id, undefined, false))}>
             {t("recap.chat")}
           </button>
           <button disabled={!compactable.length} title={t("chat.compactAllHint")} onClick={() => (close(), compactable.forEach((m) => send({ t: "ws_compact", panel: p.id, member: m.id })))}>
