@@ -4,6 +4,7 @@ import { Fragment, useEffect, useState } from "react";
 import { t } from "./i18n";
 import { send, useHome, type StatsKind, type StatsRow } from "./client";
 import { ago } from "./Usage";
+import { Run } from "./Dashboard";
 
 const KINDS: StatsKind[] = ["cli", "mcp", "skill", "know"];
 /** Below this success rate a row is marked. */
@@ -56,7 +57,7 @@ function TopErr({ r }: { r: StatsRow }) {
   return c ? <span className="dtool-pill err">{t(`stats.cat.${c[0]}`)}（{c[1]}）</span> : <span className="dim">—</span>;
 }
 
-export function ToolsReport({ days, session, runs, tick, onAsk, goTo }: { days: number; session: string | null; runs: string; tick: number; onAsk: () => void; goTo: (panel: string, msg?: string) => void }) {
+export function ToolsReport({ days, session, runs, tick, stamp, onAsk, goTo }: { days: number; session: string | null; runs: string; tick: number; stamp: number; onAsk: () => void; goTo: (panel: string, msg?: string) => void }) {
   const { stats } = useHome();
   const [kind, setKind] = useState<StatsKind>("cli");
   const [open, setOpen] = useState<string | null>(null);
@@ -78,22 +79,25 @@ export function ToolsReport({ days, session, runs, tick, onAsk, goTo }: { days: 
     const counted = calls - sum(k, (x) => x.refused);
     const tokens = sum(k, (x) => x.tok);
     if (k === "cli" || k === "mcp")
-      return { big: num(calls), sub: counted > 0 ? t("stats.kpiRate", { rate: rate((counted - fails) / counted), fails: num(fails) }) : "—", low: counted > 0 && (counted - fails) / counted < LOW, tokens };
-    if (k === "skill") return { big: num(calls), sub: t("stats.kpiSkill", { n: r.kinds.skill.length }), low: false, tokens };
-    return { big: num(sum(k, looked)), sub: t("stats.kpiKnow", { n: r.kinds.know.filter((x) => x.refs > 0).length }), low: false, tokens };
+      return { big: calls, sub: counted > 0 ? t("stats.kpiRate", { rate: rate((counted - fails) / counted), fails: num(fails) }) : "—", low: counted > 0 && (counted - fails) / counted < LOW, tokens };
+    if (k === "skill") return { big: calls, sub: t("stats.kpiSkill", { n: r.kinds.skill.length }), low: false, tokens };
+    return { big: sum(k, looked), sub: t("stats.kpiKnow", { n: r.kinds.know.filter((x) => x.refs > 0).length }), low: false, tokens };
   };
   const rows = r.kinds[kind].filter((x) => !q || `${x.srv}/${x.name}`.toLowerCase().includes(q.toLowerCase()));
   const max = Math.max(1, ...rows.map((x) => x.calls + x.views + x.refs));
 
+  // A new answer: shown afresh (numbers run up, rows come in, bars grow), what is picked and open kept.
   return (
-    <>
+    <Fragment key={stamp}>
       <div className="dash-kpis">
         {KINDS.map((k) => {
           const v = kpi(k);
           return (
             <button key={k} className={`dash-card dtool-kpi${k === kind ? " on" : ""}`} onClick={() => (setKind(k), setOpen(null))}>
               <span className="dim">{t(`stats.kpi.${k}`)}</span>
-              <b>{v.big}</b>
+              <b>
+                <Run n={v.big} show={(n) => num(Math.round(n))} />
+              </b>
               <span className={v.low ? "dash-up" : "dim"}>{v.sub}</span>
               <span className="dim">{tok(v.tokens)} token</span>
             </button>
@@ -126,9 +130,9 @@ export function ToolsReport({ days, session, runs, tick, onAsk, goTo }: { days: 
               </tr>
             </thead>
             <tbody>
-              {rows.map((x) => (
+              {rows.map((x, i) => (
                 <Fragment key={x.key}>
-                  <tr className={open === x.key ? "on" : ""} onClick={() => setOpen(open === x.key ? null : x.key)}>
+                  <tr className={`dtool-row${open === x.key ? " on" : ""}`} style={{ "--i": i } as React.CSSProperties} onClick={() => setOpen(open === x.key ? null : x.key)}>
                     <td className="dash-name dtool-name">
                       <span className="dim">{open === x.key ? "▾" : "▸"}</span> {x.name}
                       {x.srv && <small className="dim"> {x.srv}</small>}
@@ -154,7 +158,7 @@ export function ToolsReport({ days, session, runs, tick, onAsk, goTo }: { days: 
         )}
       </div>
       <p className="dim dtool-note">{t("stats.note")}</p>
-    </>
+    </Fragment>
   );
 }
 

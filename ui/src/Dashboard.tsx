@@ -40,7 +40,7 @@ function useRun(to: number, ms = 800) {
   return v;
 }
 
-function Run({ n, show }: { n: number; show: (n: number) => string }) {
+export function Run({ n, show }: { n: number; show: (n: number) => string }) {
   return <>{show(useRun(n))}</>;
 }
 
@@ -94,7 +94,7 @@ export function DashboardView() {
   // Asked for again at once by the button; it turns while any ask is out, the minute's too (a moment at least, to be seen).
   const [tick, setTick] = useState(0);
   const [spin, setSpin] = useState(0);
-  // When the tab's numbers last came in.
+  // When the tab's numbers last came in: each time, its numbers run up and its bars grow again.
   const [at, setAt] = useState<Record<string, number>>({});
   useEffect(() => setAt((a) => ({ ...a, usage: Date.now() })), [report]);
   useEffect(() => setAt((a) => ({ ...a, tools: Date.now() })), [stats]);
@@ -155,7 +155,7 @@ export function DashboardView() {
         ))}
       </div>
       {tab === "tools" ? (
-        <ToolsReport days={days} session={session} runs={runs} tick={tick} onAsk={() => setSpin(Date.now())} goTo={goTo} />
+        <ToolsReport days={days} session={session} runs={runs} tick={tick} stamp={at.tools ?? 0} onAsk={() => setSpin(Date.now())} goTo={goTo} />
       ) : !r ? (
         <div className="dash-empty dim">{t("dash.loading")}</div>
       ) : r.total.turns === 0 ? (
@@ -165,7 +165,7 @@ export function DashboardView() {
           <span>{t("dashboard.emptyHint")}</span>
         </div>
       ) : (
-        <Report r={r} />
+        <Report key={at.usage} r={r} />
       )}
     </div>
   );

@@ -1927,6 +1927,12 @@ body.page-hidden .brand { animation: none !important; }
 .dtool-split { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); }
 .dtool-split i { background: var(--line-mid); }
 .dtool-split i.you { background: var(--accent, var(--or)); }
+/* A new answer comes in afresh: rows one after another, bars from nothing. */
+.dtool-row { animation: dtool-in .35s ease-out both; animation-delay: calc(min(var(--i), 20) * 25ms); }
+.dtool-bar, .dtool-cat i { animation: dash-fill .7s cubic-bezier(.2, .7, .3, 1) both; }
+.dtool-spark > i { transform-origin: bottom; animation: dash-grow .6s cubic-bezier(.2, .7, .3, 1) both; }
+@keyframes dtool-in { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { .dtool-row, .dtool-bar, .dtool-cat i, .dtool-spark > i { animation: none; } }
 .dtool-small { font-size: 11.5px; margin-top: 4px; }
 .dtool-note { font-size: 11.5px; margin: 0; }
 @media (max-width: 700px) { .dtool-grid { grid-template-columns: 1fr; } }
