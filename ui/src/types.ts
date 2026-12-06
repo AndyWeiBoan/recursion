@@ -232,6 +232,7 @@ export type Cmd =
   | { t: "image_paste"; panel: string; data: string; mime: string }
   | { t: "ws_stop_agent"; panel: string; member: string }
   | { t: "ws_mute"; panel: string; member?: string; on: boolean }
+  | { t: "editor_open"; panel: string; path: string; line: number; editor: "nvim" | "vscode" }
   | { t: "poll_create"; panel: string; question: string; description: string; options: string[]; vote?: number | null }
   | { t: "poll_vote"; panel: string; poll: string; option: number }
   | { t: "poll_close"; panel: string; poll: string }

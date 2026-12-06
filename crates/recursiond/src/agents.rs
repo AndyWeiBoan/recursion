@@ -2844,6 +2844,8 @@ fn group_prompt(alias: &str) -> String {
          project's dev server such as http://localhost:5173) to get the page as text with numbered links, buttons and fields, then \
          `browse_click`, `browse_fill`, `browse_read` and `browse_screenshot`. It shares the human's logins, so never buy, post, \
          send, delete or change settings there without the human's explicit go-ahead.\n\
+         - When you point the human to code, write each place as inline code, its path from the project folder and its \
+         line(s): `ui/src/App.tsx:206` or `crates/x/src/lib.rs:40-58`; the human opens it from there in their editor.\n\
          - To show the human a file at a line, open it in their editor with `file_open`; for anything else in a terminal (a log \
          to follow), `terminal_open`. Never start an interactive program (nvim, vim, less, top, a REPL) in your own shell: no \
          one sees it there, and it never returns.\n\

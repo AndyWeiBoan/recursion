@@ -1990,6 +1990,8 @@ body.page-hidden .brand { animation: none !important; }
 .repos-finding code { display: block; font: 11px var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; color: var(--fg); }
 .repos-rules ul { margin: 6px 0 0; padding-left: 18px; font-size: 12px; display: grid; gap: 3px; }
 @media (max-width: 760px) { .repos-inner { grid-template-columns: 1fr; padding-left: 4px; } .repos-pv { border-left: 0; padding-left: 0; } }
+.md code.loc-tag { cursor: pointer; color: var(--bl); border: 1px solid color-mix(in srgb, var(--bl) 35%, transparent); border-radius: 5px; padding: 0 5px; }
+.md code.loc-tag:hover { background: color-mix(in srgb, var(--bl) 12%, transparent); }
 .sel-tag { margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; max-width: 100%; }
 .sel-tag > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 10px; font-size: 12px; color: var(--dim); text-align: left; }
 .sel-tag > button:hover { background: var(--hover); }

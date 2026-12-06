@@ -188,6 +188,10 @@ function renderUncached(text: string, mentions: Record<string, string>, breaks: 
     );
   let html = DOMPurify.sanitize(marked.parse(text, { async: false, breaks }) as string);
   if (quotes) html = html.replace(/<a href="#msg-(\d+)">/g, '<a class="quote-src" href="#msg-$1">');
+  // A place in the code (`ui/src/App.tsx:206`, `lib.rs:40-58`): a tag to open in an editor (LocMenu).
+  html = html.replace(/(?<!<pre>)<code>([\w@.\/-]+\.[A-Za-z0-9]{1,10}):(\d+)(?:[-–](\d+))?<\/code>/g, (_, path: string, a: string, b?: string) =>
+    `<code class="loc-tag" data-path="${path}" data-line="${a}" title="${tr("loc.hint")}">${path}:${a}${b ? `–${b}` : ""}</code>`,
+  );
   // Every code block gets a copy button (handled by the click listener below).
   html = html.replace(/<pre>/g, `<div class="code-wrap"><button class="code-copy" type="button" title="${tr("code.copy")}">${tr("code.copy")}</button><pre>`).replace(/<\/pre>/g, "</pre></div>");
   if (Object.keys(mentions).length) {
@@ -721,7 +725,7 @@ function SelTag({ sel }: { sel: CodeSel }) {
   const n = sel.to - sel.from + 1;
   return (
     <div className={`sel-tag${open ? " open" : ""}`}>
-      <button onClick={() => setOpen(!open)} title={open ? tr("editorSel.hide") : tr("editorSel.show")}>
+      <button className="loc-tag" data-path={sel.file} data-line={sel.from} onClick={() => setOpen(!open)} title={`${open ? tr("editorSel.hide") : tr("editorSel.show")} · ${tr("loc.hint")}`}>
         <Icon name="code" size={13} />
         <b>{selWhere(sel)}</b>
         <span className="dim">{tr("editorSel.n", { n })}</span>
@@ -1154,7 +1158,7 @@ const Transcript = memo(function Transcript({
       // Right-click a message: reply to it, discuss it (whole or the selected part), copy.
       onContextMenu={(e) => {
         const el = (e.target as HTMLElement).closest<HTMLElement>("[data-msg]");
-        if (!el || (e.target as HTMLElement).closest("a, input, textarea")) return;
+        if (!el || (e.target as HTMLElement).closest("a, input, textarea, .loc-tag")) return;
         const msg = messages.find((x) => x.id === el.dataset.msg);
         if (!msg || (msg.kind !== "text" && msg.kind !== "doc")) return;
         e.preventDefault();

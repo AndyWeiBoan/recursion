@@ -2246,5 +2246,9 @@
   "editorSel.drop": "不附上",
   "editorSel.show": "看選取的程式碼",
   "editorSel.hide": "收起",
-  "editorSel.n": "{n} 行"
+  "editorSel.n": "{n} 行",
+  "loc.hint": "按一下或右鍵：用 Neovim 或 VS Code 打開",
+  "loc.nvim": "用 Neovim 打開",
+  "loc.vscode": "用 VS Code 打開",
+  "loc.copy": "複製位置"
 }

@@ -2264,5 +2264,9 @@
   "editorSel.drop": "Don't send it",
   "editorSel.show": "Show the selected code",
   "editorSel.hide": "Hide",
-  "editorSel.n": "{n} lines"
+  "editorSel.n": "{n} lines",
+  "loc.hint": "Click or right-click: open in Neovim or VS Code",
+  "loc.nvim": "Open in Neovim",
+  "loc.vscode": "Open in VS Code",
+  "loc.copy": "Copy the place"
 }

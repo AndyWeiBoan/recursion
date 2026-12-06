@@ -414,6 +414,8 @@ enum In {
     TodoRemove { panel: String, list: String, ids: Vec<String> },
     /// Stop one agent's reply; the rest of the round goes on.
     WsStopAgent { panel: String, member: String },
+    /// Open a file of the chat's project at a line, from a location tag: in Neovim (a new tab) or VS Code.
+    EditorOpen { panel: String, path: String, #[serde(default)] line: u64, editor: String },
     /// Mute an agent (`member`), or every agent of the chat (none given), or let them speak again.
     WsMute { panel: String, #[serde(default)] member: Option<String>, on: bool },
     WsSendNow { panel: String },
@@ -2184,6 +2186,9 @@ impl App {
             WsStopAgent { panel, member } => {
                 self.hub.stop_member(&panel, &member).await;
                 changed = false;
+            }
+            EditorOpen { panel, path, line, editor } => {
+                self.file_tool(&panel, &serde_json::json!({ "editor": editor, "files": [{ "path": path, "line": line.max(1) }] }))?;
             }
             WsMute { panel, member, on } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
