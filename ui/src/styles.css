@@ -885,6 +885,7 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .turn-diff { color: var(--bl); font: inherit; padding: 0 2px; border-radius: 4px; }
 .turn-diff:hover { background: color-mix(in srgb, var(--bl) 12%, transparent); }
 .turn-time { font-variant-numeric: tabular-nums; }
+.name .turn-time::before, .name .turn-time + .usage::before { content: "· "; }
 /* Each call, open: when it began and how long it ran, in columns. */
 .tool-when, .tool-took { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
 .tool-took { min-width: 4ch; text-align: right; }
