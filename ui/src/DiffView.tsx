@@ -273,7 +273,8 @@ function CodeMenu({ at, onClose, children }: { at: { x: number; y: number }; onC
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
-    const away = (e: Event) => !(e.target as HTMLElement).closest?.(".ctx-menu") && close.current();
+    // Not the right button's own press: WebKit on Linux may send it after the menu has opened.
+    const away = (e: MouseEvent) => e.button !== 2 && !(e.target as HTMLElement).closest?.(".ctx-menu") && close.current();
     // Before the window's own Esc, which would close it all.
     const key = (e: KeyboardEvent) => e.key === "Escape" && (e.stopPropagation(), close.current());
     const blur = () => close.current();
