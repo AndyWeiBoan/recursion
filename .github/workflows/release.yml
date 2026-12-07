@@ -82,6 +82,11 @@ jobs:
         # A test build keeps the version it has.
         if: inputs.version != ''
         run: python3 scripts/set-version.py "${{ inputs.version }}"
+      # The built window must start without an error (0.1.73 came up blank: an import cycle
+      # threw at load). Once, on macOS, where Chrome is; a failure stops the release.
+      - name: UI loads without errors
+        if: startsWith(matrix.runner, 'macos')
+        run: pnpm test:ui
       - name: Build
         env:
           CI: "true"
