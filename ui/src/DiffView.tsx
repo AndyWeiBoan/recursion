@@ -571,18 +571,34 @@ function firstChange(s: Side) {
 }
 
 /** A turn's changes in the chat: one button under its words, the files and lines it changed; it opens them all. */
+/** Lines added and removed as five squares, the way GitHub shows a change's size at a glance. */
+function Squares({ add, del }: { add: number; del: number }) {
+  const total = add + del;
+  const green = total ? Math.round((add / total) * 5) : 0;
+  const red = total ? Math.min(5 - green, Math.round((del / total) * 5)) : 0;
+  return (
+    <span className="changes-sq" aria-hidden>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <i key={i} className={i < green ? "add" : i < green + red ? "del" : ""} />
+      ))}
+    </span>
+  );
+}
+
 export function ChangesCard({ panel, id, files, msg, threads = 0 }: { panel: string; id: string; files: ChangedFile[]; msg?: string; threads?: number }) {
   const add = files.reduce((n, f) => n + f.add, 0);
   const del = files.reduce((n, f) => n + f.del, 0);
   const names = files.map((f) => f.path.split("/").pop()).join("、");
   const card = (
-    <button className="changes-btn" onClick={() => openDiff(panel, id)} title={files.map((f) => f.path).join("\n")}>
-      <Icon name="code" size={14} />
-      <b>{t("diff.turnOpen")}</b>
-      <span className="dim">{t("diff.card", { n: files.length })}</span>
-      <span className="dash-down">+{add}</span>
-      <span className="dash-up">−{del}</span>
+    <button className="changes-btn" onClick={() => openDiff(panel, id)} title={`${t("diff.turnOpen")}\n${files.map((f) => f.path).join("\n")}`}>
+      <Icon name="code" size={13} />
+      <span>{t("diff.card", { n: files.length })}</span>
+      <span className="changes-n">
+        <span className="dash-down">+{add}</span> <span className="dash-up">−{del}</span>
+      </span>
+      <Squares add={add} del={del} />
       <span className="dim changes-names">{names}</span>
+      <span className="changes-go">{t("diff.open")} ›</span>
     </button>
   );
   // Threads on its lines (opened from the diff window): to its list in Materials.

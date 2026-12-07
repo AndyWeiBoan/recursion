@@ -1996,9 +1996,17 @@ body.page-hidden .brand { animation: none !important; }
 @media (max-width: 760px) { .repos-inner { grid-template-columns: 1fr; padding-left: 4px; } .repos-pv { border-left: 0; padding-left: 0; } }
 .md code.loc-tag { cursor: pointer; color: var(--bl); border: 1px solid color-mix(in srgb, var(--bl) 35%, transparent); border-radius: 5px; padding: 0 5px; }
 .md code.loc-tag:hover { background: color-mix(in srgb, var(--bl) 12%, transparent); }
-.changes-btn { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px 44px; padding: 6px 12px; max-width: min(620px, calc(100% - 56px)); border: 1px solid color-mix(in srgb, var(--bl) 40%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--bl) 7%, var(--raised)); font-size: 12.5px; text-align: left; }
-.changes-btn:hover { background: color-mix(in srgb, var(--bl) 14%, var(--raised)); }
-.changes-btn b { color: var(--bl); font-weight: 500; white-space: nowrap; }
+/* A turn's changes: quiet, like the tool line, until pointed at. */
+.changes-btn { display: inline-flex; align-items: center; gap: 9px; margin: 2px 0 6px 44px; padding: 4px 10px 4px 8px; max-width: min(620px, calc(100% - 56px)); border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--fg); font-size: 12.5px; text-align: left; }
+.changes-btn > svg { color: var(--dim); flex: none; }
+.changes-btn:hover { background: var(--hover); border-color: var(--line-mid); }
+.changes-n { font: 11.5px var(--mono); white-space: nowrap; }
+.changes-sq { display: inline-flex; gap: 2px; flex: none; }
+.changes-sq i { width: 7px; height: 7px; border-radius: 1.5px; background: var(--line-mid); }
+.changes-sq i.add { background: var(--ok); }
+.changes-sq i.del { background: var(--pk); }
+.changes-go { flex: none; margin-left: 4px; font-size: 12px; color: var(--dim); white-space: nowrap; }
+.changes-btn:hover .changes-go { color: var(--bl); }
 .changes-names { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-family: var(--mono); font-size: 11.5px; }
 .changes-card { margin: 4px 0 8px 44px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; max-width: 620px; background: var(--raised); }
 .changes-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; font-size: 13px; text-align: left; }
