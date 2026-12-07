@@ -924,6 +924,7 @@
   "agent.compactFailed": "@{alias} 壓縮失敗：{error}",
   "status.compacting": "壓縮中",
   "agent.countN": "{n} 位 agent",
+  "agent.addShort": "agent",
   "agent.compact": "壓縮對話",
   "agent.compactHint": "把前面的對話整理成摘要，騰出 context 空間（agent 會記得重點）",
   "tool.diagramWrite": "畫圖",

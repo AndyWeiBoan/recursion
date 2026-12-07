@@ -337,6 +337,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
   return (
     <div className="ws-shell">
       <div className="ws">
+        <ChatBar panel={panel} />
         {members.length === 0 && ws.messages.length === 0 ? (
           <div className="ws-log ws-center">
             <AddAgent panel={panel} big />
@@ -429,17 +430,42 @@ function expiredAccount(m: Member, accounts: Account[]) {
 }
 
 /** The chat's part of its panel header: who is in it, add an agent, the 產出 drawer, what it cost. */
+/** The chat's line in its panel's header: 素材 (with how many, and whether there's news), beside the panel's own buttons. */
 export function ChatHead({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
   const ui = useThreadsUI(panel);
+  // What the drawer lists that the human hasn't opened it to see yet (their own pictures aside).
+  const unseen = useUnseen(`recursion.seen.${panel}`, !ws ? null : [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id)), ui.open);
+  if (!ws) return <span className="title" />;
+  // As the 產出 list counts them: no pages the agents opened, and the pictures the human attached.
+  const pictures = ws.messages.reduce((n, m) => n + (m.from === "you" ? (m.files ?? []).filter(isImagePath).length : 0), 0);
+  const listed = [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id));
+  const outputs = pictures + listed.length;
+  return (
+    <span className="title chat-head">
+      <RecapStatus panel={panel} />
+      <button
+        className={`chat-outputs labeled${ui.open ? " on" : ""}`}
+        onClick={() => (ui.open ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "" }))}
+        title={tr("outputs.buttonHint")}
+      >
+        <Icon name="outputs" size={14} /> {tr("outputs.title")}
+        {outputs > 0 && <span className={`chat-outputs-n${unseen ? " new" : ""}`} title={unseen ? tr("outputs.new", { n: unseen }) : undefined}>{countText(outputs)}</span>}
+      </button>
+    </span>
+  );
+}
+
+/** The chat's agents, a row of their own under its header: each one's name and what it's doing
+ *  (a click: its card), then how many, add one, and the chat's settings. */
+function ChatBar({ panel }: { panel: string }) {
+  const ws = useWorkspace(panel);
   const accounts = useAccounts();
   const [adding, setAdding] = useState(false);
   const [setting, setSetting] = useState(false);
   // One agent's card (its chip), or all of them, under what opened it.
   const [pop, setPop] = useState<{ member: string | null; el: HTMLElement } | null>(null);
   const members = ws?.members ?? [];
-  // What the drawer lists that the human hasn't opened it to see yet (their own pictures aside).
-  const unseen = useUnseen(`recursion.seen.${panel}`, !ws ? null : [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id)), ui.open);
   // The empty chat shows the big form instead; otherwise "add" must always be reachable,
   // including when every agent was removed from a chat that has history.
   const empty = !ws || (members.length === 0 && ws.messages.length === 0);
@@ -453,13 +479,9 @@ export function ChatHead({ panel }: { panel: string }) {
       <ChatSettingsForm panel={panel} onDone={() => setSetting(false)} />
     </Modal>
   );
-  if (empty) return <span className="title">{settings}</span>;
-  // As the 產出 list counts them: no pages the agents opened, and the pictures the human attached.
-  const pictures = ws.messages.reduce((n, m) => n + (m.from === "you" ? (m.files ?? []).filter(isImagePath).length : 0), 0);
-  const listed = [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id));
-  const outputs = pictures + listed.length;
+  if (empty) return <div className="chat-bar empty">{settings}</div>;
   return (
-    <span className="title chat-head">
+    <div className="chat-bar">
       <span className="chat-faces">
         {members.map((m) => {
           const gone = expiredAccount(m, accounts);
@@ -483,42 +505,34 @@ export function ChatHead({ panel }: { panel: string }) {
               title={`@${m.alias} · ${modelLabel(m)}`}
               onClick={(e) => setPop(pop?.member === m.id ? null : { member: m.id, el: e.currentTarget })}
             >
-              <Avatar m={m} size={16} />
+              <Avatar m={m} size={18} />
               <span className="chat-chip-name">@{m.alias}</span>
               {agentState(m) && <span className={`chat-chip-st${inBackground(m) ? " bg" : ""}`}>{agentState(m)}</span>}
             </button>
           );
         })}
+      </span>
+      <span className="chat-bar-acts">
         {members.length > 1 && (
-          <button className={`chat-all${pop?.member === null ? " on" : ""}`} onClick={(e) => setPop(pop && pop.member === null ? null : { member: null, el: e.currentTarget })}>
+          <button className={`chat-btn${pop?.member === null ? " on" : ""}`} onClick={(e) => setPop(pop && pop.member === null ? null : { member: null, el: e.currentTarget })}>
             {tr("agent.countN", { n: members.length })}
           </button>
         )}
-        <button className="chat-add" onClick={() => setAdding((v) => !v)} title={tr("agent.new")} aria-label={tr("agent.new")}>
-          <Icon name="add" />
+        <button className="chat-btn" onClick={() => setAdding((v) => !v)}>
+          <Icon name="add" size={13} /> {tr("agent.addShort")}
+        </button>
+        <button className={`chat-btn${ws.settings?.rules ? " has-rules" : ""}`} onClick={() => setSetting(true)}>
+          <Icon name="settings" size={13} /> {tr("scope.chat")}
         </button>
       </span>
       {pop && <AgentsPop anchor={pop.el} panel={panel} members={pop.member ? members.filter((m) => m.id === pop.member) : members} side="below" onClose={() => setPop(null)} />}
-      <RecapStatus panel={panel} />
       {adding && (
         <Modal title={tr("agent.new")} onClose={() => setAdding(false)}>
           <AddAgent panel={panel} onDone={() => setAdding(false)} />
         </Modal>
       )}
-      <button
-        className={`chat-outputs icon-only${ui.open ? " on" : ""}`}
-        onClick={() => (ui.open ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "" }))}
-        title={tr("outputs.buttonHint")}
-        aria-label={tr("outputs.title")}
-      >
-        <Icon name="outputs" />
-        {outputs > 0 && <span className={`chat-outputs-n${unseen ? " new" : ""}`} title={unseen ? tr("outputs.new", { n: unseen }) : undefined}>{countText(outputs)}</span>}
-      </button>
-      <button className={`chat-gear${ws.settings?.rules ? " has-rules" : ""}`} onClick={() => setSetting(true)} title={tr("scope.chat")} aria-label={tr("scope.chat")}>
-        <Icon name="settings" />
-      </button>
       {settings}
-    </span>
+    </div>
   );
 }
 

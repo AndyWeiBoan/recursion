@@ -316,7 +316,7 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 
 /* workspace (group chat) */
 .ws-shell { flex: 1; display: flex; min-width: 0; min-height: 0; position: relative; container-type: inline-size; overflow: clip; }
-.ws { flex: 1; display: grid; grid-template-rows: minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; }
+.ws { flex: 1; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; }
 .ws-glyph { font-family: var(--mono); font-size: 28px; color: var(--or); margin-bottom: 4px; }
 .dim { color: var(--dim); }
 .chip-wrap { position: relative; }
@@ -836,6 +836,18 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 /* working: an accent ring around its badge (.brand.run) */
 .chat-face.st-waiting_permission { box-shadow: 0 0 0 1.5px var(--warn); }
 .chat-face .brand.run { outline-offset: 0; } /* the faces sit close together: tight, like the waiting ring */
+/* The chat's agents, a row under its header: names and states at the left, how many / add / settings at the right. */
+.chat-bar { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--side); }
+.chat-bar.empty { padding: 0; border: 0; }
+.chat-bar .chat-faces { gap: 6px; overflow: hidden; flex: 1; }
+.chat-bar-acts { flex: none; display: flex; gap: 6px; margin-left: auto; }
+.chat-btn { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dim); padding: 2px 10px; border: 1px solid var(--line); border-radius: 7px; white-space: nowrap; }
+.chat-btn:hover, .chat-btn.on { color: var(--fg); border-color: var(--bl); }
+.chat-btn.has-rules { color: var(--or); }
+/* 素材 in the panel's header, named, beside its split and close buttons. */
+.panel-head .chat-outputs.labeled { position: relative; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; margin-left: auto; font-family: var(--sans); font-size: 12px; border-radius: 5px; }
+.panel-head .chat-outputs.labeled .chat-outputs-n { position: static; margin-left: 2px; }
+.panel-head .chat-head { display: flex; justify-content: flex-end; opacity: 1; }
 /* An agent in the chat's head: its face, name and what it's doing; a click shows its card. */
 .chat-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 220px; padding: 1px 8px 1px 2px; border: 1px solid var(--line); border-radius: 999px; font: 11.5px var(--mono); color: var(--fg); }
 .chat-chip:hover, .chat-chip.on { border-color: var(--bl); }
