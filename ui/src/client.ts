@@ -1164,9 +1164,10 @@ export function useAllAccounts(): Account[] {
   );
 }
 
-/** The account name to show next to an agent, or "" for the default account. */
-export function accountName(list: Account[], m: { account?: string | null }) {
-  const a = m.account ? list.find((x) => x.id === m.account) : undefined;
+/** The name of the selected account, with the same default fallback as the daemon. */
+export function accountName(list: Account[], m: Pick<Member, "account" | "kind">) {
+  const a = list.find((x) => x.id === m.account && x.kind === m.kind)
+    ?? list.find((x) => x.id === `${m.kind}-default` && x.kind === m.kind);
   return a ? a.name || a.email || "" : "";
 }
 

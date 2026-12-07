@@ -1457,7 +1457,7 @@ const MessageView = memo(function MessageView({
   /** A human message still waiting for busy agents. */
   queued?: boolean;
 }) {
-  const accounts = useAccounts();
+  const accounts = useAllAccounts();
 
   if (m.kind === "knowledge") return <KnowledgeChangeView panel={panel} msg={m.id} c={m.change} />;
   if (m.kind === "poll") return poll ? <div className="row poll-row" data-msg={m.id}><PollCard panel={panel} p={poll} byId={byId} /></div> : null;
