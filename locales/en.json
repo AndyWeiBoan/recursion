@@ -2315,6 +2315,7 @@
   "diff.changes": "changes",
   "diff.quoteFile": "Quote this file's changes in the chat",
   "diff.copyPath": "Copy path",
+  "diff.turnOf": "What {who}'s turn changed",
   "diff.thread": "Start a thread",
   "diff.threadHint": "Ask about the selected lines in a thread beside the diff; it stays in Materials after",
   "server.err.url": "The address must start with http:// or https://, e.g. http://localhost:11434/v1",

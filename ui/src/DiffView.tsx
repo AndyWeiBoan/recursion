@@ -344,6 +344,16 @@ export function DiffView() {
   // The chat message of this card: a thread hangs off it (and so shows in Materials, and at the card).
   const msg = ws?.messages.find((m) => m.kind === "changes" && m.changes === o?.id);
   const byId = useMemo(() => new Map((ws?.members ?? []).map((m) => [m.id, m])), [ws?.members]);
+  // Whose turn it was, and its first message's number: "@codex #4271".
+  const turnOf = useMemo(() => {
+    if (!msg || !ws) return null;
+    const i = ws.messages.findIndex((m) => m.id === msg.id);
+    for (let j = i; j >= 0; j--) {
+      const m = ws.messages[j];
+      if (m.from === msg.from && m.turn && m.kind !== "changes") return `@${byId.get(msg.from)?.alias ?? "?"} #${m.seq}`;
+    }
+    return `@${byId.get(msg.from)?.alias ?? "?"}`;
+  }, [msg, ws, byId]);
   const shownThread = thread?.kind === "thread" ? ws?.threads?.find((x) => x.id === thread.id) : undefined;
   const cur = useMemo(() => files?.find((f) => f.path === o?.file) ?? files?.[0], [files, o?.file]);
   const wire = base === "git" ? "head" : base === "branch" ? (o && startFor.get(o.panel)) || "branch" : null;
@@ -414,8 +424,9 @@ export function DiffView() {
             )}
             <div className="diff-opts">
               <span className="dash-seg" title={t("diff.baseHint")}>
-                <button className={base === "turn" ? "on" : ""} onClick={() => setBase("turn")}>
+                <button className={base === "turn" ? "on" : ""} onClick={() => setBase("turn")} title={turnOf ? t("diff.turnOf", { who: turnOf }) : undefined}>
                   {t("diff.vsTurn")}
+                  {turnOf && <span className="diff-turn-of"> · {turnOf}</span>}
                 </button>
                 <button className={base === "branch" ? "on" : ""} onClick={() => setBase("branch")}>
                   {t("diff.vsBranch")}
