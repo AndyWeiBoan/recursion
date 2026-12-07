@@ -608,7 +608,7 @@
   "outputs.emptyThreads": "還沒有討論串。在 agent 的回覆上按右鍵討論整則，或反白一段文字討論那段。",
   "outputs.emptyDocs": "還沒有文件。agent 寫的文件會列在這裡。",
   "outputs.emptyPages": "還沒有網頁。agent 用瀏覽器開過的網頁會列在這裡。",
-  "outputs.emptyPolls": "還沒有投票。按輸入框左邊的 📊 發起一個。",
+  "outputs.emptyPolls": "還沒有投票。按輸入框工具列的投票按鈕發起一個。",
   "outputs.title": "素材",
   "outputs.new": "{n} 個新的，還沒看過",
   "outputs.zoom": "放大到整個視窗（旁邊的分割先藏起來）",

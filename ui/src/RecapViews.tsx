@@ -9,7 +9,7 @@ import { QuoteButton, startRefDrag } from "./refs";
 import { askRecap, cancelRecap, isForeign, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, restoreRecap, recapName, saveRecap, editDraft, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
 import type { Member, Msg, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
-import { renderMarkdown } from "./WorkspaceView";
+import { renderMarkdown, toolName } from "./WorkspaceView";
 
 const day = (ts: number) => new Date(ts).toLocaleDateString([], { month: "numeric", day: "numeric" });
 const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -303,7 +303,7 @@ function RecapMsg({ m, more, byId, lit }: { m: Msg; more: Msg[]; byId: Map<strin
   else if (m.kind === "tool")
     body = [m, ...more].map((t) => (
       <div key={t.id} id={t === m ? undefined : `rv-${t.seq}`} className="rv-tool dim">
-        › {t.kind === "tool" && `${t.name} ${t.summary}`}
+        › {t.kind === "tool" && `${toolName(t.name)} ${t.summary}`}
       </div>
     ));
   else if (m.kind === "doc") body = <div className="rv-tool"><Icon name="doc" size={12} /> {m.title}</div>;

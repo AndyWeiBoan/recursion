@@ -1703,6 +1703,10 @@ function showEdit(el: HTMLElement, m: ToolMsg) {
   openDiff(panel, card.changes, f?.path);
 }
 
+/** A tool's name as shown. Chats saved before 0.1.77 have an emoji in front of Recursion's own
+ *  tools (💬 Read the chat); the app's icons are Lucide's now, so it goes. */
+export const toolName = (name: string) => name.replace(/^(?:📐|💬|📚|🌐|⌨|📄|📊|☑)\uFE0F?\s+/u, "");
+
 function ToolView({ m }: { m: Msg }) {
   const [open, setOpen] = useState(false);
   if (m.kind !== "tool") return null;
@@ -1712,7 +1716,7 @@ function ToolView({ m }: { m: Msg }) {
     <div className={`m-tool${m.is_error ? " err" : ""}`}>
       <button className="m-tool-head" onClick={() => setOpen((v) => !v)} title={tr("tool.clickToExpand")}>
         <span className="tool-ic"><Icon name={open ? "dropdown" : "expand"} size={12} /></span>
-        <b>{m.name}</b>
+        <b>{toolName(m.name)}</b>
         {m.summary && <span className="m-tool-sum">{m.summary}</span>}
       </button>
       {EDITS.has(m.name) && m.summary && (
@@ -1776,7 +1780,7 @@ function ToolGroup({ tools }: { tools: Msg[] }) {
   const running = ts.find((t) => t.result == null);
   const failed = ts.filter((t) => t.is_error).length;
   const counts = new Map<string, number>();
-  for (const t of ts) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
+  for (const t of ts) counts.set(toolName(t.name), (counts.get(toolName(t.name)) ?? 0) + 1);
   const names = [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join("、");
   return (
     <div className={`m-tools${failed ? " err" : ""}${running ? " live" : ""}`}>
@@ -1785,7 +1789,7 @@ function ToolGroup({ tools }: { tools: Msg[] }) {
         {running && !open ? (
           <>
             <Icon name="busy" size={12} />
-            <b>{running.name}</b>
+            <b>{toolName(running.name)}</b>
             {running.summary && <span className="m-tool-sum">{running.summary}</span>}
             <span className="m-tools-n">{tr("tool.nth", { n: ts.indexOf(running) + 1 })}</span>
           </>

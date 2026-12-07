@@ -9,7 +9,7 @@ import { overlay } from "./browsers";
 import { copyText } from "./clipboard";
 import { openExternal, send, toast, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
-import { renderMarkdown } from "./WorkspaceView";
+import { renderMarkdown, toolName } from "./WorkspaceView";
 import { Icon } from "./icons";
 import { actor, labels, steps } from "./tasks";
 import { showInChat } from "./ThreadDrawer";
@@ -334,7 +334,7 @@ function TodoCard({ panel, list, item }: Open) {
                   </div>
                 ) : m.kind === "tool" ? (
                   <div key={m.id} className={`tc-proc tc-proc-tool${m.is_error ? " err" : ""}`}>
-                    <span className="mono">{m.name}</span> <span className="dim">{m.summary}</span>
+                    <span className="mono">{toolName(m.name)}</span> <span className="dim">{m.summary}</span>
                   </div>
                 ) : null,
               )}

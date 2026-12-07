@@ -618,7 +618,7 @@
   "outputs.emptyThreads": "No threads yet. Right-click an agent's reply to discuss all of it, or select some text to discuss that part.",
   "outputs.emptyDocs": "No documents yet. Documents agents write show up here.",
   "outputs.emptyPages": "No pages yet. Pages agents open in their browser show up here.",
-  "outputs.emptyPolls": "No polls yet. Press 📊 left of the message box to start one.",
+  "outputs.emptyPolls": "No polls yet. Start one with the poll button in the message box toolbar.",
   "outputs.title": "Materials",
   "outputs.new": "{n} new, not seen yet",
   "outputs.zoom": "Take the whole window (the splits beside it hide)",

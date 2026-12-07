@@ -55,7 +55,7 @@ check([a, b].every((id) => pl?.votes.some((v) => v.voter === id && v.option === 
 check(!!(await until((m) => m.t === "ws_msg" && m.msg.kind === "poll_closed", 5000)), "closing line posted");
 // While it is open, a vote's tool line must not reveal the pick (the last vote's reply shows the
 // closed result, which is fine).
-const votes = msgs.filter((m) => m.t === "ws_msg" && m.msg.kind === "tool" && m.msg.name === "📊 投票");
+const votes = msgs.filter((m) => m.t === "ws_msg" && m.msg.kind === "tool" && m.msg.name === "投票");
 const firstVote = new Map(votes.map((m) => [m.msg.id, m])); // last update of each line
 const lines = [...firstVote.values()];
 for (const m of lines) console.log("  tool:", m.msg.summary, "|", m.msg.detail.slice(0, 60), "|", (m.msg.result ?? "").slice(0, 70).replace(/\n/g, " "));

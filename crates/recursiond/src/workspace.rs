@@ -1414,32 +1414,32 @@ fn recursion_tool(name: &str) -> Option<&str> {
 pub fn display_tool_name(name: &str) -> String {
     match recursion_tool(name) {
         Some("doc_write") => tr!("tool.docWrite"),
-        Some("diagram_write") => format!("📐 {}", tr!("tool.diagramWrite")),
+        Some("diagram_write") => tr!("tool.diagramWrite"),
         Some("doc_read") => tr!("tool.docRead"),
         Some("doc_list") => tr!("tool.docList"),
-        Some("chat_read") => format!("💬 {}", tr!("tool.chatRead")),
-        Some("knowledge_search") => format!("📚 {}", tr!("tool.knowledgeSearch")),
-        Some("knowledge_read") => format!("📚 {}", tr!("tool.knowledgeRead")),
-        Some("knowledge_write") => format!("📚 {}", tr!("tool.knowledgeWrite")),
-        Some("knowledge_delete") => format!("📚 {}", tr!("tool.knowledgeDelete")),
-        Some("browse_open") => format!("🌐 {}", tr!("tool.browseOpen")),
-        Some("terminal_open") => format!("⌨ {}", tr!("tool.terminalOpen")),
-        Some("file_open") => format!("📄 {}", tr!("tool.fileOpen")),
-        Some("browse_read") => format!("🌐 {}", tr!("tool.browseRead")),
-        Some("browse_click") => format!("🌐 {}", tr!("tool.browseClick")),
-        Some("browse_fill") => format!("🌐 {}", tr!("tool.browseFill")),
-        Some("browse_screenshot") => format!("🌐 {}", tr!("tool.browseScreenshot")),
-        Some("poll_vote") => format!("📊 {}", tr!("tool.pollVote")),
-        Some("poll_list") => format!("📊 {}", tr!("tool.pollList")),
-        Some("poll_read") => format!("📊 {}", tr!("tool.pollRead")),
-        Some("task_plans") | Some("task_read") => format!("☑ {}", tr!("tool.taskRead")),
-        Some("task_add") => format!("☑ {}", tr!("tool.taskAdd")),
-        Some("task_claim") => format!("☑ {}", tr!("tool.taskClaim")),
-        Some("task_write") => format!("☑ {}", tr!("tool.taskWrite")),
-        Some("task_done") => format!("☑ {}", tr!("tool.taskDone")),
-        Some("task_fail") => format!("☑ {}", tr!("tool.taskFail")),
-        Some("task_release") => format!("☑ {}", tr!("tool.taskRelease")),
-        Some("task_ignore") => format!("☑ {}", tr!("tool.taskIgnore")),
+        Some("chat_read") => tr!("tool.chatRead"),
+        Some("knowledge_search") => tr!("tool.knowledgeSearch"),
+        Some("knowledge_read") => tr!("tool.knowledgeRead"),
+        Some("knowledge_write") => tr!("tool.knowledgeWrite"),
+        Some("knowledge_delete") => tr!("tool.knowledgeDelete"),
+        Some("browse_open") => tr!("tool.browseOpen"),
+        Some("terminal_open") => tr!("tool.terminalOpen"),
+        Some("file_open") => tr!("tool.fileOpen"),
+        Some("browse_read") => tr!("tool.browseRead"),
+        Some("browse_click") => tr!("tool.browseClick"),
+        Some("browse_fill") => tr!("tool.browseFill"),
+        Some("browse_screenshot") => tr!("tool.browseScreenshot"),
+        Some("poll_vote") => tr!("tool.pollVote"),
+        Some("poll_list") => tr!("tool.pollList"),
+        Some("poll_read") => tr!("tool.pollRead"),
+        Some("task_plans") | Some("task_read") => tr!("tool.taskRead"),
+        Some("task_add") => tr!("tool.taskAdd"),
+        Some("task_claim") => tr!("tool.taskClaim"),
+        Some("task_write") => tr!("tool.taskWrite"),
+        Some("task_done") => tr!("tool.taskDone"),
+        Some("task_fail") => tr!("tool.taskFail"),
+        Some("task_release") => tr!("tool.taskRelease"),
+        Some("task_ignore") => tr!("tool.taskIgnore"),
         _ => name.to_string(),
     }
 }
@@ -1520,6 +1520,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn our_tools_are_named_in_words_without_emoji() {
+        for t in ["chat_read", "diagram_write", "knowledge_search", "browse_open", "terminal_open", "file_open", "poll_vote", "task_add"] {
+            let n = display_tool_name(&format!("mcp__recursion__{t}"));
+            assert!(!n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c.is_whitespace() || c.is_ascii_punctuation() || ('\u{3000}'..='\u{9fff}').contains(&c) || ('\u{ff00}'..='\u{ffef}').contains(&c)), "{t}: {n}");
+        }
+    }
     use serde_json::json;
 
     #[test]
