@@ -107,6 +107,17 @@ fn display_command(item: &Value) -> String {
     c.to_string()
 }
 
+/// A file as it was before one of Codex's changes. By the time Codex tells of a change it has
+/// usually made it already, so the file as it is now is the "after": its diff is taken back off.
+fn codex_before(change: &Value, now: Option<String>) -> Option<String> {
+    let diff = change["diff"].as_str().unwrap_or("");
+    match change["kind"]["type"].as_str().or(change["kind"].as_str()).unwrap_or("update") {
+        "add" => None,
+        "delete" => now.or_else(|| Some(diff.to_string())),
+        _ => now.map(|n| crate::changes::unapply(&n, diff).unwrap_or(n)),
+    }
+}
+
 fn file_changes(item: &Value, cwd: &str) -> (String, String) {
     let prefix = format!("{}/", cwd.trim_end_matches('/'));
     let changes = item["changes"].as_array().cloned().unwrap_or_default();
@@ -400,7 +411,7 @@ impl Reader {
             "item/completed" if item["type"] == "agentMessage" => (0, item["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from)),
             "item/completed" if item["type"] == "fileChange" => {
                 for c in item["changes"].as_array().into_iter().flatten() {
-                    self.hub.note_edit(&self.panel, &self.member, c["path"].as_str().unwrap_or(""));
+                    self.hub.note_edit_with(&self.panel, &self.member, c["path"].as_str().unwrap_or(""), |now| codex_before(c, now));
                 }
                 (0, None)
             }
@@ -510,7 +521,7 @@ impl Reader {
                     }
                     "fileChange" => {
                         for c in item["changes"].as_array().into_iter().flatten() {
-                            hub.note_edit(&panel, &member, c["path"].as_str().unwrap_or(""));
+                            hub.note_edit_with(&panel, &member, c["path"].as_str().unwrap_or(""), |now| codex_before(c, now));
                         }
                         let (summary, detail) = file_changes(item, &self.cwd);
                         self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Edit".into(), summary, detail, result: None, is_error: false, size: None, sub: None }, true);

@@ -43,6 +43,53 @@ pub fn read(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok()
 }
 
+/// A file's text before a patch, from its text after it and the patch's hunks (`@@ -a,b +c,d @@`,
+/// as Codex reports an edit). None when the hunks' new lines aren't there: not applied yet.
+pub fn unapply(now: &str, diff: &str) -> Option<String> {
+    let mut hunks: Vec<(usize, Vec<&str>, Vec<&str>)> = vec![];
+    for line in diff.lines() {
+        if let Some(h) = line.strip_prefix("@@ ") {
+            let start = h.split_whitespace().find_map(|t| t.strip_prefix('+')).and_then(|t| t.split(',').next()?.parse::<usize>().ok()).unwrap_or(1);
+            hunks.push((start, vec![], vec![]));
+        } else if let Some((_, old, new)) = hunks.last_mut() {
+            match line.split_at_checked(1).unwrap_or((" ", "")) {
+                (" ", l) => {
+                    old.push(l);
+                    new.push(l);
+                }
+                ("-", l) => old.push(l),
+                ("+", l) => new.push(l),
+                _ => {}
+            }
+        }
+    }
+    if hunks.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = now.split_inclusive('\n').collect();
+    let bare = |l: &str| l.trim_end_matches('\n').trim_end_matches('\r').to_string();
+    let fits = |at: usize, new: &[&str]| at + new.len() <= lines.len() && new.iter().enumerate().all(|(i, n)| bare(lines[at + i]) == n.trim_end_matches('\r'));
+    let mut out = String::new();
+    let mut at = 0;
+    for (start, old, new) in hunks {
+        // Where the hunk says, else the nearest place after the last hunk where its lines are.
+        let want = if new.is_empty() { start } else { start.saturating_sub(1) }.max(at);
+        let place = if fits(want, &new) { want } else { (at..=lines.len()).find(|&i| fits(i, &new))? };
+        out.extend(lines[at..place].iter().copied());
+        for l in old {
+            out.push_str(l);
+            out.push('\n');
+        }
+        at = place + new.len();
+    }
+    out.extend(lines[at..].iter().copied());
+    // The last old line had no newline when the file ends without one after it.
+    if at == lines.len() && !now.is_empty() && !now.ends_with('\n') && out.ends_with('\n') {
+        out.pop();
+    }
+    Some(out)
+}
+
 /// Lines added and removed between two texts.
 fn count(before: &str, after: &str) -> (u32, u32) {
     let d = similar::TextDiff::from_lines(before, after);
@@ -106,6 +153,20 @@ mod tests {
         let back: crate::workspace::Message = serde_json::from_value(v).unwrap();
         assert_eq!(back.id, "m1");
         assert!(matches!(back.body, crate::workspace::Body::Changes { ref changed, .. } if changed[0].del == 2));
+    }
+
+    #[test]
+    fn a_patch_is_taken_back_off_a_file() {
+        let diff = "@@ -2,3 +2,3 @@\n two\n-three\n+3\n four\n@@ -6,2 +6,3 @@\n six\n+six and a half\n seven\n";
+        let before = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+        let after = "one\ntwo\n3\nfour\nfive\nsix\nsix and a half\nseven\n";
+        assert_eq!(unapply(after, diff).as_deref(), Some(before));
+        // Not applied yet: its new lines aren't there.
+        assert_eq!(unapply(before, diff), None);
+        // Lines moved since the hunk was made: found further on.
+        assert_eq!(unapply(&format!("zero\n{after}"), diff).as_deref(), Some(format!("zero\n{before}").as_str()));
+        // A line added at the very end of a file with no last newline.
+        assert_eq!(unapply("a\nb", "@@ -1 +1,2 @@\n-a\n+a\n+b\n\\ No newline at end of file\n").as_deref(), Some("a"));
     }
 
     #[test]

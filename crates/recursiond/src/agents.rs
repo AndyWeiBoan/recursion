@@ -524,6 +524,12 @@ impl Hub {
     /// Close an agent's turn: record what it cost on the turn's first message.
     /// An agent is about to edit `path` (as it named it): kept as it is now, the first time in its turn.
     pub(crate) fn note_edit(&self, panel: &str, member: &str, path: &str) {
+        self.note_edit_with(panel, member, path, |now| now);
+    }
+
+    /// `note_edit` for an edit that may already be done when it is heard of (Codex says so once it
+    /// has patched the file): `before` turns the file as it is now into the file as it was.
+    pub(crate) fn note_edit_with(&self, panel: &str, member: &str, path: &str, before: impl FnOnce(Option<String>) -> Option<String>) {
         if path.is_empty() {
             return;
         }
@@ -532,7 +538,7 @@ impl Hub {
         let key = abs.to_string_lossy().to_string();
         let noted = self.rt(panel, |r| r.edits.get(member).is_some_and(|m| m.contains_key(&key)));
         if !noted {
-            let now = crate::changes::read(&abs);
+            let now = before(crate::changes::read(&abs));
             self.rt(panel, |r| {
                 r.edits.entry(member.to_string()).or_default().entry(key).or_insert(now);
             });
