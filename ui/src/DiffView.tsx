@@ -485,12 +485,6 @@ export function DiffView() {
                 );
               })}
             </ol>
-            {cur && (
-              <div className="diff-open">
-                <button onClick={() => send({ t: "editor_open", panel: o.panel, path: cur.path, line: firstChange(cur), editor: "vscode" })}>{t("loc.vscode")}</button>
-                <button onClick={() => send({ t: "editor_open", panel: o.panel, path: cur.path, line: firstChange(cur), editor: "nvim" })}>{t("loc.nvim")}</button>
-              </div>
-            )}
           </aside>
           <section className="diff-main">
             {cur && (

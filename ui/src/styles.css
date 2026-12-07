@@ -2052,9 +2052,6 @@ body.page-hidden .brand { animation: none !important; }
 .diff-fname b { font: 500 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diff-fname .dim { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diff-n { flex: none; font: 11.5px var(--mono); }
-.diff-open { margin-top: auto; display: flex; gap: 8px; }
-.diff-open button { flex: 1; font-size: 12.5px; border: 1px solid var(--line-mid); border-radius: 8px; padding: 6px 10px; }
-.diff-open button:hover { background: var(--hover); }
 .diff-view .diff-main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; padding: 18px 0 0; }
 /* A thread on picked lines, beside the diff (below the window's close button). */
 .diff-view .diff-thread { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding-top: 40px; border-left: 1px solid var(--line); background: var(--bg); }
