@@ -937,6 +937,10 @@ impl Hub {
     fn update_msg(&self, panel: &str, id: &str, f: impl FnOnce(&mut Message)) {
         let msg = self.with_ws(panel, |ws| ws.message_mut(id).map(|m| {
             f(m);
+            // A tool's result just came: when, for how long it ran.
+            if let Body::Tool { result: Some(_), ended, .. } = &mut m.body {
+                ended.get_or_insert_with(crate::workspace::now_ms);
+            }
             m.clone()
         }));
         if let Some(m) = msg {
@@ -2655,7 +2659,7 @@ impl ClaudeReader {
                                 let tid = block["id"].as_str().unwrap_or("").to_string();
                                 self.tool_json.insert(idx, (block["name"].as_str().unwrap_or("").to_string(), String::new()));
                                 let name = display_tool_name(block["name"].as_str().unwrap_or("tool"));
-                                let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name, summary: String::new(), detail: String::new(), result: None, is_error: false, size: None, sub: None }, true);
+                                let id = self.new_msg(Body::Tool { ended: None, tool_use_id: tid.clone(), name, summary: String::new(), detail: String::new(), result: None, is_error: false, size: None, sub: None }, true);
                                 self.tools.insert(tid, id.clone());
                                 self.blocks.insert(idx, id);
                             }
@@ -2774,7 +2778,7 @@ impl ClaudeReader {
                                     }
                                 }),
                                 None => {
-                                    let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None, sub: None }, false);
+                                    let id = self.new_msg(Body::Tool { ended: None, tool_use_id: tid.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None, sub: None }, false);
                                     self.tools.insert(tid, id);
                                 }
                             }

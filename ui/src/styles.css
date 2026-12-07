@@ -876,6 +876,19 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .m-tools.err > .m-tool-head .tool-ic { color: var(--pk); }
 .m-tools-n { flex: none; color: var(--dim); font-size: 11px; }
 .m-tools .spin { flex: none; }
+/* A turn's tools and changes, one folded line: "› 跑了 23 個工具 · 改了 3 個檔案 +15 −15 看完整 diff ↗". */
+.turn-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font: 12px var(--mono); color: var(--dim); }
+.turn-sum > .m-tool-head { color: var(--dim); }
+.turn-sum > .m-tool-head:hover { color: var(--fg); }
+.turn-changes { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.turn-changes .thread-btn { position: static; }
+.turn-diff { color: var(--bl); font: inherit; padding: 0 2px; border-radius: 4px; }
+.turn-diff:hover { background: color-mix(in srgb, var(--bl) 12%, transparent); }
+.turn-time { font-variant-numeric: tabular-nums; }
+/* Each call, open: when it began and how long it ran, in columns. */
+.tool-when, .tool-took { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
+.tool-took { min-width: 4ch; text-align: right; }
+.tool-took.slow { color: var(--fg); }
 .m-tools-list { display: grid; gap: 4px; padding-left: 16px; border-left: 1px solid var(--line); margin-left: 4px; }
 .m-tools-more { justify-self: start; font: 11.5px var(--mono); color: var(--dim); padding: 2px 6px; margin: 1px 0; border-radius: 5px; }
 .m-tools-more:hover { color: var(--fg); background: var(--hover); }

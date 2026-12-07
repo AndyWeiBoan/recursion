@@ -188,7 +188,7 @@ pub enum Body {
     Text { text: String },
     /// `size`: how long the tool's whole answer was (characters), before `result` was cut short:
     /// what the agent took into its context, for the usage Dashboard.
-    Tool { tool_use_id: String, name: String, summary: String, #[serde(default)] detail: String, #[serde(default)] result: Option<String>, #[serde(default)] is_error: bool, #[serde(default, skip_serializing_if = "Option::is_none")] size: Option<u64>, #[serde(default, skip_serializing_if = "Option::is_none")] sub: Option<Sub> },
+    Tool { tool_use_id: String, name: String, summary: String, #[serde(default)] detail: String, #[serde(default)] result: Option<String>, #[serde(default)] is_error: bool, #[serde(default, skip_serializing_if = "Option::is_none")] size: Option<u64>, #[serde(default, skip_serializing_if = "Option::is_none")] sub: Option<Sub>, /** When its result came (ms since epoch): with the message's `ts`, how long it ran. */ #[serde(default, skip_serializing_if = "Option::is_none")] ended: Option<u64> },
     Permission { request_id: String, tool: String, summary: String, detail: String, state: PermState },
     System { text: String },
     Error { text: String },

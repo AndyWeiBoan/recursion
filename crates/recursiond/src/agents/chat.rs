@@ -183,7 +183,7 @@ mod tests {
             let from = if i % 2 == 0 { "a" } else { "you" };
             hub.push_msg(&panel, msg(from, Body::Text { text: format!("message {i}") }, false));
         }
-        hub.push_msg(&panel, msg("a", Body::Tool { tool_use_id: "t".into(), name: "Bash".into(), summary: "cargo test".into(), detail: String::new(), result: Some("ok\nlots more".into()), is_error: false, size: None, sub: None }, false));
+        hub.push_msg(&panel, msg("a", Body::Tool { ended: None, tool_use_id: "t".into(), name: "Bash".into(), summary: "cargo test".into(), detail: String::new(), result: Some("ok\nlots more".into()), is_error: false, size: None, sub: None }, false));
         hub.push_msg(&panel, msg("a", Body::Text { text: "x".repeat(3000) }, false));
 
         let read = |a: Value| hub.chat_tool(&panel, &a).unwrap();

@@ -396,6 +396,9 @@ export interface TurnUsage {
   cached: number;
   output: number;
   cost_usd?: number;
+  /** When the turn was handed to the agent, and when it ended (ms since epoch). */
+  started?: number;
+  ended?: number;
 }
 
 /** A message a doc page sent in the human's name (`recursion.reply` / `sendPrompt`). */
@@ -438,7 +441,7 @@ export type Sub = { tools: number; report?: string; done: boolean };
 
 export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; usage?: TurnUsage; run?: { plan: string; task: string } } & (
   | { kind: "text"; text: string }
-  | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean; sub?: Sub }
+  | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean; sub?: Sub; ended?: number }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }
   | { kind: "system"; text: string }
   /** What a plan running by itself did; `woke`: the member it woke (it was told `brief`). */

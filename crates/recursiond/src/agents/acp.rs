@@ -550,7 +550,7 @@ impl Reader {
                     if n.is_empty() { display_tool_name(&title) } else { n }
                 };
                 let detail = if u["rawInput"].is_null() { String::new() } else { serde_json::to_string_pretty(&u["rawInput"]).unwrap_or_default().chars().take(4000).collect() };
-                let m = hub.push_msg(&panel, msg(&member, Body::Tool { tool_use_id: id.clone(), name, summary: title, detail, result: None, is_error: false, size: None, sub: None }, true));
+                let m = hub.push_msg(&panel, msg(&member, Body::Tool { ended: None, tool_use_id: id.clone(), name, summary: title, detail, result: None, is_error: false, size: None, sub: None }, true));
                 self.tools.insert(id, m.id);
                 self.tool_update(u);
             }

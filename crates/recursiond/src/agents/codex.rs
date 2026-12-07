@@ -338,7 +338,7 @@ impl Reader {
         if let Some(id) = self.subs.get(thread) {
             return id.clone();
         }
-        let id = self.push(&format!("sub:{thread}"), Body::Tool { tool_use_id: thread.to_string(), name: "Agent".into(), summary: summary.to_string(), detail: String::new(), result: None, is_error: false, size: None, sub: Some(Default::default()) }, true);
+        let id = self.push(&format!("sub:{thread}"), Body::Tool { ended: None, tool_use_id: thread.to_string(), name: "Agent".into(), summary: summary.to_string(), detail: String::new(), result: None, is_error: false, size: None, sub: Some(Default::default()) }, true);
         self.subs.insert(thread.to_string(), id.clone());
         id
     }
@@ -517,22 +517,22 @@ impl Reader {
                         self.push(&id, Body::Text { text: item["text"].as_str().unwrap_or("").to_string() }, true);
                     }
                     "commandExecution" => {
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Shell".into(), summary: display_command(item), detail: item["command"].as_str().unwrap_or("").to_string(), result: None, is_error: false, size: None, sub: None }, true);
+                        self.push(&id, Body::Tool { ended: None, tool_use_id: id.clone(), name: "Shell".into(), summary: display_command(item), detail: item["command"].as_str().unwrap_or("").to_string(), result: None, is_error: false, size: None, sub: None }, true);
                     }
                     "fileChange" => {
                         for c in item["changes"].as_array().into_iter().flatten() {
                             hub.note_edit_with(&panel, &member, c["path"].as_str().unwrap_or(""), |now| codex_before(c, now));
                         }
                         let (summary, detail) = file_changes(item, &self.cwd);
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Edit".into(), summary, detail, result: None, is_error: false, size: None, sub: None }, true);
+                        self.push(&id, Body::Tool { ended: None, tool_use_id: id.clone(), name: "Edit".into(), summary, detail, result: None, is_error: false, size: None, sub: None }, true);
                     }
                     "mcpToolCall" => {
                         let name = format!("{}.{}", item["server"].as_str().unwrap_or("mcp"), item["tool"].as_str().unwrap_or("tool"));
                         let (summary, detail) = summarize_tool(&name, &item["arguments"], &self.cwd);
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None, sub: None }, true);
+                        self.push(&id, Body::Tool { ended: None, tool_use_id: id.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None, sub: None }, true);
                     }
                     "webSearch" => {
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "WebSearch".into(), summary: item["query"].as_str().unwrap_or("").to_string(), detail: String::new(), result: None, is_error: false, size: None, sub: None }, true);
+                        self.push(&id, Body::Tool { ended: None, tool_use_id: id.clone(), name: "WebSearch".into(), summary: item["query"].as_str().unwrap_or("").to_string(), detail: String::new(), result: None, is_error: false, size: None, sub: None }, true);
                     }
                     _ => {}
                 }

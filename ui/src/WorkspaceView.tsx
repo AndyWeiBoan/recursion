@@ -228,6 +228,17 @@ function time(ts: number) {
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((part) => String(part).padStart(2, "0")).join(":");
 }
 
+/** To the millisecond: when a turn began. */
+function timeMs(ts: number) {
+  return `${time(ts)}.${String(new Date(ts).getMilliseconds()).padStart(3, "0")}`;
+}
+
+/** How long, as people say it: "20s", "1m 22s". */
+function took(ms: number) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
 function tokens(n: number) {
   return n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).toFixed(n < 1e4 ? 1 : 0)}k` : `${(n / 1e6).toFixed(1)}M`;
 }
@@ -1172,16 +1183,16 @@ const Transcript = memo(function Transcript({
       // What the turn changed: one button right under its words, before the tool calls.
       const changes = turn.filter((x) => x.kind === "changes");
       const rest = turn.filter((x) => x.kind !== "text" && x.kind !== "tool" && x.kind !== "changes");
-      const blocks: { m: Msg; parts?: Msg[]; group?: Msg[] }[] = [
+      // Its tool calls and what they changed: one folded line under its words.
+      const blocks: { m: Msg; parts?: Msg[]; group?: Msg[]; changes?: Msg[] }[] = [
         ...(texts.length ? [{ m: texts[0], parts: texts }] : []),
-        ...changes.map((x) => ({ m: x })),
-        ...(tools.length ? [{ m: tools[0], group: tools.length > 1 ? tools : undefined }] : []),
+        ...(tools.length || changes.length ? [{ m: tools[0] ?? changes[0], group: tools, changes }] : []),
         ...agents.map((x) => ({ m: x })),
         ...rest.map((x) => ({ m: x })),
       ];
       const who = byId.get(m.from);
       return blocks.map((b, k) => (
-        <MessageView key={b.m.id} panel={panel} m={b.m} who={who} byId={byId} first={k === 0} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} />
+        <MessageView key={b.m.id} panel={panel} m={b.m} who={who} byId={byId} first={k === 0} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} changes={b.changes} />
       ));
     }
     const prev = messages[i - 1];
@@ -1435,6 +1446,7 @@ const MessageView = memo(function MessageView({
   partThreads,
   head,
   queued,
+  changes,
 }: {
   panel: string;
   m: Msg;
@@ -1456,6 +1468,8 @@ const MessageView = memo(function MessageView({
   head?: Msg;
   /** A human message still waiting for busy agents. */
   queued?: boolean;
+  /** With `group`, a turn's whole summary line: the changes its edits made. */
+  changes?: Msg[];
 }) {
   const accounts = useAllAccounts();
 
@@ -1517,7 +1531,7 @@ const MessageView = memo(function MessageView({
     );
   }
   if (m.kind === "system") return <div className="m-sys">{m.text}</div>;
-  if (m.kind === "changes") return <ChangesCard panel={panel} id={m.changes} files={m.changed} msg={m.id} threads={threads} />;
+  if (m.kind === "changes" && !changes) return <ChangesCard panel={panel} id={m.changes} files={m.changed} msg={m.id} threads={threads} />;
   if (m.kind === "run") {
     if (!m.text) return null;
     const wf = m.plan.startsWith("wf:") ? m.plan.slice(3) : null;
@@ -1569,13 +1583,14 @@ const MessageView = memo(function MessageView({
       body = (
         <div className="bubble agent">
           {(parts ?? [m]).map((p) =>
-            p.kind !== "text" ? null : <TextPart key={p.id} panel={panel} m={p} who={who} byId={byId} aliases={aliases} showNumber={!first || p.id !== m.id} threads={partThreads?.get(p.id) ?? (p.id === m.id ? threads : 0)} />,
+            p.kind !== "text" ? null : <TextPart key={p.id} panel={panel} m={p} who={who} byId={byId} aliases={aliases} showNumber threads={partThreads?.get(p.id) ?? (p.id === m.id ? threads : 0)} />,
           )}
         </div>
       );
       break;
     case "tool":
-      body = group && group.length > 1 ? <ToolGroup tools={group} /> : <ToolView m={m} />;
+    case "changes":
+      body = changes ? <TurnTools panel={panel} tools={group as ToolMsg[]} changes={changes as ChangesMsg[]} threads={partThreads} /> : group && group.length > 1 ? <ToolGroup tools={group} /> : <ToolView m={m} />;
       break;
     case "permission":
       body = (
@@ -1643,10 +1658,8 @@ const MessageView = memo(function MessageView({
         {first && (
           <div className="name">
             <b style={{ color: who ? colorFor(who.id) : undefined }}>@{who?.alias ?? "agent"}</b>
-            {who && <span>{modelLabel(who)}</span>}
-            {m.kind === "text" && <span className="message-number">#{m.seq}</span>}
-            {account && <span>{account}</span>}
-            <span>{time((head ?? m).ts)}</span>
+            <span>{[who && modelLabel(who), account].filter(Boolean).join(" · ")}</span>
+            <TurnTime m={head ?? m} />
             {(head ?? m).usage && <UsageTag u={(head ?? m).usage!} />}
           </div>
         )}
@@ -1660,7 +1673,7 @@ const MessageView = memo(function MessageView({
 function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel: string; m: Extract<Msg, { kind: "text" }>; who?: Member; byId: Map<string, Member>; aliases: Record<string, string>; showNumber: boolean; threads: number }) {
   return (
     <div className="bubble-part" data-msg={m.id} data-threadable={!m.streaming && who ? "" : undefined}>
-      {showNumber && <div className="message-number part-number">#{m.seq}</div>}
+      {showNumber && <div className="message-number part-number">#{m.seq} · {time(m.ts)}</div>}
       {m.from_thread && (
         <button className="from-thread" onClick={() => openThreads(panel, { view: { kind: "thread", id: m.from_thread!.thread }, msg: null })}>
           <Icon name="bring" size={13} /> {tr("thread.conclusionOf", { num: m.from_thread.num })}
@@ -1710,7 +1723,7 @@ function showEdit(el: HTMLElement, m: ToolMsg) {
  *  tools (💬 Read the chat); the app's icons are Lucide's now, so it goes. */
 export const toolName = (name: string) => name.replace(/^(?:📐|💬|📚|🌐|⌨|📄|📊|☑)\uFE0F?\s+/u, "");
 
-function ToolView({ m }: { m: Msg }) {
+function ToolView({ m, timed }: { m: Msg; timed?: boolean }) {
   const [open, setOpen] = useState(false);
   if (m.kind !== "tool") return null;
   if (m.sub || m.name === "Agent") return <SubagentView m={m} />;
@@ -1719,6 +1732,8 @@ function ToolView({ m }: { m: Msg }) {
     <div className={`m-tool${m.is_error ? " err" : ""}`}>
       <button className="m-tool-head" onClick={() => setOpen((v) => !v)} title={tr("tool.clickToExpand")}>
         <span className="tool-ic"><Icon name={open ? "dropdown" : "expand"} size={12} /></span>
+        {timed && <span className="tool-when">{time(m.ts)}</span>}
+        {timed && <span className={`tool-took${m.ended && m.ended - m.ts >= 10000 ? " slow" : ""}`}>{m.ended ? took(m.ended - m.ts) : m.result == null ? "…" : "—"}</span>}
         <b>{toolName(m.name)}</b>
         {m.summary && <span className="m-tool-sum">{m.summary}</span>}
       </button>
@@ -1774,6 +1789,86 @@ function SubagentView({ m }: { m: ToolMsg }) {
 /** Several tool calls in a row, as one line: what's running now, or how many and which. Click to list them. */
 /** How many of a turn's tool calls show when it is opened, the latest; the rest one click away. */
 const TOOLS_SHOWN = 5;
+
+type ChangesMsg = Extract<Msg, { kind: "changes" }>;
+
+/** When the turn began (to the ms) and how long it took; its end in the tooltip. */
+function TurnTime({ m }: { m: Msg }) {
+  const start = m.usage?.started ?? m.ts;
+  const end = m.usage?.ended;
+  return (
+    <span className="turn-time" title={end ? tr("turn.timeHint", { start: timeMs(start), end: timeMs(end) }) : undefined}>
+      {timeMs(start)}
+      {end ? ` · ${took(end - start)}` : ""}
+    </span>
+  );
+}
+
+/** A turn's tool calls and changes as one folded line: "› 跑了 23 個工具（1 個失敗） · 改了 3 個檔案 +15 −15 看完整 diff ↗".
+ *  Open, each call on a line of its own: when it began, how long it ran, what it was. */
+function TurnTools({ panel, tools, changes, threads }: { panel: string; tools: ToolMsg[]; changes: ChangesMsg[]; threads?: Map<string, number> }) {
+  const [view, setView] = useState<"shut" | "some" | "all">("shut");
+  const open = view !== "shut";
+  const running = tools.find((t) => t.result == null);
+  const failed = tools.filter((t) => t.is_error).length;
+  const files = changes.flatMap((c) => c.changed);
+  const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
+  const last = changes[changes.length - 1];
+  const n = last ? threads?.get(last.id) ?? 0 : 0;
+  return (
+    <div className={`m-tools turn-tools${failed ? " err" : ""}${running ? " live" : ""}`}>
+      <div className="turn-sum">
+        <button className="m-tool-head" onClick={() => tools.length && setView(open ? "shut" : "some")} aria-expanded={open} title={tools.length ? (open ? tr("common.collapse") : tr("tool.expandEach")) : undefined}>
+          {tools.length > 0 && <span className="tool-ic"><Icon name={open ? "dropdown" : "expand"} size={12} /></span>}
+          {running && !open ? (
+            <>
+              <Icon name="busy" size={12} />
+              <b>{toolName(running.name)}</b>
+              {running.summary && <span className="m-tool-sum">{running.summary}</span>}
+              <span className="m-tools-n">{tr("tool.nth", { n: tools.indexOf(running) + 1 })}</span>
+            </>
+          ) : tools.length > 0 ? (
+            <span className="m-tools-sum">
+              {tr("tool.ran", { n: tools.length })}
+              {failed > 0 && <span className="m-tools-fail">{tr("tool.ranFailed", { n: failed })}</span>}
+            </span>
+          ) : null}
+        </button>
+        {last && (
+          <span className="turn-changes">
+            {tools.length > 0 && <span className="dim">·</span>}
+            <span>{tr("diff.card", { n: files.length })}</span>
+            <span className="dash-down">+{add}</span>
+            <span className="dash-up">−{del}</span>
+            <button className="turn-diff" onClick={() => openDiff(panel, last.changes)} title={files.map((f) => f.path).join("\n")}>
+              {tr("diff.openAll")} ↗
+            </button>
+            {n > 0 && (
+              <button className="thread-btn has" title={tr("thread.countHint", { n })} onClick={() => openThreadsFor(panel, last.id, n, "")}>
+                <Icon name="thread" size={13} /> {n}
+              </button>
+            )}
+          </span>
+        )}
+      </div>
+      {open && (
+        <div className="m-tools-list">
+          {view === "some" && tools.length > TOOLS_SHOWN && (
+            <button className="m-tools-more" onClick={() => setView("all")}>
+              {tr("tool.showAll", { n: tools.length - TOOLS_SHOWN, all: tools.length })}
+            </button>
+          )}
+          {(view === "all" ? tools : tools.slice(-TOOLS_SHOWN)).map((t) => (
+            <ToolView key={t.id} m={t} timed />
+          ))}
+          <button className="m-tools-more" onClick={() => setView("shut")}>
+            {tr("tool.hide")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function ToolGroup({ tools }: { tools: Msg[] }) {
   // Shut (one line), open (the latest TOOLS_SHOWN), or all of them.
