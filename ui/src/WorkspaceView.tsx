@@ -1699,7 +1699,8 @@ function SubagentView({ m }: { m: ToolMsg }) {
   const [open, setOpen] = useState(false);
   const sub = m.sub;
   const working = m.result == null && !sub?.done;
-  const report = sub?.report?.trim();
+  // A foreground Claude subagent's hand-back comes as the Agent call's result, not as its own lines.
+  const report = sub?.report?.trim() || m.result?.trim();
   return (
     <div className={`m-tool m-sub${m.is_error ? " err" : ""}`}>
       <button className="m-tool-head" onClick={() => setOpen((v) => !v)} aria-expanded={open} title={tr(open ? "common.collapse" : "sub.expand")}>
