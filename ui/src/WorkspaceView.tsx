@@ -1499,6 +1499,7 @@ const MessageView = memo(function MessageView({
             </div>
           )}
           <div className="meta">
+            <span className="message-number">#{m.seq}</span>{" · "}
             {queued ? (
               <>
                 <span className="queued">{tr("queue.queued")}</span>
@@ -1567,7 +1568,7 @@ const MessageView = memo(function MessageView({
       body = (
         <div className="bubble agent">
           {(parts ?? [m]).map((p) =>
-            p.kind !== "text" ? null : <TextPart key={p.id} panel={panel} m={p} who={who} byId={byId} aliases={aliases} threads={partThreads?.get(p.id) ?? (p.id === m.id ? threads : 0)} />,
+            p.kind !== "text" ? null : <TextPart key={p.id} panel={panel} m={p} who={who} byId={byId} aliases={aliases} showNumber={!first || p.id !== m.id} threads={partThreads?.get(p.id) ?? (p.id === m.id ? threads : 0)} />,
           )}
         </div>
       );
@@ -1648,6 +1649,7 @@ const MessageView = memo(function MessageView({
               </span>
             )}
             <span>{time((head ?? m).ts)}</span>
+            {m.kind === "text" && <span className="message-number">#{m.seq}</span>}
             {(head ?? m).usage && <UsageTag u={(head ?? m).usage!} />}
           </div>
         )}
@@ -1658,9 +1660,10 @@ const MessageView = memo(function MessageView({
 }, sameProps);
 
 /** One text message inside an agent's turn bubble: right-click, threads and quotes work per part. */
-function TextPart({ panel, m, who, byId, aliases, threads }: { panel: string; m: Extract<Msg, { kind: "text" }>; who?: Member; byId: Map<string, Member>; aliases: Record<string, string>; threads: number }) {
+function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel: string; m: Extract<Msg, { kind: "text" }>; who?: Member; byId: Map<string, Member>; aliases: Record<string, string>; showNumber: boolean; threads: number }) {
   return (
     <div className="bubble-part" data-msg={m.id} data-threadable={!m.streaming && who ? "" : undefined}>
+      {showNumber && <div className="message-number part-number">#{m.seq}</div>}
       {m.from_thread && (
         <button className="from-thread" onClick={() => openThreads(panel, { view: { kind: "thread", id: m.from_thread!.thread }, msg: null })}>
           <Icon name="bring" size={13} /> {tr("thread.conclusionOf", { num: m.from_thread.num })}
