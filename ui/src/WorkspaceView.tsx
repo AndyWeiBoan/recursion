@@ -225,7 +225,7 @@ export const STATUS_LABEL: Record<Member["status"], string> = {
 
 function time(ts: number) {
   const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((part) => String(part).padStart(2, "0")).join(":");
 }
 
 function tokens(n: number) {
@@ -1562,6 +1562,7 @@ const MessageView = memo(function MessageView({
   }
 
   const diagram = useIsDiagram(m.kind === "doc" ? m.doc : null);
+  const account = first && who ? accountName(accounts, who) : null;
   let body: React.ReactNode;
   switch (m.kind) {
     case "text":
@@ -1642,14 +1643,10 @@ const MessageView = memo(function MessageView({
         {first && (
           <div className="name">
             <b style={{ color: who ? colorFor(who.id) : undefined }}>@{who?.alias ?? "agent"}</b>
-            {who && (
-              <span>
-                {modelLabel(who)}
-                {accountName(accounts, who) && ` · ${accountName(accounts, who)}`}
-              </span>
-            )}
-            <span>{time((head ?? m).ts)}</span>
+            {who && <span>{modelLabel(who)}</span>}
             {m.kind === "text" && <span className="message-number">#{m.seq}</span>}
+            {account && <span>{account}</span>}
+            <span>{time((head ?? m).ts)}</span>
             {(head ?? m).usage && <UsageTag u={(head ?? m).usage!} />}
           </div>
         )}
