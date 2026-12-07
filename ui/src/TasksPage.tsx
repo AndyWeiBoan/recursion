@@ -642,8 +642,8 @@ function StepsView({ steps, members, roles, run, children, w, panel }: { steps: 
                         </span>
                       )}
                       {t.detach && <span className="tk-tag">{tr("task.ff")}</span>}
-                      {(t.knowledge?.length ?? 0) > 0 && <span className="tk-tag" title={tr("wf.addKnowledge")}>📚 {t.knowledge!.length}</span>}
-                      {(t.outputs?.length ?? 0) > 0 && <span className="tk-tag" title={t.outputs!.join("\n")}>📄 {t.outputs!.length}</span>}
+                      {(t.knowledge?.length ?? 0) > 0 && <span className="tk-tag" title={tr("wf.addKnowledge")}><Icon name="knowledge" size={12} /> {t.knowledge!.length}</span>}
+                      {(t.outputs?.length ?? 0) > 0 && <span className="tk-tag" title={t.outputs!.join("\n")}><Icon name="file" size={12} /> {t.outputs!.length}</span>}
                       {t.script && <span className="tk-tag" title={t.script.kind === "cmd" ? t.script.cmd : t.script.code}>{tr("wf.script")}</span>}
                       {(t.branches?.length ?? 0) > 0 && <span className="tk-tag" title={tr("wf.branches")}>↪ {t.branches!.length}</span>}
                       {(t.checks?.length ?? 0) > 0 && <span className="tk-tag">{tr("tk.checksN", { n: t.checks!.length })}</span>}

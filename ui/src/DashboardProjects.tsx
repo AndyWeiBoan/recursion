@@ -7,6 +7,7 @@ import { send, useHome, type GitProject, type GitTree } from "./client";
 import { ago } from "./Usage";
 import { ask } from "./ask";
 import { Run } from "./Dashboard";
+import { Icon } from "./icons";
 
 const num = (n: number) => n.toLocaleString();
 const gb = (b: number) => (b <= 0 ? "—" : b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixed(1)} GB`);
@@ -335,7 +336,7 @@ function Trees({ repos, again }: { repos: GitProject[]; again: () => void }) {
                   )}{" "}
                   {x.state !== "gone" && (
                     <button className="dproj-btn" title={x.state === "lock" ? t("wt.unlockHint") : t("wt.lockHint")} onClick={() => (send({ t: "worktree_lock", repo: x.repo, path: x.path, on: x.state !== "lock" }), again())}>
-                      {x.state === "lock" ? t("wt.unlock") : "🔒"}
+                      {x.state === "lock" ? t("wt.unlock") : <Icon name="lock" size={13} />}
                     </button>
                   )}
                 </td>

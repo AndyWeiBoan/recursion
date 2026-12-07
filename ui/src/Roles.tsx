@@ -229,7 +229,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
             <div className="rl-sec">
               <div className="rl-lab">
                 {tr("role.perms")}
-                <span className="rl-hint">🔒 {tr("role.onlyYou")}</span>
+                <span className="rl-hint"><Icon name="lock" size={12} /> {tr("role.onlyYou")}</span>
               </div>
               <div className="rl-plist">
                 {GROUPS.filter((g) => !g.later).map((g) => {
@@ -268,7 +268,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                 ))}
               </span>
               <p className="rl-fdesc">{tr(`role.fd.${r.perms.files}`)}</p>
-              {r.perms.files === "read_only" && used.length > 0 && <p className="rl-fwarn">⚠ {tr("role.fwarn", { steps: used.join("、") })}</p>}
+              {r.perms.files === "read_only" && used.length > 0 && <p className="rl-fwarn"><Icon name="warn" size={12} /> {tr("role.fwarn", { steps: used.join("、") })}</p>}
             </div>
             <div className="rl-sec">
               <div className="rl-lab">{tr("role.handOut")}</div>

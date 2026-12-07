@@ -93,7 +93,7 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
               and how many. Waiting for the human says so: nothing moves then. */}
           {!editing && m.muted && (
             <span className="muted-tag" title={t("agent.mutedHint")}>
-              🔇
+              <Icon name="muted" size={13} />
             </span>
           )}
           {!editing && bg && <span className="bg-tag" title={bgList(m)}>{t("status.bgN", { n: m.bg_tasks!.length })}</span>}

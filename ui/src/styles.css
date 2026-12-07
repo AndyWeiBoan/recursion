@@ -2072,7 +2072,7 @@ body.page-hidden .brand { animation: none !important; }
 .cmp-editor-sel b { font: 500 12px var(--mono); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .cmp-editor-sel button { margin-left: auto; color: var(--dim); padding: 2px; border-radius: 4px; }
 .cmp-editor-sel button:hover { color: var(--fg); background: var(--hover); }
-.muted-tag { font-size: 11px; margin-left: 4px; opacity: .8; }
+.muted-tag { display: inline-flex; align-items: center; margin-left: 4px; color: var(--dim); }
 .dproj { display: grid; gap: 4px; }
 .dproj h4 { display: flex; align-items: center; gap: 8px; }
 .dproj-mini { margin-left: auto; font-size: 11px; }
@@ -2843,6 +2843,7 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .rl-sec:last-child { margin-bottom: 0; }
 .rl-lab { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; font-size: 12px; color: var(--dim); }
 .rl-hint { margin-left: auto; font-size: 11px; color: var(--dim-2); }
+.rl-hint svg, .rl-fwarn svg, .tc-round-file svg, .dproj-btn svg { vertical-align: -2px; }
 .rl-small { font-size: 12px; margin: 0; }
 .rl-in { width: 100%; background: var(--side); border: 1px solid var(--line); border-radius: 6px; color: var(--fg); font: inherit; font-size: 13px; line-height: 1.55; padding: 5px 10px; outline: none; }
 textarea.rl-in { resize: vertical; min-height: 64px; }

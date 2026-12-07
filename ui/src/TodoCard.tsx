@@ -355,7 +355,7 @@ function TodoCard({ panel, list, item }: Open) {
                     {r.why && <div className="tc-round-why">↩ {tr("task.roundWhy", { why: r.why })}</div>}
                     {r.files?.map((f) => (
                       <button key={f} className="tc-round-file" onClick={() => l.from?.dir && send({ t: "file_open", panel, path: `${l.from.dir.slice(Math.max(0, l.from.dir.indexOf(".recursion/")))}/${f}` })}>
-                        📄 {f}
+                        <Icon name="file" size={12} /> {f}
                       </button>
                     ))}
                   </div>
