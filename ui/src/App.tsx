@@ -153,7 +153,7 @@ const useSidebarWidth = () => useDragWidth({ key: "recursion.sidebarWidth", init
 
 export default function App() {
   const { state, terms, status, error } = useSnapshot();
-  const [sidebar, setSidebar] = useState(true);
+  const appRef = useRef<HTMLDivElement>(null);
   const [pick, setPick] = useState<PickRequest | null>(null);
   useEffect(() => registerPicker(setPick), []);
   useEffect(restoreZoom, []);
@@ -177,9 +177,11 @@ export default function App() {
     document.addEventListener("contextmenu", own);
     return () => document.removeEventListener("contextmenu", own);
   }, []);
-  const toggleSidebar = useMemo(() => () => setSidebar((v) => !v), []);
+  const toggleSidebar = useMemo(() => () => slideSidebar(appRef.current), []);
   useShortcuts(toggleSidebar);
   const side = useSidebarWidth();
+  // By hand too: React setting className would drop the sidebar's classes (see slideSidebar).
+  useEffect(() => void appRef.current?.classList.toggle("side-resizing", side.dragging), [side.dragging]);
   const { session, window } = activeOf(state);
 
   useEffect(() => {
@@ -205,7 +207,8 @@ export default function App() {
 
   return (
     <div
-      className={`app${sidebar ? "" : " no-sidebar"}${side.dragging ? " side-resizing" : ""}`}
+      ref={appRef}
+      className="app"
       style={{ "--side-w": `${side.width}px` } as React.CSSProperties}
     >
       <LocMenu />
@@ -215,12 +218,10 @@ export default function App() {
           <SidebarIcon />
         </button>
       </div>
-      <div className="side-slot" aria-hidden={!sidebar}>
+      <div className="side-slot">
         <Sidebar state={state} terms={terms} />
       </div>
-      {sidebar && (
-        <div className="side-resize" onPointerDown={side.onPointerDown} onDoubleClick={side.reset} title={t("side.resize")} role="separator" aria-orientation="vertical" />
-      )}
+      <div className="side-resize" onPointerDown={side.onPointerDown} onDoubleClick={side.reset} title={t("side.resize")} role="separator" aria-orientation="vertical" />
       <main className="main">
         {session && window ? (
           <>
@@ -246,6 +247,19 @@ export default function App() {
       <SetupTerminal />
     </div>
   );
+}
+
+/** Show or hide the sidebar by its class alone, not React state: a re-render of the whole app (a
+ *  long chat and all) would hold the slide back. The chat takes the freed or needed width only once
+ *  the sidebar has slid, so its one reflow doesn't land on the slide either. */
+let sideTimer = 0;
+function slideSidebar(app: HTMLElement | null) {
+  if (!app) return;
+  const hide = !app.classList.contains("no-sidebar");
+  app.classList.toggle("no-sidebar", hide);
+  app.querySelector(".side-slot")?.setAttribute("aria-hidden", String(hide));
+  clearTimeout(sideTimer);
+  sideTimer = window.setTimeout(() => app.classList.toggle("side-gone", hide), matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 230);
 }
 
 const COLLAPSED_KEY = "recursion.collapsedSessions";

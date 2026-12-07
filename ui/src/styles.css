@@ -141,11 +141,12 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .no-sidebar .side-slot { transform: translateX(-100%); visibility: hidden; pointer-events: none; transition-delay: 0s, .22s; }
 .side-slot > .sidebar { height: 100%; }
 .app > .main { margin-left: var(--side-w); }
-.app.no-sidebar > .main { margin-left: 0; }
+.app.side-gone > .main { margin-left: 0; }
 .main, .empty { flex: 1; }
-.no-sidebar .main > .tabs, .no-sidebar .empty > .tabs { padding-left: var(--corner-w); }
+.side-gone .main > .tabs, .side-gone .empty > .tabs { padding-left: var(--corner-w); }
 .side-resize { position: absolute; top: 0; bottom: 0; left: calc(var(--side-w) - 3px); width: 6px; z-index: 25; cursor: col-resize; }
 .side-resize:hover, .side-resizing .side-resize { background: linear-gradient(to right, transparent 2px, var(--or) 2px, var(--or) 4px, transparent 4px); }
+.no-sidebar .side-resize { display: none; }
 .side-resizing, .side-resizing * { cursor: col-resize !important; user-select: none; }
 @media (prefers-reduced-motion: reduce) { .side-slot { transition: none; } }
 
