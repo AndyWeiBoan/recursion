@@ -284,7 +284,7 @@ function CodeMenu({ at, onClose, children }: { at: { x: number; y: number }; onC
   }, []);
   return createPortal(
     <div
-      className="menu ctx-menu"
+      className="menu ctx-menu diff-menu"
       role="menu"
       style={{ left: at.x, top: at.y }}
       ref={(el) => {

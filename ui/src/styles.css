@@ -2062,6 +2062,8 @@ body.page-hidden .brand { animation: none !important; }
 .changes-row { position: relative; display: flex; align-items: center; gap: 6px; }
 .changes-row .thread-btn { position: static; margin: 2px 0 6px; }
 .diff-path { padding: 0 52px 8px 16px; display: flex; align-items: center; gap: 12px; min-height: 26px; }
+/* Above the diff window (a modal), not under it as the chat's menus are. */
+.ctx-menu.diff-menu { z-index: 170; }
 .diff-picked { font-size: 12px; white-space: nowrap; }
 .diff-nav { margin-left: auto; display: flex; align-items: center; gap: 2px; }
 .diff-at { font: 12px var(--mono); min-width: 44px; text-align: center; }
