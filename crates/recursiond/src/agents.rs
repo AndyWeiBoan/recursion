@@ -331,7 +331,7 @@ pub fn excerpt(text: &str) -> String {
 }
 
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
-    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, sel: None, usage: None, run: None, body }
+    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, sel: None, sels: vec![], usage: None, run: None, body }
 }
 
 impl Hub {
@@ -1498,13 +1498,13 @@ impl Hub {
     /// A human message. It is shown right away and goes out once the human has been quiet for
     /// MERGE_WINDOW_MS and the agents it is for are free (see `Runtime`).
     #[allow(clippy::too_many_arguments)]
-    pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, sel: Option<crate::workspace::CodeSel>) -> Result<(), String> {
+    pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, sel: Vec<crate::workspace::CodeSel>) -> Result<(), String> {
         let text = text.trim().to_string();
         // Only files in the project, or picked from the computer (granted).
         let files: Vec<String> = files.into_iter().filter(|f| self.usable_file(panel, &cwd, f).is_some()).collect();
         // Only this chat's outputs.
         let refs: Vec<_> = self.with_ws(panel, |ws| refs.iter().filter_map(|r| ws.resolve_ref(r)).collect());
-        if text.is_empty() && files.is_empty() && refs.is_empty() && sel.is_none() {
+        if text.is_empty() && files.is_empty() && refs.is_empty() && sel.is_empty() {
             return Ok(());
         }
         let members: Vec<Member> = self.with_ws(panel, |ws| ws.members.clone());
@@ -1548,10 +1548,12 @@ impl Hub {
         m.via = via;
         // A selection: where it is, and an excerpt (its first lines and last); the agents read
         // the file for the rest.
-        m.sel = sel.map(|mut c| {
+        let mut sel = sel.into_iter().map(|mut c| {
             c.text = excerpt(&c.text);
             c
         });
+        m.sel = sel.next();
+        m.sels = sel.collect();
         // The part of it selected, if one was: what exactly is being answered.
         let quote: String = reply_quote.map(str::trim).unwrap_or("").chars().take(crate::workspace::REPLY_QUOTE).collect();
         m.reply_to = reply_to.and_then(|id| {
@@ -2102,7 +2104,7 @@ impl Hub {
                             });
                         }
                         // A Skill picked for it: only to the agents that have it.
-                        if let Some(c) = &x.sel {
+                        for c in x.sel.iter().chain(&x.sels) {
                             let fence = if c.text.contains("```") { "~~~~" } else { "```" };
                             files.push_str(&format!(
                                 "\n(the human selected lines {}–{} of {}{} in their editor; an excerpt below, read the file for the whole)\n{fence}{}\n{}\n{fence}",
@@ -3259,13 +3261,13 @@ mod quote_tests {
         let one = hub.push_msg(&panel, msg("a", Body::Text { text: "壓縮聊天的做法".into() }, false));
         let two = hub.push_msg(&panel, msg("b", Body::Text { text: "輸入框可以排版".into() }, false));
         let text = format!("> ↩#{} @claude\n> 壓縮\n\n先手動。\n\n> ↩#{} @codex\n> 排版\n\n用純文字。", one.seq, two.seq);
-        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, None).await.unwrap();
+        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![]).await.unwrap();
         let sent = hub.with_ws(&panel, |ws| ws.messages.last().cloned().unwrap());
         assert_eq!(sent.replies.iter().map(|r| (r.msg.as_str(), r.quote.as_str())).collect::<Vec<_>>(), vec![(one.id.as_str(), "壓縮"), (two.id.as_str(), "排版")]);
         assert_eq!(sent.to, vec!["a", "b"], "the authors of the quotes, not @opus");
         assert!(sent.reply_to.is_none());
         let text = format!("> ↩#{} @claude\n> 壓縮\n\n@opus 你覺得呢", one.seq);
-        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, None).await.unwrap();
+        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![]).await.unwrap();
         assert_eq!(hub.with_ws(&panel, |ws| ws.messages.last().unwrap().to.clone()), vec!["c"], "an @ outside the quotes decides");
     }
 }

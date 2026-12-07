@@ -197,7 +197,7 @@ export type Cmd =
   | { t: "panel_order"; window: string; panels: string[] }
   | { t: "ws_move_agent"; panel: string; member: string; to: number }
   | { t: "ws_agent_settings"; panel: string; member: string; alias: string; model: string | null; effort: string | null; prompt: string; mode: PermMode; guides: Record<string, boolean>; mcp: Record<string, boolean>; skills: Record<string, boolean>; rule_picks: Record<string, boolean> }
-  | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel }
+  | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; sels?: CodeSel[] }
   | { t: "files_list"; panel: string }
   | { t: "ws_skills"; panel: string }
   | { t: "recap_clear"; panel: string; upto?: number; summarize?: boolean; compact?: boolean }
@@ -436,7 +436,7 @@ export type CodeSel = { file: string; from: number; to: number; func?: string; f
  * counted, its last words (its report), kept out of the chat. */
 export type Sub = { tools: number; report?: string; done: boolean };
 
-export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; usage?: TurnUsage; run?: { plan: string; task: string } } & (
+export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; usage?: TurnUsage; run?: { plan: string; task: string } } & (
   | { kind: "text"; text: string }
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean; sub?: Sub }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }

@@ -2280,7 +2280,7 @@
   "diff.quote": "引用第 {from}–{to} 行到聊天",
   "diff.quoteHint": "把選取的行放進聊天輸入框，像 Neovim 選取那樣附上位置和摘錄",
   "diff.before": "改前",
-  "diff.quoted": "已放進聊天輸入框，打你的問題再送出",
+  "diff.quoted": "已加到聊天輸入框（共 {n} 段）：可以繼續選，關掉視窗再打問題",
   "diff.vsBranch": "分支起點",
   "diff.startAt": "與 {name} 比，分出點",
   "diff.startNone": "找不到可比的分支（不是 git repo？）",

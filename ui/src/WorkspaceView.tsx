@@ -1479,7 +1479,9 @@ const MessageView = memo(function MessageView({
             <div className="bubble you" data-msg={m.id}>
               {m.reply_to && <ReplyQuote panel={panel} r={m.reply_to} byId={byId} />}
               {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, true, true) }} />}
-              {m.sel && <SelTag sel={m.sel} />}
+              {[...(m.sel ? [m.sel] : []), ...(m.sels ?? [])].map((s, i) => (
+                <SelTag key={i} sel={s} />
+              ))}
               {!!(m.files?.length || m.refs?.length || m.asks?.length || m.skill) && (
                 <div className="bubble-files">
                   {m.asks?.map((a) => (
@@ -2135,12 +2137,12 @@ function Composer({
   const session = snap?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(panel)))?.id;
   const edSel = useEditorSel(session);
   const submit = () => {
-    if ((!text.trim() && !files.length && !refs.length && !edSel) || disabled) return;
+    if ((!text.trim() && !files.length && !refs.length && !edSel.length) || disabled) return;
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
       leaveRewind(false);
-    } else send({ t: "ws_send", panel, text, files, refs, asks, skill: skill ?? undefined, sel: edSel ? toCodeSel(edSel) : undefined });
-    if (edSel && session) dropEditorSel(session);
+    } else send({ t: "ws_send", panel, text, files, refs, asks, skill: skill ?? undefined, sel: edSel.length ? toCodeSel(edSel[0]) : undefined, sels: edSel.slice(1).map(toCodeSel) });
+    if (edSel.length && session) dropEditorSel(session);
     setText("");
     setBig(false);
     setHist(null);
@@ -2283,17 +2285,18 @@ function Composer({
           onClose={(escaped) => (setPicking(false), escaped && ref.current?.focus())}
         />
       )}
-      {edSel && session && (
-        <div className="cmp-editor-sel" title={edSel.text.slice(0, 600)}>
-          <Icon name="code" size={13} />
-          <span>{tr("editorSel.from")}</span>
-          <b>{selWhere(edSel)}</b>
-          <span className="dim">{tr("editorSel.lines", { n: edSel.to - edSel.from + 1 })}</span>
-          <button onClick={() => dropEditorSel(session)} aria-label={tr("editorSel.drop")} title={tr("editorSel.drop")}>
-            <Icon name="close" size={12} />
-          </button>
-        </div>
-      )}
+      {session &&
+        edSel.map((s) => (
+          <div key={s.at} className="cmp-editor-sel" title={s.text.slice(0, 600)}>
+            <Icon name="code" size={13} />
+            <span>{tr("editorSel.from")}</span>
+            <b>{selWhere(s)}</b>
+            <span className="dim">{tr("editorSel.lines", { n: s.to - s.from + 1 })}</span>
+            <button onClick={() => dropEditorSel(session, s.at)} aria-label={tr("editorSel.drop")} title={tr("editorSel.drop")}>
+              <Icon name="close" size={12} />
+            </button>
+          </div>
+        ))}
       {files.length + refs.length + asks.length > 0 || skill ? (
         <div className="cmp-files">
           {asks.map((a) => (

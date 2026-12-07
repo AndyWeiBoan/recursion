@@ -363,10 +363,9 @@ export function DiffView() {
     const session = st.state?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(o.panel)))?.id;
     if (!session) return;
     const ft = path.split(".").pop() ?? "";
-    quoteCode(session, { rel: p.side === "a" ? `${path} (${t("diff.before")})` : path, from: p.from, to: p.to, text: p.text, func: "", ft });
-    setPicked(null);
-    close();
-    toast(t("diff.quoted"), true);
+    // The window stays open to quote more; each one waits above the chat box.
+    const n = quoteCode(session, { rel: p.side === "a" ? `${path} (${t("diff.before")})` : path, from: p.from, to: p.to, text: p.text, func: "", ft });
+    toast(t("diff.quoted", { n }), true);
   };
   // Picked lines as a thread's quote: where they are, which side and against what, and the code.
   const startThread = (path: string, p: NonNullable<Picked>) => {

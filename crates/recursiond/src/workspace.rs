@@ -289,6 +289,9 @@ pub struct Message {
     /// Code the human had selected in their editor when sending (nvimsel.rs): shown as a tag, given whole to the agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sel: Option<CodeSel>,
+    /// More code quoted with it, after `sel` (several picked in the diff window).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sels: Vec<CodeSel>,
     /// What the whole turn cost; set on the turn's first message when the turn ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TurnUsage>,
@@ -1548,7 +1551,7 @@ mod tests {
 
     #[test]
     fn message_roundtrip_flattens_body() {
-        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, sel: None, usage: None, run: None, body: Body::Text { text: "hi".into() } };
+        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, sel: None, sels: vec![], usage: None, run: None, body: Body::Text { text: "hi".into() } };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["kind"], "text");
         assert_eq!(v["text"], "hi");

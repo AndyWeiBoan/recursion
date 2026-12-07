@@ -2298,7 +2298,7 @@
   "diff.quote": "Quote lines {from}–{to} in the chat",
   "diff.quoteHint": "Put the selected lines in the chat box, with their place and an excerpt, like a Neovim selection",
   "diff.before": "before",
-  "diff.quoted": "In the chat box: type your question and send",
+  "diff.quoted": "Added to the chat box ({n} in all): pick more, or close the window and ask",
   "diff.vsBranch": "Branch",
   "diff.startAt": "vs {name}, from where it branched:",
   "diff.startNone": "No branch to measure from (not a git repo?)",
