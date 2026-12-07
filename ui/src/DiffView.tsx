@@ -29,9 +29,9 @@ import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { xml } from "@codemirror/legacy-modes/mode/xml";
 import { lua } from "@codemirror/legacy-modes/mode/lua";
 import { t } from "./i18n";
-import { diffHooks, getSnapshot, send, toast, useWorkspace } from "./client";
+import { diffHooks, getSnapshot, send, useWorkspace } from "./client";
 import { NewThread, openThreadsFor, ThreadView } from "./ThreadDrawer";
-import { quoteCode } from "./editorSel";
+import { quoteCode, useEditorSel } from "./editorSel";
 import { leaves } from "./types";
 import { Icon } from "./icons";
 import type { ChangedFile } from "./types";
@@ -356,16 +356,16 @@ export function DiffView() {
     setEditing(false);
     bump((n) => n + 1);
   };
+  // This chat's project, whose chat boxes the quotes wait above; how many there are, shown here.
+  const session = o ? getSnapshot().state?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(o.panel)))?.id : undefined;
+  const quoted = useEditorSel(session).filter((s) => !s.live).length;
   if (!o) return null;
-  // Picked lines into the chat box of this chat's project, as a quote: the window closes to type the question.
+  // Picked lines into the chat box of this chat's project, as a quote.
   const quote = (path: string, p: NonNullable<Picked>) => {
-    const st = getSnapshot();
-    const session = st.state?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(o.panel)))?.id;
     if (!session) return;
     const ft = path.split(".").pop() ?? "";
     // The window stays open to quote more; each one waits above the chat box.
-    const n = quoteCode(session, { rel: p.side === "a" ? `${path} (${t("diff.before")})` : path, from: p.from, to: p.to, text: p.text, func: "", ft });
-    toast(t("diff.quoted", { n }), true);
+    quoteCode(session, { rel: p.side === "a" ? `${path} (${t("diff.before")})` : path, from: p.from, to: p.to, text: p.text, func: "", ft });
   };
   // Picked lines as a thread's quote: where they are, which side and against what, and the code.
   const startThread = (path: string, p: NonNullable<Picked>) => {
@@ -486,6 +486,11 @@ export function DiffView() {
             {cur && (
               <div className="rv-head diff-path">
                 <b>{cur.path}</b>
+                {quoted > 0 && (
+                  <span key={quoted} className="diff-quoted" title={t("diff.quotedHint")}>
+                    <Icon name="reply" size={12} /> {t("diff.quoted", { n: quoted })}
+                  </span>
+                )}
                 {picked && <span className="dim diff-picked">{t("diff.picked", { from: picked.from, to: picked.to })}</span>}
                 <span className="diff-nav">
                   <button className="icon-btn" onClick={() => nav.current?.prev()} title={t("diff.prev")} aria-label={t("diff.prev")}>
