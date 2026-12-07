@@ -895,8 +895,9 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .m-tool.timed > .m-tool-head:hover { background: var(--hover); }
 .m-tool.timed > .m-tool-head .m-tool-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
 .m-tool.timed > .m-tool-head b { font-weight: 600; }
-/* What opens under a call starts where its time does, not out at its command. */
-.m-tool.timed .m-tool-res, .m-tool.timed .m-tool-diff, .m-tool.timed .m-tool-detail { margin-left: calc(4px + 12px + 10px); }
+/* What opens under a call lines up with its › . */
+.m-tool.timed .m-tool-res, .m-tool.timed .m-tool-diff, .m-tool.timed .m-tool-detail { margin-left: 4px; }
+.m-tool.timed .m-tool-detail .m-tool-res { margin-left: 0; }
 .m-tool.timed .m-tool-detail { display: grid; gap: 4px; margin-top: 2px; margin-bottom: 6px; }
 .m-tool.timed.err > .m-tool-head b { color: var(--pk); }
 .m-tools-list:has(> .m-tool.timed) { gap: 0; }
