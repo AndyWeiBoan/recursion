@@ -234,7 +234,7 @@ export type Cmd =
   | { t: "ws_mute"; panel: string; member?: string; on: boolean }
   | { t: "editor_open"; panel: string; path: string; line: number; editor: "nvim" | "vscode" }
   | { t: "changes_read"; panel: string; id: string }
-  | { t: "git_diff_read"; panel: string; path: string }
+  | { t: "git_diff_read"; panel: string; path: string; base?: string }
   | { t: "poll_create"; panel: string; question: string; description: string; options: string[]; vote?: number | null }
   | { t: "poll_vote"; panel: string; poll: string; option: number }
   | { t: "poll_close"; panel: string; poll: string }

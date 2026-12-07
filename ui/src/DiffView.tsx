@@ -37,12 +37,16 @@ export function openDiff(panel: string, id: string, file?: string) {
   if (!sides.has(id)) send({ t: "changes_read", panel, id });
   changed();
 }
-/** Files as git's last commit has them and as they are now, by `panel/path`. */
-const gitSides = new Map<string, Side>();
-export function onGitDiff(m: { panel: string; path: string; before: string; after: string }) {
-  gitSides.set(`${m.panel}/${m.path}`, { path: m.path, before: m.before, after: m.after });
+/** Files as git had them (at the last commit, or where their branch started) and as they are now,
+ *  by `panel/path/base`; with what they were measured against. */
+type GitSide = Side & { name?: string | null; at?: string | null };
+const gitSides = new Map<string, GitSide>();
+export function onGitDiff(m: { panel: string; path: string; base?: string; before: string; after: string; name?: string | null; at?: string | null }) {
+  gitSides.set(`${m.panel}/${m.path}/${m.base ?? "head"}`, { path: m.path, before: m.before, after: m.after, name: m.name, at: m.at });
   changed();
 }
+/** A branch picked by hand to measure from, by panel (else the one the branch was made from). */
+const startFor = new Map<string, string>();
 /** The daemon's answer: a card's two sides. */
 export function onChanges(m: { id: string; files: Side[] }) {
   sides.set(m.id, m.files);
@@ -183,8 +187,17 @@ export function DiffView() {
   const o = useStore(() => open);
   const files = useStore(() => (open ? sides.get(open.id) : undefined));
   const [unified, setUnified] = useState(() => localStorage.getItem("recursion.diffUnified") === "1");
-  // Against git's last commit (VS Code's working tree), or only what the turn changed.
-  const [base, setBase] = useState<"git" | "turn">("git");
+  // Against where the branch started (as a merge request shows it, commits and all), git's last
+  // commit (VS Code's working tree), or only what the turn changed.
+  const [base, setBase] = useState<"branch" | "git" | "turn">(() => (localStorage.getItem("recursion.diffBase") === "git" ? "git" : "branch"));
+  const pickBase = (b: "branch" | "git" | "turn") => {
+    setBase(b);
+    try {
+      if (b !== "turn") localStorage.setItem("recursion.diffBase", b);
+    } catch {}
+  };
+  const [editing, setEditing] = useState(false);
+  const [, bump] = useState(0);
   const [fold, setFold] = useState(false);
   // The list's width and where the two sides meet: dragged, and kept.
   const [sideW, dragSide] = useDragSize("recursion.diffSide", 300, 200, 560);
@@ -200,11 +213,19 @@ export function DiffView() {
     return () => removeEventListener("keydown", key);
   }, [o]);
   const cur = useMemo(() => files?.find((f) => f.path === o?.file) ?? files?.[0], [files, o?.file]);
-  const gitSide = useStore(() => (open && cur ? gitSides.get(`${open.panel}/${cur.path}`) : undefined));
+  const wire = base === "git" ? "head" : base === "branch" ? (o && startFor.get(o.panel)) || "branch" : null;
+  const gitSide = useStore(() => (open && cur && wire ? gitSides.get(`${open.panel}/${cur.path}/${wire}`) : undefined));
   useEffect(() => {
-    if (o && cur && base === "git") send({ t: "git_diff_read", panel: o.panel, path: cur.path });
-  }, [o?.panel, cur?.path, base]); // eslint-disable-line react-hooks/exhaustive-deps
-  const shown = base === "git" ? gitSide : cur;
+    if (o && cur && wire) send({ t: "git_diff_read", panel: o.panel, path: cur.path, base: wire });
+  }, [o?.panel, cur?.path, wire]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = wire ? gitSide : cur;
+  const setStart = (b: string) => {
+    if (!o) return;
+    if (b.trim()) startFor.set(o.panel, b.trim());
+    else startFor.delete(o.panel);
+    setEditing(false);
+    bump((n) => n + 1);
+  };
   if (!o) return null;
   // Picked lines into the chat box of this chat's project, as a quote: the window closes to type the question.
   const quote = (path: string, p: NonNullable<Picked>) => {
@@ -246,13 +267,46 @@ export function DiffView() {
             )}
             <div className="diff-opts">
               <span className="dash-seg" title={t("diff.baseHint")}>
-                <button className={base === "git" ? "on" : ""} onClick={() => setBase("git")}>
+                <button className={base === "branch" ? "on" : ""} onClick={() => pickBase("branch")}>
+                  {t("diff.vsBranch")}
+                </button>
+                <button className={base === "git" ? "on" : ""} onClick={() => pickBase("git")}>
                   {t("diff.vsGit")}
                 </button>
-                <button className={base === "turn" ? "on" : ""} onClick={() => setBase("turn")}>
+                <button className={base === "turn" ? "on" : ""} onClick={() => pickBase("turn")}>
                   {t("diff.vsTurn")}
                 </button>
               </span>
+              {base === "branch" && (
+                <span className="diff-start dim">
+                  {editing ? (
+                    <input
+                      autoFocus
+                      defaultValue={(o && startFor.get(o.panel)) || gitSide?.name || ""}
+                      placeholder={t("diff.startAuto")}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") setStart(e.currentTarget.value);
+                        if (e.key === "Escape") (e.stopPropagation(), setEditing(false));
+                      }}
+                      onBlur={(e) => setStart(e.currentTarget.value)}
+                    />
+                  ) : gitSide ? (
+                    gitSide.name ? (
+                      <>
+                        {t("diff.startAt", { name: gitSide.name })}
+                        {gitSide.at && <code> {gitSide.at}</code>}
+                      </>
+                    ) : (
+                      t("diff.startNone")
+                    )
+                  ) : null}
+                  {!editing && (
+                    <button className="diff-start-edit" onClick={() => setEditing(true)} title={t("diff.startHint")}>
+                      {t("diff.startEdit")}
+                    </button>
+                  )}
+                </span>
+              )}
               <span className="dash-seg">
                 <button className={!unified ? "on" : ""} onClick={() => unified && flip()}>
                   {t("diff.split")}

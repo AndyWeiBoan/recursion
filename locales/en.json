@@ -2290,7 +2290,7 @@
   "diff.notYet": "The change shows once this turn ends",
   "diff.vsGit": "vs git",
   "diff.vsTurn": "This turn",
-  "diff.baseHint": "vs git: against the last commit (VS Code's working tree); this turn: only what the agent changed in it",
+  "diff.baseHint": "vs branch start: everything since the branch left the one it was made from, commits included (as a merge request shows it); vs git: against the last commit (VS Code's working tree); this turn: only what the agent changed in it",
   "diff.fold": "Changes only",
   "diff.foldHint": "Fold what didn't change, a few lines kept around each change",
   "diff.files": "Files",
@@ -2298,5 +2298,11 @@
   "diff.quote": "Quote lines {from}–{to} in the chat",
   "diff.quoteHint": "Put the selected lines in the chat box, with their place and an excerpt, like a Neovim selection",
   "diff.before": "before",
-  "diff.quoted": "In the chat box: type your question and send"
+  "diff.quoted": "In the chat box: type your question and send",
+  "diff.vsBranch": "vs branch start",
+  "diff.startAt": "vs {name}, from where it branched:",
+  "diff.startNone": "No branch to measure from (not a git repo?)",
+  "diff.startEdit": "Change",
+  "diff.startHint": "Measure from another branch; leave empty to find the one this branch was made from",
+  "diff.startAuto": "Branch it was made from"
 }

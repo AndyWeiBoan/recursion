@@ -2030,6 +2030,10 @@ body.page-hidden .brand { animation: none !important; }
 .diff-cm { flex: 1; min-height: 0; padding-bottom: 12px; }
 .diff-opts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .diff-fold { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dim); }
+.diff-start { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }
+.diff-start code { font-family: var(--mono); color: var(--fg); }
+.diff-start input { flex: 1; min-width: 0; font: inherit; padding: 2px 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; }
+.diff-start-edit { margin-left: auto; font-size: 12px; color: var(--bl); background: none; border: none; padding: 0 2px; cursor: pointer; }
 .diff-view .rv-chapters li { display: block; }
 .diff-view .rv-chapters .diff-file { display: flex; align-items: center; gap: 10px; width: 100%; box-sizing: border-box; padding: 6px 10px; text-align: left; font-size: 12.5px; }
 .diff-fname { flex: 1; min-width: 0; display: flex; flex-direction: column; }

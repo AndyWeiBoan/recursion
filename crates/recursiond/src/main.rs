@@ -23,6 +23,7 @@ mod nvimsel;
 mod pty;
 mod recaps;
 mod gitstats;
+mod gitbase;
 mod repos;
 mod termtool;
 mod reposcan;
@@ -416,7 +417,7 @@ enum In {
     /// Stop one agent's reply; the rest of the round goes on.
     WsStopAgent { panel: String, member: String },
     /// A project file as git's last commit has it and as it is now, for the diff viewer: answers `git_diff`.
-    GitDiffRead { panel: String, path: String },
+    GitDiffRead { panel: String, path: String, #[serde(default)] base: Option<String> },
     /// A changes card's two sides (changes.rs), for the diff viewer: answers `changes`.
     ChangesRead { panel: String, id: String },
     /// Open a file of the chat's project at a line, from a location tag: in Neovim (a new tab) or VS Code.
@@ -2192,14 +2193,15 @@ impl App {
                 self.hub.stop_member(&panel, &member).await;
                 changed = false;
             }
-            GitDiffRead { panel, path } => {
+            GitDiffRead { panel, path, base } => {
                 let root = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 let file = std::path::Path::new(&root).join(&path);
                 let real = file.canonicalize().ok().filter(|p| std::path::Path::new(&root).canonicalize().is_ok_and(|r| p.starts_with(r)));
                 let after = real.as_deref().and_then(changes::read).unwrap_or_default();
-                // As the last commit has it ("" for a file new since), by its path in the repo.
-                let before = std::process::Command::new("git").arg("-C").arg(&root).args(["show", &format!("HEAD:./{path}")]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-                reply = Some(serde_json::json!({ "t": "git_diff", "panel": panel, "path": path, "before": before, "after": after }).to_string());
+                // As the last commit has it, or where its branch started ("" for a file new since), in its own repo.
+                let base = base.unwrap_or_else(|| "head".into());
+                let (before, name, at) = if path.split('/').any(|c| c == "..") { (String::new(), None, None) } else { gitbase::before(&file, &base) };
+                reply = Some(serde_json::json!({ "t": "git_diff", "panel": panel, "path": path, "base": base, "before": before, "after": after, "name": name, "at": at }).to_string());
                 changed = false;
             }
             ChangesRead { panel, id } => {
