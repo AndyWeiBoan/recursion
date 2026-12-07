@@ -1127,7 +1127,10 @@ const Transcript = memo(function Transcript({
     const turn = turns.get(m.id);
     if (turn) {
       const texts = turn.filter((x) => x.kind === "text");
-      const tools = turn.filter((x) => x.kind === "tool");
+      // A subagent's card stands on its own, its report one click away, not inside the tool calls' line.
+      const agent = (x: Msg) => x.kind === "tool" && (!!x.sub || x.name === "Agent");
+      const tools = turn.filter((x) => x.kind === "tool" && !agent(x));
+      const agents = turn.filter(agent);
       // What the turn changed: one button right under its words, before the tool calls.
       const changes = turn.filter((x) => x.kind === "changes");
       const rest = turn.filter((x) => x.kind !== "text" && x.kind !== "tool" && x.kind !== "changes");
@@ -1135,6 +1138,7 @@ const Transcript = memo(function Transcript({
         ...(texts.length ? [{ m: texts[0], parts: texts }] : []),
         ...changes.map((x) => ({ m: x })),
         ...(tools.length ? [{ m: tools[0], group: tools.length > 1 ? tools : undefined }] : []),
+        ...agents.map((x) => ({ m: x })),
         ...rest.map((x) => ({ m: x })),
       ];
       const who = byId.get(m.from);
@@ -1665,6 +1669,7 @@ function showEdit(el: HTMLElement, m: ToolMsg) {
 function ToolView({ m }: { m: Msg }) {
   const [open, setOpen] = useState(false);
   if (m.kind !== "tool") return null;
+  if (m.sub || m.name === "Agent") return <SubagentView m={m} />;
   const firstLine = (m.result ?? "").split("\n").find((l) => l.trim()) ?? "";
   return (
     <div className={`m-tool${m.is_error ? " err" : ""}`}>
@@ -1683,6 +1688,38 @@ function ToolView({ m }: { m: Msg }) {
         <div className="m-tool-detail">
           {m.detail && <pre>{m.detail}</pre>}
           {m.result && <pre className="res">{m.result}</pre>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A subagent's card: what it was asked, how many tools it used, and its report folded away. */
+function SubagentView({ m }: { m: ToolMsg }) {
+  const [open, setOpen] = useState(false);
+  const sub = m.sub;
+  const working = m.result == null && !sub?.done;
+  const report = sub?.report?.trim();
+  return (
+    <div className={`m-tool m-sub${m.is_error ? " err" : ""}`}>
+      <button className="m-tool-head" onClick={() => setOpen((v) => !v)} aria-expanded={open} title={tr(open ? "common.collapse" : "sub.expand")}>
+        <span className="tool-ic"><Icon name={open ? "dropdown" : "expand"} size={12} /></span>
+        {working && <Icon name="busy" size={12} />}
+        <b>{m.name}</b>
+        {m.summary && <span className="m-tool-sum">{m.summary}</span>}
+        <span className="m-tools-n">
+          {[sub?.tools ? tr("sub.tools", { n: sub.tools }) : "", working ? tr("sub.working") : report ? tr("sub.reported") : ""].filter(Boolean).join(" · ")}
+        </span>
+      </button>
+      {open && (
+        <div className="m-tool-detail">
+          {report ? <div className="md m-sub-report" dangerouslySetInnerHTML={{ __html: renderMarkdown(report, {}, true) }} /> : <span className="dim">{tr(working ? "sub.noReportYet" : "sub.noReport")}</span>}
+          {m.detail && (
+            <details>
+              <summary>{tr("sub.asked")}</summary>
+              <pre>{m.detail}</pre>
+            </details>
+          )}
         </div>
       )}
     </div>

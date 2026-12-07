@@ -2487,6 +2487,9 @@ struct ClaudeReader {
     /// content block index → our message id, for the message currently streaming
     blocks: HashMap<u64, String>,
     tools: HashMap<String, String>,
+    /// A subagent's own tool calls (an Agent call inside a subagent too) → the message of the call
+    /// that started the outermost one: whatever runs under it folds into that card.
+    sub_root: HashMap<String, String>,
     /// Each call's tool and input as the CLI named them, for the Dashboard's counts (stats.rs).
     calls: HashMap<String, (String, Value)>,
     /// A tool call's input as it streams in, by its block: (tool, the JSON so far), to see an edit's file before the edit runs.
@@ -2502,7 +2505,7 @@ struct ClaudeReader {
 
 impl ClaudeReader {
     fn new(hub: Arc<Hub>, panel: String, member: String, generation: u64, cwd: String, base_cost: f64) -> Self {
-        Self { hub, panel, member, generation, cwd, base_cost, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), calls: HashMap::new(), tool_json: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
+        Self { hub, panel, member, generation, cwd, base_cost, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), sub_root: HashMap::new(), calls: HashMap::new(), tool_json: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
     }
 
     fn new_msg(&mut self, body: Body, streaming: bool) -> String {
@@ -2588,6 +2591,9 @@ impl ClaudeReader {
                     });
                 }
             }
+            // A subagent's partial output: its whole messages come as "assistant" lines too, folded
+            // there into the card of the call it runs under. Its message_start mustn't clear ours.
+            "stream_event" if !own => {}
             "stream_event" => {
                 let ev = &v["event"];
                 if let Some(id) = v["api_message_id"].as_str() {
@@ -2608,7 +2614,7 @@ impl ClaudeReader {
                                 let tid = block["id"].as_str().unwrap_or("").to_string();
                                 self.tool_json.insert(idx, (block["name"].as_str().unwrap_or("").to_string(), String::new()));
                                 let name = display_tool_name(block["name"].as_str().unwrap_or("tool"));
-                                let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name, summary: String::new(), detail: String::new(), result: None, is_error: false, size: None }, true);
+                                let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name, summary: String::new(), detail: String::new(), result: None, is_error: false, size: None, sub: None }, true);
                                 self.tools.insert(tid, id.clone());
                                 self.blocks.insert(idx, id);
                             }
@@ -2654,6 +2660,43 @@ impl ClaudeReader {
                     _ => {}
                 }
             }
+            "assistant" if !own => {
+                hub.touch(&panel, &member);
+                let parent = v["parent_tool_use_id"].as_str().unwrap_or("");
+                let Some(root) = self.tools.get(parent).or_else(|| self.sub_root.get(parent)).cloned() else { return };
+                let (mut tools, mut report) = (0u32, None);
+                for block in v["message"]["content"].as_array().cloned().unwrap_or_default() {
+                    match block["type"].as_str().unwrap_or("") {
+                        "tool_use" => {
+                            tools += 1;
+                            self.sub_root.insert(block["id"].as_str().unwrap_or("").to_string(), root.clone());
+                            // Its edits are this member's changes all the same.
+                            let input = &block["input"];
+                            if matches!(block["name"].as_str(), Some("Edit" | "Write" | "MultiEdit" | "NotebookEdit")) {
+                                hub.note_edit(&panel, &member, input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or(""));
+                            }
+                        }
+                        "text" => {
+                            let text = block["text"].as_str().unwrap_or("").trim();
+                            if !text.is_empty() {
+                                report = Some(text.to_string());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if tools > 0 || report.is_some() {
+                    hub.update_msg(&panel, &root, |m| {
+                        if let Body::Tool { sub, .. } = &mut m.body {
+                            let sub = sub.get_or_insert_with(Default::default);
+                            sub.tools += tools;
+                            if let Some(r) = report {
+                                sub.report = r;
+                            }
+                        }
+                    });
+                }
+            }
             "assistant" => {
                 hub.touch(&panel, &member);
                 // What this model call had in context = everything it read plus what it wrote.
@@ -2690,7 +2733,7 @@ impl ClaudeReader {
                                     }
                                 }),
                                 None => {
-                                    let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None }, false);
+                                    let id = self.new_msg(Body::Tool { tool_use_id: tid.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None, sub: None }, false);
                                     self.tools.insert(tid, id);
                                 }
                             }
@@ -3185,5 +3228,36 @@ mod quote_tests {
         let text = format!("> ↩#{} @claude\n> 壓縮\n\n@opus 你覺得呢", one.seq);
         hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, None).await.unwrap();
         assert_eq!(hub.with_ws(&panel, |ws| ws.messages.last().unwrap().to.clone()), vec!["c"], "an @ outside the quotes decides");
+    }
+}
+
+// A subagent's own words and tool calls came into the chat as its parent's (a review subagent's
+// "STATUS: DONE" report read as Claude's): they fold into the card of the Agent call instead.
+#[cfg(test)]
+mod subagent_fold {
+    use super::*;
+
+    #[test]
+    fn a_subagents_output_folds_into_its_agent_card() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"c","alias":"c","kind":"claude"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        let mut r = ClaudeReader::new(hub.clone(), panel.clone(), "c".into(), 1, "/tmp".into(), 0.0);
+        r.handle(json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"agent1","name":"Agent","input":{"description":"review","prompt":"go"}}]}}));
+        // Its partial output, then its tool call, a nested Agent and that one's call, then its report.
+        r.handle(json!({"type":"stream_event","parent_tool_use_id":"agent1","event":{"type":"message_start"}}));
+        r.handle(json!({"type":"stream_event","parent_tool_use_id":"agent1","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"thinking aloud"}}}));
+        r.handle(json!({"type":"assistant","parent_tool_use_id":"agent1","message":{"id":"s1","content":[{"type":"tool_use","id":"g1","name":"Grep","input":{}},{"type":"tool_use","id":"inner","name":"Agent","input":{}}]}}));
+        r.handle(json!({"type":"assistant","parent_tool_use_id":"inner","message":{"id":"s2","content":[{"type":"tool_use","id":"r1","name":"Read","input":{}}]}}));
+        r.handle(json!({"type":"assistant","parent_tool_use_id":"agent1","message":{"id":"s3","content":[{"type":"text","text":"STATUS: DONE\nUNIT: T14"}]}}));
+        r.handle(json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"text","text":"Both reviews are in."}]}}));
+        let msgs = hub.snapshot(&panel)["ws"]["messages"].as_array().unwrap().clone();
+        let texts: Vec<&str> = msgs.iter().filter_map(|m| m["text"].as_str()).collect();
+        assert_eq!(texts, vec!["Both reviews are in."], "only its own words: {msgs:?}");
+        let card = msgs.iter().find(|m| m["name"] == "Agent").unwrap();
+        assert_eq!(card["sub"]["tools"], 3, "{card}");
+        assert_eq!(card["sub"]["report"], "STATUS: DONE\nUNIT: T14");
+        assert_eq!(msgs.iter().filter(|m| m["kind"] == "tool").count(), 1, "its tool calls are counted, not listed");
     }
 }

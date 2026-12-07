@@ -301,11 +301,15 @@ struct Reader {
     turn_text_ids: Vec<String>,
     /// Sum of per-request usage (`tokenUsage.last`) since the turn started.
     turn_usage: TurnUsage,
+    /// A spawned agent's thread → the card of its spawn. Its messages, tool calls and turns are
+    /// its own (they come on this connection, with its thread id): folded into that card, never
+    /// this member's words, and its turn ending doesn't end ours.
+    subs: HashMap<String, String>,
 }
 
 impl Reader {
     fn new(hub: Arc<Hub>, panel: String, member: String, cwd: String, rpc: Arc<Rpc>) -> Self {
-        Reader { hub, panel, member, cwd, rpc, items: HashMap::new(), bg: HashMap::new(), turn_text: String::new(), turn_text_ids: Vec::new(), turn_usage: TurnUsage::default() }
+        Reader { hub, panel, member, cwd, rpc, items: HashMap::new(), bg: HashMap::new(), turn_text: String::new(), turn_text_ids: Vec::new(), turn_usage: TurnUsage::default(), subs: HashMap::new() }
     }
 
     fn push(&mut self, item_id: &str, body: Body, streaming: bool) -> String {
@@ -316,6 +320,107 @@ impl Reader {
         }
         self.items.insert(item_id.to_string(), m.id.clone());
         m.id
+    }
+
+    /// The card a spawned agent's thread folds into; one is made if it shows up before its spawn.
+    fn sub_card(&mut self, thread: &str, summary: &str) -> String {
+        if let Some(id) = self.subs.get(thread) {
+            return id.clone();
+        }
+        let id = self.push(&format!("sub:{thread}"), Body::Tool { tool_use_id: thread.to_string(), name: "Agent".into(), summary: summary.to_string(), detail: String::new(), result: None, is_error: false, size: None, sub: Some(Default::default()) }, true);
+        self.subs.insert(thread.to_string(), id.clone());
+        id
+    }
+
+    /// On our own thread: a spawn (collabAgentToolCall) or a spawned agent's news (subAgentActivity).
+    fn sub_item(&mut self, params: &Value, completed: bool) {
+        let item = &params["item"];
+        match item["type"].as_str().unwrap_or("") {
+            "collabAgentToolCall" if item["tool"] == "spawnAgent" => {
+                let prompt = item["prompt"].as_str().unwrap_or("").trim();
+                let summary: String = prompt.lines().next().unwrap_or("").chars().take(120).collect();
+                for t in item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(|t| t.as_str()) {
+                    let id = self.sub_card(t, &summary);
+                    let detail = prompt.to_string();
+                    self.hub.update_msg(&self.panel, &id, |m| {
+                        if let Body::Tool { summary: s, detail: d, .. } = &mut m.body {
+                            if s.is_empty() || s.starts_with('/') {
+                                *s = summary.clone();
+                            }
+                            if d.is_empty() {
+                                *d = detail;
+                            }
+                        }
+                    });
+                }
+                if completed && item["status"] == "failed" {
+                    for t in item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(|t| t.as_str()) {
+                        if let Some(id) = self.subs.get(t).cloned() {
+                            self.hub.update_msg(&self.panel, &id, |m| {
+                                m.streaming = false;
+                                if let Body::Tool { result, is_error, .. } = &mut m.body {
+                                    *result = Some("failed".into());
+                                    *is_error = true;
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+            "subAgentActivity" => {
+                let Some(t) = item["agentThreadId"].as_str() else { return };
+                let id = self.sub_card(t, item["agentPath"].as_str().unwrap_or(""));
+                if matches!(item["kind"].as_str(), Some("completed" | "interrupted")) {
+                    let failed = item["kind"] == "interrupted";
+                    self.sub_done(&id, failed);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn sub_done(&self, id: &str, failed: bool) {
+        self.hub.update_msg(&self.panel, id, |m| {
+            m.streaming = false;
+            if let Body::Tool { result, is_error, sub, .. } = &mut m.body {
+                sub.get_or_insert_with(Default::default).done = true;
+                if result.is_none() {
+                    *result = Some(if failed { "interrupted".into() } else { sub.as_ref().map(|s| s.report.chars().take(4000).collect()).unwrap_or_default() });
+                }
+                *is_error = failed;
+            }
+        });
+    }
+
+    /// Something on a spawned agent's own thread.
+    fn sub_event(&mut self, method: &str, params: &Value, thread: &str) {
+        let item = &params["item"];
+        let (tools, report) = match method {
+            "item/started" if matches!(item["type"].as_str(), Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch")) => (1, None),
+            "item/completed" if item["type"] == "agentMessage" => (0, item["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from)),
+            "item/completed" if item["type"] == "fileChange" => {
+                for c in item["changes"].as_array().into_iter().flatten() {
+                    self.hub.note_edit(&self.panel, &self.member, c["path"].as_str().unwrap_or(""));
+                }
+                (0, None)
+            }
+            "turn/completed" => {
+                let id = self.sub_card(thread, "");
+                self.sub_done(&id, params["turn"]["status"] == "failed");
+                return;
+            }
+            _ => return,
+        };
+        let id = self.sub_card(thread, "");
+        self.hub.update_msg(&self.panel, &id, |m| {
+            if let Body::Tool { sub, .. } = &mut m.body {
+                let sub = sub.get_or_insert_with(Default::default);
+                sub.tools += tools;
+                if let Some(r) = report {
+                    sub.report = r;
+                }
+            }
+        });
     }
 
     async fn handle(&mut self, v: Value) {
@@ -379,7 +484,17 @@ impl Reader {
             return;
         }
 
+        // A spawned agent's own thread: fold it into its card, and nothing else.
+        let main = self.rpc.thread_id.lock().unwrap().clone();
+        if let (Some(t), Some(main)) = (params["threadId"].as_str(), main.as_deref()) {
+            if t != main {
+                self.sub_event(&method, params, t);
+                return;
+            }
+        }
+
         match method.as_str() {
+            "item/started" | "item/completed" if matches!(params["item"]["type"].as_str(), Some("collabAgentToolCall" | "subAgentActivity")) => self.sub_item(params, method == "item/completed"),
             "item/started" => {
                 let item = &params["item"];
                 let id = item["id"].as_str().unwrap_or("").to_string();
@@ -391,22 +506,22 @@ impl Reader {
                         self.push(&id, Body::Text { text: item["text"].as_str().unwrap_or("").to_string() }, true);
                     }
                     "commandExecution" => {
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Shell".into(), summary: display_command(item), detail: item["command"].as_str().unwrap_or("").to_string(), result: None, is_error: false, size: None }, true);
+                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Shell".into(), summary: display_command(item), detail: item["command"].as_str().unwrap_or("").to_string(), result: None, is_error: false, size: None, sub: None }, true);
                     }
                     "fileChange" => {
                         for c in item["changes"].as_array().into_iter().flatten() {
                             hub.note_edit(&panel, &member, c["path"].as_str().unwrap_or(""));
                         }
                         let (summary, detail) = file_changes(item, &self.cwd);
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Edit".into(), summary, detail, result: None, is_error: false, size: None }, true);
+                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "Edit".into(), summary, detail, result: None, is_error: false, size: None, sub: None }, true);
                     }
                     "mcpToolCall" => {
                         let name = format!("{}.{}", item["server"].as_str().unwrap_or("mcp"), item["tool"].as_str().unwrap_or("tool"));
                         let (summary, detail) = summarize_tool(&name, &item["arguments"], &self.cwd);
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None }, true);
+                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None, sub: None }, true);
                     }
                     "webSearch" => {
-                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "WebSearch".into(), summary: item["query"].as_str().unwrap_or("").to_string(), detail: String::new(), result: None, is_error: false, size: None }, true);
+                        self.push(&id, Body::Tool { tool_use_id: id.clone(), name: "WebSearch".into(), summary: item["query"].as_str().unwrap_or("").to_string(), detail: String::new(), result: None, is_error: false, size: None, sub: None }, true);
                     }
                     _ => {}
                 }
@@ -707,5 +822,33 @@ mod issue_regressions {
         let state = hub.snapshot(&panel);
         let row = state["ws"]["messages"].as_array().unwrap().iter().find(|m| m["name"] == "Shell").cloned().unwrap();
         assert_eq!(row["result"], "FINISHED\r\n", "the card shows its result: {row}");
+    }
+
+    // Codex runs a spawned agent on its own thread, over this same connection: its words folded
+    // into our bubble and its turn ending ended ours.
+    #[tokio::test]
+    async fn a_spawned_agent_folds_into_its_card_and_doesnt_end_our_turn() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"x","alias":"x","kind":"codex","status":"thinking"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        let rpc = Arc::new(Rpc::new());
+        *rpc.thread_id.lock().unwrap() = Some("main".into());
+        let mut r = Reader::new(hub.clone(), panel.clone(), "x".into(), "/tmp".into(), rpc);
+        let on = |t: &str, method: &str, params: Value| { let mut p = params; p["threadId"] = json!(t); json!({"method": method, "params": p}) };
+        r.handle(on("main", "item/completed", json!({"item":{"type":"collabAgentToolCall","id":"c1","tool":"spawnAgent","status":"completed","senderThreadId":"main","receiverThreadIds":["kid"],"prompt":"Review the lock\nin detail","agentsStates":{}}}))).await;
+        r.handle(on("kid", "item/started", json!({"item":{"type":"commandExecution","id":"k1","command":"rg lock"}}))).await;
+        r.handle(on("kid", "item/started", json!({"item":{"type":"agentMessage","id":"k2","text":""}}))).await;
+        r.handle(on("kid", "item/agentMessage/delta", json!({"itemId":"k2","delta":"KID"}))).await;
+        r.handle(on("kid", "item/completed", json!({"item":{"type":"agentMessage","id":"k2","text":"KID REPORT"}}))).await;
+        r.handle(on("kid", "turn/completed", json!({"turn":{"id":"kt","status":"completed"}}))).await;
+        assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].status), MemberStatus::Thinking, "its turn ending isn't ours");
+        let msgs = hub.snapshot(&panel)["ws"]["messages"].as_array().unwrap().clone();
+        assert!(msgs.iter().all(|m| m["text"].as_str().is_none_or(|t| !t.contains("KID"))), "not in the chat as ours: {msgs:?}");
+        let card = msgs.iter().find(|m| m["name"] == "Agent").unwrap();
+        assert_eq!(card["summary"], "Review the lock");
+        assert_eq!((card["sub"]["tools"].clone(), card["sub"]["report"].clone(), card["sub"]["done"].clone()), (json!(1), json!("KID REPORT"), json!(true)), "{card}");
+        r.handle(on("main", "turn/completed", json!({"turn":{"id":"t","status":"completed"}}))).await;
+        assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].status), MemberStatus::Idle, "ours does end it");
     }
 }

@@ -186,7 +186,7 @@ pub enum Body {
     Text { text: String },
     /// `size`: how long the tool's whole answer was (characters), before `result` was cut short:
     /// what the agent took into its context, for the usage Dashboard.
-    Tool { tool_use_id: String, name: String, summary: String, #[serde(default)] detail: String, #[serde(default)] result: Option<String>, #[serde(default)] is_error: bool, #[serde(default, skip_serializing_if = "Option::is_none")] size: Option<u64> },
+    Tool { tool_use_id: String, name: String, summary: String, #[serde(default)] detail: String, #[serde(default)] result: Option<String>, #[serde(default)] is_error: bool, #[serde(default, skip_serializing_if = "Option::is_none")] size: Option<u64>, #[serde(default, skip_serializing_if = "Option::is_none")] sub: Option<Sub> },
     Permission { request_id: String, tool: String, summary: String, detail: String, state: PermState },
     System { text: String },
     Error { text: String },
@@ -211,6 +211,19 @@ pub enum Body {
     /// wakes a member (`woke`), what that member is told. Not `to`: a body sits flattened in its
     /// message, whose `to` is the human's addressees.
     Run { plan: String, #[serde(default, skip_serializing_if = "Option::is_none")] task: Option<String>, text: String, #[serde(default, skip_serializing_if = "Option::is_none")] woke: Option<String>, #[serde(default, skip_serializing_if = "String::is_empty")] brief: String },
+}
+
+/// What a subagent did under a tool call that started it (Claude's Agent tool, Codex's spawned
+/// agent): kept out of the chat, so it doesn't read as its parent's own words; the card folds it
+/// under the call. `report`: the last thing it wrote (its hand-back); `done`: it has finished.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Sub {
+    #[serde(default)]
+    pub tools: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub report: String,
+    #[serde(default)]
+    pub done: bool,
 }
 
 /// Lines selected in an editor: where (inside the project), the function they are in, and the text.

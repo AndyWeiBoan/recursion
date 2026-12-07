@@ -422,9 +422,13 @@ export type Ask = "doc" | "todo" | "workflow" | "nvim" | "vscode";
 export type ChangedFile = { path: string; add: number; del: number; new?: boolean; gone?: boolean };
 /** Code selected in the human's editor, sent with a message: a tag in the chat, the whole to the agents. */
 export type CodeSel = { file: string; from: number; to: number; func?: string; ft?: string; text: string };
+/** What a subagent did under the call that started it (Claude's Agent, Codex's spawn): its tool calls
+ * counted, its last words (its report), kept out of the chat. */
+export type Sub = { tools: number; report?: string; done: boolean };
+
 export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; usage?: TurnUsage; run?: { plan: string; task: string } } & (
   | { kind: "text"; text: string }
-  | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean }
+  | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean; sub?: Sub }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }
   | { kind: "system"; text: string }
   /** What a plan running by itself did; `woke`: the member it woke (it was told `brief`). */

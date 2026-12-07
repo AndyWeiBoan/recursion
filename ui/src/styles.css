@@ -391,6 +391,9 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .m-tool-detail { padding-left: 20px; display: grid; gap: 6px; }
 .m-tool-detail pre, .m-perm pre { margin: 0; background: var(--deep); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .m-tool-detail pre.res { color: var(--dim); }
+/* a subagent's report, folded under its card: its own words in a box, not its parent's bubble */
+.m-sub-report { background: var(--deep); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; max-height: 420px; overflow: auto; font-family: var(--sans); font-size: 12.5px; }
+.m-sub details summary { cursor: pointer; color: var(--dim); font-size: 12px; }
 .m-perm { border: 1px solid color-mix(in srgb, var(--or) 40%, var(--bg)); background: color-mix(in srgb, var(--or) 5%, var(--bg)); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; }
 .m-perm.st-allowed, .m-perm.st-always_allowed, .m-perm.st-denied { border-color: var(--line); background: var(--menu); }
 .m-perm-head .dot { color: var(--warn); margin-right: 6px; }
