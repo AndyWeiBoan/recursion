@@ -236,7 +236,7 @@ function timeMs(ts: number) {
 /** How long, as people say it: "20s", "1m 22s". */
 function took(ms: number) {
   const s = Math.max(0, Math.round(ms / 1000));
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  return ms < 1000 ? "<1s" : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
 function tokens(n: number) {
@@ -1729,7 +1729,7 @@ function ToolView({ m, timed }: { m: Msg; timed?: boolean }) {
   if (m.sub || m.name === "Agent") return <SubagentView m={m} />;
   const firstLine = (m.result ?? "").split("\n").find((l) => l.trim()) ?? "";
   return (
-    <div className={`m-tool${m.is_error ? " err" : ""}`}>
+    <div className={`m-tool${m.is_error ? " err" : ""}${timed ? " timed" : ""}`}>
       <button className="m-tool-head" onClick={() => setOpen((v) => !v)} title={tr("tool.clickToExpand")}>
         <span className="tool-ic"><Icon name={open ? "dropdown" : "expand"} size={12} /></span>
         {timed && <span className="tool-when">{time(m.ts)}</span>}
@@ -1742,7 +1742,7 @@ function ToolView({ m, timed }: { m: Msg; timed?: boolean }) {
           <Icon name="code" size={12} /> {tr("diff.toolOpen")}
         </button>
       )}
-      <div className="m-tool-res"><Icon name="result" size={12} /> {m.result == null ? tr("tool.running") : firstLine || tr("tool.noOutput")}</div>
+      {(!timed || open || m.is_error) && <div className="m-tool-res"><Icon name="result" size={12} /> {m.result == null ? tr("tool.running") : firstLine || tr("tool.noOutput")}</div>}
       {open && (
         <div className="m-tool-detail">
           {m.detail && <pre>{m.detail}</pre>}

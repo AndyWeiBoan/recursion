@@ -890,6 +890,14 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .tool-when, .tool-took { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
 .tool-took { min-width: 4ch; text-align: right; }
 .tool-took.slow { color: var(--fg); }
+/* One line each, in columns: ›, when, how long, what, its command; the result only open (or failed). */
+.m-tool.timed > .m-tool-head { display: grid; grid-template-columns: 12px 8ch 5ch auto minmax(0, 1fr); gap: 10px; align-items: baseline; width: 100%; padding: 1px 4px; border-radius: 5px; }
+.m-tool.timed > .m-tool-head:hover { background: var(--hover); }
+.m-tool.timed > .m-tool-head .m-tool-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.m-tool.timed > .m-tool-head b { font-weight: 600; }
+.m-tool.timed .m-tool-res, .m-tool.timed .m-tool-diff, .m-tool.timed .m-tool-detail { margin-left: calc(12px + 8ch + 5ch + 30px); }
+.m-tool.timed.err > .m-tool-head b { color: var(--pk); }
+.m-tools-list:has(> .m-tool.timed) { gap: 0; }
 .m-tools-list { display: grid; gap: 4px; padding-left: 16px; border-left: 1px solid var(--line); margin-left: 4px; }
 .m-tools-more { justify-self: start; font: 11.5px var(--mono); color: var(--dim); padding: 2px 6px; margin: 1px 0; border-radius: 5px; }
 .m-tools-more:hover { color: var(--fg); background: var(--hover); }
