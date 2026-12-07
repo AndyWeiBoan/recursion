@@ -2304,5 +2304,8 @@
   "diff.startNone": "No branch to measure from (not a git repo?)",
   "diff.startEdit": "Change",
   "diff.startHint": "Measure from another branch; leave empty to find the one this branch was made from",
-  "diff.startAuto": "Branch it was made from"
+  "diff.startAuto": "Branch it was made from",
+  "diff.after": "after",
+  "diff.thread": "Start a thread",
+  "diff.threadHint": "Ask about the selected lines in a thread beside the diff; it stays in Materials after"
 }

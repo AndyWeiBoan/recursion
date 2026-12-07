@@ -1476,7 +1476,7 @@ const MessageView = memo(function MessageView({
     );
   }
   if (m.kind === "system") return <div className="m-sys">{m.text}</div>;
-  if (m.kind === "changes") return <ChangesCard panel={panel} id={m.changes} files={m.changed} />;
+  if (m.kind === "changes") return <ChangesCard panel={panel} id={m.changes} files={m.changed} msg={m.id} threads={threads} />;
   if (m.kind === "run") {
     if (!m.text) return null;
     const wf = m.plan.startsWith("wf:") ? m.plan.slice(3) : null;

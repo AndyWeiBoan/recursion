@@ -2286,5 +2286,8 @@
   "diff.startNone": "找不到可比的分支（不是 git repo？）",
   "diff.startEdit": "改",
   "diff.startHint": "改成跟別的分支比；留空就自動找這個分支是從哪裡開出來的",
-  "diff.startAuto": "開出這個分支的分支"
+  "diff.startAuto": "開出這個分支的分支",
+  "diff.after": "改後",
+  "diff.thread": "開 thread",
+  "diff.threadHint": "針對選取的幾行在旁邊開 thread 討論；關掉後在 Materials 也看得到"
 }

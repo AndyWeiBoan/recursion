@@ -2044,6 +2044,11 @@ body.page-hidden .brand { animation: none !important; }
 .diff-open button { flex: 1; font-size: 12.5px; border: 1px solid var(--line-mid); border-radius: 8px; padding: 6px 10px; }
 .diff-open button:hover { background: var(--hover); }
 .diff-view .diff-main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; padding: 18px 0 0; }
+/* A thread on picked lines, beside the diff (below the window's close button). */
+.diff-view .diff-thread { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding-top: 40px; border-left: 1px solid var(--line); background: var(--bg); }
+.diff-view .diff-thread .td-compose { margin-bottom: 12px; }
+.changes-row { position: relative; display: flex; align-items: center; gap: 6px; }
+.changes-row .thread-btn { position: static; margin: 2px 0 6px; }
 .diff-path { padding: 0 52px 8px 16px; display: flex; align-items: center; gap: 12px; min-height: 26px; }
 .diff-quote { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-family: var(--sans); color: var(--bl); border: 1px solid color-mix(in srgb, var(--bl) 40%, var(--line)); border-radius: 7px; padding: 2px 10px; }
 .diff-quote:hover { background: color-mix(in srgb, var(--bl) 12%, transparent); }

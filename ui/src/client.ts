@@ -4,7 +4,7 @@ import { syncTheme } from "./theme";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { onRecapEvent } from "./recaps";
 import { onEditorSelection } from "./editorSel";
-import { onChanges, onGitDiff } from "./DiffView";
+import { diffThreadOpened, onChanges, onGitDiff } from "./DiffView";
 import { onKnowledgeEvent } from "./knowledgeStore";
 import { onWorkflowEvent } from "./workflowStore";
 import { agentBrowse } from "./browsers";
@@ -196,7 +196,8 @@ export async function connect() {
           );
           break;
         case "thread_opened":
-          setThreadView(m.panel, { kind: "thread", id: m.thread });
+          // One opened from the diff window stays there; else it shows in the chat's drawer.
+          if (!diffThreadOpened(m)) setThreadView(m.panel, { kind: "thread", id: m.thread });
           break;
         case "ws_roster":
           for (const [panel, members] of Object.entries(m.panels)) rosterSet(panel, members as Member[]);

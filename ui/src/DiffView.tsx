@@ -29,7 +29,8 @@ import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { xml } from "@codemirror/legacy-modes/mode/xml";
 import { lua } from "@codemirror/legacy-modes/mode/lua";
 import { t } from "./i18n";
-import { getSnapshot, send, toast } from "./client";
+import { getSnapshot, send, toast, useWorkspace } from "./client";
+import { NewThread, openThreadsFor, ThreadView } from "./ThreadDrawer";
 import { quoteCode } from "./editorSel";
 import { leaves } from "./types";
 import { Icon } from "./icons";
@@ -60,6 +61,16 @@ export function onGitDiff(m: { panel: string; path: string; base?: string; befor
 }
 /** A branch picked by hand to measure from, by panel (else the one the branch was made from). */
 const startFor = new Map<string, string>();
+/** A thread opened from the diff window: it shows there, not in the chat's drawer (true: taken). */
+let awaitingThread: string | null = null;
+let openedThread: { panel: string; id: string } | null = null;
+export function diffThreadOpened(m: { panel: string; thread: string }) {
+  if (awaitingThread !== m.panel || open?.panel !== m.panel) return false;
+  awaitingThread = null;
+  openedThread = { panel: m.panel, id: m.thread };
+  changed();
+  return true;
+}
 /** The daemon's answer: a card's two sides. */
 export function onChanges(m: { id: string; files: Side[] }) {
   sides.set(m.id, m.files);
@@ -219,13 +230,25 @@ export function DiffView() {
   const pane = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<Picked>(null);
   const cols = useRef<HTMLDivElement>(null);
-  const close = () => ((open = null), changed());
+  // A thread on picked lines, beside the diff: being written (its quote), or open.
+  const [thread, setThread] = useState<{ kind: "new"; quote: string } | { kind: "thread"; id: string } | null>(null);
+  const opened = useStore(() => openedThread);
+  useEffect(() => {
+    if (opened && o && opened.panel === o.panel) (setThread({ kind: "thread", id: opened.id }), (openedThread = null));
+  }, [opened]); // eslint-disable-line react-hooks/exhaustive-deps
+  const close = () => ((open = null), (awaitingThread = null), setThread(null), changed());
   useEffect(() => {
     if (!o) return;
-    const key = (e: KeyboardEvent) => e.key === "Escape" && close();
+    // Esc closes the thread first, then the window.
+    const key = (e: KeyboardEvent) => e.key === "Escape" && (thread ? setThread(null) : close());
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
-  }, [o]);
+  }, [o, thread]);
+  const ws = useWorkspace(o?.panel ?? "");
+  // The chat message of this card: a thread hangs off it (and so shows in Materials, and at the card).
+  const msg = ws?.messages.find((m) => m.kind === "changes" && m.changes === o?.id);
+  const byId = useMemo(() => new Map((ws?.members ?? []).map((m) => [m.id, m])), [ws?.members]);
+  const shownThread = thread?.kind === "thread" ? ws?.threads?.find((x) => x.id === thread.id) : undefined;
   const cur = useMemo(() => files?.find((f) => f.path === o?.file) ?? files?.[0], [files, o?.file]);
   const wire = base === "git" ? "head" : base === "branch" ? (o && startFor.get(o.panel)) || "branch" : null;
   const gitSide = useStore(() => (open && cur && wire ? gitSides.get(`${open.panel}/${cur.path}/${wire}`) : undefined));
@@ -252,6 +275,14 @@ export function DiffView() {
     close();
     toast(t("diff.quoted"), true);
   };
+  // Picked lines as a thread's quote: where they are, which side and against what, and the code.
+  const startThread = (path: string, p: NonNullable<Picked>) => {
+    const against = base === "turn" ? t("diff.vsTurn") : base === "git" ? "HEAD" : (gitSide?.name ?? t("diff.vsBranch")) + (gitSide?.at ? ` @ ${gitSide.at}` : "");
+    const ft = path.split(".").pop() ?? "";
+    const side = p.side === "a" ? t("diff.before") : t("diff.after");
+    setThread({ kind: "new", quote: `${path}:${p.from}-${p.to} (${side} · ${against})\n\`\`\`${ft}\n${p.text}\n\`\`\`` });
+    setPicked(null);
+  };
   const pick = (file: string) => ((open = { ...o, file }), changed());
   const flip = () => {
     setUnified(!unified);
@@ -270,7 +301,7 @@ export function DiffView() {
         <button className="modal-x" onClick={close} aria-label={t("common.close")}>
           <Icon name="close" />
         </button>
-        <div className="rv-cols diff-cols" ref={cols} style={{ gridTemplateColumns: `${sideW}px minmax(0, 1fr)`, "--diff-split": `${split}%` } as React.CSSProperties}>
+        <div className="rv-cols diff-cols" ref={cols} style={{ gridTemplateColumns: `${sideW}px minmax(0, 1fr)${thread ? " 380px" : ""}`, "--diff-split": `${split}%` } as React.CSSProperties}>
           <div className="diff-grip side" style={{ left: sideW - 3 }} onPointerDown={(e) => dragSide(e, (x) => x - cols.current!.getBoundingClientRect().left)} />
           <aside className="rv-index">
             <h3>{t("diff.title")}</h3>
@@ -369,6 +400,11 @@ export function DiffView() {
                     {picked.side === "a" && <span className="dim"> · {t("diff.before")}</span>}
                   </button>
                 )}
+                {picked && msg && (
+                  <button className="diff-quote" onClick={() => startThread(cur.path, picked)} title={t("diff.threadHint")}>
+                    <Icon name="thread" size={12} /> {t("diff.thread")}
+                  </button>
+                )}
               </div>
             )}
             <div className="diff-pane" ref={pane}>
@@ -386,6 +422,17 @@ export function DiffView() {
               {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} onPick={setPicked} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
             </div>
           </section>
+          {thread && msg && (
+            <aside className="diff-thread">
+              {thread.kind === "new" ? (
+                <NewThread panel={o.panel} msg={msg.id} quote={thread.quote} who={byId.get(msg.from)} onBack={() => setThread(null)} onOpen={() => (awaitingThread = o.panel)} />
+              ) : shownThread ? (
+                <ThreadView panel={o.panel} t={shownThread} byId={byId} onBack={() => setThread(null)} onClose={() => setThread(null)} />
+              ) : (
+                <p className="dim diff-wait">{t("common.loading")}</p>
+              )}
+            </aside>
+          )}
         </div>
       </div>
     </div>,
@@ -420,11 +467,11 @@ function firstChange(s: Side) {
 }
 
 /** A turn's changes in the chat: one button under its words, the files and lines it changed; it opens them all. */
-export function ChangesCard({ panel, id, files }: { panel: string; id: string; files: ChangedFile[] }) {
+export function ChangesCard({ panel, id, files, msg, threads = 0 }: { panel: string; id: string; files: ChangedFile[]; msg?: string; threads?: number }) {
   const add = files.reduce((n, f) => n + f.add, 0);
   const del = files.reduce((n, f) => n + f.del, 0);
   const names = files.map((f) => f.path.split("/").pop()).join("、");
-  return (
+  const card = (
     <button className="changes-btn" onClick={() => openDiff(panel, id)} title={files.map((f) => f.path).join("\n")}>
       <Icon name="code" size={14} />
       <b>{t("diff.turnOpen")}</b>
@@ -433,5 +480,15 @@ export function ChangesCard({ panel, id, files }: { panel: string; id: string; f
       <span className="dash-up">−{del}</span>
       <span className="dim changes-names">{names}</span>
     </button>
+  );
+  // Threads on its lines (opened from the diff window): to its list in Materials.
+  if (!msg || threads === 0) return card;
+  return (
+    <div className="changes-row">
+      {card}
+      <button className="thread-btn has" title={t("thread.countHint", { n: threads })} onClick={() => openThreadsFor(panel, msg, threads, "")}>
+        <Icon name="thread" size={13} /> {threads}
+      </button>
+    </div>
   );
 }

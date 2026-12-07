@@ -910,12 +910,14 @@ function Composer({ placeholder, onSend, disabled, value, onChange, onEscape, fo
   );
 }
 
-function NewThread({ panel, msg, quote, who }: { panel: string; msg: string; quote: string; who?: Member }) {
+/** A new thread on a message (`quote`: the part picked, else the whole). Elsewhere than the drawer
+ *  (the diff window), `onBack` replaces going back to its list and `onOpen` hears it was sent. */
+export function NewThread({ panel, msg, quote, who, onBack, onOpen }: { panel: string; msg: string; quote: string; who?: Member; onBack?: () => void; onOpen?: () => void }) {
   const [sent, setSent] = useState(false);
   return (
     <>
       <header className="td-head">
-        <button className="td-back" onClick={() => setThreadView(panel, { kind: "list" })}>
+        <button className="td-back" onClick={onBack ?? (() => setThreadView(panel, { kind: "list" }))}>
           <Icon name="back" size={14} /> {tr("common.back")}
         </button>
         <b>{tr("thread.new")}</b>
@@ -929,6 +931,7 @@ function NewThread({ panel, msg, quote, who }: { panel: string; msg: string; quo
         disabled={sent}
         onSend={(text) => {
           setSent(true);
+          onOpen?.();
           send({ t: "thread_open", panel, msg, quote, text });
         }}
       />
@@ -936,7 +939,8 @@ function NewThread({ panel, msg, quote, who }: { panel: string; msg: string; quo
   );
 }
 
-function ThreadView({ panel, t, byId }: { panel: string; t: Thread; byId: Map<string, Member> }) {
+/** One thread: its quote, talk and reply box. Elsewhere than the drawer, `onBack` / `onClose` replace its own. */
+export function ThreadView({ panel, t, byId, onBack, onClose }: { panel: string; t: Thread; byId: Map<string, Member>; onBack?: () => void; onClose?: () => void }) {
   const who = byId.get(t.agent);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -975,14 +979,14 @@ function ThreadView({ panel, t, byId }: { panel: string; t: Thread; byId: Map<st
   return (
     <>
       <header className="td-head">
-        <button className="td-back" onClick={() => setThreadView(panel, { kind: "list" })}>
+        <button className="td-back" onClick={onBack ?? (() => setThreadView(panel, { kind: "list" }))}>
           <Icon name="back" size={14} /> {tr("common.back")}
         </button>
         <b>#{t.num}</b>
         <span className="dim">
           @{who?.alias ?? tr("agent.gone")} · {STATUS[t.status]}
         </span>
-        <button className="td-x" onClick={() => closeThreads(panel)} aria-label={tr("thread.close")} title={tr("drawer.closeHint")}>
+        <button className="td-x" onClick={onClose ?? (() => closeThreads(panel))} aria-label={tr("thread.close")} title={tr("drawer.closeHint")}>
           <Icon name="close" />
         </button>
       </header>
