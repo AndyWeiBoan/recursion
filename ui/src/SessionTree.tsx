@@ -2,7 +2,7 @@
 import { overlay, viewerPath } from "./browsers";
 import { askRecap } from "./recaps";
 import { t } from "./i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { accountName, requestAddAgent, requestChatSettings, send, useAllAccounts, useModels, useRoster } from "./client";
 import { Avatar, bgList, inBackground, isRunning, modelLabel, shownStatus, STATUS_LABEL } from "./WorkspaceView";
@@ -190,18 +190,17 @@ export function AgentsPop({ anchor, panel, members, side, onClose }: { anchor: H
       restore();
     };
   }, [anchor]);
-  const r = anchor.getBoundingClientRect();
+  // Placed once from where it was opened, kept on screen; its agents' updates don't move it.
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current!;
+    const r = anchor.getBoundingClientRect();
+    const x = side === "right" ? r.right + 8 : r.left, y = side === "right" ? r.top - 8 : r.bottom + 6;
+    el.style.left = `${Math.max(8, Math.min(x, window.innerWidth - el.offsetWidth - 8))}px`;
+    el.style.top = `${Math.max(8, Math.min(y, window.innerHeight - el.offsetHeight - 8))}px`;
+  }, [anchor, side]);
   return createPortal(
-    <div
-      className="agents-pop tree"
-      style={side === "right" ? { left: r.right + 8, top: r.top - 8 } : { left: r.left, top: r.bottom + 6 }}
-      ref={(el) => {
-        if (!el) return;
-        el.style.left = `${Math.max(8, Math.min(el.offsetLeft, window.innerWidth - el.offsetWidth - 8))}px`;
-        el.style.top = `${Math.max(8, Math.min(el.offsetTop, window.innerHeight - el.offsetHeight - 8))}px`;
-      }}
-      onClick={(e) => e.stopPropagation()}
-    >
+    <div className="agents-pop" ref={box} onClick={(e) => e.stopPropagation()}>
       {members.map((m) => (
         <AgentRow key={m.id} m={m} panel={panel} />
       ))}
