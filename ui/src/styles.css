@@ -1770,6 +1770,8 @@ body.page-hidden .brand { animation: none !important; }
 .ask-main { display: grid; }
 .ask-main b { font-weight: 500; }
 .ask-main .dim { font-size: 11.5px; white-space: normal; }
+/* The hints wrap rather than widen the menu: the longest one set its width (it ran over the sidebar). */
+.menu:has(> .ask-item) { width: max-content; max-width: min(380px, calc(100vw - 32px)); }
 .ask-item code { font: 11px var(--mono); color: var(--dim); }
 .ask-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--or) 33%, transparent); background: color-mix(in srgb, var(--or) 8%, transparent); color: var(--or-soft); border-radius: 12px; font-size: 12px; }
 .ask-chip button { display: grid; place-items: center; width: 16px; height: 16px; margin-right: -4px; border-radius: 50%; color: inherit; }
