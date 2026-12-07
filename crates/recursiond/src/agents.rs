@@ -546,14 +546,15 @@ impl Hub {
     }
 
     fn finish_turn(&self, panel: &str, member: &str, usage: Option<TurnUsage>) {
-        let (first, start) = self.rt(panel, |r| (r.turn_first.remove(member), r.turn_start.remove(member)));
-        // What it changed in the project: a card to look the changes over.
+        // What it changed in the project: a card to look the changes over. Before the turn is
+        // closed, so the card is part of it (else it would start a turn of its own, shown apart).
         if let Some(before) = self.rt(panel, |r| r.edits.remove(member)).filter(|b| !b.is_empty()) {
             let root = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
             if let Some((id, files)) = crate::changes::record(panel, &root, before) {
                 self.push_msg(panel, msg(member, Body::Changes { changes: id, changed: files }, false));
             }
         }
+        let (first, start) = self.rt(panel, |r| (r.turn_first.remove(member), r.turn_start.remove(member)));
         // Nothing of its is still being written once its turn is over (a tool call cut short by a
         // stop never heard its end): left so, it would hold up a recap for good.
         let open: Vec<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| m.from == member && m.streaming).map(|m| m.id.clone()).collect());

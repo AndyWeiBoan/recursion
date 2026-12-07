@@ -1057,7 +1057,8 @@ const Transcript = memo(function Transcript({
     for (const m of messages) {
       if (m.from === "you" || m.from === "system" || !own.has(m.kind)) continue;
       const cur = open.get(m.from);
-      if (m.turn || !cur || (m.kind === "text" && m.from_thread)) {
+      // A changes card is its turn's last word, even one an older version kept as starting a turn.
+      if ((m.turn && !(m.kind === "changes" && cur)) || !cur || (m.kind === "text" && m.from_thread)) {
         open.set(m.from, m.id);
         turns.set(m.id, [m]);
       } else {
