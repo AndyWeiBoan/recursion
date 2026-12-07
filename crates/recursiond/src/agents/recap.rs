@@ -144,10 +144,14 @@ impl Hub {
         let recap = recaps::made(id, project, panel, label, from, to, &msgs);
         // Files, then out of the chat (saved right away), then the index: a restart in between
         // finds the recap in the chat and writes its index line then (recaps::settle).
-        recaps::store(&recap, &msgs, &threads, &names)?;
+        let kept: Vec<_> = threads.iter().filter(|t| t.status != crate::workspace::ThreadStatus::Replying).cloned().collect();
+        recaps::store(&recap, &msgs, &kept, &names)?;
         let r = RecapRef { id, project: project.into(), from, to, title: String::new(), deleted: false };
+        // Their side threads go with them (kept in the recap's files): not one still being answered.
+        let gone: std::collections::HashSet<String> = threads.iter().filter(|t| t.status != crate::workspace::ThreadStatus::Replying).map(|t| t.id.clone()).collect();
         self.with_ws(panel, |ws| {
             ws.messages.retain(|m| m.seq > to);
+            ws.threads.retain(|t| !gone.contains(&t.id));
             ws.recaps.push(r.clone());
             ws.save(panel);
         });
@@ -216,29 +220,28 @@ impl Hub {
     /// (term, source) pairs whose message (in the recap's file) doesn't contain the term's name.
     fn recap_unsaid(&self, panel: &str, r: &RecapRef, draft: &Draft) -> Vec<(String, String)> {
         let msgs = recaps::messages(&r.project, r.id).unwrap_or_default();
-        self.with_ws(panel, |ws| {
-            let mut bad = Vec::new();
-            for t in &draft.glossary {
-                let name = t.name.to_lowercase();
-                for src in &t.sources {
-                    let seq = src.rsplit(':').next().and_then(|n| n.parse::<u64>().ok());
-                    // The writer cites a side thread by the message it is about: what was said there counts too.
-                    let says = seq.and_then(|n| msgs.iter().find(|m| m.seq == n)).is_some_and(|m| {
-                        let own = match &m.body {
-                            Body::Text { text } => text.to_lowercase().contains(&name),
-                            Body::Tool { summary, .. } => summary.to_lowercase().contains(&name),
-                            Body::Doc { title, .. } => title.to_lowercase().contains(&name),
-                            _ => false,
-                        };
-                        own || ws.threads.iter().filter(|t| t.msg == m.id).any(|t| t.quote.to_lowercase().contains(&name) || t.messages.iter().any(|x| x.text.to_lowercase().contains(&name)))
-                    });
-                    if !says {
-                        bad.push((t.name.clone(), src.clone()));
-                    }
+        let threads = self.recap_threads(panel, &r.project, r.id, &msgs);
+        let mut bad = Vec::new();
+        for t in &draft.glossary {
+            let name = t.name.to_lowercase();
+            for src in &t.sources {
+                let seq = src.rsplit(':').next().and_then(|n| n.parse::<u64>().ok());
+                // The writer cites a side thread by the message it is about: what was said there counts too.
+                let says = seq.and_then(|n| msgs.iter().find(|m| m.seq == n)).is_some_and(|m| {
+                    let own = match &m.body {
+                        Body::Text { text } => text.to_lowercase().contains(&name),
+                        Body::Tool { summary, .. } => summary.to_lowercase().contains(&name),
+                        Body::Doc { title, .. } => title.to_lowercase().contains(&name),
+                        _ => false,
+                    };
+                    own || threads.iter().filter(|t| t.msg == m.id).any(|t| t.quote.to_lowercase().contains(&name) || t.messages.iter().any(|x| x.text.to_lowercase().contains(&name)))
+                });
+                if !says {
+                    bad.push((t.name.clone(), src.clone()));
                 }
             }
-            bad
-        })
+        }
+        bad
     }
 
     /// The draft without the sources that don't name their term, and without terms left with none.
@@ -334,12 +337,13 @@ impl Hub {
             AgentKind::Acp => return Err(tr!("recap.err.noWriter")),
         };
         let msgs = recaps::messages(&r.project, r.id)?;
+        let threads = self.recap_threads(panel, &r.project, r.id, &msgs);
         let shown: Vec<&crate::workspace::Message> = msgs.iter().filter(|x| !x.streaming).collect();
         // Each message as the writer reads it, side threads under the message they are about.
         let lines: Vec<String> = self.with_ws(panel, |ws| {
             let names = ws.names();
             let thread = |x: &crate::workspace::Message| {
-                ws.threads.iter().filter(|t| t.msg == x.id && !t.messages.is_empty()).map(|t| {
+                threads.iter().filter(|t| t.msg == x.id && !t.messages.is_empty()).map(|t| {
                     let said = t.messages.iter().filter(|m| m.from != "system").map(|m| {
                         let who = if m.from == "you" { "human".to_string() } else { format!("@{}", names.get(&m.from).cloned().unwrap_or_default()) };
                         format!("    {who}: {}", m.text.chars().take(THREAD_SAID).collect::<String>())
@@ -581,7 +585,8 @@ talked about first:\n{terms}",
             x.by = by;
         })?;
         let msgs = recaps::messages(&r.project, id)?;
-        let (threads, names) = self.with_ws(panel, |ws| (ws.threads.iter().filter(|t| msgs.iter().any(|m| m.id == t.msg)).cloned().collect::<Vec<_>>(), ws.names()));
+        let threads = self.recap_threads(panel, &r.project, id, &msgs);
+        let names = self.with_ws(panel, |ws| ws.names());
         recaps::write_md(&saved, &msgs, &threads, &names)?;
         self.with_ws(panel, |ws| {
             if let Some(x) = ws.recaps.iter_mut().find(|x| x.id == id) {
@@ -629,6 +634,15 @@ talked about first:\n{terms}",
 
     /// Put recap `id` back into the chat, messages and all, and drop the card. Only the latest one
     /// still kept: the chat goes on from it, so restoring an earlier one would leave a hole.
+    /// A recap's side threads: put away with it, or (an older recap) still in the chat.
+    fn recap_threads(&self, panel: &str, project: &str, id: u64, msgs: &[crate::workspace::Message]) -> Vec<crate::workspace::Thread> {
+        let mut out = recaps::threads(project, id);
+        let have: std::collections::HashSet<String> = out.iter().map(|t| t.id.clone()).collect();
+        let left: Vec<_> = self.with_ws(panel, |ws| ws.threads.iter().filter(|t| !have.contains(&t.id) && msgs.iter().any(|m| m.id == t.msg)).cloned().collect());
+        out.extend(left);
+        out
+    }
+
     pub fn recap_restore(&self, panel: &str, id: u64) -> Result<(), String> {
         let r = self.recap_ref(panel, id)?;
         if self.with_ws(panel, |ws| ws.recaps.iter().rev().find(|x| !x.deleted).map(|x| x.id)) != Some(id) {
@@ -638,10 +652,14 @@ talked about first:\n{terms}",
             return Err(tr!("recap.err.summing"));
         }
         let msgs = recaps::messages(&r.project, id)?;
+        let threads = recaps::threads(&r.project, id);
         self.with_ws(panel, |ws| {
             let have: std::collections::HashSet<u64> = ws.messages.iter().map(|m| m.seq).collect();
             ws.messages.extend(msgs.iter().filter(|m| !have.contains(&m.seq)).cloned());
             ws.messages.sort_by_key(|m| m.seq);
+            // Their side threads back with them.
+            let had: std::collections::HashSet<String> = ws.threads.iter().map(|t| t.id.clone()).collect();
+            ws.threads.extend(threads.into_iter().filter(|t| !had.contains(&t.id)));
             ws.recaps.retain(|x| x.id != id);
             ws.save(panel);
         });

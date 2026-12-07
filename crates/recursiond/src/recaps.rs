@@ -6,6 +6,7 @@
 //! - `index.jsonl`: one recap a line (what the chat, the Materials list and later Knowledge read).
 //! - `<id>.md`: the words of the messages, for agents to grep and read.
 //! - `<id>.jsonl.zst`: the messages whole, one a line, for the read-only view and `chat_read`.
+//! - `<id>.threads.json`: the side threads on them, out of the chat with them (none: no file).
 
 use crate::workspace::{Body, Message, Thread};
 use serde::{Deserialize, Serialize};
@@ -330,6 +331,9 @@ pub fn store(r: &Recap, msgs: &[Message], threads: &[Thread], names: &HashMap<St
     }
     let packed = zstd::encode_all(lines.join("\n").as_bytes(), 9).map_err(|e| e.to_string())?;
     write(&d.join(format!("{}.jsonl.zst", r.id)), &packed)?;
+    if !threads.is_empty() {
+        write(&d.join(format!("{}.threads.json", r.id)), &serde_json::to_vec(threads).map_err(|e| e.to_string())?)?;
+    }
     forget(&r.project, r.id);
     write_md(r, msgs, threads, names)
 }
@@ -362,7 +366,7 @@ pub fn remove(project: &str, id: u64) -> Result<(), String> {
     let mut all = index(project);
     all.retain(|r| r.id != id);
     save_index(project, &all)?;
-    for ext in ["md", "jsonl.zst"] {
+    for ext in ["md", "jsonl.zst", "threads.json"] {
         let _ = std::fs::remove_file(dir(project).join(format!("{id}.{ext}")));
     }
     forget(project, id);
@@ -393,6 +397,11 @@ fn cache() -> &'static Cache {
 
 fn forget(project: &str, id: u64) {
     cache().lock().unwrap().retain(|((p, i), _)| !(p == project && *i == id));
+}
+
+/// The side threads put away with a recap's messages (older recaps left them in the chat: none here).
+pub fn threads(project: &str, id: u64) -> Vec<Thread> {
+    std::fs::read(dir(project).join(format!("{id}.threads.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 pub fn messages(project: &str, id: u64) -> Result<Arc<Vec<Message>>, String> {
