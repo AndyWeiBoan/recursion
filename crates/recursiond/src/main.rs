@@ -24,6 +24,7 @@ mod pty;
 mod recaps;
 mod gitstats;
 mod gitbase;
+mod servers;
 mod repos;
 mod termtool;
 mod reposcan;
@@ -484,6 +485,12 @@ enum In {
     SetupClose { panel: String },
     AccountRename { account: String, name: String },
     AccountRemove { account: String },
+    /// A local model server, new (no `account`) or changed. `key`: none keeps it, "" removes it.
+    ServerSave { #[serde(default)] account: Option<String>, name: String, url: String, #[serde(default)] key: Option<String> },
+    /// Ask a server for its models before it is saved (`key`, else the one kept for `account`).
+    ServerTest { url: String, #[serde(default)] key: Option<String>, #[serde(default)] account: Option<String>, #[serde(default)] rid: Option<String> },
+    /// A saved server's models, for the add-agent form.
+    ServerModels { account: String },
     /// This client is the desktop app and can run agents' browser steps.
     BrowserHost,
     BrowseResult { id: u64, ok: bool, result: Option<serde_json::Value>, error: Option<String> },
@@ -1651,6 +1658,42 @@ impl App {
                     self.terms.kill(&panel);
                     self.pending_cmd.lock().unwrap().remove(&panel);
                 }
+                changed = false;
+            }
+            ServerSave { account, name, url, key } => {
+                let a = self.hub.accounts.save_server(account.as_deref(), &name, &url)?;
+                match key.as_deref() {
+                    Some("") => servers::key_del(&a.id),
+                    Some(k) => servers::key_set(&a.id, k.trim())?,
+                    None => {}
+                }
+                self.hub.emit_accounts();
+                self.hub.refresh_accounts(Some(&a.id)).await;
+                reply = Some(serde_json::json!({ "t": "server_saved", "account": a.id }).to_string());
+                changed = false;
+            }
+            ServerTest { url, key, account, rid } => {
+                let key = key.filter(|k| !k.is_empty()).or_else(|| account.as_deref().and_then(servers::key_get));
+                let r = match servers::normalize(&url) {
+                    Ok(u) => servers::models(&u, key.as_deref()).await,
+                    Err(e) => Err(e),
+                };
+                reply = Some(match r {
+                    Ok(m) => serde_json::json!({ "t": "server_test", "rid": rid, "ok": true, "models": m }),
+                    Err(e) => serde_json::json!({ "t": "server_test", "rid": rid, "ok": false, "error": e }),
+                }.to_string());
+                changed = false;
+            }
+            ServerModels { account } => {
+                let a = self.hub.accounts.get(&account).filter(|a| a.url.is_some()).ok_or_else(|| tr!("err.noAccount"))?;
+                let r = servers::models(a.url.as_deref().unwrap_or_default(), servers::key_get(&account).as_deref()).await;
+                if self.hub.accounts.server_seen(&account, &r) {
+                    self.hub.emit_accounts();
+                }
+                reply = Some(match r {
+                    Ok(m) => serde_json::json!({ "t": "server_models", "account": account, "ok": true, "models": m }),
+                    Err(e) => serde_json::json!({ "t": "server_models", "account": account, "ok": false, "error": e }),
+                }.to_string());
                 changed = false;
             }
             AccountRename { account, name } => {

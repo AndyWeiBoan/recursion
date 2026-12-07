@@ -16,6 +16,7 @@ use tokio::sync::broadcast;
 
 mod chat;
 pub mod recap;
+mod acp;
 mod codex;
 mod info;
 mod models;
@@ -85,6 +86,8 @@ struct Proc {
     generation: u64,
     /// JSON-RPC state when the agent is Codex (app-server).
     codex: Option<Arc<codex::Rpc>>,
+    /// ACP state when the agent speaks the Agent Client Protocol.
+    acp: Option<Arc<acp::Rpc>>,
     /// The session's MCP servers it was started with: when they change, it starts again.
     mcp: Vec<String>,
     /// The model, effort and mode it was started with: when the human changes them, it starts
@@ -118,6 +121,8 @@ struct PendingPerm {
     suggestions: Value,
     /// Codex: JSON-RPC id of the server request to answer.
     codex_request: Option<Value>,
+    /// ACP: the options the agent offered (`session/request_permission`); the answer picks one.
+    acp_options: Option<Value>,
 }
 
 /// How much history a newly joined agent gets.
@@ -424,7 +429,7 @@ impl Hub {
     pub async fn poll_usage(&self) {
         let env = self.env().await;
         let mut changed = false;
-        for a in self.accounts.list().into_iter().filter(|a| a.logged_in) {
+        for a in self.accounts.list().into_iter().filter(|a| a.logged_in && a.kind != AgentKind::Acp) {
             changed |= self.accounts.check_expired(&a.id).1;
             match crate::accounts::fetch_usage(a.kind, &a.id, &env.path, env.codex.as_deref()).await {
                 crate::accounts::Fetched::Limits(usage, resets) => {
@@ -471,6 +476,7 @@ impl Hub {
         let key = match kind {
             AgentKind::Claude => "claude",
             AgentKind::Codex => "codex",
+            AgentKind::Acp => "acp",
         };
         // Held across the fetch so opening two pickers at once spawns the CLI only once.
         let mut cache = self.models.lock().await;
@@ -984,6 +990,9 @@ impl Hub {
     // ---------- commands from clients ----------
 
     pub async fn add_agent(self: &Arc<Self>, panel: &str, kind: AgentKind, alias: String, model: Option<String>, account: Option<String>, mode: PermMode) -> Result<(), String> {
+        if kind == AgentKind::Acp {
+            return self.add_acp_agent(panel, alias, model, account, mode).await;
+        }
         let account = self.accounts.resolve(kind, account.as_deref());
         let acc = self.accounts.get(&account).ok_or_else(|| tr!("err.noAccount"))?;
         let env = self.env().await;
@@ -1108,6 +1117,7 @@ impl Hub {
             match m.kind {
                 AgentKind::Claude => self.spawn(panel, &m, &cwd).await?,
                 AgentKind::Codex => self.spawn_codex(panel, &m, &cwd).await?,
+                AgentKind::Acp => self.spawn_acp(panel, &m, &cwd).await?,
             }
         }
         self.rt(panel, |r| r.compacting.insert(m.id.clone(), cwd));
@@ -1118,6 +1128,7 @@ impl Hub {
                 let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone()).ok_or("Codex is not running")?;
                 rpc.compact(self, panel, &m.id).await
             }
+            AgentKind::Acp => self.compact_acp(panel, &m.id).await,
         };
         if let Err(e) = sent {
             self.rt(panel, |r| r.compacting.remove(&m.id));
@@ -1836,9 +1847,11 @@ impl Hub {
         let member = member.to_string();
         let turn = self.rt(panel, |r| r.turns_started.get(&member).copied().unwrap_or(0));
         let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), member.clone())).and_then(|p| p.codex.clone());
-        match rpc {
-            Some(rpc) => rpc.interrupt(self, panel, &member).await,
-            None => {
+        let acp = self.procs.lock().unwrap().get(&(panel.to_string(), member.clone())).and_then(|p| p.acp.clone());
+        match (rpc, acp) {
+            (_, Some(acp)) => acp.interrupt(self, panel, &member).await,
+            (Some(rpc), None) => rpc.interrupt(self, panel, &member).await,
+            (None, None) => {
                 let _ = self.write(panel, &member, json!({ "type": "control_request", "request_id": mid(), "request": { "subtype": "interrupt" } })).await;
                 // Stopping it stops what it left running in the background too.
                 let tasks: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.bg_tasks.iter().map(|t| t.id.clone()).collect())).unwrap_or_default();
@@ -1870,6 +1883,17 @@ impl Hub {
 
     pub async fn decide(&self, request_id: &str, decision: &str) -> Result<(), String> {
         let p = self.perms.lock().unwrap().remove(request_id).ok_or_else(|| tr!("perm.err.gone"))?;
+        if let (Some(rpc_id), Some(options)) = (p.codex_request.clone(), p.acp_options.clone()) {
+            let (state, result) = acp::permission_answer(&options, decision);
+            self.write(&p.panel, &p.member, json!({ "jsonrpc": "2.0", "id": rpc_id, "result": result })).await?;
+            self.update_msg(&p.panel, &p.msg_id, |m| {
+                if let Body::Permission { state: s, .. } = &mut m.body {
+                    *s = state;
+                }
+            });
+            self.update_member(&p.panel, &p.member, |m| m.status = MemberStatus::Thinking);
+            return Ok(());
+        }
         if let Some(rpc_id) = p.codex_request.clone() {
             let (state, d) = match decision {
                 "deny" => (PermState::Denied, "decline"),
@@ -2141,6 +2165,7 @@ impl Hub {
                 let kind = match x.kind {
                     AgentKind::Claude => "Claude",
                     AgentKind::Codex => "Codex",
+                    AgentKind::Acp => "local model",
                 };
                 let mut about = vec![x.model.as_ref().map(|mm| format!("{kind} {mm}")).unwrap_or_else(|| kind.to_string())];
                 if !roles.is_empty() {
@@ -2289,6 +2314,7 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
             let started = match m.kind {
                 AgentKind::Claude => self.spawn(panel, m, cwd).await,
                 AgentKind::Codex => self.spawn_codex(panel, m, cwd).await,
+                AgentKind::Acp => self.spawn_acp(panel, m, cwd).await,
             };
             if let Err(e) = started {
                 undo_seen();
@@ -2308,7 +2334,13 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
         if let Some(last) = recap_told {
             self.with_ws(panel, |ws| ws.recaps_told.insert(m.id.clone(), last));
         }
-        let sent = if m.kind == AgentKind::Codex {
+        let sent = if m.kind == AgentKind::Acp {
+            let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.acp.clone());
+            match rpc {
+                Some(rpc) => rpc.start_turn(self, panel, &m.id, &text).await,
+                None => Err("The ACP agent is not running".into()),
+            }
+        } else if m.kind == AgentKind::Codex {
             let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone());
             match rpc {
                 Some(rpc) => rpc.start_turn(self, panel, &m.id, &text, &images).await,
@@ -2412,7 +2444,7 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
         let stderr = child.stderr.take().unwrap();
         let generation = self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let child = Arc::new(tokio::sync::Mutex::new(child));
-        self.procs.lock().unwrap().insert((panel.to_string(), m.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, mcp: enabled, spec: spec(m), skills, ro });
+        self.procs.lock().unwrap().insert((panel.to_string(), m.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, acp: None, mcp: enabled, spec: spec(m), skills, ro });
 
         let base_cost = m.cost_usd;
         let (hub, panel_s, member_s, cwd_s) = (self.clone(), panel.to_string(), m.id.clone(), dir.clone());
@@ -2790,7 +2822,7 @@ impl ClaudeReader {
                     let waiting = if summary.is_empty() { tool.clone() } else { summary.clone() };
                     hub.auto_member_asks(&panel, &member, Some(&waiting));
                     let msg_id = self.new_msg(Body::Permission { request_id: request_id.clone(), tool, summary, detail, state: PermState::Pending }, false);
-                    hub.perms.lock().unwrap().insert(request_id, PendingPerm { panel: panel.clone(), member: member.clone(), msg_id, input: req["input"].clone(), suggestions: req["permission_suggestions"].clone(), codex_request: None });
+                    hub.perms.lock().unwrap().insert(request_id, PendingPerm { panel: panel.clone(), member: member.clone(), msg_id, input: req["input"].clone(), suggestions: req["permission_suggestions"].clone(), codex_request: None, acp_options: None });
                     hub.update_member(&panel, &member, |m| {
                         m.status = MemberStatus::WaitingPermission;
                         m.waiting_for = Some(waiting);

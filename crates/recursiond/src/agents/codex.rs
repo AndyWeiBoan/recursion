@@ -152,7 +152,7 @@ impl Hub {
         let rpc = Arc::new(Rpc::new());
         self.procs.lock().unwrap().insert(
             (panel.to_string(), m.id.clone()),
-            Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: Some(rpc.clone()), mcp: enabled.clone(), spec: super::spec(m), skills: skills.clone(), ro: self.files_ro(panel, &m.id) },
+            Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: Some(rpc.clone()), acp: None, mcp: enabled.clone(), spec: super::spec(m), skills: skills.clone(), ro: self.files_ro(panel, &m.id) },
         );
 
         let err_buf = Arc::new(Mutex::new(String::new()));
@@ -464,7 +464,7 @@ impl Reader {
                     let msg_id = hub.push_msg(&panel, msg(&member, Body::Permission { request_id: request_id.clone(), tool, summary, detail, state: PermState::Pending }, false)).id;
                     hub.perms.lock().unwrap().insert(
                         request_id,
-                        PendingPerm { panel: panel.clone(), member: member.clone(), msg_id, input: Value::Null, suggestions: Value::Null, codex_request: Some(rpc_id) },
+                        PendingPerm { panel: panel.clone(), member: member.clone(), msg_id, input: Value::Null, suggestions: Value::Null, codex_request: Some(rpc_id), acp_options: None },
                     );
                     hub.update_member(&panel, &member, |m| {
                         m.status = MemberStatus::WaitingPermission;
@@ -739,7 +739,7 @@ mod issue_regressions {
         let child = Arc::new(tokio::sync::Mutex::new(child));
         let rpc = Arc::new(Rpc::new());
         *rpc.thread_id.lock().unwrap() = Some("test-thread".into());
-        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation: 1, codex: Some(rpc.clone()), mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false });
+        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation: 1, codex: Some(rpc.clone()), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false });
         let responder = tokio::spawn(async move {
             loop {
                 let id = rpc.pending.lock().unwrap().keys().next().copied();

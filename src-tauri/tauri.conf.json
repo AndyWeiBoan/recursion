@@ -44,7 +44,8 @@
     ],
     "externalBin": [
       "binaries/recursiond",
-      "binaries/recursion-rules"
+      "binaries/recursion-rules",
+      "binaries/recursion-agent"
     ],
     "createUpdaterArtifacts": true
   },

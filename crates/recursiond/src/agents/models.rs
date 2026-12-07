@@ -54,6 +54,8 @@ async fn ask(mut cmd: Command, input: &[Value], pick: impl Fn(&Value) -> Option<
 pub async fn list(env: &AgentEnv, kind: AgentKind) -> Result<Vec<ModelOption>, String> {
     let home = dirs::home_dir().unwrap_or_default();
     match kind {
+        // Each ACP agent lists its own models when its session starts (configOptions).
+        AgentKind::Acp => Ok(vec![]),
         AgentKind::Claude => {
             let bin = env.claude.clone().ok_or_else(|| tr!("err.noCli", cli = "claude"))?;
             let mut cmd = Command::new(bin);

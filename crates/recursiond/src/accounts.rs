@@ -37,6 +37,15 @@ pub struct Account {
     /// CLI can't tell (`auth status` only looks at the saved login), so this is what we saw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expired: Option<Expired>,
+    /// A local model server (kind `acp`): its OpenAI-compatible address (servers.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// How many models the server offered when last asked; `None` when it could not be reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<usize>,
+    /// Why it could not be reached, when last asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +69,7 @@ pub fn default_id(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "claude-default",
         AgentKind::Codex => "codex-default",
+        AgentKind::Acp => "acp-default",
     }
 }
 
@@ -76,6 +86,7 @@ fn env_var(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "CLAUDE_CONFIG_DIR",
         AgentKind::Codex => "CODEX_HOME",
+        AgentKind::Acp => "RECURSION_ACP_HOME",
     }
 }
 
@@ -85,6 +96,7 @@ fn shared(kind: AgentKind) -> (PathBuf, &'static [&'static str]) {
     match kind {
         AgentKind::Claude => (home.join(".claude"), &["settings.json", "settings.local.json", "CLAUDE.md", "skills", "agents", "commands", "plugins", "output-styles"]),
         AgentKind::Codex => (home.join(".codex"), &["config.toml", "AGENTS.md", "prompts", "skills"]),
+        AgentKind::Acp => (home.join(".recursion"), &[]),
     }
 }
 
@@ -104,6 +116,7 @@ pub fn login_command(kind: AgentKind, id: &str, bin: Option<&str>) -> String {
     match kind {
         AgentKind::Claude => format!("{p}{bin} auth login"),
         AgentKind::Codex => format!("{p}{bin} login"),
+        AgentKind::Acp => String::new(),
     }
 }
 
@@ -169,10 +182,59 @@ impl Accounts {
                 let _ = std::os::unix::fs::symlink(&from, d.join(item));
             }
         }
-        let a = Account { id, kind, name: name.into(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None };
+        let a = Account { id, kind, name: name.into(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: None, models: None, error: None };
         self.list.lock().unwrap().push(a.clone());
         self.save();
         Ok(a)
+    }
+
+    /// A local model server, new (no `id`) or changed; its key is kept apart (servers::key_set).
+    pub fn save_server(&self, id: Option<&str>, name: &str, url: &str) -> Result<Account, String> {
+        let (name, url) = (name.trim(), crate::servers::normalize(url)?);
+        if name.is_empty() {
+            return Err(tr!("acct.err.emptyName"));
+        }
+        let mut list = self.list.lock().unwrap();
+        if list.iter().any(|a| a.kind == AgentKind::Acp && a.name == name && Some(a.id.as_str()) != id) {
+            return Err(tr!("acct.err.duplicate", name = name));
+        }
+        let a = match id {
+            Some(id) => {
+                let a = list.iter_mut().find(|a| a.id == id && a.kind == AgentKind::Acp).ok_or_else(|| tr!("err.noAccount"))?;
+                a.name = name.into();
+                if a.url.as_deref() != Some(url.as_str()) {
+                    a.url = Some(url);
+                    a.logged_in = false;
+                    a.models = None;
+                }
+                a.clone()
+            }
+            None => {
+                let a = Account { id: crate::model::new_id(), kind: AgentKind::Acp, name: name.into(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: Some(url), models: None, error: None };
+                list.push(a.clone());
+                a
+            }
+        };
+        drop(list);
+        self.save();
+        Ok(a)
+    }
+
+    /// What asking a server for its models gave. Returns whether anything changed.
+    pub fn server_seen(&self, id: &str, r: &Result<Vec<crate::servers::ServerModel>, String>) -> bool {
+        let mut list = self.list.lock().unwrap();
+        let Some(a) = list.iter_mut().find(|a| a.id == id) else { return false };
+        let (ok, n, err) = match r {
+            Ok(m) => (true, Some(m.len()), None),
+            Err(e) => (false, None, Some(e.clone())),
+        };
+        let changed = a.logged_in != ok || a.models != n || a.error != err;
+        (a.logged_in, a.models, a.error) = (ok, n, err);
+        drop(list);
+        if changed {
+            self.save();
+        }
+        changed
     }
 
     pub fn rename(&self, id: &str, name: &str) -> Result<(), String> {
@@ -194,7 +256,7 @@ impl Accounts {
         if let Some(a) = self.get(id) {
             return a;
         }
-        let a = Account { id: id.into(), kind, name: String::new(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None };
+        let a = Account { id: id.into(), kind, name: String::new(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: None, models: None, error: None };
         self.list.lock().unwrap().push(a.clone());
         self.save();
         a
@@ -203,7 +265,10 @@ impl Accounts {
     /// Take an account out of Recursion. An added CLI login stays logged in on the computer; an
     /// account made here loses its folder (and the login in it).
     pub fn remove(&self, id: &str) -> Result<(), String> {
-        self.get(id).ok_or_else(|| tr!("err.noAccount"))?;
+        let a = self.get(id).ok_or_else(|| tr!("err.noAccount"))?;
+        if a.kind == AgentKind::Acp {
+            crate::servers::key_del(id);
+        }
         self.list.lock().unwrap().retain(|a| a.id != id);
         self.save();
         if let Some(d) = dir(id) {
@@ -275,6 +340,10 @@ impl Accounts {
     /// Ask the CLI who is logged in on this account. Returns whether anything changed.
     pub async fn refresh(&self, id: &str, path: &str, claude: Option<&str>, codex: Option<&str>) -> bool {
         let Some(a) = self.get(id) else { return false };
+        if let (AgentKind::Acp, Some(url)) = (a.kind, a.url.as_deref()) {
+            let r = crate::servers::models(url, crate::servers::key_get(id).as_deref()).await;
+            return self.server_seen(id, &r);
+        }
         let Some((logged_in, email, plan)) = status(a.kind, id, path, claude, codex).await else { return false };
         let mut list = self.list.lock().unwrap();
         let Some(a) = list.iter_mut().find(|a| a.id == id) else { return false };
@@ -312,6 +381,7 @@ pub async fn status(kind: AgentKind, id: &str, path: &str, claude: Option<&str>,
             c.args(["login", "status"]);
             c
         }
+        AgentKind::Acp => return None,
     };
     cmd.env("PATH", path).stdin(std::process::Stdio::null()).kill_on_drop(true);
     if let Some(d) = dir(id) {
@@ -329,6 +399,7 @@ pub async fn status(kind: AgentKind, id: &str, path: &str, claude: Option<&str>,
             let (email, plan) = codex_identity(id);
             (ok, email, plan)
         }
+        AgentKind::Acp => (true, None, None),
     })
 }
 
@@ -337,6 +408,7 @@ pub fn install_command(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
         AgentKind::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh",
+        AgentKind::Acp => "",
     }
 }
 
@@ -361,7 +433,7 @@ pub async fn fetch_usage(kind: AgentKind, id: &str, path: &str, codex: Option<&s
     let r = match (kind, codex) {
         (AgentKind::Claude, _) => claude_usage(id).await,
         (AgentKind::Codex, Some(bin)) => codex_usage(id, path, bin).await,
-        (AgentKind::Codex, None) => Fetched::Nothing,
+        (AgentKind::Codex, None) | (AgentKind::Acp, _) => Fetched::Nothing,
     };
     match &r {
         Fetched::Nothing => tracing::warn!(account = id, "could not read usage from the provider"),

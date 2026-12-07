@@ -265,7 +265,8 @@ impl Hub {
             .and_then(|w| members.iter().find(|m| m.id == w).cloned())
             .or_else(|| members.iter().find(|m| m.kind == kind).cloned())
             .or_else(|| own(kind))
-            .or_else(|| members.first().cloned())
+            // An ACP agent can't write one (no fresh side conversation to ask in).
+            .or_else(|| members.iter().find(|m| m.kind != AgentKind::Acp).cloned())
             .or_else(|| own(if kind == AgentKind::Claude { AgentKind::Codex } else { AgentKind::Claude }))
             .ok_or_else(|| tr!("recap.err.noWriter"))
     }
@@ -330,6 +331,7 @@ impl Hub {
         let model = match m.kind {
             AgentKind::Claude => model_name(&writer_model()),
             AgentKind::Codex => m.model.clone().unwrap_or_else(|| "Codex".into()),
+            AgentKind::Acp => return Err(tr!("recap.err.noWriter")),
         };
         let msgs = recaps::messages(&r.project, r.id)?;
         let shown: Vec<&crate::workspace::Message> = msgs.iter().filter(|x| !x.streaming).collect();
@@ -458,6 +460,7 @@ impl Hub {
                 match m.kind {
                     AgentKind::Claude => super::threads::claude_turn(env, &self.accounts, m, start, dir, &ask, Some(progress)).await,
                     AgentKind::Codex => super::threads::codex_turn(env, &self.accounts, m, start, dir, &ask).await,
+                    AgentKind::Acp => Err(tr!("recap.err.noWriter")),
                 }
             };
             let (text, sid) = tokio::time::timeout(WRITE_TIMEOUT, turn).await.map_err(|_| tr!("recap.err.timeout", min = WRITE_TIMEOUT.as_secs() / 60))??;
@@ -522,6 +525,7 @@ talked about first:\n{terms}",
             let (text, sid) = match m.kind {
                 AgentKind::Claude => super::threads::claude_turn(env, &self.accounts, m, start, dir, &ask, None).await?,
                 AgentKind::Codex => super::threads::codex_turn(env, &self.accounts, m, start, dir, &ask).await?,
+                AgentKind::Acp => return Err(tr!("recap.err.noWriter")),
             };
             fork = Some(sid);
             if self.making(panel, |p| p.as_ref().map(|p| p.id)) != Some(r.id) {

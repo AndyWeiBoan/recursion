@@ -77,7 +77,12 @@ pnpm test:browse # agent 操作瀏覽器（會開一個真的 app 視窗；需�
 | `src-tauri` | 桌面客戶端：確保 daemon 在跑，把位址交給前端 |
 | `ui` | 前端（React + xterm.js），直接用 WebSocket 連 daemon |
 | `locales` | 介面文字，一個語言一個 JSON 檔，前端和 daemon 共用 |
+| `crates/recursion-agent` | 內建 agent（ACP over stdio），跑在本機模型伺服器（oMLX、Ollama…）上 |
 | `scripts/smoke.mjs` | daemon 端到端測試 |
+| `scripts/acp-smoke.mjs` | 內建 agent 對真實模型伺服器的端到端測試 |
+
+## 致謝
+內建 agent 建在 [rig](https://github.com/0xPlaygrounds/rig)（MIT）上：agent 迴圈用 `rig-agent`，看檔、搜尋、寫檔、改檔、跑指令的工具直接用 `rig-tools`，MCP 用 `rig-rmcp`。我們只加了「先問人」的權限關卡和抓網頁的工具。
 
 ## 快捷鍵（M0）
 | macOS | Linux | 動作 |

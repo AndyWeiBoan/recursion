@@ -4,7 +4,7 @@ import { askRecap } from "./recaps";
 import { t } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { accountName, requestAddAgent, requestChatSettings, send, useAccounts, useModels, useRoster } from "./client";
+import { accountName, requestAddAgent, requestChatSettings, send, useAllAccounts, useModels, useRoster } from "./client";
 import { Avatar, bgList, inBackground, isRunning, modelLabel, shownStatus, STATUS_LABEL } from "./WorkspaceView";
 import { isHomePage, leaves, PERM_MODES, type Window as Win, type Doc, type Member, type Panel, type PanelKind, type Session, type State, type TermInfo } from "./types";
 import { Icon, type IconName } from "./icons";
@@ -56,7 +56,7 @@ function ContextBar({ m }: { m: Member }) {
 export const DOUBLE_MS = 250;
 
 function AgentRow({ m, panel }: { m: Member; panel: string }) {
-  const acct = accountName(useAccounts(), m);
+  const acct = accountName(useAllAccounts(), m);
   const [menu, setMenu] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
@@ -151,7 +151,8 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
             {m.muted ? t("agent.unmute") : t("agent.mute")}
           </button>
           <div className="menu-sep" />
-          <EffortMenu panel={panel} m={m} done={() => setMenu(false)} />
+          {/* The built-in agent has no effort levels. */}
+          {m.kind !== "acp" && <EffortMenu panel={panel} m={m} done={() => setMenu(false)} />}
           <SubMenu label={t("perm.title")}>
             {PERM_MODES.map((p) => (
               <button key={p.id} className={`menu-check${(m.mode ?? "edits") === p.id ? " on" : ""}`} title={p.hint} onClick={() => (setMenu(false), saveAgent(panel, m, { mode: p.id }))}>

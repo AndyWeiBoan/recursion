@@ -176,6 +176,7 @@ impl Hub {
                     match m.kind {
                         AgentKind::Claude => claude_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt, None).await,
                         AgentKind::Codex => codex_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt).await,
+                        AgentKind::Acp => Err("Threads are not supported for ACP agents yet".to_string()),
                     }
                 };
                 tokio::time::timeout(TURN_TIMEOUT, run).await.unwrap_or_else(|_| Err(tr!("err.timeout"))).map(|r| (r, m))

@@ -139,7 +139,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
                 let k = match t.kind {
                     Some(AgentKind::Claude) => "claude",
                     Some(AgentKind::Codex) => "codex",
-                    None => "other",
+                    Some(AgentKind::Acp) | None => "other",
                 };
                 *b.entry(k).or_default() += t.input + t.output;
             }
@@ -269,6 +269,7 @@ fn model_of(u: &TurnUsage, kind: Option<AgentKind>) -> String {
         match kind {
             Some(AgentKind::Claude) => "?claude",
             Some(AgentKind::Codex) => "?codex",
+            Some(AgentKind::Acp) => "?local",
             None => "?",
         }
         .into()

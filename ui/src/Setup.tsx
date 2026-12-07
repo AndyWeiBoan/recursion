@@ -9,7 +9,7 @@ import { Modal } from "./WorkspaceView";
 import type { Account, AgentKind } from "./types";
 import { Icon } from "./icons";
 
-export const KINDS: { kind: AgentKind; name: string }[] = [
+export const KINDS: { kind: Exclude<AgentKind, "acp">; name: string }[] = [
   { kind: "claude", name: "Claude Code" },
   { kind: "codex", name: "Codex" },
 ];
@@ -50,7 +50,7 @@ export function SetupTerminal() {
     return () => ro.disconnect();
   }, [panel?.id]);
   const login = panel?.id.startsWith("setup-login-") ? accounts.find((a) => a.id === panel.id.slice("setup-login-".length)) : undefined;
-  const installKind = panel?.id.startsWith("setup-install-") ? (panel.id.slice("setup-install-".length) as AgentKind) : undefined;
+  const installKind = panel?.id.startsWith("setup-install-") ? (panel.id.slice("setup-install-".length) as Exclude<AgentKind, "acp">) : undefined;
   const reached = login ? login.logged_in : installKind ? !!cli?.[installKind] : false;
   // Only a change while open counts: logging in again starts out logged in.
   const atOpen = useRef<{ id: string; reached: boolean } | null>(null);

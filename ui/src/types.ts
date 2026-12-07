@@ -178,6 +178,9 @@ export type Cmd =
   | { t: "daemon_info" }
   | { t: "daemon_restart" }
   | { t: "account_create"; kind: AgentKind; name?: string }
+  | { t: "server_save"; account?: string | null; name: string; url: string; key?: string | null }
+  | { t: "server_test"; url: string; key?: string | null; account?: string | null; rid: string }
+  | { t: "server_models"; account: string }
   | { t: "account_adopt"; kind: AgentKind }
   | { t: "logins_detect" }
   | { t: "cli_status"; fresh?: boolean }
@@ -296,7 +299,7 @@ export type Cmd =
   | { t: "browser_host" }
   | { t: "browse_result"; id: number; ok: boolean; result?: unknown; error?: string };
 
-export type AgentKind = "claude" | "codex";
+export type AgentKind = "claude" | "codex" | "acp";
 
 export type MemberStatus = "idle" | "starting" | "thinking" | "waiting_permission" | "compacting";
 
@@ -376,7 +379,14 @@ export interface Account {
   resets?: Record<string, number>;
   /** Logged in, but the provider turned the login down since (see accounts.rs). */
   expired?: { at: number; why: string } | null;
+  /** A local model server (kind "acp"): its address, how many models it offered when last asked, or why it could not be reached. */
+  url?: string | null;
+  models?: number | null;
+  error?: string | null;
 }
+
+/** A model a local server offers; oMLX also says whether it is in memory and how big it is. */
+export type ServerModel = { id: string; loaded?: boolean; size?: number };
 
 export type PermState = "pending" | "allowed" | "always_allowed" | "denied";
 

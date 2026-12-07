@@ -9,6 +9,8 @@ use std::path::PathBuf;
 pub enum AgentKind {
     Claude,
     Codex,
+    /// Any agent speaking the Agent Client Protocol; which one is its `account` (agents/acp.rs).
+    Acp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -569,6 +571,8 @@ impl Back {
                 (Some(turn), 1..) => Back::To { point: turn.clone(), turns: cut, seen: marks[cut - 1].upto },
                 _ => Back::Fresh,
             },
+            // An ACP session can't be cut back: it starts over.
+            AgentKind::Acp => Back::Fresh,
         }
     }
 }

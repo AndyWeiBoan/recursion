@@ -23,7 +23,7 @@ import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
 import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
-import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useChatSkills, useModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
+import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
 import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
 import { dropEditorSel, selWhere, toCodeSel, useEditorSel } from "./editorSel";
 import { ChangesCard, openDiff } from "./DiffView";
@@ -213,7 +213,7 @@ function renderUncached(text: string, mentions: Record<string, string>, breaks: 
   return html;
 }
 
-const KIND_NAME: Record<AgentKind, string> = { claude: "Claude", codex: "Codex" };
+const KIND_NAME: Record<AgentKind, string> = { claude: "Claude", codex: "Codex", get acp() { return tr("agent.local"); } };
 
 export const STATUS_LABEL: Record<Member["status"], string> = {
   get idle() { return tr("status.idle"); },
@@ -499,6 +499,8 @@ export function ChatHead({ panel }: { panel: string }) {
 const KIND_INFO: Record<AgentKind, { vendor: string; hint: string }> = {
   claude: { vendor: "Anthropic", get hint() { return tr("agent.kindHint", { cli: "claude" }); } },
   codex: { vendor: "OpenAI", get hint() { return tr("agent.kindHint", { cli: "codex" }); } },
+  // Recursion's built-in agent on a local model server (an account, set up in Settings).
+  acp: { vendor: "MLX · Ollama", get hint() { return tr("agent.localHint"); } },
 };
 
 // The add-agent form starts from what was picked the last time (kind, model per kind, mode).
@@ -529,7 +531,9 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
   }, [state, panel]);
   const [target, setTarget] = useState(panel);
   const roster = useRoster(chats.map((c) => c.panel).join(","));
-  const free = (base: string, chat = target) => {
+  const free = (kind: string, chat = target) => {
+    // The built-in agent goes by @local, not the protocol it speaks.
+    const base = kind === "acp" ? "local" : kind;
     const taken = (roster[chat] ?? []).map((m) => m.alias.toLowerCase());
     if (!taken.includes(base)) return base;
     for (let i = 2; ; i++) if (!taken.includes(base + i)) return base + i;
@@ -543,22 +547,25 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
   }, [takenKey]);
   const [model, setModel] = useState(defaultModel(kind));
   const [mode, setMode] = useState<PermMode>(defaults.mode ?? "edits");
-  const allAccounts = useAccounts();
-  const accounts = allAccounts.filter((a) => a.kind === kind);
+  const allAccounts = useAllAccounts();
+  const accounts = allAccounts.filter((a) => a.kind === kind && (kind !== "acp" || !!a.url));
   // A kind with no account in Recursion can't be added: its card is greyed out, and the form
   // starts on the other kind if that one has an account.
-  const usable = (k: AgentKind) => allAccounts.some((a) => a.kind === k);
+  const usable = (k: AgentKind) => allAccounts.some((a) => a.kind === k && (k !== "acp" || !!a.url));
   useEffect(() => {
-    const other: AgentKind = kind === "claude" ? "codex" : "claude";
-    if (allAccounts.length && !usable(kind) && usable(other)) {
+    const other = (["claude", "codex", "acp"] as AgentKind[]).find(usable);
+    if (allAccounts.length && !usable(kind) && other) {
       setKind(other);
-      setModel(defaultModel(other));
+      setModel(other === "acp" ? "" : defaultModel(other));
       if (!touched) setAlias(free(other));
     }
   }, [allAccounts.length]);
   const [account, setAccount] = useState("");
   const pickedAccount = accounts.find((a) => a.id === account) ?? accounts.find((a) => a.logged_in) ?? accounts[0];
   const list = useModels(kind);
+  // A local server's own models: asked of the server picked.
+  const served = useServerModels(kind === "acp" ? pickedAccount?.id ?? null : null);
+  const servedModel = model || served?.models.find((m) => m.loaded)?.id || served?.models[0]?.id || "";
   const options = list.models.length ? list.models : [{ value: "", label: tr("agent.defaultModel"), description: "" }];
   const picked = options.find((m) => m.value === model);
   const id = `${panel}${big ? "-big" : "-pop"}`;
@@ -568,6 +575,13 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
       onSubmit={(e) => {
         e.preventDefault();
         if (!pickedAccount) return;
+        if (kind === "acp") {
+          if (!servedModel) return;
+          send({ t: "ws_add_agent", panel: target, kind, alias, model: servedModel, account: pickedAccount.id, mode });
+          if (target !== panel) send({ t: "panel_focus", panel: target });
+          onDone?.();
+          return;
+        }
         send({ t: "ws_add_agent", panel: target, kind, alias, model: model || null, account: pickedAccount.id, mode });
         rememberAgent(kind, model, mode);
         if (target !== panel) send({ t: "panel_focus", panel: target });
@@ -604,7 +618,7 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
         </div>
       )}
       <div className="kind-cards" role="radiogroup" aria-label={tr("agent.kind")}>
-        {(["claude", "codex"] as AgentKind[]).map((k) => (
+        {(["claude", "codex", "acp"] as AgentKind[]).map((k) => (
           <button
             key={k}
             type="button"
@@ -615,7 +629,7 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
             title={usable(k) ? undefined : tr("agent.noAccountOfKind", { name: KIND_NAME[k] })}
             onClick={() => {
               setKind(k);
-              setModel(defaultModel(k));
+              setModel(k === "acp" ? "" : defaultModel(k));
               setAccount("");
               if (!touched) setAlias(free(k));
             }}
@@ -645,7 +659,7 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
           />
         </div>
       </div>
-      {accounts.length === 0 && (
+      {kind !== "acp" && accounts.length === 0 && (
         <div className="field">
           <span className="field-hint warn">
             {tr("acct.noneOfKind", { name: kind === "claude" ? "Claude" : "Codex" })}{" "}
@@ -655,9 +669,9 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
           </span>
         </div>
       )}
-      {accounts.length > 1 && (
+      {(accounts.length > 1 || (kind === "acp" && accounts.length > 0)) && (
         <div className="field">
-          <label htmlFor={`account-${id}`}>{tr("settings.accounts")}</label>
+          <label htmlFor={`account-${id}`}>{kind === "acp" ? tr("server.one") : tr("settings.accounts")}</label>
           <div className="select-wrap">
             <select id={`account-${id}`} value={pickedAccount?.id ?? ""} onChange={(e) => setAccount(e.target.value)}>
               {accounts.map((a) => (
@@ -665,7 +679,7 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
                   {accountLabel(a)}
                   {a.email && a.email !== accountLabel(a) ? ` · ${a.email}` : ""}
                   {accountTag(a, accounts) && ` · ${accountTag(a, accounts)}`}
-                  {!a.logged_in ? tr("acct.notLoggedInParen") : a.expired ? tr("acct.expiredParen") : ""}
+                  {!a.logged_in ? tr(a.kind === "acp" ? "server.downParen" : "acct.notLoggedInParen") : a.expired ? tr("acct.expiredParen") : ""}
                 </option>
               ))}
             </select>
@@ -673,10 +687,32 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
               <Icon name="dropdown" size={14} />
             </span>
           </div>
-          {pickedAccount && !pickedAccount.logged_in && <span className="field-hint warn">{tr("acct.loginFirst")}</span>}
+          {pickedAccount && !pickedAccount.logged_in && kind !== "acp" && <span className="field-hint warn">{tr("acct.loginFirst")}</span>}
           {pickedAccount?.logged_in && pickedAccount.expired && <span className="field-hint warn">{tr("acct.expired")}</span>}
         </div>
       )}
+      {kind === "acp" ? (
+        <div className="field">
+          <label htmlFor={`model-${id}`}>{tr("agent.model")}</label>
+          <div className="select-wrap">
+            <select id={`model-${id}`} value={servedModel} onChange={(e) => setModel(e.target.value)} disabled={!served?.models.length}>
+              {!served?.models.length && <option value="">{served?.loading ? tr("server.asking") : tr("server.noModels")}</option>}
+              {served?.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id}
+                  {m.loaded ? ` · ${tr("server.loaded")}` : m.size ? ` · ${(m.size / 1e9).toFixed(0)} GB` : ""}
+                </option>
+              ))}
+            </select>
+            <span className="chev" aria-hidden="true">
+              <Icon name="dropdown" size={14} />
+            </span>
+          </div>
+          <span className={`field-hint${served?.error ? " warn" : ""}`}>
+            {served?.error ?? (served?.models.find((m) => m.id === servedModel)?.loaded === false ? tr("server.notLoaded") : tr("server.readOnly"))}
+          </span>
+        </div>
+      ) : (
       <div className="field">
         <div className="field-label-row">
           <label htmlFor={`model-${id}`}>{tr("agent.model")}</label>
@@ -698,6 +734,7 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
           {list.loading ? tr("agent.modelsLoading", { kind: KIND_NAME[kind] }) : list.error ? tr("agent.modelsError", { error: list.error }) : picked?.description}
         </span>
       </div>
+      )}
       <div className="field">
         <span className="field-label" id={`mode-${id}`}>
           {tr("perm.title")}
@@ -711,7 +748,7 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
         </div>
         <span className={`field-hint${mode === "auto" ? " warn" : ""}`}>{PERM_MODES.find((p) => p.id === mode)?.hint}</span>
       </div>
-      <button className="add-submit" type="submit" disabled={!alias.trim() || !pickedAccount}>
+      <button className="add-submit" type="submit" disabled={!alias.trim() || !pickedAccount || (kind === "acp" && !servedModel)}>
         {tr("agent.join", { alias: alias.trim() || "…" })}
       </button>
       <p className="add-hint">{KIND_INFO[kind].hint}</p>

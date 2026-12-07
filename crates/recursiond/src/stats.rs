@@ -159,7 +159,8 @@ fn skill_of(text: &str) -> Option<(&'static str, String, String, &'static str)> 
 }
 
 /// The command a shell line runs: the first word, past a wrapping `bash -lc '…'`, a leading
-/// `cd … &&`, variables set before it and `sudo`/`env`/`time`; its file name only.
+/// `cd … &&`, variables set before it, `sudo`/`env`/`time` and the shell's own words (`for … do`,
+/// `if [ … ]; then`); its file name only. Quoted text and a heredoc's body are never a command.
 pub fn command_name(line: &str) -> Option<String> {
     let mut line = line.trim().to_string();
     for sh in ["/bin/bash -lc ", "bash -lc ", "/bin/zsh -lc ", "zsh -lc ", "/bin/sh -c ", "sh -c ", "bash -c "] {
@@ -167,16 +168,56 @@ pub fn command_name(line: &str) -> Option<String> {
             line = r.trim().trim_matches(|c| c == '\'' || c == '"').to_string();
         }
     }
+    // A heredoc's body is data: only its first line runs.
+    if let Some(i) = line.find("<<") {
+        line = line[..line[i..].find('\n').map_or(line.len(), |n| i + n)].to_string();
+    }
+    let line = unquote(&line).replace(">&", "> ").replace("&>", " >");
+    // Words before a command (a loop's or a test's condition is one too: `until grep -q …`).
+    const SKIP: [&str; 16] = ["sudo", "env", "time", "exec", "command", "nohup", "(", "{", "then", "do", "else", "while", "until", "if", "elif", "!"];
+    // Parts that run nothing worth counting.
+    const BLOCK: [&str; 8] = ["for", "case", "select", "[", "[[", "done", "fi", "esac"];
     for part in line.split(|c| c == ';' || c == '|' || c == '&' || c == '\n').map(str::trim).filter(|p| !p.is_empty()) {
-        let mut words = part.split_whitespace().skip_while(|w| w.contains('=') && !w.starts_with('-') || ["sudo", "env", "time", "exec", "command", "nohup", "(", "{"].contains(w));
+        let mut words = part.split_whitespace().skip_while(|w| w.contains('=') && !w.starts_with('-') || SKIP.contains(w));
         let Some(w) = words.next() else { continue };
         let w = w.trim_start_matches('(').rsplit('/').next().unwrap_or(w);
-        if w.is_empty() || w == "cd" || w == "export" || w == "set" || w == "source" || w == "." {
+        if BLOCK.contains(&w) || w.starts_with('-') || w.is_empty() || !w.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+            continue;
+        }
+        if ["cd", "export", "set", "source", ".", "}", ")"].contains(&w) {
             continue;
         }
         return Some(w.to_string());
     }
     None
+}
+
+/// The line with what is inside quotes blanked out, so a `;` or `|` there splits nothing.
+fn unquote(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut quote: Option<char> = None;
+    let mut esc = false;
+    for c in line.chars() {
+        match quote {
+            _ if esc => {
+                esc = false;
+                out.push(if quote.is_some() { ' ' } else { c });
+            }
+            Some(q) if c == q => {
+                quote = None;
+                out.push('Q');
+            }
+            Some('"') if c == '\\' => esc = true,
+            Some(_) => out.push(if c == '\n' { '\n' } else { ' ' }),
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '\\' => {
+                esc = true;
+                out.push(c);
+            }
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 /// Why a call failed, from what it said: one of a few kinds, else "exit" for a command that
@@ -360,6 +401,18 @@ mod tests {
         assert_eq!(command_name("/bin/bash -lc 'git status --short'").as_deref(), Some("git"));
         assert_eq!(command_name("sudo /usr/bin/python3 -I a.py").as_deref(), Some("python3"));
         assert_eq!(command_name("   ").as_deref(), None);
+    }
+
+    #[test]
+    fn quoted_text_and_the_shells_own_words_are_not_commands() {
+        assert_eq!(command_name(r#"python3 -c "import json;print(json.load(open('a'))['k'])""#).as_deref(), Some("python3"));
+        assert_eq!(command_name("for f in a b; do wc -l $f; done").as_deref(), Some("wc"));
+        assert_eq!(command_name("if [ -f x ]; then cargo build; fi").as_deref(), Some("cargo"));
+        assert_eq!(command_name("until grep -q ok log; do sleep 2; done").as_deref(), Some("grep"));
+        assert_eq!(command_name("cargo test 2>&1 | tail -3").as_deref(), Some("cargo"));
+        assert_eq!(command_name("python3 - <<'EOF'\nimport os; print(1)\nEOF").as_deref(), Some("python3"));
+        assert_eq!(command_name("grep -rn 'a|b' src | head").as_deref(), Some("grep"));
+        assert_eq!(command_name("echo \"x; y\" && git status").as_deref(), Some("echo"));
     }
 
     #[test]

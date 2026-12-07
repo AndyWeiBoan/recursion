@@ -13,7 +13,7 @@ const WINDOWS: [string, string][] = [
   ["five_hour", "usage.5h"],
   ["seven_day", "usage.7d"],
 ];
-const KIND = { claude: "Claude", codex: "Codex" };
+const KIND = { claude: "Claude", codex: "Codex", acp: "ACP" };
 
 export const level = (v: number) => (v > 0.9 ? "hi" : v > 0.7 ? "mid" : "lo");
 

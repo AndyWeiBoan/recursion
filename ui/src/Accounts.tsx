@@ -2,7 +2,7 @@
 // to add one or log in again (the CLI's own login runs in a setup terminal, see Setup.tsx).
 import { t } from "./i18n";
 import { useEffect, useState } from "react";
-import { detectLogins, send, useAccounts, useModels, useSnapshot } from "./client";
+import { detectLogins, send, testServer, useAllAccounts as useAccounts, useModels, useSnapshot, type ServerTest } from "./client";
 import { ModelRefresh } from "./ModelRefresh";
 import { setRecapModel } from "./recaps";
 import { accountDetail, accountLabel, accountTag, AddAccountChoices, KINDS, sameLogin } from "./Setup";
@@ -94,6 +94,102 @@ function Row({ a, all, same, onLogin }: { a: Account; all: Account[]; same?: Acc
   );
 }
 
+/** A local model server: where it is, whether it answers, and how many models it has. */
+function ServerRow({ a, onEdit }: { a: Account; onEdit: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <div className="acct-row">
+      <span className={`acct-dot${a.logged_in ? " on" : ""}`} title={a.logged_in ? t("server.up") : t("server.down")} />
+      <div className="acct-main">
+        <div className="acct-name">
+          <b>{a.name}</b>
+        </div>
+        <span className="acct-who server-url">{a.url}</span>
+        <span className={`acct-who${a.error ? " server-err" : ""}`}>{a.logged_in ? t("server.nModels", { n: a.models ?? 0 }) : a.error ?? t("server.down")}</span>
+      </div>
+      <div className="acct-acts">
+        <button onClick={() => send({ t: "accounts_refresh" })}>{t("server.check")}</button>
+        <button onClick={onEdit}>{t("server.edit")}</button>
+        {confirm ? (
+          <button className="danger" onClick={() => send({ t: "account_remove", account: a.id })} onMouseLeave={() => setConfirm(false)}>
+            {t("common.confirmDelete")}
+          </button>
+        ) : (
+          <button className="danger" onClick={() => setConfirm(true)}>
+            {t("acct.remove")}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Add a server, or change one: tried before it is kept. An empty key field keeps the saved key. */
+function ServerForm({ a, onDone }: { a?: Account; onDone: () => void }) {
+  const [name, setName] = useState(a?.name ?? "");
+  const [url, setUrl] = useState(a?.url ?? "http://localhost:11434/v1");
+  const [key, setKey] = useState("");
+  const [test, setTest] = useState<ServerTest | "testing" | null>(null);
+  const run = async () => {
+    setTest("testing");
+    setTest(await testServer(url, key || null, a?.id ?? null));
+  };
+  return (
+    <form
+      className="server-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!name.trim() || !url.trim()) return;
+        send({ t: "server_save", account: a?.id ?? null, name, url, key: key ? key : a ? null : "" });
+        onDone();
+      }}
+    >
+      <label className="field">
+        <span className="field-label">{t("server.name")}</span>
+        <div className="input-wrap">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("server.namePh")} autoFocus spellCheck={false} autoComplete="off" />
+        </div>
+      </label>
+      <label className="field">
+        <span className="field-label">{t("server.url")}</span>
+        <div className="input-wrap">
+          <input value={url} onChange={(e) => (setUrl(e.target.value), setTest(null))} spellCheck={false} autoComplete="off" />
+        </div>
+        <span className="field-hint">{t("server.urlHint")}</span>
+      </label>
+      <label className="field">
+        <span className="field-label">{t("server.key")}</span>
+        <div className="input-wrap">
+          <input type="password" value={key} onChange={(e) => (setKey(e.target.value), setTest(null))} placeholder={a ? t("server.keyKeep") : t("server.keyNone")} autoComplete="off" />
+        </div>
+        <span className="field-hint">{t("server.keyHint")}</span>
+      </label>
+      <div className="server-test">
+        <button type="button" onClick={run} disabled={test === "testing" || !url.trim()}>
+          {t("server.test")}
+        </button>
+        {test === "testing" ? (
+          <span className="dim">{t("server.testing")}</span>
+        ) : test?.ok ? (
+          <span className="server-ok">
+            <Icon name="check" size={12} /> {t("server.nModels", { n: test.models?.length ?? 0 })}
+          </span>
+        ) : test ? (
+          <span className="server-err">{test.error}</span>
+        ) : null}
+      </div>
+      <div className="server-btns">
+        <button type="button" onClick={onDone}>
+          {t("common.cancel")}
+        </button>
+        <button type="submit" className="primary" disabled={!name.trim() || !url.trim()}>
+          {t("server.save")}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 /** The accounts page of the settings. */
 /** The model archived chats are summed up on: any the Claude or the Codex CLI offers (Sonnet unless
  *  picked). A Codex one is kept as "codex:<model>": a Codex agent of the chat writes then. */
@@ -137,6 +233,9 @@ function RecapModel() {
 export function AccountsPane() {
   const accounts = useAccounts();
   const [adding, setAdding] = useState<AgentKind | null>(null);
+  // A server being added ("new") or changed (its id).
+  const [server, setServer] = useState<string | null>(null);
+  const servers = accounts.filter((a) => a.kind === "acp" && a.url);
   const login = (id: string) => send({ t: "account_login", account: id });
   useEffect(() => (send({ t: "accounts_refresh" }), detectLogins()), []);
   return (
@@ -159,6 +258,18 @@ export function AccountsPane() {
           )}
         </section>
       ))}
+      <section className="acct-group">
+        <h3>{t("server.group")}</h3>
+        <p className="acct-hint">{t("server.groupHint")}</p>
+        {servers.map((a) => (server === a.id ? <ServerForm key={a.id} a={a} onDone={() => setServer(null)} /> : <ServerRow key={a.id} a={a} onEdit={() => setServer(a.id)} />))}
+        {server === "new" ? (
+          <ServerForm onDone={() => setServer(null)} />
+        ) : (
+          <button className="acct-new" onClick={() => setServer("new")}>
+            {t("server.add")}
+          </button>
+        )}
+      </section>
       <section className="acct-group">
         <h3>{t("settings.recapGroup")}</h3>
         <RecapModel />

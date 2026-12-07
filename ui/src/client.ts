@@ -8,7 +8,7 @@ import { onKnowledgeEvent } from "./knowledgeStore";
 import { onWorkflowEvent } from "./workflowStore";
 import { agentBrowse } from "./browsers";
 import { setThreadView } from "./threadsUI";
-import type { Account, AgentKind, ChatSkill, Cmd, Member, Msg, State, TermInfo, Workspace } from "./types";
+import type { Account, AgentKind, ChatSkill, Cmd, Member, Msg, ServerModel, State, TermInfo, Workspace } from "./types";
 
 export type ConnStatus = "connecting" | "open" | "closed" | "error";
 
@@ -181,6 +181,7 @@ export async function connect() {
           break;
         case "accounts":
           accounts = m.accounts;
+          logins = accounts.filter((a) => a.kind !== "acp");
           accountsLoaded = true;
           accountSubs.forEach((f) => f());
           break;
@@ -270,6 +271,14 @@ export async function connect() {
           break;
         case "git_diff":
           diffHooks.gitDiff(m);
+          break;
+        case "server_models":
+          serverModels.set(m.account, { loading: false, models: m.models ?? [], error: m.ok ? undefined : m.error });
+          modelSubs.forEach((f) => f());
+          break;
+        case "server_test":
+          serverTests.get(m.rid)?.({ ok: m.ok, models: m.models, error: m.error });
+          serverTests.delete(m.rid);
           break;
         case "editor_selection":
           onEditorSelection(m);
@@ -652,6 +661,32 @@ export function useModels(kind: AgentKind): ModelList {
     (f) => (modelSubs.add(f), () => modelSubs.delete(f)),
     () => modelLists.get(kind) ?? LOADING,
   );
+}
+
+/** A local model server's models (asked when the add-agent form shows it), by account. */
+export type ServerModels = { loading: boolean; models: ServerModel[]; error?: string };
+const serverModels = new Map<string, ServerModels>();
+export function useServerModels(account: string | null): ServerModels | null {
+  useEffect(() => {
+    if (!account) return;
+    serverModels.set(account, { models: serverModels.get(account)?.models ?? [], loading: true });
+    modelSubs.forEach((f) => f());
+    send({ t: "server_models", account });
+  }, [account]);
+  return useSyncExternalStore(
+    (f) => (modelSubs.add(f), () => modelSubs.delete(f)),
+    () => (account ? serverModels.get(account) ?? null : null),
+  );
+}
+/** Try a server's address (and key) before saving it: its models, or why not. */
+export type ServerTest = { ok: boolean; models?: ServerModel[]; error?: string };
+const serverTests = new Map<string, (r: ServerTest) => void>();
+export function testServer(url: string, key: string | null, account: string | null): Promise<ServerTest> {
+  const rid = Math.random().toString(36).slice(2);
+  return new Promise((done) => {
+    serverTests.set(rid, done);
+    send({ t: "server_test", url, key, account, rid });
+  });
 }
 
 /** Ask the CLI again now (it may have been upgraded since). */
@@ -1074,6 +1109,7 @@ export function useMcp(): McpState | null {
 }
 
 let accounts: Account[] = [];
+let logins: Account[] = [];
 let accountsLoaded = false;
 const accountSubs = new Set<() => void>();
 
@@ -1113,7 +1149,15 @@ export function useSetup(): SetupState {
   );
 }
 
+/** The CLI logins (Claude, Codex): what limits, usage and setup are about. */
 export function useAccounts(): Account[] {
+  return useSyncExternalStore(
+    (f) => (accountSubs.add(f), () => accountSubs.delete(f)),
+    () => logins,
+  );
+}
+/** Every account, the local model servers too (adding an agent, the accounts page, an agent's account name). */
+export function useAllAccounts(): Account[] {
   return useSyncExternalStore(
     (f) => (accountSubs.add(f), () => accountSubs.delete(f)),
     () => accounts,
