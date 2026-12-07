@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, lineNumbers } from "@codemirror/view";
 import { MergeView, unifiedMergeView } from "@codemirror/merge";
-import { syntaxHighlighting, defaultHighlightStyle, HighlightStyle } from "@codemirror/language";
+import { syntaxHighlighting, defaultHighlightStyle, HighlightStyle, StreamLanguage } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { javascript } from "@codemirror/lang-javascript";
 import { rust } from "@codemirror/lang-rust";
@@ -15,6 +15,19 @@ import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
 import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
+// Languages without a full parser of their own: CodeMirror 5's modes, for their colors.
+import { csharp, java, kotlin, c, cpp, scala, dart, objectiveC } from "@codemirror/legacy-modes/mode/clike";
+import { go } from "@codemirror/legacy-modes/mode/go";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
+import { yaml } from "@codemirror/legacy-modes/mode/yaml";
+import { toml } from "@codemirror/legacy-modes/mode/toml";
+import { standardSQL } from "@codemirror/legacy-modes/mode/sql";
+import { swift } from "@codemirror/legacy-modes/mode/swift";
+import { ruby } from "@codemirror/legacy-modes/mode/ruby";
+import { powerShell } from "@codemirror/legacy-modes/mode/powershell";
+import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
+import { xml } from "@codemirror/legacy-modes/mode/xml";
+import { lua } from "@codemirror/legacy-modes/mode/lua";
 import { t } from "./i18n";
 import { getSnapshot, send, toast } from "./client";
 import { quoteCode } from "./editorSel";
@@ -53,6 +66,12 @@ export function onChanges(m: { id: string; files: Side[] }) {
   changed();
 }
 
+const LEGACY: Record<string, Parameters<typeof StreamLanguage.define>[0]> = {
+  cs: csharp, csx: csharp, java, kt: kotlin, kts: kotlin, c, h: c, cc: cpp, cpp, cxx: cpp, hpp: cpp, hh: cpp, scala, dart, m: objectiveC, mm: objectiveC,
+  go, sh: shell, bash: shell, zsh: shell, yml: yaml, yaml, toml, sql: standardSQL, swift, rb: ruby, ps1: powerShell, psm1: powerShell, lua,
+  xml, csproj: xml, props: xml, targets: xml, xaml: xml, svg: xml, plist: xml, resx: xml, config: xml,
+};
+
 function lang(path: string): Extension {
   const e = path.split(".").pop()?.toLowerCase() ?? "";
   if (["ts", "tsx", "js", "jsx", "mjs", "cjs"].includes(e)) return javascript({ jsx: e.endsWith("x"), typescript: e.startsWith("t") });
@@ -62,7 +81,8 @@ function lang(path: string): Extension {
   if (["html", "htm", "vue", "svelte"].includes(e)) return html();
   if (e === "json") return json();
   if (["md", "mdx", "markdown"].includes(e)) return markdown();
-  return [];
+  const legacy = LEGACY[e] ?? (/^dockerfile/i.test(path.split("/").pop() ?? "") ? dockerFile : undefined);
+  return legacy ? StreamLanguage.define(legacy) : [];
 }
 
 // Colors from the app's own (styles.css variables), so it follows the theme.
@@ -187,15 +207,9 @@ export function DiffView() {
   const o = useStore(() => open);
   const files = useStore(() => (open ? sides.get(open.id) : undefined));
   const [unified, setUnified] = useState(() => localStorage.getItem("recursion.diffUnified") === "1");
-  // Against where the branch started (as a merge request shows it, commits and all), git's last
-  // commit (VS Code's working tree), or only what the turn changed.
-  const [base, setBase] = useState<"branch" | "git" | "turn">(() => (localStorage.getItem("recursion.diffBase") === "git" ? "git" : "branch"));
-  const pickBase = (b: "branch" | "git" | "turn") => {
-    setBase(b);
-    try {
-      if (b !== "turn") localStorage.setItem("recursion.diffBase", b);
-    } catch {}
-  };
+  // Only what the turn changed; or against where the branch started (as a merge request shows it,
+  // commits and all), or git's last commit (VS Code's working tree).
+  const [base, setBase] = useState<"branch" | "git" | "turn">("turn");
   const [editing, setEditing] = useState(false);
   const [, bump] = useState(0);
   const [fold, setFold] = useState(false);
@@ -267,14 +281,14 @@ export function DiffView() {
             )}
             <div className="diff-opts">
               <span className="dash-seg" title={t("diff.baseHint")}>
-                <button className={base === "branch" ? "on" : ""} onClick={() => pickBase("branch")}>
+                <button className={base === "turn" ? "on" : ""} onClick={() => setBase("turn")}>
+                  {t("diff.vsTurn")}
+                </button>
+                <button className={base === "branch" ? "on" : ""} onClick={() => setBase("branch")}>
                   {t("diff.vsBranch")}
                 </button>
-                <button className={base === "git" ? "on" : ""} onClick={() => pickBase("git")}>
+                <button className={base === "git" ? "on" : ""} onClick={() => setBase("git")}>
                   {t("diff.vsGit")}
-                </button>
-                <button className={base === "turn" ? "on" : ""} onClick={() => pickBase("turn")}>
-                  {t("diff.vsTurn")}
                 </button>
               </span>
               {base === "branch" && (
