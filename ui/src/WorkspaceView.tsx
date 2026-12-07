@@ -1742,11 +1742,12 @@ function ToolView({ m, timed }: { m: Msg; timed?: boolean }) {
           <Icon name="code" size={12} /> {tr("diff.toolOpen")}
         </button>
       )}
-      {(!timed || open || m.is_error) && <div className="m-tool-res"><Icon name="result" size={12} /> {m.result == null ? tr("tool.running") : firstLine || tr("tool.noOutput")}</div>}
+      {/* In a turn's list: open, what it was given and what came back, in that order; shut, one line (a failure says why). */}
+      {(timed ? !open && m.is_error : true) && <div className="m-tool-res"><Icon name="result" size={12} /> {m.result == null ? tr("tool.running") : firstLine || tr("tool.noOutput")}</div>}
       {open && (
         <div className="m-tool-detail">
           {m.detail && <pre>{m.detail}</pre>}
-          {m.result && <pre className="res">{m.result}</pre>}
+          {m.result ? <pre className="res">{m.result}</pre> : timed && <div className="m-tool-res"><Icon name="result" size={12} /> {m.result == null ? tr("tool.running") : tr("tool.noOutput")}</div>}
         </div>
       )}
     </div>
