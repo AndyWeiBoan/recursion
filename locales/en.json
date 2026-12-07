@@ -2310,6 +2310,7 @@
   "diff.quoteNone": "Quote in the chat (select lines first)",
   "diff.prev": "Previous change",
   "diff.next": "Next change",
+  "diff.none": "No changes",
   "diff.thread": "Start a thread",
   "diff.threadHint": "Ask about the selected lines in a thread beside the diff; it stays in Materials after",
   "server.err.url": "The address must start with http:// or https://, e.g. http://localhost:11434/v1",

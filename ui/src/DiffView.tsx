@@ -3,9 +3,9 @@
 // a few lines of code around each change. CodeMirror's merge view does the work.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { EditorState, type Extension } from "@codemirror/state";
-import { EditorView, drawSelection, lineNumbers } from "@codemirror/view";
-import { MergeView, goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@codemirror/merge";
+import { EditorState, RangeSetBuilder, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, drawSelection, lineNumbers } from "@codemirror/view";
+import { type Chunk, MergeView, getChunks, unifiedMergeView } from "@codemirror/merge";
 import { syntaxHighlighting, defaultHighlightStyle, HighlightStyle, StreamLanguage } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { javascript } from "@codemirror/lang-javascript";
@@ -144,7 +144,25 @@ type Picked = { side: "a" | "b"; from: number; to: number; text: string } | null
 /** Going from change to change in the file shown (the window's ‹ ›). */
 type Nav = { prev: () => void; next: () => void };
 
-function Merge({ side, unified, fold, onPick, nav, onMenu }: { side: Side; unified: boolean; fold: boolean; onPick: (p: Picked) => void; nav: React.MutableRefObject<Nav | null>; onMenu: (x: number, y: number) => void }) {
+/** The change ‹ › went to, marked on its lines (from, to: positions in that side's text). */
+const setCurrent = StateEffect.define<{ from: number; to: number } | null>();
+const currentChunk = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    for (const e of tr.effects) {
+      if (!e.is(setCurrent)) continue;
+      if (!e.value) return Decoration.none;
+      const b = new RangeSetBuilder<Decoration>();
+      const doc = tr.state.doc;
+      for (let n = doc.lineAt(e.value.from).number, last = doc.lineAt(Math.min(e.value.to, doc.length)).number; n <= last; n++) b.add(doc.line(n).from, doc.line(n).from, Decoration.line({ class: "cm-current-chunk" }));
+      return b.finish();
+    }
+    return deco.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+function Merge({ side, unified, fold, onPick, nav, onMenu, onAt }: { side: Side; unified: boolean; fold: boolean; onPick: (p: Picked) => void; nav: React.MutableRefObject<Nav | null>; onMenu: (x: number, y: number) => void; onAt: (i: number, n: number) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const barA = useRef<HTMLDivElement>(null);
   const barB = useRef<HTMLDivElement>(null);
@@ -158,7 +176,7 @@ function Merge({ side, unified, fold, onPick, nav, onMenu }: { side: Side; unifi
         const from = u.state.doc.lineAt(r.from), to = u.state.doc.lineAt(r.to);
         onPick({ side: which, from: from.number, to: to.number, text: u.state.doc.sliceString(from.from, to.to) });
       });
-    const base: Extension[] = [lineNumbers(), drawSelection(), lang(side.path), look, syntaxHighlighting(highlight), syntaxHighlighting(defaultHighlightStyle, { fallback: true }), EditorView.editable.of(false), EditorState.readOnly.of(true)];
+    const base: Extension[] = [currentChunk, lineNumbers(), drawSelection(), lang(side.path), look, syntaxHighlighting(highlight), syntaxHighlighting(defaultHighlightStyle, { fallback: true }), EditorView.editable.of(false), EditorState.readOnly.of(true)];
     // The whole file, as VS Code shows it; folded to the changes and a few lines around them if asked.
     const collapse = fold ? { margin: 4, minSize: 6 } : undefined;
     const undo: (() => void)[] = [];
@@ -180,27 +198,33 @@ function Merge({ side, unified, fold, onPick, nav, onMenu }: { side: Side; unifi
       host.current!.addEventListener("contextmenu", on);
       undo.push(() => host.current?.removeEventListener("contextmenu", on));
     };
-    // ‹ › go by the side being changed (the after side, or the one view).
-    const navOn = (v: EditorView) => {
-      nav.current = { prev: () => (goToPreviousChunk(v), v.focus()), next: () => (goToNextChunk(v), v.focus()) };
-      undo.push(() => (nav.current = null));
+    // ‹ › go change by change, round again past the last: the one gone to is marked on both sides
+    // and counted (2 / 5), and shown in the middle of the view. The first is where it opens.
+    const navOn = (b: EditorView, a: EditorView | null, chunks: () => readonly Chunk[]) => {
+      let i = 0;
+      const go = (to: number) => {
+        const cs = chunks();
+        if (!cs.length) return onAt(0, 0);
+        i = ((to % cs.length) + cs.length) % cs.length;
+        const c = cs[i];
+        b.dispatch({ effects: [setCurrent.of({ from: c.fromB, to: Math.max(c.fromB, c.endB) }), EditorView.scrollIntoView(c.fromB, { y: "center" })] });
+        // The two sides scroll as one: the after side's place is enough.
+        a?.dispatch({ effects: setCurrent.of(c.fromA < c.toA ? { from: c.fromA, to: c.endA } : null) });
+        onAt(i + 1, cs.length);
+      };
+      nav.current = { prev: () => go(i - 1), next: () => go(i + 1) };
+      const raf = requestAnimationFrame(() => go(0));
+      undo.push(() => (cancelAnimationFrame(raf), (nav.current = null)));
     };
-    // Opened at the first change, in the middle of the view.
-    const first = (v: EditorView, at: number | undefined) => at !== undefined && requestAnimationFrame(() => v.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) }));
     if (unified) {
       const v = new EditorView({ parent: host.current!, state: EditorState.create({ doc: side.after, extensions: [...base, picks("b"), unifiedMergeView({ original: side.before, mergeControls: false, collapseUnchanged: collapse })] }) });
-      const a = side.after.split("\n"), b = side.before.split("\n");
-      let i = 0;
-      while (i < a.length && i < b.length && a[i] === b[i]) i++;
-      first(v, i < a.length ? v.state.doc.line(Math.min(i + 1, v.state.doc.lines)).from : undefined);
       menuOn([v]);
-      navOn(v);
+      navOn(v, null, () => getChunks(v.state)?.chunks ?? []);
       undo.push(hbar(v, barB.current!), () => v.destroy());
     } else {
       const v = new MergeView({ parent: host.current!, a: { doc: side.before, extensions: [...base, picks("a")] }, b: { doc: side.after, extensions: [...base, picks("b")] }, collapseUnchanged: collapse, gutter: true, highlightChanges: true });
-      first(v.b, v.chunks[0]?.fromB);
       menuOn([v.a, v.b]);
-      navOn(v.b);
+      navOn(v.b, v.a, () => v.chunks);
       undo.push(hbar(v.a, barA.current!), hbar(v.b, barB.current!), () => v.destroy());
     }
     return () => undo.forEach((f) => f());
@@ -293,6 +317,8 @@ export function DiffView() {
   const pane = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<Picked>(null);
   const nav = useRef<Nav | null>(null);
+  // Which change ‹ › is on, of how many (0 of 0: none).
+  const [at, setAt] = useState({ i: 0, n: 0 });
   // The right-click menu on the code: where it opened.
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const cols = useRef<HTMLDivElement>(null);
@@ -465,6 +491,7 @@ export function DiffView() {
                   <button className="icon-btn" onClick={() => nav.current?.prev()} title={t("diff.prev")} aria-label={t("diff.prev")}>
                     <Icon name="prev" size={15} />
                   </button>
+                  <span className="diff-at dim">{at.n ? `${at.i} / ${at.n}` : t("diff.none")}</span>
                   <button className="icon-btn" onClick={() => nav.current?.next()} title={t("diff.next")} aria-label={t("diff.next")}>
                     <Icon name="next" size={15} />
                   </button>
@@ -483,7 +510,7 @@ export function DiffView() {
                   }
                 />
               )}
-              {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} onPick={setPicked} nav={nav} onMenu={(x, y) => setMenu({ x, y })} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
+              {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} onPick={setPicked} nav={nav} onMenu={(x, y) => setMenu({ x, y })} onAt={(i, n) => setAt({ i, n })} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
             </div>
           </section>
           {menu && cur && (

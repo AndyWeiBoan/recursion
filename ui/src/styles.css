@@ -2055,7 +2055,10 @@ body.page-hidden .brand { animation: none !important; }
 .changes-row .thread-btn { position: static; margin: 2px 0 6px; }
 .diff-path { padding: 0 52px 8px 16px; display: flex; align-items: center; gap: 12px; min-height: 26px; }
 .diff-picked { font-size: 12px; white-space: nowrap; }
-.diff-nav { margin-left: auto; display: flex; gap: 2px; }
+.diff-nav { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+.diff-at { font: 12px var(--mono); min-width: 44px; text-align: center; }
+/* The change ‹ › is on: a bar at its left and a stronger tint, on both sides. */
+.diff-cm .cm-current-chunk { box-shadow: inset 3px 0 0 var(--or); background-image: linear-gradient(color-mix(in srgb, var(--or) 10%, transparent), color-mix(in srgb, var(--or) 10%, transparent)); }
 .diff-pane { min-width: 0; min-height: 0; display: flex; border-top: 1px solid var(--line-mid); }
 .diff-cm { min-width: 0; }
 .diff-cm .cm-mergeView { height: 100%; overflow-y: auto; }
