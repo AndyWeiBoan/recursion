@@ -52,16 +52,6 @@ export function openDiff(panel: string, id: string, file?: string) {
   if (!sides.has(id)) send({ t: "changes_read", panel, id });
   changed();
 }
-/** Files as git had them (at the last commit, or where their branch started) and as they are now,
- *  by `panel/path/base`; with what they were measured against. */
-type GitSide = Side & { name?: string | null; at?: string | null };
-const gitSides = new Map<string, GitSide>();
-export function onGitDiff(m: { panel: string; path: string; base?: string; before: string; after: string; name?: string | null; at?: string | null }) {
-  gitSides.set(`${m.panel}/${m.path}/${m.base ?? "head"}`, { path: m.path, before: m.before, after: m.after, name: m.name, at: m.at });
-  changed();
-}
-/** A branch picked by hand to measure from, by panel (else the one the branch was made from). */
-const startFor = new Map<string, string>();
 /** A thread opened from the diff window: it shows there, not in the chat's drawer (true: taken). */
 let awaitingThread: string | null = null;
 let openedThread: { panel: string; id: string } | null = null;
@@ -77,7 +67,7 @@ export function onChanges(m: { id: string; files: Side[] }) {
   sides.set(m.id, m.files);
   changed();
 }
-Object.assign(diffHooks, { threadOpened: diffThreadOpened, changes: onChanges, gitDiff: onGitDiff });
+Object.assign(diffHooks, { threadOpened: diffThreadOpened, changes: onChanges });
 
 const LEGACY: Record<string, Parameters<typeof StreamLanguage.define>[0]> = {
   cs: csharp, csx: csharp, java, kt: kotlin, kts: kotlin, c, h: c, cc: cpp, cpp, cxx: cpp, hpp: cpp, hh: cpp, scala, dart, m: objectiveC, mm: objectiveC,
@@ -307,11 +297,6 @@ export function DiffView() {
   const o = useStore(() => open);
   const files = useStore(() => (open ? sides.get(open.id) : undefined));
   const [unified, setUnified] = useState(() => localStorage.getItem("recursion.diffUnified") === "1");
-  // Only what the turn changed; or against where the branch started (as a merge request shows it,
-  // commits and all), or git's last commit (VS Code's working tree).
-  const [base, setBase] = useState<"branch" | "git" | "turn">("turn");
-  const [editing, setEditing] = useState(false);
-  const [, bump] = useState(0);
   const [fold, setFold] = useState(false);
   // The list's width and where the two sides meet: dragged, and kept.
   const [sideW, dragSide] = useDragSize("recursion.diffSide", 300, 200, 560);
@@ -356,19 +341,7 @@ export function DiffView() {
   }, [msg, ws, byId]);
   const shownThread = thread?.kind === "thread" ? ws?.threads?.find((x) => x.id === thread.id) : undefined;
   const cur = useMemo(() => files?.find((f) => f.path === o?.file) ?? files?.[0], [files, o?.file]);
-  const wire = base === "git" ? "head" : base === "branch" ? (o && startFor.get(o.panel)) || "branch" : null;
-  const gitSide = useStore(() => (open && cur && wire ? gitSides.get(`${open.panel}/${cur.path}/${wire}`) : undefined));
-  useEffect(() => {
-    if (o && cur && wire) send({ t: "git_diff_read", panel: o.panel, path: cur.path, base: wire });
-  }, [o?.panel, cur?.path, wire]); // eslint-disable-line react-hooks/exhaustive-deps
-  const shown = wire ? gitSide : cur;
-  const setStart = (b: string) => {
-    if (!o) return;
-    if (b.trim()) startFor.set(o.panel, b.trim());
-    else startFor.delete(o.panel);
-    setEditing(false);
-    bump((n) => n + 1);
-  };
+  const shown = cur;
   // This chat's project, whose chat boxes the quotes wait above; how many there are, shown here.
   const session = o ? getSnapshot().state?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(o.panel)))?.id : undefined;
   const quoted = useEditorSel(session).filter((s) => !s.live).length;
@@ -389,7 +362,7 @@ export function DiffView() {
   const threadFile = (f: Side) => setThread({ kind: "new", quote: `${f.path} (${t("diff.changes")} · ${t("diff.vsTurn")})\n\`\`\`diff\n${patchOf(f).text}\n\`\`\`` });
   // Picked lines as a thread's quote: where they are, which side and against what, and the code.
   const startThread = (path: string, p: NonNullable<Picked>) => {
-    const against = base === "turn" ? t("diff.vsTurn") : base === "git" ? "HEAD" : (gitSide?.name ?? t("diff.vsBranch")) + (gitSide?.at ? ` @ ${gitSide.at}` : "");
+    const against = t("diff.vsTurn");
     const ft = path.split(".").pop() ?? "";
     const side = p.side === "a" ? t("diff.before") : t("diff.after");
     setThread({ kind: "new", quote: `${path}:${p.from}-${p.to} (${side} · ${against})\n\`\`\`${ft}\n${p.text}\n\`\`\`` });
@@ -423,48 +396,7 @@ export function DiffView() {
               </p>
             )}
             <div className="diff-opts">
-              <span className="dash-seg" title={t("diff.baseHint")}>
-                <button className={base === "turn" ? "on" : ""} onClick={() => setBase("turn")} title={turnOf ? t("diff.turnOf", { who: turnOf }) : undefined}>
-                  {t("diff.vsTurn")}
-                  {turnOf && <span className="diff-turn-of"> · {turnOf}</span>}
-                </button>
-                <button className={base === "branch" ? "on" : ""} onClick={() => setBase("branch")}>
-                  {t("diff.vsBranch")}
-                </button>
-                <button className={base === "git" ? "on" : ""} onClick={() => setBase("git")}>
-                  {t("diff.vsGit")}
-                </button>
-              </span>
-              {base === "branch" && (
-                <span className="diff-start dim">
-                  {editing ? (
-                    <input
-                      autoFocus
-                      defaultValue={(o && startFor.get(o.panel)) || gitSide?.name || ""}
-                      placeholder={t("diff.startAuto")}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") setStart(e.currentTarget.value);
-                        if (e.key === "Escape") (e.stopPropagation(), setEditing(false));
-                      }}
-                      onBlur={(e) => setStart(e.currentTarget.value)}
-                    />
-                  ) : gitSide ? (
-                    gitSide.name ? (
-                      <>
-                        {t("diff.startAt", { name: gitSide.name })}
-                        {gitSide.at && <code> {gitSide.at}</code>}
-                      </>
-                    ) : (
-                      t("diff.startNone")
-                    )
-                  ) : null}
-                  {!editing && (
-                    <button className="diff-start-edit" onClick={() => setEditing(true)} title={t("diff.startHint")}>
-                      {t("diff.startEdit")}
-                    </button>
-                  )}
-                </span>
-              )}
+              {turnOf && <span className="diff-turn-of">{t("diff.turnOf", { who: turnOf })}</span>}
               <span className="dash-seg">
                 <button className={!unified ? "on" : ""} onClick={() => unified && flip()}>
                   {t("diff.split")}
@@ -530,7 +462,7 @@ export function DiffView() {
                   }
                 />
               )}
-              {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} onPick={setPicked} nav={nav} onMenu={(x, y) => setMenu({ x, y })} onAt={(i, n) => setAt({ i, n })} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
+              {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${fold}`} side={shown} unified={unified} fold={fold} onPick={setPicked} nav={nav} onMenu={(x, y) => setMenu({ x, y })} onAt={(i, n) => setAt({ i, n })} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
             </div>
           </section>
           {fileMenu && (
