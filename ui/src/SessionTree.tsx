@@ -1,4 +1,4 @@
-// Sidebar tree under each session: its windows, what each window holds, and the agents of each chat.
+// Sidebar tree under each session: its windows, what each window holds, and how many agents each chat has.
 import { overlay, viewerPath } from "./browsers";
 import { askRecap } from "./recaps";
 import { t } from "./i18n";
@@ -10,7 +10,6 @@ import { isHomePage, leaves, PERM_MODES, type Window as Win, type Doc, type Memb
 import { Icon, type IconName } from "./icons";
 import { openAgentInfo } from "./AgentInfo";
 import { effortsFor, openAgentSettings, saveAgent } from "./AgentSettings";
-import { Collapse } from "./Collapse";
 import { startSort } from "./sortDrag";
 import { closeChecked } from "./closing";
 
@@ -167,6 +166,87 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
         </FloatMenu>
       )}
     </div>
+  );
+}
+
+/** A chat's agents at hand: each one's row (its menu, stop, context), beside what opened it
+ *  (`right`: the sidebar's count) or under it (the chat's own head). */
+export function AgentsPop({ anchor, panel, members, side, onClose }: { anchor: HTMLElement; panel: string; members: Member[]; side: "right" | "below"; onClose: () => void }) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const restore = overlay();
+    // An agent's own menu (a .float-menu) opens from in here: a click in it isn't one away.
+    const away = (e: Event) => {
+      const el = e.target as HTMLElement;
+      if (!el.closest?.(".agents-pop, .float-menu") && !anchor.contains(el)) close.current();
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && (e.stopPropagation(), close.current());
+    window.addEventListener("mousedown", away, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", away, true);
+      window.removeEventListener("keydown", onKey, true);
+      restore();
+    };
+  }, [anchor]);
+  const r = anchor.getBoundingClientRect();
+  return createPortal(
+    <div
+      className="agents-pop tree"
+      style={side === "right" ? { left: r.right + 8, top: r.top - 8 } : { left: r.left, top: r.bottom + 6 }}
+      ref={(el) => {
+        if (!el) return;
+        el.style.left = `${Math.max(8, Math.min(el.offsetLeft, window.innerWidth - el.offsetWidth - 8))}px`;
+        el.style.top = `${Math.max(8, Math.min(el.offsetTop, window.innerHeight - el.offsetHeight - 8))}px`;
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {members.map((m) => (
+        <AgentRow key={m.id} m={m} panel={panel} />
+      ))}
+    </div>,
+    document.body,
+  );
+}
+
+/** How a chat's agent is doing, in words: nothing when idle. */
+export function agentState(m: Member) {
+  if (inBackground(m)) return t("status.bgN", { n: m.bg_tasks!.length });
+  const st = shownStatus(m);
+  return st === "idle" ? "" : STATUS_LABEL[st];
+}
+
+/** A chat's agents in the sidebar: how many, its color the busiest one's state (waiting for you,
+ *  working, background work), a red dot when one's context is past 80%. A click lists them beside it. */
+function AgentCount({ panel, members }: { panel: string; members: Member[] }) {
+  const [open, setOpen] = useState(false);
+  const el = useRef<HTMLButtonElement>(null);
+  const waiting = members.some((m) => m.status === "waiting_permission");
+  const working = members.some((m) => shownStatus(m) !== "idle" && !inBackground(m));
+  const bg = members.some(inBackground);
+  const full = members.some((m) => !!m.context_window && (m.context_used ?? 0) / m.context_window >= 0.8);
+  const title = members
+    .map((m) => {
+      const pct = m.context_window ? Math.round(((m.context_used ?? 0) / m.context_window) * 100) : 0;
+      return [`@${m.alias}`, modelLabel(m), agentState(m) || STATUS_LABEL.idle, pct >= 80 ? `${pct}%` : ""].filter(Boolean).join(" · ");
+    })
+    .join("\n");
+  return (
+    <>
+      <button
+        ref={el}
+        className={`agent-count${waiting ? " wait" : working ? " work" : bg ? " bg" : ""}${open ? " on" : ""}`}
+        title={title}
+        aria-label={t("agent.countN", { n: members.length })}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => (e.stopPropagation(), setOpen((v) => !v))}
+      >
+        {members.length}
+        {full && <i className="agent-count-full" />}
+      </button>
+      {open && el.current && <AgentsPop anchor={el.current} panel={panel} members={members} side="right" onClose={() => setOpen(false)} />}
+    </>
   );
 }
 
@@ -388,8 +468,6 @@ function PanelRow({
   docs,
   terms,
   members,
-  folded,
-  onFold,
   onDrag,
 }: {
   p: Panel;
@@ -399,8 +477,6 @@ function PanelRow({
   docs: Doc[];
   terms: Record<string, TermInfo>;
   members: Member[];
-  folded: boolean;
-  onFold: () => void;
   /** Pressed on its row: maybe the start of a drag (see SessionTree). */
   onDrag: (e: React.PointerEvent, item: HTMLElement) => void;
 }) {
@@ -409,18 +485,13 @@ function PanelRow({
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   // A click on the name waits a moment: the first of a double-click (renaming) must not show it.
   const pending = useRef(0);
-  const show = () => {
-    if (shown && members.length) return onFold();
-    send({ t: "panel_focus", panel: p.id });
-    if (folded) onFold();
-  };
+  const show = () => send({ t: "panel_focus", panel: p.id });
   return (
     <div className="tree-item">
       {at && <PanelContextMenu p={p} at={at} onRename={() => setEditing(true)} onClose={() => setAt(null)} />}
       <div
-        className={`tree-row${shown ? " on" : ""}`}
+        className={`tree-row${shown ? " on" : ""}${members.length ? " has-agents" : ""}`}
         onPointerDown={(e) => !editing && onDrag(e, e.currentTarget.parentElement!)}
-        // A chat with agents: the first click shows it (unfolding it), the next ones fold it.
         onClick={(e) => {
           clearTimeout(pending.current);
           if (!isHomePage(p.kind) && (e.target as HTMLElement).closest(".tree-name")) pending.current = window.setTimeout(show, DOUBLE_MS);
@@ -428,18 +499,7 @@ function PanelRow({
         }}
         onContextMenu={(e) => (e.preventDefault(), setAt({ x: e.clientX, y: e.clientY }))}
       >
-        {members.length > 0 ? (
-          <button
-            className={`sess-fold tree-fold${folded ? " closed" : ""}`}
-            aria-label={folded ? t("tree.expandAgents") : t("tree.collapseAgents")}
-            aria-expanded={!folded}
-            onClick={(e) => (e.stopPropagation(), onFold())}
-          >
-            <Icon name="expand" size={12} />
-          </button>
-        ) : (
-          <span className="sess-fold-space tree-fold" />
-        )}
+        <span className="sess-fold-space tree-fold" />
         <span className={`tree-ic ic-${d.cls}`}><Icon name={d.icon} size={16} /></span>
         {editing ? (
           <InlineEdit value={d.label} onSave={(name) => send({ t: "panel_rename", panel: p.id, name })} onDone={() => setEditing(false)} />
@@ -452,21 +512,13 @@ function PanelRow({
             {d.detail && <span className="tree-detail"> · {d.detail}</span>}
           </span>
         )}
+        {!editing && members.length > 0 && <AgentCount panel={p.id} members={members} />}
         {!editing && (
           <RowMenu label={t("common.more")}>
             {(close) => <PanelMenuItems p={p} close={close} onRename={() => setEditing(true)} />}
           </RowMenu>
         )}
       </div>
-      {members.length > 0 && (
-        <Collapse open={!folded}>
-          <div className="tree-agents">
-            {members.map((m) => (
-              <AgentRow key={m.id} m={m} panel={p.id} />
-            ))}
-          </div>
-        </Collapse>
-      )}
     </div>
   );
 }
@@ -558,36 +610,9 @@ function RowMenu({ label, children }: { label: string; children: (close: () => v
   );
 }
 
-const FOLDED_KEY = "recursion.collapsedChats";
-
-function loadFolded(key = FOLDED_KEY): Set<string> {
-  try {
-    return new Set(JSON.parse(localStorage.getItem(key) ?? "[]"));
-  } catch {
-    return new Set();
-  }
-}
-
-/** Folded ids, kept across restarts. */
-function useFolded(key: string) {
-  const [folded, setFolded] = useState<Set<string>>(() => loadFolded(key));
-  const fold = (id: string) =>
-    setFolded((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(id)) next.add(id);
-      try {
-        localStorage.setItem(key, JSON.stringify([...next]));
-      } catch {}
-      return next;
-    });
-  return [folded, fold] as const;
-}
-
-/** Session → windows → panels (with their kind) → agents of each chat. */
+/** Session → windows → panels (with their kind); a chat says how many agents it has. */
 export function SessionTree({ session, state, terms, roster }: { session: Session; state: State; terms: Record<string, TermInfo>; roster: Record<string, Member[]> }) {
   const docs = session.docs ?? [];
-  // Chats whose agent list is folded away, kept across restarts like folded sessions.
-  const [folded, fold] = useFolded(FOLDED_KEY);
   const nth = panelNumbers(session, state.panels);
   // Home's pages keep their places at the top, Welcome then the Dashboard: open, their window;
   // closed, a row that opens them again. They don't move.
@@ -644,7 +669,7 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
             {ids
               .filter((id) => state.panels[id])
               .map((id) => (
-                <PanelRow key={id} p={state.panels[id]} n={nth.get(id) ?? 1} shown={session.id === state.active_session && w.id === session.active_window && w.focus === id} docs={docs} terms={terms} members={roster[id] ?? []} folded={folded.has(id)} onFold={() => fold(id)} onDrag={dragPanel(id)} />
+                <PanelRow key={id} p={state.panels[id]} n={nth.get(id) ?? 1} shown={session.id === state.active_session && w.id === session.active_window && w.focus === id} docs={docs} terms={terms} members={roster[id] ?? []} onDrag={dragPanel(id)} />
               ))}
           </WindowGroup>
         );

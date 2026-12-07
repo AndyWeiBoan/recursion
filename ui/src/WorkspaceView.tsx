@@ -2,7 +2,7 @@
 import { openTasks } from "./TasksPage";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
-import { FloatMenu } from "./SessionTree";
+import { AgentsPop, agentState, FloatMenu } from "./SessionTree";
 import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
 import { useDragWidth } from "./Layout";
@@ -435,6 +435,8 @@ export function ChatHead({ panel }: { panel: string }) {
   const accounts = useAccounts();
   const [adding, setAdding] = useState(false);
   const [setting, setSetting] = useState(false);
+  // One agent's card (its chip), or all of them, under what opened it.
+  const [pop, setPop] = useState<{ member: string | null; el: HTMLElement } | null>(null);
   const members = ws?.members ?? [];
   // What the drawer lists that the human hasn't opened it to see yet (their own pictures aside).
   const unseen = useUnseen(`recursion.seen.${panel}`, !ws ? null : [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id)), ui.open);
@@ -474,16 +476,29 @@ export function ChatHead({ panel }: { panel: string }) {
               </span>
             </button>
           ) : (
-            <span key={m.id} className={`chat-face st-${shownStatus(m)}`} title={`@${m.alias} · ${modelLabel(m)}`}>
-              {/* Still, whatever it's doing: only the sidebar's badges move. */}
-              <Avatar m={m} size={18} />
-            </span>
+            // Its name and what it's doing; a click shows its card (model, account, context, background work, its menu).
+            <button
+              key={m.id}
+              className={`chat-chip st-${shownStatus(m)}${pop?.member === m.id ? " on" : ""}`}
+              title={`@${m.alias} · ${modelLabel(m)}`}
+              onClick={(e) => setPop(pop?.member === m.id ? null : { member: m.id, el: e.currentTarget })}
+            >
+              <Avatar m={m} size={16} />
+              <span className="chat-chip-name">@{m.alias}</span>
+              {agentState(m) && <span className={`chat-chip-st${inBackground(m) ? " bg" : ""}`}>{agentState(m)}</span>}
+            </button>
           );
         })}
+        {members.length > 1 && (
+          <button className={`chat-all${pop?.member === null ? " on" : ""}`} onClick={(e) => setPop(pop && pop.member === null ? null : { member: null, el: e.currentTarget })}>
+            {tr("agent.countN", { n: members.length })}
+          </button>
+        )}
         <button className="chat-add" onClick={() => setAdding((v) => !v)} title={tr("agent.new")} aria-label={tr("agent.new")}>
           <Icon name="add" />
         </button>
       </span>
+      {pop && <AgentsPop anchor={pop.el} panel={panel} members={pop.member ? members.filter((m) => m.id === pop.member) : members} side="below" onClose={() => setPop(null)} />}
       <RecapStatus panel={panel} />
       {adding && (
         <Modal title={tr("agent.new")} onClose={() => setAdding(false)}>
