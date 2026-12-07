@@ -29,7 +29,7 @@ import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { xml } from "@codemirror/legacy-modes/mode/xml";
 import { lua } from "@codemirror/legacy-modes/mode/lua";
 import { t } from "./i18n";
-import { getSnapshot, send, toast, useWorkspace } from "./client";
+import { diffHooks, getSnapshot, send, toast, useWorkspace } from "./client";
 import { NewThread, openThreadsFor, ThreadView } from "./ThreadDrawer";
 import { quoteCode } from "./editorSel";
 import { leaves } from "./types";
@@ -76,6 +76,7 @@ export function onChanges(m: { id: string; files: Side[] }) {
   sides.set(m.id, m.files);
   changed();
 }
+Object.assign(diffHooks, { threadOpened: diffThreadOpened, changes: onChanges, gitDiff: onGitDiff });
 
 const LEGACY: Record<string, Parameters<typeof StreamLanguage.define>[0]> = {
   cs: csharp, csx: csharp, java, kt: kotlin, kts: kotlin, c, h: c, cc: cpp, cpp, cxx: cpp, hpp: cpp, hh: cpp, scala, dart, m: objectiveC, mm: objectiveC,

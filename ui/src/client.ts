@@ -4,7 +4,6 @@ import { syncTheme } from "./theme";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { onRecapEvent } from "./recaps";
 import { onEditorSelection } from "./editorSel";
-import { diffThreadOpened, onChanges, onGitDiff } from "./DiffView";
 import { onKnowledgeEvent } from "./knowledgeStore";
 import { onWorkflowEvent } from "./workflowStore";
 import { agentBrowse } from "./browsers";
@@ -32,6 +31,14 @@ let snap: Snapshot = { state: null, terms: {}, status: "connecting", error: null
 const subs = new Set<() => void>();
 const termListeners = new Map<string, TermListener>();
 const reconnectHooks = new Set<() => void>();
+/** The diff window's handlers, which it fills in when it loads. Importing DiffView here instead
+ *  would pull most of the UI (ThreadDrawer, WorkspaceView, terminals…) into an import cycle with
+ *  this module, and those run code at load that needs this module's values: a blank window. */
+export const diffHooks = {
+  threadOpened: (_m: { panel: string; thread: string }) => false,
+  changes: (_m: any) => {},
+  gitDiff: (_m: any) => {},
+};
 let ws: WebSocket | null = null;
 let lastError: string | null = null;
 
@@ -197,7 +204,7 @@ export async function connect() {
           break;
         case "thread_opened":
           // One opened from the diff window stays there; else it shows in the chat's drawer.
-          if (!diffThreadOpened(m)) setThreadView(m.panel, { kind: "thread", id: m.thread });
+          if (!diffHooks.threadOpened(m)) setThreadView(m.panel, { kind: "thread", id: m.thread });
           break;
         case "ws_roster":
           for (const [panel, members] of Object.entries(m.panels)) rosterSet(panel, members as Member[]);
@@ -259,10 +266,10 @@ export async function connect() {
           if (m.t === "recap_changed") onKnowledgeEvent({ t: "knowledge_changed" });
           break;
         case "changes":
-          onChanges(m);
+          diffHooks.changes(m);
           break;
         case "git_diff":
-          onGitDiff(m);
+          diffHooks.gitDiff(m);
           break;
         case "editor_selection":
           onEditorSelection(m);
