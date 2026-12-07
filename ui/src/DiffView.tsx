@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { createPortal } from "react-dom";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, lineNumbers } from "@codemirror/view";
-import { MergeView, unifiedMergeView } from "@codemirror/merge";
+import { MergeView, goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@codemirror/merge";
 import { syntaxHighlighting, defaultHighlightStyle, HighlightStyle, StreamLanguage } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { javascript } from "@codemirror/lang-javascript";
@@ -141,7 +141,10 @@ function hbar(editor: EditorView, bar: HTMLElement) {
 /** Lines selected on a side: "a" before, "b" after; their first and last line and text (null: none). */
 type Picked = { side: "a" | "b"; from: number; to: number; text: string } | null;
 
-function Merge({ side, unified, fold, onPick }: { side: Side; unified: boolean; fold: boolean; onPick: (p: Picked) => void }) {
+/** Going from change to change in the file shown (the window's ‹ ›). */
+type Nav = { prev: () => void; next: () => void };
+
+function Merge({ side, unified, fold, onPick, nav, onMenu }: { side: Side; unified: boolean; fold: boolean; onPick: (p: Picked) => void; nav: React.MutableRefObject<Nav | null>; onMenu: (x: number, y: number) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const barA = useRef<HTMLDivElement>(null);
   const barB = useRef<HTMLDivElement>(null);
@@ -159,6 +162,29 @@ function Merge({ side, unified, fold, onPick }: { side: Side; unified: boolean; 
     // The whole file, as VS Code shows it; folded to the changes and a few lines around them if asked.
     const collapse = fold ? { margin: 4, minSize: 6 } : undefined;
     const undo: (() => void)[] = [];
+    // Right-click: the lines selected, or the line clicked when it is outside them, to quote.
+    const menuOn = (views: EditorView[]) => {
+      const on = (e: MouseEvent) => {
+        const v = views.find((x) => x.dom.contains(e.target as Node));
+        if (!v) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const pos = v.posAtCoords({ x: e.clientX, y: e.clientY });
+        const r = v.state.selection.main;
+        if (pos !== null && (r.empty || pos < r.from || pos > r.to)) {
+          const line = v.state.doc.lineAt(pos);
+          v.dispatch({ selection: { anchor: line.from, head: line.to } });
+        }
+        onMenu(e.clientX, e.clientY);
+      };
+      host.current!.addEventListener("contextmenu", on);
+      undo.push(() => host.current?.removeEventListener("contextmenu", on));
+    };
+    // ‹ › go by the side being changed (the after side, or the one view).
+    const navOn = (v: EditorView) => {
+      nav.current = { prev: () => (goToPreviousChunk(v), v.focus()), next: () => (goToNextChunk(v), v.focus()) };
+      undo.push(() => (nav.current = null));
+    };
     // Opened at the first change, in the middle of the view.
     const first = (v: EditorView, at: number | undefined) => at !== undefined && requestAnimationFrame(() => v.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) }));
     if (unified) {
@@ -167,10 +193,14 @@ function Merge({ side, unified, fold, onPick }: { side: Side; unified: boolean; 
       let i = 0;
       while (i < a.length && i < b.length && a[i] === b[i]) i++;
       first(v, i < a.length ? v.state.doc.line(Math.min(i + 1, v.state.doc.lines)).from : undefined);
+      menuOn([v]);
+      navOn(v);
       undo.push(hbar(v, barB.current!), () => v.destroy());
     } else {
       const v = new MergeView({ parent: host.current!, a: { doc: side.before, extensions: [...base, picks("a")] }, b: { doc: side.after, extensions: [...base, picks("b")] }, collapseUnchanged: collapse, gutter: true, highlightChanges: true });
       first(v.b, v.chunks[0]?.fromB);
+      menuOn([v.a, v.b]);
+      navOn(v.b);
       undo.push(hbar(v.a, barA.current!), hbar(v.b, barB.current!), () => v.destroy());
     }
     return () => undo.forEach((f) => f());
@@ -214,6 +244,38 @@ function useDragSize(key: string, start: number, min: number, max: number) {
   return [v, drag] as const;
 }
 
+/** A menu where the code was right-clicked: Esc, a click elsewhere or leaving the app closes it. */
+function CodeMenu({ at, onClose, children }: { at: { x: number; y: number }; onClose: () => void; children: React.ReactNode }) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const away = (e: Event) => !(e.target as HTMLElement).closest?.(".ctx-menu") && close.current();
+    // Before the window's own Esc, which would close it all.
+    const key = (e: KeyboardEvent) => e.key === "Escape" && (e.stopPropagation(), close.current());
+    const blur = () => close.current();
+    addEventListener("mousedown", away, true);
+    addEventListener("keydown", key, true);
+    addEventListener("blur", blur);
+    return () => (removeEventListener("mousedown", away, true), removeEventListener("keydown", key, true), removeEventListener("blur", blur));
+  }, []);
+  return createPortal(
+    <div
+      className="menu ctx-menu"
+      role="menu"
+      style={{ left: at.x, top: at.y }}
+      ref={(el) => {
+        if (!el) return;
+        el.style.left = `${Math.max(8, Math.min(at.x, innerWidth - el.offsetWidth - 8))}px`;
+        el.style.top = `${Math.max(8, Math.min(at.y, innerHeight - el.offsetHeight - 8))}px`;
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
 /** The floating diff window: one at a time, over everything, the chat usable under it. */
 export function DiffView() {
   const o = useStore(() => open);
@@ -230,6 +292,9 @@ export function DiffView() {
   const [split, dragSplit] = useDragSize("recursion.diffSplit", 50, 20, 80);
   const pane = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<Picked>(null);
+  const nav = useRef<Nav | null>(null);
+  // The right-click menu on the code: where it opened.
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const cols = useRef<HTMLDivElement>(null);
   // A thread on picked lines, beside the diff: being written (its quote), or open.
   const [thread, setThread] = useState<{ kind: "new"; quote: string } | { kind: "thread"; id: string } | null>(null);
@@ -395,17 +460,15 @@ export function DiffView() {
             {cur && (
               <div className="rv-head diff-path">
                 <b>{cur.path}</b>
-                {picked && (
-                  <button className="diff-quote" onClick={() => quote(cur.path, picked)} title={t("diff.quoteHint")}>
-                    <Icon name="reply" size={12} /> {t("diff.quote", { from: picked.from, to: picked.to })}
-                    {picked.side === "a" && <span className="dim"> · {t("diff.before")}</span>}
+                {picked && <span className="dim diff-picked">{t("diff.picked", { from: picked.from, to: picked.to })}</span>}
+                <span className="diff-nav">
+                  <button className="icon-btn" onClick={() => nav.current?.prev()} title={t("diff.prev")} aria-label={t("diff.prev")}>
+                    <Icon name="prev" size={15} />
                   </button>
-                )}
-                {picked && msg && (
-                  <button className="diff-quote" onClick={() => startThread(cur.path, picked)} title={t("diff.threadHint")}>
-                    <Icon name="thread" size={12} /> {t("diff.thread")}
+                  <button className="icon-btn" onClick={() => nav.current?.next()} title={t("diff.next")} aria-label={t("diff.next")}>
+                    <Icon name="next" size={15} />
                   </button>
-                )}
+                </span>
               </div>
             )}
             <div className="diff-pane" ref={pane}>
@@ -420,9 +483,22 @@ export function DiffView() {
                   }
                 />
               )}
-              {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} onPick={setPicked} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
+              {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} onPick={setPicked} nav={nav} onMenu={(x, y) => setMenu({ x, y })} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
             </div>
           </section>
+          {menu && cur && (
+            <CodeMenu at={menu} onClose={() => setMenu(null)}>
+              <button disabled={!picked} onClick={() => (setMenu(null), picked && quote(cur.path, picked))} title={t("diff.quoteHint")}>
+                {picked ? t("diff.quote", { from: picked.from, to: picked.to }) : t("diff.quoteNone")}
+                {picked?.side === "a" && <span className="dim"> · {t("diff.before")}</span>}
+              </button>
+              {msg && (
+                <button disabled={!picked} onClick={() => (setMenu(null), picked && startThread(cur.path, picked))} title={t("diff.threadHint")}>
+                  {t("diff.thread")}
+                </button>
+              )}
+            </CodeMenu>
+          )}
           {thread && msg && (
             <aside className="diff-thread">
               {thread.kind === "new" ? (
