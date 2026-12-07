@@ -3,9 +3,9 @@
 // a few lines of code around each change. CodeMirror's merge view does the work.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { EditorState, RangeSetBuilder, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { EditorState, RangeSetBuilder, StateEffect, StateField, Text, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, drawSelection, lineNumbers } from "@codemirror/view";
-import { type Chunk, MergeView, getChunks, unifiedMergeView } from "@codemirror/merge";
+import { Chunk, MergeView, getChunks, unifiedMergeView } from "@codemirror/merge";
 import { syntaxHighlighting, defaultHighlightStyle, HighlightStyle, StreamLanguage } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { javascript } from "@codemirror/lang-javascript";
@@ -32,6 +32,7 @@ import { t } from "./i18n";
 import { diffHooks, getSnapshot, send, useWorkspace } from "./client";
 import { NewThread, openThreadsFor, ThreadView } from "./ThreadDrawer";
 import { quoteCode, useEditorSel } from "./editorSel";
+import { copyText } from "./clipboard";
 import { leaves } from "./types";
 import { Icon } from "./icons";
 import type { ChangedFile } from "./types";
@@ -322,6 +323,8 @@ export function DiffView() {
   const [at, setAt] = useState({ i: 0, n: 0 });
   // The right-click menu on the code: where it opened.
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  // The same for a file in the list: its whole change.
+  const [fileMenu, setFileMenu] = useState<{ x: number; y: number; file: Side } | null>(null);
   const cols = useRef<HTMLDivElement>(null);
   // A thread on picked lines, beside the diff: being written (its quote), or open.
   const [thread, setThread] = useState<{ kind: "new"; quote: string } | { kind: "thread"; id: string } | null>(null);
@@ -367,6 +370,13 @@ export function DiffView() {
     // The window stays open to quote more; each one waits above the chat box.
     quoteCode(session, { rel: p.side === "a" ? `${path} (${t("diff.before")})` : path, from: p.from, to: p.to, text: p.text, func: "", ft });
   };
+  // A file's whole change, from the list: quoted as a patch, or a thread on it.
+  const quoteFile = (f: Side) => {
+    if (!session) return;
+    const p = patchOf(f);
+    quoteCode(session, { rel: `${f.path} (${t("diff.changes")})`, from: p.from, to: p.to, text: p.text, func: "", ft: "diff" });
+  };
+  const threadFile = (f: Side) => setThread({ kind: "new", quote: `${f.path} (${t("diff.changes")} · ${t("diff.vsTurn")})\n\`\`\`diff\n${patchOf(f).text}\n\`\`\`` });
   // Picked lines as a thread's quote: where they are, which side and against what, and the code.
   const startThread = (path: string, p: NonNullable<Picked>) => {
     const against = base === "turn" ? t("diff.vsTurn") : base === "git" ? "HEAD" : (gitSide?.name ?? t("diff.vsBranch")) + (gitSide?.at ? ` @ ${gitSide.at}` : "");
@@ -462,7 +472,7 @@ export function DiffView() {
                 const c = countLines(f);
                 return (
                   <li key={f.path} className={f.path === cur?.path ? "on" : ""}>
-                    <button className="diff-file loc-tag" data-path={f.path} data-line={firstChange(f)} onClick={() => pick(f.path)} title={f.path}>
+                    <button className="diff-file" onClick={() => pick(f.path)} onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), setFileMenu({ x: e.clientX, y: e.clientY, file: f }))} title={f.path}>
                       <span className="diff-fname">
                         <b>{f.path.split("/").pop()}</b>
                         <span className="dim">{f.path.split("/").slice(0, -1).join("/") || "."}</span>
@@ -518,6 +528,18 @@ export function DiffView() {
               {!files ? <p className="dim diff-wait">{t("common.loading")}</p> : cur ? shown ? <Merge key={`${cur.path}/${unified}/${base}/${fold}`} side={shown} unified={unified} fold={fold} onPick={setPicked} nav={nav} onMenu={(x, y) => setMenu({ x, y })} onAt={(i, n) => setAt({ i, n })} /> : <p className="dim diff-wait">{t("common.loading")}</p> : null}
             </div>
           </section>
+          {fileMenu && (
+            <CodeMenu at={fileMenu} onClose={() => setFileMenu(null)}>
+              <button onClick={() => (setFileMenu(null), quoteFile(fileMenu.file))} title={t("diff.quoteHint")}>
+                {t("diff.quoteFile")}
+              </button>
+              {msg && <button onClick={() => (setFileMenu(null), threadFile(fileMenu.file))}>{t("diff.thread")}</button>}
+              <div className="menu-sep" />
+              <button onClick={() => (send({ t: "editor_open", panel: o.panel, path: fileMenu.file.path, line: firstChange(fileMenu.file), editor: "nvim" }), setFileMenu(null))}>{t("loc.nvim")}</button>
+              <button onClick={() => (send({ t: "editor_open", panel: o.panel, path: fileMenu.file.path, line: firstChange(fileMenu.file), editor: "vscode" }), setFileMenu(null))}>{t("loc.vscode")}</button>
+              <button onClick={() => (void copyText(fileMenu.file.path), setFileMenu(null))}>{t("diff.copyPath")}</button>
+            </CodeMenu>
+          )}
           {menu && cur && (
             <CodeMenu at={menu} onClose={() => setMenu(null)}>
               <button disabled={!picked} onClick={() => (setMenu(null), picked && quote(cur.path, picked))} title={t("diff.quoteHint")}>
@@ -567,6 +589,23 @@ function countLines(s: Side) {
 }
 
 /** The first line that differs, to open the file at. */
+/** A file's changes as a patch (`@@ -a,n +b,m @@`, the lines taken out and put in), to quote or
+ *  discuss the whole of them; and the after side's first and last changed line. */
+function patchOf(s: Side) {
+  const a = Text.of(s.before.split("\n")), b = Text.of(s.after.split("\n"));
+  const out: string[] = [];
+  let first = 0, last = 0;
+  for (const c of Chunk.build(a, b)) {
+    const la = a.lineAt(c.fromA).number, lb = b.lineAt(c.fromB).number;
+    const old = c.fromA < c.toA ? a.sliceString(c.fromA, c.endA).split("\n") : [];
+    const now = c.fromB < c.toB ? b.sliceString(c.fromB, c.endB).split("\n") : [];
+    out.push(`@@ -${la},${old.length} +${lb},${now.length} @@`, ...old.map((l) => `-${l}`), ...now.map((l) => `+${l}`));
+    first ||= lb;
+    last = lb + Math.max(now.length, 1) - 1;
+  }
+  return { text: out.join("\n"), from: first || 1, to: last || 1 };
+}
+
 function firstChange(s: Side) {
   const a = s.before.split("\n");
   const b = s.after.split("\n");
