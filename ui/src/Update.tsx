@@ -14,7 +14,8 @@ export type UpdateState =
   | { s: "checking" }
   | { s: "latest" }
   | { s: "available"; version: string }
-  | { s: "installing"; version: string }
+  /** Downloading (`got` of `total` bytes, total when the server says), then `placing` it. */
+  | { s: "installing"; version: string; got?: number; total?: number | null; placing?: boolean }
   | { s: "failed"; version?: string };
 
 let state: UpdateState = { s: "idle" };
@@ -48,7 +49,16 @@ export function installUpdate() {
   if (state.s !== "available") return;
   const version = state.version;
   set({ s: "installing", version });
-  invoke("update_install").catch(() => set({ s: "failed", version }));
+  let stop: (() => void) | undefined;
+  import("@tauri-apps/api/event")
+    .then((e) =>
+      e.listen<{ got?: number; total?: number | null; installing?: boolean }>("update_progress", ({ payload: p }) => {
+        if (state.s !== "installing") return;
+        set(p.installing ? { ...state, placing: true } : { ...state, got: p.got, total: p.total });
+      }),
+    )
+    .then((un) => (stop = un), () => {});
+  invoke("update_install").catch(() => (stop?.(), set({ s: "failed", version })));
 }
 
 /** The running app's version, as built. */
@@ -91,7 +101,7 @@ export function UpdateSection() {
     u.s === "checking" ? t("update.checking")
     : u.s === "latest" ? t("update.latest")
     : u.s === "available" ? t("update.ready", { version: u.version })
-    : u.s === "installing" ? t("update.installingHint", { version: u.version })
+    : u.s === "installing" ? (u.placing ? t("update.placing", { version: u.version }) : t("update.installingHint", { version: u.version }))
     : u.s === "failed" ? t("update.failed")
     : t("update.hint");
   return (
@@ -99,6 +109,7 @@ export function UpdateSection() {
       <div>
         <b>{t("update.title")}</b>
         <p className="dim">{line}</p>
+        {u.s === "installing" && <UpdateProgress u={u} />}
       </div>
       {u.s === "available" || u.s === "installing" ? (
         <button className="primary" disabled={u.s === "installing"} onClick={installUpdate}>
@@ -109,6 +120,22 @@ export function UpdateSection() {
           {t("update.check")}
         </button>
       )}
+    </div>
+  );
+}
+
+const mb = (n: number) => (n / 1048576).toFixed(1);
+/** The download's bar: how much of it is here (striped while its size isn't known), then full while it is put in place. */
+function UpdateProgress({ u }: { u: Extract<UpdateState, { s: "installing" }> }) {
+  const pct = u.placing ? 100 : u.total ? Math.min(100, Math.round(((u.got ?? 0) / u.total) * 100)) : null;
+  return (
+    <div className="update-prog">
+      <div className={`update-track${pct === null ? " unknown" : ""}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
+        <span style={{ width: `${pct ?? 100}%` }} />
+      </div>
+      <span className="dim update-num">
+        {u.placing ? t("update.placingShort") : u.total ? `${pct}% · ${mb(u.got ?? 0)} / ${mb(u.total)} MB` : `${mb(u.got ?? 0)} MB`}
+      </span>
     </div>
   );
 }

@@ -3181,3 +3181,13 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .td-debates { overflow: auto; padding: 4px 10px; }
 .td-debates .debate-card { margin: 8px 0; }
 .debate-stop.sure { background: var(--err); border-color: var(--err); color: #fff; }
+.update-prog { display: flex; align-items: center; gap: 8px; margin-top: 6px; min-width: 0; }
+.update-track { flex: 1; min-width: 80px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.update-track span { display: block; height: 100%; background: var(--or); transition: width .2s; }
+.update-track.unknown span { background: repeating-linear-gradient(-45deg, var(--or) 0 8px, transparent 8px 16px); animation: update-stripe 1s linear infinite; background-size: 22.6px 100%; }
+@keyframes update-stripe { to { background-position: 22.6px 0; } }
+.update-num { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.wf-kbd { margin-left: 4px; font-size: 10.5px; opacity: .75; font-family: inherit; }
+.debate-result { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.debate-result .md { font-size: 13px; }
+.debate-doc { align-self: flex-start; }

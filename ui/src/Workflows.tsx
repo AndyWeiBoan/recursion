@@ -2,7 +2,7 @@
 // publishes an agent's draft (in its card on the 任務 page, or over a chat).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { onMessage, send, useWorkspace } from "./client";
+import { isMac, onMessage, send, useWorkspace } from "./client";
 import { ask } from "./ask";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
@@ -168,7 +168,7 @@ function DebateDialog({ a, close }: { a: Debating; close: () => void }) {
         <h3>{tr("debate.runTitle", { name: w?.name ?? tr("wf.kind.debate") })}</h3>
         <label>
           <span>{tr("debate.topic")}</span>
-          <textarea className="in" rows={2} autoFocus value={topic} placeholder={tr("debate.topicPh")} onChange={(e) => setTopic(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && (e.preventDefault(), go())} />
+          <textarea className="in" rows={2} autoFocus value={topic} placeholder={tr("debate.topicPh")} onChange={(e) => setTopic(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && (e.preventDefault(), go())} />
         </label>
         <label>
           <span>{tr("debate.moderator")}</span>
@@ -195,7 +195,7 @@ function DebateDialog({ a, close }: { a: Debating; close: () => void }) {
         <footer>
           <button onClick={close}>{tr("common.cancel")}</button>
           <button className="primary" onClick={go}>
-            <Icon name="play" size={12} /> {tr("debate.start")}
+            <Icon name="play" size={12} /> {tr("debate.start")} <kbd className="wf-kbd">{isMac ? "⌘" : "Ctrl"}↵</kbd>
           </button>
         </footer>
       </div>

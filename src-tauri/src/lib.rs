@@ -316,7 +316,28 @@ async fn update_check(app: tauri::AppHandle, pending: tauri::State<'_, PendingUp
 #[tauri::command]
 async fn update_install(app: tauri::AppHandle, pending: tauri::State<'_, PendingUpdate>) -> Result<(), String> {
     let update = pending.0.lock().unwrap().take().ok_or("no update")?;
-    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    // How far the download is, for the progress bar: bytes so far and in all (when the server says),
+    // at most every 100 ms; then that it is being put in place.
+    use tauri::Emitter;
+    let mut got: u64 = 0;
+    let mut last = Instant::now() - Duration::from_secs(1);
+    let a = app.clone();
+    let b = app.clone();
+    update
+        .download_and_install(
+            move |chunk, total| {
+                got += chunk as u64;
+                if last.elapsed() >= Duration::from_millis(100) || total.is_some_and(|t| got >= t) {
+                    last = Instant::now();
+                    let _ = a.emit("update_progress", serde_json::json!({ "got": got, "total": total }));
+                }
+            },
+            move || {
+                let _ = b.emit("update_progress", serde_json::json!({ "installing": true }));
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
     app.restart();
 }
 

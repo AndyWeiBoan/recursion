@@ -334,18 +334,24 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
   // A debate is one card in the chat (where it started), its progress and speeches inside; only
   // its result (its last step's words) is the chat's.
   const debates = useMemo(() => new Map((ws?.todo_lists ?? []).filter((p) => p.from?.debate).map((p) => [p.id, p])), [ws?.todo_lists]);
-  const chat = useMemo(() => {
-    const carded = new Set<string>();
+  // The card stands where its debate last moved (its latest ⚙ line), so it follows the chat down;
+  // what its record step said and made (the result, the record) is shown in it.
+  const { chat, results } = useMemo(() => {
+    const latest = new Map<string, string>();
+    const results = new Map<string, Msg[]>();
     const debatePolls = new Set((ws?.polls ?? []).filter((p) => p.task && debates.has(p.task.plan)).map((p) => p.id));
-    return (ws?.messages ?? []).filter((m) => {
-      if (m.run) {
-        const p = debates.get(m.run.plan);
-        return !!p && m.kind === "text" && p.items[p.items.length - 1]?.id === m.run.task;
-      }
-      if (m.kind === "run" && debates.has(m.plan)) return !carded.has(m.plan) && !!carded.add(m.plan);
+    for (const m of ws?.messages ?? []) {
+      if (m.kind === "run" && debates.has(m.plan)) latest.set(m.plan, m.id);
+      const p = m.run && debates.get(m.run.plan);
+      if (p && m.run!.task === p.items[p.items.length - 1]?.id && (m.kind === "text" || m.kind === "doc")) results.set(p.id, [...(results.get(p.id) ?? []), m]);
+    }
+    const chat = (ws?.messages ?? []).filter((m) => {
+      if (m.run) return !debates.has(m.run.plan);
+      if (m.kind === "run" && debates.has(m.plan)) return latest.get(m.plan) === m.id;
       if ((m.kind === "poll" || m.kind === "poll_closed") && debatePolls.has(m.poll)) return false;
       return true;
     });
+    return { chat, results };
   }, [ws?.messages, ws?.polls, debates]);
 
   if (!ws) return <div className="ws"><div className="ws-log" /></div>;
@@ -360,7 +366,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
           </div>
         ) : (
           <div className="ws-main">
-            <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} />
+            <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} />
           </div>
         )}
         <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
@@ -1015,7 +1021,7 @@ const SHOWN = 60;
 // Memoized: a change elsewhere in the chat (Materials, a todo list) doesn't redraw the whole log.
 /** A debate, as one card: where it is, who is speaking or what it waits for, each speech a click
  *  away, and 終止. Its speeches are its steps' results (each speaker's task_done). */
-export function DebateCard({ panel, plan, byId, aliases }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string> }) {
+export function DebateCard({ panel, plan, byId, aliases, result }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string>; result?: Msg[] }) {
   const [open, setOpen] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   const d = plan.from!.debate!;
@@ -1088,6 +1094,25 @@ export function DebateCard({ panel, plan, byId, aliases }: { panel: string; plan
           );
         })}
       </div>
+      {!!result?.length && (
+        <div className="debate-result">
+          {result.map((r) =>
+            r.kind === "doc" ? (
+              <button key={r.id} className="m-doc debate-doc" onClick={() => previewInDrawer(panel, { doc: r.doc })} title={tr("doc.previewHere")}>
+                <span className="m-doc-ic" aria-hidden="true">
+                  <Icon name="doc" size={15} />
+                </span>
+                <span className="m-doc-text">
+                  <b>{r.title}</b>
+                  <span>{tr("kind.doc")} · {tr("doc.clickToOpen")}</span>
+                </span>
+              </button>
+            ) : r.kind === "text" ? (
+              <div key={r.id} className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(r.text, aliases, false, true) }} />
+            ) : null,
+          )}
+        </div>
+      )}
       {d.temp && running && <div className="dim debate-foot">{tr("debate.tempNote", { who: "@" + (byId.get(d.moderator)?.alias ?? "agent") })}</div>}
     </div>
   );
@@ -1103,9 +1128,11 @@ const Transcript = memo(function Transcript({
   waiting,
   recaps,
   debates,
+  results,
 }: {
   panel: string;
   debates: Map<string, Plan>;
+  results: Map<string, Msg[]>;
   messages: Msg[];
   byId: Map<string, Member>;
   threadCounts: Map<string, number>;
@@ -1305,8 +1332,7 @@ const Transcript = memo(function Transcript({
   }, [pick, panel]);
 
   const view = (m: Msg, i: number) => {
-    if (m.kind === "run" && debates.has(m.plan)) return <DebateCard key={m.id} panel={panel} plan={debates.get(m.plan)!} byId={byId} aliases={aliases} />;
-    if (m.run && debates.has(m.run.plan)) return <MessageView key={m.id} panel={panel} m={m} who={byId.get(m.from)} byId={byId} first aliases={aliases} threads={threadCounts.get(m.id) ?? 0} />;
+    if (m.kind === "run" && debates.has(m.plan)) return <DebateCard key={m.plan} panel={panel} plan={debates.get(m.plan)!} byId={byId} aliases={aliases} result={results.get(m.plan)} />;
     const turn = turns.get(m.id);
     if (turn) {
       const texts = turn.filter((x) => x.kind === "text");

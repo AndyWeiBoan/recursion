@@ -923,6 +923,10 @@ impl Hub {
                 None => msg.run = self.rt(panel, |r| r.turn_run.get(&msg.from).cloned()),
             }
         }
+        // A debate's record (its document) and what its turn changed go in its card, not the chat.
+        if speaking && msg.run.is_none() && matches!(msg.body, Body::Doc { .. } | Body::Changes { .. }) {
+            msg.run = self.rt(panel, |r| r.turn_run.get(&msg.from).cloned());
+        }
         if speaking {
             msg.turn = self.rt(panel, |r| !r.turn_first.contains_key(&msg.from));
             if msg.turn {

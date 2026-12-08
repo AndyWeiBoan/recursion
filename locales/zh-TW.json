@@ -2393,5 +2393,7 @@
   "debate.earlier": "前面 {n} 步",
   "debate.tempNote": "{who} 是這場的臨時主持人，結束後會離開群聊。",
   "debate.empty": "這個群聊還沒有辯論。在輸入框打 /辯論 題目 就能開一場。",
-  "debate.stopSure": "確定終止？"
+  "debate.stopSure": "確定終止？",
+  "update.placing": "{version} 下載好了，正在安裝，完成後會自動重新開啟",
+  "update.placingShort": "安裝中…"
 }
