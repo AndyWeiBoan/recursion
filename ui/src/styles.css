@@ -3178,3 +3178,5 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .debate-body { margin: 2px 0 6px 22px; padding: 6px 10px; border-left: 2px solid var(--line); }
 .debate-more { all: unset; cursor: pointer; color: var(--dim); font-size: 12px; padding: 2px 4px; }
 .debate-foot { margin-top: 6px; font-size: 12px; }
+.td-debates { overflow: auto; padding: 4px 10px; }
+.td-debates .debate-card { margin: 8px 0; }

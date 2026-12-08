@@ -1016,7 +1016,7 @@ const SHOWN = 60;
 // Memoized: a change elsewhere in the chat (Materials, a todo list) doesn't redraw the whole log.
 /** A debate, as one card: where it is, who is speaking or what it waits for, each speech a click
  *  away, and 終止. Its speeches are its steps' results (each speaker's task_done). */
-function DebateCard({ panel, plan, byId, aliases }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string> }) {
+export function DebateCard({ panel, plan, byId, aliases }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string> }) {
   const [open, setOpen] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   const d = plan.from!.debate!;

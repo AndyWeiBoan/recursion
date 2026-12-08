@@ -2391,5 +2391,6 @@
   "debate.stop": "終止",
   "debate.stopAsk": "終止這場辯論？還沒輪到的發言和投票都會略過，正在發言的 agent 會被停下。",
   "debate.earlier": "前面 {n} 步",
-  "debate.tempNote": "{who} 是這場的臨時主持人，結束後會離開群聊。"
+  "debate.tempNote": "{who} 是這場的臨時主持人，結束後會離開群聊。",
+  "debate.empty": "這個群聊還沒有辯論。在輸入框打 /辯論 題目 就能開一場。"
 }

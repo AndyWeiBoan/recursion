@@ -9,7 +9,7 @@ import { send, useSelect, useSnapshot } from "./client";
 import { copyText } from "./clipboard";
 import { overlay } from "./browsers";
 import { closeThreads, drawerOpen, openThreads, setThreadSearch, setThreadView, toggleZoom, unzoom, useZoomed, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
-import { Avatar, renderMarkdown } from "./WorkspaceView";
+import { Avatar, colorFor, DebateCard, renderMarkdown } from "./WorkspaceView";
 import { PollRow, PollView } from "./Polls";
 import { ImageThumb, isImagePath } from "./Files";
 import { TodoPane } from "./Todos";
@@ -136,7 +136,8 @@ const KINDS: { id: ArtifactFilter; label: string }[] = [
   { id: "all", get label() { return tr("outputs.all"); } },
   { id: "thread", get label() { return tr("outputs.threads"); } },
   { id: "doc", get label() { return tr("outputs.docs"); } },
-  { id: "diagram", get label() { return tr("outputs.diagrams"); } },
+  // Diagrams are among the Docs; a chat's debates have this place.
+  { id: "debate", get label() { return tr("wf.kind.debate"); } },
   // The chat's todo list took the place of pages the agents opened (nearly always empty).
   { id: "todo", get label() { return tr("todo.title"); } },
   { id: "poll", get label() { return tr("outputs.polls"); } },
@@ -233,8 +234,10 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
   const filter = anchor ? "thread" : ui.filter === "image" ? "doc" : ui.filter;
   const [docsOf, setDocsOf] = useState<DocsOf>("all");
   // In the Docs tab, whether this kind is shown (its chip, or all of them).
-  const inDocs = (k: string) => filter === "doc" && (k === "image" ? docsOf !== "file" : (k === "doc" || k === "file") && docsOf !== "image");
-  const docs = artifacts.filter((a) => a.kind === "doc");
+  const inDocs = (k: string) => filter === "doc" && (k === "image" ? docsOf !== "file" : (k === "doc" || k === "diagram" || k === "file") && docsOf !== "image");
+  const docs = artifacts.filter((a) => a.kind === "doc" || a.kind === "diagram");
+  const debates = (ws.todo_lists ?? []).filter((l) => l.from?.debate);
+  const aliases = useMemo(() => Object.fromEntries([...byId.values()].map((m) => [m.alias.toLowerCase(), colorFor(m.id)])), [byId]);
   const files = artifacts.filter((a) => a.kind === "file");
   const nFiles = files.length + attached.length;
   const count = (k: ArtifactFilter) =>
@@ -248,6 +251,8 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
             ? images.length
             : k === "todo"
               ? (ws.todo_lists ?? []).length
+              : k === "debate"
+                ? debates.length
               : k === "recap"
                 ? (ws.recaps ?? []).length
               : k === "doc"
@@ -259,7 +264,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
       for (const t of threads) if ((!ui.msg || t.msg === ui.msg) && matches(t, ui.query, byId.get(t.agent)?.alias ?? "")) items.push({ kind: "thread", at: t.updated, t });
     if (!anchor)
       for (const a of artifacts)
-        if ((filter === "all" || (filter === "doc" ? inDocs(a.kind) : filter === a.kind)) && artifactMatches(a, ui.query, byId.get(a.by)?.alias ?? "")) items.push({ kind: a.kind, at: a.updated, a });
+        if ((filter === "all" || inDocs(a.kind)) && artifactMatches(a, ui.query, byId.get(a.by)?.alias ?? "")) items.push({ kind: a.kind, at: a.updated, a });
     if (!anchor && (filter === "all" || filter === "poll"))
       for (const p of polls) if (pollMatches(p, ui.query)) items.push({ kind: "poll", at: p.closed ?? p.created, p });
     if (!anchor && (filter === "all" || inDocs("image")))
@@ -352,7 +357,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
     all: tr("outputs.emptyAll"),
     thread: tr("outputs.emptyThreads"),
     doc: docsOf === "image" ? tr("outputs.emptyImages") : tr("outputs.emptyFiles"),
-    diagram: tr("outputs.emptyDiagrams"),
+    debate: tr("debate.empty"),
     todo: tr("todo.empty"),
     poll: tr("outputs.emptyPolls"),
     image: tr("outputs.emptyImages"),
@@ -378,6 +383,17 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
           </div>
           <KnowledgePane panel={panel} ws={ws} query={ui.query} byId={byId} />
         </>
+      ) : filter === "debate" ? (
+        <div className="td-debates">
+          {debates.length ? (
+            [...debates]
+              .sort((a, b) => b.created - a.created)
+              .filter((l) => !ui.query || l.from!.debate!.topic.toLowerCase().includes(ui.query.toLowerCase()))
+              .map((l) => <DebateCard key={l.id} panel={panel} plan={l} byId={byId} aliases={aliases} />)
+          ) : (
+            <div className="td-empty">{tr("debate.empty")}</div>
+          )}
+        </div>
       ) : filter === "todo" ? (
         <>
           <div className="td-search">
