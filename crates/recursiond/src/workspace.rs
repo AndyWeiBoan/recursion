@@ -528,6 +528,10 @@ pub struct Workspace {
     /// Turns a rewind took out of the chat, kept for the usage they cost.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spent: Vec<Spent>,
+    /// Claude CLI conversation id → the `total_cost_usd` it last reported. That total is the whole
+    /// conversation's, a resumed one's too: a turn costs what it adds to it.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub cli_costs: std::collections::HashMap<String, f64>,
 }
 
 /// One turn of an agent.

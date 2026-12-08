@@ -1502,13 +1502,23 @@ impl Hub {
         self.emit(self.round_state(panel));
     }
 
+    /// A muted member still answers what is asked of it by name since it last read: a run waking
+    /// it for a task, or a poll it is a voter in (open still).
+    fn called_while_muted(ws: &crate::workspace::Workspace, m: &Member) -> bool {
+        ws.messages.iter().rev().take_while(|x| x.seq > m.seen).any(|x| match &x.body {
+            Body::Run { woke: Some(w), .. } => *w == m.id,
+            Body::Poll { poll } => ws.polls.iter().any(|p| p.id == *poll && p.status == crate::workspace::PollStatus::Open && p.voters.contains(&m.id)),
+            _ => false,
+        })
+    }
+
     /// The agents messages go to: the muted ones aside (no one waits for them), but for one a
     /// run woke for a task.
     fn speakers(&self, panel: &str) -> Vec<String> {
         self.with_ws(panel, |ws| {
             ws.members
                 .iter()
-                .filter(|m| !m.muted || ws.messages.iter().rev().take_while(|x| x.seq > m.seen).any(|x| matches!(&x.body, Body::Run { woke: Some(w), .. } if *w == m.id)))
+                .filter(|m| !m.muted || Self::called_while_muted(ws, m))
                 .map(|m| m.id.clone())
                 .collect()
         })
@@ -1691,8 +1701,8 @@ impl Hub {
             return;
         }
         // Muted: it sits out (and reads what it missed once it may speak again), unless a run woke
-        // it for a task, which it does out of the chat's sight.
-        if m.muted && !self.with_ws(panel, |ws| ws.messages.iter().rev().take_while(|x| x.seq > m.seen).any(|x| matches!(&x.body, Body::Run { woke: Some(w), .. } if *w == m.id))) {
+        // it for a task, which it does out of the chat's sight, or a poll asks for its vote.
+        if m.muted && !self.with_ws(panel, |ws| Self::called_while_muted(ws, &m)) {
             spawn_member_done(self.clone(), panel.to_string(), member.to_string(), cwd.to_string());
             return;
         }
@@ -2506,7 +2516,6 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
         let child = Arc::new(tokio::sync::Mutex::new(child));
         self.procs.lock().unwrap().insert((panel.to_string(), m.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, acp: None, mcp: enabled, spec: spec(m), skills, ro });
 
-        let base_cost = m.cost_usd;
         let (hub, panel_s, member_s, cwd_s) = (self.clone(), panel.to_string(), m.id.clone(), dir.clone());
         let cwd_done = dir.clone();
         let err_buf = Arc::new(Mutex::new(String::new()));
@@ -2524,7 +2533,7 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
             });
         }
         tokio::spawn(async move {
-            let mut reader = ClaudeReader::new(hub.clone(), panel_s.clone(), member_s.clone(), generation, cwd_s, base_cost);
+            let mut reader = ClaudeReader::new(hub.clone(), panel_s.clone(), member_s.clone(), generation, cwd_s);
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Ok(v) = serde_json::from_str::<Value>(&line) {
@@ -2573,8 +2582,7 @@ struct ClaudeReader {
     /// Its process's: once that process is gone, what it still says changes nothing.
     generation: u64,
     cwd: String,
-    base_cost: f64,
-    /// `total_cost_usd` is cumulative for the process; this is its value at the last turn end.
+    /// The last `total_cost_usd` it reported (when its conversation id isn't known yet).
     last_cost: f64,
     /// content block index → our message id, for the message currently streaming
     blocks: HashMap<u64, String>,
@@ -2596,8 +2604,8 @@ struct ClaudeReader {
 }
 
 impl ClaudeReader {
-    fn new(hub: Arc<Hub>, panel: String, member: String, generation: u64, cwd: String, base_cost: f64) -> Self {
-        Self { hub, panel, member, generation, cwd, base_cost, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), sub_root: HashMap::new(), calls: HashMap::new(), tool_json: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
+    fn new(hub: Arc<Hub>, panel: String, member: String, generation: u64, cwd: String) -> Self {
+        Self { hub, panel, member, generation, cwd, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), sub_root: HashMap::new(), calls: HashMap::new(), tool_json: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
     }
 
     fn new_msg(&mut self, body: Body, streaming: bool) -> String {
@@ -2905,12 +2913,22 @@ impl ClaudeReader {
                 }
             }
             "result" => {
-                let cost = v["total_cost_usd"].as_f64();
-                let base = self.base_cost;
+                // What this turn added to its conversation's total (which a resumed conversation
+                // carries over: the first turn after a restart isn't the whole history's cost).
+                let total = v["total_cost_usd"].as_f64();
+                let sid = v["session_id"].as_str().map(str::to_string).or_else(|| hub.with_ws(&panel, |ws| ws.members.iter().find(|m| m.id == member).and_then(|m| m.cli_session_id.clone())));
+                let cost = total.map(|c| {
+                    let before = sid.as_ref().and_then(|s| hub.with_ws(&panel, |ws| ws.cli_costs.get(s).copied())).unwrap_or(self.last_cost);
+                    if let Some(s) = &sid {
+                        hub.with_ws(&panel, |ws| ws.cli_costs.insert(s.clone(), c));
+                    }
+                    self.last_cost = c;
+                    if c >= before { c - before } else { c }
+                });
                 hub.update_member(&panel, &member, |m| {
                     m.status = MemberStatus::Idle;
                     if let Some(c) = cost {
-                        m.cost_usd = base + c;
+                        m.cost_usd += c;
                     }
                 });
                 // modelUsage lists every model the turn used (subagents too); the main one did the most reading.
@@ -2928,12 +2946,9 @@ impl ClaudeReader {
                     input: n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"),
                     cached: n("cache_read_input_tokens"),
                     output: n("output_tokens"),
-                    cost_usd: cost.map(|c| (c - self.last_cost).max(0.0)),
+                    cost_usd: cost,
                     ..Default::default()
                 };
-                if let Some(c) = cost {
-                    self.last_cost = c;
-                }
                 if hub.is_compacting(&panel, &member) {
                     self.blocks.clear();
                     self.turn_text.clear();
@@ -3103,6 +3118,25 @@ mod mute_tests {
         // Everyone again.
         hub.mute(&panel, None, false, "/tmp".into()).await.unwrap();
         assert!(hub.with_ws(&panel, |ws| ws.members.iter().all(|m| !m.muted)));
+    }
+    #[tokio::test]
+    async fn a_muted_voter_is_still_asked_for_its_vote_while_the_poll_is_open() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        for (id, alias) in [("a", "claude"), ("b", "codex")] {
+            let m: Member = serde_json::from_value(json!({ "id": id, "alias": alias, "kind": "claude", "muted": id == "a" })).unwrap();
+            hub.with_ws(&panel, |ws| ws.members.push(m));
+        }
+        assert_eq!(hub.speakers(&panel), vec!["b".to_string()]);
+        let poll: crate::workspace::Poll = serde_json::from_value(json!({ "id": "p1", "num": 1, "question": "q", "options": ["x", "y"], "voters": ["a", "b"], "votes": [], "status": "open", "created": 0 })).unwrap();
+        hub.with_ws(&panel, |ws| ws.polls.push(poll));
+        let mut m = msg("you", Body::Poll { poll: "p1".into() }, false);
+        m.seq = 0;
+        hub.push_msg(&panel, m);
+        assert_eq!(hub.speakers(&panel), vec!["a".to_string(), "b".to_string()]);
+        // Closed: nothing is asked of it any more.
+        hub.with_ws(&panel, |ws| ws.polls[0].status = crate::workspace::PollStatus::Closed);
+        assert_eq!(hub.speakers(&panel), vec!["b".to_string()]);
     }
 }
 
@@ -3335,7 +3369,7 @@ mod subagent_fold {
         let panel = crate::model::new_id();
         let member: Member = serde_json::from_value(json!({"id":"c","alias":"c","kind":"claude"})).unwrap();
         hub.with_ws(&panel, |ws| ws.members.push(member));
-        let mut r = ClaudeReader::new(hub.clone(), panel.clone(), "c".into(), 1, "/tmp".into(), 0.0);
+        let mut r = ClaudeReader::new(hub.clone(), panel.clone(), "c".into(), 1, "/tmp".into());
         r.handle(json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"agent1","name":"Agent","input":{"description":"review","prompt":"go"}}]}}));
         // Its partial output, then its tool call, a nested Agent and that one's call, then its report.
         r.handle(json!({"type":"stream_event","parent_tool_use_id":"agent1","event":{"type":"message_start"}}));
@@ -3351,5 +3385,24 @@ mod subagent_fold {
         assert_eq!(card["sub"]["tools"], 3, "{card}");
         assert_eq!(card["sub"]["report"], "STATUS: DONE\nUNIT: T14");
         assert_eq!(msgs.iter().filter(|m| m["kind"] == "tool").count(), 1, "its tool calls are counted, not listed");
+    }
+    // The CLI's total_cost_usd is its conversation's, a resumed one's too: the first turn of a
+    // restarted process was charged the whole history ($106 for a short turn).
+    #[tokio::test]
+    async fn a_resumed_conversation_is_charged_only_what_each_turn_adds() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"c","alias":"c","kind":"claude"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        let turn = |r: &mut ClaudeReader, total: f64| r.handle(json!({"type":"result","session_id":"s1","total_cost_usd":total,"usage":{}}));
+        let cost = || hub.with_ws(&panel, |ws| ws.members[0].cost_usd);
+        let mut r = ClaudeReader::new(hub.clone(), panel.clone(), "c".into(), 1, "/tmp".into());
+        turn(&mut r, 2.0);
+        turn(&mut r, 3.5);
+        assert!((cost() - 3.5).abs() < 1e-9);
+        // The process restarts and resumes s1: its first total carries the 3.5 already counted.
+        let mut r = ClaudeReader::new(hub.clone(), panel.clone(), "c".into(), 2, "/tmp".into());
+        turn(&mut r, 4.0);
+        assert!((cost() - 4.0).abs() < 1e-9, "charged {} not 4.0", cost());
     }
 }
