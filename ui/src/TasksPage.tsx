@@ -817,15 +817,21 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
  *  usage may be. The human's to set; saved on Save, for every plan of every chat. */
 function LimitsMenu({ limits }: { limits: AutoLimits }) {
   const [open, setOpen] = useState(false);
-  const [v, setV] = useState(limits);
-  useEffect(() => setV(limits), [limits, open]);
+  // As typed (a number is clamped on leaving the field and on save, not at each key: "100" starts as "1").
+  const asText = (l: AutoLimits) => Object.fromEntries(Object.entries(l).map(([k, n]) => [k, String(n)])) as Record<keyof AutoLimits, string>;
+  const [text, setText] = useState(() => asText(limits));
+  // Taken afresh when it opens, or when what is saved changes (not each time the chat redraws).
+  const saved = JSON.stringify(limits);
+  useEffect(() => setText(asText(limits)), [saved, open]);
   const rows: { k: keyof AutoLimits; unit: string; min: number; max: number }[] = [
     { k: "five_hour", unit: "%", min: 10, max: 100 },
     { k: "week", unit: "%", min: 10, max: 100 },
     { k: "context", unit: "%", min: 10, max: 100 },
     { k: "stale_min", unit: tr("tk.lim.min"), min: 1, max: 240 },
   ];
-  const changed = JSON.stringify(v) !== JSON.stringify(limits);
+  const clamp = (r: (typeof rows)[number]) => Math.max(r.min, Math.min(r.max, Math.round(Number(text[r.k])) || r.min));
+  const v = Object.fromEntries(rows.map((r) => [r.k, clamp(r)])) as AutoLimits;
+  const changed = rows.some((r) => v[r.k] !== limits[r.k]);
   return (
     <span className="tk-menuwrap">
       <button className="icon-btn" onClick={() => setOpen((o) => !o)} title={tr("tk.lim.title")} aria-label={tr("tk.lim.title")} aria-expanded={open}>
@@ -840,13 +846,13 @@ function LimitsMenu({ limits }: { limits: AutoLimits }) {
               <label key={r.k} className="tk-lim-row">
                 <span>{tr(`tk.lim.${r.k}`)}</span>
                 <span className="tk-lim-in">
-                  <input type="number" min={r.min} max={r.max} value={v[r.k]} onChange={(e) => setV({ ...v, [r.k]: Math.max(r.min, Math.min(r.max, Number(e.target.value) || r.min)) })} />
+                  <input type="number" min={r.min} max={r.max} value={text[r.k]} onChange={(e) => setText({ ...text, [r.k]: e.target.value })} onBlur={() => setText({ ...text, [r.k]: String(clamp(r)) })} />
                   {r.unit}
                 </span>
               </label>
             ))}
             <div className="tk-lim-foot">
-              <button className="tk-btn" onClick={() => setV({ five_hour: 70, week: 95, context: 80, stale_min: 15 })}>{tr("tk.lim.reset")}</button>
+              <button className="tk-btn" onClick={() => setText(asText({ five_hour: 70, week: 95, context: 80, stale_min: 15 }))}>{tr("tk.lim.reset")}</button>
               <span className="tk-sp" />
               <button className="tk-btn pri" disabled={!changed} onClick={() => (send({ t: "auto_limits", limits: v }), setOpen(false))}>{tr("scope.save")}</button>
             </div>
