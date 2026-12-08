@@ -1162,7 +1162,8 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
         <div className="debate-result">
           {result.map((r) =>
             r.kind === "doc" ? (
-              <button key={r.id} className="m-doc debate-doc" onClick={() => previewInDrawer(panel, { doc: r.doc })} title={tr("doc.previewHere")}>
+              // Each its message: a right-click gives a document's (or the text's) own menu.
+              <button key={r.id} className="m-doc debate-doc" data-msg={r.id} onClick={() => previewInDrawer(panel, { doc: r.doc })} title={tr("doc.previewHere")}>
                 <span className="m-doc-ic" aria-hidden="true">
                   <Icon name="doc" size={15} />
                 </span>
@@ -1172,7 +1173,7 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
                 </span>
               </button>
             ) : r.kind === "text" ? (
-              <div key={r.id} className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(r.text, aliases, false, true) }} />
+              <div key={r.id} className="md" data-msg={r.id} dangerouslySetInnerHTML={{ __html: renderMarkdown(r.text, aliases, false, true) }} />
             ) : null,
           )}
         </div>
