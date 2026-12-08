@@ -1025,7 +1025,8 @@ export function DebateCard({ panel, plan, byId, aliases }: { panel: string; plan
   const status = running ? (plan.auto?.paused ? tr("debate.st.paused") : tr("debate.st.running")) : plan.ended && !plan.ended.ok ? tr("debate.st.stopped") : tr("debate.st.done");
   const who = (t: Task) => {
     const id = t.worker ?? t.done_by ?? (typeof t.assign === "object" && "member" in t.assign ? t.assign.member : undefined);
-    return id ? "@" + (byId.get(id)?.alias ?? "agent") : "";
+    // A step Recursion runs itself (the vote) has nobody's name on it.
+    return id && byId.has(id) ? "@" + byId.get(id)!.alias : "";
   };
   const mark = (t: Task) => (t.skipped ? "–" : t.state === "done" ? "✓" : t.state === "failed" ? "✕" : t.state === "doing" || t.state === "waiting" ? "●" : "○");
   // Asked on the card itself (a click, then 確定終止 within a few seconds): a confirm box may be
