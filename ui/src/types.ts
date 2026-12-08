@@ -553,7 +553,7 @@ export type Branch = { when: Cond; to: Goto; max?: number };
 export type PlanKind = "todo" | "workflow";
 
 /** A debate's run: its topic, who speaks, who moderates, how many rounds. */
-export type DebateRun = { topic: string; debaters: string[]; moderator: string; rounds?: number };
+export type DebateRun = { topic: string; debaters: string[]; moderator: string; rounds?: number; temp?: boolean };
 
 /** A plan of a chat: its tasks, in order. */
 export interface Plan {
@@ -590,6 +590,8 @@ export interface Poll {
   msg: string;
   /** Taken off the 產出 list (the chat still shows it). */
   removed?: boolean;
+  /** A run's vote step it is for (a debate's). */
+  task?: { plan: string; task: string };
 }
 
 export type ThreadStatus = "replying" | "waiting" | "brought";

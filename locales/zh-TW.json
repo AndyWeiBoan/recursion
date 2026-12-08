@@ -2382,5 +2382,14 @@
   "debate.start": "開始辯論",
   "ask.debateHint": "輸入框的文字當題目、@ 到的人當辯手，輪流發言後投票",
   "debate.modAlias": "主持人",
-  "debate.modTemp": "臨時主持人（摘要模型，結束後離開）"
+  "debate.modTemp": "臨時主持人（摘要模型，結束後離開）",
+  "debate.cardTitle": "辯論：{topic}",
+  "debate.st.running": "進行中",
+  "debate.st.paused": "暫停",
+  "debate.st.stopped": "已終止",
+  "debate.st.done": "已結束",
+  "debate.stop": "終止",
+  "debate.stopAsk": "終止這場辯論？還沒輪到的發言和投票都會略過，正在發言的 agent 會被停下。",
+  "debate.earlier": "前面 {n} 步",
+  "debate.tempNote": "{who} 是這場的臨時主持人，結束後會離開群聊。"
 }

@@ -36,6 +36,7 @@ impl Hub {
             r.queue.clear();
             r.held.clear();
             r.turn_first.clear();
+            r.turn_run.clear();
             r.turn_start.clear();
             r.send_gen += 1;
         });

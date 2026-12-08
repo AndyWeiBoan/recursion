@@ -161,6 +161,9 @@ struct Runtime {
     roster_seen: HashMap<String, u64>,
     /// member → id of the first message of its turn in progress.
     turn_first: HashMap<String, String>,
+    /// The run task a member's turn is on: what it says after task_done, in the same turn, is
+    /// that task's too (its speech, said after it marked the task done).
+    turn_run: HashMap<String, crate::workspace::RunTag>,
     /// member → when its turn in progress was handed to it (ms), and the `seq` of the human
     /// message it had last been given then.
     turn_start: HashMap<String, (u64, Option<u64>)>,
@@ -554,7 +557,10 @@ impl Hub {
                 self.push_msg(panel, msg(member, Body::Changes { changes: id, changed: files }, false));
             }
         }
-        let (first, start) = self.rt(panel, |r| (r.turn_first.remove(member), r.turn_start.remove(member)));
+        let (first, start) = self.rt(panel, |r| {
+            r.turn_run.remove(member);
+            (r.turn_first.remove(member), r.turn_start.remove(member))
+        });
         // Nothing of its is still being written once its turn is over (a tool call cut short by a
         // stop never heard its end): left so, it would hold up a recap for good.
         let open: Vec<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| m.from == member && m.streaming).map(|m| m.id.clone()).collect());
@@ -905,6 +911,17 @@ impl Hub {
             msg.run = self.with_ws(panel, |ws| {
                 ws.todo_lists.iter().filter(|l| l.auto.is_some() && l.from.is_some()).find_map(|l| l.items.iter().find(|t| t.state == crate::workspace::TaskState::Doing && t.worker.as_deref() == Some(msg.from.as_str())).map(|t| crate::workspace::RunTag { plan: l.id.clone(), task: t.id.clone() }))
             });
+            // A debate's speech said after its task_done, in the same turn: still that task's.
+            match &msg.run {
+                Some(tag) => {
+                    let tag = tag.clone();
+                    let debate = self.with_ws(panel, |ws| ws.todo_lists.iter().any(|l| l.id == tag.plan && l.from.as_ref().is_some_and(|f| f.debate.is_some())));
+                    if debate {
+                        self.rt(panel, |r| r.turn_run.insert(msg.from.clone(), tag));
+                    }
+                }
+                None => msg.run = self.rt(panel, |r| r.turn_run.get(&msg.from).cloned()),
+            }
         }
         if speaking {
             msg.turn = self.rt(panel, |r| !r.turn_first.contains_key(&msg.from));
@@ -2290,7 +2307,10 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
         }
         text.push_str(&batch.join("\n\n"));
 
-        self.rt(panel, |r| r.turn_first.remove(&m.id));
+        self.rt(panel, |r| {
+            r.turn_first.remove(&m.id);
+            r.turn_run.remove(&m.id);
+        });
         // The session's MCP servers, or its model, effort or mode changed since it started: start
         // it again (its conversation resumes).
         let stale = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).is_some_and(|p| p.mcp != self.member_mcp(panel, &m.id) || p.spec != spec(m) || p.skills != self.member_skills(panel, &m.id) || p.ro != self.files_ro(panel, &m.id));

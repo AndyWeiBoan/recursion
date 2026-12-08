@@ -1,6 +1,7 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { openTasks } from "./TasksPage";
 import { startDebate } from "./Workflows";
+import { ask } from "./ask";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { AgentsPop, agentState, FloatMenu } from "./SessionTree";
@@ -31,7 +32,7 @@ import { ChangesCard, openDiff } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { RefChip, takeRefs } from "./refs";
-import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Round, type Thread, type TurnUsage } from "./types";
+import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage } from "./types";
 import { markSeen } from "./seen";
 
 // Code blocks get colours: the fence's language when it names one, otherwise a confident guess.
@@ -331,9 +332,22 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
   }, [ws?.threads]);
 
   // What agents said doing a run's step is that step's (its card shows it), not the chat's.
-  // A debate's speeches are the chat's, though: each folded to a line, its record open.
+  // A debate is one card in the chat (where it started), its progress and speeches inside; only
+  // its result (its last step's words) is the chat's.
   const debates = useMemo(() => new Map((ws?.todo_lists ?? []).filter((p) => p.from?.debate).map((p) => [p.id, p])), [ws?.todo_lists]);
-  const chat = useMemo(() => (ws?.messages ?? []).filter((m) => !m.run || (m.kind === "text" && debates.has(m.run.plan))), [ws?.messages, debates]);
+  const chat = useMemo(() => {
+    const carded = new Set<string>();
+    const debatePolls = new Set((ws?.polls ?? []).filter((p) => p.task && debates.has(p.task.plan)).map((p) => p.id));
+    return (ws?.messages ?? []).filter((m) => {
+      if (m.run) {
+        const p = debates.get(m.run.plan);
+        return !!p && m.kind === "text" && p.items[p.items.length - 1]?.id === m.run.task;
+      }
+      if (m.kind === "run" && debates.has(m.plan)) return !carded.has(m.plan) && !!carded.add(m.plan);
+      if ((m.kind === "poll" || m.kind === "poll_closed") && debatePolls.has(m.poll)) return false;
+      return true;
+    });
+  }, [ws?.messages, ws?.polls, debates]);
 
   if (!ws) return <div className="ws"><div className="ws-log" /></div>;
 
@@ -1000,19 +1014,71 @@ type CtxMenu = { x: number; y: number; msg: Msg; threadable: boolean; quote: str
 const SHOWN = 60;
 
 // Memoized: a change elsewhere in the chat (Materials, a todo list) doesn't redraw the whole log.
-/** A debater's (or its moderator's) say in a round: a line, opened with a click. */
-function DebateSpeech({ m, who, step, aliases }: { m: Extract<Msg, { kind: "text" }>; who?: Member; step: string; aliases: Record<string, string> }) {
-  const [open, setOpen] = useState(false);
-  const first = m.text.replace(/\s+/g, " ").trim();
+/** A debate, as one card: where it is, who is speaking or what it waits for, each speech a click
+ *  away, and 終止. Its speeches are its steps' results (each speaker's task_done). */
+function DebateCard({ panel, plan, byId, aliases }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string> }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+  const d = plan.from!.debate!;
+  const items = plan.items;
+  const done = items.filter((t) => t.state === "done" || t.state === "failed").length;
+  const running = !!plan.auto;
+  const status = running ? (plan.auto?.paused ? tr("debate.st.paused") : tr("debate.st.running")) : plan.ended && !plan.ended.ok ? tr("debate.st.stopped") : tr("debate.st.done");
+  const who = (t: Task) => {
+    const id = t.worker ?? t.done_by ?? (typeof t.assign === "object" && "member" in t.assign ? t.assign.member : undefined);
+    return id ? "@" + (byId.get(id)?.alias ?? "agent") : "";
+  };
+  const mark = (t: Task) => (t.skipped ? "–" : t.state === "done" ? "✓" : t.state === "failed" ? "✕" : t.state === "doing" || t.state === "waiting" ? "●" : "○");
+  const stop = () =>
+    void ask(tr("debate.stopAsk")).then((ok) => {
+      if (!ok) return;
+      const speaking = items.filter((t) => t.state === "doing" && t.worker && t.worker !== "you").map((t) => t.worker!);
+      send({ t: "plan_end", panel, list: plan.id });
+      for (const member of new Set(speaking)) send({ t: "ws_stop_agent", panel, member });
+    });
+  // While it runs, the steps done long ago fold behind a line; what is on now always shows.
+  const now = items.findIndex((t) => t.state !== "done" && t.state !== "failed");
+  const shown = all || !running || now < 0 ? items : items.filter((_, i) => i >= now - 2);
   return (
-    <div className={`m-debate${open ? " open" : ""}`}>
-      <button className="m-debate-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <Icon name="expand" size={11} />
-        <b>@{who?.alias ?? m.from}</b>
-        <span className="dim">{step}</span>
-        {!open && <span className="m-debate-peek">{first}</span>}
-      </button>
-      {open && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, false, true) }} />}
+    <div className="debate-card">
+      <div className="debate-head">
+        <Icon name="poll" size={14} />
+        <b>{tr("debate.cardTitle", { topic: d.topic })}</b>
+        <span className={`debate-st${running ? " on" : ""}`}>{status}</span>
+        <span className="debate-sp" />
+        <span className="dim">{done}/{items.length}</span>
+        {running && (
+          <button className="debate-stop" onClick={stop}>
+            {tr("debate.stop")}
+          </button>
+        )}
+      </div>
+      <div className="debate-bar"><span style={{ width: `${(done / Math.max(1, items.length)) * 100}%` }} /></div>
+      {running && plan.auto?.why && <div className="debate-why">{plan.auto.why.replace(/^⚙\s*/, "")}</div>}
+      {!running && plan.ended && !plan.ended.ok && <div className="debate-why">{plan.ended.why}</div>}
+      <div className="debate-steps">
+        {shown.length < items.length && (
+          <button className="debate-more" onClick={() => setAll(true)}>
+            {tr("debate.earlier", { n: items.length - shown.length })}
+          </button>
+        )}
+        {shown.map((t) => {
+          const text = t.state === "failed" ? t.error : t.result;
+          const isOpen = open === t.id;
+          return (
+            <div key={t.id} className={`debate-step st-${t.state}${t.skipped ? " skipped" : ""}`}>
+              <button className="debate-line" disabled={!text} onClick={() => setOpen(isOpen ? null : t.id)} aria-expanded={isOpen}>
+                <span className="debate-mark">{mark(t)}</span>
+                <span className="debate-who">{who(t)}</span>
+                <span className="debate-text">{t.text}</span>
+                {text && !isOpen && <span className="debate-peek">{text.replace(/\s+/g, " ")}</span>}
+              </button>
+              {isOpen && text && <div className="md debate-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(text, aliases, false, true) }} />}
+            </div>
+          );
+        })}
+      </div>
+      {d.temp && running && <div className="dim debate-foot">{tr("debate.tempNote", { who: "@" + (byId.get(d.moderator)?.alias ?? "agent") })}</div>}
     </div>
   );
 }
@@ -1229,13 +1295,8 @@ const Transcript = memo(function Transcript({
   }, [pick, panel]);
 
   const view = (m: Msg, i: number) => {
-    const plan = m.run && debates.get(m.run.plan);
-    if (plan && m.run && m.kind === "text") {
-      const at = plan.items.findIndex((t) => t.id === m.run!.task);
-      // The record (its last step) is the result: open, as any message.
-      if (at !== plan.items.length - 1) return <DebateSpeech key={m.id} m={m} who={byId.get(m.from)} step={plan.items[at]?.text ?? plan.name} aliases={aliases} />;
-      return <MessageView key={m.id} panel={panel} m={m} who={byId.get(m.from)} byId={byId} first aliases={aliases} threads={threadCounts.get(m.id) ?? 0} />;
-    }
+    if (m.kind === "run" && debates.has(m.plan)) return <DebateCard key={m.id} panel={panel} plan={debates.get(m.plan)!} byId={byId} aliases={aliases} />;
+    if (m.run && debates.has(m.run.plan)) return <MessageView key={m.id} panel={panel} m={m} who={byId.get(m.from)} byId={byId} first aliases={aliases} threads={threadCounts.get(m.id) ?? 0} />;
     const turn = turns.get(m.id);
     if (turn) {
       const texts = turn.filter((x) => x.kind === "text");

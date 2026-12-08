@@ -393,13 +393,6 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .m-tool-detail pre, .m-perm pre { margin: 0; background: var(--deep); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .m-tool-detail pre.res { color: var(--dim); }
 /* a subagent's report, folded under its card: its own words in a box, not its parent's bubble */
-.m-debate { margin: 2px 0 2px 44px; border-left: 2px solid var(--line); padding: 2px 0 2px 10px; font-size: 13px; }
-.m-debate-head { all: unset; cursor: pointer; display: flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; color: var(--fg); }
-.m-debate-head svg { flex: none; transition: transform .15s; }
-.m-debate.open .m-debate-head svg { transform: rotate(90deg); }
-.m-debate-head .dim { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-debate-peek { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
-.m-debate .md { margin-top: 4px; }
 .m-sub-report { background: var(--deep); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; max-height: 420px; overflow: auto; font-family: var(--sans); font-size: 12.5px; }
 .m-sub details summary { cursor: pointer; color: var(--dim); font-size: 12px; }
 .m-perm { border: 1px solid color-mix(in srgb, var(--or) 40%, var(--bg)); background: color-mix(in srgb, var(--or) 5%, var(--bg)); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; }
@@ -3160,3 +3153,28 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .wf-debate-run textarea { width: 100%; resize: vertical; }
 .wf-debaters { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 .wf-check { display: inline-flex !important; align-items: center; gap: 4px; flex-direction: row !important; }
+.debate-card { margin: 8px 0 8px 44px; max-width: 760px; border: 1px solid var(--line); border-radius: 10px; background: var(--deep); padding: 10px 12px; font-size: 13px; }
+.debate-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.debate-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.debate-sp { flex: 1; }
+.debate-st { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 9px; border: 1px solid var(--line); color: var(--dim); }
+.debate-st.on { color: var(--or); border-color: var(--or); }
+.debate-stop { flex: none; font-size: 12px; padding: 2px 10px; border-radius: 6px; border: 1px solid var(--line); background: none; color: var(--err); cursor: pointer; }
+.debate-stop:hover { border-color: var(--err); }
+.debate-bar { height: 3px; background: var(--line); border-radius: 2px; margin: 8px 0 6px; overflow: hidden; }
+.debate-bar span { display: block; height: 100%; background: var(--or); transition: width .3s; }
+.debate-why { color: var(--dim); font-size: 12px; margin-bottom: 4px; }
+.debate-steps { display: flex; flex-direction: column; }
+.debate-line { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: baseline; gap: 6px; padding: 3px 4px; border-radius: 5px; cursor: pointer; min-width: 0; }
+.debate-line:hover:not(:disabled) { background: var(--hover); }
+.debate-line:disabled { cursor: default; }
+.debate-mark { flex: none; width: 1em; text-align: center; color: var(--dim); }
+.debate-step.st-done .debate-mark { color: var(--ok); }
+.debate-step.st-doing .debate-mark, .debate-step.st-waiting .debate-mark { color: var(--or); }
+.debate-step.skipped { opacity: .55; }
+.debate-who { flex: none; font-weight: 600; }
+.debate-text { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.debate-peek { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); opacity: .8; }
+.debate-body { margin: 2px 0 6px 22px; padding: 6px 10px; border-left: 2px solid var(--line); }
+.debate-more { all: unset; cursor: pointer; color: var(--dim); font-size: 12px; padding: 2px 4px; }
+.debate-foot { margin-top: 6px; font-size: 12px; }
