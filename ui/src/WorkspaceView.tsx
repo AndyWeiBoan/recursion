@@ -1021,9 +1021,40 @@ const SHOWN = 60;
 // Memoized: a change elsewhere in the chat (Materials, a todo list) doesn't redraw the whole log.
 /** A debate, as one card: where it is, who is speaking or what it waits for, each speech a click
  *  away, and 終止. Its speeches are its steps' results (each speaker's task_done). */
+/** The debates folded on this device (their plan ids). */
+function foldedDebates(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem("recursion.debateFolded") ?? "[]") as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+/** "1h 4m", "3m 20s", "45s". */
+function dur(ms: number) {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
+  return sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
+}
+/** "1.2M", "45k", "800". */
+function kTok(n: number) {
+  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`;
+}
+
 export function DebateCard({ panel, plan, byId, aliases, result }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string>; result?: Msg[] }) {
   const [open, setOpen] = useState<string | null>(null);
   const [all, setAll] = useState(false);
+  // Folded to its head (title, bar, totals) by a click on it; remembered per debate on this device.
+  const [folded, setFolded] = useState(() => foldedDebates().has(plan.id));
+  const fold = () => {
+    const f = foldedDebates();
+    if (folded) f.delete(plan.id);
+    else f.add(plan.id);
+    try {
+      localStorage.setItem("recursion.debateFolded", JSON.stringify([...f].slice(-200)));
+    } catch {}
+    setFolded(!folded);
+  };
   const d = plan.from!.debate!;
   const items = plan.items;
   const done = items.filter((t) => t.state === "done" || t.state === "failed").length;
@@ -1055,11 +1086,41 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
   // While it runs, the steps done long ago fold behind a line; what is on now always shows.
   const now = items.findIndex((t) => t.state !== "done" && t.state !== "failed");
   const shown = all || !running || now < 0 ? items : items.filter((_, i) => i >= now - 2);
+  // When each step began and ended: its claim (or the step before's end), its done or fail.
+  const span = new Map<string, { from: number; to?: number }>();
+  {
+    let prev = plan.auto?.started ?? plan.created;
+    for (const t of items) {
+      const from = t.log?.find((e) => e.what === "claim")?.at ?? prev;
+      const to = [...(t.log ?? [])].reverse().find((e) => e.what === "done" || e.what === "fail")?.at;
+      span.set(t.id, { from, to });
+      if (to) prev = to;
+    }
+  }
+  const total = items.reduce((a, t) => (t.spent ? { tok: a.tok + t.spent.input + t.spent.output, cached: a.cached + (t.spent.cached ?? 0), usd: a.usd + t.spent.cost_usd } : a), { tok: 0, cached: 0, usd: 0 });
+  const first = items.length ? span.get(items[0].id)!.from : plan.created;
+  const last = Math.max(0, ...[...span.values()].map((s) => s.to ?? 0), plan.ended?.at ?? 0);
+  const agents = new Set([d.moderator, ...d.debaters].filter(Boolean)).size;
+  const stats = [
+    tr("debate.stat.agents", { n: agents }),
+    dur((running ? Date.now() : last || Date.now()) - first),
+    total.tok ? tr("tk.tokens", { n: kTok(total.tok) }) + (total.cached > 0 ? tr("tk.cachedPart", { n: kTok(total.cached) }) : "") : "",
+    total.usd >= 0.005 ? `$${total.usd.toFixed(2)}` : "",
+  ].filter(Boolean).join(" · ");
+  const stepStat = (t: Task) => {
+    const s = span.get(t.id)!;
+    const ms = s.to ? s.to - s.from : t.state === "doing" ? Date.now() - s.from : 0;
+    const tok = t.spent ? t.spent.input + t.spent.output : 0;
+    return [ms > 0 ? dur(ms) : "", tok ? kTok(tok) : ""].filter(Boolean).join(" · ");
+  };
   return (
-    <div className="debate-card">
+    <div className={`debate-card${folded ? " folded" : ""}`}>
       <div className="debate-head">
-        <Icon name="poll" size={14} />
-        <b>{tr("debate.cardTitle", { topic: d.topic })}</b>
+        <button className="debate-fold" onClick={fold} aria-expanded={!folded} title={tr(folded ? "debate.unfold" : "debate.fold")}>
+          <span className="debate-chev" aria-hidden="true"><Icon name="dropdown" size={12} /></span>
+          <Icon name="poll" size={14} />
+          <b>{tr("debate.cardTitle", { topic: d.topic })}</b>
+        </button>
         <span className={`debate-st${running ? " on" : ""}`}>{status}</span>
         <span className="debate-sp" />
         <span className="dim">{done}/{items.length}</span>
@@ -1070,6 +1131,8 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
         )}
       </div>
       <div className="debate-bar"><span style={{ width: `${(done / Math.max(1, items.length)) * 100}%` }} /></div>
+      {stats && <div className="debate-stats">{stats}</div>}
+      {!folded && <>
       {running && plan.auto?.why && <div className="debate-why">{plan.auto.why.replace(/^⚙\s*/, "")}</div>}
       {!running && plan.ended && !plan.ended.ok && <div className="debate-why">{plan.ended.why}</div>}
       <div className="debate-steps">
@@ -1088,6 +1151,7 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
                 <span className="debate-who">{who(t)}</span>
                 <span className="debate-text">{t.text}</span>
                 {text && !isOpen && <span className="debate-peek">{text.replace(/\s+/g, " ")}</span>}
+                {(() => { const st = stepStat(t); return st ? <span className="debate-num">{st}</span> : null; })()}
               </button>
               {isOpen && text && <div className="md debate-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(text, aliases, false, true) }} />}
             </div>
@@ -1114,6 +1178,7 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
         </div>
       )}
       {d.temp && running && <div className="dim debate-foot">{tr("debate.tempNote", { who: "@" + (byId.get(d.moderator)?.alias ?? "agent") })}</div>}
+      </>}
     </div>
   );
 }
