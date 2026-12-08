@@ -2379,5 +2379,6 @@
   "debate.moderator": "主持人（不表態、不投票）",
   "debate.debaters": "辯手",
   "debate.runHint": "每位辯手 {n} 回合，發言在聊天裡收起來顯示；結果和投票會直接顯示，完整紀錄放在素材。",
-  "debate.start": "開始辯論"
+  "debate.start": "開始辯論",
+  "ask.debateHint": "輸入框的文字當題目、@ 到的人當辯手，輪流發言後投票"
 }

@@ -2295,20 +2295,20 @@ function Composer({
   const { state: snap } = useSnapshot();
   const session = snap?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(panel)))?.id;
   const edSel = useEditorSel(session);
+  // A debate on what was typed: its words the topic, its @named the debaters.
+  const debateOn = (said: string) => {
+    const named = [...said.matchAll(/(?:^|\s)@([\p{L}\p{N}_.-]+)/gu)].map((x) => x[1].replace(/\.+$/, "").toLowerCase());
+    const picks = members.filter((m) => named.includes(m.alias.toLowerCase())).map((m) => m.id);
+    const topic = said.replace(/(^|\s)@[\p{L}\p{N}_.-]+/gu, " ").replace(/\s+/g, " ").trim();
+    startDebate(panel, { topic, picks });
+    setText("");
+    setCaret(0);
+  };
   const submit = () => {
     if ((!text.trim() && !files.length && !refs.length && !edSel.length) || disabled) return;
     // `/辯論 題目`: a debate on it, the @named debating (asked to confirm, then it starts).
     const deb = /^\/(?:辯論|debate)(?:\s+([\s\S]*))?$/i.exec(text.trim());
-    if (deb && !rewindId) {
-      const said = deb[1] ?? "";
-      const named = [...said.matchAll(/(?:^|\s)@([\p{L}\p{N}_.-]+)/gu)].map((x) => x[1].replace(/\.+$/, "").toLowerCase());
-      const picks = members.filter((m) => named.includes(m.alias.toLowerCase())).map((m) => m.id);
-      const topic = said.replace(/(^|\s)@[\p{L}\p{N}_.-]+/gu, " ").replace(/\s+/g, " ").trim();
-      startDebate(panel, { topic, picks });
-      setText("");
-      setCaret(0);
-      return;
-    }
+    if (deb && !rewindId) return debateOn(deb[1] ?? "");
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
       leaveRewind(false);
@@ -2429,6 +2429,15 @@ function Composer({
                 <code>/{a.id}</code>
               </button>
             ))}
+            <div className="menu-sep" />
+            <button className="menu-check ask-item" onClick={() => (setAsking(null), debateOn(text.replace(/^\/(?:辯論|debate)\s*/i, "")))}>
+              <Icon name="poll" size={14} />
+              <span className="ask-main">
+                <b>{tr("wf.kind.debate")}</b>
+                <span className="dim">{tr("ask.debateHint")}</span>
+              </span>
+              <code>/辯論</code>
+            </button>
           </FloatMenu>
         )}
       </div>

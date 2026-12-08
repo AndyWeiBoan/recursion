@@ -2397,5 +2397,6 @@
   "debate.moderator": "Moderator (takes no side, doesn't vote)",
   "debate.debaters": "Debaters",
   "debate.runHint": "{n} rounds per debater; their speeches show folded in the chat. The result and the vote show in full; the whole record goes to Materials.",
-  "debate.start": "Start debate"
+  "debate.start": "Start debate",
+  "ask.debateHint": "What you typed is the topic, the @named debate; then they vote"
 }
