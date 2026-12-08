@@ -66,10 +66,7 @@ type Asking = { panel: string; w: Workflow; card?: { list: string; item: string 
 let asking: Asking | null = null;
 const askSubs = new Set<() => void>();
 export function runWorkflow(panel: string, w: Workflow, card?: { list: string; item: string }) {
-  if (w.kind === "debate") {
-    asking = { panel, w, card, names: [] };
-    return askSubs.forEach((f) => f());
-  }
+  if (w.kind === "debate") return startDebate(panel, { w, card });
   const names = varsWanted(w.steps);
   if (!names.length) return send({ t: "workflow_run", panel, id: w.id, card });
   asking = { panel, w, card, names };
@@ -86,7 +83,7 @@ function RunVarsLayer() {
   const a = asking;
   const [vals, setVals] = useState<Record<string, string>>({});
   useEffect(() => setVals({}), [a]);
-  if (!a || a.w.kind === "debate") return null;
+  if (!a) return null;
   const close = () => ((asking = null), tick((n) => n + 1));
   const go = () => {
     const vars = Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
@@ -116,6 +113,17 @@ function RunVarsLayer() {
   );
 }
 
+/** A debate about to start: from a debate workflow's 執行, or `/辯論 題目` in the chat (no
+ *  workflow named: the project's first debate, made if there is none). `picks`: the debaters @named. */
+type Debating = { panel: string; w?: Workflow; card?: { list: string; item: string }; topic?: string; picks?: string[] };
+let debating: Debating | null = null;
+let debates = 0;
+export function startDebate(panel: string, d: Omit<Debating, "panel">) {
+  debating = { panel, ...d };
+  debates++;
+  askSubs.forEach((f) => f());
+}
+
 /** Starting a debate: its topic, who debates, who moderates (opens it, writes the options, records it). */
 function RunDebateLayer() {
   const [, tick] = useState(0);
@@ -124,36 +132,43 @@ function RunDebateLayer() {
     askSubs.add(f);
     return () => void askSubs.delete(f);
   }, []);
-  const a = asking?.w.kind === "debate" ? asking : null;
-  const ws = useWorkspace(a?.panel ?? "");
+  const a = debating;
+  return a ? <DebateDialog key={debates} a={a} close={() => ((debating = null), tick((n) => n + 1))} /> : null;
+}
+
+function DebateDialog({ a, close }: { a: Debating; close: () => void }) {
+  const wfs = useWorkflows(a.panel);
+  const w = a?.w ?? wfs?.find((x) => x.kind === "debate");
+  const ws = useWorkspace(a.panel);
   const members: Member[] = ws?.members ?? [];
   const [topic, setTopic] = useState("");
   const [moderator, setModerator] = useState("");
   const [out, setOut] = useState<string[]>([]);
   const [err, setErr] = useState("");
   useEffect(() => {
-    setTopic("");
-    setOut([]);
+    setTopic(a.topic ?? "");
+    // @named: they debate, and one not named moderates; else the first moderates, the rest debate.
+    const picks = a.picks ?? [];
+    const mod = picks.length ? members.find((m) => !picks.includes(m.id)) : members[0];
+    setOut(picks.length ? members.filter((m) => !picks.includes(m.id) && m.id !== mod?.id).map((m) => m.id) : []);
     setErr("");
-    setModerator(members[0]?.id ?? "");
-  }, [a]);
-  if (!a) return null;
+    setModerator(mod?.id ?? members[0]?.id ?? "");
+  }, [a, members.length]);
   const mod = members.some((m) => m.id === moderator) ? moderator : members[0]?.id ?? "";
   const debaters = members.filter((m) => m.id !== mod && !out.includes(m.id));
-  const close = () => ((asking = null), tick((n) => n + 1));
   const go = () => {
     if (!topic.trim()) return setErr(tr("debate.err.topic"));
     if (debaters.length < 2) return setErr(tr("debate.err.debaters"));
-    send({ t: "workflow_run", panel: a.panel, id: a.w.id, card: a.card, debate: { topic: topic.trim(), debaters: debaters.map((m) => m.id), moderator: mod } });
+    send({ t: "workflow_run", panel: a.panel, id: w?.id ?? "", card: a.card, debate: { topic: topic.trim(), debaters: debaters.map((m) => m.id), moderator: mod } });
     close();
   };
   return createPortal(
     <div className="wf-ov" onPointerDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="wf-vars wf-debate-run" role="dialog" aria-label={tr("debate.runTitle", { name: a.w.name })} onKeyDown={(e) => e.key === "Escape" && close()}>
-        <h3>{tr("debate.runTitle", { name: a.w.name })}</h3>
+      <div className="wf-vars wf-debate-run" role="dialog" aria-label={tr("debate.runTitle", { name: w?.name ?? tr("wf.kind.debate") })} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <h3>{tr("debate.runTitle", { name: w?.name ?? tr("wf.kind.debate") })}</h3>
         <label>
           <span>{tr("debate.topic")}</span>
-          <textarea className="in" rows={2} autoFocus value={topic} placeholder={tr("debate.topicPh")} onChange={(e) => setTopic(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && go()} />
+          <textarea className="in" rows={2} autoFocus value={topic} placeholder={tr("debate.topicPh")} onChange={(e) => setTopic(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && (e.preventDefault(), go())} />
         </label>
         <label>
           <span>{tr("debate.moderator")}</span>
@@ -174,7 +189,7 @@ function RunDebateLayer() {
               </label>
             ))}
         </div>
-        <p className="dim">{tr("debate.runHint", { n: a.w.rounds ?? 3 })}</p>
+        <p className="dim">{tr("debate.runHint", { n: w?.rounds ?? 3 })}</p>
         {err && <p className="wf-err">{err}</p>}
         <footer>
           <button onClick={close}>{tr("common.cancel")}</button>

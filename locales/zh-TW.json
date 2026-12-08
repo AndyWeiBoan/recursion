@@ -2370,7 +2370,7 @@
   "wf.kind.normal": "一般",
   "wf.kind.debate": "辯論",
   "wf.kind.normalHint": "一步一步的任務，由你排步驟",
-  "wf.kind.debateHint": "每次開始時填題目、選辯手和主持人；辯手輪流發言，最後投票",
+  "wf.kind.debateHint": "每次開始時填題目、選辯手和主持人；辯手輪流發言，最後投票。也可以在聊天裡打 /辯論 題目 @辯手…",
   "debate.rounds": "每位辯手的回合數",
   "debate.formHint": "流程：主持人開場 → 每位辯手 {n} 回合（立論、交鋒、結辯）→ 主持人整理成匿名選項 → 辯手投票 → 主持人寫紀錄。開始時再填題目。",
   "debate.runTitle": "開始辯論：{name}",

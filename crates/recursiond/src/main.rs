@@ -2186,7 +2186,20 @@ impl App {
                 changed = false;
             }
             WorkflowRun { panel, id, card, vars, debate } => {
-                let w = workflows::get(&self.cwd_of(&panel)?, &id).ok_or_else(|| i18n::t("wf.err.gone"))?;
+                let cwd = self.cwd_of(&panel)?;
+                // `/辯論` in the chat names no workflow: the project's debate, made the first time.
+                let w = if id.is_empty() && debate.is_some() {
+                    match workflows::list(&cwd).into_iter().find(|w| w.is_debate()) {
+                        Some(w) => w,
+                        None => {
+                            let w = workflows::save(&cwd, None, "project", &i18n::t("wf.kind.debate"), "", vec![], None, Some(&panel), "debate", None)?;
+                            self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                            w
+                        }
+                    }
+                } else {
+                    workflows::get(&cwd, &id).ok_or_else(|| i18n::t("wf.err.gone"))?
+                };
                 let plan = self.hub.workflow_run(&panel, &w, card, "", vars, debate)?;
                 reply = Some(serde_json::json!({ "t": "workflow_started", "panel": panel, "plan": plan }).to_string());
                 changed = false;

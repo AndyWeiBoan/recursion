@@ -1,5 +1,6 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { openTasks } from "./TasksPage";
+import { startDebate } from "./Workflows";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { AgentsPop, agentState, FloatMenu } from "./SessionTree";
@@ -2296,6 +2297,18 @@ function Composer({
   const edSel = useEditorSel(session);
   const submit = () => {
     if ((!text.trim() && !files.length && !refs.length && !edSel.length) || disabled) return;
+    // `/辯論 題目`: a debate on it, the @named debating (asked to confirm, then it starts).
+    const deb = /^\/(?:辯論|debate)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+    if (deb && !rewindId) {
+      const said = deb[1] ?? "";
+      const named = [...said.matchAll(/(?:^|\s)@([\p{L}\p{N}_.-]+)/gu)].map((x) => x[1].replace(/\.+$/, "").toLowerCase());
+      const picks = members.filter((m) => named.includes(m.alias.toLowerCase())).map((m) => m.id);
+      const topic = said.replace(/(^|\s)@[\p{L}\p{N}_.-]+/gu, " ").replace(/\s+/g, " ").trim();
+      startDebate(panel, { topic, picks });
+      setText("");
+      setCaret(0);
+      return;
+    }
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
       leaveRewind(false);

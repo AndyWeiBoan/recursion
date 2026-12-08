@@ -2388,7 +2388,7 @@
   "wf.kind.normal": "Normal",
   "wf.kind.debate": "Debate",
   "wf.kind.normalHint": "Tasks step by step, in the steps you lay out",
-  "wf.kind.debateHint": "Each run asks for a topic, debaters and a moderator; the debaters take turns, then vote",
+  "wf.kind.debateHint": "Each run asks for a topic, debaters and a moderator; the debaters take turns, then vote. Or type /debate topic @debaters… in the chat",
   "debate.rounds": "Rounds per debater",
   "debate.formHint": "The moderator opens → each debater has {n} rounds (opening, rebuttal, closing) → the moderator turns them into anonymous options → the debaters vote → the moderator writes the record. The topic is asked for when it starts.",
   "debate.runTitle": "Start a debate: {name}",
