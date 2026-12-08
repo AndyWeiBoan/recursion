@@ -2185,8 +2185,26 @@ impl App {
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                 changed = false;
             }
-            WorkflowRun { panel, id, card, vars, debate } => {
+            WorkflowRun { panel, id, card, vars, mut debate } => {
                 let cwd = self.cwd_of(&panel)?;
+                // No moderator picked: one joins for this debate, on the summary's model, and leaves after.
+                let temp = match debate.as_mut().filter(|d| d.moderator.is_empty()) {
+                    Some(d) => {
+                        if d.topic.trim().is_empty() {
+                            return Err(i18n::t("debate.err.topic"));
+                        }
+                        let (kind, model) = agents::recap::writer_pick();
+                        let base = i18n::t("debate.modAlias");
+                        let taken: Vec<String> = self.hub.members_of(&panel).iter().map(|m| m.alias.to_lowercase()).collect();
+                        let alias = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}{n}") }).find(|a| !taken.contains(&a.to_lowercase())).unwrap();
+                        self.hub.add_agent(&panel, kind, alias.clone(), model, None, workspace::PermMode::Edits).await?;
+                        let id = self.hub.members_of(&panel).into_iter().find(|m| m.alias == alias).map(|m| m.id).ok_or("moderator gone")?;
+                        d.moderator = id.clone();
+                        d.temp = true;
+                        Some(id)
+                    }
+                    None => None,
+                };
                 // `/辯論` in the chat names no workflow: the project's debate, made the first time.
                 let w = if id.is_empty() && debate.is_some() {
                     match workflows::list(&cwd).into_iter().find(|w| w.is_debate()) {
@@ -2200,7 +2218,15 @@ impl App {
                 } else {
                     workflows::get(&cwd, &id).ok_or_else(|| i18n::t("wf.err.gone"))?
                 };
-                let plan = self.hub.workflow_run(&panel, &w, card, "", vars, debate)?;
+                let plan = match self.hub.workflow_run(&panel, &w, card, "", vars, debate) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        if let Some(id) = temp {
+                            self.hub.remove_agent(&panel, &id, Some(cwd)).await;
+                        }
+                        return Err(e);
+                    }
+                };
                 reply = Some(serde_json::json!({ "t": "workflow_started", "panel": panel, "plan": plan }).to_string());
                 changed = false;
             }

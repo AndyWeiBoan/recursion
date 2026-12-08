@@ -27,7 +27,7 @@ pub fn writer_model_ok(m: &str) -> bool {
 }
 
 /// Which kind of agent writes, and on what model (None: the agent's own).
-fn writer_pick() -> (AgentKind, Option<String>) {
+pub fn writer_pick() -> (AgentKind, Option<String>) {
     match WRITER.read().unwrap().clone() {
         Some(m) => match m.strip_prefix("codex:") {
             Some(c) => (AgentKind::Codex, Some(c.to_string())),

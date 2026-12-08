@@ -64,7 +64,8 @@ impl Hub {
             tokio::select! {
                 _ = self.kick_notify.notified() => {}
                 _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
-                    let running: Vec<String> = self.workspaces.lock().unwrap().iter().filter(|(_, ws)| ws.todo_lists.iter().any(|l| l.auto.as_ref().is_some_and(|a| !a.paused))).map(|(p, _)| p.clone()).collect();
+                    // Running plans, and debates over whose moderator is still to leave.
+                    let running: Vec<String> = self.workspaces.lock().unwrap().iter().filter(|(_, ws)| ws.todo_lists.iter().any(|l| l.auto.as_ref().is_some_and(|a| !a.paused) || (l.auto.is_none() && l.from.as_ref().and_then(|f| f.debate.as_ref()).is_some_and(|d| d.temp)))).map(|(p, _)| p.clone()).collect();
                     self.kicked.lock().unwrap().extend(running);
                 }
             }
@@ -102,6 +103,7 @@ impl Hub {
             return;
         }
         let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return };
+        self.moderators_leave(panel, &cwd);
         let plans: Vec<String> = self.with_ws(panel, |ws| ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).map(|l| l.id.clone()).collect());
         for plan in plans {
             let members: Vec<Member> = self.with_ws(panel, |ws| ws.members.clone());
@@ -984,6 +986,26 @@ impl Hub {
         }
     }
 
+    /// A debate over (or ended), its moderator added for it done talking: it leaves the chat.
+    fn moderators_leave(self: &Arc<Self>, panel: &str, cwd: &str) {
+        let going: Vec<String> = self.with_ws(panel, |ws| {
+            let idle: Vec<String> = ws.members.iter().filter(|m| m.status == MemberStatus::Idle).map(|m| m.id.clone()).collect();
+            ws.todo_lists
+                .iter_mut()
+                .filter(|l| l.auto.is_none())
+                .filter_map(|l| l.from.as_mut()?.debate.as_mut().filter(|d| d.temp && idle.contains(&d.moderator)))
+                .map(|d| {
+                    d.temp = false;
+                    d.moderator.clone()
+                })
+                .collect()
+        });
+        for id in going {
+            let (me, panel, cwd) = (self.clone(), panel.to_string(), cwd.to_string());
+            tokio::spawn(async move { me.remove_agent(&panel, &id, Some(cwd)).await });
+        }
+    }
+
     /// Vote steps of this run whose poll has closed: done, the result their output.
     fn votes_closed(self: &Arc<Self>, panel: &str, plan: &str, cwd: &str) {
         let done: Vec<(String, String)> = self.with_ws(panel, |ws| {
@@ -1589,7 +1611,7 @@ mod tests {
 
     #[test]
     fn a_debate_is_rounds_of_every_debater_then_options_a_vote_and_a_record() {
-        let d = DebateRun { topic: "Keys in a file?".into(), debaters: vec!["a".into(), "b".into(), "c".into()], moderator: "m".into(), rounds: 3 };
+        let d = DebateRun { topic: "Keys in a file?".into(), debaters: vec!["a".into(), "b".into(), "c".into()], moderator: "m".into(), rounds: 3, temp: false };
         let names: Vec<(String, String)> = [("a", "claude"), ("b", "codex"), ("c", "gemini"), ("m", "master")].iter().map(|(i, n)| (i.to_string(), n.to_string())).collect();
         let st = debate_steps(&d, &names);
         assert_eq!(st.iter().map(|s| s.len()).collect::<Vec<_>>(), [1, 3, 3, 3, 1, 1, 1], "open, three rounds of three, options, vote, record");

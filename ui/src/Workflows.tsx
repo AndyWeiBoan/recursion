@@ -147,14 +147,14 @@ function DebateDialog({ a, close }: { a: Debating; close: () => void }) {
   const [err, setErr] = useState("");
   useEffect(() => {
     setTopic(a.topic ?? "");
-    // @named: they debate, and one not named moderates; else the first moderates, the rest debate.
+    // A temporary moderator joins for it; the @named debate (none named: everyone).
     const picks = a.picks ?? [];
-    const mod = picks.length ? members.find((m) => !picks.includes(m.id)) : members[0];
-    setOut(picks.length ? members.filter((m) => !picks.includes(m.id) && m.id !== mod?.id).map((m) => m.id) : []);
+    setOut(picks.length ? members.filter((m) => !picks.includes(m.id)).map((m) => m.id) : []);
     setErr("");
-    setModerator(mod?.id ?? members[0]?.id ?? "");
+    setModerator("");
   }, [a, members.length]);
-  const mod = members.some((m) => m.id === moderator) ? moderator : members[0]?.id ?? "";
+  // "": the temporary one.
+  const mod = members.some((m) => m.id === moderator) ? moderator : "";
   const debaters = members.filter((m) => m.id !== mod && !out.includes(m.id));
   const go = () => {
     if (!topic.trim()) return setErr(tr("debate.err.topic"));
@@ -173,6 +173,7 @@ function DebateDialog({ a, close }: { a: Debating; close: () => void }) {
         <label>
           <span>{tr("debate.moderator")}</span>
           <select value={mod} onChange={(e) => setModerator(e.target.value)}>
+            <option value="">{tr("debate.modTemp")}</option>
             {members.map((m) => (
               <option key={m.id} value={m.id}>@{m.alias}</option>
             ))}

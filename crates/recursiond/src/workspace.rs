@@ -919,6 +919,9 @@ pub struct DebateRun {
     pub moderator: String,
     #[serde(default)]
     pub rounds: u8,
+    /// The moderator was added for this debate (on the summary model): it leaves when the run is over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temp: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
