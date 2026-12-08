@@ -819,6 +819,7 @@ impl App {
                     return Ok("Put to the human: they approve or reject it in the chat, and you will see which there. Don't repeat it meanwhile.".into());
                 }
                 let saved = knowledge::save(item, &meta, &Default::default())?;
+                knowledge::keep_in_view(panel, &knowledge::scope(&project, &pname), &saved)?;
                 change.state = "done".into();
                 change.item = saved.id.clone();
                 change.to_v = saved.version;
@@ -884,6 +885,9 @@ impl App {
         } else {
             let item = edited.or_else(|| change.proposed.clone()).ok_or_else(|| tr!("knowledge.err.noProposal"))?;
             let saved = knowledge::save(item, &meta, secrets)?;
+            if let Some((project, pname)) = self.state.lock().unwrap().session_of_panel(panel).map(|s| (s.id.clone(), s.name.clone())) {
+                knowledge::keep_in_view(panel, &knowledge::scope(&project, &pname), &saved)?;
+            }
             change.item = saved.id.clone();
             change.name = saved.name.clone();
             change.to_v = saved.version;

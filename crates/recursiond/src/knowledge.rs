@@ -889,6 +889,20 @@ pub fn entries(names: &HashMap<String, String>) -> Vec<Entry> {
     out
 }
 
+/// Whether a chat whose project ticks `scope` sees `group` without referencing it.
+pub fn in_scope(group: &str, scope: &[String]) -> bool {
+    scope.iter().any(|s| if s.is_empty() { group.is_empty() } else { within(group, s) })
+}
+
+/// An item an agent of `chat` made where the chat doesn't look (a group its project doesn't
+/// tick): the chat references it, or the agent could never read, change or delete what it made.
+pub fn keep_in_view(chat: &str, scope: &[String], item: &Item) -> Result<(), String> {
+    if in_scope(&item.group, scope) {
+        return Ok(());
+    }
+    set_refs(chat, vec![Ref { id: item.id.clone(), v: item.version }], &[]).map(|_| ())
+}
+
 /// What a chat's agents may see: the groups its project ticks (archived left out), and what the
 /// chat references by hand (archived or not).
 pub fn visible(entries: Vec<Entry>, scope: &[String], refs: &[Ref]) -> Vec<Entry> {
@@ -896,7 +910,7 @@ pub fn visible(entries: Vec<Entry>, scope: &[String], refs: &[Ref]) -> Vec<Entry
         .into_iter()
         .filter(|e| {
             let by_ref = refs.iter().any(|r| r.id == e.id || r.id.strip_prefix("g:").is_some_and(|g| within(&e.group, g)));
-            let by_scope = !e.archived && scope.iter().any(|s| if s.is_empty() { e.group.is_empty() } else { within(&e.group, s) });
+            let by_scope = !e.archived && in_scope(&e.group, scope);
             by_ref || by_scope
         })
         .collect()
@@ -1059,6 +1073,22 @@ mod tests {
         assert_eq!(save(b, &Meta::human(), &none).unwrap().version, 2, "made a secret: a new version");
         assert!(save(Item { id: "../x".into(), kind: "note".into(), name: "n".into(), ..Default::default() }, &Meta::human(), &none).is_err());
         remove(&[a.id], &Meta::human()).unwrap();
+    }
+
+    #[test]
+    fn what_an_agent_makes_elsewhere_stays_in_its_chats_view() {
+        let none = BTreeMap::new();
+        let scope = vec!["gp-agentic".to_string()];
+        let there = save(Item { kind: "note".into(), name: "qat db".into(), group: "qat/postgres".into(), ..Default::default() }, &Meta::human(), &none).unwrap();
+        let here = save(Item { kind: "note".into(), name: "ours".into(), group: "gp-agentic/x".into(), ..Default::default() }, &Meta::human(), &none).unwrap();
+        keep_in_view("chat-own", &scope, &there).unwrap();
+        keep_in_view("chat-own", &scope, &here).unwrap();
+        assert_eq!(refs("chat-own").iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [there.id.as_str()], "only the one outside is referenced");
+        let seen = visible(entries(&HashMap::new()), &scope, &refs("chat-own"));
+        assert!(seen.iter().any(|e| e.id == there.id) && seen.iter().any(|e| e.id == here.id));
+        assert!(!visible(entries(&HashMap::new()), &scope, &[]).iter().any(|e| e.id == there.id), "another chat of the project still doesn't see it");
+        set_refs("chat-own", vec![], &[there.id.clone()]).unwrap();
+        remove(&[there.id, here.id], &Meta::human()).unwrap();
     }
 
     #[test]
