@@ -153,9 +153,18 @@ impl Accounts {
         self.list.lock().unwrap().iter().find(|a| a.id == id).cloned()
     }
 
-    /// The account an agent runs under: its own, or the default of its kind.
+    /// The account an agent runs under: its own, else the default of its kind, else (no CLI login
+    /// imported: accounts are made in Recursion now) the first of its kind that is logged in.
     pub fn resolve(&self, kind: AgentKind, id: Option<&str>) -> String {
-        id.filter(|i| self.get(i).is_some_and(|a| a.kind == kind)).unwrap_or(default_id(kind)).to_string()
+        if let Some(i) = id.filter(|i| self.get(i).is_some_and(|a| a.kind == kind)) {
+            return i.to_string();
+        }
+        let list = self.list.lock().unwrap();
+        let ours = || list.iter().filter(|a| a.kind == kind);
+        if ours().any(|a| a.id == default_id(kind)) {
+            return default_id(kind).into();
+        }
+        ours().find(|a| a.logged_in && a.expired.is_none()).or_else(|| ours().next()).map_or_else(|| default_id(kind).into(), |a| a.id.clone())
     }
 
     /// Point a CLI command at the account's folder (nothing to do for a default account).
@@ -657,6 +666,18 @@ mod tests {
         assert!(follows_email(""));
         assert!(follows_email("andyweiboan@gmail.com"));
         assert!(!follows_email("公司"));
+    }
+
+    #[test]
+    fn without_a_default_login_an_agent_runs_on_one_of_its_kind() {
+        let acct = |id: &str, kind: AgentKind, logged_in: bool| Account { id: id.into(), kind, name: String::new(), email: None, plan: None, logged_in, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: None, models: None, error: None };
+        let a = Accounts { list: Mutex::new(vec![acct("c1", AgentKind::Codex, true), acct("k1", AgentKind::Claude, false), acct("k2", AgentKind::Claude, true)]) };
+        // A debate's moderator asks for none: the logged-in one, not a default that isn't there.
+        assert_eq!(a.resolve(AgentKind::Claude, None), "k2");
+        assert_eq!(a.resolve(AgentKind::Claude, Some("k1")), "k1");
+        assert_eq!(a.resolve(AgentKind::Claude, Some("c1")), "k2", "another kind's account isn't its");
+        let d = Accounts { list: Mutex::new(vec![acct("claude-default", AgentKind::Claude, true), acct("k2", AgentKind::Claude, true)]) };
+        assert_eq!(d.resolve(AgentKind::Claude, None), "claude-default");
     }
 
     #[test]
