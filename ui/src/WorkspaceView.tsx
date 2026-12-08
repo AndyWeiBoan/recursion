@@ -30,7 +30,7 @@ import { dropEditorSel, selWhere, toCodeSel, useEditorSel } from "./editorSel";
 import { ChangesCard, openDiff } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
-import { RefChip, takeRefs } from "./refs";
+import { addToChat, RefChip, takeRefs } from "./refs";
 import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage } from "./types";
 import { markSeen } from "./seen";
 
@@ -1397,7 +1397,13 @@ const Transcript = memo(function Transcript({
   }, [pick, panel]);
 
   const view = (m: Msg, i: number) => {
-    if (m.kind === "run" && debates.has(m.plan)) return <DebateCard key={m.plan} panel={panel} plan={debates.get(m.plan)!} byId={byId} aliases={aliases} result={results.get(m.plan)} />;
+    // In a wrapper that names its message: a right-click on the card offers to quote the debate.
+    if (m.kind === "run" && debates.has(m.plan))
+      return (
+        <div key={m.plan} data-msg={m.id}>
+          <DebateCard panel={panel} plan={debates.get(m.plan)!} byId={byId} aliases={aliases} result={results.get(m.plan)} />
+        </div>
+      );
     const turn = turns.get(m.id);
     if (turn) {
       const texts = turn.filter((x) => x.kind === "text");
@@ -1441,7 +1447,7 @@ const Transcript = memo(function Transcript({
         const el = (e.target as HTMLElement).closest<HTMLElement>("[data-msg]");
         if (!el || (e.target as HTMLElement).closest("a, input, textarea, .loc-tag")) return;
         const msg = messages.find((x) => x.id === el.dataset.msg);
-        if (!msg || (msg.kind !== "text" && msg.kind !== "doc")) return;
+        if (!msg || (msg.kind !== "text" && msg.kind !== "doc" && !(msg.kind === "run" && debateOf(panel, msg)))) return;
         e.preventDefault();
         const quote = msg.kind === "text" ? quoteIn(el) : "";
         setPick(null);
@@ -1551,6 +1557,13 @@ const Transcript = memo(function Transcript({
   );
 });
 
+/** The debate a run message is about, if it is one: its plan in this chat. */
+function debateOf(panel: string, m: Msg) {
+  if (m.kind !== "run") return undefined;
+  const p = (getWorkspace(panel)?.todo_lists ?? []).find((l) => l.id === m.plan);
+  return p?.from?.debate ? p : undefined;
+}
+
 function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: CtxMenu; threads: Thread[]; onClose: () => void }) {
   const close = useRef(onClose);
   close.current = onClose;
@@ -1576,6 +1589,7 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
     };
   }, []);
   const m = menu.msg;
+  const debate = debateOf(panel, m);
   const text = m.kind === "text" ? m.text : "";
   const hasWhole = threads.some((t) => t.msg === m.id && t.whole);
   const act = (f: () => void) => () => (f(), onClose());
@@ -1594,6 +1608,13 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
       }}
       onContextMenu={(e) => e.preventDefault()}
     >
+      {/* A debate's card: into the chat box as a reference to its plan (the agents can read it whole). */}
+      {debate ? (
+        <button role="menuitem" onClick={act(() => addToChat(panel, { ref: { kind: "todo", id: debate.id, title: debate.name } }))}>
+          <Icon name="quote" size={14} /> {tr("ref.add")}
+        </button>
+      ) : (
+      <>
       <button role="menuitem" onClick={act(() => quoteInBox(panel, m.id))}>
         <Icon name="reply" size={14} /> {tr("menu.reply")}
       </button>
@@ -1632,6 +1653,8 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
         <button role="menuitem" onClick={act(() => void copyText(menu.quote || text))}>
           <Icon name="copy" size={14} /> {menu.quote ? tr("menu.copySelection") : tr("menu.copyWhole")}
         </button>
+      )}
+      </>
       )}
       {!m.streaming && (
         <>
