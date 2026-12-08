@@ -2410,5 +2410,6 @@
   "debate.stopAsk": "Stop this debate? The speeches and the vote still to come are skipped, and an agent speaking now is stopped.",
   "debate.earlier": "{n} earlier steps",
   "debate.tempNote": "{who} moderates this one only, and leaves the chat after.",
-  "debate.empty": "No debates in this chat yet. Type /debate and a topic in the box to start one."
+  "debate.empty": "No debates in this chat yet. Type /debate and a topic in the box to start one.",
+  "debate.stopSure": "Stop it?"
 }

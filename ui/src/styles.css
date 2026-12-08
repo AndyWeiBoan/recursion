@@ -3180,3 +3180,4 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .debate-foot { margin-top: 6px; font-size: 12px; }
 .td-debates { overflow: auto; padding: 4px 10px; }
 .td-debates .debate-card { margin: 8px 0; }
+.debate-stop.sure { background: var(--err); border-color: var(--err); color: #fff; }

@@ -1,7 +1,6 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { openTasks } from "./TasksPage";
 import { startDebate } from "./Workflows";
-import { ask } from "./ask";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { AgentsPop, agentState, FloatMenu } from "./SessionTree";
@@ -1029,13 +1028,23 @@ export function DebateCard({ panel, plan, byId, aliases }: { panel: string; plan
     return id ? "@" + (byId.get(id)?.alias ?? "agent") : "";
   };
   const mark = (t: Task) => (t.skipped ? "–" : t.state === "done" ? "✓" : t.state === "failed" ? "✕" : t.state === "doing" || t.state === "waiting" ? "●" : "○");
-  const stop = () =>
-    void ask(tr("debate.stopAsk")).then((ok) => {
-      if (!ok) return;
+  // Asked on the card itself (a click, then 確定終止 within a few seconds): a confirm box may be
+  // refused where the page is shown (a webview), and would answer no without asking.
+  const [sure, setSure] = useState(false);
+  useEffect(() => {
+    if (!sure) return;
+    const t = setTimeout(() => setSure(false), 4000);
+    return () => clearTimeout(t);
+  }, [sure]);
+  const stop = () => {
+    if (!sure) return setSure(true);
+    setSure(false);
+    {
       const speaking = items.filter((t) => t.state === "doing" && t.worker && t.worker !== "you").map((t) => t.worker!);
       send({ t: "plan_end", panel, list: plan.id });
       for (const member of new Set(speaking)) send({ t: "ws_stop_agent", panel, member });
-    });
+    }
+  };
   // While it runs, the steps done long ago fold behind a line; what is on now always shows.
   const now = items.findIndex((t) => t.state !== "done" && t.state !== "failed");
   const shown = all || !running || now < 0 ? items : items.filter((_, i) => i >= now - 2);
@@ -1048,8 +1057,8 @@ export function DebateCard({ panel, plan, byId, aliases }: { panel: string; plan
         <span className="debate-sp" />
         <span className="dim">{done}/{items.length}</span>
         {running && (
-          <button className="debate-stop" onClick={stop}>
-            {tr("debate.stop")}
+          <button className={`debate-stop${sure ? " sure" : ""}`} onClick={stop} title={tr("debate.stopAsk")}>
+            {tr(sure ? "debate.stopSure" : "debate.stop")}
           </button>
         )}
       </div>
