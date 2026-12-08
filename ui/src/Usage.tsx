@@ -36,7 +36,8 @@ export function ago(ms: number) {
   return h < 24 ? t("time.hourAgo", { n: h }) : t("time.dayAgo", { n: Math.floor(h / 24) });
 }
 
-const label = (a: Account) => `${KIND[a.kind]} · ${a.name}`;
+/** "Claude · name": one login can be on both Claude and Codex, so the name alone is not enough. */
+export const label = (a: Account) => `${KIND[a.kind]} · ${a.name || a.email || ""}`;
 const hasData = (a: Account) => WINDOWS.some(([k]) => a.usage[k] !== undefined);
 
 export function UsagePanel() {

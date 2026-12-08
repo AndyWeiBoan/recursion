@@ -380,6 +380,8 @@
   "usage.openAccounts": "{who}　Click to open account settings",
   "usage.unavailable": "Usage unavailable",
   "usage.resetsIn": "Resets in {when}",
+  "usage.wasReset": "Reset; no new figures",
+  "usage.resetSince": "Read before the limit reset; nothing newer read since",
   "conn.browserNeedsToken": "Browser mode needs ?port=…&token=… in the address (see ~/.recursion/daemon.json)",
   "folder.pick": "Choose a project folder",
   "folder.prompt": "Full path of the project folder",

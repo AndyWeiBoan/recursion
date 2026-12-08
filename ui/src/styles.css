@@ -1962,7 +1962,10 @@ body.page-hidden .brand { animation: none !important; }
 .dash-legend span.avg::before { width: 12px; height: 0; border-top: 1px dashed var(--dim); background: none; border-radius: 0; }
 .dash-acct { display: grid; gap: 4px; }
 .dash-acct-name { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
-.dash-q { display: grid; grid-template-columns: 28px 1fr 38px auto; gap: 8px; align-items: center; font-size: 12px; }
+/* The last column keeps its width when empty, so every account's bars line up. */
+.dash-q { display: grid; grid-template-columns: 28px 1fr 38px 10.5em; gap: 8px; align-items: center; font-size: 12px; }
+.dash-q > :last-child { text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dash-q.old .ctx-bar, .dash-q.old .mono { opacity: 0.4; }
 .dtool-tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--line); }
 .dtool-tabs button { padding: 6px 0; color: var(--dim); border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .dtool-tabs button.on { color: var(--fg); border-color: var(--accent, var(--or)); font-weight: 600; }

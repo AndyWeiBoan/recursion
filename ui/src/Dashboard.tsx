@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { t } from "./i18n";
 import { send, useAccounts, useHome, useSnapshot, type UsageReport, type Why } from "./client";
 import { BrandMark, Icon } from "./icons";
-import { ago, level, resetIn, UsageRefresh } from "./Usage";
+import { ago, label, level, resetIn, UsageRefresh } from "./Usage";
 import { showInChat } from "./ThreadDrawer";
 import { sameLogin } from "./Setup";
 import { ToolsReport } from "./DashboardTools";
@@ -430,7 +430,7 @@ function Quotas() {
       {accounts.filter((a, i) => !accounts.slice(0, i).some((b) => sameLogin(a, [b]))).map((a) => (
         <div key={a.id} className="dash-acct">
           <span className="dash-acct-name">
-            <BrandMark kind={a.kind} size={14} /> {a.name || a.email || a.kind}
+            <BrandMark kind={a.kind} size={14} /> {label(a)}
             {accounts.some((b) => sameLogin(a, [b])) && <span className="usage-at">{t("acct.sharedLogin", { n: accounts.filter((b) => b.id === a.id || sameLogin(a, [b])).length })}</span>}
             {a.usage_at > 0 && (
               <span className="usage-at" title={new Date(a.usage_at).toLocaleString()}>
@@ -441,15 +441,17 @@ function Quotas() {
           {(["five_hour", "seven_day"] as const).filter((k) => a.usage[k] !== undefined).map((k) => {
             const v = Math.min(1, a.usage[k]);
             const when = resetIn(a.resets?.[k]);
+            // Read before the window reset: the number is from the window before, not this one.
+            const old = !when && !!a.resets?.[k];
             return (
-              <span key={k} className="dash-q">
+              <span key={k} className={`dash-q${old ? " old" : ""}`} title={old ? t("usage.resetSince") : undefined}>
                 <span className="dim">{t(k === "five_hour" ? "usage.5h" : "usage.7d")}</span>
                 <span className="ctx-bar">
                   {/* Fills again from empty each time the numbers are read. */}
                   <i key={a.usage_at} className={`ctx-fill ${level(v)}`} style={{ width: `${v * 100}%` }} />
                 </span>
                 <span className="mono">{Math.round(v * 100)}%</span>
-                <span className="dim">{when ? t("usage.resetsIn", { when }) : ""}</span>
+                <span className="dim">{when ? t("usage.resetsIn", { when }) : old ? t("usage.wasReset") : ""}</span>
               </span>
             );
           })}
