@@ -2307,9 +2307,32 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
         }
         text.push_str(&batch.join("\n\n"));
 
+        // Woken for a debate (its step, a reminder of it, its vote): all this turn says is the
+        // debate's, kept out of the chat (its card shows it).
+        let debate_tag = self.with_ws(panel, |ws| {
+            let debate = |plan: &str| ws.todo_lists.iter().find(|l| l.id == plan && l.from.as_ref().is_some_and(|f| f.debate.is_some()));
+            ws.messages.iter().filter(|x| x.seq > m.seen).rev().find_map(|x| match &x.body {
+                Body::Run { plan, woke: Some(w), .. } if *w == m.id => debate(plan)?
+                    .items
+                    .iter()
+                    .rev()
+                    .find(|t| t.worker.as_deref() == Some(m.id.as_str()) || (t.worker.is_none() && t.done_by.as_deref() == Some(m.id.as_str())))
+                    .map(|t| crate::workspace::RunTag { plan: plan.clone(), task: t.id.clone() }),
+                Body::Poll { poll } => {
+                    let p = ws.polls.iter().find(|p| p.id == *poll)?;
+                    let t = p.task.clone()?;
+                    debate(&t.plan)?;
+                    p.voters.contains(&m.id).then_some(t)
+                }
+                _ => None,
+            })
+        });
         self.rt(panel, |r| {
             r.turn_first.remove(&m.id);
-            r.turn_run.remove(&m.id);
+            match debate_tag {
+                Some(t) => r.turn_run.insert(m.id.clone(), t),
+                None => r.turn_run.remove(&m.id),
+            };
         });
         // The session's MCP servers, or its model, effort or mode changed since it started: start
         // it again (its conversation resumes).
