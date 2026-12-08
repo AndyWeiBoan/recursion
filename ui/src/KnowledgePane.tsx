@@ -187,7 +187,7 @@ export function KnowledgePane({ panel, ws, query, byId }: { panel: string; ws: W
 function RefPicker({ d, rows, panel, have, scope, onClose }: { d: KData; rows: KRow[]; panel: string; have: string[]; scope: string[]; onClose: () => void }) {
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<Set<string>>(new Set());
-  const live = rows.filter((r) => !r.archived && matches(r, q));
+  const live = rows.filter((r) => !r.archived && !r.deleted && matches(r, q));
   const groups = groupsOf(live);
   const flip = (id: string) => setSel((p) => (p.has(id) ? (p.delete(id), new Set(p)) : new Set(p.add(id))));
   const loose = live.filter((r) => !r.group);
@@ -229,7 +229,7 @@ function RefPicker({ d, rows, panel, have, scope, onClose }: { d: KData; rows: K
                 <>
                   <Icon name="folder" size={13} /> <b>{g.split("/").pop()}</b>
                 </>,
-                t("know.wholeGroupN", { n: rows.filter((r) => within(r.group, g)).length }),
+                t("know.wholeGroupN", { n: rows.filter((r) => !r.deleted && within(r.group, g)).length }),
                 " group",
               )}
               {!whole &&

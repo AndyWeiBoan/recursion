@@ -262,10 +262,12 @@ export function usesOf(d: KData, row: KRow): number {
   return Object.values(d.refs).filter((refs) => refs.some((r) => r.id === row.key || (r.id.startsWith("g:") && within(row.group, r.id.slice(2))))).length;
 }
 
-/** What a chat's agents see: the groups its project ticks, and its own references. */
-export function seenBy(d: KData, rows: KRow[], project: string, panel: string) {
+/** What a chat's agents see: the groups its project ticks, and its own references. Nothing in
+ *  the trash: the agents' tools leave it out too. */
+export function seenBy(d: KData, all: KRow[], project: string, panel: string) {
   const scope = d.scopes[project] ?? [];
   const refs = d.refs[panel] ?? [];
+  const rows = all.filter((r) => !r.deleted);
   const auto = rows.filter((r) => !r.archived && scope.some((s) => (s ? within(r.group, s) : !r.group)));
   const manual = rows.filter((r) => !auto.includes(r) && refs.some((x) => x.id === r.key || (x.id.startsWith("g:") && within(r.group, x.id.slice(2)))));
   return { scope, refs, auto, manual };
