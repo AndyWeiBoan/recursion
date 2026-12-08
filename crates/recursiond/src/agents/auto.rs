@@ -64,8 +64,7 @@ impl Hub {
             tokio::select! {
                 _ = self.kick_notify.notified() => {}
                 _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
-                    // Running plans, and debates over whose moderator is still to leave.
-                    let running: Vec<String> = self.workspaces.lock().unwrap().iter().filter(|(_, ws)| ws.todo_lists.iter().any(|l| l.auto.as_ref().is_some_and(|a| !a.paused) || (l.auto.is_none() && l.from.as_ref().and_then(|f| f.debate.as_ref()).is_some_and(|d| d.temp)))).map(|(p, _)| p.clone()).collect();
+                    let running: Vec<String> = self.workspaces.lock().unwrap().iter().filter(|(_, ws)| ws.todo_lists.iter().any(|l| l.auto.as_ref().is_some_and(|a| !a.paused))).map(|(p, _)| p.clone()).collect();
                     self.kicked.lock().unwrap().extend(running);
                 }
             }
@@ -74,6 +73,14 @@ impl Hub {
                 self.run_checks(&p);
                 self.timeouts(&p);
                 self.dispatch(&p);
+            }
+            // Moderators whose debate is over, in any chat: on every pass, not only the half-minute
+            // one (a busy chat elsewhere kicks often enough that it never comes).
+            let over: Vec<String> = self.workspaces.lock().unwrap().iter().filter(|(_, ws)| ws.todo_lists.iter().any(|l| l.auto.is_none() && l.from.as_ref().and_then(|f| f.debate.as_ref()).is_some_and(|d| d.temp))).map(|(p, _)| p.clone()).collect();
+            for p in over {
+                if let Some(cwd) = self.project_lookup.get().and_then(|f| f(&p)).map(|x| x.cwd) {
+                    self.moderators_leave(&p, &cwd);
+                }
             }
         }
     }
