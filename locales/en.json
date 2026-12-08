@@ -329,7 +329,7 @@
   "auto.skip.other": "@{alias} did the step before (this one goes to someone else)",
   "auto.skip.login": "@{alias} needs to log in again",
   "auto.skip.unknown": "@{alias}'s usage can't be read",
-  "auto.skip.quota": "@{alias} has used {pct}% of its quota (30% kept for you)",
+  "auto.skip.quota": "@{alias} has used {pct}% of its quota (the limit for handing out work is {limit}%)",
   "auto.skip.context": "@{alias}'s context is {pct}% full",
   "auto.skip.none": "no agent in this chat can do it",
   "auto.stalled": "⚙ \"{plan}\" woke agents {n} times with no task done: paused",

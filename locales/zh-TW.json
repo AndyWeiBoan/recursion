@@ -329,7 +329,7 @@
   "auto.skip.other": "@{alias} 做了上一步（這一步要換人）",
   "auto.skip.login": "@{alias} 要重新登入",
   "auto.skip.unknown": "@{alias} 讀不到用量",
-  "auto.skip.quota": "@{alias} 5 小時額度已用 {pct}%（保留 30% 給你）",
+  "auto.skip.quota": "@{alias} 5 小時額度已用 {pct}%（派工規則：用到 {limit}% 就不派）",
   "auto.skip.context": "@{alias} context 已用 {pct}%",
   "auto.skip.none": "這個聊天沒有可以做的 agent",
   "auto.stalled": "⚙ 「{plan}」連續叫醒 {n} 次都沒有任務完成，先暫停",

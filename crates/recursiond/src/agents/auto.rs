@@ -177,7 +177,7 @@ impl Hub {
             // Not read lately (the provider refused, say): what was last read still counts, and
             // only one near a limit waits for a fresh reading.
             Some(a) if a.usage_at > 0 && now_ms().saturating_sub(a.usage_at) > lim.stale_min as u64 * 60_000 && (used * 100.0 + 10.0 >= lim.five_hour as f64 || week * 100.0 + 10.0 >= lim.week as f64) => Some(tr!("auto.skip.unknown", alias = m.alias)),
-            _ if used * 100.0 >= lim.five_hour as f64 => Some(tr!("auto.skip.quota", alias = m.alias, pct = (used * 100.0).round() as u64)),
+            _ if used * 100.0 >= lim.five_hour as f64 => Some(tr!("auto.skip.quota", alias = m.alias, pct = (used * 100.0).round() as u64, limit = lim.five_hour)),
             _ if week * 100.0 >= lim.week as f64 => Some(tr!("auto.skip.week", alias = m.alias, pct = (week * 100.0).round() as u64)),
             _ if ctx * 100.0 >= lim.context as f64 => Some(tr!("auto.skip.context", alias = m.alias, pct = (ctx * 100.0).round() as u64)),
             _ => None,
