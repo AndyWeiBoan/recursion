@@ -905,6 +905,20 @@ pub struct PlanFrom {
     /// Its own folder for what its steps make (`<project>/.recursion/runs/<plan id>`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dir: String,
+    /// A debate's run: what it is about and who is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debate: Option<DebateRun>,
+}
+
+/// What the human gives a debate when it starts: the topic, who debates (member ids, in order),
+/// who moderates (not one of them; it doesn't vote), and how many rounds (from the workflow).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct DebateRun {
+    pub topic: String,
+    pub debaters: Vec<String>,
+    pub moderator: String,
+    #[serde(default)]
+    pub rounds: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -974,6 +988,9 @@ pub struct Poll {
     /// The chat message that shows it.
     #[serde(default)]
     pub msg: String,
+    /// The run's task (a debate's vote) that waits for it to close: done with its result then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<RunTag>,
     /// Taken off the 產出 list by the human (the chat still shows it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
@@ -1707,6 +1724,7 @@ mod mention_tests {
             closed: None,
             msg: String::new(),
             removed: false,
+            task: None,
         };
         assert_eq!(p.parse_option("b"), Some(1));
         assert_eq!(p.parse_option("A)"), Some(0));

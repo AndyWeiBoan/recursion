@@ -56,6 +56,7 @@ export function WorkflowEditorLayer() {
     <>
       {e && <WorkflowForm key={`${e.panel}/${e.id ?? "new"}`} panel={e.panel} id={e.id} seed={e.seed} places={e.places} onClose={() => openWorkflow(null)} />}
       <RunVarsLayer />
+      <RunDebateLayer />
     </>
   );
 }
@@ -65,6 +66,10 @@ type Asking = { panel: string; w: Workflow; card?: { list: string; item: string 
 let asking: Asking | null = null;
 const askSubs = new Set<() => void>();
 export function runWorkflow(panel: string, w: Workflow, card?: { list: string; item: string }) {
+  if (w.kind === "debate") {
+    asking = { panel, w, card, names: [] };
+    return askSubs.forEach((f) => f());
+  }
   const names = varsWanted(w.steps);
   if (!names.length) return send({ t: "workflow_run", panel, id: w.id, card });
   asking = { panel, w, card, names };
@@ -81,7 +86,7 @@ function RunVarsLayer() {
   const a = asking;
   const [vals, setVals] = useState<Record<string, string>>({});
   useEffect(() => setVals({}), [a]);
-  if (!a) return null;
+  if (!a || a.w.kind === "debate") return null;
   const close = () => ((asking = null), tick((n) => n + 1));
   const go = () => {
     const vars = Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
@@ -111,6 +116,78 @@ function RunVarsLayer() {
   );
 }
 
+/** Starting a debate: its topic, who debates, who moderates (opens it, writes the options, records it). */
+function RunDebateLayer() {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const f = () => tick((n) => n + 1);
+    askSubs.add(f);
+    return () => void askSubs.delete(f);
+  }, []);
+  const a = asking?.w.kind === "debate" ? asking : null;
+  const ws = useWorkspace(a?.panel ?? "");
+  const members: Member[] = ws?.members ?? [];
+  const [topic, setTopic] = useState("");
+  const [moderator, setModerator] = useState("");
+  const [out, setOut] = useState<string[]>([]);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    setTopic("");
+    setOut([]);
+    setErr("");
+    setModerator(members[0]?.id ?? "");
+  }, [a]);
+  if (!a) return null;
+  const mod = members.some((m) => m.id === moderator) ? moderator : members[0]?.id ?? "";
+  const debaters = members.filter((m) => m.id !== mod && !out.includes(m.id));
+  const close = () => ((asking = null), tick((n) => n + 1));
+  const go = () => {
+    if (!topic.trim()) return setErr(tr("debate.err.topic"));
+    if (debaters.length < 2) return setErr(tr("debate.err.debaters"));
+    send({ t: "workflow_run", panel: a.panel, id: a.w.id, card: a.card, debate: { topic: topic.trim(), debaters: debaters.map((m) => m.id), moderator: mod } });
+    close();
+  };
+  return createPortal(
+    <div className="wf-ov" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="wf-vars wf-debate-run" role="dialog" aria-label={tr("debate.runTitle", { name: a.w.name })} onKeyDown={(e) => e.key === "Escape" && close()}>
+        <h3>{tr("debate.runTitle", { name: a.w.name })}</h3>
+        <label>
+          <span>{tr("debate.topic")}</span>
+          <textarea className="in" rows={2} autoFocus value={topic} placeholder={tr("debate.topicPh")} onChange={(e) => setTopic(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && go()} />
+        </label>
+        <label>
+          <span>{tr("debate.moderator")}</span>
+          <select value={mod} onChange={(e) => setModerator(e.target.value)}>
+            {members.map((m) => (
+              <option key={m.id} value={m.id}>@{m.alias}</option>
+            ))}
+          </select>
+        </label>
+        <div className="wf-debaters">
+          <span>{tr("debate.debaters")}</span>
+          {members
+            .filter((m) => m.id !== mod)
+            .map((m) => (
+              <label key={m.id} className="wf-check">
+                <input type="checkbox" checked={!out.includes(m.id)} onChange={(e) => setOut(e.target.checked ? out.filter((x) => x !== m.id) : [...out, m.id])} />
+                @{m.alias}
+              </label>
+            ))}
+        </div>
+        <p className="dim">{tr("debate.runHint", { n: a.w.rounds ?? 3 })}</p>
+        {err && <p className="wf-err">{err}</p>}
+        <footer>
+          <button onClick={close}>{tr("common.cancel")}</button>
+          <button className="primary" onClick={go}>
+            <Icon name="play" size={12} /> {tr("debate.start")}
+          </button>
+        </footer>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 /** Writing a workflow: its name, what it is for, its steps (who does each, how each is checked).
  *  Over the chat (`inline` off), or in its card on the 任務 page. */
 /** `roles`: the roles its steps may name, when not its chat's project's (Home: every project's). */
@@ -123,6 +200,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
   const [note, setNote] = useState(source.note);
   const [steps, setSteps] = useState<Spec[][]>(() => JSON.parse(JSON.stringify(source.steps)));
   const [timeout, setTimeout_] = useState<number>(w?.timeout_m ?? 0);
+  // Its kind: a normal one is steps; a debate is its rounds, its topic and debaters given each run.
+  const [kind, setKind] = useState(w?.kind ?? "");
+  const [rounds, setRounds] = useState(w?.rounds ?? 3);
+  const debate = kind === "debate";
   const [scope, setScope] = useState<"project" | "shared">("project");
   const [place, setPlace] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
@@ -159,6 +240,11 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
   const cmds = filled.flat().flatMap((t) => [...(t.checks ?? []).filter((c): c is Extract<Check, { kind: "cmd" }> => c.kind === "cmd").map((c) => c.cmd), ...(t.script?.kind === "cmd" ? [t.script.cmd] : [])]);
   const save = () => {
     if (!name.trim()) return setErr(tr("wf.err.noName"));
+    if (debate) {
+      const to = !w && places?.length ? { panel: places[place].panel, scope: places[place].shared ? "shared" : "project" } : { panel, scope };
+      send({ t: "workflow_save", ...to, id: w?.id, name, note, steps: [], kind: "debate", rounds });
+      return onClose();
+    }
     if (!filled.length) return setErr(tr("wf.err.empty"));
     const timeout_m = timeout || undefined;
     if (w?.draft) send({ t: "workflow_publish", panel, id: w.id, edited: { name, note, steps: filled, timeout_m } });
@@ -218,6 +304,32 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
           </div>
         )}
         {w?.draft?.why && <div className="wf-why">{tr("wf.draftWhy", { why: w.draft.why })}</div>}
+        {!w && (
+          <div className="wf-kind">
+            <span className="wf-seg">
+              {(["", "debate"] as const).map((k) => (
+                <button key={k} className={kind === k ? "on" : ""} onClick={() => setKind(k)}>
+                  {tr(k ? "wf.kind.debate" : "wf.kind.normal")}
+                </button>
+              ))}
+            </span>
+            <span className="dim">{tr(debate ? "wf.kind.debateHint" : "wf.kind.normalHint")}</span>
+          </div>
+        )}
+        {debate ? (
+          <div className="wf-debate">
+            {!inline && <input className="wf-note" value={note} placeholder={tr("wf.notePh")} onChange={(e) => setNote(e.target.value)} />}
+            <label className="wf-row">
+              {tr("debate.rounds")}
+              <select value={rounds} onChange={(e) => setRounds(Number(e.target.value))}>
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </label>
+            <p className="dim wf-hint">{tr("debate.formHint", { n: rounds })}</p>
+          </div>
+        ) : (
         <div className="wf-body" ref={body} style={{ gridTemplateColumns: `min(${left}px, calc(100% - 247px)) 7px minmax(240px, 1fr)` }}>
           <div className="wf-steps">
             {!inline && <input className="wf-note" value={note} placeholder={tr("wf.notePh")} onChange={(e) => setNote(e.target.value)} />}
@@ -453,9 +565,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
             {cmds.length > 0 && <p className="dim wf-hint">{tr("wf.cmdHint", { n: cmds.length })}</p>}
           </div>
         </div>
+        )}
         <footer className="wf-foot">
           {err && <span className="wf-err">{err}</span>}
-          {inline && !err && (cmds.length ? <span className="dim wf-cmds">{tr("wf.willRun")} {cmds.filter(Boolean).map((c) => <code key={c}>{c}</code>)}</span> : <span className="dim">{tr("wf.runsNothing")}</span>)}
+          {inline && !err && !debate && (cmds.length ? <span className="dim wf-cmds">{tr("wf.willRun")} {cmds.filter(Boolean).map((c) => <code key={c}>{c}</code>)}</span> : <span className="dim">{tr("wf.runsNothing")}</span>)}
           {!w && places?.length ? (
             <label className="wf-place">
               {tr("wf.placeLabel")}

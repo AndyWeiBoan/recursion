@@ -25,6 +25,13 @@ impl Hub {
 
     /// Start a poll, optionally with the human's own vote, and ask every agent to vote.
     pub async fn poll_create(self: &Arc<Self>, panel: &str, question: &str, description: &str, options: Vec<String>, vote: Option<usize>, cwd: String) -> Result<(), String> {
+        self.poll_start(panel, question, description, options, vote, cwd, None, None).map(|_| ())
+    }
+
+    /// A poll of only `only` (member ids; None: every agent), for a run's task when given (done
+    /// when it closes). Returns the poll's id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn poll_start(self: &Arc<Self>, panel: &str, question: &str, description: &str, options: Vec<String>, vote: Option<usize>, cwd: String, only: Option<Vec<String>>, task: Option<crate::workspace::RunTag>) -> Result<String, String> {
         let question = question.trim().to_string();
         let options: Vec<String> = options.into_iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
         if question.is_empty() {
@@ -33,7 +40,7 @@ impl Hub {
         if options.len() < 2 || options.len() > POLL_OPTIONS_MAX {
             return Err(tr!("poll.err.options", max = POLL_OPTIONS_MAX));
         }
-        let voters: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).collect());
+        let voters: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).filter(|id| only.as_ref().is_none_or(|o| o.contains(id))).collect());
         if voters.is_empty() {
             return Err(tr!("err.noAgents"));
         }
@@ -52,6 +59,7 @@ impl Hub {
                 closed: None,
                 msg: String::new(),
                 removed: false,
+                task,
             }
         });
         if let Some(i) = vote {
@@ -61,8 +69,9 @@ impl Hub {
         p.msg = m.id.clone();
         self.with_ws(panel, |ws| ws.polls.push(p.clone()));
         self.emit_poll(panel, &p);
-        self.queue_round(panel, None, cwd, Some((m.id, m.seq)));
-        Ok(())
+        let id = p.id.clone();
+        self.queue_round(panel, only, cwd, Some((m.id, m.seq)));
+        Ok(id)
     }
 
     /// A vote from the human (`voter` "you") or an agent. Closes the poll once every agent is in.
@@ -88,6 +97,10 @@ impl Hub {
         })?;
         self.emit_poll(panel, &p);
         self.push_msg(panel, msg("system", Body::PollClosed { poll: p.id.clone() }, false));
+        // A run waiting on it goes on (auto.rs `votes_closed`).
+        if p.task.is_some() {
+            self.kick(panel);
+        }
         Some(p)
     }
 

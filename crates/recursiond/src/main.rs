@@ -392,7 +392,7 @@ enum In {
     /// The workflows a chat's project can run (its own, then shared): answers `workflows`.
     WorkflowList { panel: String },
     /// The human saves a workflow (new without an id): a new version.
-    WorkflowSave { panel: String, #[serde(default)] id: Option<String>, #[serde(default)] scope: String, name: String, #[serde(default)] note: String, steps: Vec<Vec<workflows::Spec>>, #[serde(default)] timeout_m: Option<u32> },
+    WorkflowSave { panel: String, #[serde(default)] id: Option<String>, #[serde(default)] scope: String, name: String, #[serde(default)] note: String, #[serde(default)] steps: Vec<Vec<workflows::Spec>>, #[serde(default)] timeout_m: Option<u32>, #[serde(default)] kind: String, #[serde(default)] rounds: Option<u8> },
     /// A workflow's trigger added or changed (no id: new). Not a new version.
     TriggerSet { panel: String, id: String, trigger: workflows::Trigger },
     TriggerDelete { panel: String, id: String, trigger: String },
@@ -409,7 +409,7 @@ enum In {
     /// Shown first in this chat's Tasks, or not.
     WorkflowPin { panel: String, id: String, on: bool },
     /// Runs a workflow in this chat (for a card, if given): a plan that runs by itself.
-    WorkflowRun { panel: String, id: String, #[serde(default)] card: Option<workspace::CardRef>, #[serde(default)] vars: std::collections::BTreeMap<String, String> },
+    WorkflowRun { panel: String, id: String, #[serde(default)] card: Option<workspace::CardRef>, #[serde(default)] vars: std::collections::BTreeMap<String, String>, #[serde(default)] debate: Option<workspace::DebateRun> },
     /// A todo list's task dragged to `index`; a workflow's, before it starts, into a step's group or
     /// as a step of its own.
     TodoMove { panel: String, list: String, id: String, index: usize },
@@ -656,7 +656,7 @@ impl App {
                     } else if !t.overlap && self.hub.running_of(&t.chat, &w.id) {
                         fired("skipped", i18n::t("trig.skip.running"), String::new());
                     } else {
-                        match self.hub.workflow_run(&t.chat, &w, None, &workflows::when_words(&t.when), Default::default()) {
+                        match self.hub.workflow_run(&t.chat, &w, None, &workflows::when_words(&t.when), Default::default(), None) {
                             Ok(plan) => fired("ran", String::new(), plan),
                             Err(e) => fired("skipped", e, String::new()),
                         }
@@ -2155,9 +2155,9 @@ impl App {
                 reply = Some(self.workflows_reply(&panel)?);
                 changed = false;
             }
-            WorkflowSave { panel, id, scope, name, note, steps, timeout_m } => {
+            WorkflowSave { panel, id, scope, name, note, steps, timeout_m, kind, rounds } => {
                 let cwd = self.cwd_of(&panel)?;
-                let w = workflows::save(&cwd, id.as_deref(), &scope, &name, &note, steps, timeout_m, Some(&panel))?;
+                let w = workflows::save(&cwd, id.as_deref(), &scope, &name, &note, steps, timeout_m, Some(&panel), &kind, rounds)?;
                 agents::allow_workflow_checks(&w.id, &workflows::commands(&w))?;
                 reply = Some(serde_json::json!({ "t": "workflow_saved", "panel": panel, "id": w.id, "version": w.version }).to_string());
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
@@ -2185,9 +2185,9 @@ impl App {
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                 changed = false;
             }
-            WorkflowRun { panel, id, card, vars } => {
+            WorkflowRun { panel, id, card, vars, debate } => {
                 let w = workflows::get(&self.cwd_of(&panel)?, &id).ok_or_else(|| i18n::t("wf.err.gone"))?;
-                let plan = self.hub.workflow_run(&panel, &w, card, "", vars)?;
+                let plan = self.hub.workflow_run(&panel, &w, card, "", vars, debate)?;
                 reply = Some(serde_json::json!({ "t": "workflow_started", "panel": panel, "plan": plan }).to_string());
                 changed = false;
             }
@@ -2210,7 +2210,7 @@ impl App {
                 let w = workflows::get(&cwd, &id).ok_or_else(|| i18n::t("wf.err.gone"))?;
                 let t = w.triggers.iter().find(|t| t.id == trigger).cloned().ok_or_else(|| i18n::t("wf.err.gone"))?;
                 self.cwd_of(&t.chat).map_err(|_| i18n::t("trig.err.chat"))?;
-                let plan = self.hub.workflow_run(&t.chat, &w, None, &i18n::t("trig.now"), Default::default())?;
+                let plan = self.hub.workflow_run(&t.chat, &w, None, &i18n::t("trig.now"), Default::default(), None)?;
                 workflows::fired(&cwd, &id, &trigger, workflows::Fired { at: workspace::now_ms(), what: "now".into(), why: String::new(), run: plan.clone() });
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                 reply = Some(serde_json::json!({ "t": "workflow_started", "panel": t.chat, "plan": plan }).to_string());

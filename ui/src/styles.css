@@ -393,6 +393,13 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .m-tool-detail pre, .m-perm pre { margin: 0; background: var(--deep); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .m-tool-detail pre.res { color: var(--dim); }
 /* a subagent's report, folded under its card: its own words in a box, not its parent's bubble */
+.m-debate { margin: 2px 0 2px 44px; border-left: 2px solid var(--line); padding: 2px 0 2px 10px; font-size: 13px; }
+.m-debate-head { all: unset; cursor: pointer; display: flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; color: var(--fg); }
+.m-debate-head svg { flex: none; transition: transform .15s; }
+.m-debate.open .m-debate-head svg { transform: rotate(90deg); }
+.m-debate-head .dim { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-debate-peek { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.m-debate .md { margin-top: 4px; }
 .m-sub-report { background: var(--deep); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; max-height: 420px; overflow: auto; font-family: var(--sans); font-size: 12.5px; }
 .m-sub details summary { cursor: pointer; color: var(--dim); font-size: 12px; }
 .m-perm { border: 1px solid color-mix(in srgb, var(--or) 40%, var(--bg)); background: color-mix(in srgb, var(--or) 5%, var(--bg)); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; }
@@ -3147,3 +3154,9 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .server-test button:hover:not(:disabled), .server-btns button:hover:not(:disabled) { border-color: var(--or); }
 .server-btns { display: flex; justify-content: flex-end; gap: 8px; }
 .server-btns .primary { margin-top: 0; border-color: transparent; padding: 4px 14px; }
+.wf-kind { display: flex; align-items: center; gap: 10px; padding: 8px 14px 0; flex-wrap: wrap; }
+.wf-debate { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.wf-debate .wf-row { display: flex; align-items: center; gap: 8px; }
+.wf-debate-run textarea { width: 100%; resize: vertical; }
+.wf-debaters { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.wf-check { display: inline-flex !important; align-items: center; gap: 4px; flex-direction: row !important; }

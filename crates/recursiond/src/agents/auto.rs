@@ -18,7 +18,7 @@ use super::{msg, Hub};
 use crate::i18n::tr;
 use super::plans::NewTask;
 use crate::workflows::{fill_vars, Check, Cond, Script};
-use crate::workspace::{now_ms, Assign, Auto, Body, CardRef, Member, MemberStatus, Plan, PlanFrom, PlanKind, Rel, TaskState};
+use crate::workspace::{now_ms, Assign, Auto, Body, CardRef, DebateRun, Member, MemberStatus, Plan, PlanFrom, PlanKind, PollStatus, Rel, RunTag, TaskState};
 use std::sync::Arc;
 
 /// Wakes in a row with no task done before the plan pauses.
@@ -126,6 +126,7 @@ impl Hub {
             for item in scripts {
                 self.start_script(panel, &plan, &item, &cwd);
             }
+            self.votes_closed(panel, &plan, &cwd);
             if let Some((from, run)) = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == plan && l.auto.is_none()).and_then(|l| l.from.clone().map(|f| (f, l.name.clone())))) {
                 self.card_done(panel, &from, &run);
             }
@@ -744,6 +745,11 @@ impl Hub {
             self.emit_todos(panel);
             return;
         };
+        if let Script::Vote { question, voters, file } = &script {
+            self.emit_todos(panel);
+            self.start_vote(panel, list, item, cwd, &fill_vars(question, &vars), voters.clone(), file);
+            return;
+        }
         let (hub, panel, list, item, cwd) = (self.clone(), panel.to_string(), list.to_string(), item.to_string(), cwd.to_string());
         tokio::spawn(async move {
             let ran = run_script(&cwd, &dir, &script, &vars, &before, minutes).await;
@@ -888,18 +894,25 @@ impl Hub {
 
     /// Runs a workflow in this chat (for a card, a task of another plan, if given): a plan of its
     /// tasks, running by itself at once. Returns the plan's id.
-    pub fn workflow_run(&self, panel: &str, w: &crate::workflows::Workflow, card: Option<CardRef>, how: &str, vars: std::collections::BTreeMap<String, String>) -> Result<String, String> {
+    pub fn workflow_run(&self, panel: &str, w: &crate::workflows::Workflow, card: Option<CardRef>, how: &str, vars: std::collections::BTreeMap<String, String>, debate: Option<DebateRun>) -> Result<String, String> {
         if w.version == 0 {
             return Err(tr!("wf.err.draftOnly"));
         }
+        // A debate is started by hand, with its topic and who is in it.
+        let debate = match (w.is_debate(), debate) {
+            (true, Some(d)) => Some(self.debate_check(panel, d, w.debate_rounds())?),
+            (true, None) => return Err(tr!("debate.err.byHand")),
+            (false, _) => None,
+        };
         let card_text = match &card {
             Some(c) => Some(self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == c.list).and_then(|l| l.items.iter().find(|t| t.id == c.item)).map(|t| t.text.clone())).ok_or("No such card.")?),
             None => None,
         };
         let n = self.with_ws(panel, |ws| ws.todo_lists.iter().filter(|l| l.from.as_ref().is_some_and(|f| f.workflow == w.id)).count()) + 1;
-        let name = match &card_text {
-            Some(c) => format!("{} #{n} · {c}", w.name),
-            None => format!("{} #{n}", w.name),
+        let name = match (&card_text, &debate) {
+            (_, Some(d)) => format!("{} #{n} · {}", w.name, d.topic.chars().take(60).collect::<String>()),
+            (Some(c), None) => format!("{} #{n} · {c}", w.name),
+            (None, None) => format!("{} #{n}", w.name),
         };
         let fill = |s: &str| match &card_text { Some(c) => s.replace("{卡片}", c), None => s.replace("{卡片}", "").trim().to_string() };
         let plan = self.todo_list_create(panel, &name, PlanKind::Workflow)?;
@@ -908,8 +921,11 @@ impl Hub {
         let dir = run_dir(&cwd, &plan.id);
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.to_string_lossy().to_string();
-        let steps: Vec<Vec<NewTask>> = w
-            .steps
+        let specs = match &debate {
+            Some(d) => debate_steps(d, &self.with_ws(panel, |ws| ws.members.iter().map(|m| (m.id.clone(), m.alias.clone())).collect::<Vec<_>>())),
+            None => w.steps.clone(),
+        };
+        let steps: Vec<Vec<NewTask>> = specs
             .iter()
             .map(|s| {
                 s.iter()
@@ -923,12 +939,69 @@ impl Hub {
             .collect();
         self.todo_add(panel, &plan.id, "you", steps)?;
         self.with_list(panel, &plan.id, |l| {
-            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string(), dir: dir.clone() });
+            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string(), dir: dir.clone(), debate: debate.clone() });
             l.vars = vars.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, _)| !k.is_empty()).collect();
             Ok(())
         })?;
         self.plan_auto(panel, &plan.id, true)?;
         Ok(plan.id)
+    }
+
+    /// A debate as the human gave it, checked against the chat: a topic, two or more debaters
+    /// among its agents, a moderator who is not one of them.
+    fn debate_check(&self, panel: &str, mut d: DebateRun, rounds: u8) -> Result<DebateRun, String> {
+        d.topic = d.topic.trim().to_string();
+        if d.topic.is_empty() {
+            return Err(tr!("debate.err.topic"));
+        }
+        let ids: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).collect());
+        d.debaters.dedup();
+        d.debaters.retain(|x| ids.contains(x) && *x != d.moderator);
+        if d.debaters.len() < 2 {
+            return Err(tr!("debate.err.debaters"));
+        }
+        if !ids.contains(&d.moderator) {
+            return Err(tr!("debate.err.moderator"));
+        }
+        d.rounds = rounds;
+        Ok(d)
+    }
+
+    /// A debate's vote step, now its turn: the poll of its debaters on the options its moderator
+    /// wrote. Options that aren't there or are too few: the step fails, for the human to see.
+    fn start_vote(self: &Arc<Self>, panel: &str, list: &str, item: &str, cwd: &str, question: &str, voters: Vec<String>, file: &str) {
+        let dir = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == list).and_then(|l| l.from.as_ref().map(|f| f.dir.clone()))).unwrap_or_default();
+        let path = std::path::Path::new(cwd).join(out_path(&dir, file));
+        let options = std::fs::read_to_string(&path).map(|s| vote_options(&s)).unwrap_or_default();
+        if options.len() < 2 || options.len() > crate::workspace::POLL_OPTIONS_MAX {
+            let why = tr!("debate.err.options", file = path.display().to_string(), max = crate::workspace::POLL_OPTIONS_MAX);
+            self.scripted(panel, list, item, Ran::Broken(why, String::new()), cwd);
+            return;
+        }
+        let task = Some(RunTag { plan: list.to_string(), task: item.to_string() });
+        if let Err(why) = self.poll_start(panel, question, &tr!("debate.pollNote"), options, None, cwd.to_string(), Some(voters), task) {
+            self.scripted(panel, list, item, Ran::Broken(why, String::new()), cwd);
+        }
+    }
+
+    /// Vote steps of this run whose poll has closed: done, the result their output.
+    fn votes_closed(self: &Arc<Self>, panel: &str, plan: &str, cwd: &str) {
+        let done: Vec<(String, String)> = self.with_ws(panel, |ws| {
+            let names: std::collections::HashMap<String, String> = ws.members.iter().map(|m| (m.id.clone(), m.alias.clone())).collect();
+            let Some(l) = ws.todo_lists.iter().find(|l| l.id == plan) else { return vec![] };
+            l.items
+                .iter()
+                .filter(|t| t.state == TaskState::Doing && matches!(t.script, Some(Script::Vote { .. })))
+                .filter_map(|t| {
+                    let p = ws.polls.iter().find(|p| p.status == PollStatus::Closed && p.task.as_ref().is_some_and(|r| r.plan == plan && r.task == t.id))?;
+                    let who = |v: &str| if v == "you" { "the human".to_string() } else { format!("@{}", names.get(v).cloned().unwrap_or_else(|| "agent".into())) };
+                    Some((t.id.clone(), format!("{}\n{}", p.ballot(), p.result(&who))))
+                })
+                .collect()
+        });
+        for (item, result) in done {
+            self.scripted(panel, plan, &item, Ran::Ok(result), cwd);
+        }
     }
 
     /// A run that is done marks its card done.
@@ -1115,6 +1188,8 @@ async fn run_script(cwd: &str, dir: &str, script: &Script, vars: &std::collectio
             };
         }
         Script::Cmd { cmd } => fill_vars(cmd, vars),
+        // Held by Recursion (`start_vote`), never run.
+        Script::Vote { .. } => return Ran::Broken("a poll is not run as a script".into(), String::new()),
     };
     let mut c = tokio::process::Command::new("sh");
     c.arg("-c").arg(&cmd).current_dir(cwd).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
@@ -1436,6 +1511,12 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
         }
     }
     let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
+    // A debate's: every round so far, not only the last (a speaker answers the whole debate).
+    if l.from.as_ref().is_some_and(|f| f.debate.is_some()) && at > 1 {
+        for &j in st[..at - 1].iter().flatten().filter(|&&j| !l.items[j].result.trim().is_empty()) {
+            out.push_str(&format!("\nWhat came of {} \"{}\": {}", lb[j], fill_vars(&l.items[j].text, &l.vars), l.items[j].result.trim()));
+        }
+    }
     if let Some(prev) = at.checked_sub(1).map(|p| &st[p]) {
         for &j in prev.iter().filter(|&&j| !l.items[j].result.trim().is_empty()) {
             out.push_str(&format!("\nWhat came of {} \"{}\": {}", lb[j], l.items[j].text, l.items[j].result.trim()));
@@ -1460,9 +1541,77 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
     out
 }
 
+/// A debate's steps, made when it starts: the moderator opens it; every debater speaks in each
+/// round (all at once, each seeing every round before); the moderator writes the options down;
+/// the debaters vote (a poll Recursion holds); the moderator writes the record.
+pub fn debate_steps(d: &DebateRun, names: &[(String, String)]) -> Vec<Vec<crate::workflows::Spec>> {
+    use crate::workflows::Spec;
+    let at = |id: &str| format!("@{}", names.iter().find(|(m, _)| m == id).map(|(_, a)| a.as_str()).unwrap_or("agent"));
+    let debaters = d.debaters.iter().map(|x| at(x)).collect::<Vec<_>>().join("、");
+    let rounds = d.rounds.max(1);
+    let to = |id: &str| Assign::Member(id.to_string());
+    let mut steps = vec![vec![Spec { text: tr!("debate.open", topic = d.topic), how: tr!("debate.openHow", debaters = debaters, rounds = rounds), assign: to(&d.moderator), ..Default::default() }]];
+    for r in 1..=rounds {
+        let stage = if r == 1 { "opening" } else if r == rounds { "closing" } else { "rebuttal" };
+        let how = format!("{}\n{}", tr!(&format!("debate.how.{stage}")), tr!("debate.how.rules"));
+        steps.push(d.debaters.iter().map(|x| Spec { text: tr!("debate.round", n = r, of = rounds, stage = tr!(&format!("debate.stage.{stage}")), topic = d.topic), how: how.clone(), assign: to(x), ..Default::default() }).collect());
+    }
+    steps.push(vec![Spec { text: tr!("debate.options", topic = d.topic), how: tr!("debate.optionsHow", file = DEBATE_OPTIONS), outputs: vec![DEBATE_OPTIONS.into()], assign: to(&d.moderator), ..Default::default() }]);
+    steps.push(vec![Spec { text: tr!("debate.vote"), script: Some(Script::Vote { question: d.topic.clone(), voters: d.debaters.clone(), file: DEBATE_OPTIONS.into() }), var: "vote".into(), ..Default::default() }]);
+    steps.push(vec![Spec { text: tr!("debate.record", topic = d.topic), how: tr!("debate.recordHow", topic = d.topic), assign: to(&d.moderator), ..Default::default() }]);
+    steps
+}
+
+/// Where a debate's moderator writes the options to vote on, in its run's folder.
+pub const DEBATE_OPTIONS: &str = "options.txt";
+
+/// The options in what a moderator wrote: a line each, numbering and bullets dropped, no repeats.
+fn vote_options(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for line in s.lines() {
+        let mut o = line.trim().trim_start_matches(['-', '*', '•']).trim();
+        // "1." "1)" "A." "A)" "A、" in front.
+        if let Some((head, rest)) = o.split_once(['.', ')', '、', '）']) {
+            if (head.len() <= 2 && head.chars().all(|c| c.is_ascii_digit())) || (head.len() == 1 && head.chars().all(|c| c.is_ascii_uppercase())) {
+                o = rest.trim();
+            }
+        }
+        if !o.is_empty() && !out.iter().any(|x| x == o) {
+            out.push(o.to_string());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_debate_is_rounds_of_every_debater_then_options_a_vote_and_a_record() {
+        let d = DebateRun { topic: "Keys in a file?".into(), debaters: vec!["a".into(), "b".into(), "c".into()], moderator: "m".into(), rounds: 3 };
+        let names: Vec<(String, String)> = [("a", "claude"), ("b", "codex"), ("c", "gemini"), ("m", "master")].iter().map(|(i, n)| (i.to_string(), n.to_string())).collect();
+        let st = debate_steps(&d, &names);
+        assert_eq!(st.iter().map(|s| s.len()).collect::<Vec<_>>(), [1, 3, 3, 3, 1, 1, 1], "open, three rounds of three, options, vote, record");
+        assert!(st[1..4].iter().all(|s| s.iter().map(|t| t.assign.clone()).collect::<Vec<_>>() == ["a", "b", "c"].map(|x| Assign::Member(x.into()))));
+        for k in [0, 4, 6] {
+            assert_eq!(st[k][0].assign, Assign::Member("m".into()), "the moderator opens, writes the options and the record");
+        }
+        assert!(st[0][0].how.contains("@claude、@codex、@gemini"), "{}", st[0][0].how);
+        assert_eq!(st[4][0].outputs, [DEBATE_OPTIONS]);
+        match &st[5][0].script {
+            Some(Script::Vote { voters, file, .. }) => assert_eq!((voters.as_slice(), file.as_str()), (d.debaters.as_slice(), DEBATE_OPTIONS), "only the debaters vote"),
+            s => panic!("the vote is a poll Recursion holds: {s:?}"),
+        }
+        let one = debate_steps(&DebateRun { rounds: 1, ..d.clone() }, &names);
+        assert_eq!(one.len(), 5);
+    }
+
+    #[test]
+    fn vote_options_come_a_line_each_without_numbers_or_repeats() {
+        assert_eq!(vote_options("- 改存檔案\n2. 維持鑰匙圈\nB) 先不動\n\n改存檔案\n暫不決定\n"), ["改存檔案", "維持鑰匙圈", "先不動", "暫不決定"]);
+        assert_eq!(vote_options("Version 2.0 first\nA、Ship it"), ["Version 2.0 first", "Ship it"]);
+    }
     use crate::workspace::Task;
 
     fn member(id: &str) -> Member {
@@ -1576,7 +1725,7 @@ mod tests {
         let mut b = task("b", 0, TaskState::Todo);
         b.outputs = vec!["review.md".into()];
         let mut l = plan(vec![a, b]);
-        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into() });
+        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into(), debate: None });
         let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         let told = &wakes[0].brief;
         assert!(told.contains("folder (put files you make for it here): /p/.recursion/runs/p"), "{told}");
@@ -1649,7 +1798,7 @@ mod tests {
         // What it printed goes to its file too, when it has one.
         let dir = std::env::temp_dir().join(format!("recursiond-test-scriptfile-{}", std::process::id()));
         let mut lf = plan(vec![Task { file: "found.txt".into(), outputs: vec!["found.txt".into()], ..find.clone() }]);
-        lf.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: dir.to_string_lossy().to_string() });
+        lf.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: dir.to_string_lossy().to_string(), debate: None });
         lf.items[0].state = TaskState::Doing;
         hub.with_ws(p, |ws| ws.todo_lists.push(lf));
         hub.scripted(p, "p", "find", Ran::Ok("12\n".into()), "/");

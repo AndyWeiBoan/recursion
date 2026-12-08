@@ -265,7 +265,7 @@ export type Cmd =
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }
   | { t: "auto_off"; off: boolean }
-  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number }
+  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number; kind?: string; rounds?: number }
   | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number } }
   | { t: "trigger_set"; panel: string; id: string; trigger: import("./workflowStore").Trigger }
   | { t: "trigger_delete"; panel: string; id: string; trigger: string }
@@ -277,7 +277,7 @@ export type Cmd =
   | { t: "workflow_pin"; panel: string; id: string; on: boolean }
   | { t: "plan_task_skip"; panel: string; list: string; id: string }
   | { t: "plan_end"; panel: string; list: string }
-  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string }; vars?: Record<string, string> }
+  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string }; vars?: Record<string, string>; debate?: { topic: string; debaters: string[]; moderator: string } }
   | { t: "todo_move"; panel: string; list: string; id: string; index: number }
   | { t: "todo_place"; panel: string; list: string; id: string; step: number; into?: number }
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
@@ -552,6 +552,9 @@ export type Branch = { when: Cond; to: Goto; max?: number };
 /** A todo list (one task at a time, in order) or a workflow (steps, alongside). */
 export type PlanKind = "todo" | "workflow";
 
+/** A debate's run: its topic, who speaks, who moderates, how many rounds. */
+export type DebateRun = { topic: string; debaters: string[]; moderator: string; rounds?: number };
+
 /** A plan of a chat: its tasks, in order. */
 export interface Plan {
   id: string;
@@ -563,7 +566,7 @@ export interface Plan {
   /** Running by itself (Recursion hands its tasks out); `paused`, and why. */
   auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number; held?: boolean };
   /** A run of a workflow: which, which version, the card it is for. */
-  from?: { workflow: string; version: number; card?: { list: string; item: string }; how?: string; dir?: string };
+  from?: { workflow: string; version: number; card?: { list: string; item: string }; how?: string; dir?: string; debate?: DebateRun };
   /** A run's variables (`{issue}` in its steps). */
   vars?: Record<string, string>;
   /** A branch ended the run before its last step: done or failed, why, at which step. */

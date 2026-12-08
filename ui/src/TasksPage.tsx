@@ -444,7 +444,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
               </button>
               {menu && (
                 <Pop onClose={() => setMenu(false)}>
-                  <button onClick={() => (setMenu(false), send({ t: "workflow_save", panel: x.edit, scope: w.scope, name: tr("tk.copyName", { name: w.name }), note: w.note, steps: w.steps }))}>
+                  <button onClick={() => (setMenu(false), send({ t: "workflow_save", panel: x.edit, scope: w.scope, name: tr("tk.copyName", { name: w.name }), note: w.note, steps: w.steps, kind: w.kind, rounds: w.rounds }))}>
                     <Icon name="copy" size={12} /> {tr("tk.copy")}
                   </button>
                   <button className="danger" onClick={() => (setMenu(false), void ask(tr("tk.deleteConfirm", { name: w.name })).then((ok) => ok && (send({ t: w.version === 0 ? "workflow_discard" : "workflow_delete", panel: x.edit, id: w.id }), onClose())))}>
@@ -498,7 +498,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
                   )}
                   {w.note && <p className="tk-note">{w.note}</p>}
                   {latest && <RunStrip r={latest} onOpen={() => setTab("runs")} />}
-                  <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} roles={x.roles} run={latest} w={w} panel={x.edit} />
+                  {w.kind === "debate" ? <p className="dim tk-note">{tr("wf.kind.debate")} · {tr("debate.formHint", { n: w.rounds ?? 3 })}</p> : <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} roles={x.roles} run={latest} w={w} panel={x.edit} />}
                 </>
               )}
               {tab === "runs" && <Runs x={x} home={home} />}

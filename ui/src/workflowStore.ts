@@ -43,6 +43,9 @@ export type Workflow = {
   /** Minutes a task may go without a sign of life before its agent is reminded (then it waits for the human). */
   timeout_m?: number;
   triggers?: Trigger[];
+  /** "debate": no steps of its own; each run is rounds of its debaters on a topic, then a vote. */
+  kind?: string;
+  rounds?: number;
 };
 
 /** A role (roles.rs): who does a kind of step, and what an agent holding it may do. */
