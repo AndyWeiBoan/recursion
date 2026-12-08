@@ -909,8 +909,13 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .m-tools-n { flex: none; color: var(--dim); font-size: 11px; }
 .m-tools .spin { flex: none; }
 /* A turn's tools and changes, one folded line: "› 跑了 23 個工具 · 改了 3 個檔案 +15 −15 看完整 diff ↗". */
-.turn-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font: 12px var(--mono); color: var(--dim); }
-.turn-sum > .m-tool-head { color: var(--dim); }
+.turn-sum { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font: 12px var(--mono); color: var(--dim); }
+.turn-sum > .m-tool-head { color: var(--dim); min-width: 0; max-width: 100%; }
+/* A long command on the line is cut short with …, never widening the chat (the full one is in the tool's detail). */
+.m-tools { min-width: 0; }
+.m-tool-head { max-width: 100%; overflow: hidden; }
+.m-tool-head > .m-tool-sum, .m-tool-head > .m-tools-sum { min-width: 0; }
+.m-tool-head > b, .m-tool-head > .m-tools-n, .m-tool-head > .tool-ic, .m-tool-head > .tool-when { flex: none; }
 .turn-sum > .m-tool-head:hover { color: var(--fg); }
 .turn-changes { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
 .turn-changes .thread-btn { position: static; }
