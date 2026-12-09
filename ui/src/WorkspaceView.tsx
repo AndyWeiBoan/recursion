@@ -547,16 +547,11 @@ function ChatBar({ panel }: { panel: string }) {
         })}
       </span>
       <span className="chat-bar-acts">
-        {members.length > 1 && (
-          <button className={`chat-btn${pop?.member === null ? " on" : ""}`} onClick={(e) => setPop(pop && pop.member === null ? null : { member: null, el: e.currentTarget })}>
-            {tr("agent.countN", { n: members.length })}
-          </button>
-        )}
         <button className="chat-btn" onClick={() => setAdding((v) => !v)}>
           <Icon name="add" size={13} /> {tr("agent.addShort")}
         </button>
         <button className={`chat-btn${ws.settings?.rules ? " has-rules" : ""}`} onClick={() => setSetting(true)}>
-          <Icon name="settings" size={13} /> {tr("scope.chat")}
+          <Icon name="settings" size={13} /> {tr("chat.settingsShort")}
         </button>
         <MaterialsButton panel={panel} ws={ws} />
       </span>

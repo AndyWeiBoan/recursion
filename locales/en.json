@@ -557,6 +557,7 @@
   "remote.check.stopped": "Recursion isn't running: connecting starts it",
   "remote.check.stoppedBad": "Recursion isn't running",
   "remote.check.protocolBad": "Its Recursion ({detail}) doesn't match this one: update one of them",
+  "chat.settingsShort": "Settings",
   "settings.keys": "Shortcuts",
   "settings.about": "About",
   "settings.language": "Language",
