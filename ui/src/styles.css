@@ -3225,3 +3225,5 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .tk-del:hover { color: var(--err); }
 .debate-stuck { margin-top: 2px; }
 .debate-stuck .tk-waitrow { margin: 4px 0 2px; }
+.chat-chip.ctx-mid .avatar { margin: 0 1px 0 2px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--warn); }
+.chat-chip.ctx-hi .avatar { margin: 0 1px 0 2px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--err); }

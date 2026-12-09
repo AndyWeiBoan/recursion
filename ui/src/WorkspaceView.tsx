@@ -394,6 +394,12 @@ export function Avatar({ m, size = 26, running = false, bg = false, title }: { m
   return <span className="avatar" style={{ width: size, height: size }} title={title}>{m ? <BrandMark kind={m.kind} size={size} running={running} className={bg ? "bg" : undefined} /> : "?"}</span>;
 }
 
+/** A ring round its face by how full its context is: yellow from half, red from 80%. */
+const ctxRing = (m: Member) => {
+  const p = m.context_window ? (m.context_used ?? 0) / m.context_window : 0;
+  return p >= 0.8 ? " ctx-hi" : p >= 0.5 ? " ctx-mid" : "";
+};
+
 /** Its status as shown: between turns with background work still running, it isn't done, so it
  *  shows as at work (it wakes itself when that work finishes). */
 export const shownStatus = (m: Member): Member["status"] => (m.status === "idle" && m.bg_tasks?.length ? "thinking" : m.status);
@@ -523,8 +529,8 @@ function ChatBar({ panel }: { panel: string }) {
             // Its name and what it's doing; a click shows its card (model, account, context, background work, its menu).
             <button
               key={m.id}
-              className={`chat-chip st-${shownStatus(m)}${pop?.member === m.id ? " on" : ""}`}
-              title={`@${m.alias} · ${modelLabel(m)}`}
+              className={`chat-chip st-${shownStatus(m)}${ctxRing(m)}${pop?.member === m.id ? " on" : ""}`}
+              title={`@${m.alias} · ${modelLabel(m)}${m.context_window ? ` · context ${Math.round(((m.context_used ?? 0) / m.context_window) * 100)}%` : ""}`}
               onClick={(e) => setPop(pop?.member === m.id ? null : { member: m.id, el: e.currentTarget })}
             >
               <Avatar m={m} size={18} />
