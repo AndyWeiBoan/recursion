@@ -1006,12 +1006,20 @@ impl Hub {
             Some(c) => Some(self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == c.list).and_then(|l| l.items.iter().find(|t| t.id == c.item)).map(|t| t.text.clone())).ok_or("No such card.")?),
             None => None,
         };
-        let n = self.with_ws(panel, |ws| ws.todo_lists.iter().filter(|l| l.from.as_ref().is_some_and(|f| f.workflow == w.id)).count()) + 1;
-        let name = match (&card_text, &debate) {
+        let name_of = |n: usize| match (&card_text, &debate) {
             (_, Some(d)) => format!("{} #{n} · {}", w.name, d.topic.chars().take(60).collect::<String>()),
             (Some(c), None) => format!("{} #{n} · {c}", w.name),
             (None, None) => format!("{} #{n}", w.name),
         };
+        // The next number, past any plan that already has the name (a deleted run, one renamed, a
+        // plan whose run never got going).
+        let name = self.with_ws(panel, |ws| {
+            let mut n = ws.todo_lists.iter().filter(|l| l.from.as_ref().is_some_and(|f| f.workflow == w.id)).count() + 1;
+            while ws.todo_lists.iter().any(|l| l.name.eq_ignore_ascii_case(&name_of(n))) {
+                n += 1;
+            }
+            name_of(n)
+        });
         let fill = |s: &str| match &card_text { Some(c) => s.replace("{卡片}", c), None => s.replace("{卡片}", "").trim().to_string() };
         let plan = self.todo_list_create(panel, &name, PlanKind::Workflow)?;
         // Its own folder for what its steps make; a step's outputs are checked to be there.
