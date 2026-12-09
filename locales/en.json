@@ -2443,6 +2443,5 @@
   "debate.stopSure": "Stop it?",
   "update.placing": "{version} is downloaded and being installed; the app restarts when it is done",
   "update.placingShort": "Installing…",
-  "debate.again": "Debate again",
-  "debate.againHint": "Start another with the same topic and models (you can change them first)"
+  "debate.again": "Debate again"
 }

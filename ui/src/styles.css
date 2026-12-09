@@ -3171,7 +3171,7 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .debate-st.on { color: var(--or); border-color: var(--or); }
 .debate-stop { flex: none; font-size: 12px; padding: 2px 10px; border-radius: 6px; border: 1px solid var(--line); background: none; color: var(--err); cursor: pointer; }
 .debate-stop:hover { border-color: var(--err); }
-.debate-again { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 2px 10px; border-radius: 6px; border: 1px solid var(--line); background: none; color: var(--dim); cursor: pointer; }
+.debate-again { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 22px; padding: 0; border-radius: 6px; border: 1px solid var(--line); background: none; color: var(--dim); cursor: pointer; }
 .debate-again:hover { color: var(--fg); border-color: var(--or); }
 .debate-bar { height: 3px; background: var(--line); border-radius: 2px; margin: 8px 0 6px; overflow: hidden; }
 .debate-bar span { display: block; height: 100%; background: var(--or); transition: width .3s; }

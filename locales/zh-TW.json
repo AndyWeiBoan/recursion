@@ -2425,6 +2425,5 @@
   "debate.stopSure": "確定終止？",
   "update.placing": "{version} 下載好了，正在安裝，完成後會自動重新開啟",
   "update.placingShort": "安裝中…",
-  "debate.again": "再辯一次",
-  "debate.againHint": "用同樣的題目和模型再開一場（開始前可以改）"
+  "debate.again": "再辯一次"
 }

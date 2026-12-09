@@ -1130,8 +1130,8 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
           </button>
         )}
         {!running && (
-          <button className="debate-again" onClick={() => startDebate(panel, { topic: d.topic, models: d.picks?.length ? d.picks : undefined, modPick: d.mod_pick })} title={tr("debate.againHint")}>
-            <Icon name="rewind" size={11} /> {tr("debate.again")}
+          <button className="debate-again" onClick={() => startDebate(panel, { topic: d.topic, models: d.picks?.length ? d.picks : undefined, modPick: d.mod_pick })} title={tr("debate.again")} aria-label={tr("debate.again")}>
+            <Icon name="rewind" size={13} />
           </button>
         )}
       </div>
