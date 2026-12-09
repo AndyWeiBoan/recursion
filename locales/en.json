@@ -989,7 +989,7 @@
   "agent.compactFailed": "@{alias} couldn't compact: {error}",
   "status.compacting": "Compacting",
   "agent.countN": "{n} agents",
-  "agent.addShort": "agent",
+  "agent.addShort": "Agent",
   "agent.compact": "Compact conversation",
   "agent.compactHint": "Summarise the conversation so far to free context (the agent keeps the gist)",
   "tool.diagramWrite": "Draw diagram",
