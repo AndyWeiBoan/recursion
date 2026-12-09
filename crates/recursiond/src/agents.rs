@@ -1072,8 +1072,12 @@ impl Hub {
         })?;
         self.rt(panel, |r| r.roster_version += 1);
         self.emit(json!({ "t": "ws_member", "panel": panel, "member": member }));
-        let text = if mode == PermMode::default() { tr!("agent.joined", alias = alias) } else { tr!("agent.joinedMode", alias = alias, mode = mode.label()) };
-        self.system(panel, &member.id, text, false);
+        // A run's or debate's own agent comes and goes quietly: its card says who it is, and a
+        // line each in the chat pushed out what was being said.
+        if temp.is_none() {
+            let text = if mode == PermMode::default() { tr!("agent.joined", alias = alias) } else { tr!("agent.joinedMode", alias = alias, mode = mode.label()) };
+            self.system(panel, &member.id, text, false);
+        }
         Ok(member.id)
     }
 
@@ -1387,7 +1391,7 @@ impl Hub {
             ws.members.retain(|m| m.id != member);
             gone.map(|g| {
                 ws.former.insert(g.id.clone(), crate::workspace::FormerMember { alias: g.alias.clone(), kind: g.kind });
-                g.alias
+                (g.alias, g.temp_run.is_some())
             })
         });
         self.emit(json!({ "t": "ws_member_removed", "panel": panel, "member": member }));
@@ -1397,7 +1401,7 @@ impl Hub {
             r.held.remove(member);
             r.busy.remove(member);
         });
-        if let Some(a) = alias {
+        if let Some((a, false)) = alias {
             self.system(panel, "system", tr!("agent.left", alias = a), false);
         }
         match cwd {
