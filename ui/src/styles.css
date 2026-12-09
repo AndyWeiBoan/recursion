@@ -841,7 +841,8 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 /* The chat's agents, a row under its header: names and states at the left, how many / add / settings at the right. */
 .chat-bar { display: flex; align-items: center; gap: 8px; min-width: 0; box-sizing: border-box; height: 36px; padding: 0 10px; border-bottom: 1px solid var(--line); background: var(--side); }
 .chat-bar.empty { height: auto; padding: 0; border: 0; }
-.chat-bar .chat-faces { gap: 6px; overflow: hidden; flex: 1; }
+/* Room above and below the chips: a context ring round a face reaches 3px past it, and the row clips what overflows. */
+.chat-bar .chat-faces { gap: 6px; overflow: hidden; flex: 1; padding: 3px 0; }
 .chat-bar-acts { flex: none; display: flex; gap: 6px; margin-left: auto; }
 .chat-btn { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dim); padding: 2px 10px; border: 1px solid var(--line); border-radius: 7px; white-space: nowrap; }
 .chat-btn:hover, .chat-btn.on { color: var(--fg); border-color: var(--bl); }
