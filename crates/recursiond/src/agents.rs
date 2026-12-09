@@ -1025,6 +1025,12 @@ impl Hub {
         if kind == AgentKind::Acp {
             return self.add_acp_agent(panel, alias, model, account, mode).await;
         }
+        self.add_agent_as(panel, kind, alias, model, account, mode, None).await.map(|_| ())
+    }
+
+    /// Adds a Claude or Codex agent and gives back its id. `temp`: added for this workflow run
+    /// (plan id) holding these roles; it is that run's from the moment it is in the chat.
+    pub(crate) async fn add_agent_as(self: &Arc<Self>, panel: &str, kind: AgentKind, alias: String, model: Option<String>, account: Option<String>, mode: PermMode, temp: Option<(String, Vec<String>)>) -> Result<String, String> {
         let account = self.accounts.resolve(kind, account.as_deref());
         let acc = self.accounts.get(&account).ok_or_else(|| tr!("err.noAccount"))?;
         let env = self.env().await;
@@ -1049,13 +1055,26 @@ impl Hub {
         }
         let alias = self.check_alias(panel, &alias, None)?;
         let account = (account != crate::accounts::default_id(kind)).then_some(account);
-        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None };
-        self.with_ws(panel, |ws| ws.members.push(member.clone()));
+        let mut member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None };
+        // Checked again as it goes in: another add may have taken the name while this one waited.
+        let member = self.with_ws(panel, |ws| {
+            if ws.members.iter().any(|m| m.alias.eq_ignore_ascii_case(&alias)) {
+                return Err(tr!("agent.err.duplicate", alias = alias));
+            }
+            if let Some((plan, roles)) = &temp {
+                member.temp_run = Some(plan.clone()).filter(|p| !p.is_empty());
+                member.roles = roles.clone();
+                // What came before it isn't its to read.
+                member.seen = ws.next_seq;
+            }
+            ws.members.push(member.clone());
+            Ok(member)
+        })?;
         self.rt(panel, |r| r.roster_version += 1);
         self.emit(json!({ "t": "ws_member", "panel": panel, "member": member }));
         let text = if mode == PermMode::default() { tr!("agent.joined", alias = alias) } else { tr!("agent.joinedMode", alias = alias, mode = mode.label()) };
         self.system(panel, &member.id, text, false);
-        Ok(())
+        Ok(member.id)
     }
 
     /// Lets this chat use files the human picked from their computer. One that is in the project

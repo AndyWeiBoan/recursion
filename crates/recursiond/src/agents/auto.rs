@@ -51,6 +51,8 @@ pub(super) struct Add {
 
 /// Agents being added for each run (plan id): counted against its room until they are there.
 static ADDING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<(String, Option<String>)>>>> = std::sync::LazyLock::new(Default::default);
+/// The tasks (plan, task) an agent is being added for: two looks at a run at once add one.
+static ADDING_FOR: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(String, String)>>> = std::sync::LazyLock::new(Default::default);
 /// Agents of runs over that are being removed.
 static LEAVING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
 fn adding(plan: &str) -> Vec<(String, Option<String>)> {
@@ -1185,6 +1187,9 @@ impl Hub {
     /// Adds an agent for a run's task: on the step's model, holding its role, knowing nothing of
     /// the chat (it starts after its latest message). Then the run looks again and wakes it.
     fn add_run_agent(self: &Arc<Self>, panel: &str, plan: &str, a: Add) {
+        if !ADDING_FOR.lock().unwrap().insert((plan.to_string(), a.task.clone())) {
+            return;
+        }
         ADDING.lock().unwrap().entry(plan.to_string()).or_default().push((a.pick.clone(), a.role.clone()));
         let (me, panel, plan) = (self.clone(), panel.to_string(), plan.to_string());
         tokio::spawn(async move {
@@ -1199,6 +1204,7 @@ impl Hub {
                         adding.remove(&plan);
                     }
                 }
+                ADDING_FOR.lock().unwrap().remove(&(plan.clone(), a.task.clone()));
             }
             if let Err(e) = got {
                 // Said, and the run waits: trying again every pass would only fail again.
@@ -1228,24 +1234,21 @@ impl Hub {
     /// An agent added for a run (a debate's moderator and debaters too): named after `base` (with a
     /// number when taken), on this model, knowing nothing of the chat; it leaves when the run is over.
     pub async fn add_temp_agent(self: &Arc<Self>, panel: &str, plan: &str, base: &str, kind: AgentKind, model: Option<String>, roles: Vec<String>) -> Result<String, String> {
-        let taken: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.alias.to_lowercase()).collect());
         let base: String = base.chars().filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-').collect();
         let base = if base.is_empty() { tr!("run.agentAlias") } else { base };
-        let alias = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}{n}") }).find(|a| !taken.contains(&a.to_lowercase())).unwrap();
-        self.add_agent(panel, kind, alias.clone(), model, None, PermMode::Edits).await?;
-        let id = self.with_ws(panel, |ws| {
-            let next = ws.next_seq;
-            let m = ws.members.iter_mut().find(|m| m.alias == alias)?;
-            m.temp_run = Some(plan.to_string()).filter(|p| !p.is_empty());
-            m.roles = roles;
-            // What came before it isn't its to read.
-            m.seen = next;
-            Some(m.clone())
-        });
-        let m = id.ok_or("agent gone")?;
-        self.rt(panel, |r| r.roster_version += 1);
-        self.emit(serde_json::json!({ "t": "ws_member", "panel": panel, "member": m }));
-        Ok(m.id)
+        // Agents added at once (a run's parallel steps) may pick the same free name: the one in
+        // second tries the next.
+        let mut last = String::new();
+        for _ in 0..5 {
+            let taken: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.alias.to_lowercase()).collect());
+            let alias = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}{n}") }).find(|a| !taken.contains(&a.to_lowercase())).unwrap();
+            match self.add_agent_as(panel, kind, alias.clone(), model.clone(), None, PermMode::Edits, Some((plan.to_string(), roles.clone()))).await {
+                Ok(id) => return Ok(id),
+                Err(e) if e == tr!("agent.err.duplicate", alias = alias) => last = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
     }
 
     /// Vote steps of this run whose poll has closed: done, the result their output.
