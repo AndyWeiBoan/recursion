@@ -682,7 +682,8 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 @container (max-width: 720px) {
   .thread-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(var(--td-w, 380px), 92%); box-shadow: -18px 0 40px -18px color-mix(in srgb, #000 calc(80% * var(--shade)), transparent); z-index: 5; }
 }
-.td-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+/* As tall as the chat's name-tag row beside it (.chat-bar), so their lines below meet as one. */
+.td-head { display: flex; align-items: center; gap: 8px; box-sizing: border-box; height: 36px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .td-head .dim { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .td-x { margin-left: auto; width: 24px; height: 24px; border-radius: 6px; color: var(--dim); flex: none; }
 .td-x:hover, .td-back:hover { background: var(--sel); color: var(--fg); }
@@ -838,8 +839,8 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .chat-face.st-waiting_permission { box-shadow: 0 0 0 1.5px var(--warn); }
 .chat-face .brand.run { outline-offset: 0; } /* the faces sit close together: tight, like the waiting ring */
 /* The chat's agents, a row under its header: names and states at the left, how many / add / settings at the right. */
-.chat-bar { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--side); }
-.chat-bar.empty { padding: 0; border: 0; }
+.chat-bar { display: flex; align-items: center; gap: 8px; min-width: 0; box-sizing: border-box; height: 36px; padding: 0 10px; border-bottom: 1px solid var(--line); background: var(--side); }
+.chat-bar.empty { height: auto; padding: 0; border: 0; }
 .chat-bar .chat-faces { gap: 6px; overflow: hidden; flex: 1; }
 .chat-bar-acts { flex: none; display: flex; gap: 6px; margin-left: auto; }
 .chat-btn { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dim); padding: 2px 10px; border: 1px solid var(--line); border-radius: 7px; white-space: nowrap; }
