@@ -1,5 +1,5 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
-import { openTasks } from "./TasksPage";
+import { openTasks, StuckActions, stuckStep } from "./TasksPage";
 import { startDebate } from "./Workflows";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
@@ -1137,6 +1137,12 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
       </div>
       <div className="debate-bar"><span style={{ width: `${(done / Math.max(1, items.length)) * 100}%` }} /></div>
       {stats && <div className="debate-stats">{stats}</div>}
+      {/* Stuck: said, and what to do about it, even folded. */}
+      {stuckStep(plan) && (
+        <div className="debate-stuck">
+          <StuckActions panel={panel} l={plan} members={[...byId.values()]} roles={[]} />
+        </div>
+      )}
       {!folded && <>
       {running && plan.auto?.why && <div className="debate-why">{plan.auto.why.replace(/^⚙\s*/, "")}</div>}
       {!running && plan.ended && !plan.ended.ok && <div className="debate-why">{plan.ended.why}</div>}

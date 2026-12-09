@@ -43,7 +43,7 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
     });
   const all: Entry[] = state.sessions.flatMap((s) =>
     (chats[s.id] ?? []).flatMap((c) => (roster[c.panel] ?? []).map((m) => ({ m, panel: c.panel, where: `${s.name} › ${c.label}` }))),
-  ).filter((e) => !(e.m.temp_run && shownStatus(e.m) === "idle")); // a run's idle temporary agent is about to leave
+  );
   // Replies from before this list first saw a chat aren't news.
   useEffect(() => {
     for (const e of all) seenBaseline(e.panel, e.m.replied ?? 0);

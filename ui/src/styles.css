@@ -3223,3 +3223,5 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .wf-debater > span:first-child { flex: none; min-width: 56px; font-size: 12px; }
 .wf-debaters { display: grid; gap: 6px; }
 .tk-del:hover { color: var(--err); }
+.debate-stuck { margin-top: 2px; }
+.debate-stuck .tk-waitrow { margin: 4px 0 2px; }

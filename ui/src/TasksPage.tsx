@@ -716,7 +716,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
   const lb = labels(l.items);
   const how = l.from?.how || (l.from?.card ? tr("tk.byCard") : tr("tk.byHand"));
   // Running, nobody taking its next step (the run says why): that step.
-  const stuck = l.auto && !l.auto.paused && l.auto.why && !l.items.some((t) => t.state === "doing" || t.state === "waiting") ? l.items.find((t) => t.state === "todo" && !t.archived) : undefined;
+  const stuck = stuckStep(l);
   return (
     <div className={`tk-run${open ? " open" : ""}`}>
       <div className="tk-rh" {...refAt(r.panel, planRef(l))} role="button" tabIndex={0} onClick={() => setOpen((v) => !v)} onKeyDown={(e) => e.key === "Enter" && setOpen((v) => !v)} aria-expanded={open}>
@@ -784,22 +784,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
           {l.ended && <p className={`tk-vars ${l.ended.ok ? "ok" : "err"}`}>{l.ended.at_step ? tr(l.ended.ok ? "tk.ended" : "tk.endedFail", { step: l.ended.at_step, why: l.ended.why || "—" }) : `${l.ended.ok ? "✓" : "✕"} ${l.ended.why}`}</p>}
           {l.auto?.why && <p className="tk-why-run tk-why-block">{l.auto.why.replace(/^⚙\s*/, "")}</p>}
           {/* Nobody could take a step: what can be done about it, right here. */}
-          {stuck && (
-            <span className="tk-waitrow tk-stuck" data-stop>
-              <span className="dim">{tr("tk.stuck", { step: lb[l.items.indexOf(stuck)] })}</span>
-              <Reassign panel={r.panel} list={l.id} t={stuck} members={r.members} roles={roles ?? []} run={!!l.from} />
-              <button className="tk-btn tk-waitbtn" onClick={() => send({ t: "todo_update", panel: r.panel, list: l.id, id: stuck.id, rel: "any" })} disabled={(stuck.rel ?? "any") === "any"} title={tr("tk.anyoneHint")}>
-                {tr("tk.anyone")}
-              </button>
-              <button className="tk-btn tk-waitbtn" onClick={() => send({ t: "plan_task_skip", panel: r.panel, list: l.id, id: stuck.id })} title={tr("tk.skipHint")}>
-                {tr("tk.skip")}
-              </button>
-              <button className="tk-btn tk-waitbtn" onClick={() => void ask(tr("tk.endAsk")).then((ok) => ok && send({ t: "plan_end", panel: r.panel, list: l.id }))} title={tr("tk.endHint")}>
-                {tr("tk.end")}
-              </button>
-              <span className="dim">{tr("tk.stuckLimits")}</span>
-            </span>
-          )}
+          {stuck && <StuckActions panel={r.panel} l={l} members={r.members} roles={roles ?? []} />}
           <RunOutputs r={r} />
           <div className="tk-ract">
             <AutoRun panel={r.panel} list={l} compact />
@@ -1003,6 +988,34 @@ function WaitActs({ panel, list, t }: { panel: string; list: string; t: Task }) 
 }
 
 /** A task of a running plan given to someone else: whoever was on it lets go. */
+/** A run's next step nobody can take: who should, not minding who, skipping it, or ending the
+ *  run, right where it shows (the run in Tasks, a debate's card in the chat). */
+export function StuckActions({ panel, l, members, roles }: { panel: string; l: Plan; members: Member[]; roles: Role[] }) {
+  const stuck = stuckStep(l);
+  if (!stuck) return null;
+  return (
+    <span className="tk-waitrow tk-stuck" data-stop>
+      <span className="dim">{tr("tk.stuck", { step: labels(l.items)[l.items.indexOf(stuck)] })}</span>
+      <Reassign panel={panel} list={l.id} t={stuck} members={members.filter((m) => !m.temp_run)} roles={roles} run={!!l.from && !l.from.debate} />
+      <button className="tk-btn tk-waitbtn" onClick={() => send({ t: "todo_update", panel, list: l.id, id: stuck.id, rel: "any" })} disabled={(stuck.rel ?? "any") === "any"} title={tr("tk.anyoneHint")}>
+        {tr("tk.anyone")}
+      </button>
+      <button className="tk-btn tk-waitbtn" onClick={() => send({ t: "plan_task_skip", panel, list: l.id, id: stuck.id })} title={tr("tk.skipHint")}>
+        {tr("tk.skip")}
+      </button>
+      <button className="tk-btn tk-waitbtn" onClick={() => void ask(tr("tk.endAsk")).then((ok) => ok && send({ t: "plan_end", panel, list: l.id }))} title={tr("tk.endHint")}>
+        {tr("tk.end")}
+      </button>
+      <span className="dim">{tr("tk.stuckLimits")}</span>
+    </span>
+  );
+}
+
+/** Running, nobody taking its next step (the run says why): that step. */
+export function stuckStep(l: Plan): Task | undefined {
+  return l.auto && !l.auto.paused && l.auto.why && !l.items.some((t) => t.state === "doing" || t.state === "waiting") ? l.items.find((t) => t.state === "todo" && !t.archived) : undefined;
+}
+
 function Reassign({ panel, list, t, members, roles, run }: { panel: string; list: string; t: Task; members: Who[]; roles: Role[]; run?: boolean }) {
   return (
     <span className="tk-reassign" data-stop>
