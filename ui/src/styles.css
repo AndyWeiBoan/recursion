@@ -1864,7 +1864,6 @@ body.page-hidden .brand { animation: none !important; }
 .open-project { display: flex; align-items: center; gap: 8px; width: 100%; margin: 10px 0 8px; padding: 5px 8px; border: 1px dashed var(--line); border-radius: 8px; color: var(--dim); text-align: left; }
 .open-project:hover { color: var(--fg); border-color: var(--dim); }
 .open-project span:first-of-type { flex: 1; }
-.open-project-key { font-family: var(--mono); font-size: 11px; }
 .tree-ic.ic-home-page, .tab-part.ic-home-page > .ic { color: var(--dim); }
 
 /* Home's Welcome: one column, the question box first. */

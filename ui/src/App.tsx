@@ -434,7 +434,6 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                 <button key="open-project" className="open-project" onClick={newSession} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
                   <Icon name="add" size={14} />
                   <span>{t("session.new")}</span>
-                  <span className="open-project-key">{isMac ? "⌘⇧N" : "Ctrl+Shift+N"}</span>
                 </button>,
               ];
             })}
