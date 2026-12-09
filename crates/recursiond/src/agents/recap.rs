@@ -712,6 +712,23 @@ talked about first:\n{terms}",
         Some((text, last))
     }
 
+    /// Every recap of a chat, summed up (title, summary, chapters), for `chat_read` with recaps.
+    pub fn recap_summaries(&self, panel: &str) -> Option<String> {
+        let refs = self.with_ws(panel, |ws| ws.recaps.clone());
+        let mut text = String::new();
+        for r in refs.iter().filter(|r| !r.deleted) {
+            text.push_str(&format!("Recap {} (#{}–#{}): {}\n", r.id, r.from, r.to, r.title));
+            let Some(full) = recaps::index(&r.project).into_iter().find(|x| x.id == r.id).filter(|x| x.summarized()) else { continue };
+            text.push_str(&format!("{}\n", full.draft.summary));
+            for c in &full.draft.chapters {
+                let marks: Vec<String> = c.marks.iter().map(|m| format!("[{}] {} (#{})", m.kind, m.text, m.at)).collect();
+                let marks = if marks.is_empty() { String::new() } else { format!(" — {}", marks.join("; ")) };
+                text.push_str(&format!("- #{}–#{} {}: {}{marks}\n", c.from, c.to, c.title, c.desc));
+            }
+        }
+        (!text.is_empty()).then_some(text)
+    }
+
     /// Messages of this chat put away in its recaps, for `chat_read`: those that may fall in
     /// `from`–`to` (all of them with no range).
     pub(super) fn recap_messages(&self, panel: &str, range: Option<(u64, u64)>) -> Vec<crate::workspace::Message> {

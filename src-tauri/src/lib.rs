@@ -305,7 +305,13 @@ struct PendingUpdate(std::sync::Mutex<Option<tauri_plugin_updater::Update>>);
 #[tauri::command]
 async fn update_check(app: tauri::AppHandle, pending: tauri::State<'_, PendingUpdate>) -> Result<Option<String>, String> {
     use tauri_plugin_updater::UpdaterExt;
-    let found = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    // A request that never answers (a connection the Mac's sleep left half open) would leave
+    // Settings on 「檢查中…」 for good: give up after 30 s, then it can be asked again.
+    let mut found = app.updater_builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    // That limit is for the check; the download may take longer on a slow line.
+    if let Some(u) = found.as_mut() {
+        u.timeout = None;
+    }
     let version = found.as_ref().map(|u| u.version.clone());
     *pending.0.lock().unwrap() = found;
     Ok(version)

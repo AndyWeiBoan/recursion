@@ -32,7 +32,10 @@ alone with around=N, radius=0. Use it when a turn says earlier messages were omi
                 "radius": { "type": "integer", "description": "With `around`: how many on each side (default 10)" },
                 "last": { "type": "integer", "description": "The latest N messages" },
                 "who": { "type": "string", "description": "Only this author: @alias, or \"human\"" },
-                "query": { "type": "string", "description": "Only messages containing these words (any case)" }
+                "query": { "type": "string", "description": "Only messages containing these words (any case)" },
+                "chat": { "type": "string", "description": "An agent of a workflow run: another chat (id) its run may read, instead of this one" },
+                "chats": { "type": "boolean", "description": "An agent of a workflow run: list the other chats its run may read (id, name, project)" },
+                "recaps": { "type": "boolean", "description": "The recaps (summaries of messages put away) of this chat, or of `chat`, instead of messages" }
             }
         }
     }])

@@ -224,6 +224,12 @@ pub struct Workflow {
     /// A debate's rounds of speaking (DEBATE_ROUNDS if not said).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u8>,
+    /// Its runs' agents at once (each run adds its own); None: RUN_AGENTS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_agents: Option<u8>,
+    /// Chats its runs' agents may read (they start knowing nothing of any).
+    #[serde(default, skip_serializing_if = "crate::workspace::Sources::is_none")]
+    pub sources: crate::workspace::Sources,
 }
 
 pub const DEBATE_ROUNDS: u8 = 3;
@@ -560,7 +566,7 @@ pub const BACK_MAX: u32 = 3;
 /// The human saves a workflow (new without an id): a new version, run from now on.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-pub fn save(cwd: &str, id: Option<&str>, scope: &str, name: &str, note: &str, steps: Vec<Vec<Spec>>, timeout_m: Option<u32>, chat: Option<&str>, kind: &str, rounds: Option<u8>) -> Result<Workflow, String> {
+pub fn save(cwd: &str, id: Option<&str>, scope: &str, name: &str, note: &str, steps: Vec<Vec<Spec>>, timeout_m: Option<u32>, chat: Option<&str>, kind: &str, rounds: Option<u8>, run: Option<(Option<u8>, crate::workspace::Sources)>) -> Result<Workflow, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err(crate::tr!("wf.err.noName"));
@@ -577,9 +583,12 @@ pub fn save(cwd: &str, id: Option<&str>, scope: &str, name: &str, note: &str, st
     };
     let timeout_m = timeout_m.filter(|m| *m > 0);
     let kind = if debate { "debate".to_string() } else { String::new() };
-    if w.version > 0 && w.steps == steps && w.name == name && w.note == note && w.timeout_m == timeout_m && w.kind == kind && w.rounds == rounds {
+    let (max_agents, sources) = run.map(|(m, s)| (m.map(|m| m.clamp(1, 20)), s)).unwrap_or_else(|| (w.max_agents, w.sources.clone()));
+    if w.version > 0 && w.steps == steps && w.name == name && w.note == note && w.timeout_m == timeout_m && w.kind == kind && w.rounds == rounds && w.max_agents == max_agents && w.sources == sources {
         return Ok(w);
     }
+    w.max_agents = max_agents;
+    w.sources = sources;
     w.kind = kind;
     w.rounds = rounds;
     w.name = name.to_string();
@@ -807,6 +816,7 @@ pub fn for_agent(w: &Workflow, names: &dyn Fn(&str) -> String, roles: &dyn Fn(&s
                             Assign::Member(m) => format!(" — by @{}", names(m)),
                             Assign::Role(r) => format!(" — by whoever holds the role {}", roles(r)),
                             Assign::Anyone => String::new(),
+                            Assign::Agent(p) => format!(" — by an agent on {}", if p.is_empty() { "the usual model".to_string() } else { p.clone() }),
                         };
                         let rel = match t.rel {
                             Rel::Same => " — same one as the step before",
@@ -941,10 +951,10 @@ mod tests {
     fn saves_are_versions_drafts_wait_for_publishing() {
         let cwd = std::env::temp_dir().join(format!("recursiond-test-wfproj-{}", std::process::id()));
         let cwd = cwd.to_string_lossy().to_string();
-        let w = save(&cwd, None, "project", "dev", "", vec![vec![spec("build")], vec![spec("review"), spec("notes")]], None, Some("chat1"), "", None).unwrap();
+        let w = save(&cwd, None, "project", "dev", "", vec![vec![spec("build")], vec![spec("review"), spec("notes")]], None, Some("chat1"), "", None, None).unwrap();
         assert_eq!((w.version, w.steps.len(), w.chats.clone()), (1, 2, vec!["chat1".to_string()]));
         // The same again isn't a new version.
-        assert_eq!(save(&cwd, Some(&w.id), "project", "dev", "", w.steps.clone(), None, None, "", None).unwrap().version, 1);
+        assert_eq!(save(&cwd, Some(&w.id), "project", "dev", "", w.steps.clone(), None, None, "", None, None).unwrap().version, 1);
         let d = draft(&cwd, Some("DEV"), "", "", vec![vec![spec("build")], vec![spec("review")]], "claude", "drop notes", "chat2").unwrap();
         assert_eq!((d.version, d.steps.len(), d.draft.as_ref().unwrap().steps.len()), (1, 2, 2), "the running version stays until published");
         let p = publish(&cwd, &w.id, None).unwrap();
@@ -955,15 +965,15 @@ mod tests {
         discard(&cwd, &n.id).unwrap();
         assert!(get(&cwd, &n.id).is_none());
         // What an agent reads of it carries each step's goal and how.
-        let g = save(&cwd, None, "project", "goals", "", vec![vec![Spec { goal: "find the bug".into(), how: "read the log".into(), ..spec("look") }]], None, None, "", None).unwrap();
+        let g = save(&cwd, None, "project", "goals", "", vec![vec![Spec { goal: "find the bug".into(), how: "read the log".into(), ..spec("look") }]], None, None, "", None, None).unwrap();
         let read = for_agent(&g, &|_| "x".into(), &|_| "r".into());
         assert!(read.contains("Goal: find the bug") && read.contains("How: read the log"), "{read}");
-        assert!(save(&cwd, None, "project", "  ", "", vec![vec![spec("x")]], None, None, "", None).is_err());
-        assert!(save(&cwd, None, "project", "e", "", vec![vec![spec("  ")]], None, None, "", None).is_err());
-        let d = save(&cwd, None, "project", "辯論", "", vec![], None, None, "debate", Some(9)).unwrap();
+        assert!(save(&cwd, None, "project", "  ", "", vec![vec![spec("x")]], None, None, "", None, None).is_err());
+        assert!(save(&cwd, None, "project", "e", "", vec![vec![spec("  ")]], None, None, "", None, None).is_err());
+        let d = save(&cwd, None, "project", "辯論", "", vec![], None, None, "debate", Some(9), None).unwrap();
         assert!(d.is_debate() && d.steps.is_empty() && d.version == 1, "a debate keeps no steps of its own");
         assert_eq!(d.debate_rounds(), DEBATE_ROUNDS_MAX);
-        assert!(save(&cwd, None, "project", "n", "", vec![], None, None, "", Some(3)).is_err(), "a normal one needs steps");
+        assert!(save(&cwd, None, "project", "n", "", vec![], None, None, "", Some(3), None).is_err(), "a normal one needs steps");
         let _ = std::fs::remove_dir_all(cwd);
     }
 
@@ -998,7 +1008,7 @@ mod tests {
     fn a_trigger_due_fires_once_and_one_long_past_is_missed() {
         let cwd = std::env::temp_dir().join(format!("recursiond-test-trig-{}", std::process::id()));
         let cwd = cwd.to_string_lossy().to_string();
-        let w = save(&cwd, None, "project", "nightly", "", vec![vec![spec("build")]], Some(30), None, "", None).unwrap();
+        let w = save(&cwd, None, "project", "nightly", "", vec![vec![spec("build")]], Some(30), None, "", None, None).unwrap();
         assert_eq!(w.timeout_m, Some(30));
         let w = set_trigger(&cwd, &w.id, Trigger { on: true, when: When::Hours { n: 1 }, chat: "c".into(), ..Default::default() }).unwrap();
         let t = w.triggers[0].clone();
@@ -1011,7 +1021,7 @@ mod tests {
         let d = due(&cwd, false, later + 3_600_000 * 5 + 1).0;
         assert!(d[0].2, "due hours ago: missed");
         // Saving the steps again keeps the triggers (they aren't the version).
-        let again = save(&cwd, Some(&w.id), "project", "nightly", "", vec![vec![spec("build")], vec![spec("test")]], Some(30), None, "", None).unwrap();
+        let again = save(&cwd, Some(&w.id), "project", "nightly", "", vec![vec![spec("build")], vec![spec("test")]], Some(30), None, "", None, None).unwrap();
         assert_eq!((again.version, again.triggers.len()), (2, 1));
         fired(&cwd, &w.id, &t.id, Fired { at: 1, what: "ran".into(), why: String::new(), run: "r".into() });
         assert_eq!(get(&cwd, &w.id).unwrap().triggers[0].fired.len(), 1);

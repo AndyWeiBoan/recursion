@@ -38,7 +38,8 @@ export async function checkUpdate() {
   if (!desktop || state.s === "checking" || state.s === "installing") return;
   set({ s: "checking" });
   try {
-    const v = await invoke<string | null>("update_check");
+    // The app gives up on GitHub after 30 s; this is in case the answer is lost on the way back.
+    const v = await Promise.race([invoke<string | null>("update_check"), new Promise<never>((_, no) => setTimeout(() => no(new Error("timeout")), 45_000))]);
     set(v ? { s: "available", version: v } : { s: "latest" });
   } catch {
     set({ s: "failed" });

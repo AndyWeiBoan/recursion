@@ -173,6 +173,12 @@ pub struct AutoLimits {
     /// Minutes since its usage was last heard of: older is unknown, no wakes on it.
     #[serde(default = "d_stale")]
     pub stale_min: u32,
+    /// Agents added for workflow runs, all chats together, at once.
+    #[serde(default = "d_agents")]
+    pub max_agents: u32,
+}
+fn d_agents() -> u32 {
+    6
 }
 fn d_five() -> u32 {
     70
@@ -188,13 +194,13 @@ fn d_stale() -> u32 {
 }
 impl Default for AutoLimits {
     fn default() -> Self {
-        AutoLimits { five_hour: d_five(), week: d_week(), context: d_ctx(), stale_min: d_stale() }
+        AutoLimits { five_hour: d_five(), week: d_week(), context: d_ctx(), stale_min: d_stale(), max_agents: d_agents() }
     }
 }
 impl AutoLimits {
     /// Within sense: a share is 10–100%, staleness 1–240 minutes.
     pub fn clamped(self) -> Self {
-        AutoLimits { five_hour: self.five_hour.clamp(10, 100), week: self.week.clamp(10, 100), context: self.context.clamp(10, 100), stale_min: self.stale_min.clamp(1, 240) }
+        AutoLimits { five_hour: self.five_hour.clamp(10, 100), week: self.week.clamp(10, 100), context: self.context.clamp(10, 100), stale_min: self.stale_min.clamp(1, 240), max_agents: self.max_agents.clamp(1, 20) }
     }
 }
 

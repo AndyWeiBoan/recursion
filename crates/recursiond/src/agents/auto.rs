@@ -18,7 +18,7 @@ use super::{msg, Hub};
 use crate::i18n::tr;
 use super::plans::NewTask;
 use crate::workflows::{fill_vars, Check, Cond, Script};
-use crate::workspace::{now_ms, Assign, Auto, Body, CardRef, DebateRun, Member, MemberStatus, Plan, PlanFrom, PlanKind, PollStatus, Rel, RunTag, TaskState};
+use crate::workspace::{now_ms, AgentKind, Assign, Auto, Body, CardRef, DebateRun, Member, MemberStatus, PermMode, Plan, PlanFrom, PlanKind, PollStatus, Rel, RunTag, TaskState, RUN_AGENTS};
 use std::sync::Arc;
 
 /// Wakes in a row with no task done before the plan pauses.
@@ -29,6 +29,68 @@ struct Wake {
     member: String,
     task: String,
     brief: String,
+}
+
+/// A workflow run's own agents: how many more may be added now, whether an agent on a model could
+/// work now (None) or why not, and the ones to add (each for a task waiting on it).
+pub(super) struct Pool<'a> {
+    pub room: usize,
+    pub ok: &'a dyn Fn(&str) -> Option<String>,
+    pub adds: Vec<Add>,
+}
+
+/// An agent to add for a run: on this model ("" the summary's, "codex:<m>"), holding this role.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Add {
+    pub task: String,
+    pub pick: String,
+    pub role: Option<String>,
+}
+
+/// Agents being added for each run (plan id): counted against its room until they are there.
+static ADDING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> = std::sync::LazyLock::new(Default::default);
+/// Agents of runs over that are being removed.
+static LEAVING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+fn adding(plan: &str) -> usize {
+    ADDING.lock().unwrap().get(plan).copied().unwrap_or(0)
+}
+fn adding_total() -> usize {
+    ADDING.lock().unwrap().values().sum()
+}
+
+/// The model an agent runs on, as a step picks one ("" none said, "codex:<m>" a Codex one).
+pub(super) fn pick_of(m: &Member) -> String {
+    match m.kind {
+        AgentKind::Codex => format!("codex:{}", m.model.clone().unwrap_or_default()),
+        _ => m.model.clone().unwrap_or_default(),
+    }
+}
+
+/// A pick as an agent kind and model: "" the summary's (recap::writer_pick).
+pub fn pick_parts(pick: &str) -> (AgentKind, Option<String>) {
+    if pick.is_empty() {
+        return super::recap::writer_pick();
+    }
+    match pick.strip_prefix("codex:") {
+        Some(m) => (AgentKind::Codex, Some(m.to_string()).filter(|m| !m.is_empty())),
+        None => (AgentKind::Claude, Some(pick.to_string())),
+    }
+}
+
+/// A pick, for people: "Codex gpt-5", "Claude opus", "Claude".
+pub(crate) fn model_words(pick: &str) -> String {
+    let (kind, model) = pick_parts(pick);
+    let k = if kind == AgentKind::Codex { "Codex" } else { "Claude" };
+    match model {
+        Some(m) => format!("{k} {m}"),
+        None => k.to_string(),
+    }
+}
+
+/// Whether a run's agent fits a pick: same kind, and the same model when one is said.
+fn fits_pick(m: &Member, pick: &str) -> bool {
+    let (kind, model) = pick_parts(pick);
+    m.kind == kind && (model.is_none() || m.model == model)
 }
 
 impl Hub {
@@ -76,7 +138,17 @@ impl Hub {
             }
             // Moderators whose debate is over, in any chat: on every pass, not only the half-minute
             // one (a busy chat elsewhere kicks often enough that it never comes).
-            let over: Vec<String> = self.workspaces.lock().unwrap().iter().filter(|(_, ws)| ws.todo_lists.iter().any(|l| l.auto.is_none() && l.from.as_ref().and_then(|f| f.debate.as_ref()).is_some_and(|d| d.temp))).map(|(p, _)| p.clone()).collect();
+            let over: Vec<String> = self
+                .workspaces
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, ws)| {
+                    ws.todo_lists.iter().any(|l| l.auto.is_none() && l.from.as_ref().and_then(|f| f.debate.as_ref()).is_some_and(|d| d.temp))
+                        || ws.members.iter().any(|m| m.temp_run.as_ref().is_some_and(|p| !ws.todo_lists.iter().any(|l| &l.id == p && l.auto.is_some())))
+                })
+                .map(|(p, _)| p.clone())
+                .collect();
             for p in over {
                 if let Some(cwd) = self.project_lookup.get().and_then(|f| f(&p)).map(|x| x.cwd) {
                     self.moderators_leave(&p, &cwd);
@@ -121,14 +193,27 @@ impl Hub {
             });
             let health = |m: &Member| self.health(m);
             let roles = crate::roles::list(&cwd);
+            // A run's own agents: how many more it may add, its own limit and every chat's together
+            // (those on their way counted).
+            let lim = self.auto_limits.lock().unwrap().max_agents as usize;
+            let all = self.workspaces.lock().unwrap().values().map(|ws| ws.members.iter().filter(|m| m.temp_run.is_some()).count()).sum::<usize>() + adding_total();
+            let (mine, max) = self.with_ws(panel, |ws| {
+                let max = ws.todo_lists.iter().find(|l| l.id == plan).and_then(|l| l.from.as_ref()).map(|f| f.max_agents.unwrap_or(RUN_AGENTS) as usize).unwrap_or(0);
+                (ws.members.iter().filter(|m| m.temp_run.as_deref() == Some(plan.as_str())).count(), max)
+            });
+            let ok = |pick: &str| self.can_add(pick);
+            let mut pool = Pool { room: max.saturating_sub(mine + adding(&plan)).min(lim.saturating_sub(all)), ok: &ok, adds: vec![] };
             // Told only when something changed: telling triggers another look (`kick`).
             let Some((wakes, lines, scripts, changed)) = self.with_ws(panel, |ws| {
                 let l = ws.todo_lists.iter_mut().find(|l| l.id == plan)?;
                 let before = serde_json::to_string(&l.auto).ok();
-                let (wakes, lines, scripts) = hand_out(l, &members, &roles, &mut busy, &health);
+                let (wakes, lines, scripts) = hand_out_to(l, &members, &roles, &mut busy, &health, Some(&mut pool));
                 let changed = !wakes.is_empty() || !scripts.is_empty() || serde_json::to_string(&l.auto).ok() != before;
                 Some((wakes, lines, scripts, changed))
             }) else { continue };
+            for a in std::mem::take(&mut pool.adds) {
+                self.add_run_agent(panel, &plan, a);
+            }
             if changed {
                 self.emit_todos(panel);
             }
@@ -428,6 +513,7 @@ impl Hub {
             Assign::Member(m) => format!("@{}", self.alias_of(panel, m).unwrap_or_default()),
             Assign::Role(r) => self.project_lookup.get().and_then(|f| f(panel)).and_then(|p| crate::roles::list(&p.cwd).into_iter().find(|x| &x.id == r)).map(|x| x.name).unwrap_or_else(|| r.clone()),
             Assign::Anyone => tr!("auto.anyone"),
+            Assign::Agent(p) => model_words(p),
         };
         let line = self.with_list(panel, list, |l| {
             let lb = labels(&l.items);
@@ -934,6 +1020,15 @@ impl Hub {
             Some(d) => debate_steps(d, &self.with_ws(panel, |ws| ws.members.iter().map(|m| (m.id.clone(), m.alias.clone())).collect::<Vec<_>>())),
             None => w.steps.clone(),
         };
+        // A step given to an agent of the chat (before runs had their own): one on that agent's model.
+        let members = self.with_ws(panel, |ws| ws.members.clone());
+        let assign = |a: &Assign| match a {
+            Assign::Member(id) if debate.is_none() => match members.iter().find(|m| &m.id == id) {
+                Some(m) if m.kind != AgentKind::Acp => Assign::Agent(pick_of(m)),
+                _ => Assign::Anyone,
+            },
+            a => a.clone(),
+        };
         let steps: Vec<Vec<NewTask>> = specs
             .iter()
             .map(|s| {
@@ -941,14 +1036,14 @@ impl Hub {
                     .map(|t| {
                         let mut checks = t.checks.clone();
                         checks.extend(t.outputs.iter().map(|o| Check::File { path: out_path(&dir, o) }));
-                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.iter().cloned().chain(Some(t.file.clone()).filter(|f| !f.is_empty() && !t.outputs.contains(f))).collect(), script: t.script.clone(), var: t.var.clone(), file: t.file.clone(), branches: t.branches.clone(), detach: t.detach, assign: t.assign.clone(), rel: t.rel, rel_to: t.rel_to, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
+                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.iter().cloned().chain(Some(t.file.clone()).filter(|f| !f.is_empty() && !t.outputs.contains(f))).collect(), script: t.script.clone(), var: t.var.clone(), file: t.file.clone(), branches: t.branches.clone(), detach: t.detach, assign: assign(&t.assign), rel: t.rel, rel_to: t.rel_to, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
                     })
                     .collect()
             })
             .collect();
         self.todo_add(panel, &plan.id, "you", steps)?;
         self.with_list(panel, &plan.id, |l| {
-            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string(), dir: dir.clone(), debate: debate.clone() });
+            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string(), dir: dir.clone(), debate: debate.clone(), max_agents: w.max_agents, sources: w.sources.clone() });
             l.vars = vars.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, _)| !k.is_empty()).collect();
             Ok(())
         })?;
@@ -1007,10 +1102,133 @@ impl Hub {
                 })
                 .collect()
         });
-        for id in going {
-            let (me, panel, cwd) = (self.clone(), panel.to_string(), cwd.to_string());
-            tokio::spawn(async move { me.remove_agent(&panel, &id, Some(cwd)).await });
+        // Agents added for a run that is over (or gone), once they are done talking.
+        let runs_over: Vec<String> = self.with_ws(panel, |ws| {
+            let holding: Vec<&str> = ws.todo_lists.iter().flat_map(|l| &l.items).filter(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting)).filter_map(|t| t.worker.as_deref()).collect();
+            ws.members
+                .iter()
+                .filter(|m| m.status == MemberStatus::Idle && !holding.contains(&m.id.as_str()))
+                .filter(|m| m.temp_run.as_ref().is_some_and(|p| !ws.todo_lists.iter().any(|l| &l.id == p && l.auto.is_some())))
+                .map(|m| m.id.clone())
+                .collect()
+        });
+        let mut going = going;
+        for id in runs_over {
+            if !going.contains(&id) {
+                going.push(id);
+            }
         }
+        let mut leaving = LEAVING.lock().unwrap();
+        for id in going {
+            // Asked once: its removal takes a moment, and the sweep comes round often.
+            if !leaving.insert(id.clone()) {
+                continue;
+            }
+            let (me, panel, cwd) = (self.clone(), panel.to_string(), cwd.to_string());
+            tokio::spawn(async move {
+                me.remove_agent(&panel, &id, Some(cwd)).await;
+                LEAVING.lock().unwrap().remove(&id);
+            });
+        }
+    }
+
+    /// The chats an agent of a workflow run may read besides its own (None: it is no run's).
+    pub fn run_sources(&self, panel: &str, member: &str) -> Option<crate::workspace::Sources> {
+        self.with_ws(panel, |ws| {
+            let plan = ws.members.iter().find(|m| m.id == member)?.temp_run.clone()?;
+            ws.todo_lists.iter().find(|l| l.id == plan)?.from.as_ref().map(|f| f.sources.clone())
+        })
+    }
+
+    /// Agents added before their run was made (a debate's): theirs now, leaving when it is over.
+    pub fn temps_join_run(&self, panel: &str, ids: &[String], plan: &str) {
+        if ids.is_empty() {
+            return;
+        }
+        self.with_ws(panel, |ws| {
+            for m in ws.members.iter_mut().filter(|m| ids.contains(&m.id)) {
+                m.temp_run = Some(plan.to_string());
+            }
+        });
+        for m in self.with_ws(panel, |ws| ws.members.iter().filter(|m| ids.contains(&m.id)).cloned().collect::<Vec<_>>()) {
+            self.emit(serde_json::json!({ "t": "ws_member", "panel": panel, "member": m }));
+        }
+    }
+
+    /// Whether an agent on this model could work now (None), or why not: its account logged in
+    /// and within the limits.
+    fn can_add(&self, pick: &str) -> Option<String> {
+        let (kind, _) = pick_parts(pick);
+        let alias = match kind {
+            AgentKind::Codex => "Codex",
+            _ => "Claude",
+        };
+        let probe = Member { id: String::new(), kind, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: Default::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None };
+        self.health(&probe).0
+    }
+
+    /// Adds an agent for a run's task: on the step's model, holding its role, knowing nothing of
+    /// the chat (it starts after its latest message). Then the run looks again and wakes it.
+    fn add_run_agent(self: &Arc<Self>, panel: &str, plan: &str, a: Add) {
+        *ADDING.lock().unwrap().entry(plan.to_string()).or_default() += 1;
+        let (me, panel, plan) = (self.clone(), panel.to_string(), plan.to_string());
+        tokio::spawn(async move {
+            let got = me.add_run_agent_now(&panel, &plan, &a).await;
+            {
+                let mut adding = ADDING.lock().unwrap();
+                if let Some(n) = adding.get_mut(&plan) {
+                    *n = n.saturating_sub(1);
+                    if *n == 0 {
+                        adding.remove(&plan);
+                    }
+                }
+            }
+            if let Err(e) = got {
+                // Said, and the run waits: trying again every pass would only fail again.
+                let name = me.with_ws(&panel, |ws| {
+                    let l = ws.todo_lists.iter_mut().find(|l| l.id == plan)?;
+                    let auto = l.auto.as_mut()?;
+                    auto.paused = true;
+                    auto.why = tr!("auto.addFailed", task = a.task, why = e.clone());
+                    Some(l.name.clone())
+                });
+                if name.is_some() {
+                    me.emit_todos(&panel);
+                    me.run_line(&panel, &plan, Some(a.task.clone()), tr!("auto.addFailed", task = a.task, why = e));
+                }
+            }
+            me.kick(&panel);
+        });
+    }
+
+    async fn add_run_agent_now(self: &Arc<Self>, panel: &str, plan: &str, a: &Add) -> Result<String, String> {
+        let (kind, model) = pick_parts(&a.pick);
+        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
+        let base = a.role.as_ref().and_then(|r| crate::roles::list(&cwd).into_iter().find(|x| &x.id == r)).map(|r| r.name).unwrap_or_else(|| tr!("run.agentAlias"));
+        self.add_temp_agent(panel, plan, &base, kind, model, a.role.clone().into_iter().collect()).await
+    }
+
+    /// An agent added for a run (a debate's moderator and debaters too): named after `base` (with a
+    /// number when taken), on this model, knowing nothing of the chat; it leaves when the run is over.
+    pub async fn add_temp_agent(self: &Arc<Self>, panel: &str, plan: &str, base: &str, kind: AgentKind, model: Option<String>, roles: Vec<String>) -> Result<String, String> {
+        let taken: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.alias.to_lowercase()).collect());
+        let base: String = base.chars().filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-').collect();
+        let base = if base.is_empty() { tr!("run.agentAlias") } else { base };
+        let alias = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}{n}") }).find(|a| !taken.contains(&a.to_lowercase())).unwrap();
+        self.add_agent(panel, kind, alias.clone(), model, None, PermMode::Edits).await?;
+        let id = self.with_ws(panel, |ws| {
+            let next = ws.next_seq;
+            let m = ws.members.iter_mut().find(|m| m.alias == alias)?;
+            m.temp_run = Some(plan.to_string()).filter(|p| !p.is_empty());
+            m.roles = roles;
+            // What came before it isn't its to read.
+            m.seen = next;
+            Some(m.clone())
+        });
+        let m = id.ok_or("agent gone")?;
+        self.rt(panel, |r| r.roster_version += 1);
+        self.emit(serde_json::json!({ "t": "ws_member", "panel": panel, "member": m }));
+        Ok(m.id)
     }
 
     /// Vote steps of this run whose poll has closed: done, the result their output.
@@ -1338,7 +1556,16 @@ fn done_count(l: &Plan) -> usize {
 
 /// Who gets which task of a running plan now (taking those tasks for them), and the lines to show.
 fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64)) -> (Vec<Wake>, Vec<(Option<String>, String)>, Vec<String>) {
+    hand_out_to(l, members, roles, busy, health, None)
+}
+
+/// As `hand_out`; a workflow run's steps (given its pool) go to agents of its own, added as they
+/// are needed (up to the pool's room) and fit to the step: its role's, its model's, or plain ones.
+fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64), mut pool: Option<&mut Pool>) -> (Vec<Wake>, Vec<(Option<String>, String)>, Vec<String>) {
     let (mut wakes, mut lines, mut scripts) = (vec![], vec![], vec![]);
+    if l.from.is_none() {
+        pool = None;
+    }
     let Some(mut auto) = l.auto.clone() else { return (wakes, lines, scripts) };
     let say = |auto: &mut Auto, lines: &mut Vec<(Option<String>, String)>, task: Option<String>, why: String| {
         // Said once: the same reason again (every half minute) stays quiet.
@@ -1369,7 +1596,11 @@ fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy
     let open = open_step(&l.items, &st);
     // What may start: the open step's tasks, and earlier ones nobody waits for that never started.
     let ready: Vec<usize> = st.iter().take(open + 1).flatten().copied().filter(|&i| l.items[i].state == TaskState::Todo && !l.items[i].archived).collect();
-    let agents: Vec<&Member> = members.iter().collect();
+    // A run's own agents; any other plan's, the chat's (those added for runs are theirs only).
+    let agents: Vec<&Member> = match &pool {
+        Some(_) => members.iter().filter(|m| m.temp_run.as_deref() == Some(l.id.as_str())).collect(),
+        None => members.iter().filter(|m| m.temp_run.is_none()).collect(),
+    };
     // Rounds of waking that got no task done: a step of many tasks woken at once is one round.
     if !ready.is_empty() && auto.idle_wakes >= IDLE_WAKES {
         auto.paused = true;
@@ -1404,12 +1635,24 @@ fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy
             },
             _ => None,
         };
-        let mut cands: Vec<&Member> = match &l.items[i].assign {
-            Assign::Member(id) => agents.iter().filter(|m| &m.id == id).copied().collect(),
-            Assign::Role(id) => agents.iter().filter(|m| m.roles.contains(id)).copied().collect(),
-            Assign::Anyone => agents.clone(),
+        // What an agent added for this step runs on: the step's pick, its role's, else the summary's.
+        let want: String = match &l.items[i].assign {
+            Assign::Agent(p) => p.clone(),
+            _ => role.map(|r| match (r.prefer.as_str(), r.model.as_str()) {
+                (_, m) if m.starts_with("codex:") => m.to_string(),
+                ("codex", m) => format!("codex:{m}"),
+                (_, m) => m.to_string(),
+            }).unwrap_or_default(),
         };
-        if let (Some(r), true) = (role, cands.is_empty()) {
+        let mut cands: Vec<&Member> = match &l.items[i].assign {
+            // Named: that one, a run's or not (a debate's debaters).
+            Assign::Member(id) => members.iter().filter(|m| &m.id == id).collect(),
+            Assign::Role(id) => agents.iter().filter(|m| m.roles.contains(id)).copied().collect(),
+            Assign::Agent(p) if pool.is_some() => agents.iter().filter(|m| m.roles.is_empty() && fits_pick(m, p)).copied().collect(),
+            Assign::Anyone | Assign::Agent(_) if pool.is_some() => agents.iter().filter(|m| m.roles.is_empty()).copied().collect(),
+            Assign::Anyone | Assign::Agent(_) => agents.clone(),
+        };
+        if let (Some(r), true, None) = (role, cands.is_empty(), &pool) {
             say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.nobody", plan = l.name, task = task, why = tr!("auto.skip.noHolder", role = r.name)));
             continue;
         }
@@ -1446,6 +1689,26 @@ fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy
             }
         }
         let Some((m, _, _)) = fit.first() else {
+            // A run's step nobody of its own fits: one is added for it, while there is room.
+            if let Some(p) = pool.as_deref_mut().filter(|_| !matches!(l.items[i].assign, Assign::Member(_))) {
+                let role_id = role.map(|r| r.id.clone());
+                // One already on its way for a step like it is enough.
+                if p.adds.iter().any(|a| a.pick == want && a.role == role_id) {
+                    continue;
+                }
+                if let Some(why) = (p.ok)(&want) {
+                    say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.nobody", plan = l.name, task = task, why = why));
+                    continue;
+                }
+                if p.room == 0 {
+                    say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.full", plan = l.name, task = task));
+                    continue;
+                }
+                p.room -= 1;
+                p.adds.push(Add { task: task.clone(), pick: want.clone(), role: role_id });
+                auto.why.clear();
+                continue;
+            }
             let why = if skipped.is_empty() { tr!("auto.skip.none") } else { skipped.join("；") };
             say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.nobody", plan = l.name, task = task, why = why));
             continue;
@@ -1563,6 +1826,10 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
             out.push_str(&format!(" Last time: {}", t.error));
         }
     }
+    // Its agents start knowing nothing of any chat: those it may read, if its workflow says.
+    if l.from.as_ref().is_some_and(|f| !f.sources.is_none()) {
+        out.push_str("\nThis run may read other chats for background: chat_read with chats=true lists them; with chat=<id> it reads one (recaps=true: its recaps' summaries).");
+    }
     out.push_str("\nWhen it's finished, task_done with what came of it (what you made or decided, and why, so whoever comes next can go on); if you can't do it, task_fail saying why; if someone else should, task_release.");
     if l.kind == PlanKind::Workflow && t.detach {
         out.push_str(" Nobody waits for it: the next step goes on meanwhile.");
@@ -1618,7 +1885,7 @@ mod tests {
 
     #[test]
     fn a_debate_is_rounds_of_every_debater_then_options_a_vote_and_a_record() {
-        let d = DebateRun { topic: "Keys in a file?".into(), debaters: vec!["a".into(), "b".into(), "c".into()], moderator: "m".into(), rounds: 3, temp: false };
+        let d = DebateRun { topic: "Keys in a file?".into(), debaters: vec!["a".into(), "b".into(), "c".into()], moderator: "m".into(), rounds: 3, temp: false, picks: vec![], mod_pick: None };
         let names: Vec<(String, String)> = [("a", "claude"), ("b", "codex"), ("c", "gemini"), ("m", "master")].iter().map(|(i, n)| (i.to_string(), n.to_string())).collect();
         let st = debate_steps(&d, &names);
         assert_eq!(st.iter().map(|s| s.len()).collect::<Vec<_>>(), [1, 3, 3, 3, 1, 1, 1], "open, three rounds of three, options, vote, record");
@@ -1685,6 +1952,69 @@ mod tests {
         let mut l = plan(vec![done, next]);
         let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
+    }
+
+    fn run_plan(items: Vec<Task>) -> Plan {
+        let mut l = plan(items);
+        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into(), debate: None, max_agents: None, sources: Default::default() });
+        l
+    }
+    fn ours(id: &str, model: Option<&str>) -> Member {
+        let mut m = member(id);
+        m.temp_run = Some("p".into());
+        m.model = model.map(str::to_string);
+        m
+    }
+
+    #[test]
+    fn a_runs_steps_go_to_agents_added_for_it_never_the_chats_own() {
+        let ok = |_: &str| None;
+        // Two steps alongside, nobody of its own yet: two are added (the chat's own agent isn't used).
+        let mut a = task("a", 1, TaskState::Todo);
+        a.assign = Assign::Agent("opus".into());
+        let mut l = run_plan(vec![a, task("b", 1, TaskState::Todo)]);
+        let mut pool = Pool { room: 3, ok: &ok, adds: vec![] };
+        let (wakes, _, _) = hand_out_to(&mut l, &[member("chat1")], &[], &mut vec![], &healthy, Some(&mut pool));
+        assert!(wakes.is_empty());
+        assert_eq!(pool.adds.iter().map(|x| x.pick.as_str()).collect::<Vec<_>>(), ["opus", ""]);
+        assert_eq!(pool.room, 1);
+
+        // Once they are there, each goes to the one that fits: the model asked for, a plain one.
+        let members = [member("chat1"), ours("r1", Some("opus")), ours("r2", Some("sonnet"))];
+        let mut pool = Pool { room: 1, ok: &ok, adds: vec![] };
+        let (wakes, _, _) = hand_out_to(&mut l, &members, &[], &mut vec![], &healthy, Some(&mut pool));
+        let mut got: Vec<(String, String)> = wakes.iter().map(|w| (w.task.clone(), w.member.clone())).collect();
+        got.sort();
+        assert_eq!(got.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["r1", "r2"]);
+        assert!(pool.adds.is_empty());
+    }
+
+    #[test]
+    fn a_run_with_no_room_waits_and_a_review_gets_an_agent_of_its_own() {
+        let ok = |_: &str| None;
+        let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
+        let mut pool = Pool { room: 0, ok: &ok, adds: vec![] };
+        let (wakes, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
+        assert!(wakes.is_empty() && pool.adds.is_empty());
+        assert!(lines[0].1.contains("flow"), "it says it waits in line: {lines:?}");
+
+        // A review is someone else's: its one agent did the step before, so one more is added.
+        let mut done = task("a", 0, TaskState::Done);
+        done.done_by = Some("r1".into());
+        let mut review = task("b", 0, TaskState::Todo);
+        review.rel = Rel::Other;
+        let mut l = run_plan(vec![done, review]);
+        let mut pool = Pool { room: 2, ok: &ok, adds: vec![] };
+        let (wakes, _, _) = hand_out_to(&mut l, &[ours("r1", None)], &[], &mut vec![], &healthy, Some(&mut pool));
+        assert!(wakes.is_empty());
+        assert_eq!(pool.adds.len(), 1);
+
+        // An account that can't work now: said, nobody added.
+        let no = |_: &str| Some("logged out".to_string());
+        let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
+        let mut pool = Pool { room: 2, ok: &no, adds: vec![] };
+        let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
+        assert!(pool.adds.is_empty() && lines[0].1.contains("logged out"));
     }
 
     #[test]
@@ -1754,7 +2084,7 @@ mod tests {
         let mut b = task("b", 0, TaskState::Todo);
         b.outputs = vec!["review.md".into()];
         let mut l = plan(vec![a, b]);
-        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into(), debate: None });
+        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into(), debate: None, max_agents: None, sources: Default::default() });
         let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         let told = &wakes[0].brief;
         assert!(told.contains("folder (put files you make for it here): /p/.recursion/runs/p"), "{told}");
@@ -1827,7 +2157,7 @@ mod tests {
         // What it printed goes to its file too, when it has one.
         let dir = std::env::temp_dir().join(format!("recursiond-test-scriptfile-{}", std::process::id()));
         let mut lf = plan(vec![Task { file: "found.txt".into(), outputs: vec!["found.txt".into()], ..find.clone() }]);
-        lf.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: dir.to_string_lossy().to_string(), debate: None });
+        lf.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: dir.to_string_lossy().to_string(), debate: None, max_agents: None, sources: Default::default() });
         lf.items[0].state = TaskState::Doing;
         hub.with_ws(p, |ws| ws.todo_lists.push(lf));
         hub.scripted(p, "p", "find", Ran::Ok("12\n".into()), "/");

@@ -392,7 +392,7 @@ enum In {
     /// The workflows a chat's project can run (its own, then shared): answers `workflows`.
     WorkflowList { panel: String },
     /// The human saves a workflow (new without an id): a new version.
-    WorkflowSave { panel: String, #[serde(default)] id: Option<String>, #[serde(default)] scope: String, name: String, #[serde(default)] note: String, #[serde(default)] steps: Vec<Vec<workflows::Spec>>, #[serde(default)] timeout_m: Option<u32>, #[serde(default)] kind: String, #[serde(default)] rounds: Option<u8> },
+    WorkflowSave { panel: String, #[serde(default)] id: Option<String>, #[serde(default)] scope: String, name: String, #[serde(default)] note: String, #[serde(default)] steps: Vec<Vec<workflows::Spec>>, #[serde(default)] timeout_m: Option<u32>, #[serde(default)] kind: String, #[serde(default)] rounds: Option<u8>, #[serde(default)] max_agents: Option<u8>, #[serde(default)] sources: Option<workspace::Sources> },
     /// A workflow's trigger added or changed (no id: new). Not a new version.
     TriggerSet { panel: String, id: String, trigger: workflows::Trigger },
     TriggerDelete { panel: String, id: String, trigger: String },
@@ -2155,9 +2155,11 @@ impl App {
                 reply = Some(self.workflows_reply(&panel)?);
                 changed = false;
             }
-            WorkflowSave { panel, id, scope, name, note, steps, timeout_m, kind, rounds } => {
+            WorkflowSave { panel, id, scope, name, note, steps, timeout_m, kind, rounds, max_agents, sources } => {
                 let cwd = self.cwd_of(&panel)?;
-                let w = workflows::save(&cwd, id.as_deref(), &scope, &name, &note, steps, timeout_m, Some(&panel), &kind, rounds)?;
+                // Sent by the editor with both; an older one sends neither, and they stay as they were.
+                let run = sources.map(|s| (max_agents, s));
+                let w = workflows::save(&cwd, id.as_deref(), &scope, &name, &note, steps, timeout_m, Some(&panel), &kind, rounds, run)?;
                 agents::allow_workflow_checks(&w.id, &workflows::commands(&w))?;
                 reply = Some(serde_json::json!({ "t": "workflow_saved", "panel": panel, "id": w.id, "version": w.version }).to_string());
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
@@ -2187,30 +2189,51 @@ impl App {
             }
             WorkflowRun { panel, id, card, vars, mut debate } => {
                 let cwd = self.cwd_of(&panel)?;
-                // No moderator picked: one joins for this debate, on the summary's model, and leaves after.
-                let temp = match debate.as_mut().filter(|d| d.moderator.is_empty()) {
-                    Some(d) => {
-                        if d.topic.trim().is_empty() {
-                            return Err(i18n::t("debate.err.topic"));
-                        }
-                        let (kind, model) = agents::recap::writer_pick();
-                        let base = i18n::t("debate.modAlias");
-                        let taken: Vec<String> = self.hub.members_of(&panel).iter().map(|m| m.alias.to_lowercase()).collect();
-                        let alias = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}{n}") }).find(|a| !taken.contains(&a.to_lowercase())).unwrap();
-                        self.hub.add_agent(&panel, kind, alias.clone(), model, None, workspace::PermMode::Edits).await?;
-                        let id = self.hub.members_of(&panel).into_iter().find(|m| m.alias == alias).map(|m| m.id).ok_or("moderator gone")?;
-                        d.moderator = id.clone();
-                        d.temp = true;
-                        Some(id)
+                // Added for this debate, knowing nothing of the chat: its debaters (a model each,
+                // when picked so) and, with none picked, its moderator; they leave after it.
+                let mut temps: Vec<String> = vec![];
+                if let Some(d) = debate.as_mut() {
+                    if d.topic.trim().is_empty() {
+                        return Err(i18n::t("debate.err.topic"));
                     }
-                    None => None,
-                };
+                    let mut added = async {
+                        if !d.picks.is_empty() {
+                            d.debaters.clear();
+                            for p in d.picks.clone() {
+                                let (kind, model) = agents::pick_parts(&p);
+                                let id = self.hub.add_temp_agent(&panel, "", &i18n::t("debate.debaterAlias"), kind, model, vec![]).await?;
+                                temps.push(id.clone());
+                                d.debaters.push(id);
+                            }
+                        }
+                        if d.moderator.is_empty() {
+                            let (kind, model) = match d.mod_pick.as_deref() {
+                                Some(p) => agents::pick_parts(p),
+                                None => agents::recap::writer_pick(),
+                            };
+                            let id = self.hub.add_temp_agent(&panel, "", &i18n::t("debate.modAlias"), kind, model, vec![]).await?;
+                            temps.push(id.clone());
+                            d.moderator = id;
+                            d.temp = true;
+                        }
+                        Ok::<(), String>(())
+                    }
+                    .await;
+                    if let Err(e) = added.as_mut() {
+                        let e = std::mem::take(e);
+                        for id in &temps {
+                            self.hub.remove_agent(&panel, id, Some(cwd.clone())).await;
+                        }
+                        return Err(e);
+                    }
+                }
+                let temp = (!temps.is_empty()).then_some(());
                 // `/辯論` in the chat names no workflow: the project's debate, made the first time.
                 let w = if id.is_empty() && debate.is_some() {
                     match workflows::list(&cwd).into_iter().find(|w| w.is_debate()) {
                         Some(w) => w,
                         None => {
-                            let w = workflows::save(&cwd, None, "project", &i18n::t("wf.kind.debate"), "", vec![], None, Some(&panel), "debate", None)?;
+                            let w = workflows::save(&cwd, None, "project", &i18n::t("wf.kind.debate"), "", vec![], None, Some(&panel), "debate", None, None)?;
                             self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                             w
                         }
@@ -2221,12 +2244,15 @@ impl App {
                 let plan = match self.hub.workflow_run(&panel, &w, card, "", vars, debate) {
                     Ok(p) => p,
                     Err(e) => {
-                        if let Some(id) = temp {
-                            self.hub.remove_agent(&panel, &id, Some(cwd)).await;
+                        if temp.is_some() {
+                            for id in &temps {
+                                self.hub.remove_agent(&panel, id, Some(cwd.clone())).await;
+                            }
                         }
                         return Err(e);
                     }
                 };
+                self.hub.temps_join_run(&panel, &temps, &plan);
                 reply = Some(serde_json::json!({ "t": "workflow_started", "panel": panel, "plan": plan }).to_string());
                 changed = false;
             }

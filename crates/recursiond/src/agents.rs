@@ -25,7 +25,7 @@ mod rewind;
 mod threads;
 mod plans;
 mod auto;
-pub use auto::{allow_workflow_checks, run_dir, run_rule, try_check, try_star_script};
+pub use auto::{allow_workflow_checks, pick_parts, run_dir, run_rule, try_check, try_star_script};
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;
@@ -1049,7 +1049,7 @@ impl Hub {
         }
         let alias = self.check_alias(panel, &alias, None)?;
         let account = (account != crate::accounts::default_id(kind)).then_some(account);
-        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false };
+        let member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None };
         self.with_ws(panel, |ws| ws.members.push(member.clone()));
         self.rt(panel, |r| r.roster_version += 1);
         self.emit(json!({ "t": "ws_member", "panel": panel, "member": member }));
@@ -1518,7 +1518,7 @@ impl Hub {
         self.with_ws(panel, |ws| {
             ws.members
                 .iter()
-                .filter(|m| !m.muted || Self::called_while_muted(ws, m))
+                .filter(|m| !(m.muted || m.temp_run.is_some()) || Self::called_while_muted(ws, m))
                 .map(|m| m.id.clone())
                 .collect()
         })
@@ -1702,7 +1702,8 @@ impl Hub {
         }
         // Muted: it sits out (and reads what it missed once it may speak again), unless a run woke
         // it for a task, which it does out of the chat's sight, or a poll asks for its vote.
-        if m.muted && !self.with_ws(panel, |ws| Self::called_while_muted(ws, &m)) {
+        // An agent added for a workflow run likewise: it does its run's tasks, nothing else.
+        if (m.muted || m.temp_run.is_some()) && !self.with_ws(panel, |ws| Self::called_while_muted(ws, &m)) {
             spawn_member_done(self.clone(), panel.to_string(), member.to_string(), cwd.to_string());
             return;
         }
@@ -2074,7 +2075,17 @@ impl Hub {
             let names = ws.names();
             let upto = waiting.unwrap_or(ws.next_seq + 1);
             // Others' work on a run's step isn't handed on: each step gets what its run gives it.
-            let new = |x: &&Message| ((x.seq > m.seen && x.seq < upto) || late.contains(&x.seq)) && (x.from != m.id || x.from_thread.is_some()) && (x.run.is_none() || x.from == m.id);
+            // An agent added for a run knows nothing of the chat: it is handed its run's own lines
+            // (what it is woken for, the run's polls), nothing else.
+            let ours = |x: &Message| match &m.temp_run {
+                None => true,
+                Some(p) => match &x.body {
+                    Body::Run { plan, .. } => plan == p,
+                    Body::Poll { poll } => ws.polls.iter().any(|q| q.id == *poll && q.task.as_ref().is_some_and(|t| &t.plan == p)),
+                    _ => false,
+                },
+            };
+            let new = |x: &&Message| ((x.seq > m.seen && x.seq < upto) || late.contains(&x.seq)) && (x.from != m.id || x.from_thread.is_some()) && (x.run.is_none() || x.from == m.id) && ours(x);
             let (held, unseen): (Vec<&Message>, Vec<&Message>) = ws.messages.iter().filter(new).partition(|x| answering.contains(&x.from));
             let held: HashSet<u64> = held.iter().map(|x| x.seq).collect();
             // `seen` is the last seq handed over, so the next delivery starts after it.
@@ -2278,13 +2289,14 @@ impl Hub {
             }
             self.rt(panel, |r| r.roles_seen.insert(m.id.clone(), roles_now.clone()));
         }
-        let recap_told = self.recap_news(panel, &m.id).map(|(news, last)| {
+        let recap_told = self.recap_news(panel, &m.id).filter(|_| m.temp_run.is_none()).map(|(news, last)| {
             text.push_str(&news);
             last
         });
         let todos = self.todo_text(panel);
         let tseen = self.rt(panel, |r| r.todos_seen.get(&m.id).cloned());
-        if tseen.as_ref() != Some(&todos) && !(todos.is_empty() && tseen.is_none()) {
+        // A run's own agent is given its run in its brief, not the chat's other plans.
+        if m.temp_run.is_none() && tseen.as_ref() != Some(&todos) && !(todos.is_empty() && tseen.is_none()) {
             let now: Vec<(String, String)> = serde_json::from_str(&todos).unwrap_or_default();
             let before: Option<Vec<(String, String)>> = tseen.as_deref().filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(s).ok());
             if now.is_empty() {

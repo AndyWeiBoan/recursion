@@ -171,7 +171,7 @@ impl App {
             };
         }
         if name == "chat_read" {
-            return match self.hub.chat_tool(panel, args) {
+            return match self.chat_read(panel, member, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };
@@ -449,4 +449,48 @@ pub async fn mcp(AxState(app): AxState<Arc<App>>, Path(key): Path<String>, body:
 pub async fn mcp_get() -> StatusCode {
     tracing::debug!("mcp GET (no SSE offered)");
     StatusCode::METHOD_NOT_ALLOWED
+}
+
+impl App {
+    /// `chat_read`: this chat; or, for an agent of a workflow run, the other chats its run may
+    /// read (`chats` lists them, `chat` reads one, `recaps` its recaps' summaries).
+    fn chat_read(&self, panel: &str, member: &str, args: &Value) -> Result<String, String> {
+        let sources = self.hub.run_sources(panel, member);
+        let chats = || -> Vec<(String, String, String)> {
+            let st = self.state.lock().unwrap();
+            let mut out: Vec<(String, String, String)> = st
+                .sessions
+                .iter()
+                .flat_map(|s| s.windows.iter().flat_map(|w| w.panel_ids()).map(move |p| (p, s.name.clone())))
+                .filter_map(|(p, project)| st.panels.get(&p).filter(|x| x.kind == crate::model::PanelKind::Workspace).map(|x| (p.clone(), x.title.clone(), project)))
+                .filter(|(p, _, _)| p != panel && sources.as_ref().is_some_and(|s| s.allows(p)))
+                .collect();
+            out.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)));
+            out
+        };
+        if args["chats"].as_bool() == Some(true) {
+            if sources.is_none() {
+                return Err("Only an agent of a workflow run that may read other chats lists them.".into());
+            }
+            let list = chats();
+            if list.is_empty() {
+                return Ok("No other chats to read.".into());
+            }
+            return Ok(list.iter().map(|(id, title, project)| format!("- {id}: {} (project {project})", if title.is_empty() { "(untitled chat)" } else { title })).collect::<Vec<_>>().join("\n"));
+        }
+        let other = args["chat"].as_str().map(str::trim).filter(|c| !c.is_empty() && *c != panel);
+        let at = match other {
+            None => panel.to_string(),
+            Some(c) => {
+                if !chats().iter().any(|(id, _, _)| id == c) {
+                    return Err(format!("Chat {c} isn't one this run may read (chat_read with chats=true lists them)."));
+                }
+                c.to_string()
+            }
+        };
+        if args["recaps"].as_bool() == Some(true) {
+            return Ok(self.hub.recap_summaries(&at).unwrap_or_else(|| "This chat has no recaps.".into()));
+        }
+        self.hub.chat_tool(&at, args)
+    }
 }

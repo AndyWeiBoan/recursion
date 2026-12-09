@@ -152,6 +152,10 @@ pub struct Member {
     /// tasks a run gives it; it reads what it missed once it may speak again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// Added for one workflow run (that plan's id): it starts with nothing of the chat, sees only
+    /// its run, and leaves when the run is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_run: Option<String>,
 }
 
 impl Member {
@@ -807,6 +811,8 @@ pub enum Assign {
     Member(String),
     /// Whoever holds this role in the chat. Kept for roles; until then it is read as anyone.
     Role(String),
+    /// A workflow run's step: an agent on this model ("" the summary's; "codex:<m>" a Codex one).
+    Agent(String),
 }
 
 impl Assign {
@@ -912,7 +918,35 @@ pub struct PlanFrom {
     /// A debate's run: what it is about and who is in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debate: Option<DebateRun>,
+    /// How many agents it may have at once (its own, added for it); None: RUN_AGENTS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_agents: Option<u8>,
+    /// Other chats its agents may read (their messages and recaps).
+    #[serde(default, skip_serializing_if = "Sources::is_none")]
+    pub sources: Sources,
 }
+
+/// A run's agents start knowing nothing; these chats are what they may read: every chat, or the
+/// ones picked (panel ids).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Sources {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<String>,
+}
+
+impl Sources {
+    pub fn is_none(&self) -> bool {
+        !self.any && self.chats.is_empty()
+    }
+    pub fn allows(&self, panel: &str) -> bool {
+        self.any || self.chats.iter().any(|c| c == panel)
+    }
+}
+
+/// A run's agents at once, unless its workflow says.
+pub const RUN_AGENTS: u8 = 3;
 
 /// What the human gives a debate when it starts: the topic, who debates (member ids, in order),
 /// who moderates (not one of them; it doesn't vote), and how many rounds (from the workflow).
@@ -926,6 +960,13 @@ pub struct DebateRun {
     /// The moderator was added for this debate (on the summary model): it leaves when the run is over.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temp: bool,
+    /// Debaters to add for it, a model each ("" the summary's, "codex:<m>"): they join with nothing
+    /// of the chat and leave when it is over. Given instead of `debaters`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<String>,
+    /// The moderator's model, when one is added for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_pick: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1681,7 +1722,7 @@ mod mention_tests {
     use super::*;
 
     fn m(id: &str, alias: &str) -> Member {
-        Member { id: id.into(), kind: AgentKind::Claude, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false }
+        Member { id: id.into(), kind: AgentKind::Claude, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None }
     }
 
     #[test]
@@ -1758,7 +1799,7 @@ mod former_tests {
     #[test]
     fn departed_members_keep_their_names() {
         let mut ws = Workspace::default();
-        ws.members.push(Member { id: "a".into(), kind: AgentKind::Codex, alias: "codex".into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false });
+        ws.members.push(Member { id: "a".into(), kind: AgentKind::Codex, alias: "codex".into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None });
         ws.former.insert("b".into(), FormerMember { alias: "claude".into(), kind: AgentKind::Claude });
         let n = ws.names();
         assert_eq!(n.get("a").map(String::as_str), Some("codex"));

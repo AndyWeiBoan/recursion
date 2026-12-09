@@ -105,6 +105,10 @@ pub struct Role {
     /// An agent kind ("claude", "codex"…) put first among those fit; "" none.
     #[serde(default)]
     pub prefer: String,
+    /// The model of an agent added for its steps in a workflow run ("" the kind's usual; a
+    /// "codex:<m>" one is a Codex model).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
     #[serde(default)]
     pub pick: Pick,
     #[serde(default)]
