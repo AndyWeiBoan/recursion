@@ -437,7 +437,8 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
               <Icon name="edit" size={13} />
             </button>
           )}
-          {home && !editing && (
+          {/* Copy and delete: wherever the card is, in a chat's 任務 too. */}
+          {!editing && (
             <span className="tk-only-open tk-menuwrap">
               <button className="icon-btn" onClick={() => setMenu((m) => !m)} aria-label={tr("tk.more")}>
                 <Icon name="more" size={14} />

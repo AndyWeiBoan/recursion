@@ -612,7 +612,17 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
             </select>
           )}
           <span className="wf-sp" />
-          {w && <button className="danger" onClick={() => (send({ t: w.draft && w.version === 0 ? "workflow_discard" : w.draft ? "workflow_discard" : "workflow_delete", panel, id: w.id }), onClose())}>{tr(w.draft ? "wf.discard" : "common.delete")}</button>}
+          {w && (
+            <button
+              className="danger"
+              onClick={() =>
+                // Deleting the whole workflow is asked first; dropping a draft isn't.
+                void (w.draft ? Promise.resolve(true) : ask(tr("tk.deleteConfirm", { name: w.name }))).then((ok) => ok && (send({ t: w.draft ? "workflow_discard" : "workflow_delete", panel, id: w.id }), onClose()))
+              }
+            >
+              {tr(w.draft ? "wf.discard" : "common.delete")}
+            </button>
+          )}
           <button onClick={() => onClose()}>{tr("common.cancel")}</button>
           <button className="primary" onClick={save}>{tr(w?.draft ? "wf.publish" : "wf.save")}</button>
         </footer>
