@@ -437,9 +437,15 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
               <Icon name="edit" size={13} />
             </button>
           )}
-          {/* Copy and delete: on its row too (not only once it is open), in a chat's 任務 as well. */}
+          {/* Delete: beside 編輯, on its row. */}
           {!editing && (
-            <span className="tk-menuwrap">
+            <button className="icon-btn tk-del" onClick={() => void ask(tr("tk.deleteConfirm", { name: w.name })).then((ok) => ok && (send({ t: w.version === 0 ? "workflow_discard" : "workflow_delete", panel: x.edit, id: w.id }), onClose()))} title={tr("tk.deleteWf")} aria-label={tr("tk.deleteWf")}>
+              <Icon name="trash" size={13} />
+            </button>
+          )}
+          {/* Copy: in its card's menu, once it is open. */}
+          {!editing && (
+            <span className="tk-only-open tk-menuwrap">
               <button className="icon-btn" onClick={() => setMenu((m) => !m)} aria-label={tr("tk.more")}>
                 <Icon name="more" size={14} />
               </button>
@@ -447,9 +453,6 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
                 <Pop onClose={() => setMenu(false)}>
                   <button onClick={() => (setMenu(false), send({ t: "workflow_save", panel: x.edit, scope: w.scope, name: tr("tk.copyName", { name: w.name }), note: w.note, steps: w.steps, kind: w.kind, rounds: w.rounds }))}>
                     <Icon name="copy" size={12} /> {tr("tk.copy")}
-                  </button>
-                  <button className="danger" onClick={() => (setMenu(false), void ask(tr("tk.deleteConfirm", { name: w.name })).then((ok) => ok && (send({ t: w.version === 0 ? "workflow_discard" : "workflow_delete", panel: x.edit, id: w.id }), onClose())))}>
-                    <Icon name="trash" size={12} /> {tr("tk.deleteWf")}
                   </button>
                 </Pop>
               )}
