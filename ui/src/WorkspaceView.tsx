@@ -2441,10 +2441,11 @@ function Composer({
     el.style.overflowY = el.scrollHeight > h ? "auto" : "hidden";
   }, [text, tall.width, fixed, big]);
 
-  // @mention autocomplete for the word under the caret.
+  // @mention autocomplete for the word under the caret. A run's temporary agents only answer
+  // their run, never the chat, so they aren't offered here.
   const token = /(^|\s)@([\w\-一-鿿]*)$/.exec(text.slice(0, caret));
   const options = token
-    ? [...members.map((m) => ({ alias: m.alias, label: modelLabel(m), m })), { alias: "all", label: tr("mention.all"), m: undefined }].filter((o) =>
+    ? [...members.filter((m) => !m.temp_run).map((m) => ({ alias: m.alias, label: modelLabel(m), m })), { alias: "all", label: tr("mention.all"), m: undefined }].filter((o) =>
         o.alias.toLowerCase().startsWith(token[2].toLowerCase()),
       )
     : [];
