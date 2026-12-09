@@ -370,7 +370,8 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 600; }
 .md table { border-collapse: collapse; margin: 6px 0 10px; font-size: 12.5px; display: block; overflow-x: auto; max-width: 100%; }
-.md th, .md td { border: 1px solid var(--line); padding: 4px 9px; text-align: left; }
+/* A short column (步驟) next to long ones was squeezed to a character a line: every column keeps room for a few words, and a table too wide scrolls. */
+.md th, .md td { border: 1px solid var(--line); padding: 4px 9px; text-align: left; min-width: 6em; }
 .md th { color: var(--dim); font-weight: 500; }
 .md a { color: var(--bl); }
 .md del, .md s { text-decoration: line-through; opacity: .75; }
