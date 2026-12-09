@@ -195,13 +195,17 @@ impl Hub {
             });
             let health = |m: &Member| self.health(m);
             let roles = crate::roles::list(&cwd);
-            // A run's own agents: how many more it may add, its own limit and every chat's together
-            // (those on their way counted).
+            // A run's own agents: how many more may work at once, its own limit and every chat's
+            // together. Only those working count (and those on their way): one done with its step
+            // and idle takes no room, so a step none of the idle ones fits still gets one.
             let lim = self.auto_limits.lock().unwrap().max_agents as usize;
-            let all = self.workspaces.lock().unwrap().values().map(|ws| ws.members.iter().filter(|m| m.temp_run.is_some()).count()).sum::<usize>() + adding_total();
+            let all = self.workspaces.lock().unwrap().values().map(|ws| {
+                let holding: Vec<&str> = ws.todo_lists.iter().flat_map(|l| &l.items).filter(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting)).filter_map(|t| t.worker.as_deref()).collect();
+                ws.members.iter().filter(|m| m.temp_run.is_some() && (m.status != MemberStatus::Idle || holding.contains(&m.id.as_str()))).count()
+            }).sum::<usize>() + adding_total();
             let (mine, max) = self.with_ws(panel, |ws| {
                 let max = ws.todo_lists.iter().find(|l| l.id == plan).and_then(|l| l.from.as_ref()).map(|f| f.max_agents.unwrap_or(RUN_AGENTS) as usize).unwrap_or(0);
-                (ws.members.iter().filter(|m| m.temp_run.as_deref() == Some(plan.as_str())).count(), max)
+                (ws.members.iter().filter(|m| m.temp_run.as_deref() == Some(plan.as_str()) && busy.contains(&m.id)).count(), max)
             });
             let ok = |pick: &str| self.can_add(pick);
             let coming = adding(&plan);
