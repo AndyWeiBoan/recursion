@@ -43,7 +43,7 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
     });
   const all: Entry[] = state.sessions.flatMap((s) =>
     (chats[s.id] ?? []).flatMap((c) => (roster[c.panel] ?? []).map((m) => ({ m, panel: c.panel, where: `${s.name} › ${c.label}` }))),
-  );
+  ).filter((e) => !(e.m.temp_run && shownStatus(e.m) === "idle")); // a run's idle temporary agent is about to leave
   // Replies from before this list first saw a chat aren't news.
   useEffect(() => {
     for (const e of all) seenBaseline(e.panel, e.m.replied ?? 0);
@@ -67,7 +67,10 @@ export function AgentsPanel({ state, chats, roster }: { state: State; chats: Rec
       <button key={`${e.panel}/${e.m.id}`} className="agents-row" onClick={() => go(e)} title={bg ? `@${e.m.alias} · ${e.where}\n\n${bgList(e.m)}` : `@${e.m.alias} · ${e.where}`}>
         <Avatar m={e.m} size={16} bg={bg} />
         <span className="agents-who">
-          <b>@{e.m.alias}</b>
+          <b>
+            @{e.m.alias}
+            {e.m.temp_run && <span className="m-temp" title={t("run.tempHint")}>{t("run.tempTag")}</span>}
+          </b>
           <span>{kind === "wait" && e.m.waiting_for ? `${e.where} · ${e.m.waiting_for}` : e.where}</span>
         </span>
         {kind === "wait" && <span className="agents-tag wait">{t("agents.approve")}</span>}
