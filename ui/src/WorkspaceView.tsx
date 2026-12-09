@@ -31,7 +31,7 @@ import { ChangesCard, openDiff } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { addToChat, RefChip, takeRefs } from "./refs";
-import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage } from "./types";
+import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace } from "./types";
 import { markSeen } from "./seen";
 
 // Code blocks get colours: the fence's language when it names one, otherwise a confident guess.
@@ -461,26 +461,32 @@ function expiredAccount(m: Member, accounts: Account[]) {
 /** The chat's line in its panel's header: 素材 (with how many, and whether there's news), beside the panel's own buttons. */
 export function ChatHead({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
-  const ui = useThreadsUI(panel);
-  // What the drawer lists that the human hasn't opened it to see yet (their own pictures aside).
-  const unseen = useUnseen(`recursion.seen.${panel}`, !ws ? null : [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id)), ui.open);
   if (!ws) return <span className="title" />;
-  // As the 產出 list counts them: no pages the agents opened, and the pictures the human attached.
-  const pictures = ws.messages.reduce((n, m) => n + (m.from === "you" ? (m.files ?? []).filter(isImagePath).length : 0), 0);
-  const listed = [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id));
-  const outputs = pictures + listed.length;
   return (
     <span className="title chat-head">
       <RecapStatus panel={panel} />
-      <button
-        className={`chat-outputs labeled${ui.open ? " on" : ""}`}
-        onClick={() => (ui.open ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "" }))}
-        title={tr("outputs.buttonHint")}
-      >
-        <Icon name="outputs" size={14} /> {tr("outputs.title")}
-        {outputs > 0 && <span className={`chat-outputs-n${unseen ? " new" : ""}`} title={unseen ? tr("outputs.new", { n: unseen }) : undefined}>{countText(outputs)}</span>}
-      </button>
     </span>
+  );
+}
+
+/** Materials (素材): opens the drawer of what the chat made, with how many, orange when some are new. */
+function MaterialsButton({ panel, ws }: { panel: string; ws: Workspace }) {
+  const ui = useThreadsUI(panel);
+  // What the drawer lists that the human hasn't opened it to see yet (their own pictures aside).
+  const listed = [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id));
+  const unseen = useUnseen(`recursion.seen.${panel}`, listed, ui.open);
+  // As the 產出 list counts them: no pages the agents opened, and the pictures the human attached.
+  const pictures = ws.messages.reduce((n, m) => n + (m.from === "you" ? (m.files ?? []).filter(isImagePath).length : 0), 0);
+  const outputs = pictures + listed.length;
+  return (
+    <button
+      className={`chat-btn chat-mat${ui.open ? " on" : ""}`}
+      onClick={() => (ui.open ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "" }))}
+      title={tr("outputs.buttonHint")}
+    >
+      <Icon name="outputs" size={13} /> {tr("outputs.title")}
+      {outputs > 0 && <span className={`chat-outputs-n${unseen ? " new" : ""}`} title={unseen ? tr("outputs.new", { n: unseen }) : undefined}>{countText(outputs)}</span>}
+    </button>
   );
 }
 
@@ -552,6 +558,7 @@ function ChatBar({ panel }: { panel: string }) {
         <button className={`chat-btn${ws.settings?.rules ? " has-rules" : ""}`} onClick={() => setSetting(true)}>
           <Icon name="settings" size={13} /> {tr("scope.chat")}
         </button>
+        <MaterialsButton panel={panel} ws={ws} />
       </span>
       {pop && <AgentsPop anchor={pop.el} panel={panel} members={pop.member ? members.filter((m) => m.id === pop.member) : members} side="below" onClose={() => setPop(null)} />}
       {adding && (
