@@ -2,15 +2,15 @@
 // publishes an agent's draft (in its card on the 任務 page, or over a chat).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isMac, onMessage, send, useWorkspace } from "./client";
+import { isMac, onMessage, send, useModels, useSnapshot, useWorkspace } from "./client";
 import { ask } from "./ask";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
-import type { Branch, Cond, Goto, Member } from "./types";
+import { chatsOf, type Branch, type Cond, type Goto, type Member, type Plan } from "./types";
 import { openTasks } from "./TasksPage";
 import { useKnowledge } from "./knowledgeStore";
 import { useDismiss } from "./dismiss";
-import { openWorkflow, useEditing, useRoles, useWorkflows, varsWanted, type Check, type Place, type Role, type Spec, type Workflow } from "./workflowStore";
+import { openWorkflow, useEditing, useRoles, useWorkflows, varsWanted, type Check, type Place, type Role, type Sources, type Spec, type Workflow } from "./workflowStore";
 
 /** On a task (a card): run a workflow for it; the card shows the run while it goes. */
 export function CardRun({ panel, list, item }: { panel: string; list: string; item: string }) {
@@ -142,24 +142,23 @@ function DebateDialog({ a, close }: { a: Debating; close: () => void }) {
   const ws = useWorkspace(a.panel);
   const members: Member[] = ws?.members ?? [];
   const [topic, setTopic] = useState("");
-  const [moderator, setModerator] = useState("");
-  const [out, setOut] = useState<string[]>([]);
+  // Its debaters and moderator join for it, knowing nothing of the chat: a model each.
+  const [picks, setPicks] = useState<string[]>([]);
+  const [modPick, setModPick] = useState("");
   const [err, setErr] = useState("");
   useEffect(() => {
     setTopic(a.topic ?? "");
-    // A temporary moderator joins for it; the @named debate (none named: everyone).
-    const picks = a.picks ?? [];
-    setOut(picks.length ? members.filter((m) => !picks.includes(m.id)).map((m) => m.id) : []);
+    // To start with: the models of the @named agents (none named: the chat's own), two at least.
+    const named = a.picks?.length ? members.filter((m) => a.picks!.includes(m.id)) : members.filter((m) => !m.temp_run);
+    const models = named.filter((m) => m.kind !== "acp").map((m) => (m.kind === "codex" ? `codex:${m.model ?? ""}` : m.model ?? ""));
+    setPicks(models.length >= 2 ? models.slice(0, 6) : [...models, "", ""].slice(0, 2));
+    setModPick("");
     setErr("");
-    setModerator("");
   }, [a, members.length]);
-  // "": the temporary one.
-  const mod = members.some((m) => m.id === moderator) ? moderator : "";
-  const debaters = members.filter((m) => m.id !== mod && !out.includes(m.id));
   const go = () => {
     if (!topic.trim()) return setErr(tr("debate.err.topic"));
-    if (debaters.length < 2) return setErr(tr("debate.err.debaters"));
-    send({ t: "workflow_run", panel: a.panel, id: w?.id ?? "", card: a.card, debate: { topic: topic.trim(), debaters: debaters.map((m) => m.id), moderator: mod } });
+    if (picks.length < 2) return setErr(tr("debate.err.debaters"));
+    send({ t: "workflow_run", panel: a.panel, id: w?.id ?? "", card: a.card, debate: { topic: topic.trim(), debaters: [], moderator: "", picks, mod_pick: modPick } });
     close();
   };
   return createPortal(
@@ -170,27 +169,30 @@ function DebateDialog({ a, close }: { a: Debating; close: () => void }) {
           <span>{tr("debate.topic")}</span>
           <textarea className="in" rows={2} autoFocus value={topic} placeholder={tr("debate.topicPh")} onChange={(e) => setTopic(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && (e.preventDefault(), go())} />
         </label>
-        <label>
-          <span>{tr("debate.moderator")}</span>
-          <select value={mod} onChange={(e) => setModerator(e.target.value)}>
-            <option value="">{tr("debate.modTemp")}</option>
-            {members.map((m) => (
-              <option key={m.id} value={m.id}>@{m.alias}</option>
-            ))}
-          </select>
-        </label>
         <div className="wf-debaters">
           <span>{tr("debate.debaters")}</span>
-          {members
-            .filter((m) => m.id !== mod)
-            .map((m) => (
-              <label key={m.id} className="wf-check">
-                <input type="checkbox" checked={!out.includes(m.id)} onChange={(e) => setOut(e.target.checked ? out.filter((x) => x !== m.id) : [...out, m.id])} />
-                @{m.alias}
-              </label>
-            ))}
+          {picks.map((p, i) => (
+            <div key={i} className="wf-debater">
+              <span className="dim">{tr("debate.debaterN", { n: i + 1 })}</span>
+              <PickSelect value={p} onChange={(v) => setPicks(picks.map((x, k) => (k === i ? v : x)))} />
+              {picks.length > 2 && (
+                <button className="link-btn" onClick={() => setPicks(picks.filter((_, k) => k !== i))} aria-label={tr("common.delete")}>
+                  <Icon name="close" size={11} />
+                </button>
+              )}
+            </div>
+          ))}
+          {picks.length < 6 && (
+            <button className="link-btn" onClick={() => setPicks([...picks, picks[picks.length - 1] ?? ""])}>
+              <Icon name="add" size={11} /> {tr("debate.addDebater")}
+            </button>
+          )}
         </div>
-        <p className="dim">{tr("debate.runHint", { n: w?.rounds ?? 3 })}</p>
+        <div className="wf-debater">
+          <span>{tr("debate.moderator")}</span>
+          <PickSelect value={modPick} onChange={setModPick} />
+        </div>
+        <p className="dim">{tr("debate.runHintFresh", { n: w?.rounds ?? 3 })}</p>
         {err && <p className="wf-err">{err}</p>}
         <footer>
           <button onClick={close}>{tr("common.cancel")}</button>
@@ -219,6 +221,9 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
   // Its kind: a normal one is steps; a debate is its rounds, its topic and debaters given each run.
   const [kind, setKind] = useState(w?.kind ?? "");
   const [rounds, setRounds] = useState(w?.rounds ?? 3);
+  // Its runs' own agents: how many at once, and the chats they may read (they know nothing else).
+  const [maxAgents, setMaxAgents] = useState(w?.max_agents ?? 3);
+  const [sources, setSources] = useState<Sources>(() => w?.sources ?? {});
   const debate = kind === "debate";
   const [scope, setScope] = useState<"project" | "shared">("project");
   const [place, setPlace] = useState(0);
@@ -238,6 +243,8 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
     setNote(s.note);
     setSteps(JSON.parse(JSON.stringify(s.steps)));
     setTimeout_(w.timeout_m ?? 0);
+    setMaxAgents(w.max_agents ?? 3);
+    setSources(w.sources ?? {});
   }, [w]);
   useEffect(() => {
     if (inline) return;
@@ -263,9 +270,10 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
     }
     if (!filled.length) return setErr(tr("wf.err.empty"));
     const timeout_m = timeout || undefined;
-    if (w?.draft) send({ t: "workflow_publish", panel, id: w.id, edited: { name, note, steps: filled, timeout_m } });
-    else if (!w && places?.length) send({ t: "workflow_save", panel: places[place].panel, scope: places[place].shared ? "shared" : "project", name, note, steps: filled, timeout_m });
-    else send({ t: "workflow_save", panel, id: w?.id, scope, name, note, steps: filled, timeout_m });
+    const run = { max_agents: maxAgents, sources };
+    if (w?.draft) send({ t: "workflow_publish", panel, id: w.id, edited: { name, note, steps: filled, timeout_m, ...run } });
+    else if (!w && places?.length) send({ t: "workflow_save", panel: places[place].panel, scope: places[place].shared ? "shared" : "project", name, note, steps: filled, timeout_m, ...run });
+    else send({ t: "workflow_save", panel, id: w?.id, scope, name, note, steps: filled, timeout_m, ...run });
     onClose();
   };
   // The steps and the preview share the width: the line between them drags, and stays where it was left.
@@ -374,6 +382,7 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
                           members={members}
                           roles={roles}
                           script
+                          run
                         />
                         {/* A role's step: its role's settings a click away (Home › 任務 › 角色). */}
                         {typeof t.assign === "object" && "role" in t.assign && roles.some((r) => r.id === (t.assign as { role: string }).role) && (
@@ -572,6 +581,8 @@ export function WorkflowForm({ panel, id, seed, places, onClose, inline, roles: 
               </select>
               <span className="dim">{tr(timeout ? "wf.timeoutHint" : "wf.timeoutOffHint")}</span>
             </div>
+            <RunAgents steps={filled} max={maxAgents} setMax={setMaxAgents} plans={ws?.todo_lists ?? []} id={w?.id} />
+            <SourcesPick value={sources} onChange={setSources} />
             <p className="dim wf-hint">{tr("wf.cardHint")}</p>
           </div>
           <div className="wf-split" onPointerDown={split} onDoubleClick={() => setLeft(LEFT)} role="separator" aria-orientation="vertical" title={tr("wf.splitHint")} />
@@ -783,20 +794,66 @@ function KnowledgePick({ value, onChange }: { value: string[]; onChange: (v: str
 /** Who does a step: anyone, a member or a role, found by typing. `children` is the button's face
  *  instead of who it is now (a run's 改派). */
 /** `script`: a workflow's step may also be a script, done by Recursion itself (value "s:"). */
-export function WhoPicker({ value, onPick, members, roles, children, title, script }: { value: string; onPick: (v: string) => void; members: Member[]; roles: Role[]; children?: React.ReactNode; title?: string; script?: boolean }) {
+/** The models a run's agent may be on, Claude's then Codex's ("codex:<m>"), each with its label;
+ *  the first, "", is the usual one (the summary's model). */
+export function usePicks() {
+  const claude = useModels("claude");
+  const codex = useModels("codex");
+  return useMemo(
+    () => [
+      { value: "", label: tr("run.pick.usual"), group: "" },
+      ...claude.models.filter((x) => x.value).map((x) => ({ value: x.value, label: x.label, group: "Claude" })),
+      ...codex.models.filter((x) => x.value).map((x) => ({ value: `codex:${x.value}`, label: x.label, group: "ChatGPT" })),
+    ],
+    [claude.models, codex.models],
+  );
+}
+
+/** A pick, for people: its label when the list has it, else the model's own name. */
+export function pickWords(pick: string, picks: { value: string; label: string }[]) {
+  return picks.find((p) => p.value === pick)?.label ?? (pick.replace(/^codex:/, "") || tr("run.pick.usual"));
+}
+
+/** A model to run an agent on, as a select: the usual one first, then Claude's and Codex's. */
+export function PickSelect({ value, onChange, title }: { value: string; onChange: (v: string) => void; title?: string }) {
+  const picks = usePicks();
+  const opts = picks.some((p) => p.value === value) ? picks : [...picks, { value, label: value.replace(/^codex:/, ""), group: value.startsWith("codex:") ? "ChatGPT" : "Claude" }];
+  return (
+    <span className="select-wrap wf-pick">
+      <select value={value} onChange={(e) => onChange(e.target.value)} title={title}>
+        <option value="">{tr("run.pick.usual")}</option>
+        {(["Claude", "ChatGPT"] as const).map((g) => (
+          <optgroup key={g} label={g}>
+            {opts.filter((o) => o.group === g).map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+      <span className="chev" aria-hidden="true"><Icon name="dropdown" size={12} /></span>
+    </span>
+  );
+}
+
+export function WhoPicker({ value, onPick, members, roles, children, title, script, run }: { value: string; onPick: (v: string) => void; members: Member[]; roles: Role[]; children?: React.ReactNode; title?: string; script?: boolean; run?: boolean }) {
+  const picks = usePicks();
   const btn = useRef<HTMLButtonElement>(null);
   const [at, setAt] = useState<{ left: number; top: number; up: boolean } | null>(null);
   const [q, setQ] = useState("");
   const [hi, setHi] = useState(0);
   const role = value.startsWith("r:") ? roles.find((r) => r.id === value.slice(2)) : undefined;
-  const label = !value ? tr("auto.anyone") : value === "s:" ? tr("wf.script") : value.startsWith("m:") ? `@${members.find((m) => m.id === value.slice(2))?.alias ?? "?"}` : role ? tr("role.as", { name: role.name }) : tr("role.gone");
+  // In a run "anyone" is an agent on the usual model.
+  const anyone = run ? tr("run.pick.usual") : tr("auto.anyone");
+  const label = !value ? anyone : value === "s:" ? tr("wf.script") : value.startsWith("a:") ? pickWords(value.slice(2), picks) : value.startsWith("m:") ? `@${members.find((m) => m.id === value.slice(2))?.alias ?? "?"}` : role ? tr("role.as", { name: role.name }) : tr("role.gone");
   const words = q.trim().toLowerCase();
   const hit = (...xs: (string | undefined)[]) => !words || xs.some((x) => x?.toLowerCase().includes(words));
   type Opt = { v: string; text: string; sub?: string; head?: string };
   const opts: Opt[] = [];
-  if (hit(tr("auto.anyone"))) opts.push({ v: "", text: tr("auto.anyone") });
+  if (hit(anyone)) opts.push({ v: "", text: anyone });
   if (script && hit(tr("wf.script"))) opts.push({ v: "s:", text: tr("wf.script"), sub: tr("wf.scriptSub") });
-  members.filter((m) => hit(m.alias)).forEach((m, i) => opts.push({ v: "m:" + m.id, text: "@" + m.alias, head: i === 0 ? tr("role.members") : undefined }));
+  // A run's steps go to agents added for it, on a model; another plan's to the chat's own.
+  if (run) picks.filter((p) => p.value && hit(p.label, p.value)).forEach((p, i) => opts.push({ v: "a:" + p.value, text: p.label, sub: p.group, head: i === 0 ? tr("run.pick.head") : undefined }));
+  else members.filter((m) => hit(m.alias)).forEach((m, i) => opts.push({ v: "m:" + m.id, text: "@" + m.alias, head: i === 0 ? tr("role.members") : undefined }));
   const places = [...new Set(roles.map((r) => r.where ?? ""))].sort((a, b) => (a ? 1 : 0) - (b ? 1 : 0) || a.localeCompare(b));
   for (const p of places)
     roles
@@ -863,13 +920,101 @@ export function WhoPicker({ value, onPick, members, roles, children, title, scri
   );
 }
 
-export const whoValue = (t: { assign?: Spec["assign"] }) => (typeof t.assign !== "object" ? "" : "member" in t.assign ? "m:" + t.assign.member : "r:" + t.assign.role);
-export const whoAssign = (v: string): Spec["assign"] => (v.startsWith("m:") ? { member: v.slice(2) } : v.startsWith("r:") ? { role: v.slice(2) } : "anyone");
+/** How many agents a workflow's runs add, from its steps: each kind of agent (a model, a role,
+ *  plain) as many as one step needs at once (a review's not being whoever did the step before),
+ *  and how many at once at most; what its last runs here took, on average. */
+export function agentsNeeded(steps: Spec[][]) {
+  const kindOf = (t: Spec) => (typeof t.assign === "object" ? JSON.stringify(t.assign) : "");
+  const agentsIn = (s: Spec[] | undefined) => (s ?? []).filter((t) => !t.script);
+  const need = new Map<string, number>();
+  let peak = 0;
+  steps.forEach((s, i) => {
+    const here = agentsIn(s);
+    peak = Math.max(peak, here.length);
+    for (const k of new Set(here.map(kindOf))) {
+      const n = here.filter((t) => kindOf(t) === k).length;
+      const review = here.some((t) => kindOf(t) === k && t.rel === "other") ? agentsIn(steps[i - 1]).filter((t) => kindOf(t) === k).length : 0;
+      need.set(k, Math.max(need.get(k) ?? 0, n + review));
+    }
+  });
+  return { total: [...need.values()].reduce((a, b) => a + b, 0), peak };
+}
+
+function RunAgents({ steps, max, setMax, plans, id }: { steps: Spec[][]; max: number; setMax: (n: number) => void; plans: Plan[]; id?: string }) {
+  const { total, peak } = agentsNeeded(steps);
+  // What its runs here took: the last five finished ones, on average.
+  const past = plans.filter((l) => id && l.from?.workflow === id && !l.auto && l.items.some((t) => t.spent)).slice(-5);
+  const avg = past.length
+    ? past.map((l) => l.items.reduce((a, t) => ({ usd: a.usd + (t.spent?.cost_usd ?? 0), ms: Math.max(a.ms, (t.log ?? []).reduce((m, e) => Math.max(m, e.at), 0)) }), { usd: 0, ms: 0 })).map((x, k) => ({ usd: x.usd, ms: x.ms - (past[k].auto?.started ?? past[k].created) })).reduce((a, x) => ({ usd: a.usd + x.usd / past.length, ms: a.ms + x.ms / past.length }), { usd: 0, ms: 0 })
+    : null;
+  const mins = avg ? Math.max(1, Math.round(avg.ms / 60000)) : 0;
+  return (
+    <div className="wf-rules wf-agents">
+      <span>{tr("wf.maxAgents")}</span>
+      <select value={max} onChange={(e) => setMax(Number(e.target.value))}>
+        {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => (
+          <option key={n} value={n}>{n}</option>
+        ))}
+      </select>
+      <span className="dim">
+        {total > 0 && tr("wf.agentsNeeded", { total, peak: Math.min(peak, max) })}
+        {total > 0 && peak > max && " " + tr("wf.agentsQueue")}
+        {avg && " · " + tr("wf.pastRuns", { n: past.length, usd: avg.usd >= 0.005 ? `$${avg.usd.toFixed(2)}` : "$0", mins })}
+      </span>
+    </div>
+  );
+}
+
+/** The chats a run's agents may read: none (the default), every one, or those picked. */
+function SourcesPick({ value, onChange }: { value: Sources; onChange: (v: Sources) => void }) {
+  const { state } = useSnapshot();
+  const [q, setQ] = useState("");
+  const mode = value.any ? "any" : value.chats?.length ? "some" : "none";
+  const [picking, setPicking] = useState(mode === "some");
+  const all = useMemo(() => (state?.sessions ?? []).flatMap((s) => chatsOf(s, state!).map((c) => ({ ...c, project: s.name }))), [state]);
+  const picked = new Set(value.chats ?? []);
+  const words = q.trim().toLowerCase();
+  const shown = all.filter((c) => !words || `${c.label} ${c.project}`.toLowerCase().includes(words));
+  const toggle = (id: string) => onChange({ chats: picked.has(id) ? [...picked].filter((x) => x !== id) : [...picked, id] });
+  const shownMode = picking ? "some" : mode;
+  return (
+    <div className="wf-sources">
+      <div className="wf-rules">
+        <span>{tr("wf.sources")}</span>
+        <span className="wf-seg">
+          {(["none", "any", "some"] as const).map((m) => (
+            <button key={m} className={shownMode === m ? "on" : ""} onClick={() => (setPicking(m === "some"), m === "none" ? onChange({}) : m === "any" ? onChange({ any: true }) : onChange({ chats: [...picked] }))}>
+              {tr(`wf.sources.${m}`)}
+            </button>
+          ))}
+        </span>
+        <span className="dim">{tr(`wf.sources.${shownMode}Hint`, { n: picked.size })}</span>
+      </div>
+      {shownMode === "some" && (
+        <div className="wf-chats">
+          {all.length > 8 && <input className="in" value={q} placeholder={tr("wf.sources.find")} onChange={(e) => setQ(e.target.value)} />}
+          <div className="wf-chat-list">
+            {shown.map((c) => (
+              <label key={c.panel} className="wf-src">
+                <input type="checkbox" checked={picked.has(c.panel)} onChange={() => toggle(c.panel)} />
+                <span>{c.label}</span>
+                <span className="dim">{c.project}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export const whoValue = (t: { assign?: Spec["assign"] }) => (typeof t.assign !== "object" ? "" : "member" in t.assign ? "m:" + t.assign.member : "agent" in t.assign ? "a:" + t.assign.agent : "r:" + t.assign.role);
+export const whoAssign = (v: string): Spec["assign"] => (v.startsWith("m:") ? { member: v.slice(2) } : v.startsWith("a:") ? { agent: v.slice(2) } : v.startsWith("r:") ? { role: v.slice(2) } : "anyone");
 
 /** Who does a step, in words: anyone, @someone, or a role's name. */
 export function whoWords(t: Spec, members: Member[], roles: Role[]) {
   const a = t.assign;
-  return a && typeof a === "object" ? ("member" in a ? `@${members.find((m) => m.id === a.member)?.alias ?? "?"}` : tr("role.as", { name: roles.find((r) => r.id === a.role)?.name ?? "?" })) : tr("wf.anyone");
+  return a && typeof a === "object" ? ("member" in a ? `@${members.find((m) => m.id === a.member)?.alias ?? "?"}` : "agent" in a ? a.agent.replace(/^codex:/, "Codex ") || tr("run.pick.usual") : tr("role.as", { name: roles.find((r) => r.id === a.role)?.name ?? "?" })) : tr("wf.anyone");
 }
 
 function who(t: Spec, members: Member[], roles: Role[]) {

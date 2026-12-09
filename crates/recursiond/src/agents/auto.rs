@@ -35,6 +35,8 @@ struct Wake {
 /// work now (None) or why not, and the ones to add (each for a task waiting on it).
 pub(super) struct Pool<'a> {
     pub room: usize,
+    /// Agents on their way for this run already (a model and role each).
+    pub coming: Vec<(String, Option<String>)>,
     pub ok: &'a dyn Fn(&str) -> Option<String>,
     pub adds: Vec<Add>,
 }
@@ -48,14 +50,14 @@ pub(super) struct Add {
 }
 
 /// Agents being added for each run (plan id): counted against its room until they are there.
-static ADDING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> = std::sync::LazyLock::new(Default::default);
+static ADDING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<(String, Option<String>)>>>> = std::sync::LazyLock::new(Default::default);
 /// Agents of runs over that are being removed.
 static LEAVING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
-fn adding(plan: &str) -> usize {
-    ADDING.lock().unwrap().get(plan).copied().unwrap_or(0)
+fn adding(plan: &str) -> Vec<(String, Option<String>)> {
+    ADDING.lock().unwrap().get(plan).cloned().unwrap_or_default()
 }
 fn adding_total() -> usize {
-    ADDING.lock().unwrap().values().sum()
+    ADDING.lock().unwrap().values().map(Vec::len).sum()
 }
 
 /// The model an agent runs on, as a step picks one ("" none said, "codex:<m>" a Codex one).
@@ -202,7 +204,8 @@ impl Hub {
                 (ws.members.iter().filter(|m| m.temp_run.as_deref() == Some(plan.as_str())).count(), max)
             });
             let ok = |pick: &str| self.can_add(pick);
-            let mut pool = Pool { room: max.saturating_sub(mine + adding(&plan)).min(lim.saturating_sub(all)), ok: &ok, adds: vec![] };
+            let coming = adding(&plan);
+            let mut pool = Pool { room: max.saturating_sub(mine + coming.len()).min(lim.saturating_sub(all)), coming, ok: &ok, adds: vec![] };
             // Told only when something changed: telling triggers another look (`kick`).
             let Some((wakes, lines, scripts, changed)) = self.with_ws(panel, |ws| {
                 let l = ws.todo_lists.iter_mut().find(|l| l.id == plan)?;
@@ -1170,15 +1173,17 @@ impl Hub {
     /// Adds an agent for a run's task: on the step's model, holding its role, knowing nothing of
     /// the chat (it starts after its latest message). Then the run looks again and wakes it.
     fn add_run_agent(self: &Arc<Self>, panel: &str, plan: &str, a: Add) {
-        *ADDING.lock().unwrap().entry(plan.to_string()).or_default() += 1;
+        ADDING.lock().unwrap().entry(plan.to_string()).or_default().push((a.pick.clone(), a.role.clone()));
         let (me, panel, plan) = (self.clone(), panel.to_string(), plan.to_string());
         tokio::spawn(async move {
             let got = me.add_run_agent_now(&panel, &plan, &a).await;
             {
                 let mut adding = ADDING.lock().unwrap();
-                if let Some(n) = adding.get_mut(&plan) {
-                    *n = n.saturating_sub(1);
-                    if *n == 0 {
+                if let Some(v) = adding.get_mut(&plan) {
+                    if let Some(k) = v.iter().position(|x| x.0 == a.pick && x.1 == a.role) {
+                        v.remove(k);
+                    }
+                    if v.is_empty() {
                         adding.remove(&plan);
                     }
                 }
@@ -1555,6 +1560,7 @@ fn done_count(l: &Plan) -> usize {
 }
 
 /// Who gets which task of a running plan now (taking those tasks for them), and the lines to show.
+#[cfg(test)]
 fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64)) -> (Vec<Wake>, Vec<(Option<String>, String)>, Vec<String>) {
     hand_out_to(l, members, roles, busy, health, None)
 }
@@ -1648,8 +1654,9 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
             // Named: that one, a run's or not (a debate's debaters).
             Assign::Member(id) => members.iter().filter(|m| &m.id == id).collect(),
             Assign::Role(id) => agents.iter().filter(|m| m.roles.contains(id)).copied().collect(),
+            // A run's: a plain agent on the model it asks for (anyone: the usual one).
             Assign::Agent(p) if pool.is_some() => agents.iter().filter(|m| m.roles.is_empty() && fits_pick(m, p)).copied().collect(),
-            Assign::Anyone | Assign::Agent(_) if pool.is_some() => agents.iter().filter(|m| m.roles.is_empty()).copied().collect(),
+            Assign::Anyone if pool.is_some() => agents.iter().filter(|m| m.roles.is_empty() && fits_pick(m, "")).copied().collect(),
             Assign::Anyone | Assign::Agent(_) => agents.clone(),
         };
         if let (Some(r), true, None) = (role, cands.is_empty(), &pool) {
@@ -1692,8 +1699,9 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
             // A run's step nobody of its own fits: one is added for it, while there is room.
             if let Some(p) = pool.as_deref_mut().filter(|_| !matches!(l.items[i].assign, Assign::Member(_))) {
                 let role_id = role.map(|r| r.id.clone());
-                // One already on its way for a step like it is enough.
-                if p.adds.iter().any(|a| a.pick == want && a.role == role_id) {
+                // One already on its way for a step like it: it takes this when it is there.
+                let like = |x: &(String, Option<String>)| x.0 == want && x.1 == role_id;
+                if p.adds.iter().any(|a| like(&(a.pick.clone(), a.role.clone()))) || p.coming.iter().any(like) {
                     continue;
                 }
                 if let Some(why) = (p.ok)(&want) {
@@ -1973,7 +1981,7 @@ mod tests {
         let mut a = task("a", 1, TaskState::Todo);
         a.assign = Assign::Agent("opus".into());
         let mut l = run_plan(vec![a, task("b", 1, TaskState::Todo)]);
-        let mut pool = Pool { room: 3, ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 3, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, _, _) = hand_out_to(&mut l, &[member("chat1")], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(wakes.is_empty());
         assert_eq!(pool.adds.iter().map(|x| x.pick.as_str()).collect::<Vec<_>>(), ["opus", ""]);
@@ -1981,7 +1989,7 @@ mod tests {
 
         // Once they are there, each goes to the one that fits: the model asked for, a plain one.
         let members = [member("chat1"), ours("r1", Some("opus")), ours("r2", Some("sonnet"))];
-        let mut pool = Pool { room: 1, ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 1, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, _, _) = hand_out_to(&mut l, &members, &[], &mut vec![], &healthy, Some(&mut pool));
         let mut got: Vec<(String, String)> = wakes.iter().map(|w| (w.task.clone(), w.member.clone())).collect();
         got.sort();
@@ -1993,7 +2001,7 @@ mod tests {
     fn a_run_with_no_room_waits_and_a_review_gets_an_agent_of_its_own() {
         let ok = |_: &str| None;
         let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
-        let mut pool = Pool { room: 0, ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 0, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(wakes.is_empty() && pool.adds.is_empty());
         assert!(lines[0].1.contains("flow"), "it says it waits in line: {lines:?}");
@@ -2004,15 +2012,21 @@ mod tests {
         let mut review = task("b", 0, TaskState::Todo);
         review.rel = Rel::Other;
         let mut l = run_plan(vec![done, review]);
-        let mut pool = Pool { room: 2, ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 2, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, _, _) = hand_out_to(&mut l, &[ours("r1", None)], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(wakes.is_empty());
         assert_eq!(pool.adds.len(), 1);
 
+        // One on its way for it already: it waits for that one quietly, nothing more added.
+        let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
+        let mut pool = Pool { room: 0, coming: vec![(String::new(), None)], ok: &ok, adds: vec![] };
+        let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
+        assert!(pool.adds.is_empty() && lines.is_empty(), "{lines:?}");
+
         // An account that can't work now: said, nobody added.
         let no = |_: &str| Some("logged out".to_string());
         let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
-        let mut pool = Pool { room: 2, ok: &no, adds: vec![] };
+        let mut pool = Pool { room: 2, coming: vec![], ok: &no, adds: vec![] };
         let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(pool.adds.is_empty() && lines[0].1.contains("logged out"));
     }

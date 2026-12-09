@@ -635,7 +635,7 @@ function StepsView({ steps, members, roles, run, children, w, panel }: { steps: 
                         </button>
                       )}
                       {ran && run && ran.state === "waiting" && <WaitActs panel={run.panel} list={run.plan.id} t={ran} />}
-                      {ran && run && run.plan.auto && (ran.state === "todo" || ran.state === "doing") && <Reassign panel={run.panel} list={run.plan.id} t={ran} members={run.members} roles={roles} />}
+                      {ran && run && run.plan.auto && (ran.state === "todo" || ran.state === "doing") && <Reassign panel={run.panel} list={run.plan.id} t={ran} members={run.members} roles={roles} run={!!run.plan.from} />}
                       {t.gate && !(ran?.state === "waiting") && (
                         <span className="tk-tag" title={tr("wf.gateOn")}>
                           <Icon name="lock" size={10} /> {tr("tk.gateTag")}
@@ -764,7 +764,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
                   </button>
                 )}
 
-                {l.auto && (t.state === "todo" || t.state === "doing") && <Reassign panel={r.panel} list={l.id} t={t} members={r.members} roles={roles ?? []} />}
+                {l.auto && (t.state === "todo" || t.state === "doing") && <Reassign panel={r.panel} list={l.id} t={t} members={r.members} roles={roles ?? []} run={!!l.from} />}
               </span>
               <QuoteButton panel={r.panel} p={taskRef(l, t, lb[i])} />
               {/* Waiting for the human: answered right here, on a line of its own under the row
@@ -783,7 +783,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
           {stuck && (
             <span className="tk-waitrow tk-stuck" data-stop>
               <span className="dim">{tr("tk.stuck", { step: lb[l.items.indexOf(stuck)] })}</span>
-              <Reassign panel={r.panel} list={l.id} t={stuck} members={r.members} roles={roles ?? []} />
+              <Reassign panel={r.panel} list={l.id} t={stuck} members={r.members} roles={roles ?? []} run={!!l.from} />
               <button className="tk-btn tk-waitbtn" onClick={() => send({ t: "todo_update", panel: r.panel, list: l.id, id: stuck.id, rel: "any" })} disabled={(stuck.rel ?? "any") === "any"} title={tr("tk.anyoneHint")}>
                 {tr("tk.anyone")}
               </button>
@@ -818,7 +818,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
 function LimitsMenu({ limits }: { limits: AutoLimits }) {
   const [open, setOpen] = useState(false);
   // As typed (a number is clamped on leaving the field and on save, not at each key: "100" starts as "1").
-  const asText = (l: AutoLimits) => Object.fromEntries(Object.entries(l).map(([k, n]) => [k, String(n)])) as Record<keyof AutoLimits, string>;
+  const asText = (l: AutoLimits) => Object.fromEntries(Object.entries({ max_agents: 6, ...l }).map(([k, n]) => [k, String(n)])) as Record<keyof AutoLimits, string>;
   const [text, setText] = useState(() => asText(limits));
   // Taken afresh when it opens, or when what is saved changes (not each time the chat redraws).
   const saved = JSON.stringify(limits);
@@ -828,10 +828,11 @@ function LimitsMenu({ limits }: { limits: AutoLimits }) {
     { k: "week", unit: "%", min: 10, max: 100 },
     { k: "context", unit: "%", min: 10, max: 100 },
     { k: "stale_min", unit: tr("tk.lim.min"), min: 1, max: 240 },
+    { k: "max_agents", unit: tr("tk.lim.agents"), min: 1, max: 20 },
   ];
   const clamp = (r: (typeof rows)[number]) => Math.max(r.min, Math.min(r.max, Math.round(Number(text[r.k])) || r.min));
   const v = Object.fromEntries(rows.map((r) => [r.k, clamp(r)])) as AutoLimits;
-  const changed = rows.some((r) => v[r.k] !== limits[r.k]);
+  const changed = rows.some((r) => v[r.k] !== (limits[r.k] ?? (r.k === "max_agents" ? 6 : undefined)));
   return (
     <span className="tk-menuwrap">
       <button className="icon-btn" onClick={() => setOpen((o) => !o)} title={tr("tk.lim.title")} aria-label={tr("tk.lim.title")} aria-expanded={open}>
@@ -852,7 +853,7 @@ function LimitsMenu({ limits }: { limits: AutoLimits }) {
               </label>
             ))}
             <div className="tk-lim-foot">
-              <button className="tk-btn" onClick={() => setText(asText({ five_hour: 70, week: 95, context: 80, stale_min: 15 }))}>{tr("tk.lim.reset")}</button>
+              <button className="tk-btn" onClick={() => setText(asText({ five_hour: 70, week: 95, context: 80, stale_min: 15, max_agents: 6 }))}>{tr("tk.lim.reset")}</button>
               <span className="tk-sp" />
               <button className="tk-btn pri" disabled={!changed} onClick={() => (send({ t: "auto_limits", limits: v }), setOpen(false))}>{tr("scope.save")}</button>
             </div>
@@ -998,10 +999,10 @@ function WaitActs({ panel, list, t }: { panel: string; list: string; t: Task }) 
 }
 
 /** A task of a running plan given to someone else: whoever was on it lets go. */
-function Reassign({ panel, list, t, members, roles }: { panel: string; list: string; t: Task; members: Who[]; roles: Role[] }) {
+function Reassign({ panel, list, t, members, roles, run }: { panel: string; list: string; t: Task; members: Who[]; roles: Role[]; run?: boolean }) {
   return (
     <span className="tk-reassign" data-stop>
-      <WhoPicker value={whoValue(t)} onPick={(v) => send({ t: "plan_task_assign", panel, list, id: t.id, assign: whoAssign(v) ?? "anyone" })} members={members} roles={roles} title={tr("tk.reassignHint")}>
+      <WhoPicker value={whoValue(t)} onPick={(v) => send({ t: "plan_task_assign", panel, list, id: t.id, assign: whoAssign(v) ?? "anyone" })} members={members} roles={roles} run={run} title={tr("tk.reassignHint")}>
         <Icon name="move" size={12} /> {tr("tk.reassign")}
       </WhoPicker>
     </span>

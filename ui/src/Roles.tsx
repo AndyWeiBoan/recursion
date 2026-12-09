@@ -10,6 +10,7 @@ import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
 import { Avatar } from "./WorkspaceView";
+import { PickSelect } from "./Workflows";
 import type { Files, Perms, Role } from "./workflowStore";
 
 type Chat = { id: string; name: string; members: Member[] };
@@ -288,6 +289,11 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                     <option value="claude">Claude</option>
                     <option value="codex">Codex</option>
                   </select>
+                </label>
+                <label>
+                  {tr("role.model")}
+                  {/* The model of an agent a workflow run adds for this role's steps. */}
+                  <PickSelect value={r.model ?? ""} title={tr("role.modelHint")} onChange={(v) => set({ model: v, ...(v ? { prefer: v.startsWith("codex:") ? "codex" : "claude" } : {}) })} />
                 </label>
               </div>
             </div>

@@ -4,7 +4,10 @@ import { useEffect, useSyncExternalStore } from "react";
 import { send } from "./client";
 import type { Branch, Script, Task } from "./types";
 
-export type Assign = "anyone" | { member: string } | { role: string };
+/** Who does a step: anyone, a role, an agent on a model ("" the usual, "codex:<m>"); `member` is from before runs had their own agents. */
+export type Assign = "anyone" | { member: string } | { role: string } | { agent: string };
+/** Chats a run's agents may read: every one, or those picked (ids). */
+export type Sources = { any?: boolean; chats?: string[] };
 export type Rel = "any" | "same" | "other";
 export type Check = { kind: "cmd"; cmd: string; timeout_s?: number } | { kind: "file"; path: string } | { kind: "prompt"; text: string } | { kind: "rule"; code: string };
 export type Spec = { text: string; goal?: string; how?: string; refs?: string; knowledge?: string[]; outputs?: string[]; script?: Script; var?: string; file?: string; branches?: Branch[]; detach?: boolean; assign?: Assign; rel?: Rel; rel_to?: number; checks?: Check[]; retries?: number; gate?: boolean; timeout_m?: number };
@@ -46,6 +49,9 @@ export type Workflow = {
   /** "debate": no steps of its own; each run is rounds of its debaters on a topic, then a vote. */
   kind?: string;
   rounds?: number;
+  /** Its runs' agents at once (each run adds its own); absent: 3. */
+  max_agents?: number;
+  sources?: Sources;
 };
 
 /** A role (roles.rs): who does a kind of step, and what an agent holding it may do. */
@@ -57,6 +63,8 @@ export type Role = {
   duty: string;
   brief: string;
   prefer: string;
+  /** The model an agent added for its steps runs on ("" the kind's usual; "codex:<m>"). */
+  model?: string;
   pick: "quota" | "context" | "order";
   perms: Perms;
   /** What an agent holding it carries: Skills (added to its own) and standing instructions. */

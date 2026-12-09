@@ -265,8 +265,8 @@ export type Cmd =
   | { t: "workflow_list"; panel: string }
   | { t: "auto_overview" }
   | { t: "auto_off"; off: boolean }
-  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number; kind?: string; rounds?: number }
-  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number } }
+  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number; kind?: string; rounds?: number; max_agents?: number; sources?: import("./workflowStore").Sources }
+  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number; max_agents?: number; sources?: import("./workflowStore").Sources } }
   | { t: "trigger_set"; panel: string; id: string; trigger: import("./workflowStore").Trigger }
   | { t: "trigger_delete"; panel: string; id: string; trigger: string }
   | { t: "trigger_run_now"; panel: string; id: string; trigger: string }
@@ -277,7 +277,7 @@ export type Cmd =
   | { t: "workflow_pin"; panel: string; id: string; on: boolean }
   | { t: "plan_task_skip"; panel: string; list: string; id: string }
   | { t: "plan_end"; panel: string; list: string }
-  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string }; vars?: Record<string, string>; debate?: { topic: string; debaters: string[]; moderator: string } }
+  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string }; vars?: Record<string, string>; debate?: { topic: string; debaters: string[]; moderator: string; picks?: string[]; mod_pick?: string } }
   | { t: "todo_move"; panel: string; list: string; id: string; index: number }
   | { t: "todo_place"; panel: string; list: string; id: string; step: number; into?: number }
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
@@ -356,6 +356,8 @@ export interface Member {
   bg_tasks?: BgTask[];
   /** Muted by the human: it doesn't speak in the chat, only does a run's tasks. */
   muted?: boolean;
+  /** Added for one workflow run (its plan id): it knows nothing of the chat and leaves when the run is over. */
+  temp_run?: string;
 }
 
 export interface BgTask {
@@ -479,7 +481,7 @@ export interface TaskEvent {
 /** A task of a plan (a todo list). Next to each other with the same non-zero `group`, tasks are
  *  one step, run alongside; `detach`: the next step doesn't wait for it. */
 /** When running plans stop waking an agent (%, and minutes for stale usage). */
-export type AutoLimits = { five_hour: number; week: number; context: number; stale_min: number };
+export type AutoLimits = { five_hour: number; week: number; context: number; stale_min: number; max_agents?: number };
 
 export interface Task {
   id: string;
@@ -518,7 +520,7 @@ export interface Task {
   archived?: boolean;
   created: number;
   /** Who it goes to when the plan runs by itself (absent: anyone free). A role is kept for later. */
-  assign?: "anyone" | { member: string } | { role: string };
+  assign?: import("./workflowStore").Assign;
   /** Its tie to the step before: whoever did it, or someone else (absent: either). */
   rel?: "any" | "same" | "other";
   /** The step (0 the first) `rel` is about; absent: the step before. */
@@ -553,7 +555,7 @@ export type Branch = { when: Cond; to: Goto; max?: number };
 export type PlanKind = "todo" | "workflow";
 
 /** A debate's run: its topic, who speaks, who moderates, how many rounds. */
-export type DebateRun = { topic: string; debaters: string[]; moderator: string; rounds?: number; temp?: boolean };
+export type DebateRun = { topic: string; debaters: string[]; moderator: string; rounds?: number; temp?: boolean; picks?: string[]; mod_pick?: string };
 
 /** A plan of a chat: its tasks, in order. */
 export interface Plan {

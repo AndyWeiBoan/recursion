@@ -3203,3 +3203,20 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .debate-result { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
 .debate-result .md { font-size: 13px; }
 .debate-doc { align-self: flex-start; }
+/* A workflow's runs: their agents at once, the chats they may read. */
+.wf-sources .wf-rules { margin-top: 8px; }
+.wf-agents { margin-top: 8px; }
+.wf-chats { margin: 6px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 6px; }
+.wf-chats .in { font-size: 12px; height: 26px; }
+.wf-chat-list { display: grid; gap: 2px; max-height: 180px; overflow: auto; }
+.wf-src { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 3px 4px; border-radius: 5px; cursor: pointer; min-width: 0; }
+.wf-src:hover { background: var(--hover); }
+.wf-src > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-src > .dim { margin-left: auto; flex: none; font-size: 11px; }
+.wf-pick { position: relative; display: inline-flex; min-width: 0; }
+.wf-pick select { font-size: 12px; height: 26px; padding: 0 24px 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--side); color: var(--fg); appearance: none; min-width: 0; max-width: 100%; }
+.wf-pick .chev { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); color: var(--dim); pointer-events: none; display: inline-flex; }
+.m-temp { font-size: 10px; padding: 0 5px; border-radius: 8px; border: 1px solid var(--line); color: var(--dim); margin-left: 4px; }
+.wf-debater { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wf-debater > span:first-child { flex: none; min-width: 56px; font-size: 12px; }
+.wf-debaters { display: grid; gap: 6px; }

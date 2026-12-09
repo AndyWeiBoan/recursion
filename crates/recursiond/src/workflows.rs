@@ -646,12 +646,15 @@ pub fn draft(cwd: &str, key: Option<&str>, name: &str, note: &str, steps: Vec<Ve
 }
 
 /// The human publishes a draft (as it is, or as they edited it): the next version.
-pub fn publish(cwd: &str, id: &str, edited: Option<(String, String, Vec<Vec<Spec>>, Option<u32>)>) -> Result<Workflow, String> {
+pub fn publish(cwd: &str, id: &str, edited: Option<(String, String, Vec<Vec<Spec>>, Option<u32>)>, run: Option<(Option<u8>, crate::workspace::Sources)>) -> Result<Workflow, String> {
     let _l = lock();
     let mut w = list_unlocked(cwd).into_iter().find(|w| w.id == id).ok_or_else(|| crate::tr!("wf.err.gone"))?;
     let d = w.draft.take().ok_or_else(|| crate::tr!("wf.err.noDraft"))?;
     let (name, note, steps, timeout_m) = edited.unwrap_or((d.name.clone(), d.note.clone(), d.steps.clone(), w.timeout_m));
     w.timeout_m = timeout_m.filter(|m| *m > 0);
+    if let Some((m, s)) = run {
+        (w.max_agents, w.sources) = (m.map(|m| m.clamp(1, 20)), s);
+    }
     let now = crate::workspace::now_ms();
     w.name = name.trim().to_string();
     w.note = note;
@@ -957,7 +960,7 @@ mod tests {
         assert_eq!(save(&cwd, Some(&w.id), "project", "dev", "", w.steps.clone(), None, None, "", None, None).unwrap().version, 1);
         let d = draft(&cwd, Some("DEV"), "", "", vec![vec![spec("build")], vec![spec("review")]], "claude", "drop notes", "chat2").unwrap();
         assert_eq!((d.version, d.steps.len(), d.draft.as_ref().unwrap().steps.len()), (1, 2, 2), "the running version stays until published");
-        let p = publish(&cwd, &w.id, None).unwrap();
+        let p = publish(&cwd, &w.id, None, None).unwrap();
         assert_eq!((p.version, p.steps.len(), p.draft.is_none(), p.history.last().unwrap().by.as_str()), (2, 2, true, "claude"));
         // A new one that is only a draft goes when discarded.
         let n = draft(&cwd, None, "new", "", vec![vec![spec("x")]], "claude", "", "").unwrap();

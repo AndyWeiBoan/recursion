@@ -95,6 +95,7 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
               <Icon name="muted" size={13} />
             </span>
           )}
+          {!editing && m.temp_run && <span className="m-temp" title={t("run.tempHint")}>{t("run.tempTag")}</span>}
           {!editing && bg && <span className="bg-tag" title={bgList(m)}>{t("status.bgN", { n: m.bg_tasks!.length })}</span>}
           {!editing &&
             (m.status === "waiting_permission" ? (

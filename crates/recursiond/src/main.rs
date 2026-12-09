@@ -162,6 +162,10 @@ struct WorkflowEdit {
     steps: Vec<Vec<workflows::Spec>>,
     #[serde(default)]
     timeout_m: Option<u32>,
+    #[serde(default)]
+    max_agents: Option<u8>,
+    #[serde(default)]
+    sources: Option<workspace::Sources>,
 }
 
 /// Messages from a UI client.
@@ -2166,7 +2170,8 @@ impl App {
                 changed = false;
             }
             WorkflowPublish { panel, id, edited } => {
-                let w = workflows::publish(&self.cwd_of(&panel)?, &id, edited.map(|e| (e.name, e.note, e.steps, e.timeout_m)))?;
+                let run = edited.as_ref().and_then(|e| e.sources.clone().map(|s| (e.max_agents, s)));
+                let w = workflows::publish(&self.cwd_of(&panel)?, &id, edited.map(|e| (e.name, e.note, e.steps, e.timeout_m)), run)?;
                 agents::allow_workflow_checks(&w.id, &workflows::commands(&w))?;
                 reply = Some(serde_json::json!({ "t": "workflow_saved", "panel": panel, "id": w.id, "version": w.version }).to_string());
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
