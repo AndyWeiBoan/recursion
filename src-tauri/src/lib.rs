@@ -255,6 +255,18 @@ fn find_or_start_daemon() -> Result<DaemonInfo, String> {
     Err(format!("recursiond did not start within 8 seconds; see {}", home().join("daemon.log").display()))
 }
 
+/// Linux under a tiling compositor (niri, Hyprland, sway…): the window has no title bar of the
+/// system's, so the UI draws its own close / minimize / maximize, where macOS puts its lights.
+#[tauri::command]
+fn bare_window() -> bool {
+    const TILING: [&str; 10] = ["niri", "hyprland", "sway", "river", "i3", "qtile", "dwl", "bspwm", "xmonad", "awesome"];
+    cfg!(target_os = "linux")
+        && ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"]
+            .iter()
+            .filter_map(|k| std::env::var(k).ok())
+            .any(|v| v.to_lowercase().split(':').any(|d| TILING.contains(&d)))
+}
+
 /// Dev builds only: `RECURSION_TOUR=<project folder>` makes the UI play the scripted walkthrough
 /// (ui/src/devtour.ts) used to record the how-to video.
 #[tauri::command]
@@ -413,6 +425,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             daemon_info,
             dev_tour,
+            bare_window,
             save_bytes,
             update_check,
             update_install,

@@ -136,6 +136,14 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .app { display: flex; height: 100%; position: relative; --side-w: 220px; --corner-w: 148px; }
 /* Fixed top-left cluster next to the traffic lights (like Rex): stays put while the sidebar slides. */
 .corner { position: absolute; top: 0; left: 0; height: var(--titlebar); width: var(--corner-w); z-index: 30; display: flex; align-items: center; gap: 2px; padding-left: 82px; }
+/* Linux without a title bar: our own lights where macOS draws its (x 16, 12px apart by 8). */
+.win-lights { position: absolute; left: 16px; top: 50%; transform: translateY(-50%); display: flex; gap: 8px; }
+.win-light { width: 12px; height: 12px; padding: 0; border-radius: 50%; display: grid; place-items: center; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .25); }
+.win-light.close { background: #ff5f57; }
+.win-light.min { background: #febc2e; }
+.win-light.max { background: #28c840; }
+.win-light svg { width: 8px; height: 8px; fill: none; stroke: rgba(0, 0, 0, .55); stroke-width: 1.2; stroke-linecap: round; opacity: 0; }
+.win-lights:hover .win-light svg { opacity: 1; }
 /* Reserve the sidebar's width once; only the sidebar moves during the transition. */
 .side-slot { position: absolute; inset: 0 auto 0 0; width: var(--side-w); overflow: hidden; z-index: 10; transition: transform .22s cubic-bezier(.2, .8, .2, 1), visibility 0s; }
 .no-sidebar .side-slot { transform: translateX(-100%); visibility: hidden; pointer-events: none; transition-delay: 0s, .22s; }

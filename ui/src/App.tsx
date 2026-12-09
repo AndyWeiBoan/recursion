@@ -32,6 +32,7 @@ import { countText, useUnseen } from "./WorkspaceView";
 import { copyPath, fromHome } from "./clipboard";
 import { openProject } from "./openProject";
 import { useNews } from "./whatsNew";
+import { WindowLights } from "./WindowLights";
 
 const VIM_LIKE = new Set(["nvim", "vim", "vi", "view", "nvim-qt"]);
 
@@ -214,6 +215,7 @@ export default function App() {
       <LocMenu />
       <DiffView />
       <div className="corner" data-tauri-drag-region>
+        <WindowLights />
         <button className="icon-btn" title={`${t("side.title")}（${isMac ? "⌘B" : "Ctrl+Shift+B"}）`} onClick={toggleSidebar} aria-label={t("side.toggle")}>
           <SidebarIcon />
         </button>
