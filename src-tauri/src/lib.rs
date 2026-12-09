@@ -2,6 +2,7 @@
 //! daemon is running and hands its address to the web UI, which talks to it directly.
 
 mod browser;
+mod remote;
 
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -408,12 +409,17 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PendingUpdate::default())
+        .manage(remote::Tunnels::default())
         .invoke_handler(tauri::generate_handler![
             daemon_info,
             dev_tour,
             save_bytes,
             update_check,
             update_install,
+            remote::remote_list,
+            remote::remote_save,
+            remote::remote_test,
+            remote::remote_connect,
             browser::browser_show,
             browser::browser_bounds,
             browser::browser_hide,
@@ -450,6 +456,9 @@ pub fn run() {
                     let _ = w.show();
                     let _ = w.set_focus();
                 }
+            }
+            if let tauri::RunEvent::Exit = event {
+                remote::close_all(app);
             }
             let _ = (app, event);
         });

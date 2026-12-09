@@ -3227,3 +3227,16 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .debate-stuck .tk-waitrow { margin: 4px 0 2px; }
 .chat-chip.ctx-mid .avatar { margin: 0 1px 0 2px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--warn); }
 .chat-chip.ctx-hi .avatar { margin: 0 1px 0 2px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--err); }
+
+/* Settings → remote hosts */
+.remote { display: flex; flex-direction: column; gap: 10px; }
+.remote-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }
+.remote-host { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.remote-row { display: flex; align-items: center; gap: 8px; }
+.remote-acts { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.remote-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; }
+.remote-checks li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.remote-checks li.ok { color: var(--dim); }
+.remote-checks li.ok svg { color: var(--ok); }
+.remote-checks li.bad { color: var(--err-soft); }
+.remote-checks code { font-size: 11.5px; color: var(--dim); }
