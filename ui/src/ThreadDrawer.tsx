@@ -9,7 +9,7 @@ import { send, useSelect, useSnapshot } from "./client";
 import { copyText } from "./clipboard";
 import { overlay } from "./browsers";
 import { closeThreads, drawerOpen, openThreads, setThreadSearch, setThreadView, toggleZoom, unzoom, useZoomed, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
-import { Avatar, colorFor, DebateCard, renderMarkdown } from "./WorkspaceView";
+import { Avatar, colorFor, RunCard, renderMarkdown } from "./WorkspaceView";
 import { PollRow, PollView } from "./Polls";
 import { ImageThumb, isImagePath } from "./Files";
 import { TodoPane } from "./Todos";
@@ -389,7 +389,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
             [...debates]
               .sort((a, b) => b.created - a.created)
               .filter((l) => !ui.query || l.from!.debate!.topic.toLowerCase().includes(ui.query.toLowerCase()))
-              .map((l) => <DebateCard key={l.id} panel={panel} plan={l} byId={byId} aliases={aliases} />)
+              .map((l) => <RunCard key={l.id} panel={panel} plan={l} byId={byId} aliases={aliases} />)
           ) : (
             <div className="td-empty">{tr("debate.empty")}</div>
           )}

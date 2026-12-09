@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { createPortal } from "react-dom";
 import { onMessage, send, useWorkspace } from "./client";
 import { ask } from "./ask";
+import { endRun } from "./WorkspaceView";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { AutoLimits, Member, Plan, Task } from "./types";
@@ -431,7 +432,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
         {home && <span className="tk-cell mono">{latest ? when(latest.plan.created) : "—"}</span>}
         <span className="tk-acts" data-stop>
           <QuoteButton panel={x.edit} p={wfRef(w)} />
-          {w.version > 0 && !editing && <RunButton x={x} compact={!home} />}
+          {w.version > 0 && !editing && (now.some((r) => outcome(r.plan) === "going") ? <StopRuns runs={now.filter((r) => outcome(r.plan) === "going")} compact={!home} /> : <RunButton x={x} compact={!home} />)}
           {!editing && (
             <button className="icon-btn" onClick={edit} title={tr(w.draft ? "wf.openDraft" : "wf.edit")} aria-label={tr(w.draft ? "wf.openDraft" : "wf.edit")}>
               <Icon name="edit" size={13} />
@@ -540,6 +541,16 @@ function NewWorkflowCard({ seed, panel, places, roles, onClose }: { seed: Focus[
         </div>
       </div>
     </>
+  );
+}
+
+/** While a workflow runs: stop it (each of its runs going), its agents too. */
+function StopRuns({ runs, compact }: { runs: PlanAt[]; compact?: boolean }) {
+  return (
+    <button className="tk-btn run stop" onClick={() => void ask(tr("run.stopAsk")).then((ok) => ok && runs.forEach((r) => endRun(r.panel, r.plan)))} title={tr("run.stop")}>
+      <Icon name="stop" size={12} />
+      {!compact && ` ${tr("debate.stop")}`}
+    </button>
   );
 }
 
@@ -1419,6 +1430,12 @@ function NewPlan({ panel, focus }: { panel: string; focus: number }) {
   );
 }
 
+/** Where a running run is: its step on now. */
+function nowAt(l: Plan) {
+  const t = l.items.find((x) => x.state === "doing" || x.state === "waiting") ?? l.items.find((x) => x.state === "todo");
+  return `${l.name}　${tr("run.runningAt", { step: t?.text ?? "—" })}`;
+}
+
 function Tally({ runs }: { runs: PlanAt[] | Plan[] }) {
   const plans = (runs as (PlanAt | Plan)[]).map((r) => ("plan" in r ? r.plan : r));
   const n = { ok: 0, failed: 0, going: 0 };
@@ -1427,7 +1444,11 @@ function Tally({ runs }: { runs: PlanAt[] | Plan[] }) {
     <span className="tk-tally" title={tally(plans)}>
       {n.ok > 0 && <span className="o">✓ {n.ok}</span>}
       {n.failed > 0 && <span className="x">✕ {n.failed}</span>}
-      {n.going > 0 && <span className="w">● {n.going}</span>}
+      {n.going > 0 && (
+        <span className="w tk-going" title={plans.filter((l) => outcome(l) === "going").map(nowAt).join("\n")}>
+          <i aria-hidden="true" /> {tr("run.running", { n: n.going })}
+        </span>
+      )}
     </span>
   );
 }

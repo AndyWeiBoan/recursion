@@ -2747,6 +2747,12 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-tag.draft { color: var(--or); border-style: dashed; }
 .tk-tally { display: inline-flex; gap: 8px; font-family: var(--mono); font-size: 12px; }
 .tk-tally .o { color: var(--ok); } .tk-tally .x { color: var(--err); } .tk-tally .w { color: var(--or); }
+/* A run going: said in words, its dot breathing, so it reads as running, not as a count. */
+.tk-going { display: inline-flex; align-items: center; gap: 5px; font-family: var(--sans); }
+.tk-going i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: tk-breathe 1.4s ease-in-out infinite; }
+@keyframes tk-breathe { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .tk-going i { animation: none; } }
+.tk-btn.run.stop { color: var(--err-soft); border-color: var(--err-soft); }
 .tk-prog { display: inline-flex; align-items: center; gap: 7px; font-family: var(--mono); font-size: 11.5px; color: var(--dim); }
 .tk-bar { display: inline-flex; width: 56px; height: 4px; border-radius: 2px; background: var(--line-strong); overflow: hidden; flex: none; }
 .tk-bar i { display: block; height: 100%; }

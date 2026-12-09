@@ -333,7 +333,8 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
   // What agents said doing a run's step is that step's (its card shows it), not the chat's.
   // A debate is one card in the chat (where it started), its progress and speeches inside; only
   // its result (its last step's words) is the chat's.
-  const debates = useMemo(() => new Map((ws?.todo_lists ?? []).filter((p) => p.from?.debate).map((p) => [p.id, p])), [ws?.todo_lists]);
+  // Every workflow run is so (a debate is one): its ⚙ lines and its agents' words are its card's.
+  const debates = useMemo(() => new Map((ws?.todo_lists ?? []).filter((p) => p.from).map((p) => [p.id, p])), [ws?.todo_lists]);
   // The card stands where its debate last moved (its latest ⚙ line), so it follows the chat down;
   // what its record step said and made (the result, the record) is shown in it.
   const { chat, results } = useMemo(() => {
@@ -1049,7 +1050,16 @@ function kTok(n: number) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`;
 }
 
-export function DebateCard({ panel, plan, byId, aliases, result }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string>; result?: Msg[] }) {
+/** Ends a run now: its steps left are skipped (it counts as failed), and the agents on its steps stop. */
+export function endRun(panel: string, plan: Plan) {
+  const working = plan.items.filter((t) => t.state === "doing" && t.worker && t.worker !== "you").map((t) => t.worker!);
+  send({ t: "plan_end", panel, list: plan.id });
+  for (const member of new Set(working)) send({ t: "ws_stop_agent", panel, member });
+}
+
+/** A workflow run in the chat, one card where it last moved: its steps, who is on them, how long
+ *  and how much, stop; its result (the last step's) below. A debate is one, with its topic. */
+export function RunCard({ panel, plan, byId, aliases, result }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string>; result?: Msg[] }) {
   const [open, setOpen] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   // Folded to its head (title, bar, totals) by a click on it; remembered per debate on this device.
@@ -1063,11 +1073,12 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
     } catch {}
     setFolded(!folded);
   };
-  const d = plan.from!.debate!;
+  const d = plan.from?.debate;
   const items = plan.items;
   const done = items.filter((t) => t.state === "done" || t.state === "failed").length;
   const running = !!plan.auto;
-  const status = running ? (plan.auto?.paused ? tr("debate.st.paused") : tr("debate.st.running")) : plan.ended && !plan.ended.ok ? tr("debate.st.stopped") : tr("debate.st.done");
+  const failed = items.some((t) => t.state === "failed" && !t.ignored);
+  const status = running ? (plan.auto?.paused ? tr("debate.st.paused") : tr("debate.st.running")) : (plan.ended && !plan.ended.ok) || (!d && failed) ? tr("debate.st.stopped") : tr("debate.st.done");
   const who = (t: Task) => {
     const id = t.worker ?? t.done_by ?? (typeof t.assign === "object" && "member" in t.assign ? t.assign.member : undefined);
     // A step Recursion runs itself (the vote) has nobody's name on it.
@@ -1085,11 +1096,7 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
   const stop = () => {
     if (!sure) return setSure(true);
     setSure(false);
-    {
-      const speaking = items.filter((t) => t.state === "doing" && t.worker && t.worker !== "you").map((t) => t.worker!);
-      send({ t: "plan_end", panel, list: plan.id });
-      for (const member of new Set(speaking)) send({ t: "ws_stop_agent", panel, member });
-    }
+    endRun(panel, plan);
   };
   // While it runs, the steps done long ago fold behind a line; what is on now always shows.
   const now = items.findIndex((t) => t.state !== "done" && t.state !== "failed");
@@ -1108,9 +1115,9 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
   const total = items.reduce((a, t) => (t.spent ? { tok: a.tok + t.spent.input + t.spent.output, cached: a.cached + (t.spent.cached ?? 0), usd: a.usd + t.spent.cost_usd } : a), { tok: 0, cached: 0, usd: 0 });
   const first = items.length ? span.get(items[0].id)!.from : plan.created;
   const last = Math.max(0, ...[...span.values()].map((s) => s.to ?? 0), plan.ended?.at ?? 0);
-  const agents = new Set([d.moderator, ...d.debaters].filter(Boolean)).size;
+  const agents = d ? new Set([d.moderator, ...d.debaters].filter(Boolean)).size : new Set(items.map((t) => t.done_by ?? t.worker).filter((w) => w && w !== "you" && w !== "auto")).size;
   const stats = [
-    tr("debate.stat.agents", { n: agents }),
+    agents ? tr("debate.stat.agents", { n: agents }) : "",
     dur((running ? Date.now() : last || Date.now()) - first),
     total.tok ? tr("tk.tokens", { n: kTok(total.tok) }) + (total.cached > 0 ? tr("tk.cachedPart", { n: kTok(total.cached) }) : "") : "",
     total.usd >= 0.005 ? `$${total.usd.toFixed(2)}` : "",
@@ -1126,18 +1133,18 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
       <div className="debate-head">
         <button className="debate-fold" onClick={fold} aria-expanded={!folded} title={tr(folded ? "debate.unfold" : "debate.fold")}>
           <span className="debate-chev" aria-hidden="true"><Icon name="dropdown" size={12} /></span>
-          <Icon name="poll" size={14} />
-          <b>{tr("debate.cardTitle", { topic: d.topic })}</b>
+          <Icon name={d ? "poll" : "workflow"} size={14} />
+          <b>{d ? tr("debate.cardTitle", { topic: d.topic }) : plan.name}</b>
         </button>
         <span className={`debate-st${running ? " on" : ""}`}>{status}</span>
         <span className="debate-sp" />
         <span className="dim">{done}/{items.length}</span>
         {running && (
-          <button className={`debate-stop${sure ? " sure" : ""}`} onClick={stop} title={tr("debate.stopAsk")}>
+          <button className={`debate-stop${sure ? " sure" : ""}`} onClick={stop} title={tr(d ? "debate.stopAsk" : "run.stopAsk")}>
             {tr(sure ? "debate.stopSure" : "debate.stop")}
           </button>
         )}
-        {!running && (
+        {!running && d && (
           <button className="debate-again" onClick={() => startDebate(panel, { topic: d.topic, models: d.picks?.length ? d.picks : undefined, modPick: d.mod_pick })} title={tr("debate.again")} aria-label={tr("debate.again")}>
             <Icon name="rewind" size={13} />
           </button>
@@ -1197,7 +1204,7 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
           )}
         </div>
       )}
-      {d.temp && running && <div className="dim debate-foot">{tr("debate.tempNote", { who: "@" + (byId.get(d.moderator)?.alias ?? "agent") })}</div>}
+      {d?.temp && running && <div className="dim debate-foot">{tr("debate.tempNote", { who: "@" + (byId.get(d.moderator)?.alias ?? "agent") })}</div>}
       </>}
     </div>
   );
@@ -1421,7 +1428,7 @@ const Transcript = memo(function Transcript({
     if (m.kind === "run" && debates.has(m.plan))
       return (
         <div key={m.plan} data-msg={m.id}>
-          <DebateCard panel={panel} plan={debates.get(m.plan)!} byId={byId} aliases={aliases} result={results.get(m.plan)} />
+          <RunCard panel={panel} plan={debates.get(m.plan)!} byId={byId} aliases={aliases} result={results.get(m.plan)} />
         </div>
       );
     const turn = turns.get(m.id);
