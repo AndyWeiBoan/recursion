@@ -120,7 +120,7 @@
   "wf.run.going": "進行中 {n}",
   "todo.partOpen": "未完成",
   "todo.partRuns": "Workflow Run",
-  "wf.pastRuns": "歷次執行 {n}",
+  "wf.pastRuns": "最近 {n} 次平均 {usd}、約 {mins} 分鐘",
   "todo.add": "新增",
   "todo.addPlan": "新計畫",
   "todo.addPlanHint": "自己寫步驟，可以自動執行",
@@ -335,7 +335,6 @@
   "wf.maxAgents": "同時最多",
   "wf.agentsNeeded": "個 agent · 推估這個 workflow 會開 {total} 個，同時最多 {peak} 個",
   "wf.agentsQueue": "（超過上限的步驟會排隊）",
-  "wf.pastRuns": "最近 {n} 次平均 {usd}、約 {mins} 分鐘",
   "wf.sources": "參考資料",
   "wf.sources.none": "不讀",
   "wf.sources.any": "所有聊天室",
@@ -2425,5 +2424,7 @@
   "debate.empty": "這個群聊還沒有辯論。在輸入框打 /辯論 題目 就能開一場。",
   "debate.stopSure": "確定終止？",
   "update.placing": "{version} 下載好了，正在安裝，完成後會自動重新開啟",
-  "update.placingShort": "安裝中…"
+  "update.placingShort": "安裝中…",
+  "debate.again": "再辯一次",
+  "debate.againHint": "用同樣的題目和模型再開一場（開始前可以改）"
 }

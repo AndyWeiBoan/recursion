@@ -1129,6 +1129,11 @@ export function DebateCard({ panel, plan, byId, aliases, result }: { panel: stri
             {tr(sure ? "debate.stopSure" : "debate.stop")}
           </button>
         )}
+        {!running && (
+          <button className="debate-again" onClick={() => startDebate(panel, { topic: d.topic, models: d.picks?.length ? d.picks : undefined, modPick: d.mod_pick })} title={tr("debate.againHint")}>
+            <Icon name="rewind" size={11} /> {tr("debate.again")}
+          </button>
+        )}
       </div>
       <div className="debate-bar"><span style={{ width: `${(done / Math.max(1, items.length)) * 100}%` }} /></div>
       {stats && <div className="debate-stats">{stats}</div>}

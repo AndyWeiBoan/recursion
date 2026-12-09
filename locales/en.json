@@ -120,7 +120,7 @@
   "wf.run.going": "{n} going",
   "todo.partOpen": "Open",
   "todo.partRuns": "Workflow runs",
-  "wf.pastRuns": "Past runs {n}",
+  "wf.pastRuns": "last {n} runs: {usd}, about {mins} min on average",
   "todo.add": "New",
   "todo.addPlan": "New plan",
   "todo.addPlanHint": "Steps of your own, can run by itself",
@@ -335,7 +335,6 @@
   "wf.maxAgents": "At most",
   "wf.agentsNeeded": "agents at once · its runs will add about {total}, at most {peak} at once",
   "wf.agentsQueue": "(steps past the limit wait in line)",
-  "wf.pastRuns": "last {n} runs: {usd}, about {mins} min on average",
   "wf.sources": "Background",
   "wf.sources.none": "None",
   "wf.sources.any": "Every chat",
@@ -2443,5 +2442,7 @@
   "debate.empty": "No debates in this chat yet. Type /debate and a topic in the box to start one.",
   "debate.stopSure": "Stop it?",
   "update.placing": "{version} is downloaded and being installed; the app restarts when it is done",
-  "update.placingShort": "Installing…"
+  "update.placingShort": "Installing…",
+  "debate.again": "Debate again",
+  "debate.againHint": "Start another with the same topic and models (you can change them first)"
 }

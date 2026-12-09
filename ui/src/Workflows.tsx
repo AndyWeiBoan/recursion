@@ -114,8 +114,9 @@ function RunVarsLayer() {
 }
 
 /** A debate about to start: from a debate workflow's 執行, or `/辯論 題目` in the chat (no
- *  workflow named: the project's first debate, made if there is none). `picks`: the debaters @named. */
-type Debating = { panel: string; w?: Workflow; card?: { list: string; item: string }; topic?: string; picks?: string[] };
+ *  workflow named: the project's first debate, made if there is none). `picks`: the debaters @named.
+ *  `models` / `modPick`: a debate held again, with the models it had. */
+type Debating = { panel: string; w?: Workflow; card?: { list: string; item: string }; topic?: string; picks?: string[]; models?: string[]; modPick?: string };
 let debating: Debating | null = null;
 let debates = 0;
 export function startDebate(panel: string, d: Omit<Debating, "panel">) {
@@ -151,8 +152,9 @@ function DebateDialog({ a, close }: { a: Debating; close: () => void }) {
     // To start with: the models of the @named agents (none named: the chat's own), two at least.
     const named = a.picks?.length ? members.filter((m) => a.picks!.includes(m.id)) : members.filter((m) => !m.temp_run);
     const models = named.filter((m) => m.kind !== "acp").map((m) => (m.kind === "codex" ? `codex:${m.model ?? ""}` : m.model ?? ""));
-    setPicks(models.length >= 2 ? models.slice(0, 6) : [...models, "", ""].slice(0, 2));
-    setModPick("");
+    if (a.models && a.models.length >= 2) setPicks(a.models.slice(0, 6));
+    else setPicks(models.length >= 2 ? models.slice(0, 6) : [...models, "", ""].slice(0, 2));
+    setModPick(a.modPick ?? "");
     setErr("");
   }, [a, members.length]);
   const go = () => {
