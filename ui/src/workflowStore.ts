@@ -52,6 +52,10 @@ export type Workflow = {
   /** Its runs' agents at once (each run adds its own); absent: 3. */
   max_agents?: number;
   sources?: Sources;
+  /** Its runs' agents' permission mode; absent: the chat's agents' (when they agree). */
+  mode?: import("./types").PermMode;
+  /** Its runs' agents' account per kind ("claude" / "codex" → account id). */
+  accounts?: Record<string, string>;
 };
 
 /** A role (roles.rs): who does a kind of step, and what an agent holding it may do. */

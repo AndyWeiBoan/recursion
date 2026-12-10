@@ -230,6 +230,13 @@ pub struct Workflow {
     /// Chats its runs' agents may read (they start knowing nothing of any).
     #[serde(default, skip_serializing_if = "crate::workspace::Sources::is_none")]
     pub sources: crate::workspace::Sources,
+    /// How free its runs' agents are; None: as the chat's own agents are (when they agree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<crate::workspace::PermMode>,
+    /// The account its runs' agents of each kind use ("claude" / "codex" → account id); a kind
+    /// not here: the usual one.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub accounts: std::collections::BTreeMap<String, String>,
 }
 
 pub const DEBATE_ROUNDS: u8 = 3;
@@ -605,6 +612,66 @@ pub fn save(cwd: &str, id: Option<&str>, scope: &str, name: &str, note: &str, st
     Ok(w)
 }
 
+/// A run started with changes (⚙ 調整後執行): who does each step, how many agents at once, what
+/// they may read, their permission mode and accounts. For that run only, or saved to the workflow.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct RunTweak {
+    #[serde(default)]
+    pub steps: Option<Vec<Vec<Spec>>>,
+    #[serde(default)]
+    pub max_agents: Option<u8>,
+    #[serde(default)]
+    pub sources: Option<crate::workspace::Sources>,
+    #[serde(default)]
+    pub mode: Option<crate::workspace::PermMode>,
+    #[serde(default)]
+    pub accounts: std::collections::BTreeMap<String, String>,
+    /// Kept in the workflow too (a new version when its steps or limits changed).
+    #[serde(default)]
+    pub save: bool,
+}
+
+impl RunTweak {
+    /// The workflow as this run has it (nothing saved). A step's tasks keep what they say; only
+    /// who does them, and the run's own settings, change.
+    pub fn apply(&self, w: &Workflow) -> Workflow {
+        let mut w = w.clone();
+        if let Some(steps) = &self.steps {
+            w.steps = steps.clone();
+        }
+        if let Some(m) = self.max_agents {
+            w.max_agents = Some(m.clamp(1, 20));
+        }
+        if let Some(s) = &self.sources {
+            w.sources = s.clone();
+        }
+        w.mode = self.mode;
+        w.accounts = self.accounts.clone();
+        w
+    }
+
+    /// Kept in the workflow: its steps and limits a new version (if they changed), the agents'
+    /// mode and accounts with it.
+    pub fn save_to(&self, cwd: &str, w: &Workflow, chat: &str) -> Result<Workflow, String> {
+        let t = self.apply(w);
+        let saved = save(cwd, Some(&w.id), &w.scope, &t.name, &t.note, t.steps.clone(), t.timeout_m, Some(chat), &t.kind, t.rounds, Some((t.max_agents, t.sources.clone())))?;
+        set_prefs(cwd, &saved.id, t.mode, t.accounts)
+    }
+}
+
+/// How its runs' agents work (their permission mode, their accounts): kept with it, no new version.
+pub fn set_prefs(cwd: &str, id: &str, mode: Option<crate::workspace::PermMode>, accounts: std::collections::BTreeMap<String, String>) -> Result<Workflow, String> {
+    let _l = lock();
+    let mut w = list_unlocked(cwd).into_iter().find(|w| w.id == id).ok_or_else(|| crate::tr!("wf.err.gone"))?;
+    if w.mode != mode || w.accounts != accounts {
+        w.mode = mode;
+        w.accounts = accounts;
+        w.updated = crate::workspace::now_ms();
+        write(cwd, &w)?;
+    }
+    Ok(w)
+}
+
 /// A project's own (none for Home, whose folder's are the shared ones).
 fn own(cwd: &str) -> Vec<Workflow> {
     let dir = project_dir(cwd);
@@ -927,6 +994,33 @@ mod tests {
 
     fn spec(t: &str) -> Spec {
         Spec { text: t.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_run_started_with_changes_has_them_and_the_workflow_keeps_its_own() {
+        use crate::workspace::{Assign, PermMode, Sources};
+        let w = Workflow { id: "w".into(), name: "flow".into(), version: 2, steps: vec![vec![spec("a"), spec("b")], vec![spec("review")]], max_agents: Some(3), ..Default::default() };
+        let mut steps = w.steps.clone();
+        for t in &mut steps[0] {
+            t.assign = Assign::Agent("codex:gpt-5".into());
+        }
+        let t = RunTweak { steps: Some(steps), max_agents: Some(0), sources: Some(Sources { any: true, chats: vec![] }), mode: Some(PermMode::Auto), accounts: Default::default(), save: false };
+        let run = t.apply(&w);
+        assert_eq!(run.steps[0][1].assign, Assign::Agent("codex:gpt-5".into()));
+        assert_eq!(run.steps[1][0].assign, Assign::Anyone, "a step not changed stays");
+        assert_eq!((run.max_agents, run.sources.any, run.mode, run.version), (Some(1), true, Some(PermMode::Auto), 2), "at least one agent; the version it is of");
+        assert_eq!((w.max_agents, w.steps[0][0].assign.clone(), w.mode), (Some(3), Assign::Anyone, None), "the workflow itself is untouched");
+
+        // Saved: a new version with the steps, the mode and accounts kept with it.
+        let dir = std::env::temp_dir().join(format!("wf-tweak-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().to_string();
+        let mine = save(&cwd, None, "project", "flow", "", w.steps.clone(), None, None, "", None, None).unwrap();
+        let kept = RunTweak { save: true, accounts: [("claude".to_string(), "work".to_string())].into(), ..t }.save_to(&cwd, &mine, "chat").unwrap();
+        let read = get(&cwd, &mine.id).unwrap();
+        assert_eq!((kept.version, read.version), (2, 2));
+        assert_eq!((read.steps[0][0].assign.clone(), read.mode, read.accounts.get("claude").map(String::as_str)), (Assign::Agent("codex:gpt-5".into()), Some(PermMode::Auto), Some("work")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

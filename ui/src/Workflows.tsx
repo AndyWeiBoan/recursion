@@ -2,11 +2,12 @@
 // publishes an agent's draft (in its card on the 任務 page, or over a chat).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isMac, onMessage, send, useModels, useSnapshot, useWorkspace } from "./client";
+import { isMac, onMessage, send, useAccounts, useModels, useSnapshot, useWorkspace } from "./client";
 import { ask } from "./ask";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
-import { chatsOf, type Branch, type Cond, type Goto, type Member, type Plan } from "./types";
+import { chatsOf, PERM_MODES, type Branch, type Cond, type Goto, type Member, type PermMode, type Plan } from "./types";
+import { accountLabel } from "./Setup";
 import { openTasks } from "./TasksPage";
 import { useKnowledge } from "./knowledgeStore";
 import { useDismiss } from "./dismiss";
@@ -57,6 +58,7 @@ export function WorkflowEditorLayer() {
       {e && <WorkflowForm key={`${e.panel}/${e.id ?? "new"}`} panel={e.panel} id={e.id} seed={e.seed} places={e.places} onClose={() => openWorkflow(null)} />}
       <RunVarsLayer />
       <RunDebateLayer />
+      <RunTweakLayer />
     </>
   );
 }
@@ -110,6 +112,165 @@ function RunVarsLayer() {
       </div>
     </div>,
     document.body,
+  );
+}
+
+/** ⚙ 調整後執行: a run with changes, for it only unless kept in the workflow. */
+type Tweaking = { panel: string; w: Workflow; card?: { list: string; item: string } };
+let tweaking: Tweaking | null = null;
+let tweaks = 0;
+export function tweakWorkflow(panel: string, w: Workflow, card?: { list: string; item: string }) {
+  // A debate's own form is its changes already.
+  if (w.kind === "debate") return startDebate(panel, { w, card });
+  tweaking = { panel, w, card };
+  tweaks++;
+  askSubs.forEach((f) => f());
+}
+
+function RunTweakLayer() {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const f = () => tick((n) => n + 1);
+    askSubs.add(f);
+    return () => void askSubs.delete(f);
+  }, []);
+  const a = tweaking;
+  return a ? <TweakDialog key={tweaks} a={a} close={() => ((tweaking = null), tick((n) => n + 1))} /> : null;
+}
+
+/** "=" in a step's pick: each of its tasks as the workflow says. */
+const KEEP = "=";
+
+function TweakDialog({ a, close }: { a: Tweaking; close: () => void }) {
+  const w = a.w;
+  const ws = useWorkspace(a.panel);
+  const members: Member[] = ws?.members ?? [];
+  const roles = useRoles(a.panel);
+  const accounts = useAccounts();
+  // A step's pick, to start with: the model its tasks name when they agree; else each as it is.
+  const [picks, setPicks] = useState<string[]>(() =>
+    w.steps.map((s) => {
+      const named = s.filter((t) => !t.script).map((t) => (typeof t.assign === "object" && "agent" in t.assign ? t.assign.agent : null));
+      return named.length && named.every((x) => x !== null && x === named[0]) ? named[0]! : KEEP;
+    }),
+  );
+  const [max, setMax] = useState(w.max_agents ?? 3);
+  const [mode, setMode] = useState<PermMode | "">(w.mode ?? "");
+  const [sources, setSources] = useState<Sources>(w.sources ?? {});
+  const [acct, setAcct] = useState<Record<string, string>>(w.accounts ?? {});
+  const [save, setSave] = useState(false);
+  const names = varsWanted(w.steps);
+  const [vals, setVals] = useState<Record<string, string>>({});
+  // The chat's own agents' mode, what "as the chat" comes to: theirs when they agree.
+  const own = members.filter((m) => !m.temp_run && m.kind !== "acp").map((m) => m.mode);
+  const chatMode = own.length && own.every((m) => m === own[0]) ? own[0] : "edits";
+  const kinds = (["claude", "codex"] as const).filter((k) => accounts.filter((x) => x.kind === k).length > 1);
+  const go = () => {
+    const steps = w.steps.map((s, i) => s.map((t) => (t.script || picks[i] === KEEP ? t : { ...t, assign: { agent: picks[i] } })));
+    const vars = Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+    const accountsSet = Object.fromEntries(Object.entries(acct).filter(([, v]) => v));
+    send({ t: "workflow_run", panel: a.panel, id: w.id, card: a.card, vars, tweak: { steps, max_agents: max, sources, mode: mode || undefined, accounts: accountsSet, save } });
+    close();
+  };
+  return createPortal(
+    <div className="wf-ov" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="wf-vars wf-tweak" role="dialog" aria-label={tr("wf.tweak.title", { name: w.name })} onKeyDown={(e) => (e.key === "Escape" ? close() : e.key === "Enter" && (e.metaKey || e.ctrlKey) && (e.preventDefault(), go()))}>
+        <h3>{tr("wf.tweak.title", { name: w.name })}</h3>
+        <div className="wf-tweak-steps">
+          <div className="wf-tweak-row head dim">
+            <span>{tr("wf.tweak.step")}</span>
+            <span>{tr("wf.tweak.who")}</span>
+          </div>
+          {w.steps.map((s, i) => {
+            const script = s.every((t) => t.script);
+            return (
+              <div key={i} className="wf-tweak-row">
+                <span className="wf-tweak-name" title={s.map((t) => t.text).join("\n")}>
+                  <b>{i + 1}</b> {s[0]?.text}
+                  {s.length > 1 && <span className="dim"> ×{s.length}</span>}
+                </span>
+                {script ? (
+                  <span className="dim">{tr("wf.script")}</span>
+                ) : (
+                  <StepPick value={picks[i]} keep={whoWords(s.find((t) => !t.script) ?? s[0], members, roles)} onChange={(v) => setPicks(picks.map((x, k) => (k === i ? v : x)))} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {kinds.map((k) => (
+          <label key={k} className="wf-tweak-line">
+            <span>{tr("wf.tweak.account", { kind: k === "codex" ? "ChatGPT" : "Claude" })}</span>
+            <span className="select-wrap">
+              <select value={acct[k] ?? ""} onChange={(e) => setAcct({ ...acct, [k]: e.target.value })}>
+                <option value="">{tr("wf.tweak.usualAccount")}</option>
+                {accounts.filter((x) => x.kind === k).map((x) => (
+                  <option key={x.id} value={x.id}>{accountLabel(x)}</option>
+                ))}
+              </select>
+              <span className="chev" aria-hidden="true"><Icon name="dropdown" size={12} /></span>
+            </span>
+          </label>
+        ))}
+        <label className="wf-tweak-line">
+          <span>{tr("wf.maxAgents")}</span>
+          <input className="in wf-num" type="number" min={1} max={20} value={max} onChange={(e) => setMax(Math.min(20, Math.max(1, Number(e.target.value) || 1)))} />
+        </label>
+        <label className="wf-tweak-line">
+          <span>{tr("wf.tweak.mode")}</span>
+          <span className="select-wrap">
+            <select value={mode} onChange={(e) => setMode(e.target.value as PermMode | "")}>
+              <option value="">{tr("wf.tweak.modeChat", { mode: PERM_MODES.find((m) => m.id === chatMode)?.label ?? "" })}</option>
+              {PERM_MODES.map((m) => (
+                <option key={m.id} value={m.id}>{m.label}</option>
+              ))}
+            </select>
+            <span className="chev" aria-hidden="true"><Icon name="dropdown" size={12} /></span>
+          </span>
+        </label>
+        <SourcesPick value={sources} onChange={setSources} />
+        {names.map((n) => (
+          <label key={n} className="wf-tweak-line">
+            <span className="mono">{n}</span>
+            <input className="in" value={vals[n] ?? ""} onChange={(e) => setVals({ ...vals, [n]: e.target.value })} />
+          </label>
+        ))}
+        <label className="wf-tweak-save">
+          <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
+          <span>{tr("wf.tweak.save")}</span>
+          <span className="dim">{tr(save ? "wf.tweak.saveHint" : "wf.tweak.onceHint")}</span>
+        </label>
+        <footer>
+          <button onClick={close}>{tr("common.cancel")}</button>
+          <button className="primary" onClick={go}>
+            <Icon name="play" size={12} /> {tr("wf.run")} <kbd className="wf-kbd">{isMac ? "⌘" : "Ctrl"}↵</kbd>
+          </button>
+        </footer>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** A step's agents in a run started with changes: as the workflow says, or a model for all of them. */
+function StepPick({ value, keep, onChange }: { value: string; keep: string; onChange: (v: string) => void }) {
+  const picks = usePicks();
+  const opts = value === KEEP || picks.some((p) => p.value === value) ? picks : [...picks, { value, label: value.replace(/^codex:/, ""), group: value.startsWith("codex:") ? "ChatGPT" : "Claude" }];
+  return (
+    <span className="select-wrap wf-pick">
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value={KEEP}>{tr("wf.tweak.keep", { who: keep })}</option>
+        <option value="">{tr("run.pick.usual")}</option>
+        {(["Claude", "ChatGPT"] as const).map((g) => (
+          <optgroup key={g} label={g}>
+            {opts.filter((o) => o.group === g).map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+      <span className="chev" aria-hidden="true"><Icon name="dropdown" size={12} /></span>
+    </span>
   );
 }
 

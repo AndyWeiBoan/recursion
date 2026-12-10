@@ -926,24 +926,24 @@ impl Hub {
         // stays in the chat.
         if speaking && msg.run.is_none() && matches!(msg.body, Body::Text { .. } | Body::Tool { .. }) {
             msg.run = self.with_ws(panel, |ws| {
-                ws.todo_lists.iter().filter(|l| l.auto.is_some() && l.from.is_some()).find_map(|l| l.items.iter().find(|t| t.state == crate::workspace::TaskState::Doing && t.worker.as_deref() == Some(msg.from.as_str())).map(|t| crate::workspace::RunTag { plan: l.id.clone(), task: t.id.clone() }))
+                ws.todo_lists.iter().filter(|l| l.auto.is_some() && l.from.is_some()).find_map(|l| l.items.iter().find(|t| t.state == crate::workspace::TaskState::Doing && t.worker.as_deref() == Some(msg.from.as_str())).map(|t| crate::workspace::RunTag::new(l.id.clone(), t.id.clone())))
             });
-            // A debate's speech said after its task_done, in the same turn: still that task's.
+            // What it says after its task_done, in the same turn (how it went): still that task's.
             match &msg.run {
                 Some(tag) => {
                     let tag = tag.clone();
-                    let debate = self.with_ws(panel, |ws| ws.todo_lists.iter().any(|l| l.id == tag.plan && l.from.as_ref().is_some_and(|f| f.debate.is_some())));
-                    if debate {
-                        self.rt(panel, |r| r.turn_run.insert(msg.from.clone(), tag));
-                    }
+                    self.rt(panel, |r| r.turn_run.insert(msg.from.clone(), tag));
                 }
                 None => msg.run = self.rt(panel, |r| r.turn_run.get(&msg.from).cloned()),
             }
         }
-        // A debate's record (its document) and what its turn changed go in its card, not the chat.
+        // A debate's record (its document) and what its turn changed go in its card, not the chat;
+        // what a workflow's step makes stays in the chat.
         if speaking && msg.run.is_none() && matches!(msg.body, Body::Doc { .. } | Body::Changes { .. }) {
-            msg.run = self.rt(panel, |r| r.turn_run.get(&msg.from).cloned());
+            let tag = self.rt(panel, |r| r.turn_run.get(&msg.from).cloned());
+            msg.run = tag.filter(|t| self.with_ws(panel, |ws| ws.todo_lists.iter().any(|l| l.id == t.plan && l.from.as_ref().is_some_and(|f| f.debate.is_some()))));
         }
+        msg.mark_ask();
         if speaking {
             msg.turn = self.rt(panel, |r| !r.turn_first.contains_key(&msg.from));
             if msg.turn {
@@ -975,6 +975,7 @@ impl Hub {
     fn update_msg(&self, panel: &str, id: &str, f: impl FnOnce(&mut Message)) {
         let msg = self.with_ws(panel, |ws| ws.message_mut(id).map(|m| {
             f(m);
+            m.mark_ask();
             // A tool's result just came: when, for how long it ran.
             if let Body::Tool { result: Some(_), ended, .. } = &mut m.body {
                 ended.get_or_insert_with(crate::workspace::now_ms);
@@ -2392,7 +2393,7 @@ with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you
                     .iter()
                     .rev()
                     .find(|t| t.worker.as_deref() == Some(m.id.as_str()) || (t.worker.is_none() && t.done_by.as_deref() == Some(m.id.as_str())))
-                    .map(|t| crate::workspace::RunTag { plan: plan.clone(), task: t.id.clone() }),
+                    .map(|t| crate::workspace::RunTag::new(plan.clone(), t.id.clone())),
                 Body::Poll { poll } => {
                     let p = ws.polls.iter().find(|p| p.id == *poll)?;
                     let t = p.task.clone()?;

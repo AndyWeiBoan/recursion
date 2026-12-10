@@ -277,7 +277,7 @@ export type Cmd =
   | { t: "workflow_pin"; panel: string; id: string; on: boolean }
   | { t: "plan_task_skip"; panel: string; list: string; id: string }
   | { t: "plan_end"; panel: string; list: string }
-  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string }; vars?: Record<string, string>; debate?: { topic: string; debaters: string[]; moderator: string; picks?: string[]; mod_pick?: string } }
+  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string }; vars?: Record<string, string>; debate?: { topic: string; debaters: string[]; moderator: string; picks?: string[]; mod_pick?: string }; tweak?: RunTweak }
   | { t: "todo_move"; panel: string; list: string; id: string; index: number }
   | { t: "todo_place"; panel: string; list: string; id: string; step: number; into?: number }
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
@@ -441,7 +441,7 @@ export type CodeSel = { file: string; from: number; to: number; func?: string; f
  * counted, its last words (its report), kept out of the chat. */
 export type Sub = { tools: number; report?: string; done: boolean };
 
-export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; usage?: TurnUsage; run?: { plan: string; task: string } } & (
+export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; usage?: TurnUsage; run?: { plan: string; task: string; ask?: boolean } } & (
   | { kind: "text"; text: string }
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean; sub?: Sub; ended?: number }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }
@@ -558,6 +558,9 @@ export type PlanKind = "todo" | "workflow";
 export type DebateRun = { topic: string; debaters: string[]; moderator: string; rounds?: number; temp?: boolean; picks?: string[]; mod_pick?: string };
 
 /** A plan of a chat: its tasks, in order. */
+/** A run started with changes (⚙ 調整後執行): for that run only unless `save`. */
+export type RunTweak = { steps?: import("./workflowStore").Spec[][]; max_agents?: number; sources?: import("./workflowStore").Sources; mode?: PermMode; accounts?: Record<string, string>; save?: boolean };
+
 export interface Plan {
   id: string;
   num: number;
@@ -568,7 +571,7 @@ export interface Plan {
   /** Running by itself (Recursion hands its tasks out); `paused`, and why. */
   auto?: { paused?: boolean; why?: string; idle_wakes?: number; started: number; held?: boolean };
   /** A run of a workflow: which, which version, the card it is for. */
-  from?: { workflow: string; version: number; card?: { list: string; item: string }; how?: string; dir?: string; debate?: DebateRun };
+  from?: { workflow: string; version: number; card?: { list: string; item: string }; how?: string; dir?: string; debate?: DebateRun; max_agents?: number; mode?: PermMode; accounts?: Record<string, string> };
   /** A run's variables (`{issue}` in its steps). */
   vars?: Record<string, string>;
   /** A branch ended the run before its last step: done or failed, why, at which step. */

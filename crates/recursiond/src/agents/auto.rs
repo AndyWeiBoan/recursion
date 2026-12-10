@@ -81,6 +81,24 @@ pub fn pick_parts(pick: &str) -> (AgentKind, Option<String>) {
     }
 }
 
+/// A run's agents' permission mode when it says none: the chat's own agents' when they all agree
+/// (the human set them so), else edits on their own and asks before running commands.
+pub(crate) fn run_mode(chat: &[PermMode]) -> PermMode {
+    match chat.first() {
+        Some(&m) if chat.iter().all(|x| *x == m) => m,
+        _ => PermMode::Edits,
+    }
+}
+
+/// An agent kind's key in a run's accounts.
+pub(crate) fn kind_key(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Codex => "codex",
+        AgentKind::Acp => "acp",
+        AgentKind::Claude => "claude",
+    }
+}
+
 /// A pick, for people: "Codex gpt-5", "Claude opus", "Claude".
 pub(crate) fn model_words(pick: &str) -> String {
     let (kind, model) = pick_parts(pick);
@@ -1073,7 +1091,7 @@ impl Hub {
             .collect();
         self.todo_add(panel, &plan.id, "you", steps)?;
         self.with_list(panel, &plan.id, |l| {
-            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string(), dir: dir.clone(), debate: debate.clone(), max_agents: w.max_agents, sources: w.sources.clone() });
+            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string(), dir: dir.clone(), debate: debate.clone(), max_agents: w.max_agents, sources: w.sources.clone(), mode: w.mode, accounts: w.accounts.clone() });
             l.vars = vars.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, _)| !k.is_empty()).collect();
             Ok(())
         })?;
@@ -1114,7 +1132,7 @@ impl Hub {
             self.scripted(panel, list, item, Ran::Broken(why, String::new()), cwd);
             return;
         }
-        let task = Some(RunTag { plan: list.to_string(), task: item.to_string() });
+        let task = Some(RunTag::new(list, item));
         if let Err(why) = self.poll_start(panel, question, &tr!("debate.pollNote"), options, None, cwd.to_string(), Some(voters), task) {
             self.scripted(panel, list, item, Ran::Broken(why, String::new()), cwd);
         }
@@ -1245,18 +1263,20 @@ impl Hub {
         let base = if base.is_empty() { tr!("run.agentAlias") } else { base };
         // As free as the chat's own agents are, when they all are the same (the human set them so);
         // else it edits on its own and asks before running commands.
+        // Its run may say otherwise (its workflow's, or set for this run), and which account.
+        let (said, account) = self.with_ws(panel, |ws| {
+            let from = ws.todo_lists.iter().find(|l| l.id == plan).and_then(|l| l.from.as_ref());
+            (from.and_then(|f| f.mode), from.and_then(|f| f.accounts.get(kind_key(kind)).cloned()))
+        });
         let modes: Vec<PermMode> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.temp_run.is_none() && m.kind != AgentKind::Acp).map(|m| m.mode).collect());
-        let mode = match modes.first() {
-            Some(&m) if modes.iter().all(|x| *x == m) => m,
-            _ => PermMode::Edits,
-        };
+        let mode = said.unwrap_or_else(|| run_mode(&modes));
         // Agents added at once (a run's parallel steps) may pick the same free name: the one in
         // second tries the next.
         let mut last = String::new();
         for _ in 0..5 {
             let taken: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.alias.to_lowercase()).collect());
             let alias = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}{n}") }).find(|a| !taken.contains(&a.to_lowercase())).unwrap();
-            match self.add_agent_as(panel, kind, alias.clone(), model.clone(), None, mode, Some((plan.to_string(), roles.clone()))).await {
+            match self.add_agent_as(panel, kind, alias.clone(), model.clone(), account.clone(), mode, Some((plan.to_string(), roles.clone()))).await {
                 Ok(id) => return Ok(id),
                 Err(e) if e == tr!("agent.err.duplicate", alias = alias) => last = e,
                 Err(e) => return Err(e),
@@ -2035,7 +2055,7 @@ mod tests {
 
     fn run_plan(items: Vec<Task>) -> Plan {
         let mut l = plan(items);
-        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into(), debate: None, max_agents: None, sources: Default::default() });
+        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into(), debate: None, max_agents: None, sources: Default::default(), mode: None, accounts: Default::default() });
         l
     }
     fn ours(id: &str, model: Option<&str>) -> Member {
@@ -2288,7 +2308,7 @@ mod tests {
         let mut b = task("b", 0, TaskState::Todo);
         b.outputs = vec!["review.md".into()];
         let mut l = plan(vec![a, b]);
-        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into(), debate: None, max_agents: None, sources: Default::default() });
+        l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into(), debate: None, max_agents: None, sources: Default::default(), mode: None, accounts: Default::default() });
         let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         let told = &wakes[0].brief;
         assert!(told.contains("folder (put files you make for it here): /p/.recursion/runs/p"), "{told}");
@@ -2361,7 +2381,7 @@ mod tests {
         // What it printed goes to its file too, when it has one.
         let dir = std::env::temp_dir().join(format!("recursiond-test-scriptfile-{}", std::process::id()));
         let mut lf = plan(vec![Task { file: "found.txt".into(), outputs: vec!["found.txt".into()], ..find.clone() }]);
-        lf.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: dir.to_string_lossy().to_string(), debate: None, max_agents: None, sources: Default::default() });
+        lf.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: dir.to_string_lossy().to_string(), debate: None, max_agents: None, sources: Default::default(), mode: None, accounts: Default::default() });
         lf.items[0].state = TaskState::Doing;
         hub.with_ws(p, |ws| ws.todo_lists.push(lf));
         hub.scripted(p, "p", "find", Ran::Ok("12\n".into()), "/");
@@ -2501,5 +2521,55 @@ mod tests {
             assert_eq!((t.state, t.worker.clone(), t.assign.clone()), (TaskState::Todo, None, Assign::Member("m2".into())));
         });
         assert!(hub.plan_task_assign(p, "p", "d", Assign::Anyone).is_err(), "one done is done again instead");
+    }
+
+    #[test]
+    fn words_said_on_a_runs_task_stay_with_it_unless_they_are_for_the_human() {
+        let hub = Hub::new();
+        let p = &crate::model::new_id();
+        let mut a = member("a");
+        a.status = MemberStatus::Thinking;
+        let mut doing = task("t", 0, TaskState::Doing);
+        doing.worker = Some("a".into());
+        hub.with_ws(p, |ws| {
+            ws.members.push(a);
+            ws.todo_lists.push(run_plan(vec![doing]));
+        });
+        let said = |text: &str| hub.push_msg(p, crate::agents::msg("a", Body::Text { text: text.into() }, false)).run;
+        let tag = said("Read the first source.").expect("said on a run's task: that task's");
+        assert_eq!((tag.plan.as_str(), tag.task.as_str(), tag.ask), ("p", "t", false));
+        assert!(said("@you Bloomberg needs a login: another source, or skip it?").unwrap().ask, "names the human");
+        assert!(said("Done with Reuters.\n\n要換來源還是跳過？").unwrap().ask, "its last line asks");
+        assert!(!said("Is it up? Yes, it is.").unwrap().ask, "a question answered in the same line isn't one for the human");
+        // A streamed answer: decided by its words as they grow, not as it began.
+        let m = hub.push_msg(p, crate::agents::msg("a", Body::Text { text: "Checking".into() }, true));
+        assert!(!m.run.as_ref().unwrap().ask);
+        hub.update_msg(p, &m.id, |m| m.body = Body::Text { text: "Checking… which one should I keep?".into() });
+        assert!(hub.with_ws(p, |ws| ws.message_mut(&m.id).unwrap().run.as_ref().unwrap().ask));
+        // What it says after task_done in the same turn (how it went): still that task's.
+        hub.with_ws(p, |ws| ws.todo_lists[0].items[0].state = TaskState::Done);
+        assert_eq!(said("Done: the file has it.").map(|t| t.task), Some("t".to_string()));
+        // Next turn, not on a task: no tag at all.
+        hub.rt(p, |r| r.turn_run.clear());
+        hub.with_ws(p, |ws| ws.todo_lists[0].items[0].state = TaskState::Done);
+        assert!(said("@you all done").is_none());
+    }
+
+    #[test]
+    fn a_runs_agents_take_its_mode_and_account_else_the_chats() {
+        use crate::workspace::PermMode;
+        assert_eq!(run_mode(&[PermMode::Auto, PermMode::Auto]), PermMode::Auto, "the chat's agents agree");
+        assert_eq!(run_mode(&[PermMode::Auto, PermMode::Ask]), PermMode::Edits, "they don't: edits, asks for commands");
+        assert_eq!(run_mode(&[]), PermMode::Edits);
+        let w = crate::workflows::Workflow { id: "w".into(), version: 1, steps: vec![vec![crate::workflows::Spec { text: "x".into(), ..Default::default() }]], ..Default::default() };
+        let t = crate::workflows::RunTweak { mode: Some(PermMode::Auto), accounts: [("codex".to_string(), "acct2".to_string())].into(), ..Default::default() };
+        let hub = Hub::new();
+        let p = &crate::model::new_id();
+        let plan = hub.workflow_run(p, &t.apply(&w), None, "", Default::default(), None).unwrap();
+        let from = hub.with_ws(p, |ws| ws.todo_lists.iter().find(|l| l.id == plan).unwrap().from.clone().unwrap());
+        assert_eq!((from.mode, from.accounts.get(kind_key(AgentKind::Codex)).map(String::as_str)), (Some(PermMode::Auto), Some("acct2")), "the run keeps what it was started with");
+        assert_eq!(from.accounts.get(kind_key(AgentKind::Claude)), None, "a kind not said: its usual account");
+        // No project here: its folder was made under the test's own; not left behind.
+        let _ = std::fs::remove_dir_all(run_dir("", &plan));
     }
 }

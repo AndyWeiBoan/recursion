@@ -12,7 +12,7 @@ import { endRun } from "./WorkspaceView";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { AutoLimits, Member, Plan, Task } from "./types";
-import { runWorkflow, WhoPicker, whoAssign, whoValue, WorkflowForm } from "./Workflows";
+import { runWorkflow, tweakWorkflow, WhoPicker, whoAssign, whoValue, WorkflowForm } from "./Workflows";
 import { openTodoCard } from "./TodoCard";
 import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
 import { copyText } from "./clipboard";
@@ -554,20 +554,28 @@ function StopRuns({ runs, compact }: { runs: PlanAt[]; compact?: boolean }) {
   );
 }
 
+/** ▶ runs it as it is; ⚙ first asks what to change for this run (who does each step, how many at
+ *  once, their permission mode and accounts, what they may read). In several chats: which one. */
 function RunButton({ x, compact }: { x: WfAt; compact?: boolean }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<null | "run" | "tweak">(null);
   if (!x.runIn.length) return <span className="dim tk-cell" title={tr("au.noChat")}>{tr("au.noChatShort")}</span>;
-  const run = (panel: string) => (runWorkflow(panel, x.w), setOpen(false));
+  const go = (how: "run" | "tweak", panel: string) => ((how === "run" ? runWorkflow : tweakWorkflow)(panel, x.w), setOpen(null));
+  const pick = (how: "run" | "tweak") => (x.runIn.length === 1 ? go(how, x.runIn[0].id) : setOpen((o) => (o === how ? null : how)));
   return (
-    <span className="tk-menuwrap">
-      <button className="tk-btn run" onClick={() => (x.runIn.length === 1 ? run(x.runIn[0].id) : setOpen((o) => !o))} title={tr("wf.runHint")}>
+    <span className="tk-menuwrap tk-runpair">
+      <button className="tk-btn run" onClick={() => pick("run")} title={tr("wf.runHint")}>
         <Icon name="play" size={12} />
         {!compact && ` ${tr(x.runIn.length === 1 ? "wf.run" : "au.runIn")}`}
       </button>
+      {x.w.kind !== "debate" && (
+        <button className="tk-btn run tweak" onClick={() => pick("tweak")} title={tr("wf.tweak.hint")} aria-label={tr("wf.tweak.button")}>
+          <Icon name="custom" size={12} />
+        </button>
+      )}
       {open && (
-        <Pop onClose={() => setOpen(false)}>
+        <Pop onClose={() => setOpen(null)}>
           {x.runIn.map((c) => (
-            <button key={c.id} onClick={() => run(c.id)}>
+            <button key={c.id} onClick={() => go(open, c.id)}>
               {c.project} › {c.name || tr("kind.workspace")}
             </button>
           ))}
@@ -943,7 +951,7 @@ function RunStrip({ r, onOpen }: { r: PlanAt; onOpen: () => void }) {
 
 /** How a task waiting for the human is answered, right where it shows: a check command allowed,
  *  a gated task passed or sent back (saying what to change), or anything else handed out again. */
-function WaitActs({ panel, list, t }: { panel: string; list: string; t: Task }) {
+export function WaitActs({ panel, list, t }: { panel: string; list: string; t: Task }) {
   const [back, setBack] = useState(false);
   const [note, setNote] = useState("");
   const last = t.log?.[t.log.length - 1]?.what;
@@ -1027,7 +1035,7 @@ export function stuckStep(l: Plan): Task | undefined {
   return l.auto && !l.auto.paused && l.auto.why && !l.items.some((t) => t.state === "doing" || t.state === "waiting") ? l.items.find((t) => t.state === "todo" && !t.archived) : undefined;
 }
 
-function Reassign({ panel, list, t, members, roles, run }: { panel: string; list: string; t: Task; members: Who[]; roles: Role[]; run?: boolean }) {
+export function Reassign({ panel, list, t, members, roles, run }: { panel: string; list: string; t: Task; members: Who[]; roles: Role[]; run?: boolean }) {
   return (
     <span className="tk-reassign" data-stop>
       <WhoPicker value={whoValue(t)} onPick={(v) => send({ t: "plan_task_assign", panel, list, id: t.id, assign: whoAssign(v) ?? "anyone" })} members={members} roles={roles} run={run} title={tr("tk.reassignHint")}>

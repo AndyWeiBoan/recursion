@@ -312,9 +312,41 @@ pub struct Message {
 pub struct RunTag {
     pub plan: String,
     pub task: String,
+    /// It speaks to the human (names them, or ends asking something): shown in the chat too,
+    /// with where it comes from, not only in its task's thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask: bool,
+}
+
+impl RunTag {
+    pub fn new(plan: impl Into<String>, task: impl Into<String>) -> Self {
+        RunTag { plan: plan.into(), task: task.into(), ask: false }
+    }
+}
+
+/// Whether words said on a run's task are for the human: they name them (`@you`, `@human`,
+/// `@你`), or their last line asks something.
+pub fn asks_human(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let named = ["@you", "@human", "@你"].iter().any(|n| {
+        lower.match_indices(n).any(|(i, _)| {
+            let after = lower[i + n.len()..].chars().next();
+            // `@you` but not `@youtube`; `@你` is whole whatever follows.
+            *n == "@你" || !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        })
+    });
+    let last = text.lines().map(|l| l.trim().trim_end_matches(['*', '_', '`', ' '])).filter(|l| !l.is_empty()).last().unwrap_or("");
+    named || last.ends_with('?') || last.ends_with('？')
 }
 
 impl Message {
+    /// A message said on a run's task: whether it is for the human, from its words as they are now
+    /// (a streamed text's grow).
+    pub fn mark_ask(&mut self) {
+        if let (Some(tag), Body::Text { text }) = (self.run.as_mut(), &self.body) {
+            tag.ask = asks_human(text);
+        }
+    }
     /// A text message with nothing in it (an answer that streamed nothing).
     pub fn text_is_empty(&self) -> bool {
         matches!(&self.body, Body::Text { text } if text.trim().is_empty())
@@ -924,6 +956,12 @@ pub struct PlanFrom {
     /// Other chats its agents may read (their messages and recaps).
     #[serde(default, skip_serializing_if = "Sources::is_none")]
     pub sources: Sources,
+    /// Its agents' permission mode, when the workflow (or this run) says one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<PermMode>,
+    /// Its agents' account for each kind ("claude" / "codex" → account id).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub accounts: std::collections::BTreeMap<String, String>,
 }
 
 /// A run's agents start knowing nothing; these chats are what they may read: every chat, or the

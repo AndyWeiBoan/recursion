@@ -3,6 +3,7 @@
 // as they are (see KIND in WorkspaceView).
 import {
   Clock,
+  Pause,
   Play,
   Library,
   Database,
@@ -196,6 +197,7 @@ const ICONS = {
   auto: Zap,
   clock: Clock,
   play: Play,
+  pause: Pause,
   // settings
   agents: Users,
   usage: Gauge,

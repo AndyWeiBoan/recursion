@@ -413,7 +413,8 @@ enum In {
     /// Shown first in this chat's Tasks, or not.
     WorkflowPin { panel: String, id: String, on: bool },
     /// Runs a workflow in this chat (for a card, if given): a plan that runs by itself.
-    WorkflowRun { panel: String, id: String, #[serde(default)] card: Option<workspace::CardRef>, #[serde(default)] vars: std::collections::BTreeMap<String, String>, #[serde(default)] debate: Option<workspace::DebateRun> },
+    /// `tweak`: started with changes (⚙ 調整後執行), for this run only unless it says to save them.
+    WorkflowRun { panel: String, id: String, #[serde(default)] card: Option<workspace::CardRef>, #[serde(default)] vars: std::collections::BTreeMap<String, String>, #[serde(default)] debate: Option<workspace::DebateRun>, #[serde(default)] tweak: Option<workflows::RunTweak> },
     /// A todo list's task dragged to `index`; a workflow's, before it starts, into a step's group or
     /// as a step of its own.
     TodoMove { panel: String, list: String, id: String, index: usize },
@@ -2192,7 +2193,7 @@ impl App {
                 self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
                 changed = false;
             }
-            WorkflowRun { panel, id, card, vars, mut debate } => {
+            WorkflowRun { panel, id, card, vars, mut debate, tweak } => {
                 let cwd = self.cwd_of(&panel)?;
                 // Added for this debate, knowing nothing of the chat: its debaters (a model each,
                 // when picked so) and, with none picked, its moderator; they leave after it.
@@ -2245,6 +2246,16 @@ impl App {
                     }
                 } else {
                     workflows::get(&cwd, &id).ok_or_else(|| i18n::t("wf.err.gone"))?
+                };
+                // Changed for this run (a debate has its own form): kept in the workflow if asked.
+                let w = match tweak.filter(|_| !w.is_debate()) {
+                    Some(t) if t.save => {
+                        let saved = t.save_to(&cwd, &w, &panel)?;
+                        self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                        saved
+                    }
+                    Some(t) => t.apply(&w),
+                    None => w,
                 };
                 let plan = match self.hub.workflow_run(&panel, &w, card, "", vars, debate) {
                     Ok(p) => p,

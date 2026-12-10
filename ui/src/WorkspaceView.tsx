@@ -1,6 +1,7 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
-import { openTasks, StuckActions, stuckStep } from "./TasksPage";
-import { startDebate } from "./Workflows";
+import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksPage";
+import { runWorkflow, startDebate } from "./Workflows";
+import { useWorkflows } from "./workflowStore";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { AgentsPop, agentState, FloatMenu } from "./SessionTree";
@@ -21,7 +22,7 @@ import { overlay } from "./browsers";
 import { KnowledgeChangeView } from "./KnowledgeChange";
 import { openThreadsFor, openWholeThread, previewInDrawer, showInChat, ThreadDrawer } from "./ThreadDrawer";
 import { outcome, PollCard, PollForm } from "./Polls";
-import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
+import { closeThreads, openRun, openThreads, useThreadsUI } from "./threadsUI";
 import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
@@ -330,29 +331,41 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
     return c;
   }, [ws?.threads]);
 
-  // What agents said doing a run's step is that step's (its card shows it), not the chat's.
-  // A debate is one card in the chat (where it started), its progress and speeches inside; only
-  // its result (its last step's words) is the chat's.
-  // Every workflow run is so (a debate is one): its ⚙ lines and its agents' words are its card's.
+  // A workflow run (a debate is one) lives in Materials › 執行: its card, its ⚙ lines, what its
+  // agents said on each task. The chat keeps a line where it started, and one where it last moved
+  // when it waits for the human or has ended; and what its agents said to the human (tagged).
   const debates = useMemo(() => new Map((ws?.todo_lists ?? []).filter((p) => p.from).map((p) => [p.id, p])), [ws?.todo_lists]);
-  // The card stands where its debate last moved (its latest ⚙ line), so it follows the chat down;
-  // what its record step said and made (the result, the record) is shown in it.
-  const { chat, results } = useMemo(() => {
+  const { chat, results, runLines } = useMemo(() => {
+    const first = new Map<string, string>();
     const latest = new Map<string, string>();
     const results = new Map<string, Msg[]>();
+    const words = new Map<string, number>();
     const debatePolls = new Set((ws?.polls ?? []).filter((p) => p.task && debates.has(p.task.plan)).map((p) => p.id));
     for (const m of ws?.messages ?? []) {
-      if (m.kind === "run" && debates.has(m.plan)) latest.set(m.plan, m.id);
+      if (m.kind === "run" && debates.has(m.plan)) {
+        if (!first.has(m.plan)) first.set(m.plan, m.id);
+        latest.set(m.plan, m.id);
+      }
       const p = m.run && debates.get(m.run.plan);
+      if (p && m.kind === "text") words.set(p.id, (words.get(p.id) ?? 0) + 1);
       if (p && m.run!.task === p.items[p.items.length - 1]?.id && (m.kind === "text" || m.kind === "doc")) results.set(p.id, [...(results.get(p.id) ?? []), m]);
     }
+    // Which lines each ⚙ message stands for (none: it stays out).
+    const runLines = new Map<string, { plan: Plan; what: "start" | "need" | "end"; words: number }[]>();
+    for (const [id, p] of debates) {
+      const lines: [string | undefined, "start" | "need" | "end"][] = [[first.get(id), "start"]];
+      if (needsYou(p)) lines.push([latest.get(id), "need"]);
+      else if (!p.auto) lines.push([latest.get(id), "end"]);
+      for (const [at, what] of lines) if (at) runLines.set(at, [...(runLines.get(at) ?? []), { plan: p, what, words: words.get(id) ?? 0 }]);
+    }
     const chat = (ws?.messages ?? []).filter((m) => {
-      if (m.run) return !debates.has(m.run.plan);
-      if (m.kind === "run" && debates.has(m.plan)) return latest.get(m.plan) === m.id;
+      // Said to the human on a run's task (not a debater's speech): in the chat too.
+      if (m.run) return !debates.has(m.run.plan) || (!!m.run.ask && m.kind === "text" && !debates.get(m.run.plan)!.from?.debate);
+      if (m.kind === "run" && debates.has(m.plan)) return runLines.has(m.id);
       if ((m.kind === "poll" || m.kind === "poll_closed") && debatePolls.has(m.poll)) return false;
       return true;
     });
-    return { chat, results };
+    return { chat, results, runLines };
   }, [ws?.messages, ws?.polls, debates]);
 
   if (!ws) return <div className="ws"><div className="ws-log" /></div>;
@@ -367,7 +380,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
           </div>
         ) : (
           <div className="ws-main">
-            <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} />
+            <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} runLines={runLines} />
           </div>
         )}
         <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
@@ -479,14 +492,17 @@ function MaterialsButton({ panel, ws }: { panel: string; ws: Workspace }) {
   // As the 產出 list counts them: no pages the agents opened, and the pictures the human attached.
   const pictures = ws.messages.reduce((n, m) => n + (m.from === "you" ? (m.files ?? []).filter(isImagePath).length : 0), 0);
   const outputs = pictures + listed.length;
+  // Runs waiting for the human: said on the button, and a click goes to them.
+  const needing = (ws.todo_lists ?? []).filter((l) => l.from && needsYou(l)).length;
   return (
     <button
       className={`chat-btn chat-mat${ui.open ? " on" : ""}`}
-      onClick={() => (ui.open ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "" }))}
+      onClick={() => (ui.open ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "", ...(needing ? { filter: "run" as const } : {}) }))}
       title={tr("outputs.buttonHint")}
     >
       <Icon name="outputs" size={13} /> {tr("outputs.title")}
       {outputs > 0 && <span className={`chat-outputs-n${unseen ? " new" : ""}`} title={unseen ? tr("outputs.new", { n: unseen }) : undefined}>{countText(outputs)}</span>}
+      {needing > 0 && <span className="td-badge" title={tr("run.needCount", { n: needing })}>{needing}</span>}
     </button>
   );
 }
@@ -1057,12 +1073,25 @@ export function endRun(panel: string, plan: Plan) {
   for (const member of new Set(working)) send({ t: "ws_stop_agent", panel, member });
 }
 
-/** A workflow run in the chat, one card where it last moved: its steps, who is on them, how long
- *  and how much, stop; its result (the last step's) below. A debate is one, with its topic. */
-export function RunCard({ panel, plan, byId, aliases, result }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string>; result?: Msg[] }) {
-  const [open, setOpen] = useState<string | null>(null);
+/** Whether a run waits for the human: paused, its next step nobody can take, or a task waiting. */
+export function needsYou(p: Plan) {
+  return !!p.auto && (!!p.auto.paused || !!stuckStep(p) || p.items.some((t) => t.state === "waiting"));
+}
+
+/** A run's words, by task: what its agents said and did on each (the task's thread). */
+function runThreads(messages: Msg[] | undefined, plan: string) {
+  const by = new Map<string, Msg[]>();
+  for (const m of messages ?? []) if (m.run?.plan === plan && (m.kind === "text" || m.kind === "tool")) by.set(m.run.task, [...(by.get(m.run.task) ?? []), m]);
+  return by;
+}
+
+/** A workflow run (a debate is one), in Materials › 執行: its steps, who is on them, how long and
+ *  how much; pause, stop, again; each step a click away from its result and what was said on it;
+ *  a task waiting for the human answered right there. `focus`: asked for from the chat's line. */
+export function RunCard({ panel, plan, byId, aliases, result, focus }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string>; result?: Msg[]; focus?: { task?: string; at: number } }) {
+  const [open, setOpen] = useState<string | null>(focus?.task ?? null);
   const [all, setAll] = useState(false);
-  // Folded to its head (title, bar, totals) by a click on it; remembered per debate on this device.
+  // Folded to its head (title, bar, totals) by a click on it; remembered per run on this device.
   const [folded, setFolded] = useState(() => foldedDebates().has(plan.id));
   const fold = () => {
     const f = foldedDebates();
@@ -1073,12 +1102,23 @@ export function RunCard({ panel, plan, byId, aliases, result }: { panel: string;
     } catch {}
     setFolded(!folded);
   };
+  // Asked for from the chat: unfolded, all its steps, that task open.
+  useEffect(() => {
+    if (!focus) return;
+    setFolded(false);
+    setAll(true);
+    if (focus.task) setOpen(focus.task);
+  }, [focus?.at]);
+  const ws = useWorkspace(panel);
+  const threads = useMemo(() => runThreads(ws?.messages, plan.id), [ws?.messages, plan.id]);
+  const wfs = useWorkflows(panel);
   const d = plan.from?.debate;
   const items = plan.items;
   const done = items.filter((t) => t.state === "done" || t.state === "failed").length;
   const running = !!plan.auto;
+  const paused = !!plan.auto?.paused;
   const failed = items.some((t) => t.state === "failed" && !t.ignored);
-  const status = running ? (plan.auto?.paused ? tr("debate.st.paused") : tr("debate.st.running")) : (plan.ended && !plan.ended.ok) || (!d && failed) ? tr("debate.st.stopped") : tr("debate.st.done");
+  const status = running ? (paused ? tr("debate.st.paused") : tr("debate.st.running")) : (plan.ended && !plan.ended.ok) || (!d && failed) ? tr("debate.st.stopped") : tr("debate.st.done");
   const who = (t: Task) => {
     const id = t.worker ?? t.done_by ?? (typeof t.assign === "object" && "member" in t.assign ? t.assign.member : undefined);
     // A step Recursion runs itself (the vote) has nobody's name on it.
@@ -1098,6 +1138,9 @@ export function RunCard({ panel, plan, byId, aliases, result }: { panel: string;
     setSure(false);
     endRun(panel, plan);
   };
+  // Again: a debate with its topic and models; a workflow as it is now.
+  const w = !d ? wfs?.find((x) => x.id === plan.from?.workflow) : undefined;
+  const again = d ? () => startDebate(panel, { topic: d.topic, models: d.picks?.length ? d.picks : undefined, modPick: d.mod_pick }) : w ? () => runWorkflow(panel, w) : undefined;
   // While it runs, the steps done long ago fold behind a line; what is on now always shows.
   const now = items.findIndex((t) => t.state !== "done" && t.state !== "failed");
   const shown = all || !running || now < 0 ? items : items.filter((_, i) => i >= now - 2);
@@ -1116,8 +1159,10 @@ export function RunCard({ panel, plan, byId, aliases, result }: { panel: string;
   const first = items.length ? span.get(items[0].id)!.from : plan.created;
   const last = Math.max(0, ...[...span.values()].map((s) => s.to ?? 0), plan.ended?.at ?? 0);
   const agents = d ? new Set([d.moderator, ...d.debaters].filter(Boolean)).size : new Set(items.map((t) => t.done_by ?? t.worker).filter((w) => w && w !== "you" && w !== "auto")).size;
+  const busy = new Set(items.filter((t) => t.state === "doing" && t.worker).map((t) => t.worker)).size;
   const stats = [
     agents ? tr("debate.stat.agents", { n: agents }) : "",
+    running && !d ? tr("run.stat.atOnce", { n: busy, max: plan.from?.max_agents ?? 3 }) : "",
     dur((running ? Date.now() : last || Date.now()) - first),
     total.tok ? tr("tk.tokens", { n: kTok(total.tok) }) + (total.cached > 0 ? tr("tk.cachedPart", { n: kTok(total.cached) }) : "") : "",
     total.usd >= 0.005 ? `$${total.usd.toFixed(2)}` : "",
@@ -1128,24 +1173,30 @@ export function RunCard({ panel, plan, byId, aliases, result }: { panel: string;
     const tok = t.spent ? t.spent.input + t.spent.output : 0;
     return [ms > 0 ? dur(ms) : "", tok ? kTok(tok) : ""].filter(Boolean).join(" · ");
   };
+  const members = [...byId.values()];
   return (
-    <div className={`debate-card${folded ? " folded" : ""}`}>
+    <div className={`debate-card${folded ? " folded" : ""}${needsYou(plan) ? " needs" : ""}`} id={`run-${plan.id}`}>
       <div className="debate-head">
         <button className="debate-fold" onClick={fold} aria-expanded={!folded} title={tr(folded ? "debate.unfold" : "debate.fold")}>
           <span className="debate-chev" aria-hidden="true"><Icon name="dropdown" size={12} /></span>
           <Icon name={d ? "poll" : "workflow"} size={14} />
           <b>{d ? tr("debate.cardTitle", { topic: d.topic }) : plan.name}</b>
         </button>
-        <span className={`debate-st${running ? " on" : ""}`}>{status}</span>
+        <span className={`debate-st${running && !paused ? " on" : ""}`}>{status}</span>
         <span className="debate-sp" />
         <span className="dim">{done}/{items.length}</span>
         {running && (
-          <button className={`debate-stop${sure ? " sure" : ""}`} onClick={stop} title={tr(d ? "debate.stopAsk" : "run.stopAsk")}>
-            {tr(sure ? "debate.stopSure" : "debate.stop")}
+          <button className="debate-again" onClick={() => send({ t: "plan_auto", panel, list: plan.id, on: paused })} title={tr(paused ? "auto.startHint" : "auto.pauseHint")} aria-label={tr(paused ? "auto.start" : "auto.pause")}>
+            <Icon name={paused ? "play" : "pause"} size={13} />
           </button>
         )}
-        {!running && d && (
-          <button className="debate-again" onClick={() => startDebate(panel, { topic: d.topic, models: d.picks?.length ? d.picks : undefined, modPick: d.mod_pick })} title={tr("debate.again")} aria-label={tr("debate.again")}>
+        {running && (
+          <button className={`debate-again debate-end${sure ? " sure" : ""}`} onClick={stop} title={tr(d ? "debate.stopAsk" : "run.stopAsk")} aria-label={tr("debate.stop")}>
+            {sure ? tr("debate.stopSure") : <Icon name="stop" size={12} />}
+          </button>
+        )}
+        {!running && again && (
+          <button className="debate-again" onClick={again} title={tr("debate.again")} aria-label={tr("debate.again")}>
             <Icon name="rewind" size={13} />
           </button>
         )}
@@ -1155,7 +1206,7 @@ export function RunCard({ panel, plan, byId, aliases, result }: { panel: string;
       {/* Stuck: said, and what to do about it, even folded. */}
       {stuckStep(plan) && (
         <div className="debate-stuck">
-          <StuckActions panel={panel} l={plan} members={[...byId.values()]} roles={[]} />
+          <StuckActions panel={panel} l={plan} members={members} roles={[]} />
         </div>
       )}
       {!folded && <>
@@ -1169,17 +1220,59 @@ export function RunCard({ panel, plan, byId, aliases, result }: { panel: string;
         )}
         {shown.map((t) => {
           const text = t.state === "failed" ? t.error : t.result;
+          const said = threads.get(t.id) ?? [];
+          const words = said.filter((m) => m.kind === "text").length;
           const isOpen = open === t.id;
           return (
-            <div key={t.id} className={`debate-step st-${t.state}${t.skipped ? " skipped" : ""}`}>
-              <button className="debate-line" disabled={!text} onClick={() => setOpen(isOpen ? null : t.id)} aria-expanded={isOpen}>
+            <div key={t.id} className={`debate-step st-${t.state}${t.skipped ? " skipped" : ""}${isOpen ? " open" : ""}`}>
+              <button className="debate-line" disabled={!text && !said.length} onClick={() => setOpen(isOpen ? null : t.id)} aria-expanded={isOpen}>
                 <span className="debate-mark">{mark(t)}</span>
                 <span className="debate-who">{who(t)}</span>
                 <span className="debate-text">{t.text}</span>
-                {text && !isOpen && <span className="debate-peek">{text.replace(/\s+/g, " ")}</span>}
+                {text && !isOpen ? <span className="debate-peek">{text.replace(/\s+/g, " ")}</span> : <span className="debate-sp" />}
+                {words > 0 && (
+                  <span className="debate-num" title={tr("run.said", { n: words })}>
+                    <Icon name="thread" size={11} /> {words}
+                  </span>
+                )}
                 {(() => { const st = stepStat(t); return st ? <span className="debate-num">{st}</span> : null; })()}
               </button>
-              {isOpen && text && <div className="md debate-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(text, aliases, false, true) }} />}
+              {t.state === "waiting" && (
+                <div className="debate-wait">
+                  <span className="debate-wait-why">{t.wait || tr("task.state.waiting")}</span>
+                  <span className="debate-wait-acts">
+                    <WaitActs panel={panel} list={plan.id} t={t} />
+                    <Reassign panel={panel} list={plan.id} t={t} members={members.filter((m) => !m.temp_run)} roles={[]} run={!d} />
+                    <button className="tk-btn tk-waitbtn" onClick={() => addToChat(panel, { ref: { kind: "todo", id: plan.id, item: t.id, title: t.text } })} title={tr("run.replyHint")}>
+                      {tr("run.reply")}
+                    </button>
+                  </span>
+                </div>
+              )}
+              {isOpen && (
+                <div className="debate-body">
+                  {text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(text, aliases, false, true) }} />}
+                  {said.length > 0 && (
+                    <div className="run-thread">
+                      {said.map((m) =>
+                        m.kind === "text" ? (
+                          <div key={m.id} className="run-said" data-msg={m.id}>
+                            <div className="run-said-head">
+                              <b style={{ color: colorFor(m.from) }}>@{byId.get(m.from)?.alias ?? "agent"}</b>
+                              <span className="dim">{new Date(m.ts).toTimeString().slice(0, 5)}</span>
+                            </div>
+                            <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, false, true) }} />
+                          </div>
+                        ) : m.kind === "tool" ? (
+                          <div key={m.id} className="run-tool dim" title={m.summary}>
+                            {toolName(m.name)} · {m.summary}
+                          </div>
+                        ) : null,
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
@@ -1210,6 +1303,49 @@ export function RunCard({ panel, plan, byId, aliases, result }: { panel: string;
   );
 }
 
+/** A run's line in the chat: it started, it waits for the human, or it ended; 打開 shows it in
+ *  Materials › 執行. The card itself lives there, out of the conversation. */
+function RunLine({ panel, plan, what, result, words }: { panel: string; plan: Plan; what: "start" | "need" | "end"; result?: Msg[]; words: number }) {
+  const d = plan.from?.debate;
+  const name = d ? tr("debate.cardTitle", { topic: d.topic }) : plan.name;
+  const stuck = stuckStep(plan) ?? plan.items.find((t) => t.state === "waiting");
+  const failed = (plan.ended && !plan.ended.ok) || (!d && plan.items.some((t) => t.state === "failed" && !t.ignored));
+  const end = plan.ended?.at ?? Math.max(0, ...plan.items.flatMap((t) => (t.log ?? []).map((e) => e.at)));
+  const took = what === "end" && end > plan.created ? dur(end - plan.created) : "";
+  const why = (s?: string) => (s ?? "").replace(/^⚙\s*/, "");
+  const text =
+    what === "start"
+      ? tr(d ? "run.line.startDebate" : "run.line.start", { name, n: plan.items.length })
+      : what === "need"
+        ? plan.auto?.paused
+          ? tr("run.line.paused", { name, why: why(plan.auto.why) || tr("debate.st.paused") })
+          : tr("run.line.need", { name, task: stuck?.text ?? "", why: stuck?.wait || why(plan.auto?.why) })
+        : tr(failed ? "run.line.failed" : "run.line.done", { name });
+  const docs = (result ?? []).filter((r): r is Extract<Msg, { kind: "doc" }> => r.kind === "doc");
+  return (
+    <div className={`run-line ${what}${what === "end" && failed ? " failed" : ""}`}>
+      <span className="run-line-ic" aria-hidden="true">
+        <Icon name={what === "start" ? "play" : what === "need" ? "warn" : failed ? "close" : "check"} size={12} />
+      </span>
+      <span className="run-line-text" title={text}>{text}</span>
+      {took && <span className="dim run-line-meta">{took}</span>}
+      {what === "end" && words > 0 && (
+        <span className="dim run-line-meta" title={tr("run.said", { n: words })}>
+          <Icon name="thread" size={11} /> {words}
+        </span>
+      )}
+      {docs.map((r) => (
+        <button key={r.id} className="run-line-doc" data-msg={r.id} onClick={() => previewInDrawer(panel, { doc: r.doc })} title={tr("doc.previewHere")}>
+          <Icon name="doc" size={12} /> {r.title}
+        </button>
+      ))}
+      <button className="run-line-open" onClick={() => openRun(panel, plan.id, what === "need" ? stuck?.id : undefined)}>
+        {tr("run.line.open")}
+      </button>
+    </div>
+  );
+}
+
 const Transcript = memo(function Transcript({
   panel,
   messages,
@@ -1221,10 +1357,12 @@ const Transcript = memo(function Transcript({
   recaps,
   debates,
   results,
+  runLines,
 }: {
   panel: string;
   debates: Map<string, Plan>;
   results: Map<string, Msg[]>;
+  runLines: Map<string, { plan: Plan; what: "start" | "need" | "end"; words: number }[]>;
   messages: Msg[];
   byId: Map<string, Member>;
   threadCounts: Map<string, number>;
@@ -1424,13 +1562,28 @@ const Transcript = memo(function Transcript({
   }, [pick, panel]);
 
   const view = (m: Msg, i: number) => {
-    // In a wrapper that names its message: a right-click on the card offers to quote the debate.
+    // A run's lines, in a wrapper that names its message: a right-click offers to quote a debate.
     if (m.kind === "run" && debates.has(m.plan))
       return (
-        <div key={m.plan} data-msg={m.id}>
-          <RunCard panel={panel} plan={debates.get(m.plan)!} byId={byId} aliases={aliases} result={results.get(m.plan)} />
+        <div key={m.id} data-msg={m.id}>
+          {(runLines.get(m.id) ?? []).map((l) => (
+            <RunLine key={l.what} panel={panel} plan={l.plan} what={l.what} words={l.words} result={l.what === "end" ? results.get(m.plan) : undefined} />
+          ))}
         </div>
       );
+    // Said to the human on a run's task: where it comes from, a click from it in Materials.
+    if (m.run && debates.has(m.run.plan)) {
+      const p = debates.get(m.run.plan)!;
+      const task = p.items.find((t) => t.id === m.run!.task);
+      return (
+        <div key={m.id} className="run-ask">
+          <MessageView panel={panel} m={m} who={byId.get(m.from)} byId={byId} first aliases={aliases} threads={threadCounts.get(m.id) ?? 0} />
+          <button className="run-ask-from" onClick={() => openRun(panel, p.id, m.run!.task)} title={tr("run.line.open")}>
+            <Icon name="workflow" size={11} /> {p.name}{task ? ` › ${task.text}` : ""}
+          </button>
+        </div>
+      );
+    }
     const turn = turns.get(m.id);
     if (turn) {
       const texts = turn.filter((x) => x.kind === "text");

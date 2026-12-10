@@ -3107,7 +3107,7 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .tc-endedhere { margin: 6px 0 0; color: var(--err); font-size: 12.5px; }
 .tk-waitrow { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
 .tk-stuck { align-items: center; margin: 4px 0 8px; }
-.tk-stuck .tk-reassign { display: inline-flex; }
+.tk-stuck .tk-reassign, .debate-wait .tk-reassign { display: inline-flex; }
 .tk-waitrow .tk-waitbtn { white-space: nowrap; flex: none; }
 .tk-waitrow .tk-gate { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 /* A run's variables and how a branch ended it: plain, not a warning. */
@@ -3269,3 +3269,53 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 /* The chat log is monospace; a debate's card is UI, in the UI's font like the rest of the app's
    cards (its code stays monospace via .md code), its counts and times in even-width digits. */
 .debate-card { font-family: var(--sans); font-variant-numeric: tabular-nums; }
+
+/* A workflow run in the chat: one line where it started, one where it waits for the human or
+   ended; 打開 shows its card in Materials › 執行. */
+.run-line { display: flex; align-items: center; gap: 8px; margin: 6px 0 6px 44px; max-width: 760px; padding: 3px 4px 3px 10px; border-left: 2px solid var(--line); font-family: var(--sans); font-size: 12.5px; color: var(--dim); min-width: 0; font-variant-numeric: tabular-nums; }
+.run-line-ic { flex: none; display: inline-flex; }
+.run-line-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-line.need { border-left-color: var(--warn); color: var(--warn); }
+.run-line.end { border-left-color: var(--ok); }
+.run-line.end .run-line-ic { color: var(--ok); }
+.run-line.end.failed { border-left-color: var(--err-soft); }
+.run-line.end.failed .run-line-ic { color: var(--err-soft); }
+.run-line-meta { flex: none; display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; }
+.run-line-doc { flex: none; display: inline-flex; align-items: center; gap: 4px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--line); background: none; color: var(--fg); cursor: pointer; }
+.run-line-doc:hover { border-color: var(--or); }
+.run-line-open { flex: none; margin-left: auto; font-size: 12px; padding: 1px 8px; border-radius: 6px; border: 1px solid transparent; background: none; color: var(--or); cursor: pointer; }
+.run-line-open:hover { border-color: var(--or); }
+/* Said to the human on a run's task: where it comes from, under it. */
+.run-ask-from { display: inline-flex; align-items: center; gap: 4px; margin: -2px 0 6px 44px; max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--sans); font-size: 11.5px; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--line); background: var(--deep); color: var(--dim); cursor: pointer; }
+.run-ask-from:hover { color: var(--fg); border-color: var(--or); }
+
+/* Materials › 執行 */
+.td-badge { display: inline-block; margin-left: 5px; min-width: 15px; padding: 0 4px; border-radius: 8px; background: var(--warn); color: #000; font-size: 10.5px; font-weight: 700; line-height: 15px; text-align: center; }
+.debate-card.needs { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
+.debate-end { color: var(--err-soft); width: auto; min-width: 24px; padding: 0 5px; }
+.debate-end.sure { background: var(--err); border-color: var(--err); color: #fff; font-size: 12px; }
+.debate-wait { margin: 2px 0 6px 22px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--warn) 10%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; }
+.debate-wait-why { color: var(--fg); }
+.debate-wait-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.debate-wait-acts .tk-gate { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.debate-step.open > .debate-line { background: var(--hover); }
+.run-thread { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.debate-body > .md + .run-thread { padding-top: 6px; border-top: 1px dashed var(--line); }
+.run-said-head { display: flex; align-items: baseline; gap: 6px; font-size: 12px; }
+.run-said .md { font-size: 12.5px; }
+.run-tool { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ⚙ 調整後執行 */
+.tk-runpair { display: inline-flex; gap: 4px; }
+.tk-btn.run.tweak { padding-left: 6px; padding-right: 6px; }
+.wf-vars.wf-tweak { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow-y: auto; }
+.wf-tweak-steps { display: flex; flex-direction: column; gap: 4px; }
+.wf-tweak-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 220px); align-items: center; gap: 8px; font-size: 13px; }
+.wf-tweak-row.head { font-size: 11.5px; }
+.wf-tweak-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-tweak-name b { display: inline-block; min-width: 1.2em; color: var(--dim); font-weight: 600; }
+.wf-tweak-row .wf-pick select { width: 100%; }
+.wf-vars .wf-tweak-line { grid-template-columns: 120px minmax(0, 1fr); }
+.wf-tweak .wf-num { width: 80px; }
+.wf-vars .wf-tweak-save { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wf-tweak-save .dim { flex-basis: 100%; padding-left: 22px; font-size: 12px; }
