@@ -1056,6 +1056,16 @@ function foldedDebates(): Set<string> {
 }
 
 /** "1h 4m", "3m 20s", "45s". */
+/** How long a run took (or has taken so far), by the clock: from when it started to its end, or
+ *  the last thing that happened on it (a human's pass counts: waiting for them is part of it).
+ *  The chat's line and the card both show this one figure. */
+function runTook(plan: Plan, running: boolean) {
+  const from = plan.auto?.started ?? plan.created;
+  const last = Math.max(0, ...plan.items.flatMap((t) => (t.log ?? []).map((e) => e.at)));
+  const to = running ? Date.now() : plan.ended?.at ?? (last || Date.now());
+  return to > from ? to - from : 0;
+}
+
 function dur(ms: number) {
   const sec = Math.max(0, Math.round(ms / 1000));
   if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
@@ -1156,14 +1166,12 @@ export function RunCard({ panel, plan, byId, aliases, result, focus }: { panel: 
     }
   }
   const total = items.reduce((a, t) => (t.spent ? { tok: a.tok + t.spent.input + t.spent.output, cached: a.cached + (t.spent.cached ?? 0), usd: a.usd + t.spent.cost_usd } : a), { tok: 0, cached: 0, usd: 0 });
-  const first = items.length ? span.get(items[0].id)!.from : plan.created;
-  const last = Math.max(0, ...[...span.values()].map((s) => s.to ?? 0), plan.ended?.at ?? 0);
   const agents = d ? new Set([d.moderator, ...d.debaters].filter(Boolean)).size : new Set(items.map((t) => t.done_by ?? t.worker).filter((w) => w && w !== "you" && w !== "auto")).size;
   const busy = new Set(items.filter((t) => t.state === "doing" && t.worker).map((t) => t.worker)).size;
   const stats = [
     agents ? tr("debate.stat.agents", { n: agents }) : "",
     running && !d ? tr("run.stat.atOnce", { n: busy, max: plan.from?.max_agents ?? 3 }) : "",
-    dur((running ? Date.now() : last || Date.now()) - first),
+    dur(runTook(plan, running)),
     total.tok ? tr("tk.tokens", { n: kTok(total.tok) }) + (total.cached > 0 ? tr("tk.cachedPart", { n: kTok(total.cached) }) : "") : "",
     total.usd >= 0.005 ? `$${total.usd.toFixed(2)}` : "",
   ].filter(Boolean).join(" · ");
@@ -1310,8 +1318,8 @@ function RunLine({ panel, plan, what, result, words }: { panel: string; plan: Pl
   const name = d ? tr("debate.cardTitle", { topic: d.topic }) : plan.name;
   const stuck = stuckStep(plan) ?? plan.items.find((t) => t.state === "waiting");
   const failed = (plan.ended && !plan.ended.ok) || (!d && plan.items.some((t) => t.state === "failed" && !t.ignored));
-  const end = plan.ended?.at ?? Math.max(0, ...plan.items.flatMap((t) => (t.log ?? []).map((e) => e.at)));
-  const took = what === "end" && end > plan.created ? dur(end - plan.created) : "";
+  const ms = what === "end" ? runTook(plan, false) : 0;
+  const took = ms > 0 ? dur(ms) : "";
   const why = (s?: string) => (s ?? "").replace(/^⚙\s*/, "");
   const text =
     what === "start"
