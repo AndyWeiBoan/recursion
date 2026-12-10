@@ -14,11 +14,12 @@ export interface ThreadsUI {
   msg: string | null;
   /** Which kind of 產出 the list shows. */
   filter: ArtifactFilter;
-  /** The run (and its task) 執行 shows, asked for from the chat's line about it; `at` tells asks apart. */
-  run?: { plan: string; task?: string; at: number };
+  /** The run (and its task) to show, asked for from the chat's line about it: a debate in 辯論, a
+   *  workflow's run under its workflow in 任務; `at` tells asks apart. */
+  run?: { plan: string; task?: string; workflow?: string; at: number };
 }
 
-export type ArtifactFilter = "all" | "thread" | "doc" | "run" | "todo" | "poll" | "image" | "recap";
+export type ArtifactFilter = "all" | "thread" | "doc" | "debate" | "todo" | "poll" | "image" | "recap";
 
 const CLOSED: ThreadsUI = { open: false, view: { kind: "list" }, query: "", msg: null, filter: "all" };
 let state: Record<string, ThreadsUI> = {};
@@ -60,9 +61,10 @@ export function unzoom() {
   notify();
 }
 
-/** Materials › 執行, at this run (its task open). */
-export function openRun(panel: string, plan: string, task?: string) {
-  openThreads(panel, { filter: "run", view: { kind: "list" }, msg: null, query: "", run: { plan, task, at: Date.now() } });
+/** A run, its task open: a debate in Materials › 辯論; a workflow's run under its workflow in
+ *  Materials › 任務 (`workflow` says which). */
+export function openRun(panel: string, plan: string, task?: string, workflow?: string) {
+  openThreads(panel, { filter: workflow ? "todo" : "debate", view: { kind: "list" }, msg: null, query: "", run: { plan, task, workflow, at: Date.now() } });
 }
 
 export function closeThreads(panel: string) {

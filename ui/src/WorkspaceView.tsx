@@ -1,5 +1,6 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksPage";
+import { leftUndone } from "./Todos";
 import { runWorkflow, startDebate } from "./Workflows";
 import { useWorkflows } from "./workflowStore";
 import { ChatSettingsForm } from "./ScopeSettings";
@@ -492,12 +493,15 @@ function MaterialsButton({ panel, ws }: { panel: string; ws: Workspace }) {
   // As the 產出 list counts them: no pages the agents opened, and the pictures the human attached.
   const pictures = ws.messages.reduce((n, m) => n + (m.from === "you" ? (m.files ?? []).filter(isImagePath).length : 0), 0);
   const outputs = pictures + listed.length;
-  // Runs waiting for the human: said on the button, and a click goes to them.
-  const needing = (ws.todo_lists ?? []).filter((l) => l.from && needsYou(l)).length;
+  // Runs waiting for the human (debates and workflows' runs): said on the button, and a click goes
+  // to them (辯論 when a debate waits, else 任務).
+  const waiting = (ws.todo_lists ?? []).filter((l) => l.from && needsYou(l));
+  const needing = waiting.length;
+  const where = waiting.some((l) => l.from?.debate) ? ("debate" as const) : ("todo" as const);
   return (
     <button
       className={`chat-btn chat-mat${ui.open ? " on" : ""}`}
-      onClick={() => (ui.open ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "", ...(needing ? { filter: "run" as const } : {}) }))}
+      onClick={() => (ui.open ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "", ...(needing ? { filter: where } : {}) }))}
       title={tr("outputs.buttonHint")}
     >
       <Icon name="outputs" size={13} /> {tr("outputs.title")}
@@ -1098,11 +1102,11 @@ function runThreads(messages: Msg[] | undefined, plan: string) {
 /** A workflow run (a debate is one), in Materials › 執行: its steps, who is on them, how long and
  *  how much; pause, stop, again; each step a click away from its result and what was said on it;
  *  a task waiting for the human answered right there. `focus`: asked for from the chat's line. */
-export function RunCard({ panel, plan, byId, aliases, result, focus }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string>; result?: Msg[]; focus?: { task?: string; at: number } }) {
+export function RunCard({ panel, plan, byId, aliases, result, focus, defaultFolded }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string>; result?: Msg[]; focus?: { task?: string; at: number }; defaultFolded?: boolean }) {
   const [open, setOpen] = useState<string | null>(focus?.task ?? null);
   const [all, setAll] = useState(false);
   // Folded to its head (title, bar, totals) by a click on it; remembered per run on this device.
-  const [folded, setFolded] = useState(() => foldedDebates().has(plan.id));
+  const [folded, setFolded] = useState(() => foldedDebates().has(plan.id) || !!defaultFolded);
   const fold = () => {
     const f = foldedDebates();
     if (folded) f.delete(plan.id);
@@ -1124,7 +1128,9 @@ export function RunCard({ panel, plan, byId, aliases, result, focus }: { panel: 
   const wfs = useWorkflows(panel);
   const d = plan.from?.debate;
   const items = plan.items;
-  const done = items.filter((t) => t.state === "done" || t.state === "failed").length;
+  // Through: done or failed. What a run left undone when it was stopped is marked done (skipped)
+  // but was never done: it doesn't count, and shows dim.
+  const done = items.filter((t) => (t.state === "done" && !leftUndone(plan, t)) || t.state === "failed").length;
   const running = !!plan.auto;
   const paused = !!plan.auto?.paused;
   const failed = items.some((t) => t.state === "failed" && !t.ignored);
@@ -1232,7 +1238,7 @@ export function RunCard({ panel, plan, byId, aliases, result, focus }: { panel: 
           const words = said.filter((m) => m.kind === "text").length;
           const isOpen = open === t.id;
           return (
-            <div key={t.id} className={`debate-step st-${t.state}${t.skipped ? " skipped" : ""}${isOpen ? " open" : ""}`}>
+            <div key={t.id} className={`debate-step st-${t.state}${t.skipped ? " skipped" : ""}${leftUndone(plan, t) ? " undone" : ""}${isOpen ? " open" : ""}`}>
               <button className="debate-line" disabled={!text && !said.length} onClick={() => setOpen(isOpen ? null : t.id)} aria-expanded={isOpen}>
                 <span className="debate-mark">{mark(t)}</span>
                 <span className="debate-who">{who(t)}</span>
@@ -1311,6 +1317,9 @@ export function RunCard({ panel, plan, byId, aliases, result, focus }: { panel: 
   );
 }
 
+/** The workflow a run is of (none for a debate: those have a place of their own). */
+const wfOf = (plan: Plan) => (plan.from?.debate ? undefined : plan.from?.workflow);
+
 /** A run's line in the chat: it started, it waits for the human, or it ended; 打開 shows it in
  *  Materials › 執行. The card itself lives there, out of the conversation. */
 function RunLine({ panel, plan, what, result, words }: { panel: string; plan: Plan; what: "start" | "need" | "end"; result?: Msg[]; words: number }) {
@@ -1347,7 +1356,7 @@ function RunLine({ panel, plan, what, result, words }: { panel: string; plan: Pl
           <Icon name="doc" size={12} /> {r.title}
         </button>
       ))}
-      <button className="run-line-open" onClick={() => openRun(panel, plan.id, what === "need" ? stuck?.id : undefined)}>
+      <button className="run-line-open" onClick={() => openRun(panel, plan.id, what === "need" ? stuck?.id : undefined, wfOf(plan))}>
         {tr("run.line.open")}
       </button>
     </div>
@@ -1586,7 +1595,7 @@ const Transcript = memo(function Transcript({
       return (
         <div key={m.id} className="run-ask">
           <MessageView panel={panel} m={m} who={byId.get(m.from)} byId={byId} first aliases={aliases} threads={threadCounts.get(m.id) ?? 0} />
-          <button className="run-ask-from" onClick={() => openRun(panel, p.id, m.run!.task)} title={tr("run.line.open")}>
+          <button className="run-ask-from" onClick={() => openRun(panel, p.id, m.run!.task, wfOf(p))} title={tr("run.line.open")}>
             <Icon name="workflow" size={11} /> {p.name}{task ? ` › ${task.text}` : ""}
           </button>
         </div>

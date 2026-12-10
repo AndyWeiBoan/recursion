@@ -31,7 +31,13 @@ export function showTodoList(panel: string, id: string) {
 /** Steps the human wrote, not running by themselves: ticked off by hand like a todo list's. */
 const handTicked = (l: Plan) => !l.from && !(l.auto && !l.auto.paused);
 
-export const progress = (l: Plan) => ({ done: l.items.filter((x) => x.state === "done").length, total: l.items.length });
+/** A task a run left undone when it ended short (stopped, or failed at an earlier step): marked
+ *  done, skipped, but never done. */
+/** A run asked for from the chat: which, its task, and its workflow. */
+export type RunFocus = { plan: string; task?: string; workflow?: string; at: number };
+
+export const leftUndone = (l: Plan, t: Task) => t.state === "done" && !!t.skipped && !!l.ended && !l.ended.ok;
+export const progress = (l: Plan) => ({ done: l.items.filter((x) => x.state === "done" && !leftUndone(l, x)).length, total: l.items.length });
 
 export function Bar({ done, total }: { done: number; total: number }) {
   return (
@@ -827,9 +833,15 @@ export function TaskGraph({ panel, list, members }: { panel: string; list: Plan;
 }
 
 /** The Tasks tab: every plan, or the one that's open. */
-export function TodoPane({ panel, query = "" }: { panel: string; query?: string }) {
+export function TodoPane({ panel, query = "", run }: { panel: string; query?: string; run?: RunFocus }) {
   const ws = useWorkspace(panel);
   const [open, setOpen] = useState<string | null>(openList.get(panel) ?? null);
+  // Asked for a workflow's run (from the chat's line about it): back to the list, where it is.
+  useEffect(() => {
+    if (!run) return;
+    openList.delete(panel);
+    setOpen(null);
+  }, [run?.at]);
   useEffect(() => {
     const f = () => setOpen(openList.get(panel) ?? null);
     openSubs.add(f);
@@ -843,5 +855,5 @@ export function TodoPane({ panel, query = "" }: { panel: string; query?: string 
   if (!ws) return null;
   const lists = ws.todo_lists ?? [];
   const list = open ? lists.find((l) => l.id === open) : undefined;
-  return list ? <PlanView key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <ChatTasks panel={panel} query={query} />;
+  return list ? <PlanView key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <ChatTasks panel={panel} query={query} run={run} />;
 }

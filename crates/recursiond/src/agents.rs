@@ -2217,14 +2217,7 @@ impl Hub {
                         }
                         // Picked from the composer's menu: what to make of it, said plainly.
                         for a in &x.asks {
-                            files.push_str(match a.as_str() {
-                                "doc" => "\n(the human asks for this as a document: write it with the `doc_write` tool, then keep your chat reply short)",
-                                "todo" => "\n(the human asks for this as a todo list: unless another agent has already laid it out (check the plans first), add its tasks in order with `task_add`, kind \"todo\" (each step one task: they're done one at a time; give each a goal, and how and references where useful), then take them in turn with `task_claim` and finish each with `task_done`)",
-                                "workflow" => "\n(the human asks for this as a workflow: unless another agent has already laid it out (check the plans first), lay it out in steps with `task_add`, kind \"workflow\" (tasks that can run alongside in one step; mark the ones nobody needs to wait for dont_wait; give each a goal, and how and references where useful), then take tasks with `task_claim` and finish them with `task_done`)",
-                                "nvim" => "\n(the human asks to be shown this in Neovim: open the files at their lines with the `file_open` tool, editor \"nvim\", then say in a line what you opened; never run an editor in your own shell)",
-                                "vscode" => "\n(the human asks to be shown this in VS Code: open the files at their lines with the `file_open` tool, editor \"vscode\", then say in a line what you opened)",
-                                _ => "",
-                            });
+                            files.push_str(ask_brief(a));
                         }
                         // A Skill picked for it: only to the agents that have it.
                         for c in x.sel.iter().chain(&x.sels) {
@@ -3154,6 +3147,18 @@ fn spawn_trigger(hub: Arc<Hub>, panel: String, member: String, cwd: String) {
     tokio::spawn(async move { hub.trigger(&panel, &member, &cwd).await });
 }
 
+/// What a pick from the composer's menu asks of the agents, said plainly after the message.
+fn ask_brief(a: &str) -> &'static str {
+    match a {
+        "doc" => "\n(the human asks for this as a document: write it with the `doc_write` tool, then keep your chat reply short)",
+        "todo" => "\n(the human asks for this as a todo list: unless another agent has already laid it out (check the plans first), add its tasks in order with `task_add`, kind \"todo\" (each step one task: they're done one at a time; give each a goal, and how and references where useful), then take them in turn with `task_claim` and finish each with `task_done`)",
+        "workflow" => "\n(the human asks for this as a workflow to keep: design it, don't do it. Lay the work out in steps (a step's tasks run alongside; give each a goal, and how, checks and references where useful) and save it with the `workflow_write` tool, which makes a draft in this chat's Tasks › Workflow. Don't carry out any of it: no `task_add`, `task_claim`, or doing a step's work yourself. Then say in a few lines what you made; the human reads it, edits it if needed, publishes it and runs it with ▶)",
+        "nvim" => "\n(the human asks to be shown this in Neovim: open the files at their lines with the `file_open` tool, editor \"nvim\", then say in a line what you opened; never run an editor in your own shell)",
+        "vscode" => "\n(the human asks to be shown this in VS Code: open the files at their lines with the `file_open` tool, editor \"vscode\", then say in a line what you opened)",
+        _ => "",
+    }
+}
+
 #[cfg(test)]
 mod reply_marker_tests {
     use super::parse_reply_marker;
@@ -3493,5 +3498,21 @@ mod subagent_fold {
         let mut r = ClaudeReader::new(hub.clone(), panel.clone(), "c".into(), 2, "/tmp".into());
         turn(&mut r, 4.0);
         assert!((cost() - 4.0).abs() < 1e-9, "charged {} not 4.0", cost());
+    }
+}
+
+#[cfg(test)]
+mod ask_brief_tests {
+    use super::ask_brief;
+
+    #[test]
+    fn as_a_workflow_designs_a_draft_and_does_none_of_it() {
+        let b = ask_brief("workflow");
+        assert!(b.contains("`workflow_write`"), "it is saved as a workflow draft");
+        assert!(b.contains("Don't carry out any of it"), "nothing of it is done now");
+        assert!(!b.contains("then take tasks"), "no taking tasks to do them");
+        // A todo list is still laid out and done at once.
+        assert!(ask_brief("todo").contains("task_claim"));
+        assert_eq!(ask_brief("nope"), "");
     }
 }

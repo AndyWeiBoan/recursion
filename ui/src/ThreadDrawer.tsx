@@ -136,8 +136,9 @@ const KINDS: { id: ArtifactFilter; label: string }[] = [
   { id: "all", get label() { return tr("outputs.all"); } },
   { id: "thread", get label() { return tr("outputs.threads"); } },
   { id: "doc", get label() { return tr("outputs.docs"); } },
-  // Diagrams are among the Docs; a chat's workflow runs (debates among them) have this place.
-  { id: "run", get label() { return tr("outputs.runs"); } },
+  // Diagrams are among the Docs. A chat's debates have this place; its workflows' runs are under
+  // their workflows, in 任務.
+  { id: "debate", get label() { return tr("outputs.debates"); } },
   // The chat's todo list took the place of pages the agents opened (nearly always empty).
   { id: "todo", get label() { return tr("todo.title"); } },
   { id: "poll", get label() { return tr("outputs.polls"); } },
@@ -236,12 +237,14 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
   // In the Docs tab, whether this kind is shown (its chip, or all of them).
   const inDocs = (k: string) => filter === "doc" && (k === "image" ? docsOf !== "file" : (k === "doc" || k === "diagram" || k === "file") && docsOf !== "image");
   const docs = artifacts.filter((a) => a.kind === "doc" || a.kind === "diagram");
-  // Its runs: those going first (the ones waiting for the human before them), then the newest.
-  const runs = useMemo(() => {
+  // Its debates: those going first (the ones waiting for the human before them), then the newest.
+  const debates = useMemo(() => {
     const rank = (l: Plan) => (needsYou(l) ? 0 : l.auto ? 1 : 2);
-    return (ws.todo_lists ?? []).filter((l) => l.from).sort((a, b) => rank(a) - rank(b) || b.created - a.created);
+    return (ws.todo_lists ?? []).filter((l) => l.from?.debate).sort((a, b) => rank(a) - rank(b) || b.created - a.created);
   }, [ws.todo_lists]);
-  const needing = runs.filter(needsYou).length;
+  const needing = debates.filter(needsYou).length;
+  // Its workflows' runs waiting for the human: said on 任務, where they are.
+  const runsNeeding = (ws.todo_lists ?? []).filter((l) => l.from && !l.from.debate && needsYou(l)).length;
   const aliases = useMemo(() => Object.fromEntries([...byId.values()].map((m) => [m.alias.toLowerCase(), colorFor(m.id)])), [byId]);
   const files = artifacts.filter((a) => a.kind === "file");
   const nFiles = files.length + attached.length;
@@ -256,8 +259,8 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
             ? images.length
             : k === "todo"
               ? (ws.todo_lists ?? []).length
-              : k === "run"
-                ? runs.length
+              : k === "debate"
+                ? debates.length
               : k === "recap"
                 ? (ws.recaps ?? []).length
               : k === "doc"
@@ -362,7 +365,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
     all: tr("outputs.emptyAll"),
     thread: tr("outputs.emptyThreads"),
     doc: docsOf === "image" ? tr("outputs.emptyImages") : tr("outputs.emptyFiles"),
-    run: tr("run.empty"),
+    debate: tr("debate.empty"),
     todo: tr("todo.empty"),
     poll: tr("outputs.emptyPolls"),
     image: tr("outputs.emptyImages"),
@@ -379,7 +382,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
         </button>
       </header>
       {!anchor && (
-        <Tabs filter={filter} count={count} badge={(k) => (k === "run" ? needing : 0)} pick={(id) => setThreadSearch(panel, { filter: id })} disabled={pinned} />
+        <Tabs filter={filter} count={count} badge={(k) => (k === "debate" ? needing : k === "todo" ? runsNeeding : 0)} pick={(id) => setThreadSearch(panel, { filter: id })} disabled={pinned} />
       )}
       {filter === "recap" ? (
         <>
@@ -388,14 +391,14 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
           </div>
           <KnowledgePane panel={panel} ws={ws} query={ui.query} byId={byId} />
         </>
-      ) : filter === "run" ? (
-        <RunList panel={panel} runs={runs} byId={byId} aliases={aliases} focus={ui.run} />
+      ) : filter === "debate" ? (
+        <RunList panel={panel} runs={debates} byId={byId} aliases={aliases} focus={ui.run} />
       ) : filter === "todo" ? (
         <>
           <div className="td-search">
             <input autoFocus value={ui.query} onChange={(e) => setThreadSearch(panel, { query: e.target.value })} placeholder={tr("todo.search")} spellCheck={false} />
           </div>
-          <TodoPane panel={panel} query={ui.query} />
+          <TodoPane panel={panel} query={ui.query} run={ui.run?.workflow ? ui.run : undefined} />
         </>
       ) : (
       <>
@@ -535,7 +538,7 @@ export function RemoveButton({ panel, id, name }: { panel: string; id: string; n
   );
 }
 
-/** Materials › 執行: the chat's runs, each its card; asked for from the chat's line about one,
+/** Materials › 辯論: the chat's debates, each its card; asked for from the chat's line about one,
  *  scrolled to it (its task open). */
 function RunList({ panel, runs, byId, aliases, focus }: { panel: string; runs: Plan[]; byId: Map<string, Member>; aliases: Record<string, string>; focus?: ThreadsUI["run"] }) {
   useEffect(() => {
@@ -548,7 +551,7 @@ function RunList({ panel, runs, byId, aliases, focus }: { panel: string; runs: P
     }, 60);
     return () => clearTimeout(t);
   }, [focus?.at]);
-  if (!runs.length) return <div className="td-empty">{tr("run.empty")}</div>;
+  if (!runs.length) return <div className="td-empty">{tr("debate.empty")}</div>;
   return (
     <div className="td-debates">
       {runs.map((l) => (

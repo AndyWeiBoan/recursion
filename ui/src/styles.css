@@ -3213,8 +3213,11 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .debate-step.st-done .debate-mark { color: var(--ok); }
 .debate-step.st-doing .debate-mark, .debate-step.st-waiting .debate-mark { color: var(--or); }
 .debate-step.skipped { opacity: .55; }
+/* Left undone when the run ended short: never done, so not green. */
+.debate-step.undone .debate-mark { color: var(--dim); }
+.debate-step.undone { opacity: .45; }
 .debate-who { flex: none; font-weight: 600; }
-.debate-text { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.debate-text { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
 .debate-peek { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); opacity: .8; }
 .debate-num { flex: none; margin-left: 8px; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .debate-stats { margin: 6px 2px 2px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -3335,4 +3338,11 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 @container (max-width: 380px) {
   .tk-chat .tk-wf .tk-thead, .tk-chat .tk-wf .tk-tr { grid-template-columns: minmax(0, 1fr) 136px; }
   .tk-chat .tk-wf .tk-thead > :nth-child(3), .tk-chat .tk-wf .tk-tr > :nth-child(3) { display: none; }
+}
+
+/* A run's card in a narrow place (a workflow's runs in a narrow Materials): each step's time and
+ * tokens go (the open step and the card's totals still say them), so its line fits. */
+.debate-card { container-type: inline-size; }
+@container (max-width: 320px) {
+  .debate-line .debate-num + .debate-num { display: none; }
 }

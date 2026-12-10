@@ -8,7 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { createPortal } from "react-dom";
 import { onMessage, send, useWorkspace } from "./client";
 import { ask } from "./ask";
-import { endRun } from "./WorkspaceView";
+import { colorFor, endRun, needsYou, RunCard } from "./WorkspaceView";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { AutoLimits, Member, Plan, Task } from "./types";
@@ -19,7 +19,7 @@ import { copyText } from "./clipboard";
 import { fillVars, openWorkflow, stepsOf, useRoles, useWorkflows, type Role, type Spec, type Trigger, type When, type Workflow } from "./workflowStore";
 import { whoWords } from "./Workflows";
 import { RoleCard, TEMPLATES, blankRole, type RoleAt } from "./Roles";
-import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph, Who as WhoMark } from "./Todos";
+import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph, Who as WhoMark, type RunFocus } from "./Todos";
 import { labels, steps as stepsIn } from "./tasks";
 
 type Who = Member;
@@ -133,7 +133,7 @@ export function TasksPage() {
 }
 
 /** A chat's 素材 › 任務. */
-export function ChatTasks({ panel, query = "" }: { panel: string; query?: string }) {
+export function ChatTasks({ panel, query = "", run }: { panel: string; query?: string; run?: RunFocus }) {
   const ws = useWorkspace(panel);
   const all = useWorkflows(panel);
   if (!ws) return null;
@@ -143,10 +143,10 @@ export function ChatTasks({ panel, query = "" }: { panel: string; query?: string
   const at = (plan: Plan): PlanAt => ({ panel, chat: "", project: "", plan, members });
   const mine = (all ?? []).filter((w) => w.chats.includes(panel) || w.draft?.chat === panel || lists.some((l) => l.from?.workflow === w.id));
   const wfs: WfAt[] = mine.map((w) => ({ w, project: "", edit: panel, runIn: [{ id: panel, name: "", project: "" }], runs: lists.filter((l) => l.from?.workflow === w.id).map(at), members, roles }));
-  return <Tasks wfs={wfs} todos={lists.filter((l) => !l.from).map(at)} newPanel={panel} chat={panel} query={query} others={(all ?? []).filter((w) => !mine.includes(w) && w.version > 0)} />;
+  return <Tasks wfs={wfs} todos={lists.filter((l) => !l.from).map(at)} newPanel={panel} chat={panel} query={query} others={(all ?? []).filter((w) => !mine.includes(w) && w.version > 0)} runFocus={run} />;
 }
 
-function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat, others, query, roles }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; limits?: AutoLimits; projects?: string[]; chat?: string; others?: Workflow[]; query?: string; roles?: RoleAt[] }) {
+function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat, others, query, roles, runFocus }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; limits?: AutoLimits; projects?: string[]; chat?: string; others?: Workflow[]; query?: string; roles?: RoleAt[]; runFocus?: RunFocus }) {
   const [tab, setTab] = useState<"wf" | "todo" | "role">("wf");
   const [freshRole, setFreshRole] = useState<Role | null>(null);
   const [roleMenu, setRoleMenu] = useState(false);
@@ -169,6 +169,14 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
     else if (f.workflow) (setOpen(f.workflow), setEditing(!!f.edit));
   }, [f, home]);
   const close = () => (setOpen(null), setEditing(false), setFresh(null), setFreshRole(null));
+  // A workflow's run asked for from the chat: its workflow, open, the run under it.
+  useEffect(() => {
+    if (!runFocus?.workflow) return;
+    setTab("wf");
+    setFresh(null);
+    setEditing(false);
+    setOpen(runFocus.workflow);
+  }, [runFocus?.at]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -320,7 +328,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
             )}
             {shownWf.map((x) => (
               <Row key={x.w.id} id={x.w.id} open={open} setOpen={(v) => (setEditing(false), setOpen(v))} keep={editing && open === x.w.id} cols="wf" drag={{ panel: chat ?? x.edit, p: wfRef(x.w), label: x.w.name }}>
-                <WorkflowCard x={x} home={!!home} editing={editing && open === x.w.id} setEditing={(v) => (v && setOpen(x.w.id), setEditing(v))} onClose={close} />
+                <WorkflowCard x={x} home={!!home} editing={editing && open === x.w.id} setEditing={(v) => (v && setOpen(x.w.id), setEditing(v))} onClose={close} focus={runFocus?.workflow === x.w.id ? runFocus : undefined} />
               </Row>
             ))}
           </Table>
@@ -405,10 +413,12 @@ function Row({ id, open, setOpen, cols, children, drag, keep }: { id: string; op
 }
 
 /** A workflow: its row, and its card once picked. */
-function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home: boolean; editing: boolean; setEditing: (v: boolean) => void; onClose: () => void }) {
+function WorkflowCard({ x, home, editing, setEditing, onClose, focus }: { x: WfAt; home: boolean; editing: boolean; setEditing: (v: boolean) => void; onClose: () => void; focus?: RunFocus }) {
   const { w } = x;
   const [tab, setTab] = useState<"ov" | "runs" | "trg">("ov");
   const [menu, setMenu] = useState(false);
+  // A run of it asked for: its runs are on the overview.
+  useEffect(() => void (focus && setTab("ov")), [focus?.at]);
   const now = x.runs.filter((r) => r.plan.from?.version === w.version);
   const waits = waitingIn(x.runs);
   const latest = [...x.runs].sort((a, b) => b.plan.created - a.plan.created)[0];
@@ -479,9 +489,12 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
           <>
             <div className="tk-ctabs">
               <button className={tab === "ov" ? "on" : ""} onClick={() => setTab("ov")}>{tr("tk.overview")}</button>
-              <button className={tab === "runs" ? "on" : ""} onClick={() => setTab("runs")}>
-                {tr("tk.runs")} <span className="tk-n">{x.runs.length}</span>
-              </button>
+              {/* In a chat its runs (debates aside: 辯論 has them) are under its definition, each its card: no list of them apart. */}
+              {home && (
+                <button className={tab === "runs" ? "on" : ""} onClick={() => setTab("runs")}>
+                  {tr("tk.runs")} <span className="tk-n">{x.runs.length}</span>
+                </button>
+              )}
               <button className={tab === "trg" ? "on" : ""} onClick={() => setTab("trg")}>
                 {tr("tk.triggers")} {(w.triggers?.length ?? 0) > 0 && <span className="tk-n">{w.triggers!.length}</span>}
               </button>
@@ -489,7 +502,7 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
             <div className="tk-cbody">
               {tab === "ov" && (
                 <>
-                  {waits.map(({ at, t }) => (
+                  {home && waits.map(({ at, t }) => (
                     <Ask key={t.id} at={at} t={t} home={home} />
                   ))}
                   {w.draft && (
@@ -502,8 +515,9 @@ function WorkflowCard({ x, home, editing, setEditing, onClose }: { x: WfAt; home
                     </div>
                   )}
                   {w.note && <p className="tk-note">{w.note}</p>}
-                  {latest && <RunStrip r={latest} onOpen={() => setTab("runs")} />}
-                  {w.kind === "debate" ? <p className="dim tk-note">{tr("wf.kind.debate")} · {tr("debate.formHint", { n: w.rounds ?? 3 })}</p> : <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} roles={x.roles} run={latest} w={w} panel={x.edit} />}
+                  {home && latest && <RunStrip r={latest} onOpen={() => setTab("runs")} />}
+                  {w.kind === "debate" ? <p className="dim tk-note">{tr("wf.kind.debate")} · {tr("debate.formHint", { n: w.rounds ?? 3 })}</p> : <StepsView steps={w.draft?.steps ?? w.steps} members={x.members} roles={x.roles} run={home ? latest : undefined} w={w} panel={x.edit} />}
+                  {!home && <WfRuns panel={x.edit} runs={x.runs.map((r) => r.plan).filter((l) => !l.from?.debate)} focus={focus} />}
                 </>
               )}
               {tab === "runs" && <Runs x={x} home={home} />}
@@ -697,6 +711,44 @@ function StepsView({ steps, members, roles, run, children, w, panel }: { steps: 
 function specWho(t: Spec, members: Who[], roles: Role[]) {
   const base = whoWords(t, members, roles);
   return t.rel === "other" ? `${base} · ${tr("auto.rel.other")}` : t.rel === "same" ? `${base} · ${tr("auto.rel.same")}` : base;
+}
+
+/** In a chat, a workflow's runs under its definition, each its card (as a debate's): the ones going
+ *  or waiting for the human first, open; then the last few through, folded; the rest behind a line.
+ *  Asked for from the chat's line about one: scrolled to it, its task open. */
+function WfRuns({ panel, runs, focus }: { panel: string; runs: Plan[]; focus?: RunFocus }) {
+  const ws = useWorkspace(panel);
+  const [more, setMore] = useState(false);
+  const byId = new Map((ws?.members ?? []).map((m) => [m.id, m] as [string, Member]));
+  const aliases = Object.fromEntries((ws?.members ?? []).map((m) => [m.alias.toLowerCase(), colorFor(m.id)]));
+  const newest = (a: Plan, b: Plan) => b.created - a.created;
+  const live = runs.filter((l) => l.auto || needsYou(l)).sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)) || newest(a, b));
+  const through = runs.filter((l) => !live.includes(l)).sort(newest);
+  const KEEP = 3;
+  const all = more || through.slice(KEEP).some((l) => l.id === focus?.plan);
+  useEffect(() => {
+    if (!focus) return;
+    // After the card unfolds to that task.
+    const t = setTimeout(() => {
+      const card = document.getElementById(`run-${focus.plan}`);
+      const step = focus.task ? card?.querySelector(".debate-step.open") : null;
+      (step ?? card)?.scrollIntoView({ block: step ? "center" : "start", behavior: "smooth" });
+    }, 80);
+    return () => clearTimeout(t);
+  }, [focus?.at]);
+  if (!runs.length) return null;
+  const card = (l: Plan, folded: boolean) => <RunCard key={l.id} panel={panel} plan={l} byId={byId} aliases={aliases} defaultFolded={folded} focus={focus?.plan === l.id ? focus : undefined} />;
+  return (
+    <div className="td-debates tk-wfruns">
+      {live.map((l) => card(l, false))}
+      {(all ? through : through.slice(0, KEEP)).map((l) => card(l, true))}
+      {!all && through.length > KEEP && (
+        <button className="debate-more tk-earlier" onClick={() => setMore(true)}>
+          {tr("tk.earlierRuns", { n: through.length - KEEP })}
+        </button>
+      )}
+    </div>
+  );
 }
 
 /** A workflow's runs, the version on now first, each version's apart. */
