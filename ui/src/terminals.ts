@@ -35,6 +35,18 @@ onFonts(() =>
   }),
 );
 
+// A font that finished loading after a terminal measured its cells (with a fallback's wider
+// letters) left the text spaced out, a gap after each letter: measure again, with the new
+// font. A changed family is what makes xterm measure; the same family with a space appended is one.
+const remeasure = () =>
+  entries.forEach((e, id) => {
+    const fam = termFamily();
+    e.term.options.fontFamily = e.term.options.fontFamily === fam ? `${fam} ` : fam;
+    if (e.el.isConnected) fitTerminal(id);
+  });
+document.fonts?.addEventListener?.("loadingdone", remeasure);
+void document.fonts?.ready.then(remeasure);
+
 function attach(id: string, e: Entry) {
   e.attached = true;
   send({ t: "term_attach", panel: id, cols: e.term.cols, rows: e.term.rows });
