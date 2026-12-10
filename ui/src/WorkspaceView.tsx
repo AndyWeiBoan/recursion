@@ -2149,8 +2149,12 @@ function showEdit(el: HTMLElement, m: ToolMsg) {
   const path = m.summary.split(/\s/)[0];
   const at = msgs.findIndex((x) => x.id === m.id);
   const card = msgs.slice(at + 1).find((x): x is Extract<Msg, { kind: "changes" }> => x.kind === "changes" && x.from === m.from && x.changed.some((f) => f.path === path || f.path.endsWith(`/${path}`) || path.endsWith(f.path)));
-  // None: its turn is still going (nothing it said after), or its record is gone.
-  if (!panel || !card) return toast(tr(msgs.slice(at + 1).some((x) => x.from === m.from && x.kind === "text") ? "diff.gone" : "diff.notYet"));
+  // None: its turn is still going (the record is made when it ends, though it may have said things
+  // since), or the record is gone. The turn's state says which; what it said after doesn't.
+  const st = getWorkspace(panel ?? "")?.members.find((x) => x.id === m.from)?.status;
+  const busy = !!st && st !== "idle";
+  const later = msgs.slice(at + 1).some((x) => x.from === m.from && x.kind === "text");
+  if (!panel || !card) return toast(tr(busy || !later ? "diff.notYet" : "diff.gone"));
   const f = card.changed.find((f) => f.path === path || f.path.endsWith(`/${path}`) || path.endsWith(f.path));
   openDiff(panel, card.changes, f?.path);
 }
