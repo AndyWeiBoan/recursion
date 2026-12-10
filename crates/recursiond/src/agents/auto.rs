@@ -123,8 +123,8 @@ impl Hub {
         self.kick_notify.notify_one();
     }
 
-    /// Hands out the tasks of running plans: on every change, and every half minute (a member
-    /// that was busy, or out of quota, may be free now).
+    /// Hands out the tasks of running plans: on every change (a task done, an agent free again,
+    /// one added), and every half minute for what no event tells (a quota or limit window over).
     pub async fn auto_loop(self: Arc<Self>) {
         loop {
             tokio::select! {

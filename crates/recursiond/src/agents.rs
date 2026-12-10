@@ -971,9 +971,11 @@ impl Hub {
     }
 
     fn update_member(&self, panel: &str, member: &str, f: impl FnOnce(&mut Member)) {
+        let mut freed = false;
         let m = self.with_ws(panel, |ws| ws.member_mut(member).map(|m| {
             let was = m.status;
             f(m);
+            freed = was != MemberStatus::Idle && m.status == MemberStatus::Idle;
             if m.status != was {
                 m.status_at = crate::workspace::now_ms();
                 if was == MemberStatus::Idle {
@@ -988,6 +990,11 @@ impl Hub {
         if let Some(m) = m {
             self.emit(json!({ "t": "ws_member", "panel": panel, "member": m }));
             self.mark_dirty(panel);
+        }
+        // An agent free again: running plans look at once for a task to give it, not at the
+        // next half-minute sweep.
+        if freed {
+            self.kick(panel);
         }
     }
 
