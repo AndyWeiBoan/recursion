@@ -126,6 +126,15 @@ impl Hub {
     /// Hands out the tasks of running plans: on every change (a task done, an agent free again,
     /// one added), and every half minute for what no event tells (a quota or limit window over).
     pub async fn auto_loop(self: Arc<Self>) {
+        // After a restart: chats with a plan running go on without anyone opening them (reading
+        // one in kicks it, and hands out again what was being done when Recursion stopped).
+        for e in std::fs::read_dir(crate::workspace::dir()).into_iter().flatten().flatten() {
+            let path = e.path();
+            let Some(panel) = path.file_stem().and_then(|s| s.to_str()).filter(|_| path.extension().is_some_and(|x| x == "json")) else { continue };
+            if std::fs::read_to_string(&path).is_ok_and(|s| s.contains("\"auto\":{")) {
+                self.with_ws(panel, |_| ());
+            }
+        }
         loop {
             tokio::select! {
                 _ = self.kick_notify.notified() => {}
@@ -225,6 +234,10 @@ impl Hub {
             }
             if changed {
                 self.emit_todos(panel);
+            }
+            // Who is on what, on disk at once: after a crash those tasks go out again.
+            if !wakes.is_empty() {
+                self.save_now(panel);
             }
             for item in scripts {
                 self.start_script(panel, &plan, &item, &cwd);
@@ -1065,6 +1078,8 @@ impl Hub {
             Ok(())
         })?;
         self.plan_auto(panel, &plan.id, true)?;
+        // On disk at once: a run Recursion forgets when it stops within the save's wait is lost.
+        self.save_now(panel);
         Ok(plan.id)
     }
 
@@ -1587,12 +1602,15 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         pool = None;
     }
     let Some(mut auto) = l.auto.clone() else { return (wakes, lines, scripts) };
+    // Said once: a reason said at the last look stays quiet, even with two tasks each waiting
+    // for its own (which, one after the other, said both again at every look).
+    let before_said = std::mem::take(&mut auto.said);
     let say = |auto: &mut Auto, lines: &mut Vec<(Option<String>, String)>, task: Option<String>, why: String| {
-        // Said once: the same reason again (every half minute) stays quiet.
-        if auto.why != why {
-            auto.why = why.clone();
-            lines.push((task, why));
+        if auto.why != why && !before_said.contains(&why) {
+            lines.push((task, why.clone()));
         }
+        auto.why = why.clone();
+        auto.said.push(why);
     };
     let done = done_count(l);
     if done > auto.done_seen {
@@ -1760,6 +1778,10 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         // Taken for it: the log says who has it (the run says Recursion handed it out).
         event(t, &m.id, "claim", None);
         busy.push(m.id.clone());
+        // One of the run's own, idle until now, is working now: it takes room like one added.
+        if let Some(p) = pool.as_deref_mut().filter(|_| m.temp_run.as_deref() == Some(l.id.as_str())) {
+            p.room = p.room.saturating_sub(1);
+        }
         auto.why.clear();
         wakes.push(Wake { member: m.id.clone(), task: task.clone(), brief });
     }
@@ -2044,6 +2066,52 @@ mod tests {
         got.sort();
         assert_eq!(got.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["r1", "r2"]);
         assert!(pool.adds.is_empty());
+    }
+
+    #[test]
+    fn a_runs_idle_agents_taking_tasks_use_up_its_room() {
+        // Limit 2, its two agents idle (between steps): they take two of the four tasks, and no
+        // more are added for the other two; three would work at once.
+        let ok = |_: &str| None;
+        let mut l = run_plan((0..4).map(|n| task(&format!("t{n}"), 1, TaskState::Todo)).collect());
+        let mut pool = Pool { room: 2, coming: vec![], ok: &ok, adds: vec![] };
+        let (wakes, _, _) = hand_out_to(&mut l, &[ours("r1", Some("sonnet")), ours("r2", Some("sonnet"))], &[], &mut vec![], &healthy, Some(&mut pool));
+        assert_eq!(wakes.len(), 2);
+        assert!(pool.adds.is_empty(), "no more are added: {:?}", pool.adds);
+        assert_eq!(pool.room, 0);
+    }
+
+    #[test]
+    fn two_tasks_waiting_for_room_are_said_once_not_at_every_look() {
+        let ok = |_: &str| None;
+        let mut l = run_plan(vec![task("a", 1, TaskState::Todo), task("b", 1, TaskState::Todo)]);
+        let mut pool = Pool { room: 0, coming: vec![], ok: &ok, adds: vec![] };
+        let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
+        assert_eq!(lines.len(), 2, "each said once: {lines:?}");
+        for _ in 0..3 {
+            let mut pool = Pool { room: 0, coming: vec![], ok: &ok, adds: vec![] };
+            let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
+            assert!(lines.is_empty(), "said again: {lines:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_runs_own_agents_take_its_tasks_and_no_more_than_its_limit() {
+        let mut items: Vec<Task> = (0..4).map(|n| task(&format!("t{n}"), 1, TaskState::Todo)).collect();
+        items[0].state = TaskState::Doing;
+        items[0].worker = Some("r1".into());
+        let mut l = run_plan(items);
+        l.from.as_mut().unwrap().max_agents = Some(2);
+        l.auto = Some(Default::default());
+        let claim = super::super::plans::run_claim_ok;
+        assert!(claim(&l, 1, "lead", None).is_err(), "the chat's own agent leaves it");
+        assert!(claim(&l, 1, "r2", Some("p")).is_ok());
+        l.items[1].state = TaskState::Doing;
+        l.items[1].worker = Some("r2".into());
+        assert!(claim(&l, 2, "r3", Some("p")).is_err(), "two are on it already");
+        assert!(claim(&l, 2, "r1", Some("p")).is_ok(), "one already on it takes another");
+        l.auto.as_mut().unwrap().paused = true;
+        assert!(claim(&l, 2, "lead", None).is_ok(), "paused: the human's to sort out");
     }
 
     #[test]

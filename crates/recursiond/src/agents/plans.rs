@@ -852,6 +852,7 @@ impl Hub {
             }
             "task_claim" => {
                 let msg = self.msg_now(panel, member);
+                let own = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).and_then(|m| m.temp_run.clone()));
                 let r = self.with_list(panel, &list, |l| {
                     let i = find_task(l, &item).ok_or_else(|| format!("No task `{item}` in that plan."))?;
                     let st = steps(&l.items);
@@ -884,6 +885,7 @@ impl Hub {
                             format!("{} can't start yet: step {} isn't through ({} still to finish). Take a task of step {} instead.", lb[i], open + 1, waiting.join(", "), open + 1)
                         });
                     }
+                    run_claim_ok(l, i, member, own.as_deref())?;
                     let t = &mut l.items[i];
                     t.state = TaskState::Doing;
                     t.worker = Some(member.to_string());
@@ -1124,6 +1126,27 @@ or if the plan is stopped at a failed task (claiming that failed task is how you
             "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "why": { "type": "string" } }, "required": ["plan", "task", "why"] }
         }
     ])
+}
+
+/// A running workflow run's tasks are Recursion's to hand out: only the run's own agents (or the
+/// one a task names) take one, and no more work on it at once than its limit.
+pub(super) fn run_claim_ok(l: &Plan, i: usize, member: &str, own: Option<&str>) -> Result<(), String> {
+    let Some(from) = &l.from else { return Ok(()) };
+    if !l.auto.as_ref().is_some_and(|a| !a.paused) {
+        return Ok(());
+    }
+    let named = matches!(&l.items[i].assign, crate::workspace::Assign::Member(m) if m == member);
+    if !named && own != Some(l.id.as_str()) {
+        return Err("This is a workflow run's task: Recursion hands its tasks to the run's own agents. Leave it.".into());
+    }
+    let max = from.max_agents.unwrap_or(crate::workspace::RUN_AGENTS) as usize;
+    let mut on: Vec<&str> = l.items.iter().filter(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting)).filter_map(|t| t.worker.as_deref()).filter(|w| *w != member).collect();
+    on.sort();
+    on.dedup();
+    if !named && on.len() >= max {
+        return Err(format!("{max} agents are already on this run's tasks, its limit: wait until one is done."));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

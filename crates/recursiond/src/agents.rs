@@ -809,8 +809,17 @@ impl Hub {
 
     fn with_ws<R>(&self, panel: &str, f: impl FnOnce(&mut Workspace) -> R) -> R {
         let mut map = self.workspaces.lock().unwrap();
+        let fresh = !map.contains_key(panel);
         let ws = map.entry(panel.to_string()).or_insert_with(|| Workspace::load(panel));
-        f(ws)
+        // Read in now (after a restart): a plan running in it goes on at once, its tasks that were
+        // being done handed out again, not at the next half-minute look.
+        let running = fresh && ws.todo_lists.iter().any(|l| l.auto.as_ref().is_some_and(|a| !a.paused));
+        let r = f(ws);
+        drop(map);
+        if running {
+            self.kick(panel);
+        }
+        r
     }
 
     pub fn set_mcp_lookup(&self, f: impl Fn(&str) -> Vec<String> + Send + Sync + 'static) {
@@ -884,6 +893,14 @@ impl Hub {
     fn mark_dirty(&self, panel: &str) {
         self.dirty.lock().unwrap().insert(panel.to_string());
         self.save_notify.notify_one();
+    }
+
+    /// This chat on disk now, not after the save's wait.
+    pub(crate) fn save_now(&self, panel: &str) {
+        self.dirty.lock().unwrap().remove(panel);
+        if let Some(ws) = self.workspaces.lock().unwrap().get(panel) {
+            ws.save(panel);
+        }
     }
 
     pub fn flush(&self) {
@@ -1401,6 +1418,8 @@ impl Hub {
                 (g.alias, g.temp_run.is_some())
             })
         });
+        // Gone on disk too: a run's agent that left must not come back after a restart.
+        self.mark_dirty(panel);
         self.emit(json!({ "t": "ws_member_removed", "panel": panel, "member": member }));
         self.rt(panel, |r| {
             r.roster_version += 1;

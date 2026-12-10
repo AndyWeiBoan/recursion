@@ -994,6 +994,9 @@ pub struct Auto {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
     pub started: u64,
+    /// Every reason said at its last look (one per task waiting): said again, they stay quiet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub said: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
