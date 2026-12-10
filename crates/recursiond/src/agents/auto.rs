@@ -1640,16 +1640,26 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         None => members.iter().filter(|m| m.temp_run.is_none()).collect(),
     };
     // Rounds of waking that got no task done: a step of many tasks woken at once is one round.
-    // Only once nobody is still on one: a run's agents join one by one, each woken as it comes,
-    // and those wakes aren't wasted while the tasks they took are being done.
+    // Only once nobody is still on one. A workflow run never stops for this: what nobody can take
+    // now waits for whoever is free next, and a task given out again and again without getting
+    // done waits for the human by itself (below) while the rest goes on.
     let working = l.items.iter().any(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting));
-    if !ready.is_empty() && auto.idle_wakes >= IDLE_WAKES && !working {
+    if pool.is_none() && !ready.is_empty() && auto.idle_wakes >= IDLE_WAKES && !working {
         auto.paused = true;
         say(&mut auto, &mut lines, None, tr!("auto.stalled", plan = l.name, n = IDLE_WAKES));
         l.auto = Some(auto);
         return (wakes, lines, scripts);
     }
     for i in ready {
+        // A run's task handed out this often that came back undone: it waits for the human.
+        if pool.is_some() && l.items[i].script.is_none() && l.items[i].attempts >= IDLE_WAKES {
+            let t = &mut l.items[i];
+            t.state = TaskState::Waiting;
+            t.wait = tr!("auto.wait.tries", n = t.attempts);
+            event(t, "auto", "waiting", None);
+            lines.push((Some(lb[i].clone()), tr!("auto.gaveUp", plan = l.name, task = format!("{}「{}」", lb[i], l.items[i].text), n = IDLE_WAKES)));
+            continue;
+        }
         // A script step: Recursion runs it (dispatch), nobody is woken.
         if l.items[i].script.is_some() {
             let t = &mut l.items[i];
@@ -2124,6 +2134,20 @@ mod tests {
         let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         assert_eq!(wakes.len(), 1, "the one that just joined gets its task");
         assert!(!l.auto.as_ref().unwrap().paused);
+    }
+
+    #[test]
+    fn a_run_never_pauses_itself_a_task_that_keeps_coming_back_waits_for_the_human() {
+        let ok = |_: &str| None;
+        let mut l = run_plan(vec![task("a", 1, TaskState::Todo), task("b", 1, TaskState::Todo)]);
+        l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES + 5;
+        l.items[0].attempts = IDLE_WAKES;
+        let m = ours("m1", Some("sonnet"));
+        let mut pool = Pool { room: 2, coming: vec![], ok: &ok, adds: vec![] };
+        let (wakes, _, _) = hand_out_to(&mut l, &[m], &[], &mut vec![], &healthy, Some(&mut pool));
+        assert!(!l.auto.as_ref().unwrap().paused, "a run isn't paused by idle wakes");
+        assert_eq!(l.items[0].state, TaskState::Waiting, "given out three times, it waits for the human");
+        assert_eq!(wakes.len(), 1, "the other task still goes out");
     }
 
     #[test]

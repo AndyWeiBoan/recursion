@@ -537,7 +537,7 @@ function ChatBar({ panel }: { panel: string }) {
             <button
               key={m.id}
               className={`chat-chip st-${shownStatus(m)}${ctxRing(m)}${pop?.member === m.id ? " on" : ""}`}
-              title={`@${m.alias} · ${modelLabel(m)}${m.context_window ? ` · context ${Math.round(((m.context_used ?? 0) / m.context_window) * 100)}%` : ""}`}
+              title={`@${m.alias} · ${modelLabel(m)}${m.context_window ? ` · context ${Math.round(((m.context_used ?? 0) / m.context_window) * 100)}%` : ""}${agentState(m) ? ` · ${agentState(m)}` : ""}`}
               onClick={(e) => setPop(pop?.member === m.id ? null : { member: m.id, el: e.currentTarget })}
             >
               <Avatar m={m} size={18} />

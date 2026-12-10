@@ -2471,5 +2471,7 @@
   "debate.stopSure": "Stop it?",
   "update.placing": "{version} is downloaded and being installed; the app restarts when it is done",
   "update.placingShort": "Installing…",
-  "debate.again": "Debate again"
+  "debate.again": "Debate again",
+  "auto.wait.tries": "Given out {n} times, never done",
+  "auto.gaveUp": "⚙ \"{plan}\" {task} was given out {n} times and never done: it waits for you, the rest goes on"
 }

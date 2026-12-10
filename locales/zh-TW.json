@@ -2453,5 +2453,7 @@
   "debate.stopSure": "確定終止？",
   "update.placing": "{version} 下載好了，正在安裝，完成後會自動重新開啟",
   "update.placingShort": "安裝中…",
-  "debate.again": "再辯一次"
+  "debate.again": "再辯一次",
+  "auto.wait.tries": "叫了 {n} 次都沒完成",
+  "auto.gaveUp": "⚙ 「{plan}」{task} 交給 agent {n} 次都沒做完，先等你決定，其他步驟繼續"
 }
