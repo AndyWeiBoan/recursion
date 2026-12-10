@@ -1125,7 +1125,17 @@ impl Hub {
             ws.members
                 .iter()
                 .filter(|m| m.status == MemberStatus::Idle && !holding.contains(&m.id.as_str()))
-                .filter(|m| m.temp_run.as_ref().is_some_and(|p| !ws.todo_lists.iter().any(|l| &l.id == p && l.auto.is_some())))
+                // Its run over, or stopped (paused, or a failed step over to the human): it goes,
+                // and the run adds new ones when it goes on. A debate's stay, its steps being theirs.
+                .filter(|m| {
+                    m.temp_run.as_ref().is_some_and(|p| match ws.todo_lists.iter().find(|l| &l.id == p) {
+                        None => true,
+                        Some(l) => match &l.auto {
+                            None => true,
+                            Some(a) => l.from.as_ref().is_none_or(|f| f.debate.is_none()) && (a.paused || super::plans::stopper(&l.items).is_some()),
+                        },
+                    })
+                })
                 .map(|m| m.id.clone())
                 .collect()
         });
@@ -1236,13 +1246,20 @@ impl Hub {
     pub async fn add_temp_agent(self: &Arc<Self>, panel: &str, plan: &str, base: &str, kind: AgentKind, model: Option<String>, roles: Vec<String>) -> Result<String, String> {
         let base: String = base.chars().filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-').collect();
         let base = if base.is_empty() { tr!("run.agentAlias") } else { base };
+        // As free as the chat's own agents are, when they all are the same (the human set them so);
+        // else it edits on its own and asks before running commands.
+        let modes: Vec<PermMode> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.temp_run.is_none() && m.kind != AgentKind::Acp).map(|m| m.mode).collect());
+        let mode = match modes.first() {
+            Some(&m) if modes.iter().all(|x| *x == m) => m,
+            _ => PermMode::Edits,
+        };
         // Agents added at once (a run's parallel steps) may pick the same free name: the one in
         // second tries the next.
         let mut last = String::new();
         for _ in 0..5 {
             let taken: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.alias.to_lowercase()).collect());
             let alias = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}{n}") }).find(|a| !taken.contains(&a.to_lowercase())).unwrap();
-            match self.add_agent_as(panel, kind, alias.clone(), model.clone(), None, PermMode::Edits, Some((plan.to_string(), roles.clone()))).await {
+            match self.add_agent_as(panel, kind, alias.clone(), model.clone(), None, mode, Some((plan.to_string(), roles.clone()))).await {
                 Ok(id) => return Ok(id),
                 Err(e) if e == tr!("agent.err.duplicate", alias = alias) => last = e,
                 Err(e) => return Err(e),
@@ -1623,7 +1640,10 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         None => members.iter().filter(|m| m.temp_run.is_none()).collect(),
     };
     // Rounds of waking that got no task done: a step of many tasks woken at once is one round.
-    if !ready.is_empty() && auto.idle_wakes >= IDLE_WAKES {
+    // Only once nobody is still on one: a run's agents join one by one, each woken as it comes,
+    // and those wakes aren't wasted while the tasks they took are being done.
+    let working = l.items.iter().any(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting));
+    if !ready.is_empty() && auto.idle_wakes >= IDLE_WAKES && !working {
         auto.paused = true;
         say(&mut auto, &mut lines, None, tr!("auto.stalled", plan = l.name, n = IDLE_WAKES));
         l.auto = Some(auto);
@@ -2094,6 +2114,16 @@ mod tests {
         assert!(checks_allowed(&cwd, "make") && !checks_allowed("/elsewhere", "make"));
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_file(allowed_path());
+    }
+
+    #[test]
+    fn wakes_while_tasks_are_still_being_done_dont_pause_the_run() {
+        // A run's agents joined one at a time, each woken for its task: three wakes, none done yet.
+        let mut l = plan(vec![task("a", 1, TaskState::Doing), task("b", 1, TaskState::Doing), task("c", 1, TaskState::Todo)]);
+        l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES;
+        let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        assert_eq!(wakes.len(), 1, "the one that just joined gets its task");
+        assert!(!l.auto.as_ref().unwrap().paused);
     }
 
     #[test]
