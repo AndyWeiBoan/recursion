@@ -1160,6 +1160,22 @@ fn chapter_span(item: &str) -> Option<(u64, u64)> {
 }
 
 impl Workspace {
+    /// Tasks being done when the daemon stopped: back to be handed out again, their worker's
+    /// process gone with it. Returns how many.
+    pub fn release_interrupted(&mut self) -> usize {
+        let mut n = 0;
+        for t in self.todo_lists.iter_mut().flat_map(|l| l.items.iter_mut()) {
+            // A script step Recursion runs itself has no worker; it is run again from its step.
+            if t.state == TaskState::Doing && t.worker.is_some() {
+                t.state = TaskState::Todo;
+                let by = t.worker.take().unwrap_or_default();
+                t.log.push(TaskEvent { at: now_ms(), by, what: "interrupted".into(), msg: Some("Recursion restarted".into()) });
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// A reference as sent by the UI, checked against this chat and titled from it; None if
     /// the chat has no such thing.
     pub fn resolve_ref(&self, r: &OutputRef) -> Option<OutputRef> {
@@ -1396,6 +1412,9 @@ impl Workspace {
                     m.status = MemberStatus::Idle;
                     m.lose_bg_tasks();
                 });
+                // So nobody is on a task either: what was being done goes back to be handed out
+                // again (as when an agent's process ends), or it would wait for a worker who isn't.
+                w.release_interrupted();
                 // From before replies were timed: its last message's time.
                 for m in w.members.iter_mut().filter(|m| m.replied_at == 0) {
                     m.replied_at = w.messages.iter().rev().find(|x| x.from == m.id && matches!(x.body, Body::Text { .. })).map_or(0, |x| x.ts);

@@ -149,7 +149,7 @@ impl Hub {
                 .iter()
                 .filter(|(_, ws)| {
                     ws.todo_lists.iter().any(|l| l.auto.is_none() && l.from.as_ref().and_then(|f| f.debate.as_ref()).is_some_and(|d| d.temp))
-                        || ws.members.iter().any(|m| m.temp_run.as_ref().is_some_and(|p| !ws.todo_lists.iter().any(|l| &l.id == p && l.auto.is_some())))
+                        || !leavers(ws).is_empty()
                 })
                 .map(|(p, _)| p.clone())
                 .collect();
@@ -1119,26 +1119,8 @@ impl Hub {
                 })
                 .collect()
         });
-        // Agents added for a run that is over (or gone), once they are done talking.
-        let runs_over: Vec<String> = self.with_ws(panel, |ws| {
-            let holding: Vec<&str> = ws.todo_lists.iter().flat_map(|l| &l.items).filter(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting)).filter_map(|t| t.worker.as_deref()).collect();
-            ws.members
-                .iter()
-                .filter(|m| m.status == MemberStatus::Idle && !holding.contains(&m.id.as_str()))
-                // Its run over, or stopped (paused, or a failed step over to the human): it goes,
-                // and the run adds new ones when it goes on. A debate's stay, its steps being theirs.
-                .filter(|m| {
-                    m.temp_run.as_ref().is_some_and(|p| match ws.todo_lists.iter().find(|l| &l.id == p) {
-                        None => true,
-                        Some(l) => match &l.auto {
-                            None => true,
-                            Some(a) => l.from.as_ref().is_none_or(|f| f.debate.is_none()) && (a.paused || super::plans::stopper(&l.items).is_some()),
-                        },
-                    })
-                })
-                .map(|m| m.id.clone())
-                .collect()
-        });
+        // Agents added for a run that is over or stopped, once they are done talking.
+        let runs_over: Vec<String> = self.with_ws(panel, |ws| leavers(ws));
         let mut going = going;
         for id in runs_over {
             if !going.contains(&id) {
@@ -1788,6 +1770,28 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
     (wakes, lines, scripts)
 }
 
+/// A run's agents that should leave now: idle, holding no task, and their run over or gone, or
+/// stopped (paused by the human, or at a failed step over to them); new ones join when it goes on.
+/// A debate's stay while it is stopped: its steps are theirs by name. The one rule for both the
+/// sweep that finds chats to look at and the look itself.
+pub(super) fn leavers(ws: &crate::workspace::Workspace) -> Vec<String> {
+    let holding: Vec<&str> = ws.todo_lists.iter().flat_map(|l| &l.items).filter(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting)).filter_map(|t| t.worker.as_deref()).collect();
+    ws.members
+        .iter()
+        .filter(|m| m.status == MemberStatus::Idle && !holding.contains(&m.id.as_str()))
+        .filter(|m| {
+            m.temp_run.as_ref().is_some_and(|p| match ws.todo_lists.iter().find(|l| &l.id == p) {
+                None => true,
+                Some(l) => match &l.auto {
+                    None => true,
+                    Some(a) => l.from.as_ref().is_none_or(|f| f.debate.is_none()) && (a.paused || super::plans::stopper(&l.items).is_some()),
+                },
+            })
+        })
+        .map(|m| m.id.clone())
+        .collect()
+}
+
 /// What a woken member is told: the task (taken for it), its card, what came of the step before.
 fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&crate::roles::Role>) -> String {
     let t = &l.items[i];
@@ -2148,6 +2152,55 @@ mod tests {
         assert!(!l.auto.as_ref().unwrap().paused, "a run isn't paused by idle wakes");
         assert_eq!(l.items[0].state, TaskState::Waiting, "given out three times, it waits for the human");
         assert_eq!(wakes.len(), 1, "the other task still goes out");
+    }
+
+    #[test]
+    fn a_runs_agents_leave_when_it_is_over_paused_or_stopped_but_a_debates_stay() {
+        let mut ws = crate::workspace::Workspace::default();
+        let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
+        ws.members.push(ours("r1", None));
+        ws.todo_lists.push(l.clone());
+        assert!(leavers(&ws).is_empty(), "running: it stays");
+        ws.todo_lists[0].auto.as_mut().unwrap().paused = true;
+        assert_eq!(leavers(&ws), ["r1"], "paused by the human: it goes");
+        ws.todo_lists[0].auto = None;
+        assert_eq!(leavers(&ws), ["r1"], "over: it goes");
+        // Stopped at a failed step.
+        l.items[0].state = TaskState::Failed;
+        ws.todo_lists[0] = l.clone();
+        assert_eq!(leavers(&ws), ["r1"]);
+        // Holding a task: it stays.
+        l.items[0].state = TaskState::Doing;
+        l.items[0].worker = Some("r1".into());
+        l.auto.as_mut().unwrap().paused = true;
+        ws.todo_lists[0] = l.clone();
+        assert!(leavers(&ws).is_empty());
+        // A debate paused: its debaters stay.
+        let mut d = run_plan(vec![task("a", 0, TaskState::Todo)]);
+        d.from.as_mut().unwrap().debate = Some(DebateRun { topic: "t".into(), debaters: vec!["r1".into()], moderator: "m".into(), rounds: 1, temp: false, picks: vec![], mod_pick: None });
+        d.auto.as_mut().unwrap().paused = true;
+        ws.todo_lists[0] = d;
+        assert!(leavers(&ws).is_empty());
+    }
+
+    #[test]
+    fn after_a_restart_tasks_that_were_being_done_go_out_again() {
+        let mut ws = crate::workspace::Workspace::default();
+        let mut a = task("a", 1, TaskState::Doing);
+        a.worker = Some("r1".into());
+        let mut b = task("b", 1, TaskState::Doing);
+        b.script = Some(Script::Vote { question: String::new(), voters: vec![], file: String::new() });
+        ws.todo_lists.push(run_plan(vec![a, b, task("c", 1, TaskState::Done)]));
+        assert_eq!(ws.release_interrupted(), 1);
+        let items = &ws.todo_lists[0].items;
+        assert_eq!((items[0].state, items[0].worker.as_deref()), (TaskState::Todo, None));
+        assert_eq!(items[0].log.last().map(|e| e.what.as_str()), Some("interrupted"));
+        assert_eq!(items[1].state, TaskState::Doing, "a script step has no worker to lose");
+        // Then handed out like any other.
+        let ok = |_: &str| None;
+        let mut pool = Pool { room: 1, coming: vec![], ok: &ok, adds: vec![] };
+        let (wakes, _, _) = hand_out_to(&mut ws.todo_lists[0], &[ours("r1", Some("sonnet"))], &[], &mut vec![], &healthy, Some(&mut pool));
+        assert_eq!(wakes.len(), 1);
     }
 
     #[test]
