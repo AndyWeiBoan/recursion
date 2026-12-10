@@ -320,9 +320,14 @@ impl Hub {
     /// A member's turn ended. If it still holds a task of a running plan, it forgot to say how
     /// it went: it is reminded once; the next time, the task waits for the human.
     pub(super) fn auto_turn_ended(self: &Arc<Self>, panel: &str, member: &str, cwd: &str) {
+        // A round already on its way to it (a check that failed sends it back) says what to do.
+        if self.rt(panel, |r| r.round_for(member)) {
+            return;
+        }
         let held = self.with_ws(panel, |ws| {
             ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).find_map(|l| {
-                let i = l.items.iter().position(|t| t.state == TaskState::Doing && t.worker.as_deref() == Some(member))?;
+                // Said done and being checked: it did say how it went; the check answers next.
+                let i = l.items.iter().position(|t| t.state == TaskState::Doing && t.worker.as_deref() == Some(member) && !being_checked(t))?;
                 let reminded = l.items[i].log.last().is_some_and(|e| e.what == "remind");
                 Some((l.id.clone(), l.name.clone(), labels(&l.items)[i].clone(), l.items[i].id.clone(), l.items[i].text.clone(), reminded))
             })
@@ -1816,6 +1821,12 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
 /// stopped (paused by the human, or at a failed step over to them); new ones join when it goes on.
 /// A debate's stay while it is stopped: its steps are theirs by name. The one rule for both the
 /// sweep that finds chats to look at and the look itself.
+/// A task its agent said is done, whose checks are to run or running (`task_done` logs `check`,
+/// `run_checks` then `checking`); the outcome logs `done`, `check_failed`, … after them.
+pub(super) fn being_checked(t: &crate::workspace::Task) -> bool {
+    t.state == TaskState::Doing && t.log.last().is_some_and(|e| e.what == "check" || e.what == "checking")
+}
+
 pub(super) fn leavers(ws: &crate::workspace::Workspace) -> Vec<String> {
     let holding: Vec<&str> = ws.todo_lists.iter().flat_map(|l| &l.items).filter(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting)).filter_map(|t| t.worker.as_deref()).collect();
     ws.members
@@ -2445,6 +2456,63 @@ mod tests {
         hub.with_ws(p, |ws| ws.todo_lists[0] = fresh(r.clone()));
         hub.checked(p, "x", "r", Some("`x` failed".into()), "/", None);
         assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.is_none() && ws.todo_lists[0].items[0].state == TaskState::Doing));
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_ends_while_its_task_is_checked_or_sent_back_is_not_reminded() {
+        use super::super::Batch;
+        let hub = Arc::new(Hub::new());
+        let p = "rm";
+        let ev = |what: &str| crate::workspace::TaskEvent { at: 1, by: "m".into(), what: what.into(), msg: None };
+        let mut t = task("a", 0, TaskState::Doing);
+        t.worker = Some("m".into());
+        hub.with_ws(p, |ws| {
+            ws.members.push(member("m"));
+            ws.todo_lists.push(plan(vec![t]));
+        });
+        let last = |hub: &Hub| hub.with_ws(p, |ws| (ws.todo_lists[0].items[0].state, ws.todo_lists[0].items[0].log.last().map(|e| e.what.clone())));
+        // It said done; the checks are to run, then running: no reminder.
+        for what in ["check", "checking"] {
+            hub.with_ws(p, |ws| ws.todo_lists[0].items[0].log = vec![ev(what)]);
+            hub.auto_turn_ended(p, "m", "/");
+            assert_eq!(last(&hub), (TaskState::Doing, Some(what.to_string())), "being checked ({what})");
+        }
+        // The check failed and sent it back: that round is on its way, no reminder on top.
+        hub.with_ws(p, |ws| ws.todo_lists[0].items[0].log = vec![ev("check_failed")]);
+        hub.rt(p, |r| r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false }));
+        hub.auto_turn_ended(p, "m", "/");
+        assert_eq!(last(&hub), (TaskState::Doing, Some("check_failed".to_string())));
+        // Nothing on its way and nothing said: reminded, as before.
+        hub.rt(p, |r| r.queue.clear());
+        hub.auto_turn_ended(p, "m", "/");
+        assert_eq!(last(&hub), (TaskState::Doing, Some("remind".to_string())));
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_leaves_is_out_of_the_chat_and_of_every_round_waiting_for_it() {
+        use super::super::Batch;
+        let hub = Arc::new(Hub::new());
+        let p = "rv";
+        hub.with_ws(p, |ws| {
+            ws.members.push(member("m"));
+            ws.members.push(member("o"));
+        });
+        hub.rt(p, |r| {
+            r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false });
+            r.queue.push(Batch { to: Some(["m".to_string(), "o".to_string()].into()), msgs: vec![], open: false });
+            r.queue.push(Batch { to: None, msgs: vec![], open: false });
+            r.pending.insert("m".into());
+            r.busy.insert("m".into());
+        });
+        hub.remove_agent(p, "m", None).await;
+        assert!(hub.with_ws(p, |ws| ws.members.iter().all(|x| x.id != "m")));
+        hub.rt(p, |r| {
+            assert!(!r.round_for("m") && !r.busy.contains("m"));
+            // Its own batch went; the shared one keeps the other; everyone's stays.
+            assert_eq!(r.queue.len(), 2);
+            assert_eq!(r.queue[0].to.as_ref().map(|t| t.len()), Some(1));
+            assert!(r.queue[1].to.is_none());
+        });
     }
 
     #[test]

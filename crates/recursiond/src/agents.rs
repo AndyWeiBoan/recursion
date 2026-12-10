@@ -194,6 +194,27 @@ struct Runtime {
 }
 
 impl Runtime {
+    /// A member left: nothing waiting is for it any more. A batch only for it goes; it is out
+    /// of every other batch's and round's lists.
+    fn forget(&mut self, member: &str) {
+        self.pending.remove(member);
+        self.held.remove(member);
+        self.busy.remove(member);
+        self.missed.remove(member);
+        for b in self.queue.iter_mut() {
+            if let Some(to) = b.to.as_mut() {
+                to.remove(member);
+            }
+        }
+        self.queue.retain(|b| b.to.as_ref().is_none_or(|t| !t.is_empty()));
+    }
+
+    /// Whether a round is on its way to this member: one waiting in the queue for it, or one
+    /// that waits for its turn to end.
+    fn round_for(&self, member: &str) -> bool {
+        self.pending.contains(member) || self.queue.iter().any(|b| b.to.as_ref().is_some_and(|t| t.contains(member)))
+    }
+
     /// Take the locks of every waiting batch whose agents are all free and that no earlier
     /// waiting batch needs one of. Returns the agents to deliver to.
     fn release(&mut self, members: &[String]) -> Vec<String> {
@@ -1409,8 +1430,11 @@ impl Hub {
     /// `cwd` is the chat's folder: if this agent was the last one answering, the round ends and
     /// any queued messages start the next one, as when an agent finishes.
     pub async fn remove_agent(self: &Arc<Self>, panel: &str, member: &str, cwd: Option<String>) {
-        self.kill(panel, member).await;
         self.todo_release_all(panel, member);
+        // Out of the chat before its process is stopped (that can take seconds): no round can
+        // start for it meanwhile, and whatever waited for it is dropped. Stopped the other way
+        // round, a round waiting for it started a fresh process during the stop, which then
+        // talked on with no place in the chat (every Recursion tool: "unknown MCP key").
         let alias = self.with_ws(panel, |ws| {
             let gone = ws.members.iter().find(|m| m.id == member).cloned();
             ws.members.retain(|m| m.id != member);
@@ -1419,15 +1443,18 @@ impl Hub {
                 (g.alias, g.temp_run.is_some())
             })
         });
+        self.rt(panel, |r| {
+            r.roster_version += 1;
+            r.forget(member);
+        });
+        self.kill(panel, member).await;
+        // One started just before it left (its delivery was under way) goes too.
+        if self.procs.lock().unwrap().contains_key(&(panel.to_string(), member.to_string())) {
+            self.kill(panel, member).await;
+        }
         // Gone on disk too: a run's agent that left must not come back after a restart.
         self.mark_dirty(panel);
         self.emit(json!({ "t": "ws_member_removed", "panel": panel, "member": member }));
-        self.rt(panel, |r| {
-            r.roster_version += 1;
-            r.pending.remove(member);
-            r.held.remove(member);
-            r.busy.remove(member);
-        });
         if let Some((a, false)) = alias {
             self.system(panel, "system", tr!("agent.left", alias = a), false);
         }

@@ -51,6 +51,9 @@ const job = (k) => ({ text: `Run the shell command \`sleep 20\`, then write the 
 send({ t: "workflow_save", panel, scope: "project", name: "e2e", note: "", max_agents: 2, sources: { any: false, chats: [] }, steps: [
   ["a", "b", "c", "d"].map(job),
   [{ text: "Review: check the run's out/ folder has a.txt b.txt c.txt d.txt; change nothing", rel: "other", assign: { agent: "haiku" } }],
+  // Its check fails the first time it runs and passes the next: the task goes back to its agent
+  // once, and no reminder comes while it is being checked.
+  [{ text: "Write the file out/f.txt containing \"f\" — then finish the task", assign: { agent: "haiku" }, outputs: ["out/f.txt"], checks: [{ kind: "cmd", cmd: "test -f .e2e-again || { touch .e2e-again; echo first time fails; exit 1; }" }] }],
 ] });
 const saved = await until((m) => m.t === "workflow_saved", 3000);
 if (!saved) { console.log("not saved:", msgs.filter((m) => m.t === "error").map((m) => m.msg)); process.exit(1); }
@@ -112,8 +115,20 @@ check(maxBusy <= 2, `at most two agents worked at once (${maxBusy})`);
 const review = done?.lists.find((l) => l.id === run).items[4];
 const doers = new Set(done?.lists.find((l) => l.id === run).items.slice(0, 4).map((t) => t.done_by));
 check(review && !doers.has(review.done_by), "the review was done by an agent that did none of the first step");
+const fin = done?.lists.find((l) => l.id === run).items[5];
+const failedOnce = (fin?.log ?? []).filter((e) => e.what === "check_failed").length;
+check(failedOnce === 1, `the last step's check failed once, the task went back and then passed (${failedOnce})`);
+const remindedWhileChecked = (done?.lists.find((l) => l.id === run).items ?? []).flatMap((t) => (t.log ?? []).filter((e, i, a) => e.what === "remind" && ["check", "checking"].includes(a[i - 1]?.what)).map(() => t.id));
+check(remindedWhileChecked.length === 0, `nobody was reminded while their task was being checked (${remindedWhileChecked.length})`);
 const gone = await (async () => { const end = Date.now() + 90000; while (Date.now() < end) { const ws_ = JSON.parse(readFileSync(join(home, "workspaces", `${panel}.json`))); if (!ws_.members.some((m) => m.temp_run)) return true; await sleep(2000); } return false; })();
 check(gone, "every agent added for the run left");
+// Nothing from an agent once it has left (it used to talk on, its every tool refused).
+const left = new Map();
+msgs.forEach((m, i) => { if (m.t === "ws_member_removed" && m.panel === panel) left.set(m.member, i); });
+const firstSeen = new Map();
+msgs.forEach((m, i) => { if (m.t === "ws_msg" && m.panel === panel && !firstSeen.has(m.msg.id)) firstSeen.set(m.msg.id, [i, m.msg.from]); });
+const after_ = [...firstSeen.values()].filter(([i, from]) => left.has(from) && i > left.get(from)).length;
+check(after_ === 0, `no agent said anything after it left (${after_})`);
 console.log("timeline (* = added for the run):");
 for (const e of timeline) console.log(`${e.at}   ${e.line}`);
 console.log(`${at()} ${failures ? `${failures} FAILED` : "all passed"} — home ${home}`);
