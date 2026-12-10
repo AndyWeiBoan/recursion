@@ -1454,7 +1454,8 @@ function Tally({ runs }: { runs: PlanAt[] | Plan[] }) {
       {n.failed > 0 && <span className="x">✕ {n.failed}</span>}
       {n.going > 0 && (
         <span className="w tk-going" title={plans.filter((l) => outcome(l) === "going").map(nowAt).join("\n")}>
-          <i aria-hidden="true" /> {tr("run.running", { n: n.going })}
+          <i aria-hidden="true" /> <span className="tk-going-word">{tr("run.running", { n: n.going })}</span>
+          <span className="tk-going-n">{n.going}</span>
         </span>
       )}
     </span>

@@ -2854,7 +2854,11 @@ body.page-hidden .recap-progress.sweep > span { animation: none; }
 .tk-chat .tk-spec > :last-child { display: inline-flex; }
 .tk-spec:hover .td-quote-btn { opacity: 1; }
 .tk-wf .tk-thead, .tk-wf .tk-tr { grid-template-columns: minmax(0, 1.5fr) 56px 110px 130px 70px 150px; }
-.tk-chat .tk-wf .tk-thead, .tk-chat .tk-wf .tk-tr { grid-template-columns: minmax(0, 1fr) 44px 80px 96px; }
+/* Its buttons (quote, run, run with changes, edit, delete) get the room they take, so none lies over the tally. */
+.tk-chat .tk-wf .tk-thead, .tk-chat .tk-wf .tk-tr { grid-template-columns: minmax(0, 1fr) 44px 88px 168px; }
+/* Narrow: what is running shows as its dot and count (its words are in the tooltip). */
+.tk-chat .tk-tally { gap: 6px; }
+.tk-chat .tk-going .tk-going-word { display: none; }
 /* The workflow dialog over a chat: as roomy as the recap's. */
 /* The workflow dialog: as wide as two columns need, as tall as its steps (to a point). */
 .wf-ed { width: min(1060px, 100%); height: auto; max-height: min(820px, calc(100vh - 48px)); }
@@ -3319,3 +3323,16 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .wf-tweak .wf-num { width: 80px; }
 .wf-vars .wf-tweak-save { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .wf-tweak-save .dim { flex-basis: 100%; padding-left: 22px; font-size: 12px; }
+.tk-going-n { display: none; }
+.tk-chat .tk-going .tk-going-n { display: inline; }
+/* The workflow list in a narrow Materials: the name keeps room; first the version and the quote
+ * button go, then the tally (the card, once opened, says it all). */
+.tk-chat .tk-wf { container-type: inline-size; }
+@container (max-width: 480px) {
+  .tk-chat .tk-wf .tk-thead, .tk-chat .tk-wf .tk-tr { grid-template-columns: minmax(0, 1fr) 88px 136px; }
+  .tk-chat .tk-wf .tk-thead > :nth-child(2), .tk-chat .tk-wf .tk-tr > :nth-child(2), .tk-chat .tk-wf .tk-acts .td-quote-btn { display: none; }
+}
+@container (max-width: 380px) {
+  .tk-chat .tk-wf .tk-thead, .tk-chat .tk-wf .tk-tr { grid-template-columns: minmax(0, 1fr) 136px; }
+  .tk-chat .tk-wf .tk-thead > :nth-child(3), .tk-chat .tk-wf .tk-tr > :nth-child(3) { display: none; }
+}
