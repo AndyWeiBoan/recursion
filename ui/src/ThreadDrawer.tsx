@@ -331,9 +331,11 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
   const pinned = activePreview !== null && shown.some((item) =>
     "a" in item ? item.a.id === activePreview : "path" in item && `img:${item.msg}/${item.path}` === activePreview,
   );
+  // A document open in the list: the tabs, the search, the chips still work, and close it first.
+  const unpin = () => pinned && setActivePreview(panel, null);
   // 選取: in the search box, or in Docs at the end of its kind chips (after 圖片).
   const pickStart = !picking && shown.length > 0 && (
-    <button className="td-pick-start" disabled={pinned} onClick={() => setPicking(true)} title={tr("outputs.pickHint")}>
+    <button className="td-pick-start" onClick={() => (unpin(), setPicking(true))} title={tr("outputs.pickHint")}>
       {tr("outputs.pick")}
     </button>
   );
@@ -388,7 +390,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
         </button>
       </header>
       {!anchor && (
-        <Tabs filter={filter} count={count} badge={(k) => (k === "debate" ? needing : k === "todo" ? runsNeeding : 0)} pick={(id) => setThreadSearch(panel, { filter: id })} disabled={pinned} />
+        <Tabs filter={filter} count={count} badge={(k) => (k === "debate" ? needing : k === "todo" ? runsNeeding : 0)} pick={(id) => (unpin(), setThreadSearch(panel, { filter: id }))} />
       )}
       {filter === "recap" ? (
         <>
@@ -419,9 +421,8 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
         )}
         <input
           autoFocus
-          disabled={pinned}
           value={ui.query}
-          onChange={(e) => setThreadSearch(panel, { query: e.target.value })}
+          onChange={(e) => (unpin(), setThreadSearch(panel, { query: e.target.value }))}
           placeholder={anchor ? tr("outputs.searchThese") : tr("outputs.search")}
           spellCheck={false}
         />
@@ -446,7 +447,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
               ["image", tr("outputs.images"), images.length],
             ] as [DocsOf, string, number][]
           ).map(([id, label, n]) => (
-            <button key={id} type="button" role="radio" aria-checked={docsOf === id} className={docsOf === id ? "on" : ""} disabled={pinned} onClick={() => setDocsOf(id)}>
+            <button key={id} type="button" role="radio" aria-checked={docsOf === id} className={docsOf === id ? "on" : ""} onClick={() => (unpin(), setDocsOf(id))}>
               {label}
               <span className="dim">{n}</span>
             </button>
@@ -565,7 +566,7 @@ function RunList({ panel, runs, byId, aliases, focus }: { panel: string; runs: P
 }
 
 /** The kind tabs. Those that don't fit the drawer's width go in a ⋯ menu at the end. */
-function Tabs({ filter, count, badge, pick, disabled }: { filter: ArtifactFilter; count: (k: ArtifactFilter) => number; badge?: (k: ArtifactFilter) => number; pick: (k: ArtifactFilter) => void; disabled: boolean }) {
+function Tabs({ filter, count, badge, pick }: { filter: ArtifactFilter; count: (k: ArtifactFilter) => number; badge?: (k: ArtifactFilter) => number; pick: (k: ArtifactFilter) => void }) {
   const row = useRef<HTMLDivElement>(null);
   const [hidden, setHidden] = useState<ArtifactFilter[]>([]);
   const [open, setOpen] = useState(false);
@@ -602,17 +603,17 @@ function Tabs({ filter, count, badge, pick, disabled }: { filter: ArtifactFilter
     <div className="td-tabs-wrap">
       <div className="td-tabs" role="tablist" ref={row}>
         {KINDS.map((k) => (
-          <button key={k.id} data-tab={k.id} role="tab" aria-selected={filter === k.id} className={filter === k.id ? "on" : ""} style={hidden.includes(k.id) ? { visibility: "hidden" } : undefined} tabIndex={hidden.includes(k.id) ? -1 : 0} disabled={disabled} onClick={() => pick(k.id)}>
+          <button key={k.id} data-tab={k.id} role="tab" aria-selected={filter === k.id} className={filter === k.id ? "on" : ""} style={hidden.includes(k.id) ? { visibility: "hidden" } : undefined} tabIndex={hidden.includes(k.id) ? -1 : 0} onClick={() => pick(k.id)}>
             {label(k)}
           </button>
         ))}
       </div>
       {hidden.length > 0 && (
         <div className="td-more" onPointerDown={(e) => e.stopPropagation()}>
-          <button className={picked ? "on" : ""} disabled={disabled} onClick={() => setOpen((o) => !o)} title={tr("outputs.moreTabs")} aria-label={tr("outputs.moreTabs")} aria-expanded={open && !disabled}>
+          <button className={picked ? "on" : ""} onClick={() => setOpen((o) => !o)} title={tr("outputs.moreTabs")} aria-label={tr("outputs.moreTabs")} aria-expanded={open}>
             {picked ? picked.label : <Icon name="more" size={14} />} <Icon name="dropdown" size={12} />
           </button>
-          {open && !disabled && (
+          {open && (
             <div className="td-more-menu" role="menu">
               {KINDS.filter((k) => hidden.includes(k.id)).map((k) => (
                 <button key={k.id} role="menuitem" className={filter === k.id ? "on" : ""} onClick={() => (pick(k.id), setOpen(false))}>
