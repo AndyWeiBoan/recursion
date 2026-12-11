@@ -2464,6 +2464,7 @@
   "debate.runHint": "{n} rounds per debater; their speeches show folded in the chat. The result and the vote show in full; the whole record goes to Materials.",
   "debate.start": "Start debate",
   "ask.debateHint": "What you typed is the topic, the @named debate; then they vote",
+  "ask.debateCmd": "/debate",
   "debate.modAlias": "moderator",
   "debate.modTemp": "A temporary moderator (the summary model; leaves after)",
   "debate.stat.agents": "{n} agents",

@@ -362,7 +362,10 @@ export function FloatMenu({ anchor, onClose, children, className }: { anchor: HT
       className={`menu float-menu${className ? ` ${className}` : ""}`}
       style={{ top: r.bottom + 4, right: window.innerWidth - r.right }}
       ref={(el) => {
-        if (el && r.bottom + 4 + el.offsetHeight > window.innerHeight - 8) el.style.top = `${Math.max(8, r.top - 4 - el.offsetHeight)}px`;
+        if (!el) return;
+        if (r.bottom + 4 + el.offsetHeight > window.innerHeight - 8) el.style.top = `${Math.max(8, r.top - 4 - el.offsetHeight)}px`;
+        // Wider than the room left of its button: keep it inside the window.
+        if (el.getBoundingClientRect().left < 8) (el.style.right = "auto"), (el.style.left = "8px");
       }}
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}

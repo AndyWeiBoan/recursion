@@ -2446,6 +2446,7 @@
   "debate.runHint": "每位辯手 {n} 回合，發言在聊天裡收起來顯示；結果和投票會直接顯示，完整紀錄放在素材。",
   "debate.start": "開始辯論",
   "ask.debateHint": "輸入框的文字當題目、@ 到的人當辯手，輪流發言後投票",
+  "ask.debateCmd": "/辯論",
   "debate.modAlias": "主持人",
   "debate.modTemp": "臨時主持人（摘要模型，結束後離開）",
   "debate.stat.agents": "{n} 位 agent 參加",

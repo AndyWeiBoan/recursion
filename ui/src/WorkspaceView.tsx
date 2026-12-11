@@ -2829,7 +2829,7 @@ function Composer({
                 <b>{tr("wf.kind.debate")}</b>
                 <span className="dim">{tr("ask.debateHint")}</span>
               </span>
-              <code>/辯論</code>
+              <code>{tr("ask.debateCmd")}</code>
             </button>
           </FloatMenu>
         )}
