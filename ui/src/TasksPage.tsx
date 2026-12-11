@@ -5,6 +5,7 @@
 // says so on the tab and leads its card. Writing a workflow's steps is Home's: a chat's card sends
 // you there.
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useKept } from "./kept";
 import { createPortal } from "react-dom";
 import { onMessage, send, useWorkspace } from "./client";
 import { ask } from "./ask";
@@ -147,7 +148,8 @@ export function ChatTasks({ panel, query = "", run }: { panel: string; query?: s
 }
 
 function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat, others, query, roles, runFocus }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; limits?: AutoLimits; projects?: string[]; chat?: string; others?: Workflow[]; query?: string; roles?: RoleAt[]; runFocus?: RunFocus }) {
-  const [tab, setTab] = useState<"wf" | "todo" | "role">("wf");
+  // Its sub-tab and open/done, as left: coming back from another tab of Materials keeps them.
+  const [tab, setTab] = useKept<"wf" | "todo" | "role">(`tasks.tab.${chat ?? "home"}`, "wf");
   const [freshRole, setFreshRole] = useState<Role | null>(null);
   const [roleMenu, setRoleMenu] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -155,7 +157,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
   const [fresh, setFresh] = useState<Focus["seed"] | "blank" | null>(null);
   const [q, setQ] = useState("");
   const [proj, setProj] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useKept(`tasks.done.${chat ?? "home"}`, false);
   // Asked for a new todo list from ＋: its name box, focused (on the todo lists' tab).
   const [naming, setNaming] = useState(0);
   const f = useFocus();

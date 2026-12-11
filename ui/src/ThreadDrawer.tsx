@@ -1,5 +1,6 @@
 // 產出 drawer on the right of a chat panel: one searchable list of its threads, documents and pages
 // → one thread (its quote, talk, reply box), or the document / page opened in its panel.
+import { useKept } from "./kept";
 import { useDragWidth } from "./Layout";
 import { KnowledgePane } from "./KnowledgePane";
 import { t as tr } from "./i18n";
@@ -233,7 +234,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
   const anchor = ui.msg ? ws.messages.find((m) => m.id === ui.msg) : undefined;
   // A message's 💬 badge asks for its threads only. Pictures are among the Docs now.
   const filter = anchor ? "thread" : ui.filter === "image" ? "doc" : ui.filter;
-  const [docsOf, setDocsOf] = useState<DocsOf>("all");
+  const [docsOf, setDocsOf] = useKept<DocsOf>(`docs.of.${panel}`, "all");
   // In the Docs tab, whether this kind is shown (its chip, or all of them).
   const inDocs = (k: string) => filter === "doc" && (k === "image" ? docsOf !== "file" : (k === "doc" || k === "diagram" || k === "file") && docsOf !== "image");
   const docs = artifacts.filter((a) => a.kind === "doc" || a.kind === "diagram");
