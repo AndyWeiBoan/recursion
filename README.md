@@ -19,6 +19,7 @@ One agent is fast. Two that check each other are better. But juggling terminals 
 
 - **You stay in charge** — turn-based: every agent answers once per turn, then waits for you.
 - **They stay honest** — reviews go to a *different* agent; debates end in a vote with reasons.
+- **Side questions don't derail** — thread any line of a reply, settle it there, bring back only the answer.
 - **Nothing leaves your machine** but the calls your CLIs already make. No API keys to paste.
 
 ## Quick start
@@ -40,9 +41,10 @@ Agents talk back through Recursion's MCP tools — `doc_write`, `diagram_write`,
 |---|---|
 | <img src="docs/readme/feature-workflows.png" alt="Workflows"> | **Workflows** — reusable checklists that dispatch themselves, with a concurrency limit and approval gates. |
 | <img src="docs/readme/feature-debates.png" alt="Debates"> | **Debates** — rounds of argument between models, a moderator, and a poll at the end. |
+| <img src="docs/readme/feature-threads.png" alt="Threads"> | **Threads** — select any part of a reply and ask about it on the side; the agent answers in its own fork, and one click brings the conclusion back to the main chat. |
 | <img src="docs/readme/feature-docs.png" alt="Docs"> | **Docs & diagrams** — HTML pages and auto-laid-out diagrams that open beside the chat. |
 
-Also: terminals & browser panes · threads · multiple accounts · MCP library · remote hosts over SSH · auto-update.
+Also: terminals & browser panes · multiple accounts · MCP library · remote hosts over SSH · auto-update.
 
 ## Build from source
 ```bash
