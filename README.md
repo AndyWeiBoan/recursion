@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.png">
-    <img alt="Recursion" src="docs/readme/hero-light.png" width="100%">
-  </picture>
+  <img alt="Recursion" src="docs/readme/hero-light.png" width="100%">
 </p>
 
 <h3 align="center">Stop copy-pasting between agents.</h3>
@@ -37,12 +34,32 @@ One agent is fast. Two that check each other are better. But juggling terminals 
 ```
 Agents talk back through Recursion's MCP tools — `doc_write`, `diagram_write`, `task_claim`, `poll_vote`, `browse_open` … — so their output lands as cards, pages and tasks instead of walls of text.
 
-| | |
-|---|---|
-| <img src="docs/readme/feature-workflows.png" alt="Workflows"> | **Workflows** — reusable checklists that dispatch themselves, with a concurrency limit and approval gates. |
-| <img src="docs/readme/feature-debates.png" alt="Debates"> | **Debates** — rounds of argument between models, a moderator, and a poll at the end. |
-| <img src="docs/readme/feature-threads.png" alt="Threads"> | **Threads** — select any part of a reply and ask about it on the side; the agent answers in its own fork, and one click brings the conclusion back to the main chat. |
-| <img src="docs/readme/feature-docs.png" alt="Docs"> | **Docs & diagrams** — HTML pages and auto-laid-out diagrams that open beside the chat. |
+## Features
+
+### Threads
+Select any part of a reply and ask about it on the side; the agent answers in its own fork, and one click brings the conclusion back to the main chat.
+
+<img alt="Threads" src="docs/readme/feature-threads.png" width="100%">
+
+### Workflows
+Reusable checklists that dispatch themselves, with a concurrency limit and approval gates.
+
+<img alt="Workflows" src="docs/readme/feature-workflows.png" width="100%">
+
+### Debates
+Rounds of argument between models, a moderator, and a poll at the end.
+
+<img alt="Debates" src="docs/readme/feature-debates.png" width="100%">
+
+### Docs & diagrams
+HTML pages and auto-laid-out diagrams that open beside the chat.
+
+<img alt="Docs" src="docs/readme/feature-docs.png" width="100%">
+
+### Themes
+15 built-in themes (Tokyo Night, Catppuccin, Nord, Dracula, GitHub, Solarized…); dark/light pairs follow your system, and terminals take the theme's colors.
+
+<img alt="Themes" src="docs/readme/feature-themes.png" width="100%">
 
 Also: terminals & browser panes · multiple accounts · MCP library · remote hosts over SSH · auto-update.
 
