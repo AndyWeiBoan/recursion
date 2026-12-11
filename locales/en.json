@@ -1465,6 +1465,7 @@
   "chat.compactAllHint": "The chat stays; every agent sums up its conversation so far to free context. Busy ones are skipped",
   "agent.refreshModels": "Fetch the model list again (an upgraded CLI may offer new models)",
   "home.err.locked": "Home cannot be closed, renamed or moved, and its pages stay in it",
+  "home.picturesTitle": "Pictures",
   "home.err.empty": "Type a question first",
   "kind.welcome": "Welcome",
   "kind.dashboard": "Dashboard",

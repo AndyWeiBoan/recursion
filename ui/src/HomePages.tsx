@@ -64,7 +64,7 @@ export function WelcomeView({ focused }: { focused: boolean }) {
   };
   // One id per question: sending it again (after the line dropped) finds the chat it made.
   // (randomUUID is only on https / localhost pages: not at another computer's plain address.)
-  const rid = useMemo(() => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")), [text]);
+  const rid = useMemo(() => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")), [text, images]);
   const { sending, sent, recent } = useHome();
   const { state } = useSnapshot();
   const box = useRef<HTMLTextAreaElement>(null);
@@ -106,7 +106,7 @@ export function WelcomeView({ focused }: { focused: boolean }) {
       return next;
     });
   const to = !picked.length ? t("welcome.pickOne") : picked.length === agents.length ? t("welcome.everyone", { n: picked.length }) : picked.map((a) => `@${a.alias}`).join(" ");
-  const ready = !!text.trim() && picked.length > 0 && !sending;
+  const ready = (!!text.trim() || images.length > 0) && picked.length > 0 && !sending;
   const ask = () => ready && askFromHome(text.trim(), picked.map((a) => ({ kind: a.kind, alias: a.alias, account: a.account.id })), rid, images.map(({ data, mime }) => ({ data, mime })));
   const where = (panel: string) => {
     const s = state?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(panel)));

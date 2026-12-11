@@ -1448,6 +1448,7 @@
   "chat.compactAllHint": "聊天不動；每個 agent 都把前面的對話整理成摘要，騰出 context 空間。正在忙的會跳過",
   "agent.refreshModels": "重新抓模型清單（Codex、Claude 升級後會有新模型）",
   "home.err.locked": "Home 不能關閉、改名或移動，它的頁面也只能留在 Home",
+  "home.picturesTitle": "圖片",
   "home.err.empty": "先輸入問題",
   "kind.welcome": "歡迎",
   "kind.dashboard": "總覽",

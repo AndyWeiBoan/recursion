@@ -1092,15 +1092,17 @@ impl App {
                     }
                 }
                 let text = text.trim().to_string();
-                if text.is_empty() {
+                // A picture alone is a question too.
+                if text.is_empty() && images.is_empty() {
                     return Err(tr!("home.err.empty"));
                 }
+                let title = if text.is_empty() { tr!("home.picturesTitle") } else { title_from(&text) };
                 if agents.is_empty() {
                     return Err(tr!("err.noAgents"));
                 }
                 let (panel, cwd, mode) = {
                     let mut st = self.state.lock().unwrap();
-                    let panel = st.home_chat(title_from(&text)).map_err(e)?;
+                    let panel = st.home_chat(title.clone()).map_err(e)?;
                     let home = st.home().ok_or("no home")?;
                     (panel, home.cwd.clone(), home.defaults.mode.unwrap_or(workspace::PermMode::Ask))
                 };
@@ -1109,7 +1111,7 @@ impl App {
                 if let Some(r) = &rid {
                     self.home_asks.lock().unwrap().insert(r.clone(), panel.clone());
                 }
-                self.hub.rename_chat(&panel, &title_from(&text));
+                self.hub.rename_chat(&panel, &title);
                 let mut res = Ok(());
                 for a in agents {
                     res = self.hub.add_agent(&panel, a.kind, a.alias, a.model, a.account, mode).await;
