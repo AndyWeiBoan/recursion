@@ -3346,3 +3346,24 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 @container (max-width: 320px) {
   .debate-line .debate-num + .debate-num { display: none; }
 }
+
+/* A remote window's folder picker (FolderBrowser.tsx): the other computer's folders. */
+.fb-box { width: min(560px, 100%); }
+.fb h3 { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.fb-host { font-size: 12px; font-weight: 400; color: var(--dim); font-family: var(--mono); }
+.fb-bar { display: flex; gap: 4px; align-items: center; }
+.fb-bar input { flex: 1; min-width: 0; font: 12.5px var(--mono); }
+.fb-list { height: min(320px, 50vh); overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
+.fb-list[aria-busy="true"] { opacity: .6; }
+.fb-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border-radius: 6px; text-align: left; color: var(--fg); }
+.fb-row:hover { background: var(--hover); }
+.fb-row.on { background: color-mix(in srgb, var(--or) 18%, transparent); }
+.fb-row svg { flex: none; color: var(--dim); }
+.fb-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-empty { padding: 12px; }
+.fb-hidden { font-size: 12px; display: inline-flex; gap: 6px; align-items: center; }
+/* Settings › Remote hosts: the hosts from ~/.ssh/config that match what is typed, eight rows tall. */
+.remote-add { position: relative; }
+.remote-suggest { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; max-height: calc(8 * 28px + 8px); overflow-y: auto; background: var(--bg); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 25%); }
+.remote-suggest li { height: 28px; display: flex; align-items: center; padding: 0 8px; border-radius: 6px; font: 12.5px var(--mono); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-suggest li.on { background: var(--hover); }

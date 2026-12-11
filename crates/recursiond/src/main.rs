@@ -9,6 +9,7 @@ mod audit;
 mod browse;
 mod changes;
 mod diagram;
+mod dirlist;
 mod docs;
 mod files;
 mod guides;
@@ -201,6 +202,9 @@ enum In {
     LibraryImport { kind: library::Kind, paths: Vec<String>, #[serde(default)] own: bool },
     /// What can be imported from a folder the human picked (answered as `library_folder`).
     LibraryFolder { kind: library::Kind, path: String },
+    /// What is in one of this computer's folders, for a remote window's folder picker (answered
+    /// as `dir_list` with the same `req`): folders, and files when `files`; dot-names when `hidden`.
+    DirList { req: String, #[serde(default)] path: String, #[serde(default)] hidden: bool, #[serde(default)] files: bool },
     /// Write one of Recursion's own: `new`, or one that is own already (answered as `library_wrote`).
     LibraryWrite { kind: library::Kind, name: String, description: String, body: String, #[serde(default)] new: bool },
     LibraryRemove { kind: library::Kind, name: String },
@@ -1301,6 +1305,14 @@ impl App {
                 let p = path.clone();
                 let res = tokio::task::spawn_blocking(move || library::scan_folder(kind, &p)).await.map_err(|e| e.to_string())?;
                 reply = Some(serde_json::json!({ "t": "library_folder", "kind": kind, "path": path, "found": res.as_ref().ok(), "error": res.as_ref().err() }).to_string());
+                changed = false;
+            }
+            DirList { req, path, hidden, files } => {
+                let res = tokio::task::spawn_blocking(move || dirlist::list(&path, hidden, files)).await.map_err(|e| e.to_string())?;
+                reply = Some(match res {
+                    Ok(l) => serde_json::json!({ "t": "dir_list", "req": req, "home": l.home, "path": l.path, "parent": l.parent, "entries": l.entries }),
+                    Err(e) => serde_json::json!({ "t": "dir_list", "req": req, "error": e }),
+                }.to_string());
                 changed = false;
             }
             LibraryWrite { kind, name, description, body, new } => {

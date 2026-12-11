@@ -19,6 +19,8 @@ export function RemotePane() {
   const [saved, setSaved] = useState<string[]>([]);
   const [config, setConfig] = useState<string[]>([]);
   const [host, setHost] = useState("");
+  const [suggest, setSuggest] = useState(false);
+  const [hi, setHi] = useState(0);
   const [checks, setChecks] = useState<Record<string, Check[] | "testing">>({});
   const [connecting, setConnecting] = useState<string | null>(null);
   const [error, setError] = useState<Record<string, string>>({});
@@ -51,17 +53,42 @@ export function RemotePane() {
     setConnecting(null);
   };
   const picks = config.filter((h) => !saved.includes(h));
+  // The input's own list: what is typed anywhere in the name, any case (the system's datalist
+  // only matches the start, and showed a few rows with the rest out of sight).
+  const q = host.trim().toLowerCase();
+  const matches = picks.filter((h) => h.toLowerCase().includes(q));
+  const open = suggest && matches.length > 0 && !(matches.length === 1 && matches[0] === host.trim());
 
   return (
     <div className="remote">
       <p className="dim">{t("remote.intro")}</p>
-      <form className="repos-add" onSubmit={(e) => (e.preventDefault(), add(host))}>
-        <input value={host} onChange={(e) => setHost(e.target.value)} placeholder={t("remote.placeholder")} spellCheck={false} list="remote-config" />
-        <datalist id="remote-config">
-          {picks.map((h) => (
-            <option key={h} value={h} />
-          ))}
-        </datalist>
+      <form className="repos-add remote-add" onSubmit={(e) => (e.preventDefault(), add(open && matches[hi] ? matches[hi] : host), setSuggest(false))}>
+        <input
+          value={host}
+          onChange={(e) => (setHost(e.target.value), setSuggest(true), setHi(0))}
+          onFocus={() => setSuggest(true)}
+          onBlur={() => setTimeout(() => setSuggest(false), 120)}
+          onKeyDown={(e) => {
+            if (!open) return;
+            if (e.key === "ArrowDown") (e.preventDefault(), setHi((i) => Math.min(i + 1, matches.length - 1)));
+            else if (e.key === "ArrowUp") (e.preventDefault(), setHi((i) => Math.max(i - 1, 0)));
+            else if (e.key === "Escape") (e.stopPropagation(), setSuggest(false));
+          }}
+          placeholder={t("remote.placeholder")}
+          spellCheck={false}
+          role="combobox"
+          aria-expanded={open}
+          aria-controls="remote-suggest"
+        />
+        {open && (
+          <ul className="remote-suggest" id="remote-suggest" role="listbox">
+            {matches.map((h, i) => (
+              <li key={h} role="option" aria-selected={i === hi} className={i === hi ? "on" : ""} onMouseDown={(e) => (e.preventDefault(), add(h), setSuggest(false))} onMouseEnter={() => setHi(i)}>
+                {h}
+              </li>
+            ))}
+          </ul>
+        )}
         <button className="primary" disabled={!host.trim()}>
           {t("remote.add")}
         </button>

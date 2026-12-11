@@ -160,6 +160,7 @@ export type Cmd =
   | { t: "layer_set"; panel: string; member?: string; field: "guides" | "mcp" | "skills" | "rule_picks"; set: Record<string, boolean> }
   | { t: "library_import"; kind: "skill" | "rule"; paths: string[]; own?: boolean }
   | { t: "library_folder"; kind: "skill" | "rule"; path: string }
+  | { t: "dir_list"; req: string; path: string; hidden: boolean; files: boolean }
   | { t: "library_write"; kind: "skill" | "rule"; name: string; description: string; body: string; new?: boolean }
   | { t: "library_remove"; kind: "skill" | "rule"; name: string }
   | { t: "library_repo_add"; url: string; branch?: string }

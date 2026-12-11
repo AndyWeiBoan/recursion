@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
-import { send, toast, useFolderResult, useLibrary, useLibraryParts, useLibraryText, useRepoResult, useWroteResult, type LibraryFound, type LibraryItem, type LibraryKind, type SkillRepo } from "./client";
+import { remoteHostOf, send, toast, useFolderResult, useLibrary, useLibraryParts, useLibraryText, useRepoResult, useWroteResult, type LibraryFound, type LibraryItem, type LibraryKind, type SkillRepo } from "./client";
 import { FloatMenu } from "./SessionTree";
 import { t } from "./i18n";
 import { Icon } from "./icons";
@@ -409,11 +409,19 @@ function FolderDialog({ kind, onClose }: { kind: LibraryKind; onClose: () => voi
     send({ t: "library_folder", kind, path: p.trim() });
   };
   const choose = async () => {
+    // Another computer's window: its folders, not this computer's.
+    if (remoteHostOf()) {
+      const { browseFolder } = await import("./FolderBrowser");
+      const p = (await browseFolder({ title: t("lib.fromFolder") }))?.[0];
+      if (p) look(p);
+      return;
+    }
     const { open } = await import("@tauri-apps/plugin-dialog");
     const p = await open({ directory: true, title: t("lib.fromFolder") });
     if (typeof p === "string") look(p);
   };
-  const isTauri = "__TAURI_INTERNALS__" in window;
+  // The choose button: the system's dialog in the app, the remote folder browser in another computer's window.
+  const isTauri = "__TAURI_INTERNALS__" in window || !!remoteHostOf();
   const title = t("lib.folderTitle", { noun });
   return (
     <Layer label={title} onCancel={onClose}>

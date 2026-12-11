@@ -111,7 +111,15 @@ export async function connect() {
         case "exit":
           termListeners.get(m.panel)?.onExit();
           break;
+        case "dir_list":
+          dirWaiters.get(m.req)?.(m.error ? { error: m.error } : { home: m.home, path: m.path, parent: m.parent ?? null, entries: m.entries ?? [] });
+          break;
         case "error":
+          // A daemon that doesn't know dir_list yet: its folder pickers ask for a typed path.
+          if (/unknown variant `dir_list`/.test(m.msg ?? "") && dirWaiters.size) {
+            [...dirWaiters.values()].forEach((f) => f("old"));
+            break;
+          }
           lastError = m.msg;
           console.warn("recursiond:", m.msg);
           // A daemon older than this screen (a dev setup out of step): say so, not its parse error.
@@ -524,7 +532,31 @@ export function lastDaemonError() {
   return lastError;
 }
 
+/** The host this window shows, when it is another computer's Recursion (see Remote.tsx). */
+export const remoteHostOf = () => (typeof location !== "undefined" ? new URLSearchParams(location.search).get("remote") : null);
+
+export type DirEntry = { name: string; path: string; is_git: boolean; is_dir: boolean };
+export type DirListing = { home: string; path: string; parent: string | null; entries: DirEntry[] };
+const dirWaiters = new Map<string, (r: DirListing | { error: string } | "old") => void>();
+let dirSeq = 0;
+
+/** What is in a folder of the computer the daemon runs on. "old": a daemon that doesn't know how
+ *  to say (it answered that it doesn't, or nothing came in 3 s). */
+export function dirList(path: string, opts: { hidden?: boolean; files?: boolean } = {}): Promise<DirListing | { error: string } | "old"> {
+  const req = `d${++dirSeq}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => (dirWaiters.delete(req), resolve("old")), 3000);
+    dirWaiters.set(req, (r) => (clearTimeout(timer), dirWaiters.delete(req), resolve(r)));
+    send({ t: "dir_list", req, path, hidden: !!opts.hidden, files: !!opts.files });
+  });
+}
+
 export async function pickFolder(): Promise<string | null> {
+  // Another computer's window: its disk, not this one's, so not the system's own dialog.
+  if (remoteHostOf()) {
+    const { browseFolder } = await import("./FolderBrowser");
+    return (await browseFolder({ title: t("folder.pick") }))?.[0] ?? null;
+  }
   if (isTauri) {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const r = await open({ directory: true, multiple: false, title: t("folder.pick") });
@@ -731,7 +763,10 @@ const grantWaiters = new Map<string, (paths: string[]) => void>();
  */
 export async function pickComputerFiles(panel: string): Promise<string[]> {
   let paths: string[] = [];
-  if (isTauri) {
+  if (remoteHostOf()) {
+    const { browseFolder } = await import("./FolderBrowser");
+    paths = (await browseFolder({ title: t("file.fromComputer"), files: true })) ?? [];
+  } else if (isTauri) {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const r = await open({ multiple: true, directory: false, title: t("file.fromComputer") });
     paths = Array.isArray(r) ? r : typeof r === "string" ? [r] : [];
