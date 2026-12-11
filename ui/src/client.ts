@@ -500,12 +500,12 @@ export type StatsReport = { days: number; session?: string | null; runs?: string
 let home: { sending: boolean; sent: number; recent: RecentChat[] | null; report: UsageReport | null; stats: StatsReport | null; git: GitReport | null } = { sending: false, sent: 0, recent: null, report: null, stats: null, git: null };
 const homeSubs = new Set<() => void>();
 /** `rid`: the same for the same question sent again, so the daemon makes its chat only once. */
-export function askFromHome(text: string, agents: { kind: AgentKind; alias: string; account?: string | null }[], rid: string) {
+export function askFromHome(text: string, agents: { kind: AgentKind; alias: string; account?: string | null }[], rid: string, images: { data: string; mime: string }[] = []) {
   // Not connected: nothing would go, so nothing waits for an answer.
   if (ws?.readyState !== WebSocket.OPEN) return toast(t("conn.lost"));
   home = { ...home, sending: true };
   homeSubs.forEach((f) => f());
-  send({ t: "home_chat", text, agents, rid });
+  send({ t: "home_chat", text, agents, rid, images });
 }
 export function useHome() {
   return useSyncExternalStore(

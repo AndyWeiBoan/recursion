@@ -179,7 +179,8 @@ enum In {
     HomePage { kind: PanelKind },
     /// Home's Welcome sent a question: a new chat in Home with these agents, the question its
     /// first message. Answers `home_chat` with the chat's panel; nothing is left if it fails.
-    HomeChat { text: String, agents: Vec<NewAgent>, #[serde(default)] rid: Option<String> },
+    /// `images`: pictures pasted into Home's box, sent with the question (its chat doesn't exist yet).
+    HomeChat { text: String, agents: Vec<NewAgent>, #[serde(default)] rid: Option<String>, #[serde(default)] images: Vec<Pasted> },
     /// Close a session into the closed list.
     SessionClose { session: String },
     /// Open a closed session or chat again.
@@ -1080,7 +1081,7 @@ impl App {
             HomePage { kind } => {
                 self.state.lock().unwrap().open_home_page(kind).map_err(e)?;
             }
-            HomeChat { text, agents, rid } => {
+            HomeChat { text, agents, rid, images } => {
                 // Sent before, by the same question: show its chat.
                 if let Some(panel) = rid.as_ref().and_then(|r| self.home_asks.lock().unwrap().get(r).cloned()) {
                     if self.state.lock().unwrap().focus_panel(&panel).is_ok() {
@@ -1114,8 +1115,19 @@ impl App {
                         break;
                     }
                 }
+                // Its pictures: saved as a paste in the chat would be, and allowed to it.
+                let mut files = vec![];
+                for im in &images {
+                    match save_image(&im.data, &im.mime) {
+                        Ok(path) => files.extend(self.hub.grant(&panel, &cwd, &[path])),
+                        Err(err) => {
+                            res = Err(err);
+                            break;
+                        }
+                    }
+                }
                 if res.is_ok() {
-                    res = self.hub.send(&panel, text, cwd, None, None, None, vec![], vec![], vec![], None, vec![]).await;
+                    res = self.hub.send(&panel, text, cwd, None, None, None, files, vec![], vec![], None, vec![]).await;
                 }
                 if let Err(err) = res {
                     // Nothing half made: the chat goes, and its files with it.
@@ -2033,23 +2045,8 @@ impl App {
             }
             ImagePaste { panel, data, mime } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
-                let ext = match mime.as_str() {
-                    "image/png" => "png",
-                    "image/jpeg" => "jpg",
-                    "image/gif" => "gif",
-                    "image/webp" => "webp",
-                    _ => return Err(i18n::t("image.err.type")),
-                };
-                use base64::Engine;
-                let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| e.to_string())?;
-                if bytes.len() > 20 * 1024 * 1024 {
-                    return Err(i18n::t("image.err.big"));
-                }
-                let dir = home().join("images");
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let path = dir.join(format!("{}.{ext}", model::new_id()));
-                std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-                let paths = self.hub.grant(&panel, &cwd, &[path.to_string_lossy().to_string()]);
+                let path = save_image(&data, &mime)?;
+                let paths = self.hub.grant(&panel, &cwd, &[path]);
                 reply = Some(serde_json::json!({ "t": "files_granted", "panel": panel, "paths": paths }).to_string());
                 changed = false;
             }
@@ -2698,4 +2695,32 @@ async fn main() -> anyhow::Result<()> {
     };
     axum::serve(listener, router).with_graceful_shutdown(shutdown).await?;
     Ok(())
+}
+
+/// A picture pasted (base64 and its type), before it has a file.
+#[derive(Deserialize, Debug)]
+pub struct Pasted {
+    data: String,
+    mime: String,
+}
+
+/// A pasted picture into ~/.recursion/images, under a new name: its path.
+fn save_image(data: &str, mime: &str) -> Result<String, String> {
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => return Err(i18n::t("image.err.type")),
+    };
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| e.to_string())?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err(i18n::t("image.err.big"));
+    }
+    let dir = home().join("images");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{}.{ext}", model::new_id()));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
 }

@@ -110,7 +110,7 @@ export interface TermInfo {
 export type Cmd =
   | { t: "session_create"; name: string; cwd: string; kind?: PanelKind }
   | { t: "home_page"; kind: "welcome" | "dashboard" | "knowledge" | "automation" }
-  | { t: "home_chat"; text: string; agents: { kind: AgentKind; alias: string; account?: string | null }[]; rid: string }
+  | { t: "home_chat"; text: string; agents: { kind: AgentKind; alias: string; account?: string | null }[]; rid: string; images?: { data: string; mime: string }[] }
   | { t: "recent_chats" }
   | { t: "usage_report"; days: number; session?: string | null; tz: number }
   | { t: "stats_report"; days: number; session?: string | null; tz: number; runs: string }

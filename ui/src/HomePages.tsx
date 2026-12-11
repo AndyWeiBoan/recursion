@@ -47,6 +47,21 @@ export function WelcomeView({ focused }: { focused: boolean }) {
   const [off, setOff] = useState(loadOff);
   const picked = agents.filter((a) => !off.has(a.account.id));
   const [text, setText] = useState("");
+  // Pictures pasted into the box: they go with the question (shown small, each removable).
+  const [images, setImages] = useState<{ data: string; mime: string; url: string }[]>([]);
+  const onPaste = (e: React.ClipboardEvent) => {
+    const files = [...e.clipboardData.items].filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile()).filter((f): f is File => !!f);
+    if (!files.length) return;
+    e.preventDefault();
+    for (const f of files) {
+      const r = new FileReader();
+      r.onload = () => {
+        const url = String(r.result);
+        setImages((x) => [...x, { data: url.split(",")[1] ?? "", mime: f.type, url }]);
+      };
+      r.readAsDataURL(f);
+    }
+  };
   // One id per question: sending it again (after the line dropped) finds the chat it made.
   // (randomUUID is only on https / localhost pages: not at another computer's plain address.)
   const rid = useMemo(() => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")), [text]);
@@ -74,7 +89,7 @@ export function WelcomeView({ focused }: { focused: boolean }) {
   // Went through: the box is cleared for the next one. A failure leaves the question there.
   const lastSent = useRef(sent);
   useEffect(() => {
-    if (sent !== lastSent.current) setText("");
+    if (sent !== lastSent.current) (setText(""), setImages([]));
     lastSent.current = sent;
   }, [sent]);
   useEffect(() => {
@@ -92,7 +107,7 @@ export function WelcomeView({ focused }: { focused: boolean }) {
     });
   const to = !picked.length ? t("welcome.pickOne") : picked.length === agents.length ? t("welcome.everyone", { n: picked.length }) : picked.map((a) => `@${a.alias}`).join(" ");
   const ready = !!text.trim() && picked.length > 0 && !sending;
-  const ask = () => ready && askFromHome(text.trim(), picked.map((a) => ({ kind: a.kind, alias: a.alias, account: a.account.id })), rid);
+  const ask = () => ready && askFromHome(text.trim(), picked.map((a) => ({ kind: a.kind, alias: a.alias, account: a.account.id })), rid, images.map(({ data, mime }) => ({ data, mime })));
   const where = (panel: string) => {
     const s = state?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(panel)));
     return s ? (s.home ? "Home" : s.name) : "";
@@ -111,11 +126,24 @@ export function WelcomeView({ focused }: { focused: boolean }) {
             rows={2}
             placeholder={t("welcome.placeholder")}
             onChange={(e) => setText(e.target.value)}
+            onPaste={onPaste}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return; // IME still composing
               if (e.key === "Enter" && !e.shiftKey) (e.preventDefault(), ask());
             }}
           />
+          {images.length > 0 && (
+            <div className="welcome-images">
+              {images.map((im, i) => (
+                <span key={i} className="welcome-image">
+                  <img src={im.url} alt="" />
+                  <button onClick={() => setImages((x) => x.filter((_, j) => j !== i))} title={t("common.remove")} aria-label={t("common.remove")}>
+                    <Icon name="close" size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <div className="welcome-box-bar">
             <span className={`welcome-to${picked.length ? "" : " none"}`}>
               <span className="welcome-faces">
