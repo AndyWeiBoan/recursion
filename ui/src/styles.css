@@ -1838,6 +1838,7 @@ body.page-hidden .brand { animation: none !important; }
 .td-chips button:hover { color: var(--fg); }
 .td-chips button.on { border-color: var(--dim-2); background: var(--sel); color: var(--fg); }
 .td-chips .dim { font-size: 11px; }
+.td-chips .td-pick-start { margin-left: auto; border: 0; padding: 2px 4px; }
 .td-tag { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--fg) 5%, transparent); font-size: 10.5px; }
 /* a CSV or TSV file as a table (Files.tsx): the header stays on top while it scrolls */
 .fv-fill { flex: 1; }

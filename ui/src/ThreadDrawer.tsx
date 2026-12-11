@@ -331,6 +331,12 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
   const pinned = activePreview !== null && shown.some((item) =>
     "a" in item ? item.a.id === activePreview : "path" in item && `img:${item.msg}/${item.path}` === activePreview,
   );
+  // 選取: in the search box, or in Docs at the end of its kind chips (after 圖片).
+  const pickStart = !picking && shown.length > 0 && (
+    <button className="td-pick-start" disabled={pinned} onClick={() => setPicking(true)} title={tr("outputs.pickHint")}>
+      {tr("outputs.pick")}
+    </button>
+  );
   useLayoutEffect(() => {
     const el = list.current;
     if (!el) return;
@@ -419,11 +425,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
           placeholder={anchor ? tr("outputs.searchThese") : tr("outputs.search")}
           spellCheck={false}
         />
-        {!picking && shown.length > 0 && (
-          <button className="td-pick-start" disabled={pinned} onClick={() => setPicking(true)} title={tr("outputs.pickHint")}>
-            {tr("outputs.pick")}
-          </button>
-        )}
+        {filter !== "doc" && pickStart}
       </div>
       {picking && (
         <div className="td-pickbar">
@@ -449,6 +451,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
               <span className="dim">{n}</span>
             </button>
           ))}
+          {pickStart}
         </div>
       )}
       <div ref={list} data-materials-panel={panel} className={`td-list${pinned ? " previewing" : ""}${picking ? " picking" : ""}`} onScroll={(e) => {
