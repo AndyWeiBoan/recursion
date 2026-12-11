@@ -727,6 +727,12 @@ impl State {
         removed.iter().for_each(|p| {
             self.panels.remove(p);
         });
+        // The project being looked at has nothing open now: back to Welcome, not its empty
+        // page (that one is for a project picked in the sidebar, to open something in it).
+        let emptied = self.sessions.iter().any(|s| s.id == session && s.windows.is_empty() && !s.home);
+        if emptied && self.active_session.as_deref() == Some(session) {
+            let _ = self.open_home_page(PanelKind::Welcome);
+        }
         Ok(removed)
     }
 
@@ -1048,6 +1054,20 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_the_last_window_of_the_project_shown_goes_back_to_welcome() {
+        let mut st = State::default();
+        st.ensure_home("/tmp/home".into(), "Home".into());
+        let s = st.create_session("p".into(), "/tmp/p".into(), PanelKind::Terminal);
+        let panel = st.sessions.iter().find(|x| x.id == s).unwrap().windows[0].focus.clone();
+        st.focus_panel(&panel).unwrap();
+        st.close_panel(&panel).unwrap();
+        let home = st.home().unwrap();
+        assert_eq!(st.active_session.as_deref(), Some(home.id.as_str()), "Home is shown");
+        let shown = home.windows.iter().find(|w| Some(&w.id) == home.active_window.as_ref()).unwrap();
+        assert_eq!(st.panels[&shown.focus].kind, PanelKind::Welcome);
+    }
+
     use super::*;
 
     #[test]
