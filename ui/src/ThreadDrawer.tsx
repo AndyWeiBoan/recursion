@@ -386,9 +386,6 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
         <b>{tr("outputs.title")}</b>
         <span className="dim">{count("all")}</span>
         <ZoomButton panel={panel} />
-        <button className="td-x" onClick={() => (setActivePreview(panel, null), closeThreads(panel))} aria-label={tr("outputs.close")} title={tr("outputs.close")}>
-          <Icon name="collapse" size={16} />
-        </button>
       </header>
       {!anchor && (
         <Tabs filter={filter} count={count} badge={(k) => (k === "debate" ? needing : k === "todo" ? runsNeeding : 0)} pick={(id) => (unpin(), setThreadSearch(panel, { filter: id }))} />
