@@ -406,7 +406,7 @@
   "usage.resetsIn": "{when}後重置",
   "usage.wasReset": "已重置，還沒有新數字",
   "usage.resetSince": "這是重置前讀到的數字；之後還沒讀到新的",
-  "conn.browserNeedsToken": "瀏覽器模式需要在網址加上 ?port=…&token=…（見 ~/.recursion/daemon.json）",
+  "conn.browserNeedsToken": "網址要加上 ?token=…（daemon 的 token：~/.recursion/secrets/web-token，或 daemon.json）",
   "folder.pick": "選擇專案資料夾",
   "folder.prompt": "專案資料夾的完整路徑",
   "fb.on": "在 {host}",

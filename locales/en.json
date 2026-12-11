@@ -408,7 +408,7 @@
   "usage.resetsIn": "Resets in {when}",
   "usage.wasReset": "Reset; no new figures",
   "usage.resetSince": "Read before the limit reset; nothing newer read since",
-  "conn.browserNeedsToken": "Browser mode needs ?port=…&token=… in the address (see ~/.recursion/daemon.json)",
+  "conn.browserNeedsToken": "Open it with ?token=… in the address (the daemon's token: ~/.recursion/secrets/web-token, or daemon.json)",
   "folder.pick": "Choose a project folder",
   "folder.prompt": "Full path of the project folder",
   "fb.on": "on {host}",

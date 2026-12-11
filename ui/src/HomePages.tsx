@@ -48,7 +48,8 @@ export function WelcomeView({ focused }: { focused: boolean }) {
   const picked = agents.filter((a) => !off.has(a.account.id));
   const [text, setText] = useState("");
   // One id per question: sending it again (after the line dropped) finds the chat it made.
-  const rid = useMemo(() => crypto.randomUUID(), [text]);
+  // (randomUUID is only on https / localhost pages: not at another computer's plain address.)
+  const rid = useMemo(() => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")), [text]);
   const { sending, sent, recent } = useHome();
   const { state } = useSnapshot();
   const box = useRef<HTMLTextAreaElement>(null);

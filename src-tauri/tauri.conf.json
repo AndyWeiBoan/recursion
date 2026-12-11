@@ -7,7 +7,7 @@
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
     "beforeDevCommand": "bash scripts/sidecar.sh && pnpm vite",
-    "beforeBuildCommand": "bash scripts/sidecar.sh release && pnpm vite build"
+    "beforeBuildCommand": "pnpm vite build && bash scripts/sidecar.sh release"
   },
   "app": {
     "windows": [

@@ -4,6 +4,7 @@
 //! localhost WebSocket (port + token are written to ~/.recursion/daemon.json).
 
 mod accounts;
+mod webui;
 mod agents;
 mod audit;
 mod browse;
@@ -2381,7 +2382,7 @@ struct Auth {
 }
 
 async fn health(AxState(app): AxState<Arc<App>>, Query(q): Query<Auth>) -> impl IntoResponse {
-    if q.token == app.token {
+    if webui::same(&q.token, &app.token) {
         (StatusCode::OK, "ok")
     } else {
         (StatusCode::UNAUTHORIZED, "bad token")
@@ -2389,7 +2390,7 @@ async fn health(AxState(app): AxState<Arc<App>>, Query(q): Query<Auth>) -> impl 
 }
 
 async fn ws(ws: WebSocketUpgrade, AxState(app): AxState<Arc<App>>, Query(q): Query<Auth>) -> impl IntoResponse {
-    if q.token != app.token {
+    if !webui::same(&q.token, &app.token) {
         return (StatusCode::UNAUTHORIZED, "bad token").into_response();
     }
     ws.on_upgrade(move |socket| client(socket, app)).into_response()
@@ -2544,10 +2545,8 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let token: String = {
-        use rand::Rng;
-        rand::thread_rng().sample_iter(&rand::distributions::Alphanumeric).take(32).map(char::from).collect()
-    };
+    let (bind, port) = webui::listen();
+    let token = webui::token(bind);
     let (changed, _) = broadcast::channel(64);
     let app = Arc::new(App {
         state: Mutex::new(load_state()),
@@ -2653,8 +2652,7 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    let port: u16 = std::env::var("RECURSION_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let listener = tokio::net::TcpListener::bind((bind, port)).await?;
     let port = listener.local_addr()?.port();
     let disc = Discovery { port, token, pid: std::process::id(), version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL, started: app.started, parent: parent.unwrap_or(0) };
     let disc_path = home().join("daemon.json");
@@ -2664,7 +2662,7 @@ async fn main() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&disc_path, std::fs::Permissions::from_mode(0o600))?;
     }
-    tracing::info!(port, "recursiond listening");
+    tracing::info!(port, %bind, "recursiond listening");
     app.hub.set_port(port);
     {
         let app = Arc::downgrade(&app);
@@ -2681,7 +2679,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let router = Router::new().route("/health", get(health)).route("/ws", get(ws))
-        .route("/mcp/{key}", post(docs::mcp).get(docs::mcp_get)).with_state(app.clone());
+        .route("/mcp/{key}", post(docs::mcp).get(docs::mcp_get)).fallback(webui::serve).with_state(app.clone());
     let shutdown = {
         let app = app.clone();
         async move {

@@ -19,7 +19,18 @@ export async function copyPath(path: string) {
 export async function copyText(text: string): Promise<boolean> {
   try {
     if (isTauri) await writeText(text);
-    else await navigator.clipboard.writeText(text);
+    else if (navigator.clipboard) await navigator.clipboard.writeText(text);
+    else {
+      // A plain http page at another computer's address has no navigator.clipboard.
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    }
     return true;
   } catch (e) {
     console.warn("copy failed", e);
@@ -29,7 +40,7 @@ export async function copyText(text: string): Promise<boolean> {
 
 export async function pasteText(): Promise<string> {
   try {
-    return (isTauri ? await readText() : await navigator.clipboard.readText()) ?? "";
+    return (isTauri ? await readText() : await navigator.clipboard?.readText()) ?? "";
   } catch (e) {
     console.warn("paste failed", e);
     return "";

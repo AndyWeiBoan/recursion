@@ -54,16 +54,43 @@ function b64(data: string): Uint8Array {
   return out;
 }
 
-async function daemonAddress(): Promise<{ port: number; token: string }> {
+const TOKEN_KEY = "recursion.webToken";
+/** Connected to the daemon at this page's own address: not the app's window, whatever bridge it has. */
+let atDaemon = false;
+
+async function daemonAddress(): Promise<{ host: string; token: string }> {
   // Given in the address (http://localhost:1420/?port=…&token=…): a browser, or the app's own
   // browser panel, which carries Tauri's bridge too but may not ask the app for its daemon.
   const q = new URLSearchParams(location.search);
   const port = Number(q.get("port"));
   const token = q.get("token") ?? "";
-  if (port && token) return { port, token };
-  if (isTauri) {
+  if (port && token) return { host: `127.0.0.1:${port}`, token };
+  // Opened at a daemon's own address (another computer's browser, or the app's browser panel, which
+  // carries Tauri's bridge too): the token from ?token= once, remembered after that and taken out of
+  // the address.
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem(TOKEN_KEY);
+  } catch {}
+  if (token) {
+    try {
+      localStorage.setItem(TOKEN_KEY, token);
+    } catch {}
+    q.delete("token");
+    const rest = q.toString();
+    history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash);
+    atDaemon = true;
+    return { host: location.host, token };
+  }
+  const appPage = location.protocol === "tauri:" || location.hostname === "tauri.localhost";
+  if (isTauri && (appPage || !saved)) {
     const { invoke } = await import("@tauri-apps/api/core");
-    return invoke("daemon_info");
+    const d = await invoke<{ port: number; token: string }>("daemon_info");
+    return { host: `127.0.0.1:${d.port}`, token: d.token };
+  }
+  if (saved) {
+    atDaemon = true;
+    return { host: location.host, token: saved };
   }
   throw new Error(t("conn.browserNeedsToken"));
 }
@@ -81,14 +108,15 @@ export function onMessage(f: (m: any) => void) {
 export async function connect() {
   set({ status: "connecting" });
   try {
-    const { port, token } = await daemonAddress();
-    const sock = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${encodeURIComponent(token)}`);
+    const { host, token } = await daemonAddress();
+    const scheme = location.protocol === "https:" && host === location.host ? "wss" : "ws";
+    const sock = new WebSocket(`${scheme}://${host}/ws?token=${encodeURIComponent(token)}`);
     ws = sock;
     sock.onopen = () => {
       retry = 0;
       set({ status: "open", error: null });
       // The desktop app runs agents' browser steps in its native webviews.
-      if (isTauri) send({ t: "browser_host" });
+      if (isTauri && !atDaemon) send({ t: "browser_host" });
       send({ t: "accounts_list" });
       reconnectHooks.forEach((f) => f());
     };
@@ -534,6 +562,11 @@ export function lastDaemonError() {
 
 /** The host this window shows, when it is another computer's Recursion (see Remote.tsx). */
 export const remoteHostOf = () => (typeof location !== "undefined" ? new URLSearchParams(location.search).get("remote") : null);
+/** The folders and files to pick are the daemon's computer's, not this one's: a remote window, or a
+ *  browser opened at that daemon's address. */
+export const daemonDisk = () => !!remoteHostOf() || atDaemon;
+/** The daemon's computer, to name it: the remote window's host, or the address this page came from. */
+export const daemonHostName = () => remoteHostOf() ?? (atDaemon ? location.hostname : null);
 
 export type DirEntry = { name: string; path: string; is_git: boolean; is_dir: boolean };
 export type DirListing = { home: string; path: string; parent: string | null; entries: DirEntry[] };
@@ -553,7 +586,7 @@ export function dirList(path: string, opts: { hidden?: boolean; files?: boolean 
 
 export async function pickFolder(): Promise<string | null> {
   // Another computer's window: its disk, not this one's, so not the system's own dialog.
-  if (remoteHostOf()) {
+  if (daemonDisk()) {
     const { browseFolder } = await import("./FolderBrowser");
     return (await browseFolder({ title: t("folder.pick") }))?.[0] ?? null;
   }
@@ -763,7 +796,7 @@ const grantWaiters = new Map<string, (paths: string[]) => void>();
  */
 export async function pickComputerFiles(panel: string): Promise<string[]> {
   let paths: string[] = [];
-  if (remoteHostOf()) {
+  if (daemonDisk()) {
     const { browseFolder } = await import("./FolderBrowser");
     paths = (await browseFolder({ title: t("file.fromComputer"), files: true })) ?? [];
   } else if (isTauri) {

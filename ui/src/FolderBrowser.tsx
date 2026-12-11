@@ -3,7 +3,7 @@
 // (`dir_list`). A daemon too old to say gets a typed path instead.
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { dirList, remoteHostOf, type DirListing } from "./client";
+import { dirList, daemonHostName, type DirListing } from "./client";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 
@@ -26,7 +26,7 @@ const remember = (host: string, path: string) => {
 /** Pick a folder (or, with `files`, files) on the computer this window shows. Resolves to the
  *  chosen paths, or null when cancelled. */
 export function browseFolder(opts: { title: string; files?: boolean }): Promise<string[] | null> {
-  const host = remoteHostOf() ?? "";
+  const host = daemonHostName() ?? "";
   const el = document.createElement("div");
   document.body.appendChild(el);
   const root = createRoot(el);
