@@ -383,8 +383,11 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
   return (
     <>
       <header className="td-head">
-        <b>{tr("outputs.title")}</b>
-        <span className="dim">{count("all")}</span>
+        {/* Its title closes it (the drawer has no ✕ of its own). */}
+        <button className="td-title" onClick={() => (setActivePreview(panel, null), closeThreads(panel))} title={tr("outputs.close")}>
+          <b>{tr("outputs.title")}</b>
+          <span className="dim">{count("all")}</span>
+        </button>
         <ZoomButton panel={panel} />
       </header>
       {!anchor && (

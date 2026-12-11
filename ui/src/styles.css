@@ -693,6 +693,8 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 /* As tall as the chat's name-tag row beside it (.chat-bar), so their lines below meet as one. */
 .td-head { display: flex; align-items: center; gap: 8px; box-sizing: border-box; height: 36px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .td-head .dim { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.td-title { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; margin-left: -6px; padding: 3px 6px; border-radius: 6px; font-size: 13px; }
+.td-title:hover { background: var(--hover); }
 .td-x { margin-left: auto; width: 24px; height: 24px; border-radius: 6px; color: var(--dim); flex: none; display: grid; place-items: center; }
 .td-x:hover, .td-back:hover { background: var(--sel); color: var(--fg); }
 .td-zoom + .td-x { margin-left: 0; }
