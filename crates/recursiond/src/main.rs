@@ -359,6 +359,8 @@ enum In {
     ImagePaste { panel: String, data: String, mime: String },
     WsPerm { request_id: String, decision: String },
     WsStop { panel: String },
+    /// The human is typing in a chat's box (sent every half second or so while they do).
+    WsTyping { panel: String },
     /// Start a poll; `vote` is the human's own pick (option index), if any.
     PollCreate { panel: String, question: String, #[serde(default)] description: String, options: Vec<String>, #[serde(default)] vote: Option<usize> },
     PollVote { panel: String, poll: String, option: usize },
@@ -2064,6 +2066,10 @@ impl App {
             }
             WsStop { panel } => {
                 self.hub.stop(&panel).await;
+                changed = false;
+            }
+            WsTyping { panel } => {
+                self.hub.typing(&panel);
                 changed = false;
             }
             PollCreate { panel, question, description, options, vote } => {

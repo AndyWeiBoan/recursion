@@ -128,8 +128,11 @@ struct PendingPerm {
 /// How much history a newly joined agent gets.
 const HISTORY_MSGS: usize = 60;
 const HISTORY_CHARS: usize = 30_000;
-/// Consecutive human messages within this window form one round.
+/// Consecutive human messages form one round while the human keeps typing: a message waits
+/// until they haven't typed for this long (`Hub::typing`), and goes at once when they aren't.
 const MERGE_WINDOW_MS: u64 = 1500;
+/// What arrives together (a reply and the round it wakes) still goes as one.
+const MERGE_GRACE_MS: u64 = 150;
 
 /// Per-workspace round state (not persisted).
 ///
@@ -150,6 +153,8 @@ struct Runtime {
     queue: Vec<Batch>,
     /// Bumped on every human message; the merge window only closes if still current.
     send_gen: u64,
+    /// When the human last typed in this chat's box (ms): a message waits while they still do.
+    typing_at: u64,
     /// member → messages left out of its last delivery because their author was mid-answer;
     /// they go with its next one.
     held: HashMap<String, HashSet<u64>>,
@@ -1607,8 +1612,8 @@ impl Hub {
         self.rt(panel, |r| json!({ "t": "ws_round", "panel": panel, "active": !r.busy.is_empty(), "waiting": r.waiting(&members) }))
     }
 
-    /// A human message. It is shown right away and goes out once the human has been quiet for
-    /// MERGE_WINDOW_MS and the agents it is for are free (see `Runtime`).
+    /// A human message. It is shown right away and goes out at once, unless the human is typing
+    /// the next (then once they stop, see `typing`), when the agents it is for are free.
     #[allow(clippy::too_many_arguments)]
     pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, sel: Vec<crate::workspace::CodeSel>) -> Result<(), String> {
         let text = text.trim().to_string();
@@ -1693,6 +1698,11 @@ impl Hub {
         Ok(())
     }
 
+    /// The human is typing in the chat's box: what they sent last waits for what they type next.
+    pub fn typing(&self, panel: &str) {
+        self.rt(panel, |r| r.typing_at = crate::workspace::now_ms());
+    }
+
     /// Something for the agents arrived (`targets` None = everyone): it joins the batch still in
     /// its merge window, or starts one; once the window passes the batch goes out when it can.
     fn queue_round(self: &Arc<Self>, panel: &str, targets: Option<Vec<String>>, cwd: String, msg: Option<(String, u64)>) {
@@ -1708,8 +1718,18 @@ impl Hub {
         });
         self.emit_round(panel);
         let (hub, panel, cwd) = (self.clone(), panel.to_string(), cwd);
+        let queued = crate::workspace::now_ms();
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(MERGE_WINDOW_MS)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(MERGE_GRACE_MS)).await;
+            // Typing the next one since this was sent: wait for it (until they stop a while).
+            loop {
+                let typed = hub.rt(&panel, |r| r.typing_at);
+                let left = (typed > queued).then(|| (typed + MERGE_WINDOW_MS).saturating_sub(crate::workspace::now_ms())).unwrap_or(0);
+                if left == 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(left)).await;
+            }
             let closed = hub.rt(&panel, |r| {
                 let current = r.send_gen == gen;
                 if let Some(b) = r.queue.last_mut().filter(|_| current) {

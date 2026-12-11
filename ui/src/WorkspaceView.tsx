@@ -2482,6 +2482,8 @@ function Composer({
   caretAt.current = caret;
   const [menuOff, setMenuOff] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  // When the human last told the daemon they are typing (at most every half second).
+  const typedAt = useRef(0);
   // Every message in it, for the quotes written into the box (who wrote what, by number).
   const byIdRef = useRef(new Map<string, Member>());
   byIdRef.current = new Map(members.map((x) => [x.id, x]));
@@ -2890,6 +2892,8 @@ function Composer({
         placeholder={disabled ? tr("composer.addAgentFirst") : tr("composer.placeholder")}
         onChange={(e) => {
           setHist(null);
+          // Typing: what was just sent waits for this one (the daemon sends at once otherwise).
+          if (e.target.value.trim() && Date.now() - typedAt.current > 500) (typedAt.current = Date.now(), send({ t: "ws_typing", panel }));
           setText(e.target.value);
           setCaret(e.target.selectionStart ?? e.target.value.length);
           setSel(0);
