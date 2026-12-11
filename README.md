@@ -24,7 +24,7 @@
 
 - **stop being the clipboard** — no more copying a plan out of one terminal and pasting it into another. Every agent reads the same chat.
 - **turn-based, not chaos** — each agent answers once and waits for you. No runaway loops quietly burning your quota.
-- **work lands as things, not text** — diffs, docs, diagrams, tasks and votes show up as cards you can open, approve or send back.
+- **work lands as things, not text** — diffs, docs, tasks and votes show up as cards you can open, approve or send back.
 - **runs on what you already have** — your own Claude Code and Codex logins on your own machine. No API keys, no server in the middle.
 
 ---
@@ -75,12 +75,12 @@ Not sure? Let them fight. Agents argue a question in rounds, a moderator keeps i
 <tr>
 <td width="42%" valign="middle">
 
-### Docs & Diagrams
+### Docs
 
-Design notes, reports and architecture diagrams arrive as real pages beside the chat, not walls of text. Read them, share them, find them again tomorrow.
+Design notes, reports and comparisons arrive as real pages beside the chat, not walls of text. Read them, share them, find them again tomorrow.
 
 </td>
-<td width="58%"><img src="docs/readme/feature-docs.png" alt="A design-notes page with a flow diagram and a decisions table" width="100%"></td>
+<td width="58%"><img src="docs/readme/feature-docs.png" alt="A design-notes page with a flow and a decisions table" width="100%"></td>
 </tr>
 <tr>
 <td width="42%" valign="middle">
@@ -100,7 +100,7 @@ Tokyo Night at midnight, Solarized at noon. 15 themes, dark/light pairs that fol
 - **Knowledge**: agents propose notes and settings worth keeping; you approve them. Secrets stay in your vault or keychain.
 - **Usage at a glance**: 5-hour and weekly limits for every Claude and Codex account you add.
 - **Remote hosts**: open a project on another machine over SSH, with its files, terminals and agents.
-- **Agent-native**: agents drive Recursion through MCP tools (`doc_write`, `diagram_write`, `task_claim`, `poll_vote`, `browse_open`, …).
+- **Agent-native**: agents drive Recursion through MCP tools (`doc_write`, `task_claim`, `poll_vote`, `browse_open`, …).
 - **Mute, recaps, polls, auto-update**, and a lot more. The [releases](https://github.com/AndyWeiBoan/recursion-releases/releases) are the real feature list.
 
 ---
@@ -124,7 +124,7 @@ Tokyo Night at midnight, Solarized at noon. 15 themes, dark/light pairs that fol
 ```
  you ─┬─ chat ──▶ recursiond (local daemon) ──┬─▶ claude  (Claude Code CLI)
       │                                        └─▶ codex   (Codex app-server)
-      └─ Materials: docs · diagrams · tasks · debates · polls
+      └─ Materials: docs · tasks · debates · polls
 ```
 
 ## Development
