@@ -65,6 +65,7 @@ import {
   Moon,
   NotebookText,
   PanelLeft,
+  PanelRightClose,
   Paperclip,
   Plug,
   Plus,
@@ -150,6 +151,7 @@ const ICONS = {
   home: House,
   welcome: Sparkles,
   sidebar: PanelLeft,
+  collapse: PanelRightClose,
   splitRight: Columns2,
   splitDown: Rows2,
   // actions
