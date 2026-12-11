@@ -556,12 +556,18 @@ function ChatBar({ panel }: { panel: string }) {
             // Its name and what it's doing; a click shows its card (model, account, context, background work, its menu).
             <button
               key={m.id}
-              className={`chat-chip st-${shownStatus(m)}${ctxRing(m)}${pop?.member === m.id ? " on" : ""}`}
-              title={`@${m.alias} · ${modelLabel(m)}${m.context_window ? ` · context ${Math.round(((m.context_used ?? 0) / m.context_window) * 100)}%` : ""}${agentState(m) ? ` · ${agentState(m)}` : ""}`}
+              className={`chat-chip st-${shownStatus(m)}${ctxRing(m)}${m.muted ? " muted" : ""}${pop?.member === m.id ? " on" : ""}`}
+              title={`@${m.alias} · ${modelLabel(m)}${m.context_window ? ` · context ${Math.round(((m.context_used ?? 0) / m.context_window) * 100)}%` : ""}${agentState(m) ? ` · ${agentState(m)}` : ""}${m.muted ? `\n${tr("agent.mutedHint")}` : ""}`}
               onClick={(e) => setPop(pop?.member === m.id ? null : { member: m.id, el: e.currentTarget })}
             >
               <Avatar m={m} size={18} />
               <span className="chat-chip-name">@{m.alias}</span>
+              {/* Muted: it says nothing in the chat and doesn't answer an @ (its workflow tasks go on). */}
+              {m.muted && (
+                <span className="chat-chip-muted" aria-label={tr("agent.mute")}>
+                  <Icon name="muted" size={12} />
+                </span>
+              )}
               {agentState(m) && <span className={`chat-chip-st${inBackground(m) ? " bg" : ""}`}>{agentState(m)}</span>}
             </button>
           );

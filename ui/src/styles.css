@@ -865,6 +865,9 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .chat-chip:hover, .chat-chip.on { border-color: var(--bl); }
 .chat-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .chat-chip-st { flex: none; white-space: nowrap; color: var(--or); }
+/* Muted: a speaker-off mark after its name, and the name dimmed. */
+.chat-chip-muted { flex: none; display: inline-flex; align-items: center; color: var(--dim); }
+.chat-chip.muted .chat-chip-name { color: var(--dim); }
 .chat-chip .avatar { flex: none; }
 /* Many agents in a narrow bar: each keeps its name and state, and the row scrolls sideways
    (a wheel or a trackpad swipe) instead of squeezing them into one another. */
