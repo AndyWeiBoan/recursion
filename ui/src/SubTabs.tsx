@@ -3,7 +3,8 @@ import { send } from "./client";
 import { closeChecked } from "./closing";
 import { t } from "./i18n";
 import { Icon } from "./icons";
-import { describe, panelNumbers } from "./SessionTree";
+import { describe, InlineEdit, PanelContextMenu, panelNumbers } from "./SessionTree";
+import { startSort } from "./sortDrag";
 import { leaves, type Session, type State, type TermInfo, type Window as Win } from "./types";
 import { windowGroups } from "./windowGroups";
 
@@ -22,6 +23,9 @@ export function SubTabs({ session, state, terms }: { session: Session; state: St
   const [leaving, setLeaving] = useState(() => !!head && act === head.id && cameFrom === head.id);
   // ← opens up only coming into the group, not from one of its sub-windows to another.
   const [entering] = useState(() => !!head && act !== head.id && cameFrom !== head.id);
+  // A right-click on one: its panel's menu ("move to a window of its own" makes it a window).
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
   useEffect(() => {
     lastAct.set(session.id, act);
   }, [session.id, act]);
@@ -40,6 +44,7 @@ export function SubTabs({ session, state, terms }: { session: Session; state: St
   const away = act !== head!.id;
   return (
     <span className="subtabs" onPointerDown={(e) => e.stopPropagation()}>
+      {menu && state.panels[menu.id] && <PanelContextMenu p={state.panels[menu.id]} at={menu} onRename={() => setRenaming(menu.id)} onClose={() => setMenu(null)} />}
       {(away || leaving) && (
         <span className={`subtab subtab-back${away ? (entering ? " entering" : "") : " leaving"}`} onClick={() => send({ t: "window_select", session: session.id, window: head!.id })} title={t("subtabs.backHint")}>
           <Icon name="back" size={13} />
@@ -51,10 +56,36 @@ export function SubTabs({ session, state, terms }: { session: Session; state: St
         const first = p[0];
         if (!first) return null;
         return (
-          <span key={x.id} className={`subtab${x.id === act ? " on" : ""}`} onClick={() => send({ t: "window_select", session: session.id, window: x.id })} title={p.map((q) => q.label).join(" · ")}>
+          <span
+            key={x.id}
+            data-window={x.id}
+            className={`subtab${x.id === act ? " on" : ""}`}
+            onClick={() => send({ t: "window_select", session: session.id, window: x.id })}
+            onContextMenu={(e) => (e.preventDefault(), setMenu({ id: x.focus, x: e.clientX, y: e.clientY }))}
+            // Dragged along the bar: the sub-windows' order (they keep their places among the session's windows).
+            onPointerDown={(e) => {
+              const bar = e.currentTarget.parentElement!;
+              startSort(e, {
+                item: e.currentTarget,
+                axis: "x",
+                items: () => [...bar.querySelectorAll<HTMLElement>(":scope > .subtab[data-window]")],
+                onDrop: (to) => {
+                  const order = subs.filter((y) => y !== x);
+                  order.splice(to, 0, x);
+                  const slots = subs.map((y) => session.windows.indexOf(y)).sort((a, b) => a - b);
+                  order.forEach((y, i) => send({ t: "window_move", session: session.id, window: y.id, to: slots[i] }));
+                },
+              });
+            }}
+            title={p.map((q) => q.label).join(" · ")}
+          >
             <span className={`tab-part ic-${first.cls}`}>
               <Icon name={first.icon} size={13} />
-              <span className="tab-name">{first.label}</span>
+              {renaming === first.id ? (
+                <InlineEdit value={first.label} onSave={(name) => send({ t: "panel_rename", panel: first.id, name })} onDone={() => setRenaming(null)} />
+              ) : (
+                <span className="tab-name">{first.label}</span>
+              )}
               {p.length > 1 && <Icon name="splitRight" size={11} className="split-mark" />}
             </span>
             <button
