@@ -526,6 +526,7 @@
   "files.old": "The background service is too old to list folders",
   "files.close": "Close the files",
   "files.beside": "Open beside the chat",
+  "sub.new": "Open in this chat (sub-window)",
   "session.new": "Open project…",
   "side.resize": "Drag to resize the sidebar (double-click to reset)",
   "common.expand": "Expand",

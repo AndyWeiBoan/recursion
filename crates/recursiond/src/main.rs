@@ -239,7 +239,8 @@ enum In {
     /// A chat's name, rules and usage limit.
     WsSettings { panel: String, settings: workspace::ChatSettings },
     SessionSelect { session: String },
-    WindowCreate { session: String, kind: Option<PanelKind> },
+    /// `from`: a chat; the new window is its sub-window.
+    WindowCreate { session: String, kind: Option<PanelKind>, #[serde(default)] from: Option<String> },
     WindowSelect { session: String, window: String },
     WindowRename { session: String, window: String, name: String },
     WindowClose { session: String, window: String },
@@ -1353,13 +1354,19 @@ impl App {
                 self.hub.set_chat_settings(&panel, settings);
             }
             SessionSelect { session } => self.state.lock().unwrap().select_session(&session).map_err(e)?,
-            WindowCreate { session, kind } => {
+            WindowCreate { session, kind, from } => {
                 let kind = kind.unwrap_or(model::PanelKind::Terminal);
                 let mut st = self.state.lock().unwrap();
                 if kind.is_home_page() {
                     st.open_home_page(kind).map_err(e)?;
                 } else {
-                    st.create_window(&session, kind).map_err(e)?;
+                    let w = st.create_window(&session, kind).map_err(e)?;
+                    if let Some(chat) = from {
+                        let p = st.sessions.iter().find(|s| s.id == session).and_then(|s| s.windows.iter().find(|x| x.id == w)).map(|x| x.focus.clone());
+                        if let Some(p) = p {
+                            st.mark_from(&p, &chat);
+                        }
+                    }
                 }
             }
             WindowSelect { session, window } => self.state.lock().unwrap().select_window(&session, &window).map_err(e)?,

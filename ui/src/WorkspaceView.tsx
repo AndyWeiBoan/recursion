@@ -489,10 +489,29 @@ export function ChatHead({ panel }: { panel: string }) {
 export function ChatHeadButtons({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
   const ui = useThreadsUI(panel);
+  const { state } = useSnapshot();
+  const [adding, setAdding] = useState<HTMLElement | null>(null);
   if (!ws) return null;
   const files = ui.open && ui.view.kind === "files";
+  const session = state?.sessions.find((s) => s.windows.some((w) => JSON.stringify(w.root).includes(`"${panel}"`)))?.id;
+  // ＋: a terminal or a browser as this chat's sub-window (the tabs' ＋ opens windows of the project's own).
+  const open = (kind: "terminal" | "browser") => (setAdding(null), session && send({ t: "window_create", session, kind, from: panel }));
   return (
     <>
+      <button className={`head-btn${adding ? " on" : ""}`} onClick={(e) => setAdding(adding ? null : e.currentTarget)} title={tr("sub.new")} aria-label={tr("sub.new")}>
+        <Icon name="add" size={15} />
+      </button>
+      {adding && (
+        <FloatMenu anchor={adding} onClose={() => setAdding(null)}>
+          <div className="menu-label">{tr("sub.new")}</div>
+          <button onClick={() => open("terminal")}>
+            <Icon name="terminal" size={14} /> {tr("kind.terminal")}
+          </button>
+          <button onClick={() => open("browser")}>
+            <Icon name="browser" size={14} /> {tr("kind.browser")}
+          </button>
+        </FloatMenu>
+      )}
       <button className={`head-btn${files ? " on" : ""}`} onClick={() => (files ? closeThreads(panel) : openThreads(panel, { view: { kind: "files" }, msg: null }))} title={tr("files.title")} aria-label={tr("files.title")}>
         <Icon name="folder" size={15} />
       </button>

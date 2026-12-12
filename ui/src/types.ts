@@ -134,7 +134,7 @@ export type Cmd =
   | { t: "session_rename"; session: string; name: string }
   | { t: "session_group"; session: string; group: string }
   | { t: "session_select"; session: string }
-  | { t: "window_create"; session: string; kind?: PanelKind }
+  | { t: "window_create"; session: string; kind?: PanelKind; from?: string }
   | { t: "window_select"; session: string; window: string }
   | { t: "window_rename"; session: string; window: string; name: string }
   | { t: "panel_rename"; panel: string; name: string }
