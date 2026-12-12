@@ -1,5 +1,6 @@
 // 產出 drawer on the right of a chat panel: one searchable list of its threads, documents and pages
 // → one thread (its quote, talk, reply box), or the document / page opened in its panel.
+import { FileTree } from "./FileTree";
 import { useKept } from "./kept";
 import { useDragWidth } from "./Layout";
 import { KnowledgePane } from "./KnowledgePane";
@@ -93,12 +94,29 @@ function ZoomButton({ panel }: { panel: string }) {
   );
 }
 
+/** The project's folder as a tree, in the drawer in place of 素材 (one or the other). */
+function FilesView({ panel }: { panel: string }) {
+  const { state } = useSnapshot();
+  const root = state?.sessions.find((s) => s.windows.some((w) => leaves(w.root).includes(panel)))?.cwd;
+  return (
+    <>
+      <header className="td-head">
+        <button className="td-title" onClick={() => closeThreads(panel)} title={tr("files.close")}>
+          <b>{tr("files.title")}</b>
+        </button>
+        <ZoomButton panel={panel} />
+      </header>
+      <div className="td-body ftree-body">{root ? <FileTree panel={panel} root={root} done={() => {}} /> : null}</div>
+    </>
+  );
+}
+
 /** `away`: off to the right, sliding in or out (see useSlide in WorkspaceView); `onSlid` when it has. */
 export function ThreadDrawer({ panel, ws, byId, ui, away, onSlid }: { panel: string; ws: Workspace; byId: Map<string, Member>; ui: ThreadsUI; away?: boolean; onSlid?: (e: React.TransitionEvent) => void }) {
   const threads = ws.threads ?? [];
   const root = useRef<HTMLElement>(null);
   const preview = useActivePreview(panel);
-  const back = () => (ui.view.kind === "list" ? closeThreads(panel) : setThreadView(panel, { kind: "list" }));
+  const back = () => (ui.view.kind === "list" || ui.view.kind === "files" ? closeThreads(panel) : setThreadView(panel, { kind: "list" }));
   const size = useDragWidth({ key: "recursion.drawerWidth", initial: 380, min: 280, max: 760, edge: "left" });
   return (
     <aside
@@ -116,6 +134,7 @@ export function ThreadDrawer({ panel, ws, byId, ui, away, onSlid }: { panel: str
     >
       <div className="td-resize" onPointerDown={size.onPointerDown} onDoubleClick={size.reset} title={tr("outputs.resize")} role="separator" aria-orientation="vertical" />
       {ui.view.kind === "list" && <OutputList panel={panel} ws={ws} byId={byId} ui={ui} />}
+      {ui.view.kind === "files" && <FilesView panel={panel} />}
       {ui.view.kind === "new" && <NewThread panel={panel} msg={ui.view.msg} quote={ui.view.quote} who={byId.get(ws.messages.find((m) => m.id === (ui.view as { msg: string }).msg)?.from ?? "")} />}
       {ui.view.kind === "poll" &&
         (() => {

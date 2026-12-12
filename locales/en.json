@@ -524,6 +524,7 @@
   "files.inWindow": "Open in a window of its own",
   "files.empty": "Empty folder",
   "files.old": "The background service is too old to list folders",
+  "files.close": "Close the files",
   "session.new": "Open project…",
   "side.resize": "Drag to resize the sidebar (double-click to reset)",
   "common.expand": "Expand",

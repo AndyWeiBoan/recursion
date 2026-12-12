@@ -3,7 +3,7 @@
 // Kept outside React: zooming re-mounts the chat panel, and the drawer must survive that.
 import { useSyncExternalStore } from "react";
 
-export type ThreadView = { kind: "list" } | { kind: "thread"; id: string } | { kind: "new"; msg: string; quote: string } | { kind: "poll"; id: string };
+export type ThreadView = { kind: "list" } | { kind: "thread"; id: string } | { kind: "new"; msg: string; quote: string } | { kind: "poll"; id: string } | { kind: "files" };
 
 export interface ThreadsUI {
   open: boolean;

@@ -8,7 +8,6 @@ import { openSettings } from "./Settings";
 import { AgentsPop, agentState, FloatMenu } from "./SessionTree";
 import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
-import { FileTree } from "./FileTree";
 import { useDragWidth } from "./Layout";
 import { BrandMark, Icon, type IconName } from "./icons";
 import { apply, codeBlock, continueList, inCodeBlock, prefix, wrap, type Edit } from "./format";
@@ -485,6 +484,23 @@ export function ChatHead({ panel }: { panel: string }) {
   );
 }
 
+/** In the chat's panel header, left of its split buttons: 檔案 and 素材, icons only, each opening
+ * the drawer on its own (one or the other). */
+export function ChatHeadButtons({ panel }: { panel: string }) {
+  const ws = useWorkspace(panel);
+  const ui = useThreadsUI(panel);
+  if (!ws) return null;
+  const files = ui.open && ui.view.kind === "files";
+  return (
+    <>
+      <button className={`head-btn${files ? " on" : ""}`} onClick={() => (files ? closeThreads(panel) : openThreads(panel, { view: { kind: "files" }, msg: null }))} title={tr("files.title")} aria-label={tr("files.title")}>
+        <Icon name="folder" size={15} />
+      </button>
+      <MaterialsButton panel={panel} ws={ws} />
+    </>
+  );
+}
+
 /** Materials (素材): opens the drawer of what the chat made, with how many, orange when some are new. */
 function MaterialsButton({ panel, ws }: { panel: string; ws: Workspace }) {
   const ui = useThreadsUI(panel);
@@ -499,36 +515,19 @@ function MaterialsButton({ panel, ws }: { panel: string; ws: Workspace }) {
   const waiting = (ws.todo_lists ?? []).filter((l) => l.from && needsYou(l));
   const needing = waiting.length;
   const where = waiting.some((l) => l.from?.debate) ? ("debate" as const) : ("todo" as const);
+  // Open on 素材 (the drawer shows 檔案 or 素材, one at a time).
+  const mine = ui.open && ui.view.kind !== "files";
   return (
     <button
-      className={`chat-btn chat-mat${ui.open ? " on" : ""}`}
-      onClick={() => (ui.open ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "", ...(needing ? { filter: where } : {}) }))}
-      title={tr("outputs.buttonHint")}
+      className={`head-btn${mine ? " on" : ""}`}
+      onClick={() => (mine ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "", ...(needing ? { filter: where } : {}) }))}
+      title={tr("outputs.title") + " · " + tr("outputs.buttonHint")}
+      aria-label={tr("outputs.title")}
     >
-      <Icon name="outputs" size={13} /> {tr("outputs.title")}
+      <Icon name="outputs" size={15} />
       {outputs > 0 && <span className={`chat-outputs-n${unseen ? " new" : ""}`} title={unseen ? tr("outputs.new", { n: unseen }) : undefined}>{countText(outputs)}</span>}
       {needing > 0 && <span className="td-badge" title={tr("run.needCount", { n: needing })}>{needing}</span>}
     </button>
-  );
-}
-
-/** The project's folder as a tree, from the chat's bar: a file opens beside the chat. */
-function FilesButton({ panel }: { panel: string }) {
-  const { state } = useSnapshot();
-  const root = state?.sessions.find((s) => s.windows.some((w) => JSON.stringify(w.root).includes(`"${panel}"`)))?.cwd;
-  const [at, setAt] = useState<HTMLElement | null>(null);
-  if (!root) return null;
-  return (
-    <>
-      <button className={`chat-btn${at ? " on" : ""}`} onClick={(e) => setAt(at ? null : e.currentTarget)} title={root}>
-        <Icon name="folder" size={13} /> {tr("files.title")}
-      </button>
-      {at && (
-        <FloatMenu anchor={at} onClose={() => setAt(null)} className="files-pop" stay>
-          <FileTree panel={panel} root={root} done={() => setAt(null)} />
-        </FloatMenu>
-      )}
-    </>
   );
 }
 
@@ -601,8 +600,6 @@ function ChatBar({ panel }: { panel: string }) {
         <button className={`chat-btn${ws.settings?.rules ? " has-rules" : ""}`} onClick={() => setSetting(true)}>
           <Icon name="settings" size={13} /> {tr("chat.settingsShort")}
         </button>
-        <FilesButton panel={panel} />
-        <MaterialsButton panel={panel} ws={ws} />
       </span>
       {pop && <AgentsPop anchor={pop.el} panel={panel} members={pop.member ? members.filter((m) => m.id === pop.member) : members} side="below" onClose={() => setPop(null)} />}
       {adding && (

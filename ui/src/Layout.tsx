@@ -7,7 +7,7 @@ import { t } from "./i18n";
 import { copyText, saveDownload } from "./clipboard";
 import { send, useSnapshot } from "./client";
 import { requestKind } from "./picker";
-import { ChatHead, WorkspaceView } from "./WorkspaceView";
+import { ChatHead, ChatHeadButtons, WorkspaceView } from "./WorkspaceView";
 import { zoomLevel } from "./zoom";
 import { browserGo, hideBrowser, moveBrowser, nativeBrowser, normalizeUrl, onBrowserEvent, showBrowser, useBrowserZoom, viewerPath, zoomBrowser } from "./browsers";
 import { useDocHtml } from "./client";
@@ -278,6 +278,12 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
           >
             <Icon name="outputs" size={14} /> {t("outputs.title")}
           </button>
+        )}
+        {/* 檔案 and 素材: always there, left of the split buttons (which show on hover). */}
+        {panel.kind === "workspace" && (
+          <span className="head-acts">
+            <ChatHeadButtons panel={panel.id} />
+          </span>
         )}
         <span className="tools">
           <button
