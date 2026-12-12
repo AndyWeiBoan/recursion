@@ -68,6 +68,10 @@ pub struct Panel {
     /// A chat's own name (its settings), shown instead of the kind.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// The chat it was opened from (a doc, file, page or terminal an agent or the human opened
+    /// out of that chat), so the sidebar can keep them together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -445,13 +449,27 @@ impl State {
 
     fn new_panel(&mut self, kind: PanelKind) -> String {
         let id = new_id();
-        self.panels.insert(id.clone(), Panel { id: id.clone(), kind, url: None, agent: None, title: String::new() });
+        self.panels.insert(id.clone(), Panel { id: id.clone(), kind, url: None, agent: None, title: String::new(), from: None });
         id
     }
 
     fn new_window(&mut self, kind: PanelKind, name: String) -> Window {
         let panel = self.new_panel(kind);
         Window { id: new_id(), name, root: Node::Leaf { panel: panel.clone() }, focus: panel }
+    }
+
+    /// Note that `panel` was opened out of `from`: the chat itself, or the chat `from` was opened out of.
+    pub fn mark_from(&mut self, panel: &str, from: &str) {
+        let chat = match self.panels.get(from) {
+            Some(f) if f.kind == PanelKind::Workspace => Some(from.to_string()),
+            Some(f) => f.from.clone(),
+            None => None,
+        };
+        if let Some(p) = self.panels.get_mut(panel) {
+            if chat.as_deref() != Some(panel) {
+                p.from = chat;
+            }
+        }
     }
 
     /// The open project on this folder, if there is one. Home is never one: opening the home
@@ -982,6 +1000,7 @@ impl State {
         s.windows.push(w);
         s.active_window = Some(wid);
         self.set_panel_url(&p, url)?;
+        self.mark_from(&p, from);
         Ok(p)
     }
 
@@ -1018,6 +1037,7 @@ impl State {
         let prev = self.sessions[si].windows[wi].focus.clone();
         let p = self.split_panel(from, Dir::Row, PanelKind::Browser)?;
         self.set_panel_url(&p, url)?;
+        self.mark_from(&p, from);
         if !focus {
             self.sessions[si].windows[wi].focus = prev;
         }
@@ -1039,6 +1059,7 @@ impl State {
         let prev = self.sessions[si].windows[wi].focus.clone();
         let p = self.split_panel(from, Dir::Row, PanelKind::Browser)?;
         self.panels.get_mut(&p).ok_or(ModelError::NotFound("panel"))?.agent = Some(member.to_string());
+        self.mark_from(&p, from);
         self.sessions[si].windows[wi].focus = prev;
         Ok((p, true))
     }
@@ -1328,6 +1349,20 @@ mod tests {
         let mut want = vec![chat, doc, term];
         want.sort();
         assert_eq!(left, want);
+    }
+
+    #[test]
+    fn what_a_chat_opens_remembers_the_chat() {
+        let mut st = State::default();
+        let sid = st.create_session("s".into(), "/tmp".into(), PanelKind::Workspace);
+        let chat = st.sessions[0].windows[0].focus.clone();
+        let (d, _) = st.write_doc(&sid, None, DocKind::Html, "T".into(), "claude".into(), &chat, "m1", 1).unwrap();
+        let beside = st.open_doc(&chat, &d.id, false).unwrap();
+        let tab = st.open_file_window(&beside, "a.md").unwrap();
+        assert_eq!(st.panels[&beside].from.as_deref(), Some(chat.as_str()));
+        // Opened out of the doc: still the chat's.
+        assert_eq!(st.panels[&tab].from.as_deref(), Some(chat.as_str()));
+        assert_eq!(st.panels[&chat].from, None);
     }
 
     #[test]

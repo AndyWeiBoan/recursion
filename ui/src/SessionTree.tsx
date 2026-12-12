@@ -576,11 +576,36 @@ function WindowGroup({ on, children }: { on: boolean; children: React.ReactNode 
   return <div className={`tree-win${on ? " on" : ""}`}>{children}</div>;
 }
 
+const SHUT_TOPICS_KEY = "recursion.shutTopics";
+
+/** A chat's window with what was opened out of it under it (docs, pages, terminals): the chat's row
+ * first, a fold on its left, open until shut. */
+function TopicGroup({ id, n, children }: { id: string; n: number; children: React.ReactNode }) {
+  const [open, setOpen] = useState(() => !loadSet(SHUT_TOPICS_KEY).has(id));
+  const [head, ...rest] = Array.isArray(children) ? children.flat() : [children];
+  const toggle = () => {
+    saveToggled(SHUT_TOPICS_KEY, id, open);
+    setOpen(!open);
+  };
+  return (
+    <>
+      <div className="tree-topic-head">
+        {head}
+        <button className={`sess-fold tree-fold tree-topic-fold${open ? "" : " closed"}`} aria-expanded={open} aria-label={`${open ? t("common.collapse") : t("common.expand")} (${n})`} onClick={toggle} onPointerDown={(e) => e.stopPropagation()}>
+          <Icon name="expand" size={12} />
+        </button>
+      </div>
+      {open && <div className="tree-kind-list">{rest}</div>}
+    </>
+  );
+}
+
 const OPEN_SPLITS_KEY = "recursion.openSplits";
 
-/** A window split into several panels: one row ◫ "Chat 1 · 2 格" that opens and shuts like a
- * folder, its panels listed under it (shut until opened). Dragged by its row, among the project's windows. */
-function SplitRow({ id, label, cells, on, onDrag, children }: { id: string; label: string; cells: number; on: boolean; onDrag?: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
+/** A window split into several panels: one row named and marked after its chat, "Chat 1 ◫2", that
+ * opens and shuts like a folder, its panels (and what its chat opened) listed under it, shut until
+ * opened. Dragged by its row, among the project's windows. */
+function SplitRow({ id, label, icon, cls, cells, on, onDrag, children }: { id: string; label: string; icon: IconName; cls: string; cells: number; on: boolean; onDrag?: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
   const [open, setOpen] = useState(() => loadSet(OPEN_SPLITS_KEY).has(id));
   const toggle = () => {
     saveToggled(OPEN_SPLITS_KEY, id, !open);
@@ -598,9 +623,12 @@ function SplitRow({ id, label, cells, on, onDrag, children }: { id: string; labe
         <span className={`sess-fold tree-fold${open ? "" : " closed"}`}>
           <Icon name="expand" size={12} />
         </span>
-        <span className="tree-ic ic-split"><Icon name="splitRight" size={16} /></span>
+        <span className={`tree-ic ic-${cls}`}><Icon name={icon} size={16} /></span>
         <span className="tree-label">{label}</span>
-        <span className="tree-kind-n">{t("tree.cells", { n: cells })}</span>
+        <span className="tree-split-n" title={t("tree.cells", { n: cells })}>
+          <Icon name="splitRight" size={12} />
+          {cells}
+        </span>
       </div>
       {open && <div className="tree-kind-list">{children}</div>}
     </>
@@ -691,9 +719,31 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
     return kind === "welcome" || kind === "dashboard" || kind === "knowledge" || kind === "automation" ? kind : null;
   };
   const pages = session.home ? (["welcome", "dashboard", "knowledge", "automation"] as const) : [];
-  const rest = session.windows.filter((w) => !session.home || !pageOf(w));
+  const all = session.windows.filter((w) => !session.home || !pageOf(w));
+  // A window opened out of a chat (a doc, page, file or terminal) sits under the chat's window.
+  const chatIn = (w: Win) => leaves(w.root).find((id) => state.panels[id]?.kind === "workspace");
+  const homeOf = new Map<string, Win>();
+  for (const w of all) {
+    const c = chatIn(w);
+    if (c) homeOf.set(c, w);
+  }
+  const ownerOf = (w: Win): Win | undefined => {
+    if (chatIn(w)) return undefined;
+    const ids = [w.focus, ...leaves(w.root)];
+    for (const id of ids) {
+      const owner = homeOf.get(state.panels[id]?.from ?? "");
+      if (owner && owner !== w) return owner;
+    }
+    return undefined;
+  };
+  const under = new Map<string, Win[]>();
+  for (const w of all) {
+    const o = ownerOf(w);
+    if (o) under.set(o.id, [...(under.get(o.id) ?? []), w]);
+  }
+  const rest = all.filter((w) => !ownerOf(w));
   // A window of one panel goes by that panel's kind; GROUP_AT or more of one kind fold into a group.
-  const kindOf = (w: Win): PanelKind | null => (leaves(w.root).length === 1 ? (state.panels[w.focus]?.kind ?? null) : null);
+  const kindOf = (w: Win): PanelKind | null => (leaves(w.root).length === 1 && !under.has(w.id) ? (state.panels[w.focus]?.kind ?? null) : null);
   const counts = new Map<PanelKind, number>();
   for (const w of rest) {
     const k = kindOf(w);
@@ -761,19 +811,29 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
           .map((id) => (
             <PanelRow key={id} p={state.panels[id]} n={nth.get(id) ?? 1} shown={on && w.focus === id} docs={docs} terms={terms} members={roster[id] ?? []} onDrag={dragPanel(id)} />
           ));
-        if (solo || page) return (
+        const deps = (under.get(w.id) ?? []).map((x) => windowRow(x, true));
+        if (page || (solo && !deps.length)) return (
           <WindowGroup key={w.id} on={on}>
             {rows}
+          </WindowGroup>
+        );
+        if (solo) return (
+          <WindowGroup key={w.id} on={on}>
+            <TopicGroup id={w.id} n={deps.length}>
+              {rows}
+              {deps}
+            </TopicGroup>
           </WindowGroup>
         );
         // A split window is one row of its own kind, named after its chat (else the panel in focus); ⌄ lists its panels.
         const live = ids.filter((id) => state.panels[id]);
         const named = live.find((id) => state.panels[id].kind === "workspace") ?? (live.includes(w.focus) ? w.focus : live[0]);
-        const label = named ? describe(state.panels[named], nth.get(named) ?? 1, docs, terms).label : "";
+        const d = named ? describe(state.panels[named], nth.get(named) ?? 1, docs, terms) : null;
         return (
           <WindowGroup key={w.id} on={on}>
-            <SplitRow id={w.id} label={label} cells={live.length} on={on} onDrag={grouped ? undefined : dragWindow(w.id)}>
+            <SplitRow id={w.id} label={d?.label ?? ""} icon={d?.icon ?? "splitRight"} cls={d?.cls ?? "split"} cells={live.length} on={on} onDrag={grouped ? undefined : dragWindow(w.id)}>
               {rows}
+              {deps}
             </SplitRow>
           </WindowGroup>
         );

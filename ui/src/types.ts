@@ -16,6 +16,8 @@ export interface Panel {
   url?: string | null;
   /** A chat's own name, from its settings. */
   title?: string;
+  /** The chat it was opened from (a doc, file, page or terminal), kept beside it in the sidebar. */
+  from?: string;
 }
 
 /** Starting values for agents added in a session. */

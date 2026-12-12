@@ -121,6 +121,7 @@ impl App {
             let session = st.session_of_panel(chat).map(|s| s.id.clone()).ok_or("This chat is no longer open.")?;
             let w = st.create_window(&session, crate::model::PanelKind::Terminal).map_err(|e| e.to_string())?;
             let p = st.sessions.iter().find(|s| s.id == session).and_then(|s| s.windows.iter().find(|x| x.id == w)).and_then(|x| x.panel_ids().into_iter().next()).ok_or("The terminal didn't open.")?;
+            st.mark_from(&p, chat);
             if let Some(t) = &title {
                 let _ = st.rename_window(&session, &w, t.clone());
                 let _ = st.set_panel_title(&p, t.clone());
