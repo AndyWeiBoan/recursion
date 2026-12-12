@@ -692,7 +692,8 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 @keyframes flash { 0%, 30% { box-shadow: 0 0 0 2px var(--or); } 100% { box-shadow: 0 0 0 2px transparent; } }
 
 /* Side by side, the chat keeps at least 360px however wide the drawer was dragged. */
-.thread-drawer { position: relative; width: min(var(--td-w, 380px), calc(100% - 360px)); flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); }
+/* 素材 and 檔案 float over the chat from the right: the chat keeps its width. */
+.thread-drawer { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; width: min(var(--td-w, 380px), 92%); display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); box-shadow: -18px 0 40px -18px color-mix(in srgb, #000 calc(80% * var(--shade)), transparent); }
 /* A preview fits between its row and the bottom of the drawer. */
 .td-item[data-preview-selected] > .td-row, .td-item.finding > .td-row { background: var(--sel); }
 .td-item[data-preview-moving] { position: relative; z-index: 1; }
@@ -717,13 +718,10 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .pv-grip::after { content: ""; width: 28px; height: 2px; border-radius: 1px; background: var(--line-bright); }
 .td-row-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .td-row-menu button { display: flex; align-items: center; gap: 8px; }
-/* The drawer takes up space while mounted. Slide it without reflowing the chat on every frame. */
+/* The drawer slides in and out over the chat. */
 .thread-drawer { transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
 .thread-drawer.away { transform: translateX(100%); }
 @media (prefers-reduced-motion: reduce) { .thread-drawer { transition: none; } }
-@container (max-width: 720px) {
-  .thread-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(var(--td-w, 380px), 92%); box-shadow: -18px 0 40px -18px color-mix(in srgb, #000 calc(80% * var(--shade)), transparent); z-index: 5; }
-}
 /* As tall as the chat's name-tag row beside it (.chat-bar), so their lines below meet as one. */
 .td-head { display: flex; align-items: center; gap: 8px; box-sizing: border-box; height: 36px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .td-head .dim { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
