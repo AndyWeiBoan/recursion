@@ -588,6 +588,8 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
   // Three or more terminals (or pages) on their own: one tab, the one on screen named, a menu for the rest.
   const { kindOf, crowded } = kindGroups(heads, state.panels, under);
   const [kindMenu, setKindMenu] = useState<{ kind: PanelKind; at: HTMLElement } | null>(null);
+  const [groupMenu, setGroupMenu] = useState<{ win: string; at: HTMLElement } | null>(null);
+  const groupWin = groupMenu ? heads.find((x) => x.id === groupMenu.win) : undefined;
   const kindWins = (k: PanelKind) => heads.filter((x) => kindOf(x) === k);
   const plain = heads.filter((x) => !crowded.has(kindOf(x) as PanelKind));
   return (
@@ -607,6 +609,24 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
               </button>
             );
           })}
+        </FloatMenu>
+      )}
+      {groupMenu && groupWin && (
+        <FloatMenu anchor={groupMenu.at} onClose={() => setGroupMenu(null)}>
+          {[groupWin, ...(under.get(groupWin.id) ?? [])].flatMap((x) =>
+            leaves(x.root)
+              .filter((id) => state.panels[id])
+              .map((id) => {
+                const d = describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms);
+                const here = x.id === session.active_window && x.focus === id;
+                return (
+                  <button key={id} className={`menu-check${here ? " on" : ""}`} onClick={() => (setGroupMenu(null), send({ t: "panel_focus", panel: id }))}>
+                    <Icon name={d.icon} size={14} /> {d.label}
+                    {d.detail && <span className="tab-kind-detail"> · {d.detail}</span>}
+                  </button>
+                );
+              }),
+          )}
         </FloatMenu>
       )}
       {heads.map((w, i) => {
@@ -664,27 +684,34 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
             }}
             title={`${[...parts, ...extra].map((p) => p.label).join(" · ")}（${isMac ? "⌘" : "Ctrl+"}${i + 1}）`}
           >
-            {parts.map((p) => (
-              <span key={p.id} className={`tab-part ic-${p.cls}`} onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), setMenu({ id: p.id, x: e.clientX, y: e.clientY }))}>
-                <Icon name={p.icon} size={14} />
-                {renaming === p.id ? (
-                  <InlineEdit value={p.label} onSave={(name) => send({ t: "panel_rename", panel: p.id, name })} onDone={() => setRenaming(null)} />
-                ) : (
-                  <span className="tab-name">{p.label}</span>
-                )}
-              </span>
-            ))}
-            {extra.map((p) => (
-              <span
-                key={p.id}
-                className={`tab-part tab-extra ic-${p.cls}${p.win === session.active_window ? " on" : ""}`}
-                title={p.label}
-                onClick={(e) => (e.stopPropagation(), send({ t: "window_select", session: session.id, window: p.win }))}
-                onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), setMenu({ id: p.id, x: e.clientX, y: e.clientY }))}
-              >
-                <Icon name={p.icon} size={14} />
-              </span>
-            ))}
+            {parts.length + extra.length > 1 ? (
+              // A group (a split window, or a chat with what it opened): ◫, its chat's name, how many; ⌄ a menu of them.
+              <>
+                <span className="tab-part ic-split">
+                  <Icon name="splitRight" size={14} />
+                  <span className="tab-name">{(parts.find((p) => p.cls === "workspace") ?? parts[0])?.label}</span>
+                </span>
+                <span
+                  className="tab-kind-n tab-group-open"
+                  onClick={(e) => (e.stopPropagation(), setGroupMenu({ win: w.id, at: e.currentTarget }))}
+                  title={t("tree.cells", { n: parts.length + extra.length })}
+                >
+                  {parts.length + extra.length}
+                  <Icon name="expand" size={12} />
+                </span>
+              </>
+            ) : (
+              parts.map((p) => (
+                <span key={p.id} className={`tab-part ic-${p.cls}`} onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), setMenu({ id: p.id, x: e.clientX, y: e.clientY }))}>
+                  <Icon name={p.icon} size={14} />
+                  {renaming === p.id ? (
+                    <InlineEdit value={p.label} onSave={(name) => send({ t: "panel_rename", panel: p.id, name })} onDone={() => setRenaming(null)} />
+                  ) : (
+                    <span className="tab-name">{p.label}</span>
+                  )}
+                </span>
+              ))
+            )}
             <button
               className="tab-x"
               title={t("window.close")}
