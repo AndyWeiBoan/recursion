@@ -208,6 +208,8 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tree-win { position: relative; display: grid; gap: 1px; border-radius: 7px; }
 /* the chat in view with its agents, one block: 4% of the text colour on light themes, 9% on dark
    ones, where 4% hardly shows */
+/* a window split into several panels: one boxed item, its panels inside */
+.tree-win.split { padding: 2px 0; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent); }
 .tree-win.on { background: color-mix(in srgb, var(--fg) calc(1.7% + 7.5% * var(--shade)), transparent); }
 .tree-menu-wrap { position: relative; flex: none; display: flex; }
 .tree-row:hover .tree-more, .tree-row .tree-more:focus-visible { opacity: 1; }

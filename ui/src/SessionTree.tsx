@@ -570,11 +570,11 @@ function EffortMenu({ panel, m, done }: { panel: string; m: Member; done: () => 
   );
 }
 
-/** One window (a tab): its panels, set apart from the next window by a line. The one on screen
+/** One window (a tab): its panels; a split one sits in a light box, so its panels read as one item. The one on screen
  * (of the session on screen: every session has an active window) is lit as a whole. Windows have no names or menu here: their panels do. */
 function WindowGroup({ on, grip, children }: { on: boolean; grip?: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
   return (
-    <div className={`tree-win${on ? " on" : ""}`}>
+    <div className={`tree-win${on ? " on" : ""}${grip ? " split" : ""}`}>
       {/* A window of several panels is dragged by this (its panels' rows reorder them). */}
       {grip && (
         <span className="tree-win-grip" onPointerDown={(e) => grip(e, e.currentTarget.parentElement!)} title={t("tree.dragWindow")} aria-hidden>
