@@ -1577,6 +1577,8 @@
   "recap.note": "聊天訊息已封存 #{from}–#{to}",
   "recap.noteTitled": "聊天訊息已封存 #{from}–#{to}「{title}」",
   "recap.noteOpen": "打開",
+  "recap.noteEarlier": "還有 {n} 份更早的",
+  "recap.noteAll": "全部",
   "recap.noteDeleted": "封存的聊天訊息 #{from}–#{to} 已永久刪除",
   "recap.bar": "#{from}–#{to} 已收進回顧（{n} 段）",
   "recap.barHint": "在產出抽屜的「回顧」分頁看",

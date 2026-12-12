@@ -456,6 +456,7 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .recap-note { display: flex; align-items: center; justify-content: center; gap: 5px; }
 .recap-note button { color: var(--or); font-size: 12px; }
 .recap-note button:hover { text-decoration: underline; }
+.recap-earlier { color: var(--dim); margin-left: 10px; }
 .m-err { color: var(--err-soft); background: color-mix(in srgb, var(--err) 7%, var(--bg)); border: 1px solid color-mix(in srgb, var(--err) 28%, var(--bg)); border-radius: 8px; padding: 8px 12px; }
 .ws-busy { color: var(--dim); font-size: 12.5px; }
 .spin, .usage-refresh.spinning > .ic { animation: spin 1.6s linear infinite; }

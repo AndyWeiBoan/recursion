@@ -1435,16 +1435,18 @@ const Transcript = memo(function Transcript({
   waiting?: Round["waiting"];
   recaps: RecapRef[];
 }) {
-  // Where each stretch put away was: a line before the first message after it (or at the end).
+  // Where the last stretch put away was: a line before the first message after it (or at the end).
+  // The earlier ones are only counted there; Materials' recaps list has them all.
+  const lastRecap = useMemo(() => recaps.reduce<RecapRef | null>((a, r) => (a && a.to > r.to ? a : r), null), [recaps]);
   const putAway = useMemo(() => {
     const at = new Map<number, RecapRef[]>();
-    for (const r of recaps) {
+    for (const r of lastRecap ? [lastRecap] : []) {
       const i = messages.findIndex((m) => m.seq > r.to);
       const k = i < 0 ? messages.length : i;
       at.set(k, [...(at.get(k) ?? []), r]);
     }
     return at;
-  }, [recaps, messages]);
+  }, [lastRecap, messages]);
   const notes = (i: number) =>
     (putAway.get(i) ?? []).map((r) => (
       <div key={`recap-${r.id}`} className="m-sys recap-note">
@@ -1458,6 +1460,12 @@ const Transcript = memo(function Transcript({
             {" · "}
             <button onClick={() => openRecap(panel, r.id)}>{tr("recap.noteOpen")}</button>
           </>
+        )}
+        {recaps.length > 1 && (
+          <span className="recap-earlier">
+            {tr("recap.noteEarlier", { n: recaps.length - 1 })}{" · "}
+            <button onClick={() => openThreads(panel, { filter: "recap", view: { kind: "list" }, msg: null, query: "" })}>{tr("recap.noteAll")}</button>
+          </span>
         )}
       </div>
     ));

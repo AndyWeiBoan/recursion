@@ -1595,6 +1595,8 @@
   "recap.note": "Chat messages archived #{from}–#{to}",
   "recap.noteTitled": "Chat messages archived #{from}–#{to}: “{title}”",
   "recap.noteOpen": "Open",
+  "recap.noteEarlier": "{n} earlier",
+  "recap.noteAll": "All",
   "recap.noteDeleted": "Archived chat messages #{from}–#{to} deleted for good",
   "recap.bar": "#{from}–#{to} are put away in {n} recap(s)",
   "recap.barHint": "See them in the drawer's Recaps tab",
