@@ -697,14 +697,15 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
   // A window opened out of a chat (a doc, page, file or terminal) sits under the chat's window.
   const { owner, under } = windowGroups(all, state.panels);
   const rest = all.filter((w) => !owner.has(w.id));
-  // A window of one panel goes by that panel's kind; GROUP_AT or more of one kind fold into a group.
+  // A window of one panel goes by that panel's kind; GROUP_AT or more of one kind (not chats) fold into a group.
   const kindOf = (w: Win): PanelKind | null => (leaves(w.root).length === 1 && !under.has(w.id) ? (state.panels[w.focus]?.kind ?? null) : null);
   const counts = new Map<PanelKind, number>();
   for (const w of rest) {
     const k = kindOf(w);
     if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
   }
-  const crowded = new Set([...counts].filter(([, n]) => n >= GROUP_AT).map(([k]) => k));
+  // Chats stay in plain sight, however many.
+  const crowded = new Set([...counts].filter(([k, n]) => n >= GROUP_AT && k !== "workspace").map(([k]) => k));
   // Windows go up and down among the project's; a window's panels only among themselves.
   const dragWindow = (w: string) => (e: React.PointerEvent, item: HTMLElement) =>
     startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-win")], onDrop: (to) => send({ t: "window_move", session: session.id, window: w, to }) });
