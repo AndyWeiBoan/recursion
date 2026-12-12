@@ -989,8 +989,9 @@ it was first talked over.
 - marks: what was decided (\"decision\") and what was left to do (\"todo\"), inside its chapter. None is fine. A decision is \
 anything the human asked for or agreed to that holds from then on, which someone picking up the work later must know: a design or rule, \
 and also \"remove X\", \"X becomes Y\", \"don't do X\". An agent's proposal is a decision only once the human accepts it: put it at the \
-human's message that asks for it or accepts it, not at the proposal; one never accepted is not a decision. Work that was only done, \
-leaving no rule behind (a fix, a release), is not one. A todo is at the message that asks for it.
+human's message that asks for it or accepts it, not at the proposal; one never accepted is not a decision, and \
+neither is the human only asking (\"can we do X?\", \"should X?\"). Work that was only done, \
+leaving no rule behind, is not one: a fix, a release, merging a branch or PR, closing an issue, a one-time choice between mocks. A todo is at the message that asks for it.
 - glossary: about {terms} names worth finding later: ideas, features, parts of the code, branches, tools and designs talked over, \
 first; issue numbers and versions only when much turned on them; not commit hashes, file paths, or the words on a button or a \
 state shown on screen. A name \
