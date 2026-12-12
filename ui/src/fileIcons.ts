@@ -1,57 +1,84 @@
-import type { IconName } from "./icons";
+// A file's or folder's icon as VS Code shows it: the Material Icon Theme's (MIT, see fileicons/LICENSE),
+// only the ones we use, kept in fileicons/.
+const URLS = import.meta.glob("./fileicons/*.svg", { eager: true, query: "?url", import: "default" }) as Record<string, string>;
+const url = (name: string) => URLS[`./fileicons/${name}.svg`] ?? URLS["./fileicons/file.svg"];
 
-/** A file's icon and colour by its name, the colours the languages are known by (as on GitHub and
- * in VS Code). Unknown kinds: a plain file. */
-const BY_EXT: Record<string, [IconName, string]> = {};
-const set = (exts: string, icon: IconName, color: string) => exts.split(" ").forEach((e) => (BY_EXT[e] = [icon, color]));
-set("js mjs cjs jsx", "fileCode", "#e5c04a");
-set("ts mts cts tsx", "fileCode", "#3178c6");
-set("py pyi", "fileCode", "#3776ab");
-set("rs", "fileCode", "#dea584");
-set("go", "fileCode", "#00add8");
-set("java kt kts", "fileCode", "#b07219");
-set("swift", "fileCode", "#f05138");
-set("c h", "fileCode", "#6e8fbf");
-set("cc cpp cxx hpp hh", "fileCode", "#f34b7d");
-set("cs", "fileCode", "#178600");
-set("rb", "fileCode", "#cc342d");
-set("php", "fileCode", "#777bb4");
-set("lua", "fileCode", "#000080");
-set("html htm", "fileCode", "#e34c26");
-set("css scss sass less", "fileCode", "#663399");
-set("vue", "fileCode", "#41b883");
-set("svelte", "fileCode", "#ff3e00");
-set("json jsonc json5", "fileData", "#cbcb41");
-set("yml yaml", "fileConfig", "#cb171e");
-set("toml ini conf cfg", "fileConfig", "#9c4221");
-set("xml plist", "fileData", "#e37933");
-set("md mdx markdown", "doc", "#519aba");
-set("txt log", "doc", "#8a8a8a");
-set("pdf", "doc", "#d93025");
-set("sh bash zsh fish ps1 bat", "fileShell", "#89e051");
-set("png jpg jpeg gif webp bmp ico svg avif heic", "fileImage", "#a074c4");
-set("mp4 mov mkv webm avi", "fileVideo", "#e44d6f");
-set("mp3 wav flac ogg m4a", "fileAudio", "#e8a33d");
-set("csv tsv xls xlsx", "fileSheet", "#217346");
-set("zip tar gz tgz bz2 xz 7z rar", "fileArchive", "#b58900");
-set("lock", "fileLock", "#8a8a8a");
-set("pem key crt", "fileKey", "#c9a227");
+const BY_EXT: Record<string, string> = {};
+const set = (exts: string, icon: string) => exts.split(" ").forEach((e) => (BY_EXT[e] = icon));
+set("js mjs cjs", "javascript");
+set("ts mts cts", "typescript");
+set("jsx", "react");
+set("tsx", "react_ts");
+set("py pyi", "python");
+set("rs", "rust");
+set("go", "go");
+set("java", "java");
+set("kt kts", "kotlin");
+set("swift", "swift");
+set("c", "c");
+set("h", "h");
+set("cc cpp cxx", "cpp");
+set("hpp hh", "hpp");
+set("cs", "csharp");
+set("rb", "ruby");
+set("php", "php");
+set("lua", "lua");
+set("html htm", "html");
+set("css", "css");
+set("scss sass", "sass");
+set("less", "less");
+set("vue", "vue");
+set("svelte", "svelte");
+set("json jsonc json5", "json");
+set("yml yaml", "yaml");
+set("toml", "toml");
+set("ini conf cfg", "settings");
+set("xml plist", "xml");
+set("md mdx markdown", "markdown");
+set("txt", "document");
+set("log", "log");
+set("pdf", "pdf");
+set("sh bash zsh fish ps1 bat", "console");
+set("svg", "svg");
+set("png jpg jpeg gif webp bmp ico avif heic", "image");
+set("mp4 mov mkv webm avi", "video");
+set("mp3 wav flac ogg m4a", "audio");
+set("csv tsv xls xlsx", "table");
+set("zip tar gz tgz bz2 xz 7z rar", "zip");
+set("lock", "lock");
+set("pem key crt", "key");
 
-const BY_NAME: Record<string, [IconName, string]> = {
-  dockerfile: ["fileConfig", "#2496ed"],
-  makefile: ["fileShell", "#6d8086"],
-  ".env": ["fileKey", "#c9a227"],
-  ".gitignore": ["fileConfig", "#f05032"],
-  license: ["doc", "#d4a017"],
+const BY_NAME: Record<string, string> = {
+  dockerfile: "docker",
+  "docker-compose.yml": "docker",
+  makefile: "makefile",
+  ".gitignore": "git",
+  ".gitattributes": "git",
+  license: "license",
+  "license.md": "license",
+  "package.json": "nodejs",
+  "package-lock.json": "nodejs",
 };
 
-export function fileIcon(name: string): { icon: IconName; color?: string } {
+export function fileIconUrl(name: string): string {
   const lower = name.toLowerCase();
-  const whole = BY_NAME[lower] ?? (lower.startsWith(".env") ? BY_NAME[".env"] : undefined);
-  if (whole) return { icon: whole[0], color: whole[1] };
+  if (BY_NAME[lower]) return url(BY_NAME[lower]);
+  if (lower.startsWith(".env")) return url("key");
   const dot = lower.lastIndexOf(".");
-  const hit = dot > 0 ? BY_EXT[lower.slice(dot + 1)] : undefined;
-  return hit ? { icon: hit[0], color: hit[1] } : { icon: "file" };
+  return url((dot > 0 && BY_EXT[lower.slice(dot + 1)]) || "file");
+}
+
+const FOLDERS: Record<string, string> = {
+  src: "src", source: "src", lib: "lib", dist: "dist", build: "dist", out: "dist", target: "dist",
+  node_modules: "node", docs: "docs", doc: "docs", scripts: "scripts", script: "scripts", bin: "scripts",
+  test: "test", tests: "test", __tests__: "test", spec: "test", ".git": "git", ".github": "github",
+  config: "config", ".config": "config", images: "images", img: "images", assets: "images",
+  public: "public", static: "public", ui: "ui", components: "ui", crates: "rust",
+};
+
+export function folderIconUrl(name: string, open: boolean): string {
+  const f = FOLDERS[name.toLowerCase()];
+  return url(f ? `folder-${f}${open ? "-open" : ""}` : open ? "folder-open" : "folder");
 }
 
 /** Folders that hold what a build or an install made: shown dimmed. */
