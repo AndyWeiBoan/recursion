@@ -4,9 +4,10 @@ import { t } from "./i18n";
 import { Icon } from "./icons";
 import { BUILT_DIRS, fileLook, folderLook } from "./fileIcons";
 
-/** An icon from fileicons/, drawn in its colour (else the text's) through a mask. */
+/** An icon from fileicons/, drawn in its colour (else the text's) through a mask. The url is quoted:
+ *  a built app has the small icons inline as data: urls, with spaces and quotes in them. */
 function Glyph({ look }: { look: { url: string; color?: string } }) {
-  return <span className="ftree-img" style={{ WebkitMaskImage: `url(${look.url})`, maskImage: `url(${look.url})`, background: look.color ?? "currentColor" }} />;
+  return <span className="ftree-img" style={{ WebkitMaskImage: `url("${look.url}")`, maskImage: `url("${look.url}")`, background: look.color ?? "currentColor" }} />;
 }
 
 /** A project's files as a tree, folders opening in place (read as they open). A file opens in the
