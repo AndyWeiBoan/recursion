@@ -1001,6 +1001,12 @@ impl State {
     /// A viewer showing `url` in a new window (tab) of `from`'s session, shown there.
     fn open_in_window(&mut self, from: &str, url: String) -> Res<String> {
         let (si, _) = self.locate_panel(from)?;
+        // A document or file is open once: already showing somewhere in the project, it comes to the front.
+        let open = self.sessions[si].windows.iter().flat_map(|w| w.panel_ids()).find(|p| self.panels.get(p).is_some_and(|x| x.url.as_deref() == Some(url.as_str())));
+        if let Some(p) = open {
+            self.focus_panel(&p)?;
+            return Ok(p);
+        }
         let w = self.new_window(PanelKind::Browser, String::new());
         let (wid, p) = (w.id.clone(), w.focus.clone());
         let s = &mut self.sessions[si];
@@ -1370,6 +1376,10 @@ mod tests {
         // Opened out of the doc: still the chat's.
         assert_eq!(st.panels[&tab].from.as_deref(), Some(chat.as_str()));
         assert_eq!(st.panels[&chat].from, None);
+        // Opened again: the one already open, no second window.
+        let n = st.sessions[0].windows.len();
+        assert_eq!(st.open_file_window(&chat, "a.md").unwrap(), tab);
+        assert_eq!(st.sessions[0].windows.len(), n);
     }
 
     #[test]
