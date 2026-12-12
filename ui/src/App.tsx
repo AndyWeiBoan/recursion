@@ -31,7 +31,7 @@ import { AgentsPanel } from "./AgentsPanel";
 import { countText, useUnseen } from "./WorkspaceView";
 import { copyPath, fromHome } from "./clipboard";
 import { openProject } from "./openProject";
-import { windowGroups } from "./windowGroups";
+import { kindGroups, windowGroups } from "./windowGroups";
 import { useNews } from "./whatsNew";
 import { WindowLights } from "./WindowLights";
 
@@ -585,12 +585,48 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
   // One tab a group: a chat's window, with the windows opened out of it.
   const { owner, under } = windowGroups(session.windows, state.panels);
   const heads = session.windows.filter((w) => !owner.has(w.id));
+  // Three or more terminals (or pages) on their own: one tab, the one on screen named, a menu for the rest.
+  const { kindOf, crowded } = kindGroups(heads, state.panels, under);
+  const [kindMenu, setKindMenu] = useState<{ kind: PanelKind; at: HTMLElement } | null>(null);
+  const kindWins = (k: PanelKind) => heads.filter((x) => kindOf(x) === k);
+  const plain = heads.filter((x) => !crowded.has(kindOf(x) as PanelKind));
   return (
     <div className="tabs" data-tauri-drag-region>
       {menu && state.panels[menu.id] && (
         <PanelContextMenu p={state.panels[menu.id]} at={menu} onRename={() => setRenaming(menu.id)} onClose={() => setMenu(null)} />
       )}
+      {kindMenu && (
+        <FloatMenu anchor={kindMenu.at} onClose={() => setKindMenu(null)}>
+          {kindWins(kindMenu.kind).map((x) => {
+            const id = x.focus;
+            const d = describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms);
+            return (
+              <button key={x.id} className={`menu-check${x.id === session.active_window ? " on" : ""}`} onClick={() => (setKindMenu(null), send({ t: "window_select", session: session.id, window: x.id }))}>
+                <Icon name={d.icon} size={14} /> {d.label}
+                {d.detail && <span className="tab-kind-detail"> · {d.detail}</span>}
+              </button>
+            );
+          })}
+        </FloatMenu>
+      )}
       {heads.map((w, i) => {
+        const k = kindOf(w);
+        if (k && crowded.has(k)) {
+          const wins = kindWins(k);
+          if (wins[0] !== w) return null;
+          const cur = wins.find((x) => x.id === session.active_window);
+          const d = describe(state.panels[(cur ?? w).focus], nth.get((cur ?? w).focus) ?? 1, session.docs ?? [], terms);
+          return (
+            <div key={`kind-${k}`} className={`tab tab-kind${cur ? " on" : ""}`} onClick={(e) => setKindMenu({ kind: k, at: e.currentTarget })} title={wins.map((x) => describe(state.panels[x.focus], nth.get(x.focus) ?? 1, session.docs ?? [], terms).label).join(" · ")}>
+              <span className={`tab-part ic-${d.cls}`}>
+                <Icon name={d.icon} size={14} />
+                <span className="tab-name">{cur ? d.label : t(`kind.${k}`)}</span>
+              </span>
+              <span className="tab-kind-n">{wins.length}</span>
+              <Icon name="expand" size={12} />
+            </div>
+          );
+        }
         const partsOf = (x: Win) =>
           leaves(x.root)
             .filter((id) => state.panels[id])
@@ -618,7 +654,7 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                 axis: "x",
                 items: () => [...bar.querySelectorAll<HTMLElement>(":scope > .tab[data-window]")],
                 // `to` counts tabs; the session's order also has the windows riding in them.
-                onDrop: (to) => send({ t: "window_move", session: session.id, window: w.id, to: session.windows.indexOf(heads[to] ?? w) }),
+                onDrop: (to) => send({ t: "window_move", session: session.id, window: w.id, to: session.windows.indexOf(plain[to] ?? w) }),
                 away: (ev) => {
                   if (!into || ev.clientY < bar.getBoundingClientRect().bottom + 24) return false;
                   startTabDrag(down, parts.map((p) => p.id), into, parts.map((p) => p.label).join(" · "));
