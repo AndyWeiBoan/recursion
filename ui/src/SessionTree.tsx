@@ -579,9 +579,9 @@ function WindowGroup({ on, children }: { on: boolean; children: React.ReactNode 
 
 const OPEN_SPLITS_KEY = "recursion.openSplits";
 
-/** A group: a window split into several panels, or a chat with the windows opened out of it. One
- * row ◫ "Chat 1  3", the window's mark and its chat's name, that opens and shuts like a folder, what it
- * holds listed under it, shut until opened. Dragged by its row, among the project's windows. */
+/** A window split into several panels: one row ◫ "Chat 1  3", the window's mark and its chat's name,
+ * that opens and shuts like a folder, its panels listed under it, shut until opened. Dragged by its
+ * row, among the project's windows. */
 function SplitRow({ id, label, icon, cls, cells, on, onDrag, children }: { id: string; label: string; icon: IconName; cls: string; cells: number; on: boolean; onDrag?: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
   const [open, setOpen] = useState(() => loadSet(OPEN_SPLITS_KEY).has(id));
   const toggle = () => {
@@ -693,7 +693,7 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
   };
   const pages = session.home ? (["welcome", "dashboard", "knowledge", "automation"] as const) : [];
   const all = session.windows.filter((w) => !session.home || !pageOf(w));
-  // A window opened out of a chat (a doc, page, file or terminal) sits under the chat's window.
+  // A window opened out of a chat (a doc, page, file or terminal) is that chat's sub-window: not listed.
   const { owner, under } = windowGroups(all, state.panels);
   const rest = all.filter((w) => !owner.has(w.id));
   const { kindOf, crowded } = kindGroups(rest, state.panels, under);
@@ -752,30 +752,28 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
             },
           });
         };
-        const on = session.id === state.active_session && w.id === session.active_window;
+        // A chat's sub-windows (what was opened out of it in a window of its own) aren't listed here:
+        // they ride in the bar under the tabs. With one on screen, the chat's row is lit.
+        const sub = session.id === state.active_session && (under.get(w.id) ?? []).some((x) => x.id === session.active_window);
+        const on = (session.id === state.active_session && w.id === session.active_window) || sub;
         const rows = ids
           .filter((id) => state.panels[id])
           .map((id) => (
             <PanelRow key={id} p={state.panels[id]} n={nth.get(id) ?? 1} shown={on && w.focus === id} docs={docs} terms={terms} members={roster[id] ?? []} onDrag={dragPanel(id)} />
           ));
-        const deps = (under.get(w.id) ?? []).map((x) => windowRow(x, true));
-        if (page || (solo && !deps.length)) return (
+        if (page || solo) return (
           <WindowGroup key={w.id} on={on}>
             {rows}
           </WindowGroup>
         );
-        // A group: a split window, or a chat with what was opened out of it. One row named after its
-        // chat (else the panel in focus), counting what it holds; ⌄ lists its panels, then the windows it opened.
+        // A split window: one row named after its chat (else the panel in focus), counting its panels; ⌄ lists them.
         const live = ids.filter((id) => state.panels[id]);
-        const held = live.length + (under.get(w.id) ?? []).reduce((n, x) => n + leaves(x.root).filter((id) => state.panels[id]).length, 0);
-        const lit = on || (session.id === state.active_session && (under.get(w.id) ?? []).some((x) => x.id === session.active_window));
         const named = live.find((id) => state.panels[id].kind === "workspace") ?? (live.includes(w.focus) ? w.focus : live[0]);
         const d = named ? describe(state.panels[named], nth.get(named) ?? 1, docs, terms) : null;
         return (
-          <WindowGroup key={w.id} on={lit}>
-            <SplitRow id={w.id} label={d?.label ?? ""} icon="splitRight" cls="split" cells={held} on={lit} onDrag={grouped ? undefined : dragWindow(w.id)}>
+          <WindowGroup key={w.id} on={on}>
+            <SplitRow id={w.id} label={d?.label ?? ""} icon="splitRight" cls="split" cells={live.length} on={on} onDrag={grouped ? undefined : dragWindow(w.id)}>
               {rows}
-              {deps}
             </SplitRow>
           </WindowGroup>
         );

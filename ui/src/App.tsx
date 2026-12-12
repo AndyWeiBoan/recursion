@@ -590,16 +590,22 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
   const [kindMenu, setKindMenu] = useState<{ kind: PanelKind; at: HTMLElement } | null>(null);
   const [groupMenu, setGroupMenu] = useState<{ win: string; at: HTMLElement } | null>(null);
   const kindWins = (k: PanelKind) => heads.filter((x) => kindOf(x) === k);
-  // A window opened out of a chat is a tab of its own, right after the chat's. With a group on screen
-  // (a split window, or a chat with the windows opened out of it) the bar holds that group alone.
+  // A chat's sub-windows (opened out of it in a window of their own) aren't tabs up here: they make a
+  // second bar under the tabs, the chat's own first, while the chat or one of them is on screen.
   const act = session.active_window ?? "";
   const actWin = session.windows.find((x) => x.id === act);
-  const narrow = owner.get(act) ?? (actWin && (under.has(act) || leaves(actWin.root).length > 1) ? actWin : undefined);
-  const shown = narrow ? [narrow, ...(under.get(narrow.id) ?? [])] : heads.flatMap((h) => [h, ...(under.get(h.id) ?? [])]);
-  const folded = (x: Win) => !owner.has(x.id) && crowded.has(kindOf(x) as PanelKind);
+  const subHead = owner.get(act) ?? (under.has(act) ? actWin : undefined);
+  const shown = heads;
+  const folded = (x: Win) => crowded.has(kindOf(x) as PanelKind);
   const plain = shown.filter((x) => !folded(x));
   const groupWin = groupMenu ? shown.find((x) => x.id === groupMenu.win) : undefined;
+  const partsOf = (x: Win) =>
+    leaves(x.root)
+      .filter((id) => state.panels[id])
+      .map((id) => ({ id, win: x.id, ...describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms) }));
+  const subs = subHead ? [subHead, ...(under.get(subHead.id) ?? [])] : [];
   return (
+    <>
     <div className="tabs" data-tauri-drag-region>
       {menu && state.panels[menu.id] && (
         <PanelContextMenu p={state.panels[menu.id]} at={menu} onRename={() => setRenaming(menu.id)} onClose={() => setMenu(null)} />
@@ -652,17 +658,13 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
             </div>
           );
         }
-        const partsOf = (x: Win) =>
-          leaves(x.root)
-            .filter((id) => state.panels[id])
-            .map((id) => ({ id, win: x.id, ...describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms) }));
         const parts = partsOf(w);
-        const lit = w.id === session.active_window;
+        const lit = w.id === act || subHead?.id === w.id;
         return (
           <div
             key={w.id}
             data-window={w.id}
-            className={`tab${lit ? " on" : ""}${owner.has(w.id) ? " opened" : ""}${over === w.id ? " drop" : ""}`}
+            className={`tab${lit ? " on" : ""}${under.has(w.id) ? " has-subs" : ""}${over === w.id ? " drop" : ""}`}
             onClick={() => send({ t: "window_select", session: session.id, window: w.id })}
             // Along the bar: the window to another place. Down into the layout (another window's
             // tab): its panels join the window on screen.
@@ -739,6 +741,35 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
       <div className="tabs-fill" data-tauri-drag-region />
       <ClosedButton />
     </div>
+    <div className={`subtabs${subs.length ? " on" : ""}`}>
+      {subs.map((x, i) => {
+        const p = partsOf(x);
+        const first = p.find((q) => q.cls === "workspace") ?? p[0];
+        if (!first) return null;
+        return (
+          <div key={x.id} className={`subtab${x.id === act ? " on" : ""}`} onClick={() => send({ t: "window_select", session: session.id, window: x.id })} title={p.map((q) => q.label).join(" · ")}>
+            <span className={`tab-part ic-${first.cls}`}>
+              <Icon name={first.icon} size={13} />
+              <span className="tab-name">{first.label}</span>
+              {p.length > 1 && <span className="tab-kind-n">◫{p.length}</span>}
+            </span>
+            {i > 0 && (
+              <button
+                className="tab-x"
+                title={t("window.close")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeChecked(`window:${x.id}`, p.map((q) => q.id), () => send({ t: "window_close", session: session.id, window: x.id }));
+                }}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+    </>
   );
 }
 
