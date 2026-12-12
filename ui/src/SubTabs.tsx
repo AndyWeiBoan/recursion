@@ -18,7 +18,10 @@ export function SubTabs({ session, state, terms }: { session: Session; state: St
   const act = session.active_window ?? "";
   const head = owner.get(act) ?? (under.has(act) ? session.windows.find((x) => x.id === act) : undefined);
   const subs = head ? (under.get(head.id) ?? []) : [];
-  const [leaving, setLeaving] = useState(() => !!head && act === head.id && owner.get(lastAct.get(session.id) ?? "")?.id === head.id);
+  const cameFrom = owner.get(lastAct.get(session.id) ?? "")?.id;
+  const [leaving, setLeaving] = useState(() => !!head && act === head.id && cameFrom === head.id);
+  // ← opens up only coming into the group, not from one of its sub-windows to another.
+  const [entering] = useState(() => !!head && act !== head.id && cameFrom !== head.id);
   useEffect(() => {
     lastAct.set(session.id, act);
   }, [session.id, act]);
@@ -38,7 +41,7 @@ export function SubTabs({ session, state, terms }: { session: Session; state: St
   return (
     <span className="subtabs" onPointerDown={(e) => e.stopPropagation()}>
       {(away || leaving) && (
-        <span className={`subtab subtab-back${away ? "" : " leaving"}`} onClick={() => send({ t: "window_select", session: session.id, window: head!.id })} title={t("subtabs.backHint")}>
+        <span className={`subtab subtab-back${away ? (entering ? " entering" : "") : " leaving"}`} onClick={() => send({ t: "window_select", session: session.id, window: head!.id })} title={t("subtabs.backHint")}>
           <Icon name="back" size={13} />
           {t("subtabs.back")}
         </span>

@@ -290,7 +290,8 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .subtab-back { gap: 4px; padding-right: 8px; margin-right: 4px; color: var(--dim); }
 .subtab-back:hover { color: var(--fg); }
 /* ← back to chat opens up from nothing, pushing the sub-window tabs right */
-.subtab-back { overflow: hidden; animation: subtab-back-in .2s ease-out; }
+.subtab-back { overflow: hidden; }
+.subtab-back.entering { animation: subtab-back-in .2s ease-out; }
 @keyframes subtab-back-in { from { max-width: 0; opacity: 0; padding-left: 0; padding-right: 0; margin-right: 0; } to { max-width: 160px; } }
 .subtab-back.leaving { animation: subtab-back-out .2s ease-in forwards; pointer-events: none; }
 @keyframes subtab-back-out { from { max-width: 160px; } to { max-width: 0; opacity: 0; padding-left: 0; padding-right: 0; margin-right: 0; } }
