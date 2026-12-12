@@ -23,6 +23,7 @@ import { DashboardView } from "./Dashboard";
 import { describe, InlineEdit, PanelContextMenu, panelNumbers } from "./SessionTree";
 import { closeChecked } from "./closing";
 import { DocPickMenu } from "./Preview";
+import { SubTabs } from "./SubTabs";
 
 interface Ctx {
   window: Window;
@@ -252,6 +253,8 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
           startPanelDrag(e, panel.id, solo, can)
         }
       >
+        {/* The chat's sub-windows, in its window's first panel's header. */}
+        {session && state && leaves(ctx.window.root)[0] === panel.id && <SubTabs session={session} state={state} terms={ctx.terms} />}
         {/* The tab names a window's only panel already; split, each says which it is. */}
         {!solo && (
           <span className={`kind tab-part ic-${me.cls}`} onDoubleClick={() => setRenaming(true)} title={t("common.doubleClickRename")}>

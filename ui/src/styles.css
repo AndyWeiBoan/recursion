@@ -261,7 +261,7 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tree-agent .ctx-num { min-width: 9ch; text-align: right; }
 
 /* main */
-.main { position: relative; display: grid; grid-template-rows: var(--titlebar) auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+.main { position: relative; display: grid; grid-template-rows: var(--titlebar) minmax(0, 1fr); min-width: 0; min-height: 0; }
 .tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); min-width: 0; }
 .tab { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 10px; border-radius: 7px; color: var(--dim); white-space: nowrap; max-width: 280px; min-width: 0; }
 .tab:hover { background: var(--hover); }
@@ -281,9 +281,8 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tab-group-open { display: inline-flex; align-items: center; gap: 2px; padding: 2px 3px; border-radius: 5px; }
 .tab-group-open:hover { background: var(--hover); color: var(--fg); }
 .tab-group-open > .ic { transform: rotate(90deg); }
-/* a chat's sub-windows: a thin bar under the tabs, only while the chat or one of them is on screen */
-.subtabs { min-width: 0; }
-.subtabs.on { display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--side); font-size: 12.5px; min-width: 0; overflow-x: auto; }
+/* a chat's sub-windows: small tabs at the start of its window's panel header */
+.subtabs { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; overflow-x: auto; font-size: 12.5px; margin-right: 6px; }
 .subtab { display: flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px 0 8px; border-radius: 6px; color: var(--dim); white-space: nowrap; max-width: 240px; min-width: 0; cursor: default; }
 .subtab:hover { background: var(--hover); }
 .subtab.on { color: var(--fg); background: var(--sel); }
