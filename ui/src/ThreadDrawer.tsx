@@ -1041,6 +1041,13 @@ export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel:
   useEffect(() => {
     if (rewindAt !== null && target?.from !== "you") leaveRewind(true);
   }, [rewindAt, target?.from]);
+  // Quote: a message (or its picked part) as a Markdown quote at the top of the box, the caret after.
+  const [quoted, setQuoted] = useState(0);
+  const quoteIt = (i: number, part: string) => {
+    const q = (part || t.messages[i].text).split("\n").map((l) => `> ${l}`).join("\n");
+    setText((cur) => `${q}\n\n${cur}`);
+    setQuoted((n) => n + 1);
+  };
   const doomed = rewindAt === null ? 0 : t.messages.slice(rewindAt + 1).filter((m) => m.from !== "system").length;
   const onMenu = (e: React.MouseEvent, i: number) => {
     e.preventDefault();
@@ -1110,7 +1117,7 @@ export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel:
         value={text}
         onChange={setText}
         onEscape={rewindAt !== null ? () => leaveRewind(true) : undefined}
-        focusKey={rewindAt}
+        focusKey={rewindAt ?? (quoted ? `q${quoted}` : null)}
         onSend={(msg) => {
           if (rewindAt !== null) {
             send({ t: "thread_rewind", panel, thread: t.id, at: rewindAt, text: msg });
@@ -1128,6 +1135,7 @@ export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel:
           menu={menu}
           canRewind={t.messages[menu.i]?.from === "you" && !busy}
           onRewind={() => startRewind(menu.i)}
+          onQuote={rewindAt === null ? () => quoteIt(menu.i, menu.quote) : undefined}
           onCopy={() => void copyText(menu.quote || t.messages[menu.i]?.text || "")}
           onClose={() => setMenu(null)}
         />
@@ -1136,8 +1144,8 @@ export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel:
   );
 }
 
-/** Right-click on a thread message: copy it (or the selected part), or rewind from the human's own. */
-function ThreadMenu({ menu, canRewind, onRewind, onCopy, onClose }: { menu: { x: number; y: number; quote: string }; canRewind: boolean; onRewind: () => void; onCopy: () => void; onClose: () => void }) {
+/** Right-click on a thread message: quote or copy it (or the selected part), or rewind from the human's own. */
+function ThreadMenu({ menu, canRewind, onRewind, onQuote, onCopy, onClose }: { menu: { x: number; y: number; quote: string }; canRewind: boolean; onRewind: () => void; onQuote?: () => void; onCopy: () => void; onClose: () => void }) {
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
@@ -1177,6 +1185,11 @@ function ThreadMenu({ menu, canRewind, onRewind, onCopy, onClose }: { menu: { x:
       {canRewind && (
         <button role="menuitem" onClick={act(onRewind)}>
           <Icon name="rewind" size={14} /> {tr("menu.rewind")}
+        </button>
+      )}
+      {onQuote && (
+        <button role="menuitem" onClick={act(onQuote)}>
+          <Icon name="reply" size={14} /> {menu.quote ? tr("menu.replySelection") : tr("menu.reply")}
         </button>
       )}
       <button role="menuitem" onClick={act(onCopy)}>
