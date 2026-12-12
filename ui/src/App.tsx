@@ -605,7 +605,8 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
     leaves(x.root)
       .filter((id) => state.panels[id])
       .map((id) => ({ id, win: x.id, ...describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms) }));
-  const subs = subHead ? [subHead, ...(under.get(subHead.id) ?? [])] : [];
+  // The chat itself is the tab above: the bar holds its sub-windows alone.
+  const subs = subHead ? (under.get(subHead.id) ?? []) : [];
   return (
     <>
     <div className="tabs" data-tauri-drag-region>
@@ -656,6 +657,16 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                 <span className="tab-name">{cur ? d.label : t(`kind.${k}`)}</span>
               </span>
               <Icon name="expand" size={12} />
+              <button
+                className="tab-x"
+                title={t("tree.closeAll")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeChecked(`kind:${session.id}:${k}`, wins.flatMap((x) => leaves(x.root)), () => wins.forEach((x) => send({ t: "window_close", session: session.id, window: x.id })));
+                }}
+              >
+                <Icon name="close" size={14} />
+              </button>
             </div>
           );
         }
@@ -748,7 +759,7 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
       <ClosedButton />
     </div>
     <div className={`subtabs${subs.length ? " on" : ""}`}>
-      {subs.map((x, i) => {
+      {subs.map((x) => {
         const p = partsOf(x);
         const first = p.find((q) => q.cls === "workspace") ?? p[0];
         if (!first) return null;
@@ -759,18 +770,16 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
               <span className="tab-name">{first.label}</span>
               {p.length > 1 && <Icon name="splitRight" size={11} className="split-mark" />}
             </span>
-            {i > 0 && (
-              <button
-                className="tab-x"
-                title={t("window.close")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeChecked(`window:${x.id}`, p.map((q) => q.id), () => send({ t: "window_close", session: session.id, window: x.id }));
-                }}
-              >
-                <Icon name="close" size={12} />
-              </button>
-            )}
+            <button
+              className="tab-x"
+              title={t("window.close")}
+              onClick={(e) => {
+                e.stopPropagation();
+                closeChecked(`window:${x.id}`, p.map((q) => q.id), () => send({ t: "window_close", session: session.id, window: x.id }));
+              }}
+            >
+              <Icon name="close" size={12} />
+            </button>
           </div>
         );
       })}
