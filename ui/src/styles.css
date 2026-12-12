@@ -3439,3 +3439,7 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .head-btn.on { background: var(--sel); color: var(--fg); }
 .head-btn .td-badge { position: absolute; top: -3px; right: -5px; }
 .ftree-body { padding: 4px 6px; overflow-y: auto; }
+
+/* a thread opened under its row in 素材: its messages in a box of their own, the answer box below */
+.td-thread-inline { display: flex; flex-direction: column; max-height: 420px; margin: 0 4px 8px 38px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.td-thread-inline .td-body { flex: 1; min-height: 0; overflow-y: auto; }

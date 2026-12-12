@@ -482,7 +482,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
           <div key={itemKey(it)} className={`td-pickable${picked.has(itemKey(it)) ? " picked" : ""}`} {...rowPick(itemKey(it))}>
           {picking && <span className="td-check" aria-hidden />}
           {it.kind === "thread" ? (
-            <ThreadRow key={it.t.id} panel={panel} t={it.t} who={byId.get(it.t.agent)} />
+            <ThreadRow key={it.t.id} panel={panel} t={it.t} byId={byId} />
           ) : it.kind === "poll" ? (
             <PollRow key={it.p.id} panel={panel} p={it.p} />
           ) : "path" in it ? (
@@ -518,15 +518,19 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
   );
 }
 
-function ThreadRow({ panel, t, who }: { panel: string; t: Thread; who?: Member }) {
+function ThreadRow({ panel, t, byId }: { panel: string; t: Thread; byId: Map<string, Member> }) {
+  const who = byId.get(t.agent);
   // What the human asked about the quote: says what the thread is about better than the quote alone.
   const ask = t.messages.find((m) => m.from === "you")?.text.replace(/\s+/g, " ").trim();
   const ref: Payload = { ref: { kind: "thread", id: t.id, title: t.quote } };
+  // Opens under its row, as a doc does: its messages and a box to answer in.
+  const pv = usePreviewOpen(panel, t.id);
   return (
+    <div className={`td-item${pv.open ? " open" : ""}`} data-preview-id={t.id}>
     <div className={`td-row st-${t.status}`} onPointerDown={(e) => startRefDrag(e, panel, ref, `#${t.num}「${t.quote.slice(0, 30)}」`)}>
-      <button className="td-open" onClick={() => setThreadView(panel, { kind: "thread", id: t.id })}>
+      <button className="td-open" onClick={pv.toggle} aria-expanded={pv.open}>
         <span className="td-num">
-          <span className="td-icon">{ICON.thread}</span>#{t.num}
+          <span className="td-icon"><Icon name={ICON.thread} size={14} /></span>#{t.num}
         </span>
         <span className="td-main">
           <span className="td-quote">
@@ -549,6 +553,12 @@ function ThreadRow({ panel, t, who }: { panel: string; t: Thread; who?: Member }
       </button>
       <QuoteButton panel={panel} p={ref} />
       <RemoveButton panel={panel} id={t.id} name={tr("thread.name", { num: t.num })} />
+    </div>
+    <Collapse open={pv.open}>
+      <div className="td-thread-inline">
+        <ThreadView panel={panel} t={t} byId={byId} inline />
+      </div>
+    </Collapse>
     </div>
   );
 }
@@ -1003,7 +1013,7 @@ export function NewThread({ panel, msg, quote, who, onBack, onOpen }: { panel: s
 }
 
 /** One thread: its quote, talk and reply box. Elsewhere than the drawer, `onBack` / `onClose` replace its own. */
-export function ThreadView({ panel, t, byId, onBack, onClose }: { panel: string; t: Thread; byId: Map<string, Member>; onBack?: () => void; onClose?: () => void }) {
+export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel: string; t: Thread; byId: Map<string, Member>; onBack?: () => void; onClose?: () => void; /** Under its row in the list: no header of its own. */ inline?: boolean }) {
   const who = byId.get(t.agent);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1041,7 +1051,7 @@ export function ThreadView({ panel, t, byId, onBack, onClose }: { panel: string;
   };
   return (
     <>
-      <header className="td-head">
+      {!inline && <header className="td-head">
         <button className="td-back" onClick={onBack ?? (() => setThreadView(panel, { kind: "list" }))}>
           <Icon name="back" size={14} /> {tr("common.back")}
         </button>
@@ -1052,9 +1062,9 @@ export function ThreadView({ panel, t, byId, onBack, onClose }: { panel: string;
         <button className="td-x" onClick={onClose ?? (() => closeThreads(panel))} aria-label={tr("thread.close")} title={tr("drawer.closeHint")}>
           <Icon name="close" />
         </button>
-      </header>
+      </header>}
       <div className="td-body" ref={box}>
-        <Quote panel={panel} text={t.quote} msg={t.msg} whole={!!t.whole} />
+        {!inline && <Quote panel={panel} text={t.quote} msg={t.msg} whole={!!t.whole} />}
         {t.messages.map((m, i) => {
           const cut = i === rewindAt ? <div key="rewind-cut" className="rewind-cut">{tr("rewind.cut")}</div> : null;
           const faded = rewindAt !== null && i >= rewindAt ? " rewound" : "";
