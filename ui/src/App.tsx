@@ -24,13 +24,14 @@ import { UsagePanel } from "./Usage";
 import { UpdateNotice } from "./Update";
 import { Onboarding, SetupTerminal } from "./Setup";
 import { closeThreads, useZoomed } from "./threadsUI";
-import { chatsOf, isHomePage, leaves, type Closed, type PanelKind, type Session, type State, type TermInfo } from "./types";
+import { chatsOf, isHomePage, leaves, type Closed, type PanelKind, type Session, type State, type TermInfo, type Window as Win } from "./types";
 import { BrandMark, Icon } from "./icons";
 import { closeChecked } from "./closing";
 import { AgentsPanel } from "./AgentsPanel";
 import { countText, useUnseen } from "./WorkspaceView";
 import { copyPath, fromHome } from "./clipboard";
 import { openProject } from "./openProject";
+import { windowGroups } from "./windowGroups";
 import { useNews } from "./whatsNew";
 import { WindowLights } from "./WindowLights";
 
@@ -581,20 +582,28 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
   // A right-click on a panel in a tab opens its menu; "rename" edits its name right there.
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  // One tab a group: a chat's window, with the windows opened out of it.
+  const { owner, under } = windowGroups(session.windows, state.panels);
+  const heads = session.windows.filter((w) => !owner.has(w.id));
   return (
     <div className="tabs" data-tauri-drag-region>
       {menu && state.panels[menu.id] && (
         <PanelContextMenu p={state.panels[menu.id]} at={menu} onRename={() => setRenaming(menu.id)} onClose={() => setMenu(null)} />
       )}
-      {session.windows.map((w, i) => {
-        const parts = leaves(w.root)
-          .filter((id) => state.panels[id])
-          .map((id) => ({ id, ...describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms) }));
+      {heads.map((w, i) => {
+        const partsOf = (x: Win) =>
+          leaves(x.root)
+            .filter((id) => state.panels[id])
+            .map((id) => ({ id, win: x.id, ...describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms) }));
+        const parts = partsOf(w);
+        // The windows opened out of this one's chat ride in its tab, by their icons.
+        const extra = (under.get(w.id) ?? []).flatMap(partsOf);
+        const lit = w.id === session.active_window || extra.some((p) => p.win === session.active_window);
         return (
           <div
             key={w.id}
             data-window={w.id}
-            className={`tab${w.id === session.active_window ? " on" : ""}${over === w.id ? " drop" : ""}`}
+            className={`tab${lit ? " on" : ""}${extra.length ? " grouped" : ""}${over === w.id ? " drop" : ""}`}
             onClick={() => send({ t: "window_select", session: session.id, window: w.id })}
             // Along the bar: the window to another place. Down into the layout (another window's
             // tab): its panels join the window on screen.
@@ -608,7 +617,8 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                 item: e.currentTarget,
                 axis: "x",
                 items: () => [...bar.querySelectorAll<HTMLElement>(":scope > .tab[data-window]")],
-                onDrop: (to) => send({ t: "window_move", session: session.id, window: w.id, to }),
+                // `to` counts tabs; the session's order also has the windows riding in them.
+                onDrop: (to) => send({ t: "window_move", session: session.id, window: w.id, to: session.windows.indexOf(heads[to] ?? w) }),
                 away: (ev) => {
                   if (!into || ev.clientY < bar.getBoundingClientRect().bottom + 24) return false;
                   startTabDrag(down, parts.map((p) => p.id), into, parts.map((p) => p.label).join(" · "));
@@ -616,7 +626,7 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                 },
               });
             }}
-            title={`${parts.map((p) => p.label).join(" · ")}（${isMac ? "⌘" : "Ctrl+"}${i + 1}）`}
+            title={`${[...parts, ...extra].map((p) => p.label).join(" · ")}（${isMac ? "⌘" : "Ctrl+"}${i + 1}）`}
           >
             {parts.map((p) => (
               <span key={p.id} className={`tab-part ic-${p.cls}`} onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), setMenu({ id: p.id, x: e.clientX, y: e.clientY }))}>
@@ -626,6 +636,17 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                 ) : (
                   <span className="tab-name">{p.label}</span>
                 )}
+              </span>
+            ))}
+            {extra.map((p) => (
+              <span
+                key={p.id}
+                className={`tab-part tab-extra ic-${p.cls}${p.win === session.active_window ? " on" : ""}`}
+                title={p.label}
+                onClick={(e) => (e.stopPropagation(), send({ t: "window_select", session: session.id, window: p.win }))}
+                onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), setMenu({ id: p.id, x: e.clientX, y: e.clientY }))}
+              >
+                <Icon name={p.icon} size={14} />
               </span>
             ))}
             <button

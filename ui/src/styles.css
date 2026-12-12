@@ -233,9 +233,7 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tree-kind-n { color: var(--dim); font-size: 11.5px; flex: none; }
 .ic-split { color: var(--blue, #2f6fe4); }
 .tree-split-n { flex: none; display: inline-flex; align-items: center; gap: 2px; color: var(--dim); font-size: 11px; }
-/* a chat with what it opened under it: the fold sits over the chat row's empty fold space */
-.tree-topic-head { position: relative; }
-.tree-topic-fold { position: absolute; left: 6px; top: 50%; translate: 0 -50%; border: 0; background: none; cursor: pointer; }
+
 .tree-split { cursor: pointer; }
 .tree-kind-list { display: grid; gap: 2px; padding-left: 8px; }
 .tree-more { flex: none; }
@@ -274,6 +272,12 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tab-part.ic-workspace > .ic { color: var(--or); }
 .tab-part.ic-browser > .ic { color: var(--blue); }
 .tab-name { overflow: hidden; text-overflow: ellipsis; }
+/* windows opened out of the tab's chat: their icons, after a thin line; the one on screen lit */
+.tab-extra { padding: 3px; border-radius: 5px; color: var(--dim); }
+.tab-part + .tab-extra { margin-left: 2px; }
+.tab-part:not(.tab-extra) + .tab-extra { margin-left: 8px; box-shadow: -5px 0 0 -4px var(--line); }
+.tab-extra:hover { background: var(--hover); color: var(--fg); }
+.tab-extra.on { background: var(--hover); color: var(--fg); }
 .tab.drop { color: var(--fg); background: color-mix(in srgb, var(--or) 18%, transparent); box-shadow: inset 0 0 0 2px var(--or); }
 .tab-ghost { color: var(--dim); box-shadow: inset 0 0 0 1px var(--line); padding-right: 10px; animation: tab-ghost-in .15s ease-out; }
 @keyframes tab-ghost-in { from { opacity: 0; } }
