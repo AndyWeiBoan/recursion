@@ -13,6 +13,7 @@ import { effortsFor, openAgentSettings, saveAgent } from "./AgentSettings";
 import { startSort } from "./sortDrag";
 import { closeChecked } from "./closing";
 import { kindGroups, windowGroups } from "./windowGroups";
+import { fileIcon } from "./fileIcons";
 
 function k(n: number) {
   if (n >= 1e6) return `${+(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M`;
@@ -331,7 +332,7 @@ export function describe(p: Panel, n: number, docs: Doc[], terms: Record<string,
   // Named after the file it shows (unless renamed), its folder beside: "File 1" says nothing.
   if (file !== null) {
     const cut = file.lastIndexOf("/");
-    return { icon: "file" as IconName, cls: "browser", label: p.title || file.slice(cut + 1) || named("kind.file"), detail: cut > 0 ? file.slice(0, cut) : "" };
+    return { icon: fileIcon(file.slice(cut + 1)).icon, cls: "browser", label: p.title || file.slice(cut + 1) || named("kind.file"), detail: cut > 0 ? file.slice(0, cut) : "" };
   }
   return { icon: ICON.browser, cls: "browser", label: named("kind.browser"), detail: p.url ? host(p.url) : t("browser.newTab") };
 }
