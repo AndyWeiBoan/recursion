@@ -8,6 +8,7 @@ import { openSettings } from "./Settings";
 import { AgentsPop, agentState, FloatMenu } from "./SessionTree";
 import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
+import { FileTree } from "./FileTree";
 import { useDragWidth } from "./Layout";
 import { BrandMark, Icon, type IconName } from "./icons";
 import { apply, codeBlock, continueList, inCodeBlock, prefix, wrap, type Edit } from "./format";
@@ -511,6 +512,26 @@ function MaterialsButton({ panel, ws }: { panel: string; ws: Workspace }) {
   );
 }
 
+/** The project's folder as a tree, from the chat's bar: a file opens beside the chat. */
+function FilesButton({ panel }: { panel: string }) {
+  const { state } = useSnapshot();
+  const root = state?.sessions.find((s) => s.windows.some((w) => JSON.stringify(w.root).includes(`"${panel}"`)))?.cwd;
+  const [at, setAt] = useState<HTMLElement | null>(null);
+  if (!root) return null;
+  return (
+    <>
+      <button className={`chat-btn${at ? " on" : ""}`} onClick={(e) => setAt(at ? null : e.currentTarget)} title={root}>
+        <Icon name="folder" size={13} /> {tr("files.title")}
+      </button>
+      {at && (
+        <FloatMenu anchor={at} onClose={() => setAt(null)} className="files-pop" stay>
+          <FileTree panel={panel} root={root} done={() => setAt(null)} />
+        </FloatMenu>
+      )}
+    </>
+  );
+}
+
 /** The chat's agents, a row of their own under its header: each one's name and what it's doing
  *  (a click: its card), then how many, add one, and the chat's settings. */
 function ChatBar({ panel }: { panel: string }) {
@@ -580,6 +601,7 @@ function ChatBar({ panel }: { panel: string }) {
         <button className={`chat-btn${ws.settings?.rules ? " has-rules" : ""}`} onClick={() => setSetting(true)}>
           <Icon name="settings" size={13} /> {tr("chat.settingsShort")}
         </button>
+        <FilesButton panel={panel} />
         <MaterialsButton panel={panel} ws={ws} />
       </span>
       {pop && <AgentsPop anchor={pop.el} panel={panel} members={pop.member ? members.filter((m) => m.id === pop.member) : members} side="below" onClose={() => setPop(null)} />}

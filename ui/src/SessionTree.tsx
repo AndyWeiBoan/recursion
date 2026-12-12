@@ -334,7 +334,7 @@ export function describe(p: Panel, n: number, docs: Doc[], terms: Record<string,
 
 /** A ⋯ button's menu, drawn above everything at the button (not inside the scrolling sidebar,
  * which would cut it off near its bottom) and opening upward when there is no room below. */
-export function FloatMenu({ anchor, onClose, children, className }: { anchor: HTMLElement | null; onClose: () => void; children: React.ReactNode; className?: string }) {
+export function FloatMenu({ anchor, onClose, children, className, stay }: { anchor: HTMLElement | null; onClose: () => void; children: React.ReactNode; className?: string; /** Stays open when the pointer leaves it (a pop-over to browse, not a menu). */ stay?: boolean }) {
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
@@ -370,7 +370,7 @@ export function FloatMenu({ anchor, onClose, children, className }: { anchor: HT
       }}
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
-      onMouseLeave={() => close.current()}
+      onMouseLeave={() => !stay && close.current()}
     >
       {children}
     </div>,
