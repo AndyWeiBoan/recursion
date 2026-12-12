@@ -458,12 +458,6 @@ impl State {
         Window { id: new_id(), name, root: Node::Leaf { panel: panel.clone() }, focus: panel }
     }
 
-    /// The chat sharing `panel`'s window, if one does (not `panel` itself).
-    pub fn chat_beside(&mut self, panel: &str) -> Option<String> {
-        let (si, wi) = self.locate_panel(panel).ok()?;
-        self.sessions[si].windows[wi].panel_ids().into_iter().find(|p| p != panel && self.panels.get(p).is_some_and(|x| x.kind == PanelKind::Workspace))
-    }
-
     /// `panel` no longer goes with the chat it was opened out of.
     pub fn detach(&mut self, panel: &str) {
         if let Some(p) = self.panels.get_mut(panel) {

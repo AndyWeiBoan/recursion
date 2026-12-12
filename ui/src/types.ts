@@ -141,7 +141,7 @@ export type Cmd =
   | { t: "window_close"; session: string; window: string }
   | { t: "panel_split"; panel: string; dir: Dir; kind?: PanelKind }
   | { t: "panel_move"; panel: string; target: string; side: "left" | "right" | "top" | "bottom" | "center" }
-  | { t: "panel_to_window"; panel: string; window: string | null; sub?: boolean }
+  | { t: "panel_to_window"; panel: string; window: string | null }
   | { t: "panel_detach"; panel: string }
   | { t: "panel_close"; panel: string }
   | { t: "panel_focus"; panel: string }

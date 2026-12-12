@@ -390,7 +390,6 @@ function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; o
   const session = state?.sessions.find((s) => s.windows.some((w) => leaves(w.root).includes(p.id)));
   const win = session?.windows.find((w) => leaves(w.root).includes(p.id));
   const inSplit = !!win && leaves(win.root).length > 1;
-  const chatBeside = p.kind !== "workspace" && !!win && leaves(win.root).some((id) => id !== p.id && state?.panels[id]?.kind === "workspace");
   const isSub = !!session && !!win && !inSplit && windowGroups(session.windows, state!.panels).owner.has(win.id);
   return (
     <>
@@ -417,11 +416,10 @@ function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; o
           <div className="menu-sep" />
         </>
       )}
-      {/* Out of a split: a window of its own, or the chat's sub-window; a sub-window: a window of its own. */}
+      {/* Out of a split, or a chat's sub-window: a window of its own (never a sub-window: those are opened out of a chat). */}
       {(inSplit || isSub) && (
         <>
-          {inSplit && chatBeside && <button onClick={() => (close(), send({ t: "panel_to_window", panel: p.id, window: null, sub: true }))}>{t("panel.toSubWindow")}</button>}
-          <button onClick={() => (close(), send(inSplit ? { t: "panel_to_window", panel: p.id, window: null, sub: false } : { t: "panel_detach", panel: p.id }))}>{t("panel.toWindow")}</button>
+          <button onClick={() => (close(), send(inSplit ? { t: "panel_to_window", panel: p.id, window: null } : { t: "panel_detach", panel: p.id }))}>{t("panel.toWindow")}</button>
           <div className="menu-sep" />
         </>
       )}

@@ -251,9 +251,7 @@ enum In {
     WindowMove { session: String, window: String, to: usize },
     PanelOrder { window: String, panels: Vec<String> },
     WsMoveAgent { panel: String, member: String, to: usize },
-    /// `sub`: out of a split into a window of its own as the chat's sub-window (true) or a window of
-    /// its own (false); absent, it keeps what it was.
-    PanelToWindow { panel: String, window: Option<String>, #[serde(default)] sub: Option<bool> },
+    PanelToWindow { panel: String, window: Option<String> },
     /// A chat's sub-window becomes a window of its own (it no longer goes with the chat).
     PanelDetach { panel: String },
     PanelFocus { panel: String },
@@ -1396,16 +1394,12 @@ impl App {
                 self.hub.move_agent(&panel, &member, to);
                 changed = false;
             }
-            PanelToWindow { panel, window, sub } => {
+            PanelToWindow { panel, window } => {
                 let mut st = self.state.lock().unwrap();
-                match sub {
-                    Some(true) => {
-                        if let Some(chat) = st.chat_beside(&panel) {
-                            st.mark_from(&panel, &chat);
-                        }
-                    }
-                    Some(false) => st.detach(&panel),
-                    None => {}
+                // Out of a split into a window of its own: a window, never a chat's sub-window (those
+                // are opened out of a chat).
+                if window.is_none() {
+                    st.detach(&panel);
                 }
                 st.panel_to_window(&panel, window.as_deref()).map_err(e)?;
             }

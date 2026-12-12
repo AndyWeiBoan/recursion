@@ -519,7 +519,6 @@
   "tree.closeAll": "Close all",
   "subtabs.back": "Back to chat",
   "subtabs.backHint": "Back to the chat; this stays open",
-  "panel.toSubWindow": "Move to a sub-window of this chat",
   "panel.toWindow": "Move to a window of its own",
   "session.new": "Open project…",
   "side.resize": "Drag to resize the sidebar (double-click to reset)",
