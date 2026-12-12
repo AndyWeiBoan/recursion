@@ -3425,7 +3425,7 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .ftree-row:hover { background: var(--hover); }
 .ftree-row > .ic { flex: none; color: var(--dim); }
 .ftree-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
-.files-pop .ftree-win { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--dim); opacity: 0; }
+.files-pop .ftree-win { padding: 0; flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--dim); opacity: 0; }
 .files-pop .ftree-row:hover .ftree-win { opacity: 1; }
 .files-pop .ftree-win:hover { background: var(--control); color: var(--fg); }
 .ftree-note { padding: 3px 8px; color: var(--dim); font-size: 12px; }
