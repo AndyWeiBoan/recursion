@@ -204,12 +204,11 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .mode-seg button.on.m-auto { background: color-mix(in srgb, var(--warn) 14%, var(--bg)); color: var(--warn); }
 
 /* session tree in the sidebar: windows → panels → agents */
-.tree { margin: 0 0 4px 22px; padding-left: 6px; border-left: 1px solid var(--line); display: grid; gap: 11px; }
+.tree { margin: 0 0 4px 22px; padding-left: 6px; border-left: 1px solid var(--line); display: grid; gap: 2px; }
 .tree-win { position: relative; display: grid; gap: 1px; border-radius: 7px; }
 /* the chat in view with its agents, one block: 4% of the text colour on light themes, 9% on dark
    ones, where 4% hardly shows */
 .tree-win.on { background: color-mix(in srgb, var(--fg) calc(1.7% + 7.5% * var(--shade)), transparent); }
-.tree-win + .tree-win::before, .tree-page-shortcut + .tree-win::before { content: ""; position: absolute; top: -6px; left: 8px; right: 8px; border-top: 1px solid color-mix(in srgb, var(--fg) 6%, transparent); }
 .tree-menu-wrap { position: relative; flex: none; display: flex; }
 .tree-row:hover .tree-more, .tree-row .tree-more:focus-visible { opacity: 1; }
 .tree-row { display: flex; align-items: center; gap: 7px; padding: 3px 6px; border-radius: 7px; cursor: default; min-width: 0; font-size: 12.5px; }
