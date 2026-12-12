@@ -9,8 +9,8 @@ function Glyph({ look }: { look: { url: string; color?: string } }) {
   return <span className="ftree-img" style={{ WebkitMaskImage: `url(${look.url})`, maskImage: `url(${look.url})`, background: look.color ?? "currentColor" }} />;
 }
 
-/** A project's files as a tree, folders opening in place (read as they open). A file opens beside
- * the chat; ⤢ opens it in a window of its own (the chat's sub-window). What each kind of file does
+/** A project's files as a tree, folders opening in place (read as they open). A file opens in the
+ * chat's sub-window; ◫ opens it beside the chat instead. What each kind of file does
  * on a click comes later, one extension at a time. */
 export function FileTree({ panel, root, done }: { panel: string; root: string; done: () => void }) {
   return (
@@ -67,11 +67,11 @@ function Dir({ e, panel, root, depth, done }: { e: DirEntry; panel: string; root
 function FileRow({ e, panel, root, depth, done }: { e: DirEntry; panel: string; root: string; depth: number; done: () => void }) {
   const rel = e.path.startsWith(root + "/") ? e.path.slice(root.length + 1) : e.path;
   return (
-    <div className="ftree-row" style={{ paddingLeft: 8 + depth * 14 + 15 }} onClick={() => (done(), send({ t: "file_open", panel, path: rel }))} title={rel}>
+    <div className="ftree-row" style={{ paddingLeft: 8 + depth * 14 + 15 }} onClick={() => (done(), send({ t: "file_open_window", panel, path: rel }))} title={rel}>
       <Glyph look={fileLook(e.name)} />
       <span className="ftree-name">{e.name}</span>
-      <button className="ftree-win" title={t("files.inWindow")} onClick={(ev) => (ev.stopPropagation(), done(), send({ t: "file_open_window", panel, path: rel }))}>
-        <Icon name="zoomIn" size={12} />
+      <button className="ftree-win" title={t("files.beside")} onClick={(ev) => (ev.stopPropagation(), done(), send({ t: "file_open", panel, path: rel }))}>
+        <Icon name="splitRight" size={12} />
       </button>
     </div>
   );
