@@ -590,8 +590,16 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
   const [kindMenu, setKindMenu] = useState<{ kind: PanelKind; at: HTMLElement } | null>(null);
   const [groupMenu, setGroupMenu] = useState<{ win: string; at: HTMLElement } | null>(null);
   const kindWins = (k: PanelKind) => heads.filter((x) => kindOf(x) === k);
-  // A window opened out of a chat is a tab of its own, right after the chat's.
-  const shown = heads.flatMap((h) => [h, ...(under.get(h.id) ?? [])]);
+  // A window opened out of a chat is a tab of its own, right after the chat's. With one of a chat's
+  // windows on screen, the bar holds that group alone (‹ shows them all again, till another is chosen).
+  const act = session.active_window ?? "";
+  const groupHead = under.has(act) ? session.windows.find((x) => x.id === act) : owner.get(act);
+  const [allFor, setAllFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (groupHead?.id !== allFor) setAllFor(null);
+  }, [act]);
+  const narrow = groupHead && allFor !== groupHead.id ? groupHead : undefined;
+  const shown = narrow ? [narrow, ...(under.get(narrow.id) ?? [])] : heads.flatMap((h) => [h, ...(under.get(h.id) ?? [])]);
   const folded = (x: Win) => !owner.has(x.id) && crowded.has(kindOf(x) as PanelKind);
   const plain = shown.filter((x) => !folded(x));
   const groupWin = groupMenu ? shown.find((x) => x.id === groupMenu.win) : undefined;
@@ -629,6 +637,12 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
               );
             })}
         </FloatMenu>
+      )}
+      {narrow && (
+        <button className="tab tab-back" onClick={() => setAllFor(narrow.id)} title={t("tabs.showAll")}>
+          <Icon name="back" size={14} />
+          {t("tabs.all")}
+        </button>
       )}
       {shown.map((w, i) => {
         const k = kindOf(w);
