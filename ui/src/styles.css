@@ -232,7 +232,6 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tree-kind-head:focus:not(:focus-visible) { outline: none; }
 .tree-kind-n { color: var(--dim); font-size: 11.5px; flex: none; }
 .ic-split { color: var(--blue, #2f6fe4); }
-.tree-split-n { flex: none; display: inline-flex; align-items: center; gap: 2px; color: var(--dim); font-size: 11px; }
 
 .tree-split { cursor: pointer; }
 .tree-kind-list { display: grid; gap: 2px; padding-left: 8px; }

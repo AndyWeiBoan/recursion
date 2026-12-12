@@ -580,7 +580,7 @@ function WindowGroup({ on, children }: { on: boolean; children: React.ReactNode 
 const OPEN_SPLITS_KEY = "recursion.openSplits";
 
 /** A group: a window split into several panels, or a chat with the windows opened out of it. One
- * row named and marked after its chat, "Chat 1 ◫3", that opens and shuts like a folder, what it
+ * row ◫ "Chat 1  3", the window's mark and its chat's name, that opens and shuts like a folder, what it
  * holds listed under it, shut until opened. Dragged by its row, among the project's windows. */
 function SplitRow({ id, label, icon, cls, cells, on, onDrag, children }: { id: string; label: string; icon: IconName; cls: string; cells: number; on: boolean; onDrag?: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
   const [open, setOpen] = useState(() => loadSet(OPEN_SPLITS_KEY).has(id));
@@ -602,10 +602,7 @@ function SplitRow({ id, label, icon, cls, cells, on, onDrag, children }: { id: s
         </span>
         <span className={`tree-ic ic-${cls}`}><Icon name={icon} size={16} /></span>
         <span className="tree-label">{label}</span>
-        <span className="tree-split-n" title={t("tree.cells", { n: cells })}>
-          <Icon name="splitRight" size={12} />
-          {cells}
-        </span>
+        <span className="tree-kind-n" title={t("tree.cells", { n: cells })}>{cells}</span>
       </div>
       {open && <div className="tree-kind-list">{children}</div>}
     </>
@@ -784,7 +781,7 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
         const d = named ? describe(state.panels[named], nth.get(named) ?? 1, docs, terms) : null;
         return (
           <WindowGroup key={w.id} on={lit}>
-            <SplitRow id={w.id} label={d?.label ?? ""} icon={d?.icon ?? "splitRight"} cls={d?.cls ?? "split"} cells={held} on={lit} onDrag={grouped ? undefined : dragWindow(w.id)}>
+            <SplitRow id={w.id} label={d?.label ?? ""} icon="splitRight" cls="split" cells={held} on={lit} onDrag={grouped ? undefined : dragWindow(w.id)}>
               {rows}
               {deps}
             </SplitRow>
