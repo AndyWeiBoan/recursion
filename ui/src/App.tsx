@@ -613,8 +613,12 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
       )}
       {groupMenu && groupWin && (
         <FloatMenu anchor={groupMenu.at} onClose={() => setGroupMenu(null)}>
-          {[groupWin, ...(under.get(groupWin.id) ?? [])].flatMap((x) =>
-            leaves(x.root)
+          {[groupWin, ...(under.get(groupWin.id) ?? [])].flatMap((x, xi, all) => [
+            // Side by side in this window, then the windows opened out of its chat.
+            ...(all.length > 1 && xi < 2 && (xi === 1 || leaves(x.root).length > 1)
+              ? [xi === 1 && leaves(groupWin.root).length > 1 ? <div key={`sep-${xi}`} className="menu-sep" /> : null, <div key={`lab-${xi}`} className="menu-label">{t(xi === 0 ? "tree.sideBySide" : "tree.openedHere")}</div>]
+              : []),
+            ...leaves(x.root)
               .filter((id) => state.panels[id])
               .map((id) => {
                 const d = describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms);
@@ -626,7 +630,7 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                   </button>
                 );
               }),
-          )}
+          ])}
         </FloatMenu>
       )}
       {heads.map((w, i) => {
@@ -688,7 +692,7 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
               // A group (a split window, or a chat with what it opened): ◫, its chat's name, how many; ⌄ a menu of them.
               <>
                 <span className="tab-part ic-split">
-                  <Icon name="splitRight" size={14} />
+                  <Icon name={extra.length ? "windowStack" : "splitRight"} size={14} />
                   <span className="tab-name">{(parts.find((p) => p.cls === "workspace") ?? parts[0])?.label}</span>
                 </span>
                 <span

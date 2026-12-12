@@ -13,6 +13,7 @@ import {
   Tag,
   FolderInput,
   FolderPlus,
+  SquareStack,
   Lock,
   VolumeX,
   Link,
@@ -153,6 +154,8 @@ const ICONS = {
   welcome: Sparkles,
   sidebar: PanelLeft,
   splitRight: Columns2,
+  // windows kept together: a chat and the ones opened out of it
+  windowStack: SquareStack,
   splitDown: Rows2,
   // actions
   close: X,
