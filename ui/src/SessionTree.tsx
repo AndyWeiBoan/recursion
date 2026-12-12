@@ -586,6 +586,48 @@ function WindowGroup({ on, grip, children }: { on: boolean; grip?: (e: React.Poi
   );
 }
 
+const GROUP_AT = 3;
+const OPEN_KINDS_KEY = "recursion.openKinds";
+
+function loadOpenKinds(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(OPEN_KINDS_KEY) ?? "[]"));
+  } catch {
+    return new Set();
+  }
+}
+
+/** A project's windows of one kind, once there are several: one row "Terminal 3" that folds them.
+ * Folded until opened; folded, it is lit while the window on screen is in it. `id` is session:kind. */
+function KindGroup({ id, kind, count, here, children }: { id: string; kind: PanelKind; count: number; here: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(() => loadOpenKinds().has(id));
+  const toggle = () => {
+    const opened = loadOpenKinds();
+    if (open) opened.delete(id);
+    else opened.add(id);
+    try {
+      localStorage.setItem(OPEN_KINDS_KEY, JSON.stringify([...opened]));
+    } catch {}
+    setOpen(!open);
+  };
+  const shown = open;
+  return (
+    <div className={`tree-kind${here && !open ? " on" : ""}`}>
+      <button className="tree-row tree-kind-head" onClick={toggle} aria-expanded={shown}>
+        <span className={`sess-fold tree-fold${shown ? "" : " closed"}`}>
+          <Icon name="expand" size={12} />
+        </span>
+        <span className={`tree-ic ic-${kind}`}>
+          <Icon name={ICON[kind as keyof typeof ICON] ?? ICON.browser} size={16} />
+        </span>
+        <span className="tree-label">{t(`kind.${kind}`)}</span>
+        <span className="tree-kind-n">{count}</span>
+      </button>
+      {shown && <div className="tree-kind-list">{children}</div>}
+    </div>
+  );
+}
+
 /** "⋯" at the end of a row, opening the menu `children` draws (given a way to close it). */
 function RowMenu({ label, children }: { label: string; children: (close: () => void) => React.ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -624,6 +666,15 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
     return kind === "welcome" || kind === "dashboard" || kind === "knowledge" || kind === "automation" ? kind : null;
   };
   const pages = session.home ? (["welcome", "dashboard", "knowledge", "automation"] as const) : [];
+  const rest = session.windows.filter((w) => !session.home || !pageOf(w));
+  // A window of one panel goes by that panel's kind; GROUP_AT or more of one kind fold into a group.
+  const kindOf = (w: Win): PanelKind | null => (leaves(w.root).length === 1 ? (state.panels[w.focus]?.kind ?? null) : null);
+  const counts = new Map<PanelKind, number>();
+  for (const w of rest) {
+    const k = kindOf(w);
+    if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const crowded = new Set([...counts].filter(([, n]) => n >= GROUP_AT).map(([k]) => k));
   // Windows go up and down among the project's; a window's panels only among themselves.
   const dragWindow = (w: string) => (e: React.PointerEvent, item: HTMLElement) =>
     startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-win")], onDrop: (to) => send({ t: "window_move", session: session.id, window: w, to }) });
@@ -644,16 +695,28 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
         );
       })}
       </div>}
-      {session.windows.filter((w) => !session.home || !pageOf(w)).map(windowRow)}
+      {rest.map((w) => {
+        const kind = kindOf(w);
+        if (!kind || !crowded.has(kind)) return windowRow(w);
+        if (rest.find((x) => kindOf(x) === kind) !== w) return null;
+        const wins = rest.filter((x) => kindOf(x) === kind);
+        const here = session.id === state.active_session && wins.some((x) => x.id === session.active_window);
+        return (
+          <KindGroup key={`kind-${kind}`} id={`${session.id}:${kind}`} kind={kind} count={wins.length} here={here}>
+            {wins.map((x) => windowRow(x, true))}
+          </KindGroup>
+        );
+      })}
     </div>
   );
 
-  function windowRow(w: Win) {
+  function windowRow(w: Win, grouped = false) {
         const ids = leaves(w.root);
         const solo = ids.length === 1;
         const page = session.home && pageOf(w);
         const dragPanel = (id: string) => (e: React.PointerEvent, item: HTMLElement) => {
-          if (page) return;
+          // In a kind's group the rows aren't in the project's window order, so they don't move.
+          if (page || grouped) return;
           if (solo) return dragWindow(w.id)(e, item.closest<HTMLElement>(".tree-win")!);
           if (ids.some((x) => !state.panels[x])) return;
           startSort(e, {

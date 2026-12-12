@@ -225,6 +225,12 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tree-name { font-weight: 500; }
 .tree-detail { color: var(--dim); font-family: var(--mono); font-size: 11px; }
 .tree-fold { width: 12px; height: 14px; margin-right: -3px; font-size: 12px; }
+/* several windows of one kind folded under one row: "Terminal 3" */
+.tree-kind { display: grid; gap: 2px; border-radius: 7px; }
+.tree-kind.on { background: color-mix(in srgb, var(--fg) calc(1.7% + 7.5% * var(--shade)), transparent); }
+.tree-kind-head { width: 100%; text-align: left; color: inherit; }
+.tree-kind-n { color: var(--dim); font-size: 11.5px; }
+.tree-kind-list { display: grid; gap: 2px; padding-left: 14px; }
 .tree-more { flex: none; }
 .tree-edit-wrap { flex: 1; min-width: 0; display: flex; align-items: center; gap: 1px; }
 .tree-agent-name .tree-edit-wrap { width: 100%; }
