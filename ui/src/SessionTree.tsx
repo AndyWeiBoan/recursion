@@ -473,6 +473,7 @@ function PanelRow({
   terms,
   members,
   onDrag,
+  split,
 }: {
   p: Panel;
   n: number;
@@ -483,6 +484,8 @@ function PanelRow({
   members: Member[];
   /** Pressed on its row: maybe the start of a drag (see SessionTree). */
   onDrag: (e: React.PointerEvent, item: HTMLElement) => void;
+  /** The row stands for a split window it leads: marked with a small ◫. */
+  split?: boolean;
 }) {
   const d = describe(p, n, docs, terms);
   const [editing, setEditing] = useState(false);
@@ -514,6 +517,7 @@ function PanelRow({
               {d.label}
             </span>
             {d.detail && <span className="tree-detail"> · {d.detail}</span>}
+            {split && <Icon name="splitRight" size={11} className="split-mark" />}
           </span>
         )}
         {!editing && members.length > 0 && <AgentCount panel={p.id} members={members} />}
@@ -575,38 +579,6 @@ function EffortMenu({ panel, m, done }: { panel: string; m: Member; done: () => 
  * active window) is lit as a whole. Windows have no names or menu here: their panels do. */
 function WindowGroup({ on, children }: { on: boolean; children: React.ReactNode }) {
   return <div className={`tree-win${on ? " on" : ""}`}>{children}</div>;
-}
-
-const OPEN_SPLITS_KEY = "recursion.openSplits";
-
-/** A window split into several panels: one row ◫ "Chat 1  3", the window's mark and its chat's name,
- * that opens and shuts like a folder, its panels listed under it, shut until opened. Dragged by its
- * row, among the project's windows. */
-function SplitRow({ id, label, icon, cls, cells, on, onDrag, children }: { id: string; label: string; icon: IconName; cls: string; cells: number; on: boolean; onDrag?: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
-  const [open, setOpen] = useState(() => loadSet(OPEN_SPLITS_KEY).has(id));
-  const toggle = () => {
-    saveToggled(OPEN_SPLITS_KEY, id, !open);
-    setOpen(!open);
-  };
-  return (
-    <>
-      <div
-        className={`tree-row tree-split${on && !open ? " on" : ""}`}
-        onPointerDown={(e) => onDrag?.(e, e.currentTarget.closest<HTMLElement>(".tree-win")!)}
-        onClick={toggle}
-        role="button"
-        aria-expanded={open}
-      >
-        <span className={`sess-fold tree-fold${open ? "" : " closed"}`}>
-          <Icon name="expand" size={12} />
-        </span>
-        <span className={`tree-ic ic-${cls}`}><Icon name={icon} size={16} /></span>
-        <span className="tree-label">{label}</span>
-        <span className="tree-kind-n" title={t("tree.cells", { n: cells })}>{cells}</span>
-      </div>
-      {open && <div className="tree-kind-list">{children}</div>}
-    </>
-  );
 }
 
 function loadSet(key: string): Set<string> {
@@ -766,15 +738,13 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
             {rows}
           </WindowGroup>
         );
-        // A split window: one row named after its chat (else the panel in focus), counting its panels; ⌄ lists them.
+        // A split window: one row, its chat (else the panel in focus) with a small ◫; its panels are on
+        // screen once it is, so they aren't listed.
         const live = ids.filter((id) => state.panels[id]);
-        const named = live.find((id) => state.panels[id].kind === "workspace") ?? (live.includes(w.focus) ? w.focus : live[0]);
-        const d = named ? describe(state.panels[named], nth.get(named) ?? 1, docs, terms) : null;
+        const lead = live.find((id) => state.panels[id].kind === "workspace") ?? (live.includes(w.focus) ? w.focus : live[0]);
         return (
           <WindowGroup key={w.id} on={on}>
-            <SplitRow id={w.id} label={d?.label ?? ""} icon="splitRight" cls="split" cells={live.length} on={on} onDrag={grouped ? undefined : dragWindow(w.id)}>
-              {rows}
-            </SplitRow>
+            {lead && <PanelRow key={lead} p={state.panels[lead]} n={nth.get(lead) ?? 1} shown={on} docs={docs} terms={terms} members={roster[lead] ?? []} split onDrag={grouped ? () => {} : (e, item) => dragWindow(w.id)(e, item.closest<HTMLElement>(".tree-win")!)} />}
           </WindowGroup>
         );
   }

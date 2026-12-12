@@ -132,7 +132,9 @@ function useShortcuts(toggleSidebar: () => void) {
         const panel = window.focus;
         closeChecked(`panel:${panel}`, [panel], () => send({ t: "panel_close", panel }));
       } else if (/^Digit[1-9]$/.test(e.code)) {
-        const w = session.windows[Number(e.code.slice(5)) - 1];
+        // By the tabs' order: a chat's sub-windows aren't tabs.
+        const { owner } = windowGroups(session.windows, state!.panels);
+        const w = session.windows.filter((x) => !owner.has(x.id))[Number(e.code.slice(5)) - 1];
         if (w) {
           stop();
           send({ t: "window_select", session: session.id, window: w.id });
@@ -690,18 +692,23 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
             title={`${parts.map((p) => p.label).join(" · ")}（${isMac ? "⌘" : "Ctrl+"}${i + 1}）`}
           >
             {parts.length > 1 ? (
-              // A split window: ◫, its chat's name, how many panels; ⌄ a menu of them.
+              // A split window: its chat (else the panel in focus), a small ◫; ⌄ a menu of its panels.
               <>
-                <span className="tab-part ic-split">
-                  <Icon name="splitRight" size={14} />
-                  <span className="tab-name">{(parts.find((p) => p.cls === "workspace") ?? parts[0])?.label}</span>
-                </span>
+                {(() => {
+                  const lead = parts.find((p) => p.cls === "workspace") ?? parts.find((p) => p.id === w.focus) ?? parts[0];
+                  return (
+                    <span className={`tab-part ic-${lead.cls}`}>
+                      <Icon name={lead.icon} size={14} />
+                      <span className="tab-name">{lead.label}</span>
+                    </span>
+                  );
+                })()}
                 <span
                   className="tab-kind-n tab-group-open"
                   onClick={(e) => (e.stopPropagation(), setGroupMenu({ win: w.id, at: e.currentTarget }))}
                   title={t("tree.cells", { n: parts.length })}
                 >
-                  {parts.length}
+                  <Icon name="splitRight" size={12} />
                   <Icon name="expand" size={12} />
                 </span>
               </>
@@ -751,7 +758,7 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
             <span className={`tab-part ic-${first.cls}`}>
               <Icon name={first.icon} size={13} />
               <span className="tab-name">{first.label}</span>
-              {p.length > 1 && <span className="tab-kind-n">◫{p.length}</span>}
+              {p.length > 1 && <Icon name="splitRight" size={11} className="split-mark" />}
             </span>
             {i > 0 && (
               <button
