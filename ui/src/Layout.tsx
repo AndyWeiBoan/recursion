@@ -35,14 +35,13 @@ interface Ctx {
   docs: Doc[];
 }
 
-export function LayoutView({ ctx, enter }: { ctx: Ctx; enter?: "right" | "left" }) {
+export function LayoutView({ ctx }: { ctx: Ctx }) {
   // While a chat's thread drawer is open, that chat fills the window; the other panels are only
   // hidden (terminals keep running) and come back exactly as they were when the drawer closes.
   const zoomed = useZoomed();
   const zoom = zoomed && leaves(ctx.window.root).includes(zoomed) ? ctx.panels[zoomed] : undefined;
   return (
-    // Into a chat's sub-window it slides in from the right; back to the chat, from the left.
-    <div className={`layout${enter ? ` enter-${enter}` : ""}`}>
+    <div className="layout">
       {zoom ? <PanelView panel={zoom} ctx={ctx} /> : <NodeView node={ctx.window.root} ctx={ctx} />}
       <PanelDragLayer root={ctx.window.root} />
     </div>

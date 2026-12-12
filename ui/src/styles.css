@@ -289,12 +289,10 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .subtab:hover .tab-x, .subtab.on .tab-x { opacity: 1; }
 .subtab-back { gap: 4px; padding-right: 8px; margin-right: 4px; color: var(--dim); }
 .subtab-back:hover { color: var(--fg); }
-/* into a chat's sub-window the view slides in from the right, back to the chat from the left; once */
-.layout.enter-right { animation: layout-in-right .2s ease-out; }
-.layout.enter-left { animation: layout-in-left .2s ease-out; }
-@keyframes layout-in-right { from { transform: translateX(28px); opacity: .4; } }
-@keyframes layout-in-left { from { transform: translateX(-28px); opacity: .4; } }
-@media (prefers-reduced-motion: reduce) { .layout.enter-right, .layout.enter-left { animation: none; } }
+/* ← back to chat opens up from nothing, pushing the sub-window tabs right */
+.subtab-back { overflow: hidden; animation: subtab-back-in .2s ease-out; }
+@keyframes subtab-back-in { from { max-width: 0; opacity: 0; padding-left: 0; padding-right: 0; margin-right: 0; } to { max-width: 160px; } }
+@media (prefers-reduced-motion: reduce) { .subtab-back { animation: none; } }
 .tab.drop { color: var(--fg); background: color-mix(in srgb, var(--or) 18%, transparent); box-shadow: inset 0 0 0 2px var(--or); }
 .tab-ghost { color: var(--dim); box-shadow: inset 0 0 0 1px var(--line); padding-right: 10px; animation: tab-ghost-in .15s ease-out; }
 @keyframes tab-ghost-in { from { opacity: 0; } }
