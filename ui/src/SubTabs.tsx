@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { send } from "./client";
 import { closeChecked } from "./closing";
 import { t } from "./i18n";
@@ -8,11 +9,24 @@ import { windowGroups } from "./windowGroups";
 
 /** The sub-windows of the chat on screen (what it opened in windows of their own), as small tabs at
  * the start of the panel's own header: while the chat or one of them is on screen. */
+// The window each project showed last: back from a sub-window to its chat, ← folds away instead of
+// vanishing (the header it sat in is gone; the chat's plays it out).
+const lastAct = new Map<string, string>();
+
 export function SubTabs({ session, state, terms }: { session: Session; state: State; terms: Record<string, TermInfo> }) {
   const { owner, under } = windowGroups(session.windows, state.panels);
   const act = session.active_window ?? "";
   const head = owner.get(act) ?? (under.has(act) ? session.windows.find((x) => x.id === act) : undefined);
   const subs = head ? (under.get(head.id) ?? []) : [];
+  const [leaving, setLeaving] = useState(() => !!head && act === head.id && owner.get(lastAct.get(session.id) ?? "")?.id === head.id);
+  useEffect(() => {
+    lastAct.set(session.id, act);
+  }, [session.id, act]);
+  useEffect(() => {
+    if (!leaving) return;
+    const id = window.setTimeout(() => setLeaving(false), 200);
+    return () => clearTimeout(id);
+  }, [leaving]);
   if (!subs.length) return null;
   const nth = panelNumbers(session, state.panels);
   const partsOf = (x: Win) =>
@@ -23,8 +37,8 @@ export function SubTabs({ session, state, terms }: { session: Session; state: St
   const away = act !== head!.id;
   return (
     <span className="subtabs" onPointerDown={(e) => e.stopPropagation()}>
-      {away && (
-        <span className="subtab subtab-back" onClick={() => send({ t: "window_select", session: session.id, window: head!.id })} title={t("subtabs.backHint")}>
+      {(away || leaving) && (
+        <span className={`subtab subtab-back${away ? "" : " leaving"}`} onClick={() => send({ t: "window_select", session: session.id, window: head!.id })} title={t("subtabs.backHint")}>
           <Icon name="back" size={13} />
           {t("subtabs.back")}
         </span>
