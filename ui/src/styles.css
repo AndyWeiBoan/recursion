@@ -1880,9 +1880,13 @@ body.page-hidden .brand { animation: none !important; }
 
 /* Home: first in the sidebar, then "Open project…" at its level, a step below it. */
 .sess-block.home .sess-name { font-weight: 600; }
-.open-project { display: flex; align-items: center; gap: 8px; width: 100%; margin: 10px 0 8px; padding: 5px 8px; border: 1px dashed var(--line); border-radius: 8px; color: var(--dim); text-align: left; }
-.open-project:hover { color: var(--fg); border-color: var(--dim); }
-.open-project span:first-of-type { flex: 1; }
+/* the 專案 heading under Home: a line above it, fold-all on the left, open a folder on the right */
+.projects-head { display: flex; align-items: center; gap: 4px; margin: 10px 0 4px; padding: 10px 4px 0 8px; border-top: 1px solid var(--line); }
+.projects-head-fold { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 0; color: var(--dim); font-size: 12px; text-align: left; }
+.projects-head-fold:hover:not(:disabled) { color: var(--fg); }
+.projects-head-fold:disabled .sess-fold { visibility: hidden; }
+.projects-head-add { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--dim); }
+.projects-head-add:hover { color: var(--fg); background: var(--hover); }
 .tree-ic.ic-home-page, .tab-part.ic-home-page > .ic { color: var(--dim); }
 
 /* Home's Welcome: one column, the question box first. */

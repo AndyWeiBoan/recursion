@@ -292,6 +292,18 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
       } catch {}
       return next;
     });
+  const projects = (state?.sessions ?? []).filter((s) => !s.home && s.windows.length > 0).map((s) => s.id);
+  const allFolded = projects.length > 0 && projects.every((id) => collapsed.has(id));
+  // The 專案 heading's fold: every project shut, or every one open again.
+  const foldAll = () =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      for (const id of projects) allFolded ? next.delete(id) : next.add(id);
+      try {
+        localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
   const chats = useMemo(() => Object.fromEntries((state?.sessions ?? []).map((s) => [s.id, chatsOf(s, state!)])), [state]);
   const roster = useRoster(
     Object.values(chats)
@@ -433,10 +445,23 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
               // Right under Home, at its level: open a folder as a project.
               return [
                 block,
-                <button key="open-project" className="open-project" onClick={newSession} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
-                  <Icon name="add" size={14} />
-                  <span>{t("session.new")}</span>
-                </button>,
+                <div key="projects-head" className="projects-head">
+                  <button
+                    className="projects-head-fold"
+                    onClick={foldAll}
+                    disabled={!projects.length}
+                    aria-expanded={!allFolded}
+                    title={allFolded ? t("side.expandAll") : t("side.collapseAll")}
+                  >
+                    <span className={`sess-fold${allFolded ? " closed" : ""}`}>
+                      <Icon name="expand" size={12} />
+                    </span>
+                    <span>{t("side.projects")}</span>
+                  </button>
+                  <button className="projects-head-add" onClick={newSession} aria-label={t("session.new")} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
+                    <Icon name="folderAdd" size={14} />
+                  </button>
+                </div>,
               ];
             })}
           </div>

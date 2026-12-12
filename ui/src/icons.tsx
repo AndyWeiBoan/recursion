@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   Tag,
   FolderInput,
+  FolderPlus,
   Lock,
   VolumeX,
   Link,
@@ -117,6 +118,7 @@ const ICONS = {
   attach: Paperclip,
   // things
   folder: Folder,
+  folderAdd: FolderPlus,
   file: File,
   doc: FileText,
   diagram: Workflow,
