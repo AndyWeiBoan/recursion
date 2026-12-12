@@ -233,7 +233,7 @@ export default function App() {
             <Tabs session={session} state={state!} terms={terms} />
             {/* No status bar: the one thing it said that matters, the daemon being gone, says so here. */}
             {status !== "open" && <div className="conn-lost">{t("conn.lost")}</div>}
-            <LayoutView key={window.id} ctx={{ window, panels: state!.panels, terms, cwd: session.cwd, session: session.id, docs: session.docs ?? [] }} />
+            <LayoutView key={window.id} enter={enterFrom(session, window.id)} ctx={{ window, panels: state!.panels, terms, cwd: session.cwd, session: session.id, docs: session.docs ?? [] }} />
           </>
         ) : session ? (
           <EmptyProject session={session} />
@@ -265,6 +265,21 @@ function slideSidebar(app: HTMLElement | null) {
   app.querySelector(".side-slot")?.setAttribute("aria-hidden", String(hide));
   clearTimeout(sideTimer);
   sideTimer = window.setTimeout(() => app.classList.toggle("side-gone", hide), matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 230);
+}
+
+// The window shown last, to tell which way the view slides on the next: into a chat's sub-window
+// from the right, back out of one to its chat from the left, else no slide.
+let lastShown = "";
+let lastEnter: { win: string; dir?: "right" | "left" } = { win: "" };
+function enterFrom(session: Session, win: string): "right" | "left" | undefined {
+  if (lastEnter.win === win) return lastEnter.dir;
+  const { owner } = windowGroups(session.windows, getSnapshot().state?.panels ?? {});
+  const from = lastShown;
+  lastShown = win;
+  const head = owner.get(win)?.id;
+  const dir = head && (head === from || head === owner.get(from)?.id) ? "right" : from && owner.get(from)?.id === win ? "left" : undefined;
+  lastEnter = { win, dir };
+  return dir;
 }
 
 const COLLAPSED_KEY = "recursion.collapsedSessions";

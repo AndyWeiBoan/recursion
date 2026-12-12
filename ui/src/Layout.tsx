@@ -24,6 +24,7 @@ import { describe, InlineEdit, PanelContextMenu, panelNumbers } from "./SessionT
 import { closeChecked } from "./closing";
 import { DocPickMenu } from "./Preview";
 import { SubTabs } from "./SubTabs";
+import { windowGroups } from "./windowGroups";
 
 interface Ctx {
   window: Window;
@@ -34,13 +35,14 @@ interface Ctx {
   docs: Doc[];
 }
 
-export function LayoutView({ ctx }: { ctx: Ctx }) {
+export function LayoutView({ ctx, enter }: { ctx: Ctx; enter?: "right" | "left" }) {
   // While a chat's thread drawer is open, that chat fills the window; the other panels are only
   // hidden (terminals keep running) and come back exactly as they were when the drawer closes.
   const zoomed = useZoomed();
   const zoom = zoomed && leaves(ctx.window.root).includes(zoomed) ? ctx.panels[zoomed] : undefined;
   return (
-    <div className="layout">
+    // Into a chat's sub-window it slides in from the right; back to the chat, from the left.
+    <div className={`layout${enter ? ` enter-${enter}` : ""}`}>
       {zoom ? <PanelView panel={zoom} ctx={ctx} /> : <NodeView node={ctx.window.root} ctx={ctx} />}
       <PanelDragLayer root={ctx.window.root} />
     </div>
@@ -223,6 +225,9 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
   const me = describe(panel, (session && state ? panelNumbers(session, state.panels).get(panel.id) : undefined) ?? 1, ctx.docs, ctx.terms);
   const file = panel.kind === "browser" ? viewerPath(panel.url) : null;
   const viewer = panel.kind === "browser" && (docId || file !== null);
+  // A chat's sub-window, alone in its window: the tab before it names it, ← goes back to the chat,
+  // its × closes it; the header keeps only the splits.
+  const isSub = !!(session && state && solo && windowGroups(session.windows, state.panels).owner.has(ctx.window.id));
   const sourceChat = useMemo(() => {
     if (!viewer || !state) return null;
     if (doc?.chat && state.panels[doc.chat]) return doc.chat;
@@ -262,8 +267,8 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
             {renaming ? <InlineEdit value={me.label} onSave={(name) => send({ t: "panel_rename", panel: panel.id, name })} onDone={() => setRenaming(false)} /> : me.label}
           </span>
         )}
-        {panel.kind === "workspace" ? <ChatHead panel={panel.id} /> : <span className="title">{title}</span>}
-        {sourceChat && (
+        {panel.kind === "workspace" ? <ChatHead panel={panel.id} /> : <span className="title">{isSub ? "" : title}</span>}
+        {sourceChat && !isSub && (
           <button
             className="chat-outputs"
             onClick={() => {
@@ -288,7 +293,7 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
           >
             <Icon name="splitDown" />
           </button>
-          <button title={t("common.close") + "（⌘W）"} onClick={() => closeChecked(`panel:${panel.id}`, [panel.id], () => send({ t: "panel_close", panel: panel.id }))}><Icon name="close" size={18} /></button>
+          {!isSub && <button title={t("common.close") + "（⌘W）"} onClick={() => closeChecked(`panel:${panel.id}`, [panel.id], () => send({ t: "panel_close", panel: panel.id }))}><Icon name="close" size={18} /></button>}
         </span>
         {menu && <PanelContextMenu p={panel} at={menu} onRename={() => setRenaming(true)} onClose={() => setMenu(null)} />}
       </header>
