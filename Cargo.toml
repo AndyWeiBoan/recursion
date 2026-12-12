@@ -15,8 +15,9 @@ dirs = "6"
 
 # Small over fast: the installers shrink by more than half, and nothing here is CPU-bound enough to
 # notice. Unwinding stays (no panic = "abort"): a panic in one task must not take the daemon down.
+# Symbols stay (debuginfo only is stripped) so a panic's backtrace still names its functions.
 [profile.release]
 opt-level = "s"
-strip = true
+strip = "debuginfo"
 lto = true
 codegen-units = 1
