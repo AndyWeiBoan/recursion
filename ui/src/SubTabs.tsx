@@ -19,8 +19,16 @@ export function SubTabs({ session, state, terms }: { session: Session; state: St
     leaves(x.root)
       .filter((id) => state.panels[id])
       .map((id) => ({ id, ...describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms) }));
+  // Looking at one of them: a way back to the chat (the sub-windows stay open).
+  const away = act !== head!.id;
   return (
     <span className="subtabs" onPointerDown={(e) => e.stopPropagation()}>
+      {away && (
+        <span className="subtab subtab-back" onClick={() => send({ t: "window_select", session: session.id, window: head!.id })} title={t("subtabs.backHint")}>
+          <Icon name="back" size={13} />
+          {t("subtabs.back")}
+        </span>
+      )}
       {subs.map((x) => {
         const p = partsOf(x);
         const first = p[0];

@@ -517,6 +517,8 @@
   "side.expandAll": "Expand all projects",
   "tree.cells": "{n} panes",
   "tree.closeAll": "Close all",
+  "subtabs.back": "Back to chat",
+  "subtabs.backHint": "Back to the chat; this stays open",
   "session.new": "Open project…",
   "side.resize": "Drag to resize the sidebar (double-click to reset)",
   "common.expand": "Expand",

@@ -287,6 +287,8 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .subtab:hover { background: var(--hover); }
 .subtab.on { color: var(--fg); background: var(--sel); }
 .subtab:hover .tab-x, .subtab.on .tab-x { opacity: 1; }
+.subtab-back { gap: 4px; padding-right: 8px; margin-right: 4px; color: var(--dim); }
+.subtab-back:hover { color: var(--fg); }
 .tab.drop { color: var(--fg); background: color-mix(in srgb, var(--or) 18%, transparent); box-shadow: inset 0 0 0 2px var(--or); }
 .tab-ghost { color: var(--dim); box-shadow: inset 0 0 0 1px var(--line); padding-right: 10px; animation: tab-ghost-in .15s ease-out; }
 @keyframes tab-ghost-in { from { opacity: 0; } }
