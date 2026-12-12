@@ -986,8 +986,11 @@ characters in Chinese, 30 words in English), each thing it tells followed by the
 (\"合併並發佈 0.1.48 [1646]\"); every [N] must be inside the chapter: a thing that happens in a later chapter is told there.
 - A chapter tells only what happens within its own messages. Something settled later goes in the chapter where it is settled, not where \
 it was first talked over.
-- marks: only what was decided (\"decision\") and what was left to do (\"todo\"), each at the message where it was settled (the \
-answer, not the question) or asked for, inside its chapter. None is fine.
+- marks: what was decided (\"decision\") and what was left to do (\"todo\"), inside its chapter. None is fine. A decision is \
+anything the human asked for or agreed to that holds from then on, which someone picking up the work later must know: a design or rule, \
+and also \"remove X\", \"X becomes Y\", \"don't do X\". An agent's proposal is a decision only once the human accepts it: put it at the \
+human's message that asks for it or accepts it, not at the proposal; one never accepted is not a decision. Work that was only done, \
+leaving no rule behind (a fix, a release), is not one. A todo is at the message that asks for it.
 - glossary: about {terms} names worth finding later: ideas, features, parts of the code, branches, tools and designs talked over, \
 first; issue numbers and versions only when much turned on them; not commit hashes, file paths, or the words on a button or a \
 state shown on screen. A name \
