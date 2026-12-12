@@ -897,7 +897,7 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .panel-head .chat-outputs.labeled .chat-outputs-n { position: static; margin-left: 2px; }
 .panel-head .chat-head { display: flex; justify-content: flex-end; opacity: 1; }
 /* An agent in the chat's head: its face, name and what it's doing; a click shows its card. */
-.chat-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 220px; overflow: hidden; padding: 1px 8px 1px 2px; border: 1px solid var(--line); border-radius: 999px; font: 11.5px var(--sans); color: var(--fg); }
+.chat-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 220px; padding: 1px 8px 1px 2px; border: 1px solid var(--line); border-radius: 999px; font: 11.5px var(--sans); color: var(--fg); }
 .chat-chip:hover, .chat-chip.on { border-color: var(--bl); }
 .chat-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .chat-chip-st { flex: none; white-space: nowrap; color: var(--or); }
@@ -905,6 +905,8 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .chat-chip-muted { flex: none; display: inline-flex; align-items: center; color: var(--dim); }
 .chat-chip.muted .chat-chip-name { color: var(--dim); }
 .chat-chip .avatar { flex: none; }
+/* working, in a chip: the ring hugs the face so the chip doesn't cut it off (the name clips itself) */
+.chat-chip .brand.run { outline-offset: 0; }
 /* Many agents in a narrow bar: each keeps its name and state, and the row scrolls sideways
    (a wheel or a trackpad swipe) instead of squeezing them into one another. */
 .chat-faces { overflow-x: auto; scrollbar-width: none; }
