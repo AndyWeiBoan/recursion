@@ -516,6 +516,8 @@
   "tree.closeAll": "全部關閉",
   "subtabs.back": "回聊天",
   "subtabs.backHint": "回到聊天，這個視窗仍然開著",
+  "panel.toSubWindow": "移到這個聊天的子視窗",
+  "panel.toWindow": "移到獨立視窗",
   "session.new": "開啟專案…",
   "side.resize": "拖曳調整側欄寬度（雙擊恢復預設）",
   "common.expand": "展開",

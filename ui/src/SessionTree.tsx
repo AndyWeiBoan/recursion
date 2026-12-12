@@ -4,7 +4,7 @@ import { askRecap } from "./recaps";
 import { t } from "./i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { accountName, requestAddAgent, requestChatSettings, send, useAllAccounts, useModels, useRoster } from "./client";
+import { accountName, requestAddAgent, requestChatSettings, send, useAllAccounts, useModels, useRoster, useSnapshot } from "./client";
 import { Avatar, bgList, inBackground, isRunning, modelLabel, shownStatus, STATUS_LABEL } from "./WorkspaceView";
 import { isHomePage, leaves, PERM_MODES, type Window as Win, type Doc, type Member, type Panel, type PanelKind, type Session, type State, type TermInfo } from "./types";
 import { Icon, type IconName } from "./icons";
@@ -386,6 +386,12 @@ function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; o
   const compactable = members.filter((m) => m.status === "idle" && m.cli_session_id);
   const working = members.filter((m) => m.status !== "idle");
   const busy = working.length ? t("recap.busyHint", { who: working.map((m) => "@" + m.alias).join(" ") }) : "";
+  const { state } = useSnapshot();
+  const session = state?.sessions.find((s) => s.windows.some((w) => leaves(w.root).includes(p.id)));
+  const win = session?.windows.find((w) => leaves(w.root).includes(p.id));
+  const inSplit = !!win && leaves(win.root).length > 1;
+  const chatBeside = p.kind !== "workspace" && !!win && leaves(win.root).some((id) => id !== p.id && state?.panels[id]?.kind === "workspace");
+  const isSub = !!session && !!win && !inSplit && windowGroups(session.windows, state!.panels).owner.has(win.id);
   return (
     <>
       {p.kind === "workspace" && <button onClick={() => (close(), requestAddAgent(p.id))}>{t("agent.addToChat")}</button>}
@@ -408,6 +414,14 @@ function PanelMenuItems({ p, close, onRename }: { p: Panel; close: () => void; o
           <button disabled={!members.some((m) => m.muted)} onClick={() => (close(), send({ t: "ws_mute", panel: p.id, on: false }))}>
             {t("chat.unmuteAll")}
           </button>
+          <div className="menu-sep" />
+        </>
+      )}
+      {/* Out of a split: a window of its own, or the chat's sub-window; a sub-window: a window of its own. */}
+      {(inSplit || isSub) && (
+        <>
+          {inSplit && chatBeside && <button onClick={() => (close(), send({ t: "panel_to_window", panel: p.id, window: null, sub: true }))}>{t("panel.toSubWindow")}</button>}
+          <button onClick={() => (close(), send(inSplit ? { t: "panel_to_window", panel: p.id, window: null, sub: false } : { t: "panel_detach", panel: p.id }))}>{t("panel.toWindow")}</button>
           <div className="menu-sep" />
         </>
       )}
