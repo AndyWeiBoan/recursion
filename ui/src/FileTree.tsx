@@ -2,7 +2,12 @@ import { useEffect, useState } from "react";
 import { dirList, send, type DirEntry } from "./client";
 import { t } from "./i18n";
 import { Icon } from "./icons";
-import { BUILT_DIRS, fileIconUrl, folderIconUrl } from "./fileIcons";
+import { BUILT_DIRS, fileLook, folderLook } from "./fileIcons";
+
+/** An icon from fileicons/, drawn in its colour (else the text's) through a mask. */
+function Glyph({ look }: { look: { url: string; color?: string } }) {
+  return <span className="ftree-img" style={{ WebkitMaskImage: `url(${look.url})`, maskImage: `url(${look.url})`, background: look.color ?? "currentColor" }} />;
+}
 
 /** A project's files as a tree, folders opening in place (read as they open). A file opens beside
  * the chat; ⤢ opens it in a window of its own (the chat's sub-window). What each kind of file does
@@ -11,7 +16,7 @@ export function FileTree({ panel, root, done }: { panel: string; root: string; d
   return (
     <div className="ftree">
       <div className="ftree-root" title={root}>
-        <img className="ftree-img" src={folderIconUrl("", true)} alt="" /> {root.slice(root.lastIndexOf("/") + 1) || root}
+        <Glyph look={folderLook(true)} /> {root.slice(root.lastIndexOf("/") + 1) || root}
       </div>
       <Folder panel={panel} root={root} path={root} depth={0} done={done} />
     </div>
@@ -51,7 +56,7 @@ function Dir({ e, panel, root, depth, done }: { e: DirEntry; panel: string; root
         <span className={`sess-fold tree-fold${open ? "" : " closed"}`}>
           <Icon name="expand" size={11} />
         </span>
-        <img className="ftree-img" src={folderIconUrl(e.name, open)} alt="" />
+        <Glyph look={folderLook(open)} />
         <span className="ftree-name">{e.name}</span>
       </div>
       {open && <Folder panel={panel} root={root} path={e.path} depth={depth + 1} done={done} />}
@@ -63,7 +68,7 @@ function FileRow({ e, panel, root, depth, done }: { e: DirEntry; panel: string; 
   const rel = e.path.startsWith(root + "/") ? e.path.slice(root.length + 1) : e.path;
   return (
     <div className="ftree-row" style={{ paddingLeft: 8 + depth * 14 + 15 }} onClick={() => (done(), send({ t: "file_open", panel, path: rel }))} title={rel}>
-      <img className="ftree-img" src={fileIconUrl(e.name)} alt="" />
+      <Glyph look={fileLook(e.name)} />
       <span className="ftree-name">{e.name}</span>
       <button className="ftree-win" title={t("files.inWindow")} onClick={(ev) => (ev.stopPropagation(), done(), send({ t: "file_open_window", panel, path: rel }))}>
         <Icon name="zoomIn" size={12} />
