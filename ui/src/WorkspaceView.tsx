@@ -582,12 +582,17 @@ function ChatBar({ panel }: { panel: string }) {
             >
               <Avatar m={m} size={18} />
               <span className="chat-chip-name">@{m.alias}</span>
-              {/* Muted: it says nothing in the chat and doesn't answer an @ (its workflow tasks go on). */}
-              {m.muted && (
-                <span className="chat-chip-muted" aria-label={tr("agent.mute")}>
-                  <Icon name="muted" size={12} />
-                </span>
-              )}
+              {/* A speaker after its name, a click mutes or unmutes it. Muted: it says nothing in the chat and
+                  doesn't answer an @ (its workflow tasks go on). */}
+              <span
+                role="button"
+                className="chat-chip-mute"
+                title={m.muted ? `${tr("agent.unmute")}（${tr("agent.mutedHint")}）` : tr("agent.mute")}
+                aria-label={m.muted ? tr("agent.unmute") : tr("agent.mute")}
+                onClick={(e) => (e.stopPropagation(), send({ t: "ws_mute", panel, member: m.id, on: !m.muted }))}
+              >
+                <Icon name={m.muted ? "muted" : "unmuted"} size={12} />
+              </span>
               {agentState(m) && <span className={`chat-chip-st${inBackground(m) ? " bg" : ""}`}>{agentState(m)}</span>}
             </button>
           );

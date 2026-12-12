@@ -900,7 +900,9 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .chat-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .chat-chip-st { flex: none; white-space: nowrap; color: var(--or); }
 /* Muted: a speaker-off mark after its name, and the name dimmed. */
-.chat-chip-muted { flex: none; display: inline-flex; align-items: center; color: var(--dim); }
+.chat-chip-mute { flex: none; display: inline-flex; align-items: center; padding: 2px; margin: -2px -4px -2px 0; border-radius: 4px; color: var(--dim); opacity: .55; }
+.chat-chip-mute:hover { opacity: 1; color: var(--fg); background: var(--hover); }
+.chat-chip.muted .chat-chip-mute { opacity: 1; color: var(--or); }
 .chat-chip.muted .chat-chip-name { color: var(--dim); }
 .chat-chip .avatar { flex: none; }
 /* working, in a chip: the ring hugs the face so the chip doesn't cut it off (the name clips itself) */
