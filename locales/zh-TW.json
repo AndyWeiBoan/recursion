@@ -513,6 +513,7 @@
   "side.collapseAll": "收合全部專案",
   "side.expandAll": "展開全部專案",
   "tree.cells": "{n} 格",
+  "tree.closeAll": "全部關閉",
   "session.new": "開啟專案…",
   "side.resize": "拖曳調整側欄寬度（雙擊恢復預設）",
   "common.expand": "展開",

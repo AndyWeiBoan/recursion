@@ -577,8 +577,8 @@ function EffortMenu({ panel, m, done }: { panel: string; m: Member; done: () => 
 
 /** One window (a tab): its panels. The one on screen (of the session on screen: every session has an
  * active window) is lit as a whole. Windows have no names or menu here: their panels do. */
-function WindowGroup({ on, children }: { on: boolean; children: React.ReactNode }) {
-  return <div className={`tree-win${on ? " on" : ""}`}>{children}</div>;
+function WindowGroup({ on, top, children }: { on: boolean; top?: boolean; children: React.ReactNode }) {
+  return <div className={`tree-win${on ? " on" : ""}${top ? " tree-top" : ""}`}>{children}</div>;
 }
 
 function loadSet(key: string): Set<string> {
@@ -600,28 +600,40 @@ function saveToggled(key: string, id: string, add: boolean) {
 
 const OPEN_KINDS_KEY = "recursion.openKinds";
 
-/** A project's windows of one kind, once there are several: one row "Terminal 3" that folds them.
- * Folded until opened; folded, it is lit while the window on screen is in it. `id` is session:kind. */
-function KindGroup({ id, kind, count, here, children }: { id: string; kind: PanelKind; count: number; here: boolean; children: React.ReactNode }) {
+/** A project's windows of one kind, once there are several: one row "Terminal" that folds them,
+ * moved by dragging it, its ⋯ closing them all. Folded until opened; folded, it is lit while the
+ * window on screen is in it. `id` is session:kind. */
+function KindGroup({ id, kind, wins, here, onDrag, children }: { id: string; kind: PanelKind; wins: Win[]; here: boolean; onDrag: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
   const [open, setOpen] = useState(() => loadSet(OPEN_KINDS_KEY).has(id));
   const toggle = () => {
     saveToggled(OPEN_KINDS_KEY, id, !open);
     setOpen(!open);
   };
-  const shown = open;
+  const closeAll = () => {
+    const panels = wins.flatMap((w) => leaves(w.root));
+    closeChecked(`kind:${id}`, panels, () => wins.forEach((w) => send({ t: "window_close", session: id.slice(0, id.indexOf(":")), window: w.id })));
+  };
   return (
-    <div className={`tree-kind${here && !open ? " on" : ""}`}>
-      <button className="tree-row tree-kind-head" onClick={toggle} aria-expanded={shown}>
-        <span className={`sess-fold tree-fold${shown ? "" : " closed"}`}>
+    <div className={`tree-kind tree-top${here && !open ? " on" : ""}`}>
+      <div className="tree-row tree-kind-head" role="button" aria-expanded={open} onClick={toggle} onPointerDown={(e) => onDrag(e, e.currentTarget.parentElement!)}>
+        <span className={`sess-fold tree-fold${open ? "" : " closed"}`}>
           <Icon name="expand" size={12} />
         </span>
         <span className={`tree-ic ic-${kind}`}>
           <Icon name={ICON[kind as keyof typeof ICON] ?? ICON.browser} size={16} />
         </span>
         <span className="tree-label">{t(`kind.${kind}`)}</span>
-        <span className="tree-kind-n">{count}</span>
-      </button>
-      {shown && <div className="tree-kind-list">{children}</div>}
+        <span onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+          <RowMenu label={t("common.more")}>
+            {(close) => (
+              <button onClick={() => (close(), closeAll())}>
+                {t("tree.closeAll")}
+              </button>
+            )}
+          </RowMenu>
+        </span>
+      </div>
+      {open && <div className="tree-kind-list">{children}</div>}
     </div>
   );
 }
@@ -669,9 +681,31 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
   const { owner, under } = windowGroups(all, state.panels);
   const rest = all.filter((w) => !owner.has(w.id));
   const { kindOf, crowded } = kindGroups(rest, state.panels, under);
-  // Windows go up and down among the project's; a window's panels only among themselves.
-  const dragWindow = (w: string) => (e: React.PointerEvent, item: HTMLElement) =>
-    startSort(e, { item, axis: "y", items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-win")], onDrop: (to) => send({ t: "window_move", session: session.id, window: w, to }) });
+  // The rows at the top of the list, in order, each with the windows it stands for (a kind's group:
+  // all of its; a chat: its own and its sub-windows'). They go up and down as one.
+  const tops: Win[][] = [];
+  for (const w of rest) {
+    const kind = kindOf(w);
+    if (kind && crowded.has(kind)) {
+      if (rest.find((x) => kindOf(x) === kind) === w) tops.push(rest.filter((x) => kindOf(x) === kind));
+    } else tops.push([w, ...(under.get(w.id) ?? [])]);
+  }
+  const topOf = (id: string) => tops.findIndex((ws) => ws.some((x) => x.id === id));
+  const dragTop = (from: number) => (e: React.PointerEvent, item: HTMLElement) =>
+    startSort(e, {
+      item,
+      axis: "y",
+      items: () => [...item.parentElement!.querySelectorAll<HTMLElement>(":scope > .tree-top")],
+      onDrop: (to) => {
+        const order = [...tops];
+        const [moved] = order.splice(from, 1);
+        order.splice(to, 0, moved);
+        // The whole order, Home's pages first; each window put at its place in turn.
+        const ids = [...session.windows.filter((w) => !rest.includes(w) && !owner.has(w.id)), ...order.flat()].map((w) => w.id);
+        for (const w of session.windows) if (!ids.includes(w.id)) ids.push(w.id);
+        ids.forEach((id, i) => send({ t: "window_move", session: session.id, window: id, to: i }));
+      },
+    });
   return (
     <div className="tree">
       {/* Home's pages: a box of its own that scrolls once there are more of them, the projects below stay put. */}
@@ -696,7 +730,7 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
         const wins = rest.filter((x) => kindOf(x) === kind);
         const here = session.id === state.active_session && wins.some((x) => x.id === session.active_window);
         return (
-          <KindGroup key={`kind-${kind}`} id={`${session.id}:${kind}`} kind={kind} count={wins.length} here={here}>
+          <KindGroup key={`kind-${kind}`} id={`${session.id}:${kind}`} kind={kind} wins={wins} here={here} onDrag={dragTop(topOf(w.id))}>
             {wins.map((x) => windowRow(x, true))}
           </KindGroup>
         );
@@ -711,7 +745,7 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
         const dragPanel = (id: string) => (e: React.PointerEvent, item: HTMLElement) => {
           // In a kind's group the rows aren't in the project's window order, so they don't move.
           if (page || grouped) return;
-          if (solo) return dragWindow(w.id)(e, item.closest<HTMLElement>(".tree-win")!);
+          if (solo) return dragTop(topOf(w.id))(e, item.closest<HTMLElement>(".tree-top")!);
           if (ids.some((x) => !state.panels[x])) return;
           startSort(e, {
             item,
@@ -734,7 +768,7 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
             <PanelRow key={id} p={state.panels[id]} n={nth.get(id) ?? 1} shown={on && w.focus === id} docs={docs} terms={terms} members={roster[id] ?? []} onDrag={dragPanel(id)} />
           ));
         if (page || solo) return (
-          <WindowGroup key={w.id} on={on}>
+          <WindowGroup key={w.id} on={on} top={!page && !grouped}>
             {rows}
           </WindowGroup>
         );
@@ -743,8 +777,8 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
         const live = ids.filter((id) => state.panels[id]);
         const lead = live.find((id) => state.panels[id].kind === "workspace") ?? (live.includes(w.focus) ? w.focus : live[0]);
         return (
-          <WindowGroup key={w.id} on={on}>
-            {lead && <PanelRow key={lead} p={state.panels[lead]} n={nth.get(lead) ?? 1} shown={on} docs={docs} terms={terms} members={roster[lead] ?? []} split onDrag={grouped ? () => {} : (e, item) => dragWindow(w.id)(e, item.closest<HTMLElement>(".tree-win")!)} />}
+          <WindowGroup key={w.id} on={on} top={!grouped}>
+            {lead && <PanelRow key={lead} p={state.panels[lead]} n={nth.get(lead) ?? 1} shown={on} docs={docs} terms={terms} members={roster[lead] ?? []} split onDrag={grouped ? () => {} : (e, item) => dragTop(topOf(w.id))(e, item.closest<HTMLElement>(".tree-top")!)} />}
           </WindowGroup>
         );
   }

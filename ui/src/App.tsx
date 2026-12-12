@@ -655,7 +655,6 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                 <Icon name={d.icon} size={14} />
                 <span className="tab-name">{cur ? d.label : t(`kind.${k}`)}</span>
               </span>
-              <span className="tab-kind-n">{wins.length}</span>
               <Icon name="expand" size={12} />
             </div>
           );

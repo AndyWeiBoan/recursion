@@ -516,6 +516,7 @@
   "side.collapseAll": "Collapse all projects",
   "side.expandAll": "Expand all projects",
   "tree.cells": "{n} panes",
+  "tree.closeAll": "Close all",
   "session.new": "Open project…",
   "side.resize": "Drag to resize the sidebar (double-click to reset)",
   "common.expand": "Expand",
