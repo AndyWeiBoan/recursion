@@ -578,9 +578,9 @@ function WindowGroup({ on, children }: { on: boolean; children: React.ReactNode 
 
 const OPEN_SPLITS_KEY = "recursion.openSplits";
 
-/** A window split into several panels: one row ◫ "Chat 1 · 2 格" that goes to it, its panels
- * listed under it once opened (shut until then). Dragged by its row, among the project's windows. */
-function SplitRow({ id, label, cells, on, focus, onDrag, children }: { id: string; label: string; cells: number; on: boolean; focus: string; onDrag?: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
+/** A window split into several panels: one row ◫ "Chat 1 · 2 格" that opens and shuts like a
+ * folder, its panels listed under it (shut until opened). Dragged by its row, among the project's windows. */
+function SplitRow({ id, label, cells, on, onDrag, children }: { id: string; label: string; cells: number; on: boolean; onDrag?: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
   const [open, setOpen] = useState(() => loadSet(OPEN_SPLITS_KEY).has(id));
   const toggle = () => {
     saveToggled(OPEN_SPLITS_KEY, id, !open);
@@ -591,11 +591,13 @@ function SplitRow({ id, label, cells, on, focus, onDrag, children }: { id: strin
       <div
         className={`tree-row tree-split${on && !open ? " on" : ""}`}
         onPointerDown={(e) => onDrag?.(e, e.currentTarget.closest<HTMLElement>(".tree-win")!)}
-        onClick={() => send({ t: "panel_focus", panel: focus })}
+        onClick={toggle}
+        role="button"
+        aria-expanded={open}
       >
-        <button className={`sess-fold tree-fold${open ? "" : " closed"}`} aria-expanded={open} aria-label={open ? t("common.collapse") : t("common.expand")} onClick={(e) => (e.stopPropagation(), toggle())} onPointerDown={(e) => e.stopPropagation()}>
+        <span className={`sess-fold tree-fold${open ? "" : " closed"}`}>
           <Icon name="expand" size={12} />
-        </button>
+        </span>
         <span className="tree-ic ic-split"><Icon name="splitRight" size={16} /></span>
         <span className="tree-label">{label}</span>
         <span className="tree-kind-n">{t("tree.cells", { n: cells })}</span>
@@ -770,7 +772,7 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
         const label = named ? describe(state.panels[named], nth.get(named) ?? 1, docs, terms).label : "";
         return (
           <WindowGroup key={w.id} on={on}>
-            <SplitRow id={w.id} label={label} cells={live.length} on={on} focus={w.focus} onDrag={grouped ? undefined : dragWindow(w.id)}>
+            <SplitRow id={w.id} label={label} cells={live.length} on={on} onDrag={grouped ? undefined : dragWindow(w.id)}>
               {rows}
             </SplitRow>
           </WindowGroup>
