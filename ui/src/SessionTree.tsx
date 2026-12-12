@@ -570,44 +570,67 @@ function EffortMenu({ panel, m, done }: { panel: string; m: Member; done: () => 
   );
 }
 
-/** One window (a tab): its panels; a split one sits in a light box, so its panels read as one item. The one on screen
- * (of the session on screen: every session has an active window) is lit as a whole. Windows have no names or menu here: their panels do. */
-function WindowGroup({ on, grip, children }: { on: boolean; grip?: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
+/** One window (a tab): its panels. The one on screen (of the session on screen: every session has an
+ * active window) is lit as a whole. Windows have no names or menu here: their panels do. */
+function WindowGroup({ on, children }: { on: boolean; children: React.ReactNode }) {
+  return <div className={`tree-win${on ? " on" : ""}`}>{children}</div>;
+}
+
+const OPEN_SPLITS_KEY = "recursion.openSplits";
+
+/** A window split into several panels: one row ◫ "Chat 1 · 2 格" that goes to it, its panels
+ * listed under it once opened (shut until then). Dragged by its row, among the project's windows. */
+function SplitRow({ id, label, cells, on, focus, onDrag, children }: { id: string; label: string; cells: number; on: boolean; focus: string; onDrag?: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
+  const [open, setOpen] = useState(() => loadSet(OPEN_SPLITS_KEY).has(id));
+  const toggle = () => {
+    saveToggled(OPEN_SPLITS_KEY, id, !open);
+    setOpen(!open);
+  };
   return (
-    <div className={`tree-win${on ? " on" : ""}${grip ? " split" : ""}`}>
-      {/* A window of several panels is dragged by this (its panels' rows reorder them). */}
-      {grip && (
-        <span className="tree-win-grip" onPointerDown={(e) => grip(e, e.currentTarget.parentElement!)} title={t("tree.dragWindow")} aria-hidden>
-          <Icon name="grip" size={12} />
-        </span>
-      )}
-      {children}
-    </div>
+    <>
+      <div
+        className={`tree-row tree-split${on && !open ? " on" : ""}`}
+        onPointerDown={(e) => onDrag?.(e, e.currentTarget.closest<HTMLElement>(".tree-win")!)}
+        onClick={() => send({ t: "panel_focus", panel: focus })}
+      >
+        <button className={`sess-fold tree-fold${open ? "" : " closed"}`} aria-expanded={open} aria-label={open ? t("common.collapse") : t("common.expand")} onClick={(e) => (e.stopPropagation(), toggle())} onPointerDown={(e) => e.stopPropagation()}>
+          <Icon name="expand" size={12} />
+        </button>
+        <span className="tree-ic ic-split"><Icon name="splitRight" size={16} /></span>
+        <span className="tree-label">{label}</span>
+        <span className="tree-kind-n">{t("tree.cells", { n: cells })}</span>
+      </div>
+      {open && <div className="tree-kind-list">{children}</div>}
+    </>
   );
 }
 
-const GROUP_AT = 3;
-const OPEN_KINDS_KEY = "recursion.openKinds";
-
-function loadOpenKinds(): Set<string> {
+function loadSet(key: string): Set<string> {
   try {
-    return new Set(JSON.parse(localStorage.getItem(OPEN_KINDS_KEY) ?? "[]"));
+    return new Set(JSON.parse(localStorage.getItem(key) ?? "[]"));
   } catch {
     return new Set();
   }
 }
 
+function saveToggled(key: string, id: string, add: boolean) {
+  const set = loadSet(key);
+  if (add) set.add(id);
+  else set.delete(id);
+  try {
+    localStorage.setItem(key, JSON.stringify([...set]));
+  } catch {}
+}
+
+const GROUP_AT = 3;
+const OPEN_KINDS_KEY = "recursion.openKinds";
+
 /** A project's windows of one kind, once there are several: one row "Terminal 3" that folds them.
  * Folded until opened; folded, it is lit while the window on screen is in it. `id` is session:kind. */
 function KindGroup({ id, kind, count, here, children }: { id: string; kind: PanelKind; count: number; here: boolean; children: React.ReactNode }) {
-  const [open, setOpen] = useState(() => loadOpenKinds().has(id));
+  const [open, setOpen] = useState(() => loadSet(OPEN_KINDS_KEY).has(id));
   const toggle = () => {
-    const opened = loadOpenKinds();
-    if (open) opened.delete(id);
-    else opened.add(id);
-    try {
-      localStorage.setItem(OPEN_KINDS_KEY, JSON.stringify([...opened]));
-    } catch {}
+    saveToggled(OPEN_KINDS_KEY, id, !open);
     setOpen(!open);
   };
   const shown = open;
@@ -730,13 +753,26 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
             },
           });
         };
+        const on = session.id === state.active_session && w.id === session.active_window;
+        const rows = ids
+          .filter((id) => state.panels[id])
+          .map((id) => (
+            <PanelRow key={id} p={state.panels[id]} n={nth.get(id) ?? 1} shown={on && w.focus === id} docs={docs} terms={terms} members={roster[id] ?? []} onDrag={dragPanel(id)} />
+          ));
+        if (solo || page) return (
+          <WindowGroup key={w.id} on={on}>
+            {rows}
+          </WindowGroup>
+        );
+        // A split window is one row of its own kind, named after its chat (else the panel in focus); ⌄ lists its panels.
+        const live = ids.filter((id) => state.panels[id]);
+        const named = live.find((id) => state.panels[id].kind === "workspace") ?? (live.includes(w.focus) ? w.focus : live[0]);
+        const label = named ? describe(state.panels[named], nth.get(named) ?? 1, docs, terms).label : "";
         return (
-          <WindowGroup key={w.id} on={session.id === state.active_session && w.id === session.active_window} grip={solo ? undefined : dragWindow(w.id)}>
-            {ids
-              .filter((id) => state.panels[id])
-              .map((id) => (
-                <PanelRow key={id} p={state.panels[id]} n={nth.get(id) ?? 1} shown={session.id === state.active_session && w.id === session.active_window && w.focus === id} docs={docs} terms={terms} members={roster[id] ?? []} onDrag={dragPanel(id)} />
-              ))}
+          <WindowGroup key={w.id} on={on}>
+            <SplitRow id={w.id} label={label} cells={live.length} on={on} focus={w.focus} onDrag={grouped ? undefined : dragWindow(w.id)}>
+              {rows}
+            </SplitRow>
           </WindowGroup>
         );
   }

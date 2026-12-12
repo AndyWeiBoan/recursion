@@ -208,8 +208,6 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tree-win { position: relative; display: grid; gap: 1px; border-radius: 7px; }
 /* the chat in view with its agents, one block: 4% of the text colour on light themes, 9% on dark
    ones, where 4% hardly shows */
-/* a window split into several panels: one boxed item, its panels inside */
-.tree-win.split { padding: 2px 0; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent); }
 .tree-win.on { background: color-mix(in srgb, var(--fg) calc(1.7% + 7.5% * var(--shade)), transparent); }
 .tree-menu-wrap { position: relative; flex: none; display: flex; }
 .tree-row:hover .tree-more, .tree-row .tree-more:focus-visible { opacity: 1; }
@@ -232,7 +230,9 @@ body.no-select, body.no-select * { user-select: none !important; -webkit-user-se
 .tree-kind.on { background: color-mix(in srgb, var(--fg) calc(1.7% + 7.5% * var(--shade)), transparent); }
 .tree-kind-head { width: 100%; text-align: left; color: inherit; }
 .tree-kind-head:focus:not(:focus-visible) { outline: none; }
-.tree-kind-n { color: var(--dim); font-size: 11.5px; }
+.tree-kind-n { color: var(--dim); font-size: 11.5px; flex: none; }
+.ic-split { color: var(--blue, #2f6fe4); }
+.tree-split .tree-fold { border: 0; background: none; cursor: pointer; }
 .tree-kind-list { display: grid; gap: 2px; padding-left: 8px; }
 .tree-more { flex: none; }
 .tree-edit-wrap { flex: 1; min-width: 0; display: flex; align-items: center; gap: 1px; }
@@ -1690,9 +1690,6 @@ body.page-hidden .brand { animation: none !important; }
 .tree-item.sorting, .tree-win.sorting, .tree-agent.sorting, .sess-block.sorting { background: var(--sidebar); border-radius: 7px; box-shadow: 0 8px 22px -8px color-mix(in srgb, #000 calc(80% * var(--shade)), transparent), 0 0 0 1px color-mix(in srgb, var(--fg) 6%, transparent); }
 .tab.sorting { box-shadow: 0 8px 22px -8px color-mix(in srgb, #000 calc(80% * var(--shade)), transparent); }
 /* a window of several panels: its grip, on the tree's line, while the pointer is over it */
-.tree-win-grip { position: absolute; left: -13px; top: 50%; translate: 0 -50%; width: 12px; height: 22px; display: grid; place-items: center; color: var(--dim); background: var(--side); border-radius: 4px; cursor: grab; opacity: 0; transition: opacity .12s; z-index: 1; }
-.tree-win:hover > .tree-win-grip { opacity: 1; }
-.tree-win-grip:hover { color: var(--fg); }
 .tree-item { display: grid; gap: 1px; }
 
 /* Settings › Resources (Settings.tsx, Library.tsx): a tab each for MCP, Skills, rules */
