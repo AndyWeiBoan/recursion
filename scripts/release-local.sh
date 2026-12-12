@@ -114,6 +114,8 @@ LINUX_FILES=("appimage/Recursion_${ver}_${ARCH}.AppImage" "rpm/Recursion-${ver}-
 if $linux; then
   CI=true TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD= \
     "${tauri[@]}" build --bundles appimage,rpm,deb
+  TAURI_SIGNING_PRIVATE_KEY_PATH="$KEY" TAURI_SIGNING_PRIVATE_KEY_PASSWORD= \
+    bash scripts/compress-deb.sh "target/release/bundle/${LINUX_FILES[2]}" "$ver" "${tauri[@]}"
   for f in "${LINUX_FILES[@]}"; do cp "target/release/bundle/$f" "target/release/bundle/$f.sig" "$OUT/"; done
 fi
 

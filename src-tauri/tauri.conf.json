@@ -47,6 +47,11 @@
       "binaries/recursion-rules",
       "binaries/recursion-agent"
     ],
+    "linux": {
+      "rpm": {
+        "compression": { "type": "xz", "level": 6 }
+      }
+    },
     "createUpdaterArtifacts": true
   },
   "plugins": {

@@ -43,7 +43,9 @@ jobs:
           CI: "true"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: pnpm tauri build --bundles appimage,rpm,deb
+        run: |
+          pnpm tauri build --bundles appimage,rpm,deb
+          bash scripts/compress-deb.sh target/release/bundle/deb/*.deb "${{ inputs.version }}" pnpm tauri
       - name: Collect
         run: |
           mkdir out

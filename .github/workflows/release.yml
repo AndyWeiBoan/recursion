@@ -104,7 +104,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         # macOS: signed ad hoc (no Apple identity yet), as release-local.sh did.
-        run: pnpm tauri build --bundles ${{ matrix.bundles }} ${{ matrix.os == 'macos' && '--config ''{"bundle":{"macOS":{"signingIdentity":"-"}}}''' || '' }}
+        run: |
+          pnpm tauri build --bundles ${{ matrix.bundles }} ${{ matrix.os == 'macos' && '--config ''{"bundle":{"macOS":{"signingIdentity":"-"}}}''' || '' }}
+          if [ "${{ matrix.os }}" = linux ]; then
+            bash scripts/compress-deb.sh target/release/bundle/deb/*.deb "$(node -p 'require("./package.json").version')" pnpm tauri
+          fi
       - name: Collect
         shell: bash
         run: |
