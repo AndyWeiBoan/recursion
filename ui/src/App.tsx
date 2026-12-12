@@ -589,9 +589,12 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
   const { kindOf, crowded } = kindGroups(heads, state.panels, under);
   const [kindMenu, setKindMenu] = useState<{ kind: PanelKind; at: HTMLElement } | null>(null);
   const [groupMenu, setGroupMenu] = useState<{ win: string; at: HTMLElement } | null>(null);
-  const groupWin = groupMenu ? heads.find((x) => x.id === groupMenu.win) : undefined;
   const kindWins = (k: PanelKind) => heads.filter((x) => kindOf(x) === k);
-  const plain = heads.filter((x) => !crowded.has(kindOf(x) as PanelKind));
+  // A window opened out of a chat is a tab of its own, right after the chat's.
+  const shown = heads.flatMap((h) => [h, ...(under.get(h.id) ?? [])]);
+  const folded = (x: Win) => !owner.has(x.id) && crowded.has(kindOf(x) as PanelKind);
+  const plain = shown.filter((x) => !folded(x));
+  const groupWin = groupMenu ? shown.find((x) => x.id === groupMenu.win) : undefined;
   return (
     <div className="tabs" data-tauri-drag-region>
       {menu && state.panels[menu.id] && (
@@ -613,29 +616,23 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
       )}
       {groupMenu && groupWin && (
         <FloatMenu anchor={groupMenu.at} onClose={() => setGroupMenu(null)}>
-          {[groupWin, ...(under.get(groupWin.id) ?? [])].flatMap((x, xi, all) => [
-            // Side by side in this window, then the windows opened out of its chat.
-            ...(all.length > 1 && xi < 2 && (xi === 1 || leaves(x.root).length > 1)
-              ? [xi === 1 && leaves(groupWin.root).length > 1 ? <div key={`sep-${xi}`} className="menu-sep" /> : null, <div key={`lab-${xi}`} className="menu-label">{t(xi === 0 ? "tree.sideBySide" : "tree.openedHere")}</div>]
-              : []),
-            ...leaves(x.root)
-              .filter((id) => state.panels[id])
-              .map((id) => {
-                const d = describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms);
-                const here = x.id === session.active_window && x.focus === id;
-                return (
-                  <button key={id} className={`menu-check${here ? " on" : ""}`} onClick={() => (setGroupMenu(null), send({ t: "panel_focus", panel: id }))}>
-                    <Icon name={d.icon} size={14} /> {d.label}
-                    {d.detail && <span className="tab-kind-detail"> · {d.detail}</span>}
-                  </button>
-                );
-              }),
-          ])}
+          {leaves(groupWin.root)
+            .filter((id) => state.panels[id])
+            .map((id) => {
+              const d = describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms);
+              const here = groupWin.id === session.active_window && groupWin.focus === id;
+              return (
+                <button key={id} className={`menu-check${here ? " on" : ""}`} onClick={() => (setGroupMenu(null), send({ t: "panel_focus", panel: id }))}>
+                  <Icon name={d.icon} size={14} /> {d.label}
+                  {d.detail && <span className="tab-kind-detail"> · {d.detail}</span>}
+                </button>
+              );
+            })}
         </FloatMenu>
       )}
-      {heads.map((w, i) => {
+      {shown.map((w, i) => {
         const k = kindOf(w);
-        if (k && crowded.has(k)) {
+        if (k && folded(w)) {
           const wins = kindWins(k);
           if (wins[0] !== w) return null;
           const cur = wins.find((x) => x.id === session.active_window);
@@ -656,14 +653,12 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
             .filter((id) => state.panels[id])
             .map((id) => ({ id, win: x.id, ...describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms) }));
         const parts = partsOf(w);
-        // The windows opened out of this one's chat ride in its tab, by their icons.
-        const extra = (under.get(w.id) ?? []).flatMap(partsOf);
-        const lit = w.id === session.active_window || extra.some((p) => p.win === session.active_window);
+        const lit = w.id === session.active_window;
         return (
           <div
             key={w.id}
             data-window={w.id}
-            className={`tab${lit ? " on" : ""}${extra.length ? " grouped" : ""}${over === w.id ? " drop" : ""}`}
+            className={`tab${lit ? " on" : ""}${owner.has(w.id) ? " opened" : ""}${over === w.id ? " drop" : ""}`}
             onClick={() => send({ t: "window_select", session: session.id, window: w.id })}
             // Along the bar: the window to another place. Down into the layout (another window's
             // tab): its panels join the window on screen.
@@ -686,21 +681,21 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
                 },
               });
             }}
-            title={`${[...parts, ...extra].map((p) => p.label).join(" · ")}（${isMac ? "⌘" : "Ctrl+"}${i + 1}）`}
+            title={`${parts.map((p) => p.label).join(" · ")}（${isMac ? "⌘" : "Ctrl+"}${i + 1}）`}
           >
-            {parts.length + extra.length > 1 ? (
-              // A group (a split window, or a chat with what it opened): ◫, its chat's name, how many; ⌄ a menu of them.
+            {parts.length > 1 ? (
+              // A split window: ◫, its chat's name, how many panels; ⌄ a menu of them.
               <>
                 <span className="tab-part ic-split">
-                  <Icon name={extra.length ? "windowStack" : "splitRight"} size={14} />
+                  <Icon name="splitRight" size={14} />
                   <span className="tab-name">{(parts.find((p) => p.cls === "workspace") ?? parts[0])?.label}</span>
                 </span>
                 <span
                   className="tab-kind-n tab-group-open"
                   onClick={(e) => (e.stopPropagation(), setGroupMenu({ win: w.id, at: e.currentTarget }))}
-                  title={t("tree.cells", { n: parts.length + extra.length })}
+                  title={t("tree.cells", { n: parts.length })}
                 >
-                  {parts.length + extra.length}
+                  {parts.length}
                   <Icon name="expand" size={12} />
                 </span>
               </>
