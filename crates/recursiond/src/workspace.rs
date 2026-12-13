@@ -383,6 +383,8 @@ pub enum RefKind {
     Knowledge,
     /// A workflow (workflows.rs), or one step of it (`item`: its place, "2.1").
     Workflow,
+    /// This chat's Wiki: its decisions in force (decisions.rs), or one chapter of it (`item`: its title).
+    Wiki,
 }
 
 impl RefKind {
@@ -398,6 +400,7 @@ impl RefKind {
             RefKind::Recap => "recap",
             RefKind::Knowledge => "knowledge",
             RefKind::Workflow => "workflow",
+            RefKind::Wiki => "wiki",
         }
     }
 }
@@ -1238,6 +1241,8 @@ impl Workspace {
                 }
             }
             RefKind::Knowledge => crate::knowledge::title_of(&r.id)?,
+            // Made from the chat's recaps: there must be one.
+            RefKind::Wiki => self.recaps.iter().any(|x| !x.deleted).then(|| r.title.clone())?,
             // Kept in the project's folder, not the chat: the name it was sent with.
             RefKind::Workflow => Some(r.title.clone()).filter(|t| !t.is_empty())?,
             RefKind::Todo => {
@@ -1269,6 +1274,10 @@ impl Workspace {
                 }
                 Some(x) => format!("(reference: recap {} \"{}\" — messages #{}–#{} put away; you were told what is known of it, and chat_read reads its messages)", x.id, x.title, x.from, x.to),
                 None => gone(),
+            },
+            RefKind::Wiki => match &r.item {
+                Some(c) => format!("(reference: the chapter \"{c}\" of this chat's Wiki, its decisions in force — chat_read with recaps: true lists them by chapter, each with its message to read)"),
+                None => "(reference: this chat's Wiki, its decisions in force by chapter — chat_read with recaps: true lists them, each with its message to read)".to_string(),
             },
             RefKind::Knowledge => match crate::knowledge::title_of(&r.id) {
                 Some(title) => match r.id.strip_prefix("g:") {

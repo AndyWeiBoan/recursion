@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Tries a writer gets to hand in a draft that fits, told what to fix after each.
-const WRITE_TRIES: usize = 3;
+pub(super) const WRITE_TRIES: usize = 3;
 /// The model a Claude writer runs on, whatever the agent's own: the draft is a read and a summary.
 /// Settings can pick another (`set_writer_model`).
 const WRITER_MODEL: &str = "sonnet";
@@ -43,10 +43,10 @@ pub fn set_writer_model(model: Option<&str>) {
 }
 
 /// A model as shown while it writes: its family ("Sonnet"), else as named.
-fn model_name(id: &str) -> String {
+pub(super) fn model_name(id: &str) -> String {
     ["opus", "sonnet", "haiku", "fable"].iter().find(|f| id.contains(*f)).map(|f| f[..1].to_uppercase() + &f[1..]).unwrap_or_else(|| id.to_string())
 }
-fn writer_model() -> String {
+pub(super) fn writer_model() -> String {
     writer_pick().1.filter(|_| writer_pick().0 == AgentKind::Claude).unwrap_or_else(|| WRITER_MODEL.into())
 }
 /// The most of one message the writer is handed; the rest is cut.
@@ -62,7 +62,7 @@ use crate::recaps::Making as Pending;
 const WRITER_ID: &str = "recap-writer";
 
 /// Longest a writer may take over one try before it is stopped.
-const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+pub(super) const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// A writer's failure as the human should read it: the usual causes said plainly, the rest as is.
 fn writer_error(e: &str) -> String {
@@ -257,7 +257,7 @@ impl Hub {
     /// Who writes a summary: `writer` if it is in the chat; else one of the kind picked in
     /// Settings from the chat, else on a logged-in account of that kind (a chat with no agents,
     /// or closed, can still be summed up); else whoever there is.
-    fn writer_for(&self, panel: &str, writer: Option<String>) -> Result<crate::workspace::Member, String> {
+    pub(super) fn writer_for(&self, panel: &str, writer: Option<String>) -> Result<crate::workspace::Member, String> {
         let kind = writer_pick().0;
         let members = self.with_ws(panel, |ws| ws.members.clone());
         let account = |k: AgentKind| self.accounts.list().into_iter().find(|a| a.kind == k && a.logged_in && a.expired.is_none());
@@ -312,6 +312,49 @@ impl Hub {
             }
         });
         // Cancelling stops the writer (its process goes with the task), not just its answer.
+        if let Some(old) = self.rt(panel, |rt| rt.recap_task.replace(task.abort_handle())) {
+            old.abort();
+        }
+        Ok(())
+    }
+
+    /// Sum every recap of the chat up again, oldest first, each saved as written (no looking
+    /// over: there would be one draft after another), and the Wiki sorted out once at the end
+    /// rather than after each. Stops at the first that fails; cancelling stops the rest.
+    pub fn recap_summarize_all(self: &Arc<Self>, panel: &str, cwd: String) -> Result<(), String> {
+        if self.making(panel, |p| p.as_ref().is_some_and(|p| p.error.is_none())) {
+            return Err(tr!("recap.err.summing"));
+        }
+        let refs: Vec<RecapRef> = self.with_ws(panel, |ws| ws.recaps.iter().filter(|r| !r.deleted).cloned().collect());
+        let Some(project) = refs.first().map(|r| r.project.clone()) else { return Err(tr!("recap.err.none")) };
+        let writer = self.writer_for(panel, None)?.id;
+        let (hub, p) = (self.clone(), panel.to_string());
+        let task = tokio::spawn(async move {
+            let total = refs.len();
+            for (k, r) in refs.iter().enumerate() {
+                hub.emit(json!({ "t": "recap_batch", "panel": p, "done": k, "total": total }));
+                let since = now_ms();
+                hub.making(&p, |m| *m = Some(Pending { id: r.id, from: r.from, to: r.to, project: r.project.clone(), writer: Some(writer.clone()), since, ..Default::default() }));
+                hub.emit(json!({ "t": "recap_pending", "panel": p, "id": r.id, "from": r.from, "to": r.to, "writer": writer, "since": since }));
+                if let Err(e) = hub.recap_write_draft(&p, r, &cwd).await {
+                    let e = writer_error(&e);
+                    hub.making(&p, |m| {
+                        if let Some(m) = m.as_mut() {
+                            m.error = Some(e.clone());
+                        }
+                    });
+                    hub.emit(json!({ "t": "recap_error", "panel": p, "id": r.id, "error": e }));
+                    break;
+                }
+                let Some(draft) = hub.making(&p, |m| m.as_ref().filter(|m| m.id == r.id).and_then(|m| m.draft.clone())) else { break };
+                if let Err(e) = hub.recap_save(&p, r.id, draft) {
+                    hub.emit(json!({ "t": "recap_error", "panel": p, "id": r.id, "error": e }));
+                    break;
+                }
+            }
+            hub.emit(json!({ "t": "recap_batch", "panel": p, "done": total, "total": total, "end": true }));
+            hub.decisions_kick(&project, &p, false);
+        });
         if let Some(old) = self.rt(panel, |rt| rt.recap_task.replace(task.abort_handle())) {
             old.abort();
         }
@@ -684,6 +727,7 @@ talked about first:\n{terms}",
         let new: Vec<&RecapRef> = refs.iter().filter(|r| r.id > told && !r.deleted).collect();
         let last = new.last()?.id;
         let mut text = String::new();
+        let mut newcomer = None;
         for r in new {
             // One who was there remembers them; one who joined after has only this summary. Its
             // last messages may not have reached it yet (sent between its turns): seeing the
@@ -697,10 +741,14 @@ talked about first:\n{terms}",
                 if was_there { "What you remember of them still holds." } else { "You weren't here for them: below is a summary, not the messages. Before you rely on a decision in it, or say you have read it, read the messages it points to (#numbers) with chat_read." },
                 recaps::dir(&r.project).join(format!("{}.md", r.id)).display()
             ));
+            if !was_there {
+                newcomer = Some(r.project.clone());
+            }
             let Some(full) = recaps::index(&r.project).into_iter().find(|x| x.id == r.id).filter(|x| x.summarized()) else { continue };
             text.push_str(&format!("\"{}\": {}\nChapters:\n", full.draft.title, full.draft.summary));
             for c in &full.draft.chapters {
-                let marks: Vec<String> = c.marks.iter().map(|m| format!("[{}] {} (#{})", m.kind, m.text, m.at)).collect();
+                // One who wasn't there gets the decisions once, those in force only (below).
+                let marks: Vec<String> = c.marks.iter().filter(|m| was_there || m.kind != "decision").map(|m| format!("[{}] {} (#{})", m.kind, m.text, m.at)).collect();
                 let marks = if marks.is_empty() { String::new() } else { format!(" — {}", marks.join("; ")) };
                 text.push_str(&format!("- #{}–#{} {}: {}{marks}\n", c.from, c.to, c.title, c.desc));
             }
@@ -708,6 +756,9 @@ talked about first:\n{terms}",
                 let terms: Vec<String> = full.draft.glossary.iter().map(|t| format!("{} ({})", t.name, t.desc)).collect();
                 text.push_str(&format!("Glossary: {}\n", terms.join("; ")));
             }
+        }
+        if let Some(project) = newcomer {
+            text.push_str(&super::decide::decisions_text(&project, panel));
         }
         Some((text, last))
     }
@@ -725,6 +776,10 @@ talked about first:\n{terms}",
                 let marks = if marks.is_empty() { String::new() } else { format!(" — {}", marks.join("; ")) };
                 text.push_str(&format!("- #{}–#{} {}: {}{marks}\n", c.from, c.to, c.title, c.desc));
             }
+        }
+        // The Wiki: what was decided, as it stands now.
+        if let Some(r) = refs.iter().find(|r| !r.deleted) {
+            text.push_str(&super::decide::decisions_text(&r.project, panel));
         }
         (!text.is_empty()).then_some(text)
     }

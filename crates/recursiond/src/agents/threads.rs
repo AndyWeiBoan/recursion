@@ -312,7 +312,28 @@ pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Acco
     }
     let sid = v["session_id"].as_str().ok_or("claude returned no session id")?.to_string();
     tracing::info!(alias = m.alias, cost_usd = %v["total_cost_usd"], duration_ms = %v["duration_ms"], usage = %v["usage"], "claude fork turn");
+    let u = &v["usage"];
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let mut used = TURN_USAGE.lock().unwrap();
+    // Those no one took (most side turns don't ask) go, oldest first by no order in particular.
+    while used.len() >= 100 {
+        used.pop_first();
+    }
+    used.insert(sid.clone(), TurnUsage { input: n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), output: n("output_tokens"), cost_usd: v["total_cost_usd"].as_f64() });
+    drop(used);
     Ok((text, sid))
+}
+
+/// What a side turn (claude_turn) used: for the views that tell what a job cost. Taken once, by its session.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct TurnUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cost_usd: Option<f64>,
+}
+static TURN_USAGE: std::sync::Mutex<std::collections::BTreeMap<String, TurnUsage>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+pub(super) fn take_usage(sid: &str) -> Option<TurnUsage> {
+    TURN_USAGE.lock().unwrap().remove(sid)
 }
 
 fn no_result(stderr: &[u8]) -> String {

@@ -1,6 +1,7 @@
 // A chat's Materials › Knowledge: what its agents can look up, by kind (chips, as in Docs) and by
 // where it comes from — the groups the project ticks (自動) and what was referenced by hand here.
 // Read-only: cards say what an item says and which version; changing it is done in Home.
+import { WikiViewer } from "./WikiViews";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
@@ -12,7 +13,7 @@ import { Icon } from "./icons";
 import { ItemView, when } from "./Knowledge";
 import { bodyLabel, groupsOf, KIND_ICON, KINDS, kindName, matches, openInHome, rowsOf, seenBy, useHistory, useKnowledge, within, type KData, type KRow } from "./knowledgeStore";
 import { openForeignRecap, openRecap } from "./recaps";
-import { RecapPane, RecapViewer } from "./RecapViews";
+import { RecapPane, RecapViewer, useRecapSplit, WikiPane } from "./RecapViews";
 import { chatsOf, type Member, type Workspace } from "./types";
 import { Modal } from "./WorkspaceView";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
@@ -30,6 +31,8 @@ export function KnowledgePane({ panel, ws, query, byId }: { panel: string; ws: W
   const [all, setAll] = useState(false);
   const [picking, setPicking] = useState(false);
   const [card, setCard] = useState<string | null>(null);
+  // The Wiki chip counts the chat's own Wiki too.
+  const split = useRecapSplit(panel, ws);
   // Referenced groups folded away (open at first).
   const [shut, setShut] = useState<Set<string>>(new Set());
   const fold = (id: string) => setShut((p) => (p.has(id) ? (p.delete(id), new Set(p)) : new Set(p.add(id))));
@@ -37,8 +40,8 @@ export function KnowledgePane({ panel, ws, query, byId }: { panel: string; ws: W
   const seen = useMemo(() => (d && project ? seenBy(d, rows, project.id, panel) : null), [d, rows, project?.id, panel]);
   if (!d || !seen || !project) return <p className="dim td-empty">{t("common.loading")}</p>;
   // This project's own recaps have their cards (and what is done to them) under 回顧.
-  const own = (r: KRow) => r.recap?.project === project.id;
-  const pick = (list: KRow[]) => list.filter((r) => (chip === "all" || r.kind === chip) && matches(r, query) && !(chip === "recap" && own(r))).sort((a, b) => b.updated - a.updated);
+  const own = (r: KRow) => r.recap?.project === project.id || r.decisions?.chat === panel;
+  const pick = (list: KRow[]) => list.filter((r) => (chip === "all" || r.kind === chip) && matches(r, query) && !((chip === "recap" || chip === "decisions") && own(r))).sort((a, b) => b.updated - a.updated);
   const auto = pick(seen.auto);
   const manual = pick(seen.manual);
   const n = (k: Chip) => [...seen.auto, ...seen.manual].filter((r) => k === "all" || r.kind === k).length;
@@ -126,11 +129,12 @@ export function KnowledgePane({ panel, ws, query, byId }: { panel: string; ws: W
         {(["all", ...KINDS] as Chip[]).map((k) => (
           <button key={k} type="button" role="radio" aria-checked={chip === k} className={chip === k ? "on" : ""} onClick={() => setChip(k)}>
             {k === "all" ? t("outputs.all") : kindName(k)}
-            <span className="dim">{k === "recap" ? Math.max(n(k), ws.recaps?.length ?? 0) : n(k)}</span>
+            <span className="dim">{k === "recap" ? Math.max(n(k), ws.recaps?.length ?? 0) : k === "decisions" ? Math.max(n(k), split.wiki ? 1 : 0) : n(k)}</span>
           </button>
         ))}
       </div>
       {chip === "recap" && <RecapPane panel={panel} ws={ws} query={query} />}
+      {chip === "decisions" && <WikiPane panel={panel} ws={ws} />}
       <div className="kp-section">
         <span>
           {t("know.auto")} <span className="dim">· {scopeNames || "—"}</span>
@@ -178,6 +182,7 @@ export function KnowledgePane({ panel, ws, query, byId }: { panel: string; ws: W
       {!manual.length && !groupRefs.length && <p className="dim kp-none">{t("know.manualNone")}</p>}
       {picking && <RefPicker d={d} rows={rows} panel={panel} have={seen.refs.map((r) => r.id)} scope={seen.scope} onClose={() => setPicking(false)} />}
       {card && <Card d={d} row={rows.find((r) => r.key === card)!} panel={panel} onClose={() => setCard(null)} />}
+      <WikiViewer panel={`${panel}#k`} />
       <RecapViewer panel={`${panel}#k`} byId={byId} />
     </div>
   );

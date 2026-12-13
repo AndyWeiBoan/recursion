@@ -16,6 +16,7 @@ use tokio::sync::broadcast;
 
 mod chat;
 pub mod recap;
+pub mod decide;
 mod acp;
 mod codex;
 mod info;

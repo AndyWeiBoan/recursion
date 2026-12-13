@@ -3,6 +3,8 @@
 // as they are (see KIND in WorkspaceView).
 import {
   Clock,
+  Pin,
+  BookOpenText,
   Pause,
   Play,
   Library,
@@ -217,6 +219,8 @@ const ICONS = {
   tag: Tag,
   move: FolderInput,
   lock: Lock,
+  pin: Pin,
+  wiki: BookOpenText,
   muted: VolumeX,
   unmuted: Volume2,
   link: Link,

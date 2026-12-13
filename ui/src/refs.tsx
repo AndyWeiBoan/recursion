@@ -2,7 +2,7 @@
 // added with its ↳ button); it goes with the message as an id, the agents are told what it is and
 // which tool reads it, and the chip in the bubble opens it. Pictures are attached as files.
 import { overlay } from "./browsers";
-import { send, toast, useWorkspace } from "./client";
+import { getWorkspace, send, toast, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { openThreads, unzoom } from "./threadsUI";
 import { showTodoList } from "./Todos";
@@ -11,6 +11,7 @@ import { Icon, type IconName } from "./icons";
 import { previewInDrawer } from "./ThreadDrawer";
 import { openRecap } from "./recaps";
 import { openInHome } from "./knowledgeStore";
+import { openWiki } from "./WikiViews";
 
 /** What can go in the box from the drawer. */
 export type Payload = { ref: OutputRef } | { image: string };
@@ -29,7 +30,7 @@ export function addToChat(panel: string, p: Payload) {
   takers.get(panel)?.(p);
 }
 
-export const REF_ICON: Record<OutputRef["kind"], IconName> = { doc: "doc", diagram: "diagram", page: "page", file: "file", poll: "poll", todo: "todo", thread: "thread", recap: "recap", knowledge: "knowledge", workflow: "workflow" };
+export const REF_ICON: Record<OutputRef["kind"], IconName> = { doc: "doc", diagram: "diagram", page: "page", file: "file", poll: "poll", todo: "todo", thread: "thread", recap: "recap", knowledge: "knowledge", workflow: "workflow", wiki: "wiki" };
 
 /** Its current title, or that it is gone (taken off the 產出 list, or deleted). */
 function look(ws: Workspace | null, r: OutputRef): { title: string; gone: boolean } {
@@ -47,6 +48,9 @@ function look(ws: Workspace | null, r: OutputRef): { title: string; gone: boolea
       return found((ws.threads ?? []).find((t) => t.id === r.id && !t.removed)?.quote);
     case "recap":
       return found(r.item ? ((ws.recaps ?? []).some((x) => String(x.id) === r.id) ? r.title : undefined) : (ws.recaps ?? []).find((x) => String(x.id) === r.id)?.title);
+    case "wiki":
+      // Made from the chat's recaps: there while one is.
+      return { title: r.title, gone: !(ws.recaps ?? []).some((x) => !x.deleted) };
     case "knowledge":
     case "workflow":
       // Kept in Knowledge, or the project's folder, not the chat: as it was named when sent (the agents are told if it is gone).
@@ -79,7 +83,10 @@ function openRef(panel: string, r: OutputRef) {
       showTodoList(panel, r.id);
       return openThreads(panel, { view: { kind: "list" }, filter: "todo", msg: null });
     case "workflow":
-      return openThreads(panel, { view: { kind: "list" }, filter: "todo", msg: null });
+      return openThreads(panel, { view: { kind: "list" }, filter: "todo", msg: null });    case "wiki": {
+      const project = getWorkspace(panel)?.recaps?.find((x) => !x.deleted)?.project;
+      return project ? openWiki(panel, { project, chat: panel, chapter: r.item }) : undefined;
+    }
   }
 }
 

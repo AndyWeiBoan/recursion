@@ -213,7 +213,11 @@ export type Cmd =
   | { t: "recap_restore"; panel: string; id: number }
   | { t: "set_recap_model"; model: string | null }
   | { t: "recap_cancel"; panel: string }
+  | { t: "recap_summarize_all"; panel: string }
   | { t: "recap_index"; panel: string }
+  | { t: "decisions"; project: string; chat: string }
+  | { t: "decisions_sort"; project: string; chat: string }
+  | { t: "decisions_set"; project: string; chat: string; id: string; status: string | null; by: string | null }
   | { t: "recap_messages"; panel: string; id: number }
   | { t: "knowledge_list" }
   | { t: "knowledge_save"; item: import("./knowledgeStore").KItem; secrets?: Record<string, string> }
@@ -418,7 +422,7 @@ export interface DocVia {
 /** The message a human message answers, as it read when sent. `from` is "you" or a member id. */
 /** One of the chat's outputs a human message points at. */
 export interface OutputRef {
-  kind: "doc" | "diagram" | "page" | "file" | "poll" | "todo" | "thread" | "recap" | "knowledge" | "workflow";
+  kind: "doc" | "diagram" | "page" | "file" | "poll" | "todo" | "thread" | "recap" | "knowledge" | "workflow" | "wiki";
   /** The artifact's, poll's, thread's or todo list's id. */
   id: string;
   /** A todo item's id, when it is one item of the list. */

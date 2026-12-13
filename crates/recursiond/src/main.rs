@@ -24,6 +24,7 @@ mod model;
 mod nvimsel;
 mod pty;
 mod recaps;
+mod decisions;
 mod gitstats;
 mod gitbase;
 mod servers;
@@ -287,6 +288,8 @@ enum In {
     RecapClear { panel: String, #[serde(default)] upto: Option<u64>, #[serde(default)] summarize: bool, #[serde(default)] compact: bool },
     /// Have a recap summed up by an agent (`writer`, or one picked), in the background.
     RecapSummarize { panel: String, id: u64, #[serde(default)] writer: Option<String> },
+    /// Sum every recap of the chat up again, each saved as written, the Wiki sorted out once after.
+    RecapSummarizeAll { panel: String },
     /// Save the human's final draft as a recap's summary.
     RecapSave { panel: String, id: u64, draft: recaps::Draft },
     /// Take a recap off the list (`hidden`) or put it back; its messages stay readable.
@@ -296,6 +299,12 @@ enum In {
     /// Put the latest recap back into the chat and drop its card.
     RecapRestore { panel: String, id: u64 },
     RecapCancel { panel: String },
+    /// A chat's decisions in force (decisions.rs), with their states.
+    Decisions { project: String, chat: String },
+    /// Sort a chat's decisions out again, all of them, in the background.
+    DecisionsSort { project: String, chat: String },
+    /// The human sets a decision's state (`status` none: back to the agent's judging).
+    DecisionsSet { project: String, chat: String, id: String, #[serde(default)] status: Option<String>, #[serde(default)] by: Option<String> },
     /// The recaps of this chat's project, oldest first (Materials, the read-only view).
     RecapIndex { panel: String },
     /// One recap's messages, whole, for the read-only view.
@@ -586,6 +595,25 @@ impl App {
                 recaps::index(&p).into_iter().map(move |r| serde_json::json!({ "key": knowledge::recap_id(&p, r.id), "project": p, "project_name": pname, "group": knowledge::recap_group(&r, &pname), "recap": r }))
             })
             .collect();
+        // Each chat's decisions in force, a row of its own beside its recaps (in the group of its latest).
+        let mut decisions: Vec<serde_json::Value> = Vec::new();
+        for r in recaps.iter().rev() {
+            let (Some(p), Some(chat)) = (r["project"].as_str(), r["recap"]["chat"].as_str()) else { continue };
+            if decisions.iter().any(|d| d["chat"] == chat && d["project"] == p) {
+                continue;
+            }
+            let v = self.hub.decisions_view(p, chat);
+            let items = v["items"].as_array().cloned().unwrap_or_default();
+            if items.is_empty() {
+                continue;
+            }
+            let count = |s: Option<&str>| items.iter().filter(|i| i["status"].as_str() == s).count();
+            decisions.push(serde_json::json!({
+                "key": format!("decisions:{p}:{chat}"), "project": p, "project_name": r["project_name"], "chat": chat, "chat_label": r["recap"]["chat_label"],
+                "group": r["group"], "in_force": count(Some("in_force")) + count(None), "replaced": count(Some("replaced")), "not_decision": count(Some("not_decision")),
+                "upto": v["upto"], "recaps_upto": v["recaps_upto"], "built": v["built"], "stale": v["stale"], "sorted": v["sorted"], "working": v["working"],
+            }));
+        }
         // Where each recap came from: its chat, open, closed (to reopen) or deleted for good.
         let mut chats: HashMap<String, serde_json::Value> = HashMap::new();
         for r in &recaps {
@@ -598,7 +626,7 @@ impl App {
             st.sessions.iter().map(|s| serde_json::json!({ "id": s.id, "name": s.name, "home": s.home })).collect()
         };
         let scopes: HashMap<String, Vec<String>> = names.iter().map(|(id, name)| (id.clone(), knowledge::scope(id, name))).collect();
-        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs(), "rules": knowledge::rules(), "log": knowledge::log_lines(200), "chats": chats })
+        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "decisions": decisions, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs(), "rules": knowledge::rules(), "log": knowledge::log_lines(200), "chats": chats })
     }
 
     /// A chat as Knowledge names it: open; closed, with the closed entry that reopens it; or gone.
@@ -1786,6 +1814,11 @@ impl App {
                 self.hub.recap_clear(&panel, &project, &label, upto, summarize, compact, cwd).await?;
                 changed = false;
             }
+            RecapSummarizeAll { panel } => {
+                let cwd = self.state.lock().unwrap().panel_cwd(&panel).unwrap_or_default();
+                self.hub.recap_summarize_all(&panel, cwd)?;
+                changed = false;
+            }
             RecapSummarize { panel, id, writer } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).unwrap_or_default();
                 self.hub.recap_summarize(&panel, id, writer, cwd)?;
@@ -1793,6 +1826,10 @@ impl App {
             }
             RecapSave { panel, id, draft } => {
                 self.hub.recap_save(&panel, id, draft)?;
+                // The chat's decisions in force follow its recaps.
+                if let Some(project) = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()) {
+                    self.hub.decisions_kick(&project, &panel, false);
+                }
                 changed = false;
             }
             RecapHide { panel, id, hidden } => {
@@ -1801,14 +1838,34 @@ impl App {
             }
             RecapDelete { panel, id } => {
                 self.hub.recap_delete(&panel, id)?;
+                // The chat's decisions in force follow its recaps.
+                if let Some(project) = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()) {
+                    self.hub.decisions_kick(&project, &panel, false);
+                }
                 changed = false;
             }
             RecapRestore { panel, id } => {
                 self.hub.recap_restore(&panel, id)?;
+                // The chat's decisions in force follow its recaps.
+                if let Some(project) = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()) {
+                    self.hub.decisions_kick(&project, &panel, false);
+                }
                 changed = false;
             }
             RecapCancel { panel } => {
                 self.hub.recap_cancel(&panel);
+                changed = false;
+            }
+            Decisions { project, chat } => {
+                reply = Some(self.hub.decisions_view(&project, &chat).to_string());
+                changed = false;
+            }
+            DecisionsSort { project, chat } => {
+                self.hub.decisions_kick(&project, &chat, true);
+                changed = false;
+            }
+            DecisionsSet { project, chat, id, status, by } => {
+                self.hub.decisions_set(&project, &chat, &id, status.as_deref(), by)?;
                 changed = false;
             }
             RecapIndex { panel } => {

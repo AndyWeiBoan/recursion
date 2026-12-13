@@ -1,4 +1,5 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
+import { WikiViewer } from "./WikiViews";
 import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksPage";
 import { leftUndone } from "./Todos";
 import { runWorkflow, startDebate } from "./Workflows";
@@ -388,6 +389,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
       </div>
       {slide.mounted && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} away={slide.away} onSlid={slide.onEnd} />}
       <RecapDialog panel={panel} />
+      <WikiViewer panel={panel} />
       <RecapViewer panel={panel} byId={byId} />
     </div>
   );

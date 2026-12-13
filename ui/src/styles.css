@@ -3451,3 +3451,93 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .td-open[aria-expanded="true"]::before { transform: rotate(90deg); }
 .td-open[aria-expanded]:hover::before { background: var(--fg); }
 @media (prefers-reduced-motion: reduce) { .td-open[aria-expanded]::before { transition: none; } }
+
+/* The Wiki's pieces (WikiViews): ↻ and › buttons, the progress bar, the decisions list bits. */
+.dec-line { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; text-align: left; }
+.dec-line:hover { border-color: var(--dim-2); }
+.dec-line .dim { font-size: 12px; }
+
+.dec-back { align-self: flex-start; margin-top: 0; }
+.dec-title { margin: 0; font-size: 15px; }
+.dec-view { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.dec-head { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+.dec-sort { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; white-space: nowrap; }
+.dec-sort:disabled { opacity: .5; }
+.dec-error { color: var(--err); font-size: 12.5px; margin: 0; }
+.dec-tabs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.dec-tabs button { padding: 3px 9px; border-radius: 6px; font-size: 12.5px; }
+.dec-tabs button.on { background: var(--line); }
+.dec-tabs .dim { font-variant-numeric: tabular-nums; margin-left: 2px; }
+.dec-find { margin-left: auto; width: 120px; padding: 3px 8px; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+.dec-group h4 { margin: 4px 0 4px; font-size: 11.5px; font-weight: 500; }
+.dec-group ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.dec-group li { display: flex; align-items: baseline; gap: 8px; padding: 5px 2px; border-bottom: 1px solid var(--line); line-height: 1.45; }
+.dec-group li:last-child { border-bottom: 0; }
+.dec-gone .dec-body > span:first-child { color: var(--dim); }
+.dec-at { color: var(--or); font-variant-numeric: tabular-nums; min-width: 48px; text-align: left; font-size: 12px; }
+.dec-at:hover, .dec-by:hover { text-decoration: underline; }
+.dec-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dec-by { color: var(--dim); font-size: 12px; text-align: left; }
+.dec-why { font-size: 12px; }
+.dec-chip { font-size: 10.5px; color: var(--dim); border: 1px solid var(--line); border-radius: 99px; padding: 0 6px; white-space: nowrap; }
+.dec-chip.human { color: var(--or); border-color: var(--or); }
+.dec-more { color: var(--dim); opacity: 0; }
+.dec-group li:hover .dec-more, .dec-more:focus-visible { opacity: 1; }
+.dec-log ul { margin: 4px 0 0; padding-left: 22px; font-size: 12px; }
+.dec-log-head.td-open { display: block; width: 100%; font-size: 12px; color: var(--dim); }
+.dec-line { flex-direction: column; align-items: stretch; gap: 6px; }
+.dec-line-top { display: flex; align-items: center; gap: 8px; }
+.dec-last { font-size: 11.5px; }
+.dec-progress { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
+.dec-bar { height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; position: relative; }
+.dec-bar span { display: block; height: 100%; background: var(--or); border-radius: 99px; transition: width .4s ease; }
+.dec-bar.reading span { position: absolute; width: 30%; animation: dec-reading 1.4s ease-in-out infinite; }
+@keyframes dec-reading { from { left: -30%; } to { left: 100%; } }
+.dec-line { cursor: pointer; }
+.dec-line-top .dec-redo { margin-left: auto; }
+.dec-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; color: var(--dim); }
+.dec-redo:hover:not(:disabled) { color: var(--fg); background: var(--line); }
+.dec-redo:disabled { opacity: .4; cursor: default; }
+.dec-line:hover .dec-enter { color: var(--or); }
+
+/* The Wiki (WikiViews): its card pinned atop the recaps, and its view. */
+.wiki-card { border-color: color-mix(in srgb, var(--or) 40%, var(--line-mid)); }
+.wiki-card .recap-card-head { display: flex; align-items: center; gap: 6px; }
+.wiki-pin { color: var(--or); display: inline-flex; transform: rotate(30deg); }
+.wiki-acts { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
+.wiki-acts .dec-icon:hover:not(:disabled) { color: var(--fg); background: var(--hover); }
+.wiki-card .dec-last, .wiki-card .dec-progress { margin: 6px 0 0; }
+.wiki-summary-acts { display: flex; gap: 6px; margin-top: 8px; }
+.wiki-summary-acts button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 1px solid var(--line-mid); border-radius: 7px; font-size: 12.5px; }
+.wiki-view .rv-index h3 { display: flex; align-items: center; gap: 6px; }
+.wiki-run { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; }
+.wiki-run .dec-sort { margin-left: 0; align-self: flex-start; }
+.rv-term.on { border-color: var(--or); }
+.wiki-list { padding: 8px 18px 18px; }
+.wiki-decisions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.wiki-decisions > li { border-bottom: 1px solid var(--line); padding: 4px 0; }
+.wiki-dec { display: flex; align-items: flex-start; gap: 6px; }
+.wiki-fold.td-open { flex: 1; display: flex; flex-direction: column; gap: 2px; padding: 6px 4px 6px 20px; font-size: 13.5px; line-height: 1.5; }
+.wiki-fold:disabled { cursor: default; opacity: 1; }
+.wiki-dec-meta { font-size: 11.5px; }
+.wiki-dec .dec-at { padding-top: 7px; }
+.wiki-dec .dec-more { padding-top: 6px; }
+.wiki-decisions > li:hover .dec-more { opacity: 1; }
+.wiki-history { list-style: none; margin: 2px 0 8px 20px; padding: 0 0 0 14px; border-left: 2px solid var(--line-mid); display: flex; flex-direction: column; gap: 8px; }
+.wiki-history li { display: flex; flex-direction: column; gap: 1px; font-size: 12.5px; position: relative; }
+.wiki-history li::before { content: ""; position: absolute; left: -19px; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--line-mid); }
+.wiki-history li.now::before { background: var(--or); }
+.wiki-when { font-size: 11px; color: var(--dim); }
+.wiki-when button { color: var(--or); font-size: 11px; }
+.wiki-history li:not(.now) .wiki-was { color: var(--dim); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--dim) 50%, transparent); }
+.wiki-why { font-size: 12px; }
+.wiki-term p { margin: 0 0 8px; font-size: 13.5px; }
+.wiki-term-at { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.recap-sorted { display: flex; align-items: center; gap: 8px; }
+.recap-sorted .recap-toggle { margin-top: 0; }
+.recap-redo-all { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dim); padding: 2px 6px; border-radius: 6px; }
+.recap-redo-all:hover:not(:disabled) { color: var(--fg); background: var(--hover); }
+.recap-redo-all:disabled { opacity: .4; }
+.recap-batch { margin-left: auto; font-size: 12px; }
+.wiki-maybe { font-size: 12px; color: var(--or); }
+.wiki-decisions > li.maybe .wiki-fold > span:first-child { color: var(--dim); }

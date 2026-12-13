@@ -63,6 +63,10 @@ export function onRecapEvent(m: { t: string; panel: string; [k: string]: unknown
     case "recap_index":
       lists.set(m.panel, m.recaps as Recap[]);
       break;
+    case "recap_batch":
+      if (m.end) batches.delete(m.panel);
+      else batches.set(m.panel, { done: m.done as number, total: m.total as number });
+      break;
     case "recap_messages":
       messages.set(`${m.panel}/${m.id}`, m.messages as Msg[]);
       break;
@@ -100,6 +104,13 @@ export function clearChat(panel: string, upto: number | undefined, summarize: bo
 export function summarizeRecap(panel: string, id: number) {
   send({ t: "recap_summarize", panel, id });
 }
+/** Every recap of the chat summed up again, each saved as written; the Wiki sorted out once after. */
+export function summarizeAll(panel: string) {
+  send({ t: "recap_summarize_all", panel });
+}
+/** All of a chat's recaps being summed up again: how far. */
+const batches = new Map<string, { done: number; total: number }>();
+export const useBatch = (panel: string) => useSyncExternalStore(subscribe, () => batches.get(panel));
 /** Save the draft as recap `id`'s summary (over any it had). */
 export function saveRecap(panel: string, id: number, draft: RecapDraft) {
   send({ t: "recap_save", panel, id, draft });

@@ -1,6 +1,7 @@
 // Home › Knowledge: every recap, data source, connection and note, in one table to sort, group
 // and tidy up in bulk (ticks always shown), a drawer for one, and the forms to add and edit them.
 // Groups are never made beforehand: move some rows into a name and it is there; empty, it is gone.
+import { WikiViewer } from "./WikiViews";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { copyText } from "./clipboard";
 import { send, toast, useSnapshot } from "./client";
@@ -36,6 +37,7 @@ import {
 } from "./knowledgeStore";
 import { ask } from "./ask";
 import { openForeignRecap, restoreRecap, summarizeRecap, useMaking } from "./recaps";
+import { WikiSummary } from "./WikiViews";
 import { RecapViewer, uncited } from "./RecapViews";
 import { FloatMenu } from "./SessionTree";
 import { chatsOf } from "./types";
@@ -294,16 +296,21 @@ export function KnowledgeView({ panel }: { panel: string }) {
                       <tr
                         key={r.key}
                         className={`kn-row${open === r.key ? " open" : ""}${r.pending ? " pending" : ""}${sel.has(r.key) ? " sel" : ""}`}
-                        draggable
+                        draggable={!r.decisions}
                         onDragStart={(e) => e.dataTransfer.setData("x-know", JSON.stringify(sel.has(r.key) ? picked : [r.key]))}
                         onClick={(e) => !(e.target as HTMLElement).closest("input,button") && setOpen(r.key)}
                       >
                         <td className="kn-ck">
-                          <input type="checkbox" checked={sel.has(r.key)} onClick={(e) => tick(r.key, e.shiftKey)} onChange={() => {}} aria-label={r.name} />
+                          {!r.decisions && <input type="checkbox" checked={sel.has(r.key)} onClick={(e) => tick(r.key, e.shiftKey)} onChange={() => {}} aria-label={r.name} />}
                         </td>
                         <td className="kn-name" style={by !== "none" ? { paddingLeft: 8 + (s.depth + 1) * 18 } : undefined}>
                           <span>{r.name}</span>
                           {r.archived && <span className="kn-tag dim">{t("know.archivedTag")}</span>}
+                          {r.decisions && (
+                            <span className="kn-tag dim">
+                              {r.decisions.working ? t("dec.working") : !r.decisions.sorted ? t("dec.unsorted") : r.decisions.stale ? t("dec.stale") : t("dec.counts", { n: r.decisions.in_force, m: r.decisions.replaced })}
+                            </span>
+                          )}
                         </td>
                         <td className="kn-kind" title={r.item?.kind === "conn" ? fieldValue(r.item, "engine") : undefined}>
                           <Icon name={KIND_ICON[r.kind]} size={14} /> {kindName(r.kind)}
@@ -319,10 +326,10 @@ export function KnowledgeView({ panel }: { panel: string }) {
                             ))}
                           </div>
                         </td>
-                        <td className="kn-num dim kn-c-ver">{r.kind === "recap" ? "—" : `v${r.version}`}</td>
+                        <td className="kn-num dim kn-c-ver">{r.kind === "recap" || r.kind === "decisions" ? "—" : `v${r.version}`}</td>
                         <td className="kn-num dim kn-c-ver">{d ? usesOf(d, r) || "—" : ""}</td>
                         <td className="kn-when">
-                          {when(r.updated)} <span className="dim">· {r.kind === "recap" ? t("know.fromArchive") : who(r.by)}</span>
+                          {when(r.updated)} <span className="dim">· {r.kind === "recap" ? t("know.fromArchive") : r.kind === "decisions" ? t("dec.fromRecaps") : who(r.by)}</span>
                         </td>
                         <td className={`kn-when kn-c-verified${isStale(r) ? " warn" : ""}`}>
                           {r.kind === "source" || r.kind === "conn" ? (
@@ -366,6 +373,7 @@ export function KnowledgeView({ panel }: { panel: string }) {
           )}
         />
       )}
+      <WikiViewer panel={panel} />
       <RecapViewer panel={panel} byId={new Map()} />
     </div>
   );
@@ -567,6 +575,7 @@ function Drawer({ d, row, panel, onClose, onEdit }: { d: KData; row: KRow; panel
         </div>
       )}
       <div className="kn-dbody">
+        {row.decisions && <WikiSummary panel={panel} project={row.decisions.project} chat={row.decisions.chat} list={d.recaps.filter((x) => x.project === row.decisions!.project).map((x) => x.recap)} />}
         {it && tab === "view" && <ItemView it={it} />}
         {it && tab === "history" && <History it={it} />}
         {r && (
@@ -661,7 +670,7 @@ function Drawer({ d, row, panel, onClose, onEdit }: { d: KData; row: KRow; panel
               <Icon name="trash" size={14} /> {sure ? t("know.purgeSure") : t("know.purge")}
             </button>
           </>
-        ) : (
+        ) : row.decisions ? null : (
           <>
             <button
               onClick={() =>

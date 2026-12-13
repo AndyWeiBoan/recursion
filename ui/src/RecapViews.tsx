@@ -6,10 +6,12 @@ import { useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import { QuoteButton, startRefDrag } from "./refs";
-import { askRecap, cancelRecap, isForeign, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, restoreRecap, recapName, saveRecap, editDraft, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
+import { cancelRecap, isForeign, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, restoreRecap, recapName, saveRecap, editDraft, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
 import type { Member, Msg, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
 import { renderMarkdown, toolName } from "./WorkspaceView";
+import { WikiCard } from "./WikiViews";
+import { useDecisions } from "./decisions";
 
 const day = (ts: number) => new Date(ts).toLocaleDateString([], { month: "numeric", day: "numeric" });
 const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -473,6 +475,9 @@ function CardTools({ panel, r, summing }: { panel: string; r: Recap; summing: bo
   const making = useMaking(panel);
   const latest = [...(ws?.recaps ?? [])].reverse().find((x) => !x.deleted)?.id === r.id;
   const mine = r.chat === panel;
+  // Archived: off the list, its decisions in the Wiki; not before they are.
+  const { inWiki } = useRecapSplit(panel, ws ?? ({} as Workspace));
+  const sorted = inWiki(r);
   const [sure, setSure] = useState(false);
   useEffect(() => {
     if (!sure) return;
@@ -491,7 +496,7 @@ function CardTools({ panel, r, summing }: { panel: string; r: Recap; summing: bo
         <>
           {summed(r) && tool("summarize", tr("recap.resummarize"), () => summarizeRecap(panel, r.id), { disabled: !!making, hint: making ? tr("recap.err.summing") : tr("recap.summarizeHint") })}
           {tool("rewind", tr("recap.restore"), () => restoreRecap(panel, r.id), { disabled: !latest, hint: tr(latest ? "recap.restoreHint" : "recap.err.notLast") })}
-          {tool(r.hidden ? "unarchive" : "archive", tr(r.hidden ? "recap.relist" : "recap.unlist"), () => listRecap(panel, r.id, !r.hidden), { hint: r.hidden ? undefined : tr("recap.unlistHint") })}
+          {tool(r.hidden ? "unarchive" : "archive", tr(r.hidden ? "recap.relist" : "recap.unlist"), () => listRecap(panel, r.id, !r.hidden), { disabled: !r.hidden && !sorted, hint: r.hidden ? undefined : tr(sorted ? "recap.unlistHint" : "recap.unlistNotYet") })}
           {sure ? (
             <button className="recap-tool-sure" onClick={() => deleteRecap(panel, r.id)}>
               {tr("recap.deleteSure")}
@@ -623,23 +628,32 @@ function RecapCard({ panel, r }: { panel: string; r: Recap }) {
 /** Terms drawn on a card, at most (one line shows what fits). */
 const TERMS_SHOWN = 12;
 
-/** The 產出 drawer's 回顧 tab: this project's recaps, newest first; put away everything so far. */
+/** A chat's recaps split by the chat's Wiki: those it was sorted out from, and the rest (another
+ *  chat's count as sorted: they are in that chat's Wiki). No Wiki yet: all are the rest. */
+export function useRecapSplit(panel: string, ws: Workspace) {
+  const recaps = useRecaps(panel, true, ws.recaps?.length ?? 0);
+  const project = ws.recaps?.find((r) => !r.deleted)?.project;
+  const { view } = useDecisions(project, panel);
+  const making = useMaking(panel);
+  const wiki = !!view?.items.length;
+  const inWiki = (r: Recap) => wiki && (r.chat !== panel || (!!view?.sorted_recaps.includes(r.id) && making?.id !== r.id));
+  return { recaps, project, wiki, inWiki };
+}
+
+const byEnd = (a: Recap, b: Recap) => b.end - a.end;
+const findIn = (r: Recap, q: string) => !q || [r.title, r.summary, r.opening ?? "", r.closing ?? "", ...r.chapters.map((c) => c.title), ...r.glossary.map((t) => t.name)].some((s) => s.toLowerCase().includes(q));
+
+/** Materials' Recap chip: the chat's history in stretches, newest first; those archived (their
+ *  decisions in the Wiki) folded away at the end. */
 export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; query: string }) {
   const recaps = useRecaps(panel, true, ws.recaps?.length ?? 0);
   const [showUnlisted, setShowUnlisted] = useState(false);
-  const blocked = recapBlocked(ws);
-  const upto = lastFinished(ws);
   const q = query.trim().toLowerCase();
-  const found = (recaps ?? [])
-    .filter((r) => !q || [r.title, r.summary, r.opening ?? "", r.closing ?? "", ...r.chapters.map((c) => c.title), ...r.glossary.map((t) => t.name)].some((s) => s.toLowerCase().includes(q)))
-    .sort((a, b) => b.end - a.end);
+  const found = (recaps ?? []).filter((r) => findIn(r, q)).sort(byEnd);
   const unlisted = found.filter((r) => r.hidden).length;
   const list = found.filter((r) => showUnlisted || !r.hidden);
   return (
     <div className="recap-pane">
-      <button className="recap-make-all" disabled={!!blocked || upto === undefined} title={blocked ?? tr("recap.makeAllHint")} onClick={() => askRecap(panel, upto, false)}>
-        <Icon name="recap" size={14} /> {tr("recap.makeAll")}
-      </button>
       {!recaps ? (
         <p className="dim td-empty">{tr("common.loading")}</p>
       ) : !list.length && !unlisted ? (
@@ -652,6 +666,17 @@ export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; 
           <Icon name={showUnlisted ? "dropdown" : "expand"} size={12} /> {tr("recap.unlisted", { n: unlisted })}
         </button>
       )}
+    </div>
+  );
+}
+
+/** Materials' Wiki chip: the chat's Wiki. */
+export function WikiPane({ panel, ws }: { panel: string; ws: Workspace }) {
+  const project = ws.recaps?.find((r) => !r.deleted)?.project;
+  if (!project) return <p className="dim td-empty">{tr("wiki.none")}</p>;
+  return (
+    <div className="recap-pane">
+      <WikiCard panel={panel} project={project} />
     </div>
   );
 }

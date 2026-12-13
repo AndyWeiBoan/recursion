@@ -5,6 +5,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { onRecapEvent } from "./recaps";
 import { onEditorSelection } from "./editorSel";
 import { onKnowledgeEvent } from "./knowledgeStore";
+import { onDecisionsEvent } from "./decisions";
 import { onWorkflowEvent } from "./workflowStore";
 import { agentBrowse } from "./browsers";
 import { setThreadView } from "./threadsUI";
@@ -298,9 +299,18 @@ export async function connect() {
         case "recap_index":
         case "recap_messages":
         case "recap_found":
+        case "recap_batch":
         case "recap_changed":
           onRecapEvent(m);
           if (m.t === "recap_changed") onKnowledgeEvent({ t: "knowledge_changed" });
+          break;
+        case "decisions":
+        case "decisions_working":
+        case "decisions_progress":
+        case "decisions_error":
+        case "decisions_changed":
+          onDecisionsEvent(m);
+          if (m.t === "decisions_changed") onKnowledgeEvent({ t: "knowledge_changed" });
           break;
         case "changes":
           diffHooks.changes(m);
