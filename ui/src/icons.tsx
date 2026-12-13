@@ -4,6 +4,7 @@
 import {
   Clock,
   Pin,
+  Flag,
   BookOpenText,
   Pause,
   Play,
@@ -220,6 +221,7 @@ const ICONS = {
   move: FolderInput,
   lock: Lock,
   pin: Pin,
+  flag: Flag,
   wiki: BookOpenText,
   muted: VolumeX,
   unmuted: Volume2,

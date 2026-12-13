@@ -24,7 +24,7 @@ A few sentences or a short list; no greeting, do not mention 'this thread'. \
 Write it in the language the human used in this thread.";
 
 impl Hub {
-    fn emit_thread(&self, panel: &str, t: &Thread) {
+    pub(super) fn emit_thread(&self, panel: &str, t: &Thread) {
         self.emit(json!({ "t": "ws_thread", "panel": panel, "thread": t }));
         self.mark_dirty(panel);
     }

@@ -299,6 +299,9 @@ enum In {
     /// Put the latest recap back into the chat and drop its card.
     RecapRestore { panel: String, id: u64 },
     RecapCancel { panel: String },
+    /// The human doubts an agent's message (agents/doubt.rs): checked in the background.
+    DoubtMark { panel: String, msg: String, #[serde(default)] note: String },
+    DoubtClear { panel: String, msg: String },
     /// A chat's decisions in force (decisions.rs), with their states.
     Decisions { project: String, chat: String },
     /// Sort a chat's decisions out again, all of them, in the background.
@@ -1854,6 +1857,14 @@ impl App {
             }
             RecapCancel { panel } => {
                 self.hub.recap_cancel(&panel);
+                changed = false;
+            }
+            DoubtMark { panel, msg, note } => {
+                self.hub.doubt_mark(&panel, &msg, &note)?;
+                changed = false;
+            }
+            DoubtClear { panel, msg } => {
+                self.hub.doubt_clear(&panel, &msg);
                 changed = false;
             }
             Decisions { project, chat } => {

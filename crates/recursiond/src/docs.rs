@@ -62,6 +62,7 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::agents::todo_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::chat_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::recap_tools().as_array().unwrap().clone());
+    all.as_array_mut().unwrap().extend(crate::agents::decide::wiki_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::knowledge::tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::workflows::tools().as_array().unwrap().clone());
     all
@@ -166,6 +167,12 @@ impl App {
         }
         if name == "recap_write" {
             return match self.hub.recap_tool(panel, member, args) {
+                Ok(t) => text(t, false),
+                Err(e) => text(e, true),
+            };
+        }
+        if name == "wiki_read" {
+            return match self.hub.wiki_tool(panel, member, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };
@@ -491,6 +498,19 @@ impl App {
         if args["recaps"].as_bool() == Some(true) {
             return Ok(self.hub.recap_summaries(&at).unwrap_or_else(|| "This chat has no recaps.".into()));
         }
-        self.hub.chat_tool(&at, args)
+        let out = self.hub.chat_tool(&at, args)?;
+        // A few messages looked up in its own chat: the Wiki's decisions made at them were opened.
+        if other.is_none() {
+            let n = |k: &str| args[k].as_u64();
+            let range = match (n("around"), n("from")) {
+                (Some(a), _) => Some((a.saturating_sub(n("radius").unwrap_or(10)), a + n("radius").unwrap_or(10))),
+                (None, Some(f)) => n("to").map(|t| (f, t)),
+                _ => None,
+            };
+            if let Some((from, to)) = range {
+                self.hub.decisions_opened(panel, member, from, to);
+            }
+        }
+        Ok(out)
     }
 }

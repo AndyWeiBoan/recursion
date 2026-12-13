@@ -215,6 +215,8 @@ export type Cmd =
   | { t: "recap_cancel"; panel: string }
   | { t: "recap_summarize_all"; panel: string }
   | { t: "recap_index"; panel: string }
+  | { t: "doubt_mark"; panel: string; msg: string; note: string }
+  | { t: "doubt_clear"; panel: string; msg: string }
   | { t: "decisions"; project: string; chat: string }
   | { t: "decisions_sort"; project: string; chat: string }
   | { t: "decisions_set"; project: string; chat: string; id: string; status: string | null; by: string | null }
@@ -656,6 +658,8 @@ export interface Workspace {
   former?: Record<string, { alias: string; kind: AgentKind }>;
   /** Stretches of it put away as recaps (#55), oldest first. */
   recaps?: import("./recaps").RecapRef[];
+  /** Agent messages the human doubted, and what checking found. */
+  doubts?: { msg: string; note: string; time: number; state: "checking" | "done" | "failed"; verdict?: string; thread?: string; error?: string }[];
 }
 
 export interface Artifact {

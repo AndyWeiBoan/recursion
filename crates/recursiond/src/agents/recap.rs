@@ -758,7 +758,7 @@ talked about first:\n{terms}",
             }
         }
         if let Some(project) = newcomer {
-            text.push_str(&super::decide::decisions_text(&project, panel));
+            text.push_str(&super::decide::decisions_text(&project, panel, &self.cited(&project, panel)));
         }
         Some((text, last))
     }
@@ -779,7 +779,7 @@ talked about first:\n{terms}",
         }
         // The Wiki: what was decided, as it stands now.
         if let Some(r) = refs.iter().find(|r| !r.deleted) {
-            text.push_str(&super::decide::decisions_text(&r.project, panel));
+            text.push_str(&super::decide::decisions_text(&r.project, panel, &self.cited(&r.project, panel)));
         }
         (!text.is_empty()).then_some(text)
     }

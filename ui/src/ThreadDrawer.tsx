@@ -1080,6 +1080,13 @@ export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel:
               <div key={i} className={`td-sys${faded}`}>
                 {m.text}
               </div>
+            ) : m.from === "memory" ? (
+              <div key={i} className={`td-msg agent memory${faded}`}>
+                <span className="td-who">
+                  <Icon name="wiki" size={14} /> {tr("doubt.who")} · {time(m.ts)}
+                </span>
+                <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, {}) }} />
+              </div>
             ) : m.from === "you" ? (
               <div key={i} className={`td-msg you${faded}`} onContextMenu={(e) => onMenu(e, i)}>
                 {m.text}

@@ -422,6 +422,26 @@ pub const REPLY_EXCERPT: usize = 300;
 /// The most of a selected part a reply keeps.
 pub const REPLY_QUOTE: usize = 2000;
 
+/// The human doubts an agent's message: checked against the chat's Wiki and messages.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Doubt {
+    /// The message doubted, and the human's few words (may be none).
+    pub msg: String,
+    #[serde(default)]
+    pub note: String,
+    pub time: u64,
+    /// "checking", "done" or "failed".
+    pub state: String,
+    /// What checking found ("supported", "misused", …): see agents/doubt.rs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    /// The side thread its finding is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ThreadRef {
     pub thread: String,
@@ -558,6 +578,9 @@ pub struct Workspace {
     /// `messages` but in `~/.recursion/recaps/<project>/` (see recaps.rs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recaps: Vec<crate::recaps::RecapRef>,
+    /// Messages the human doubted, and what checking them found (agents/doubt.rs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doubts: Vec<Doubt>,
     /// The recap being made, if any (see recaps.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap_making: Option<crate::recaps::Making>,
@@ -1276,8 +1299,8 @@ impl Workspace {
                 None => gone(),
             },
             RefKind::Wiki => match &r.item {
-                Some(c) => format!("(reference: the chapter \"{c}\" of this chat's Wiki, its decisions in force — chat_read with recaps: true lists them by chapter, each with its message to read)"),
-                None => "(reference: this chat's Wiki, its decisions in force by chapter — chat_read with recaps: true lists them, each with its message to read)".to_string(),
+                Some(c) => format!("(reference: the chapter \"{c}\" of this chat's Wiki — read it with wiki_read, chapter \"{c}\"; each decision gives its message to read with chat_read)"),
+                None => "(reference: this chat's Wiki, its decisions by chapter — wiki_read lists the chapters and reads one; each decision gives its message to read with chat_read)".to_string(),
             },
             RefKind::Knowledge => match crate::knowledge::title_of(&r.id) {
                 Some(title) => match r.id.strip_prefix("g:") {
@@ -1555,6 +1578,7 @@ pub fn display_tool_name(name: &str) -> String {
         Some("doc_read") => tr!("tool.docRead"),
         Some("doc_list") => tr!("tool.docList"),
         Some("chat_read") => tr!("tool.chatRead"),
+        Some("wiki_read") => tr!("tool.wikiRead"),
         Some("knowledge_search") => tr!("tool.knowledgeSearch"),
         Some("knowledge_read") => tr!("tool.knowledgeRead"),
         Some("knowledge_write") => tr!("tool.knowledgeWrite"),

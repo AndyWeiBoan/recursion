@@ -1848,7 +1848,9 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
   const hasWhole = threads.some((t) => t.msg === m.id && t.whole);
   const act = (f: () => void) => () => (f(), onClose());
   // Put the chat away up to here (#55): only when everyone is idle and nothing waits.
-  const blocked = recapBlocked(useWorkspace(panel));
+  const ws = useWorkspace(panel);
+  const blocked = recapBlocked(ws);
+  const doubted = ws?.doubts?.some((d) => d.msg === m.id && d.state !== "checking");
   return createPortal(
     <div
       className="menu ctx-menu"
@@ -1891,6 +1893,17 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
         <button role="menuitem" onClick={act(() => setRewinding(panel, m.id))}>
           <Icon name="rewind" size={14} /> {tr("menu.rewind")}
         </button>
+      )}
+      {m.from !== "you" && m.kind === "text" && !m.streaming && (
+        doubted ? (
+          <button role="menuitem" onClick={act(() => send({ t: "doubt_clear", panel, msg: m.id }))}>
+            <Icon name="flag" size={14} /> {tr("menu.undoubt")}
+          </button>
+        ) : (
+          <button role="menuitem" onClick={act(() => send({ t: "doubt_mark", panel, msg: m.id, note: "" }))} title={tr("menu.doubtHint")}>
+            <Icon name="flag" size={14} /> {tr("menu.doubt")}
+          </button>
+        )
       )}
       {menu.threadable && (
         <button role="menuitem" onClick={act(() => openWholeThread(panel, m.id, threads))}>
@@ -2200,7 +2213,25 @@ function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel
           <Icon name="thread" size={13} /> {threads}
         </button>
       )}
+      {!m.streaming && who && <DoubtFlag panel={panel} msg={m.id} />}
     </div>
+  );
+}
+
+/** The human's doubt about an agent's message: being checked, or what checking found (its thread opens it). */
+function DoubtFlag({ panel, msg }: { panel: string; msg: string }) {
+  const d = useWorkspace(panel)?.doubts?.find((x) => x.msg === msg);
+  if (!d) return null;
+  const label = d.state === "checking" ? tr("doubt.checking") : d.state === "failed" ? tr("doubt.failed", { why: d.error ?? "" }) : tr(`doubt.v.${d.verdict}`);
+  return (
+    <button
+      className={`doubt-flag ${d.state}${d.verdict ? " " + d.verdict : ""}`}
+      title={label}
+      disabled={!d.thread}
+      onClick={() => d.thread && openThreads(panel, { view: { kind: "thread", id: d.thread }, msg: null })}
+    >
+      <Icon name={d.state === "checking" ? "busy" : "flag"} size={13} /> {d.state === "checking" ? tr("doubt.checkingShort") : label}
+    </button>
   );
 }
 

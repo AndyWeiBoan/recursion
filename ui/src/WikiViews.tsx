@@ -158,6 +158,9 @@ export function WikiCard({ panel, project }: { panel: string; project: string })
             ))}
           </ol>
         )}
+        {view.week && (view.week.found + view.week.opened + view.week.used + view.week.doubts > 0) && (
+          <p className="dim dec-last">{tr("wiki.week", { looked: view.week.found + view.week.opened, used: view.week.used, doubts: view.week.doubts, fixed: view.week.fixed })}</p>
+        )}
         {batch && <p className="dim dec-last">{tr("recap.redoing", { done: batch.done + 1, total: batch.total })}</p>}
         {working ? <Progress progress={progress} elapsed={elapsed} model={model} /> : view.log.length > 0 && <p className="dim dec-last">{lastRun(view.log[view.log.length - 1])}</p>}
       </div>
@@ -315,16 +318,27 @@ export function WikiViewer({ panel }: { panel: string }) {
                           <div className="wiki-dec">
                             <button className="td-open wiki-fold" aria-expanded={past.length ? isOpen : undefined} disabled={!past.length} onClick={() => fold(d.id)}>
                               <span>{d.text}</span>
-                              {d.status === "replaced" && d.by && (
-                                <span className="wiki-maybe">
-                                  {tr("wiki.maybe", { n: items.find((x) => x.id === d.by)?.at ?? "?" })}
+                              {d.status === "replaced" && d.judged === "check" ? (
+                                <span className="wiki-maybe retired">
+                                  {tr("wiki.retired")}
                                   {d.why && `：${d.why}`}
                                 </span>
+                              ) : (
+                                d.status === "replaced" && d.by && (
+                                  <span className="wiki-maybe">
+                                    {tr("wiki.maybe", { n: items.find((x) => x.id === d.by)?.at ?? "?" })}
+                                    {d.why && `：${d.why}`}
+                                  </span>
+                                )
                               )}
                               <span className="dim wiki-dec-meta">
                                 {d.recap_title} · #{d.at}
                                 {past.length > 0 && ` · ${tr("wiki.changes", { n: past.length })}`}
                                 {d.judged === "human" && ` · ${tr("dec.byHuman")}`}
+                                {d.important && ` · ${tr("wiki.important")}`}
+                                {d.rewritten && ` · ${tr("wiki.rewritten")}`}
+                                {d.added && ` · ${tr("wiki.added")}`}
+                                {d.stats && d.stats.found + d.stats.opened + d.stats.used + d.stats.doubts > 0 && ` · ${tr("wiki.stats", { looked: d.stats.found + d.stats.opened, used: d.stats.used, doubts: d.stats.doubts, wrong: d.stats.wrong })}`}
                               </span>
                             </button>
                             <button className="dec-at" onClick={() => show(d.recap, d.at)} title={tr("dec.openMsg")}>

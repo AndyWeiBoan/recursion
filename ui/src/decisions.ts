@@ -15,10 +15,17 @@ export type Decision = {
   status: DecisionStatus | null;
   by: string | null;
   why: string;
-  judged: "llm" | "human" | null;
+  judged: "llm" | "human" | "check" | null;
+  /** Costly to miss: given to an agent as it joins. */
+  important?: boolean;
+  /** Its words rewritten after a checked doubt; one added by a checked doubt (no recap). */
+  rewritten?: boolean;
+  added?: boolean;
+  stats?: DecisionStats | null;
   /** Its chapter while in force ("" none). */
   chapter: string;
 };
+export type DecisionStats = { found: number; opened: number; used: number; doubts: number; wrong: number; missed: number; misused: number; last: number };
 export type WikiTerm = { name: string; desc: string; recaps: number[]; sources: { recap: number; at: number }[] };
 export type DecisionLog = { time: number; kind: "all" | "new"; added: number; replaced: number; model?: string; tokens_in?: number; tokens_out?: number; cost_usd?: number | null; secs?: number };
 export type Decisions = {
@@ -36,6 +43,8 @@ export type Decisions = {
   terms: WikiTerm[];
   /** The chat's recaps it was sorted out from, as they are now. */
   sorted_recaps: number[];
+  /** The last 7 days, all decisions together. */
+  week?: { found: number; opened: number; used: number; doubts: number; fixed: number };
   log: DecisionLog[];
 };
 

@@ -33,6 +33,16 @@ impl Status {
 pub enum Judged {
     Llm,
     Human,
+    /// Settled by checking a doubt the human raised against the messages (doubts below): kept
+    /// through later sortings like the human's own.
+    Check,
+}
+
+impl Judged {
+    /// Set on evidence (by the human, or a checked doubt), not guessed: a sorting out leaves it.
+    pub fn settled(self) -> bool {
+        self != Judged::Llm
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -54,6 +64,32 @@ pub struct Item {
     /// Its chapter (a subject).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub chapter: String,
+    /// Losing it would cost much (data lost, wider permissions, broken compatibility, how the
+    /// product is built): given to an agent as it joins, however seldom it is used.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub important: bool,
+    /// Its words as a checked doubt rewrote them (clearer); the recap keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewritten: Option<String>,
+}
+
+impl Item {
+    /// Its words as they stand: rewritten, else as its recap has them.
+    pub fn words(&self) -> &str {
+        self.rewritten.as_deref().unwrap_or(&self.text)
+    }
+    /// Which version it is: errors counted on one don't follow it once rewritten.
+    pub fn version(&self) -> String {
+        version_of(self.words())
+    }
+}
+
+/// A version mark for a decision's words.
+pub fn version_of(words: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    words.hash(&mut h);
+    format!("{:08x}", h.finish() as u32)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -87,6 +123,10 @@ pub struct Page {
     /// The chapters' titles, in the order they are read.
     #[serde(default)]
     pub chapters: Vec<String>,
+    /// Decisions a checked doubt found missing: not in any recap, sourced at the message it
+    /// was settled at (`id` "m.<message>").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<Item>,
     #[serde(default)]
     pub log: Vec<LogLine>,
 }
@@ -179,12 +219,15 @@ pub struct Verdict {
     pub why: String,
 }
 
-/// All a sorting out came to: what no longer holds, and the chapter of each decision it judged.
+/// All a sorting out came to: what no longer holds, the chapter of each decision it judged, and
+/// which of those it judged (`judged_importance`) are important.
 #[derive(Debug, Clone, Default)]
 pub struct Answer {
     pub items: Vec<Verdict>,
     /// (chapter title, ids), in the order they are read.
     pub chapters: Vec<(String, Vec<String>)>,
+    pub important: Vec<String>,
+    pub judged_importance: Vec<String>,
 }
 
 /// Verdicts checked against the order things happened in: only a decision made after another
@@ -212,12 +255,13 @@ pub fn check(verdicts: &[Verdict], known: &[(String, u64)], label: &dyn Fn(&str)
 /// says a later one replaced them, the rest as they were (`old`); the human's own as they set
 /// them; each with the chapter the answer gave it, else the one it had.
 pub fn apply(old: Option<&Page>, marks: &[Mark], upto: u64, asked: &[String], answer: &Answer, kind: &str, now: u64) -> Page {
+    let important = |id: &str| answer.important.iter().any(|x| x == id);
     let chapter_of = |id: &str| answer.chapters.iter().find(|(_, ids)| ids.iter().any(|x| x == id)).map(|(t, _)| t.trim().to_string()).filter(|t| !t.is_empty());
     let mut items = Vec::with_capacity(marks.len());
     for m in marks {
         let before = old.and_then(|p| p.items.iter().find(|i| same(m, i)));
         let mut item = match before {
-            Some(b) if b.judged == Judged::Human => b.clone(),
+            Some(b) if b.judged.settled() => b.clone(),
             _ if asked.contains(&m.id) => {
                 let v = answer.items.iter().find(|v| v.id == m.id);
                 Item {
@@ -230,11 +274,17 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], upto: u64, asked: &[String], an
                     why: v.map(|v| v.why.trim().to_string()).unwrap_or_default(),
                     judged: Judged::Llm,
                     chapter: before.map(|b| b.chapter.clone()).unwrap_or_default(),
+                    important: before.is_some_and(|b| b.important),
+                    rewritten: before.and_then(|b| b.rewritten.clone()),
                 }
             }
             Some(b) => b.clone(),
-            None => Item { id: m.id.clone(), at: m.at, recap: m.recap, text: m.text.clone(), status: Status::InForce, by: None, why: String::new(), judged: Judged::Llm, chapter: String::new() },
+            None => Item { id: m.id.clone(), at: m.at, recap: m.recap, text: m.text.clone(), status: Status::InForce, by: None, why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None },
         };
+        // Importance as the answer gave it, on a run that judged it; else as it was.
+        if answer.judged_importance.iter().any(|x| x == &m.id) {
+            item.important = important(&m.id);
+        }
         item.recap = m.recap;
         item.at = m.at;
         if let Some(c) = chapter_of(&m.id) {
@@ -244,7 +294,7 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], upto: u64, asked: &[String], an
     }
     // A replaced one whose replacer is gone (its recap was deleted) holds again, until judged again.
     let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-    for i in items.iter_mut().filter(|i| i.judged == Judged::Llm && i.status == Status::Replaced) {
+    for i in items.iter_mut().filter(|i| !i.judged.settled() && i.status == Status::Replaced && i.by.is_some()) {
         if !i.by.as_ref().is_some_and(|b| ids.contains(b)) {
             i.status = Status::InForce;
             i.by = None;
@@ -268,7 +318,8 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], upto: u64, asked: &[String], an
         }
     }
     chapters.retain(|c| items.iter().any(|i| &i.chapter == c));
-    Page { upto, built: now, basis: basis(marks), items, chapters, log }
+    let added = old.map(|p| p.added.clone()).unwrap_or_default();
+    Page { upto, built: now, basis: basis(marks), items, chapters, added, log }
 }
 
 /// Set one decision's state by hand (`None`: back to the agent's judging, from the next sorting).
@@ -290,6 +341,108 @@ pub fn set(page: &mut Page, id: &str, status: Option<Status>, by: Option<String>
     Ok(())
 }
 
+/// What happened to a decision, one line of `decisions/<chat>.events.jsonl`: found by `wiki_read`,
+/// its message opened with `chat_read`, or a doubt the human raised settled about it. (Being
+/// handed to an agent isn't counted: that it was there doesn't say it was any use. Being used is
+/// read from the agents' messages that cite it: see `cited`.)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Event {
+    pub time: u64,
+    /// "found", "opened", or a doubt's verdict: "supported", "misused", "missed", "outdated",
+    /// "unclear", "missing", "unverified".
+    pub kind: String,
+    pub id: String,
+    /// The member (found, opened), or the doubted message's id.
+    #[serde(default)]
+    pub by: String,
+    /// The decision's version then (see `Item::version`).
+    #[serde(default)]
+    pub v: String,
+}
+
+fn events_path(project: &str, chat: &str) -> PathBuf {
+    recaps::dir(project).join("decisions").join(format!("{chat}.events.jsonl"))
+}
+
+pub fn log(project: &str, chat: &str, events: &[Event]) {
+    if events.is_empty() {
+        return;
+    }
+    let p = events_path(project, chat);
+    let _ = std::fs::create_dir_all(p.parent().unwrap());
+    let lines: String = events.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = f.write_all(lines.as_bytes());
+    }
+}
+
+pub fn events(project: &str, chat: &str) -> Vec<Event> {
+    std::fs::read_to_string(events_path(project, chat)).map(|s| s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default()
+}
+
+/// What a decision went through, counted.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Counts {
+    /// Found by `wiki_read`, its message opened, cited in an agent's message.
+    pub found: u32,
+    pub opened: u32,
+    pub used: u32,
+    /// Doubts raised about a message it was in, and what checking them found; errors only those
+    /// against its present version (an error on words since rewritten isn't its own).
+    pub doubts: u32,
+    pub wrong: u32,
+    pub missed: u32,
+    pub misused: u32,
+    /// When it was last found, opened or used (ms).
+    pub last: u64,
+}
+
+/// Each decision's counts: from its events, and from the agents' messages citing it (`cited`:
+/// (message number cited, when)).
+pub fn counts(items: &[Item], evs: &[Event], cited: &[(u64, u64)]) -> std::collections::HashMap<String, Counts> {
+    let mut out: std::collections::HashMap<String, Counts> = std::collections::HashMap::new();
+    for i in items {
+        let c = out.entry(i.id.clone()).or_default();
+        let v = i.version();
+        for e in evs.iter().filter(|e| e.id == i.id) {
+            match e.kind.as_str() {
+                "found" => c.found += 1,
+                "opened" => c.opened += 1,
+                k => {
+                    c.doubts += 1;
+                    let now = e.v.is_empty() || e.v == v;
+                    match k {
+                        "outdated" | "unclear" if now => c.wrong += 1,
+                        "missed" => c.missed += 1,
+                        "misused" => c.misused += 1,
+                        _ => {}
+                    }
+                }
+            }
+            if matches!(e.kind.as_str(), "found" | "opened") {
+                c.last = c.last.max(e.time);
+            }
+        }
+        for (_, t) in cited.iter().filter(|(at, _)| *at == i.at) {
+            c.used += 1;
+            c.last = c.last.max(*t);
+        }
+    }
+    out
+}
+
+/// How much a decision is worth handing an agent as it joins: important ones first, then by
+/// use, fading 30 days (times how much it was used) after it was last used.
+pub fn rank(i: &Item, c: &Counts, now: u64) -> f64 {
+    let strength = 1.0 + c.found as f64 * 0.5 + c.opened as f64 + c.used as f64 * 2.0 + c.missed as f64 * 3.0;
+    let days = if c.last == 0 { 60.0 } else { (now.saturating_sub(c.last)) as f64 / 86_400_000.0 };
+    let fresh = (-days / (30.0 * strength)).exp();
+    let base = if i.important { 10.0 } else { 3.0 } + strength.ln();
+    let floor = if i.important { 0.6 } else { 0.3 };
+    base * (floor + (1.0 - floor) * fresh)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,7 +454,7 @@ mod tests {
         Verdict { id: id.into(), by: by.into(), why: String::new() }
     }
     fn ans(items: Vec<Verdict>) -> Answer {
-        Answer { items, chapters: vec![] }
+        Answer { items, chapters: vec![], ..Default::default() }
     }
     fn ids(ms: &[Mark]) -> Vec<String> {
         ms.iter().map(|m| m.id.clone()).collect()
@@ -362,16 +515,38 @@ mod tests {
     #[test]
     fn chapters_keep_their_order_and_a_new_one_joins_its_own() {
         let marks = vec![m("1.1", 3, "a"), m("2.1", 12, "b"), m("2.2", 20, "c")];
-        let a = Answer { items: vec![v("1.1", "2.1")], chapters: vec![("側欄".into(), vec!["1.1".into(), "2.1".into()]), ("發版".into(), vec!["2.2".into()])] };
+        let a = Answer { items: vec![v("1.1", "2.1")], chapters: vec![("側欄".into(), vec!["1.1".into(), "2.1".into()]), ("發版".into(), vec!["2.2".into()])], ..Default::default() };
         let page = apply(None, &marks, 30, &ids(&marks), &a, "all", 1);
         assert_eq!(page.chapters, vec!["側欄", "發版"]);
         assert_eq!(page.items.iter().map(|i| i.chapter.as_str()).collect::<Vec<_>>(), vec!["側欄", "側欄", "發版"]);
         let grown = vec![m("1.1", 3, "a"), m("2.1", 12, "b"), m("2.2", 20, "c"), m("3.1", 31, "d")];
-        let b = Answer { items: vec![v("2.2", "3.1")], chapters: vec![("發版".into(), vec!["3.1".into()])] };
+        let b = Answer { items: vec![v("2.2", "3.1")], chapters: vec![("發版".into(), vec!["3.1".into()])], ..Default::default() };
         let next = apply(Some(&page), &grown, 40, &["2.2".into(), "3.1".into()], &b, "new", 2);
         assert_eq!(next.items[1].chapter, "側欄");
         assert_eq!(next.items[3].chapter, "發版");
         assert_eq!(next.items[2].status, Status::Replaced);
         assert_eq!(next.chapters, vec!["側欄", "發版"]);
+    }
+
+    #[test]
+    fn counts_follow_the_version_and_rank_keeps_the_important() {
+        let marks = vec![m("1.1", 3, "a"), m("2.1", 12, "b")];
+        let mut page = apply(None, &marks, 20, &ids(&marks), &ans(vec![]), "all", 1);
+        let v_old = page.items[0].version();
+        let ev = |kind: &str, v: &str| Event { time: 10, kind: kind.into(), id: "1.1".into(), by: "x".into(), v: v.into() };
+        let evs = vec![ev("found", &v_old), ev("opened", &v_old), ev("outdated", &v_old), ev("missed", &v_old)];
+        let c = counts(&page.items, &evs, &[(3, 50), (3, 60), (12, 70)]);
+        assert_eq!((c["1.1"].found, c["1.1"].opened, c["1.1"].used, c["1.1"].doubts, c["1.1"].wrong, c["1.1"].missed), (1, 1, 2, 2, 1, 1));
+        assert_eq!(c["1.1"].last, 60);
+        // Rewritten: the error on the old words isn't its own any more.
+        page.items[0].rewritten = Some("a, said clearer".into());
+        assert_eq!(counts(&page.items, &evs, &[])["1.1"].wrong, 0);
+        // An important one seldom used still ranks over one used a little and long ago.
+        let mut imp = page.items[1].clone();
+        imp.important = true;
+        let plain = page.items[0].clone();
+        let day = 86_400_000;
+        let used_long_ago = Counts { used: 2, last: 1, ..Default::default() };
+        assert!(rank(&imp, &Counts::default(), 200 * day) > rank(&plain, &used_long_ago, 200 * day));
     }
 }
