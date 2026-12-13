@@ -86,6 +86,9 @@ export function onDecisionsEvent(m: { t: string; [k: string]: unknown }) {
       working.delete(k);
       if (watched.get(k)) ask(project, chat);
       break;
+    case "decisions_doubts_changed":
+      if (watched.get(k)) ask(project, chat);
+      break;
   }
   changed();
 }

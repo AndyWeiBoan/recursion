@@ -425,17 +425,27 @@ pub const REPLY_QUOTE: usize = 2000;
 /// The human doubts an agent's message: checked against the chat's Wiki and messages.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Doubt {
-    /// The message doubted, and the human's few words (may be none).
+    /// The message doubted, the part of it quoted, and what the human asked about it (may be none).
     pub msg: String,
     #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub quote: String,
+    #[serde(default)]
     pub note: String,
+    /// The human's message that raised it (quoting the doubted one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
     pub time: u64,
-    /// "checking", "done" or "failed".
+    /// "pending", "checking", "done" or "failed".
     pub state: String,
     /// What checking found ("supported", "misused", …): see agents/doubt.rs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<String>,
-    /// The side thread its finding is in.
+    /// The inline finding on the message that raised the doubt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    /// A thread made by versions that opened one for every doubt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1479,6 +1489,11 @@ impl Workspace {
                         m.seq = i as u64 + 1;
                     }
                     w.next_seq = w.messages.len() as u64;
+                }
+                // A check interrupted by shutdown is retried the next time the Wiki is sorted.
+                for d in w.doubts.iter_mut().filter(|d| d.state == "checking") {
+                    d.state = "pending".into();
+                    d.error = None;
                 }
                 // Nothing is running right after a load: its processes, and their background work, are gone.
                 w.members.iter_mut().for_each(|m| {

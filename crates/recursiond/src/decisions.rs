@@ -341,6 +341,90 @@ pub fn set(page: &mut Page, id: &str, status: Option<Status>, by: Option<String>
     Ok(())
 }
 
+/// A correction a checked doubt made, one line of `decisions/<chat>.fixes.jsonl`: laid over the
+/// decisions as they are worked out (`apply_fixes`), so sorting the Wiki out again never loses it.
+/// It holds for the version of the decision it was made on; once that decision's words change
+/// (its recap summed up again), it no longer applies, and the doubt can be raised again.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Fix {
+    pub time: u64,
+    /// "retire", "rewrite" or "add".
+    pub kind: String,
+    /// The decision (retire, rewrite), or the one added ("m.<message>.<time>").
+    pub id: String,
+    /// Its version when fixed (retire, rewrite).
+    #[serde(default)]
+    pub v: String,
+    /// Rewrite, add: the words. Add: its chapter.
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub chapter: String,
+    /// The message that settles it: changed it (retire), says it (add, rewrite).
+    pub at: u64,
+    /// Words of that message, as it has them: what was checked to be there.
+    pub quote: String,
+    /// What was found, in a sentence; the doubted message.
+    #[serde(default)]
+    pub why: String,
+    #[serde(default)]
+    pub doubt: String,
+}
+
+fn fixes_path(project: &str, chat: &str) -> PathBuf {
+    recaps::dir(project).join("decisions").join(format!("{chat}.fixes.jsonl"))
+}
+
+/// Keep a correction: appended, so one made while the Wiki is sorted out is never written over.
+pub fn log_fix(project: &str, chat: &str, fix: &Fix) -> Result<(), String> {
+    let p = fixes_path(project, chat);
+    std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+    let line = serde_json::to_string(fix).map_err(|e| e.to_string())? + "\n";
+    use std::io::Write;
+    std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(line.as_bytes())).map_err(|e| e.to_string())
+}
+
+pub fn fixes(project: &str, chat: &str) -> Vec<Fix> {
+    std::fs::read_to_string(fixes_path(project, chat)).map(|s| s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default()
+}
+
+/// The corrections laid over the decisions, in the order they were made: each only on the
+/// version it was made on (a rewrite makes a new one, which later fixes are on).
+pub fn apply_fixes(items: &mut Vec<Item>, fixes: &[Fix]) {
+    for f in fixes {
+        match f.kind.as_str() {
+            "retire" | "rewrite" => {
+                let by = items.iter().filter(|i| i.at == f.at).map(|i| i.id.clone()).collect::<Vec<_>>();
+                let Some(i) = items.iter_mut().find(|i| i.id == f.id && i.version() == f.v) else { continue };
+                if f.kind == "retire" {
+                    i.status = Status::Replaced;
+                    // Replaced by the decision made at that message, if there is just one.
+                    i.by = (by.len() == 1).then(|| by[0].clone());
+                    i.why = format!("#{}: {}", f.at, f.why);
+                    i.judged = Judged::Check;
+                } else {
+                    i.rewritten = Some(f.text.clone());
+                }
+            }
+            "add" if !items.iter().any(|i| i.id == f.id) => items.push(Item {
+                id: f.id.clone(),
+                at: f.at,
+                recap: 0,
+                text: f.text.clone(),
+                status: Status::InForce,
+                by: None,
+                why: String::new(),
+                judged: Judged::Check,
+                chapter: f.chapter.clone(),
+                important: false,
+                rewritten: None,
+            }),
+            _ => {}
+        }
+    }
+    items.sort_by_key(|i| i.at);
+}
+
 /// What happened to a decision, one line of `decisions/<chat>.events.jsonl`: found by `wiki_read`,
 /// its message opened with `chat_read`, or a doubt the human raised settled about it. (Being
 /// handed to an agent isn't counted: that it was there doesn't say it was any use. Being used is
@@ -398,6 +482,9 @@ pub struct Counts {
     pub last: u64,
 }
 
+/// Looking a decision up again within this long counts once (ms).
+const LOOK_AGAIN: u64 = 10 * 60_000;
+
 /// Each decision's counts: from its events, and from the agents' messages citing it (`cited`:
 /// (message number cited, when)).
 pub fn counts(items: &[Item], evs: &[Event], cited: &[(u64, u64)]) -> std::collections::HashMap<String, Counts> {
@@ -405,7 +492,15 @@ pub fn counts(items: &[Item], evs: &[Event], cited: &[(u64, u64)]) -> std::colle
     for i in items {
         let c = out.entry(i.id.clone()).or_default();
         let v = i.version();
+        // Looking the same one up again within a while is the same look.
+        let mut seen: Vec<(&str, &str, u64)> = Vec::new();
         for e in evs.iter().filter(|e| e.id == i.id) {
+            if matches!(e.kind.as_str(), "found" | "opened") {
+                if seen.iter().any(|(k, b, t)| *k == e.kind && *b == e.by && e.time.saturating_sub(*t) < LOOK_AGAIN) {
+                    continue;
+                }
+                seen.push((&e.kind, &e.by, e.time));
+            }
             match e.kind.as_str() {
                 "found" => c.found += 1,
                 "opened" => c.opened += 1,
@@ -424,7 +519,9 @@ pub fn counts(items: &[Item], evs: &[Event], cited: &[(u64, u64)]) -> std::colle
                 c.last = c.last.max(e.time);
             }
         }
-        for (_, t) in cited.iter().filter(|(at, _)| *at == i.at) {
+        // Cited by its message's number: its use, unless that message holds others too (which one is not known).
+        let alone = items.iter().filter(|x| x.at == i.at).count() == 1;
+        for (_, t) in cited.iter().filter(|(at, _)| alone && *at == i.at) {
             c.used += 1;
             c.last = c.last.max(*t);
         }
@@ -548,5 +645,26 @@ mod tests {
         let day = 86_400_000;
         let used_long_ago = Counts { used: 2, last: 1, ..Default::default() };
         assert!(rank(&imp, &Counts::default(), 200 * day) > rank(&plain, &used_long_ago, 200 * day));
+    }
+
+    #[test]
+    fn corrections_hold_for_the_words_they_were_made_on() {
+        let marks = vec![m("1.1", 3, "a"), m("2.1", 12, "b"), m("2.2", 12, "c")];
+        let page = apply(None, &marks, 20, &ids(&marks), &ans(vec![]), "all", 1);
+        let fix = |kind: &str, id: &str, v: &str, text: &str, at: u64| Fix { time: 1, kind: kind.into(), id: id.into(), v: v.into(), text: text.into(), chapter: String::new(), at, quote: "q".into(), why: "w".into(), doubt: "d".into() };
+        let v1 = page.items[0].version();
+        let fixes = vec![fix("rewrite", "1.1", &v1, "a, clearer", 3), fix("retire", "1.1", &version_of("a, clearer"), "", 15), fix("add", "m.18.1", "", "new rule", 18)];
+        let mut items = page.items.clone();
+        apply_fixes(&mut items, &fixes);
+        assert_eq!(items[0].words(), "a, clearer");
+        assert_eq!((items[0].status, items[0].judged), (Status::Replaced, Judged::Check), "the retire was on the rewritten words");
+        assert_eq!(items.last().map(|i| (i.id.as_str(), i.at)), Some(("m.18.1", 18)));
+        // Its recap summed up again with other words: the corrections no longer apply.
+        let mut redone = apply(None, &[m("1.1", 3, "a!"), m("2.1", 12, "b"), m("2.2", 12, "c")], 20, &["1.1".into(), "2.1".into(), "2.2".into()], &ans(vec![]), "all", 2).items;
+        apply_fixes(&mut redone, &fixes[..2]);
+        assert_eq!((redone[0].words(), redone[0].status), ("a!", Status::InForce));
+        // Two at one message: citing #12 isn't counted to either.
+        let c = counts(&page.items, &[], &[(12, 5), (3, 6)]);
+        assert_eq!((c["2.1"].used, c["2.2"].used, c["1.1"].used), (0, 0, 1));
     }
 }

@@ -43,7 +43,13 @@ alone with around=N, radius=0. Use it when a turn says earlier messages were omi
 
 impl Hub {
     /// The `chat_read` MCP tool.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn chat_tool(&self, panel: &str, args: &Value) -> Result<String, String> {
+        self.chat_read_seen(panel, args).map(|(text, _)| text)
+    }
+
+    /// `chat_read`, and the numbers of the messages it gave back whole or in part.
+    pub fn chat_read_seen(&self, panel: &str, args: &Value) -> Result<(String, Vec<u64>), String> {
         let (live, names, put_away) = self.with_ws(panel, |ws| (ws.messages.clone(), ws.names(), ws.recaps.last().map(|r| r.to)));
         let num = |k: &str| args[k].as_u64();
         // Messages put away in recaps read as before, from their files, when the call may reach
@@ -98,8 +104,9 @@ impl Hub {
         };
         shown.truncate(MAX_MSGS);
         if shown.is_empty() {
-            return Ok("No messages match.".into());
+            return Ok(("No messages match.".into(), Vec::new()));
         }
+        let mut seen = Vec::new();
         let whole = shown.len() == 1;
         let mut out = String::new();
         let mut used = 0;
@@ -109,7 +116,7 @@ impl Hub {
             if used + n > MAX_TOTAL {
                 if i > 0 {
                     out.push_str(&format!("(stopped at #{}: too much for one call; continue with from={})\n", m.seq, m.seq));
-                    return Ok(out);
+                    return Ok((out, seen));
                 }
                 // One message bigger than a call: as much of it as fits, never nothing.
                 let kept: String = line.chars().take(MAX_TOTAL).collect();
@@ -118,13 +125,14 @@ impl Hub {
                 continue;
             }
             used += n;
+            seen.push(m.seq);
             out.push_str(&line);
             out.push('\n');
         }
         if let Some(more) = more {
             out.push_str(&more);
         }
-        Ok(out.trim_end().to_string())
+        Ok((out.trim_end().to_string(), seen))
     }
 }
 

@@ -1617,7 +1617,7 @@ impl Hub {
     /// A human message. It is shown right away and goes out at once, unless the human is typing
     /// the next (then once they stop, see `typing`), when the agents it is for are free.
     #[allow(clippy::too_many_arguments)]
-    pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, sel: Vec<crate::workspace::CodeSel>) -> Result<(), String> {
+    pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, sel: Vec<crate::workspace::CodeSel>, doubts: &[u64]) -> Result<(), String> {
         let text = text.trim().to_string();
         // Only files in the project, or picked from the computer (granted).
         let files: Vec<String> = files.into_iter().filter(|f| self.usable_file(panel, &cwd, f).is_some()).collect();
@@ -1696,7 +1696,13 @@ impl Hub {
             })
         });
         let m = self.push_msg(panel, m);
-        self.queue_round(panel, if all { None } else { Some(targeted) }, cwd, Some((m.id, m.seq)));
+        let marked = match &m.body {
+            Body::Text { text } => self.doubts_in(panel, &m.id, text, doubts),
+            _ => false,
+        };
+        if !marked {
+            self.queue_round(panel, if all { None } else { Some(targeted) }, cwd, Some((m.id, m.seq)));
+        }
         Ok(())
     }
 
@@ -3452,6 +3458,30 @@ mod quote_tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_doubt_quote_only_marks_the_message_for_the_next_wiki_sort() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let project = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"a","alias":"claude","kind":"claude"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        let original = hub.push_msg(&panel, msg("a", Body::Text { text: "The current rule.".into() }, false));
+        let text = format!("> ↩#{} @claude\n> current rule\n\nIs this still current?", original.seq);
+        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], &[original.seq]).await.unwrap();
+
+        let pending = hub.pending_doubts(&panel);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].seq, original.seq);
+        assert_eq!(pending[0].quote, "current rule");
+        assert_eq!(pending[0].note, "Is this still current?");
+        hub.with_ws(&panel, |ws| {
+            assert_eq!(pending[0].ask.as_deref(), ws.messages.last().map(|m| m.id.as_str()));
+            assert!(ws.threads.is_empty());
+        });
+        assert!(hub.rt(&panel, |rt| rt.queue.is_empty()));
+        assert_eq!(hub.decisions_view(&project, &panel)["week"]["doubts"], 1);
+    }
+
+    #[tokio::test]
     async fn quotes_are_recorded_and_choose_who_hears_it() {
         let hub = Hub::new();
         let panel = crate::model::new_id();
@@ -3462,13 +3492,13 @@ mod quote_tests {
         let one = hub.push_msg(&panel, msg("a", Body::Text { text: "壓縮聊天的做法".into() }, false));
         let two = hub.push_msg(&panel, msg("b", Body::Text { text: "輸入框可以排版".into() }, false));
         let text = format!("> ↩#{} @claude\n> 壓縮\n\n先手動。\n\n> ↩#{} @codex\n> 排版\n\n用純文字。", one.seq, two.seq);
-        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![]).await.unwrap();
+        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], &[]).await.unwrap();
         let sent = hub.with_ws(&panel, |ws| ws.messages.last().cloned().unwrap());
         assert_eq!(sent.replies.iter().map(|r| (r.msg.as_str(), r.quote.as_str())).collect::<Vec<_>>(), vec![(one.id.as_str(), "壓縮"), (two.id.as_str(), "排版")]);
         assert_eq!(sent.to, vec!["a", "b"], "the authors of the quotes, not @opus");
         assert!(sent.reply_to.is_none());
         let text = format!("> ↩#{} @claude\n> 壓縮\n\n@opus 你覺得呢", one.seq);
-        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![]).await.unwrap();
+        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], &[]).await.unwrap();
         assert_eq!(hub.with_ws(&panel, |ws| ws.messages.last().unwrap().to.clone()), vec!["c"], "an @ outside the quotes decides");
     }
 }

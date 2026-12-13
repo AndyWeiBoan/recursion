@@ -424,7 +424,7 @@ impl App {
             other => return Err(format!("Unknown document action: {other}")),
         };
         let via = crate::workspace::DocVia { doc: d.id.clone(), title: d.title.clone(), data: data.to_string() };
-        self.hub.send(&d.chat, text, cwd, Some(via), None, None, vec![], vec![], vec![], None, vec![]).await
+        self.hub.send(&d.chat, text, cwd, Some(via), None, None, vec![], vec![], vec![], None, vec![], &[]).await
     }
 }
 
@@ -498,18 +498,10 @@ impl App {
         if args["recaps"].as_bool() == Some(true) {
             return Ok(self.hub.recap_summaries(&at).unwrap_or_else(|| "This chat has no recaps.".into()));
         }
-        let out = self.hub.chat_tool(&at, args)?;
-        // A few messages looked up in its own chat: the Wiki's decisions made at them were opened.
+        let (out, seen) = self.hub.chat_read_seen(&at, args)?;
+        // A few messages looked up in its own chat, as they came back: the Wiki's decisions made at them were opened.
         if other.is_none() {
-            let n = |k: &str| args[k].as_u64();
-            let range = match (n("around"), n("from")) {
-                (Some(a), _) => Some((a.saturating_sub(n("radius").unwrap_or(10)), a + n("radius").unwrap_or(10))),
-                (None, Some(f)) => n("to").map(|t| (f, t)),
-                _ => None,
-            };
-            if let Some((from, to)) = range {
-                self.hub.decisions_opened(panel, member, from, to);
-            }
+            self.hub.decisions_opened(panel, member, &seen);
         }
         Ok(out)
     }

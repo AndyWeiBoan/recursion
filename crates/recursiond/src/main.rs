@@ -300,7 +300,7 @@ enum In {
     RecapRestore { panel: String, id: u64 },
     RecapCancel { panel: String },
     /// The human doubts an agent's message (agents/doubt.rs): checked in the background.
-    DoubtMark { panel: String, msg: String, #[serde(default)] note: String },
+    DoubtMark { panel: String, msg: String, #[serde(default)] quote: String, #[serde(default)] note: String },
     DoubtClear { panel: String, msg: String },
     /// A chat's decisions in force (decisions.rs), with their states.
     Decisions { project: String, chat: String },
@@ -352,7 +352,7 @@ enum In {
     WsRemoveAllAgents { panel: String },
     WsRenameAgent { panel: String, member: String, alias: String },
     WsAgentSettings { panel: String, member: String, alias: String, model: Option<String>, effort: Option<String>, #[serde(default)] prompt: String, mode: workspace::PermMode, #[serde(default)] guides: workspace::Overrides, #[serde(default)] mcp: workspace::Overrides, #[serde(default)] skills: workspace::Overrides, #[serde(default)] rule_picks: workspace::Overrides },
-    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] sel: Option<workspace::CodeSel>, #[serde(default)] sels: Vec<workspace::CodeSel> },
+    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] sel: Option<workspace::CodeSel>, #[serde(default)] sels: Vec<workspace::CodeSel>, #[serde(default)] doubts: Vec<u64> },
     /// Start the chat again from the human's message `msg`: it and everything after are deleted,
     /// the agents' conversations go back to before it, and `text` is sent in its place.
     WsRewind { panel: String, msg: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef> },
@@ -1165,7 +1165,7 @@ impl App {
                     }
                 }
                 if res.is_ok() {
-                    res = self.hub.send(&panel, text, cwd, None, None, None, files, vec![], vec![], None, vec![]).await;
+                    res = self.hub.send(&panel, text, cwd, None, None, None, files, vec![], vec![], None, vec![], &[]).await;
                 }
                 if let Err(err) = res {
                     // Nothing half made: the chat goes, and its files with it.
@@ -1859,8 +1859,8 @@ impl App {
                 self.hub.recap_cancel(&panel);
                 changed = false;
             }
-            DoubtMark { panel, msg, note } => {
-                self.hub.doubt_mark(&panel, &msg, &note)?;
+            DoubtMark { panel, msg, quote, note } => {
+                self.hub.doubt_mark(&panel, &msg, &quote, &note, None)?;
                 changed = false;
             }
             DoubtClear { panel, msg } => {
@@ -2083,7 +2083,7 @@ impl App {
                 }
                 self.keep_removed(&panel, gone);
             }
-            WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill, sel, sels } => {
+            WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill, sel, sels, doubts } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 // Knowledge put in a message is referenced by the chat from then on: its agents may read what they were pointed at.
                 let know: Vec<knowledge::Ref> = refs.iter().filter(|r| r.kind == workspace::RefKind::Knowledge).map(|r| knowledge::Ref { id: r.id.clone(), v: knowledge::items().iter().find(|x| x.id == r.id).map(|x| x.version).unwrap_or(0) }).collect();
@@ -2105,7 +2105,7 @@ impl App {
                     knowledge::set_refs(&panel, fresh, &[])?;
                     self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
                 }
-                self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks, skill, sel.into_iter().chain(sels).collect()).await?;
+                self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks, skill, sel.into_iter().chain(sels).collect(), &doubts).await?;
                 changed = false;
             }
             WsRewind { panel, msg, text, reply_to, files, refs } => {

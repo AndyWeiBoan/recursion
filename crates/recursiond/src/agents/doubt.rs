@@ -1,15 +1,18 @@
-//! A doubt the human raises about an agent's message: "this may not be right" — not that the
-//! agent is wrong (the human may be the one who forgot). Checked in the background against the
-//! chat's Wiki (decisions.rs) and the messages: the finding goes in a side thread on the message,
-//! counts for the decisions it was about, and, when the messages plainly settle it, sets the Wiki
-//! right (a decision out of date retired, one unclear rewritten, one missing added). The human
-//! only marks; nothing is put to them.
+//! A doubt the human raises about part of an agent's message: they quote it in the box, as they
+//! would to answer it, and say what bothers them. Only a doubt, not that the agent is wrong (the
+//! human may be the one who forgot). Checked when the chat's Wiki is next sorted
+//! (decisions.rs) and the messages: the finding goes on the question that raised it and counts
+//! for the decisions it was about. When the messages plainly settle it, the Wiki is set right (a
+//! decision out of date retired, one that misled rewritten, one missing added): only with a
+//! message given as evidence, whose words are checked to be in it, and kept as a correction laid
+//! over the Wiki (decisions::Fix), which sorting the Wiki out again doesn't touch. The human only
+//! marks; nothing is put to them.
 
 use super::Hub;
-use crate::decisions::{self, Event, Item, Judged, Status};
-use crate::workspace::{now_ms, Body, Doubt, Thread, ThreadMsg, ThreadStatus};
+use crate::decisions::{self, Event, Fix, Item, Status};
+use crate::workspace::{now_ms, Body, Doubt, Message};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 /// At most this many decisions are weighed for one doubt.
 const CANDIDATES: usize = 16;
@@ -18,119 +21,158 @@ const SAID: usize = 600;
 const DOUBTED: usize = 4000;
 /// Messages after the doubted one read with it (what was said next may settle it).
 const AFTER: usize = 6;
+/// Evidence quoted from a message must be at least this long to count (a word or two is in anything).
+const QUOTE_MIN: usize = 6;
 
-/// What checking a doubt can find.
-const VERDICTS: &[&str] = &["supported", "misused", "missed", "outdated", "unclear", "missing", "unverified"];
+/// What checking a doubt can find, and the change to the Wiki each may make.
+const VERDICTS: &[(&str, &str)] = &[("supported", "none"), ("misused", "none"), ("missed", "none"), ("outdated", "retire"), ("unclear", "rewrite"), ("missing", "add"), ("unverified", "none")];
 
 impl Hub {
-    /// The human doubts message `msg`: noted, and checked in the background.
-    pub fn doubt_mark(self: &Arc<Self>, panel: &str, msg: &str, note: &str) -> Result<(), String> {
-        let ok = self.with_ws(panel, |ws| ws.messages.iter().any(|m| m.id == msg && m.from != "you" && matches!(m.body, Body::Text { .. })));
-        if !ok {
-            return Err("Only an agent's message can be doubted".into());
-        }
-        let busy = self.with_ws(panel, |ws| ws.doubts.iter().any(|d| d.msg == msg && d.state == "checking"));
-        if busy {
-            return Ok(());
-        }
+    /// Mark the doubt for the next Wiki sort.
+    pub fn doubt_mark(&self, panel: &str, msg: &str, quote: &str, note: &str, ask: Option<String>) -> Result<(), String> {
         self.with_ws(panel, |ws| {
-            ws.doubts.retain(|d| d.msg != msg);
-            ws.doubts.push(Doubt { msg: msg.into(), note: note.trim().into(), time: now_ms(), state: "checking".into(), verdict: None, thread: None, error: None });
-        });
+            let seq = ws.messages.iter().find(|m| m.id == msg && m.from != "you" && m.from != "system" && !m.streaming && matches!(m.body, Body::Text { .. }))
+                .map(|m| m.seq).ok_or("Only a finished agent message can be doubted")?;
+            if ws.doubts.iter().any(|d| d.msg == msg && d.ask == ask && matches!(d.state.as_str(), "pending" | "checking")) {
+                return Ok(());
+            }
+            ws.doubts.retain(|d| d.msg != msg || d.ask != ask);
+            ws.doubts.push(Doubt { msg: msg.into(), seq, quote: quote.trim().into(), note: note.trim().into(), ask, time: now_ms(), state: "pending".into(), verdict: None, report: None, thread: None, error: None });
+            Ok::<(), String>(())
+        })?;
         self.mark_dirty(panel);
         self.emit(self.snapshot(panel));
-        let (hub, p, m, n) = (self.clone(), panel.to_string(), msg.to_string(), note.trim().to_string());
-        tokio::spawn(async move {
-            let r = hub.doubt_check(&p, &m, &n).await;
-            hub.with_ws(&p, |ws| {
-                if let Some(d) = ws.doubts.iter_mut().find(|d| d.msg == m) {
-                    match &r {
-                        Ok((verdict, thread)) => {
+        if let Some(project) = self.with_ws(panel, |ws| ws.recaps.iter().find(|r| !r.deleted).map(|r| r.project.clone())) {
+            self.emit(json!({ "t": "decisions_doubts_changed", "project": project, "chat": panel }));
+        }
+        Ok(())
+    }
+
+    /// Store the quoted doubts on the message that raised them. Returns whether it raised one.
+    pub(super) fn doubts_in(&self, panel: &str, ask: &str, text: &str, doubts: &[u64]) -> bool {
+        if doubts.is_empty() {
+            return false;
+        }
+        let note = crate::workspace::without_quotes(text).trim().to_string();
+        let quoted: Vec<(String, String)> = self.with_ws(panel, |ws| {
+            crate::workspace::quote_blocks(text)
+                .into_iter()
+                .filter(|(seq, _)| doubts.contains(seq))
+                .filter_map(|(seq, quote)| ws.messages.iter().find(|m| m.seq == seq).map(|m| (m.id.clone(), quote)))
+                .collect()
+        });
+        let mut marked = false;
+        for (msg, quote) in quoted {
+            match self.doubt_mark(panel, &msg, &quote, &note, Some(ask.to_string())) {
+                Ok(()) => marked = true,
+                Err(e) => tracing::warn!(panel, error = e, "marking a doubt"),
+            }
+        }
+        marked
+    }
+
+    /// The pending labels at the start of this Wiki sort. New ones wait for the next sort.
+    pub(super) fn pending_doubts(&self, panel: &str) -> Vec<Doubt> {
+        self.with_ws(panel, |ws| ws.doubts.iter().filter(|d| matches!(d.state.as_str(), "pending" | "failed")).cloned().collect())
+    }
+
+    pub(super) async fn check_wiki_doubts(&self, project: &str, panel: &str, pending: Vec<Doubt>) {
+        for doubt in pending {
+            let same = |d: &Doubt| d.msg == doubt.msg && d.ask == doubt.ask && d.time == doubt.time;
+            if !self.with_ws(panel, |ws| {
+                let Some(d) = ws.doubts.iter_mut().find(|d| same(d) && matches!(d.state.as_str(), "pending" | "failed")) else {
+                    return false;
+                };
+                d.state = "checking".into();
+                d.error = None;
+                true
+            }) {
+                continue;
+            }
+            self.mark_dirty(panel);
+            self.emit(self.snapshot(panel));
+            let result = self.doubt_check(project, panel, &doubt).await;
+            self.with_ws(panel, |ws| {
+                if let Some(d) = ws.doubts.iter_mut().find(|d| same(d)) {
+                    match result {
+                        Ok((verdict, report)) => {
                             d.state = "done".into();
-                            d.verdict = Some(verdict.clone());
-                            d.thread = thread.clone();
+                            d.verdict = Some(verdict);
+                            d.report = Some(report);
                         }
                         Err(e) => {
+                            tracing::warn!(panel, error = e, "checking a doubt while sorting the Wiki");
                             d.state = "failed".into();
-                            d.error = Some(e.clone());
+                            d.error = Some(e);
                         }
                     }
                 }
             });
-            if let Err(e) = &r {
-                tracing::warn!(panel = p, error = e, "checking a doubt");
-            }
-            hub.mark_dirty(&p);
-            hub.emit(hub.snapshot(&p));
-        });
-        Ok(())
+            self.mark_dirty(panel);
+            self.emit(self.snapshot(panel));
+        }
     }
 
-    /// Take a doubt back.
+    /// Take a doubt back (not one being checked).
     pub fn doubt_clear(&self, panel: &str, msg: &str) {
-        self.with_ws(panel, |ws| ws.doubts.retain(|d| d.msg != msg || d.state == "checking"));
+        self.with_ws(panel, |ws| ws.doubts.retain(|d| d.msg != msg || d.ask.is_some() || d.state == "checking"));
         self.mark_dirty(panel);
         self.emit(self.snapshot(panel));
     }
 
-    /// Check a doubt: (what it found, the thread it is told in).
-    async fn doubt_check(&self, panel: &str, msg: &str, note: &str) -> Result<(String, Option<String>), String> {
-        let project = self.with_ws(panel, |ws| ws.recaps.iter().find(|r| !r.deleted).map(|r| r.project.clone()));
+    /// A message of the chat by its number, still in it or put away in a recap.
+    fn message_at(&self, panel: &str, seq: u64) -> Option<Message> {
+        self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.seq == seq).cloned()).or_else(|| self.recap_messages(panel, Some((seq, seq))).into_iter().find(|m| m.seq == seq))
+    }
+
+    /// Check a doubt and return its verdict and inline report.
+    async fn doubt_check(&self, project: &str, panel: &str, doubt: &Doubt) -> Result<(String, String), String> {
+        let msg = &doubt.msg;
+        let quote = &doubt.quote;
+        let note = &doubt.note;
+        let ask = doubt.ask.as_deref();
         let names = self.with_ws(panel, |ws| ws.names());
         let who = |from: &str| if from == "you" { "human".to_string() } else { format!("@{}", names.get(from).cloned().unwrap_or_default()) };
-        // The doubted message, what the human asked before it, and what was said after.
-        let (doubted, before, after) = self.with_ws(panel, |ws| {
-            let i = ws.messages.iter().position(|m| m.id == msg)?;
-            let m = ws.messages[i].clone();
-            let before = ws.messages[..i].iter().rev().find(|x| x.from == "you" && matches!(x.body, Body::Text { .. })).cloned();
-            let after: Vec<_> = ws.messages[i + 1..].iter().filter(|x| matches!(x.body, Body::Text { .. })).take(AFTER).cloned().collect();
-            Some((m, before, after))
-        })
-        .ok_or("the message is gone")?;
-        let text = |m: &crate::workspace::Message, n: usize| match &m.body {
+        // The source may have moved to a recap before this Wiki sort.
+        let range = (doubt.seq != 0).then(|| (doubt.seq.saturating_sub(100), doubt.seq.saturating_add(100)));
+        let mut messages = self.recap_messages(panel, range);
+        self.with_ws(panel, |ws| messages.extend(ws.messages.iter().filter(|m| range.is_none_or(|(from, to)| (from..=to).contains(&m.seq))).cloned()));
+        messages.sort_by_key(|m| m.seq);
+        messages.dedup_by_key(|m| m.seq);
+        let i = messages.iter().position(|m| &m.id == msg).ok_or("the message is gone")?;
+        let doubted = &messages[i];
+        let before = messages[..i].iter().rev().find(|m| m.from == "you" && matches!(m.body, Body::Text { .. }));
+        let after: Vec<_> = messages[i + 1..].iter().filter(|m| matches!(m.body, Body::Text { .. })).take(AFTER).collect();
+        let text = |m: &Message, n: usize| match &m.body {
             Body::Text { text } => text.chars().take(n).collect::<String>(),
             _ => String::new(),
         };
+        let (marks, _) = decisions::marks(project, panel);
+        let all = super::decide::current_items(project, panel, &marks, decisions::load(project, panel).as_ref());
         // The decisions it may be about: those the message cites, those its author looked up in
         // that turn, and those whose words it shares most.
-        let (all, cands) = match &project {
-            Some(project) => {
-                let (marks, _) = decisions::marks(project, panel);
-                let page = decisions::load(project, panel);
-                let all = super::decide::current_items(&marks, page.as_ref());
-                let since = before.as_ref().map(|b| b.ts).unwrap_or(0);
-                let looked: Vec<String> = decisions::events(project, panel).into_iter().filter(|e| e.by == doubted.from && e.time >= since && e.time <= doubted.ts + 60_000).map(|e| e.id).collect();
-                let cited = super::decide::numbers_in(&text(&doubted, DOUBTED));
-                let words = grams(&format!("{} {note}", text(&doubted, DOUBTED)));
-                let mut scored: Vec<(usize, &Item)> = all
-                    .iter()
-                    .map(|i| {
-                        let shared = grams(i.words()).iter().filter(|g| words.contains(*g)).count();
-                        let pinned = if cited.contains(&i.at) || looked.contains(&i.id) { 1000 } else { 0 };
-                        (pinned + shared, i)
-                    })
-                    .filter(|(s, _)| *s > 1)
-                    .collect();
-                scored.sort_by(|a, b| b.0.cmp(&a.0));
-                let cands: Vec<Item> = scored.into_iter().take(CANDIDATES).map(|(_, i)| i.clone()).collect();
-                (all, cands)
-            }
-            None => (Vec::new(), Vec::new()),
+        let cands: Vec<Item> = {
+            let since = before.as_ref().map(|b| b.ts).unwrap_or(0);
+            let looked: Vec<String> = decisions::events(project, panel).into_iter().filter(|e| e.by == doubted.from && e.time >= since && e.time <= doubted.ts + 60_000).map(|e| e.id).collect();
+            let cited = super::decide::numbers_in(&text(&doubted, DOUBTED));
+            let words = grams(&format!("{quote} {note} {}", text(&doubted, DOUBTED)));
+            let mut scored: Vec<(usize, &Item)> = all
+                .iter()
+                .map(|i| {
+                    let shared = grams(i.words()).iter().filter(|g| words.contains(*g)).count();
+                    let pinned = if cited.contains(&i.at) || looked.contains(&i.id) { 1000 } else { 0 };
+                    (pinned + shared, i)
+                })
+                .filter(|(s, _)| *s > 1)
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0));
+            scored.into_iter().take(CANDIDATES).map(|(_, i)| i.clone()).collect()
         };
-        // The message each was made at, from its recap.
-        let mut said = std::collections::HashMap::new();
-        if let Some(project) = &project {
-            for r in cands.iter().map(|i| i.recap).filter(|r| *r > 0).collect::<std::collections::HashSet<_>>() {
-                if let Ok(ms) = crate::recaps::messages(project, r) {
-                    for m in ms.iter().filter(|m| cands.iter().any(|i| i.at == m.seq)) {
-                        said.insert(m.seq, format!("{}: {}", who(&m.from), text(m, SAID).replace('\n', " ")));
-                    }
-                }
-            }
-        }
+        // The message each was made at.
+        let said: std::collections::HashMap<u64, String> = cands.iter().filter_map(|i| self.message_at(panel, i.at).map(|m| (i.at, format!("{}: {}", who(&m.from), text(&m, SAID).replace('\n', " "))))).collect();
         let label = |i: &Item| {
-            let same = all.iter().filter(|x| x.at == i.at).count();
-            if same > 1 { format!("#{}{}", i.at, (b'a' + all.iter().filter(|x| x.at == i.at).position(|x| x.id == i.id).unwrap_or(0) as u8) as char) } else { format!("#{}", i.at) }
+            let same: Vec<&Item> = all.iter().filter(|x| x.at == i.at).collect();
+            if same.len() > 1 { format!("#{}{}", i.at, (b'a' + same.iter().position(|x| x.id == i.id).unwrap_or(0) as u8) as char) } else { format!("#{}", i.at) }
         };
         let list: Vec<String> = cands
             .iter()
@@ -144,12 +186,13 @@ impl Hub {
             })
             .collect();
         let prompt = format!(
-            "The human of a chat marked an agent's message as doubtful: they think it may not be right. That is only a doubt: \
-the agent may be wrong, or the human may have forgotten or remember it differently. Settle it from the messages alone.
+            "The human of a chat doubts part of an agent's message: they think it may not be right. It is only a doubt: the agent \
+may be wrong, or the human may have forgotten or remember it differently. Settle it from the messages alone.
 
-The human's words with the mark: {note_line}
+The part doubted: {quote_line}
+What the human asked about it: {note_line}
 
-What the human asked before it (#{bseq}): {btext}
+What the human asked before the message (#{bseq}): {btext}
 
 The doubted message (#{dseq}, {dwho}):
 {dtext}
@@ -161,21 +204,26 @@ The chat's decisions it may be about (label: the decision, and the start of the 
 {list}
 
 Answer with only a JSON object, nothing around it:
-{{\"verdict\": \"…\", \"ids\": [\"#N\"], \"fix\": {{\"kind\": \"none\", \"id\": \"#N\", \"by\": M, \"text\": \"…\", \"at\": M}}, \"reply\": \"…\"}}
+{{\"verdict\": \"…\", \"ids\": [\"#N\"], \"fix\": {{\"id\": \"#N\", \"text\": \"…\", \"at\": M, \"quote\": \"…\", \"why\": \"…\"}}, \"reply\": \"…\"}}
 
 verdict, one of:
 - supported: the message agrees with the decisions as they stand (the human may have forgotten one). ids: those it agrees with.
 - misused: a decision applies, and the message went against it or used it where it doesn't hold.
 - missed: a decision applies that the message didn't follow, as if it wasn't looked up.
-- outdated: the message followed a decision a later message changed. fix: retire it, by: the number of the message that changed it.
-- unclear: a decision's words led the message astray. fix: rewrite, text: the same decision said so it can't be misread (its scope too).
-- missing: the messages settled a rule no decision holds, and the message went against it. fix: add, text: the rule, at: the human's message that settled it.
-- unverified: the messages don't settle it. No fix.
+- outdated: the message followed a decision that a later message of the human changed. fix: id: that decision; at: the number of \
+the human's message that changed it; quote: its words that say so, copied exactly.
+- unclear: a decision's words led the message astray. fix: id: that decision; text: the same decision said so it can't be misread \
+(its scope too); at: the message that shows what was meant (the decision's own, or a later one of the human); quote: its words, copied exactly.
+- missing: the human settled a rule in a message that no decision holds, and the message went against it. fix: text: the rule; at: \
+that message of the human; quote: its words that settle it, copied exactly; id: the decision nearest to it in subject, if any.
+- unverified: the messages don't settle it.
 Rules:
-- Change the decisions (a fix other than none) only when the messages plainly settle it; when in doubt, unverified.
+- fix only with outdated, unclear or missing, and only when the message you give plainly settles it; it is checked that the quote is \
+in that message word for word. Otherwise answer unverified, or leave fix out. why: what changed, in a sentence.
 - ids: the labels of the decisions the finding is about.
-- reply: two to four sentences to the human, in their language: what the decisions and messages say, with #numbers, and what was done.",
-            note_line = if note.is_empty() { "(none)".to_string() } else { note.to_string() },
+- reply: two to four sentences to the human, in their language: what the decisions and messages say, with #numbers.",
+            quote_line = if quote.is_empty() { "(the whole message)".to_string() } else { quote.to_string() },
+            note_line = if note.is_empty() { "(nothing said)".to_string() } else { note.to_string() },
             bseq = before.as_ref().map(|b| b.seq).unwrap_or(0),
             btext = before.as_ref().map(|b| text(b, 1500)).unwrap_or_default(),
             dseq = doubted.seq,
@@ -194,98 +242,99 @@ Rules:
         };
         let w = self.decisions_writer(panel).await?;
         let run = Mutex::new(super::decide::Run::default());
-        let last_seq = self.with_ws(panel, |ws| ws.next_seq);
-        let answer = self
+        // The answer, its fix checked against the messages.
+        let (verdict, ids, fix, reply) = self
             .decisions_turn(&w, &prompt, &run, 400, &|_| {}, |v| {
                 let verdict = v["verdict"].as_str().unwrap_or("");
-                if !VERDICTS.contains(&verdict) {
-                    return Err(format!("verdict \"{verdict}\" is not one of {}", VERDICTS.join(", ")));
-                }
-                let fix = &v["fix"];
-                let kind = fix["kind"].as_str().unwrap_or("none");
-                match kind {
-                    "none" => {}
-                    "retire" | "rewrite" if label_id(&fix["id"]).is_none() => return Err(format!("fix {kind}: id must be one of the decisions listed")),
-                    "retire" if fix["by"].as_u64().is_none_or(|b| b == 0 || b > last_seq) => return Err("fix retire: by must be the number of the message that changed it".into()),
-                    "rewrite" if fix["text"].as_str().is_none_or(|t| t.trim().is_empty()) => return Err("fix rewrite: give the text".into()),
-                    "add" if fix["text"].as_str().is_none_or(|t| t.trim().is_empty()) || fix["at"].as_u64().is_none_or(|a| a > last_seq) => return Err("fix add: give the text, and at: the human's message that settled it".into()),
-                    "retire" | "rewrite" | "add" => {}
-                    k => return Err(format!("fix kind \"{k}\" is not none, retire, rewrite or add")),
-                }
-                Ok(v.clone())
+                let Some((_, allowed)) = VERDICTS.iter().find(|(k, _)| *k == verdict) else {
+                    return Err(format!("verdict \"{verdict}\" is not one of {}", VERDICTS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")));
+                };
+                let ids: Vec<String> = v["ids"].as_array().map(|a| a.iter().filter_map(&label_id).collect()).unwrap_or_default();
+                let reply = v["reply"].as_str().unwrap_or("").trim().to_string();
+                let fix = match (*allowed, v["fix"].is_object()) {
+                    ("none", _) | (_, false) => None,
+                    (kind, true) => Some(self.doubt_fix_checked(panel, kind, &v["fix"], &label_id, &all, msg, ask).map_err(|e| format!("{e}. Give a fix the messages settle, or answer unverified with no fix"))?),
+                };
+                Ok((verdict.to_string(), ids, fix, reply))
             })
             .await?;
-        let verdict = answer["verdict"].as_str().unwrap_or("unverified").to_string();
-        let ids: Vec<String> = answer["ids"].as_array().map(|a| a.iter().filter_map(&label_id).collect()).unwrap_or_default();
-        let reply = answer["reply"].as_str().unwrap_or("").trim().to_string();
-        // Counted for the decisions it was about, against their words now.
-        if let Some(project) = &project {
-            let now = now_ms();
-            let evs: Vec<Event> = ids.iter().filter_map(|id| all.iter().find(|i| &i.id == id)).map(|i| Event { time: now, kind: verdict.clone(), id: i.id.clone(), by: msg.into(), v: i.version() }).collect();
-            decisions::log(project, panel, &evs);
-            self.doubt_fix(project, panel, &answer["fix"], &label_id, &all, &reply, &doubted.seq);
+        // Kept, then told: a correction counts only once it is saved.
+        let mut saved = None;
+        if let Some(f) = &fix {
+            match decisions::log_fix(project, panel, f) {
+                Ok(()) => saved = Some(f.kind.clone()),
+                Err(e) => tracing::warn!(panel, error = e, "keeping a correction"),
+            }
         }
-        // The finding, in a side thread on the message.
-        let thread = self.with_ws(panel, |ws| {
-            ws.next_thread += 1;
-            let mut msgs = Vec::new();
-            msgs.push(ThreadMsg { from: "you".into(), text: if note.is_empty() { crate::tr!("doubt.marked") } else { format!("{} {note}", crate::tr!("doubt.marked")) }, ts: now_ms() });
-            msgs.push(ThreadMsg { from: "memory".into(), text: format!("**{}**\n\n{reply}", crate::tr!(&format!("doubt.v.{verdict}"))), ts: now_ms() });
-            let quote: String = text(&doubted, 300);
-            let t = Thread { id: crate::model::new_id(), num: ws.next_thread, msg: msg.into(), quote, whole: true, agent: doubted.from.clone(), fork: None, messages: msgs, status: ThreadStatus::Waiting, updated: now_ms(), removed: false };
-            ws.threads.push(t.clone());
-            t
-        });
-        self.emit_thread(panel, &thread);
-        if let Some(project) = &project {
-            self.emit(json!({ "t": "decisions_changed", "project": project, "chat": panel }));
-        }
-        Ok((verdict, Some(thread.id)))
+        let now = now_ms();
+        let evs: Vec<Event> = ids.iter().filter_map(|id| all.iter().find(|i| &i.id == id)).map(|i| Event { time: now, kind: verdict.clone(), id: i.id.clone(), by: ask.unwrap_or(msg).to_string(), v: i.version() }).collect();
+        decisions::log(project, panel, &evs);
+        let outcome = match saved.as_deref() {
+            Some(k) => crate::tr!(&format!("doubt.fixed.{k}")),
+            None if fix.is_some() => crate::tr!("doubt.fixFailed"),
+            None => crate::tr!("doubt.noChange"),
+        };
+        Ok((verdict, format!("{reply}\n\n_{outcome}_")))
     }
 
-    /// Set the Wiki right as a checked doubt found: retire, rewrite or add a decision.
-    #[allow(clippy::too_many_arguments)]
-    fn doubt_fix(&self, project: &str, chat: &str, fix: &Value, label_id: &dyn Fn(&Value) -> Option<String>, all: &[Item], reply: &str, at: &u64) {
-        let kind = fix["kind"].as_str().unwrap_or("none");
-        if kind == "none" {
-            return;
+    /// The correction an answer asks for, checked against the messages: the message it gives as
+    /// evidence is there and has the quoted words; a decision retired was made before it, by a
+    /// message of the human's; one added is settled in a message of the human's.
+    fn doubt_fix_checked(&self, panel: &str, kind: &str, fix: &Value, label_id: &dyn Fn(&Value) -> Option<String>, all: &[Item], doubt: &str, ask: Option<&str>) -> Result<Fix, String> {
+        let at = fix["at"].as_u64().ok_or("fix: at must be the number of the message that settles it")?;
+        let quote = fix["quote"].as_str().unwrap_or("").trim().to_string();
+        if quote.chars().count() < QUOTE_MIN {
+            return Err("fix: quote must copy the words of that message that settle it".into());
         }
-        let (marks, upto) = decisions::marks(project, chat);
-        let mut page = decisions::load(project, chat).unwrap_or_else(|| {
-            let mut p = decisions::apply(None, &marks, upto, &[], &decisions::Answer::default(), "all", now_ms());
-            p.basis = String::new();
-            p.log.clear();
-            p
-        });
-        let why: String = reply.chars().take(200).collect();
+        let m = self.message_at(panel, at).ok_or_else(|| format!("fix: there is no message #{at}"))?;
+        if ask == Some(m.id.as_str()) {
+            return Err("fix: the question raising the doubt is not evidence of a decision".into());
+        }
+        let said = match &m.body {
+            Body::Text { text } => text.clone(),
+            _ => String::new(),
+        };
+        let squash = |s: &str| s.split_whitespace().collect::<String>();
+        if !squash(&said).contains(&squash(&quote)) {
+            return Err(format!("fix: message #{at} doesn't have those words"));
+        }
+        let target = label_id(&fix["id"]).and_then(|id| all.iter().find(|i| i.id == id));
+        let text = fix["text"].as_str().unwrap_or("").trim().to_string();
+        let why = fix["why"].as_str().unwrap_or("").trim().to_string();
+        let made = |kind: &str, id: String, v: String, text: String, chapter: String| Fix { time: now_ms(), kind: kind.into(), id, v, text, chapter, at, quote: quote.clone(), why: why.clone(), doubt: doubt.into() };
         match kind {
-            "retire" | "rewrite" => {
-                let Some(id) = label_id(&fix["id"]) else { return };
-                let by_at = fix["by"].as_u64();
-                let by = by_at.and_then(|b| all.iter().find(|i| i.at == b).map(|i| i.id.clone()));
-                let item = page.items.iter_mut().chain(page.added.iter_mut()).find(|i| i.id == id);
-                let Some(i) = item else { return };
-                if kind == "retire" {
-                    i.status = Status::Replaced;
-                    i.by = by;
-                    i.why = match by_at {
-                        Some(b) => format!("#{b}: {why}"),
-                        None => why,
-                    };
-                    i.judged = Judged::Check;
-                } else if let Some(t) = fix["text"].as_str() {
-                    i.rewritten = Some(t.trim().to_string());
+            "retire" => {
+                let t = target.ok_or("fix: id must be one of the decisions listed")?;
+                if m.from != "you" {
+                    return Err(format!("fix: #{at} is not the human's: only the human changes a decision"));
                 }
+                if at <= t.at {
+                    return Err(format!("fix: #{at} came before the decision (#{}): only a later message changes it", t.at));
+                }
+                Ok(made("retire", t.id.clone(), t.version(), String::new(), String::new()))
+            }
+            "rewrite" => {
+                let t = target.ok_or("fix: id must be one of the decisions listed")?;
+                if text.is_empty() {
+                    return Err("fix: give the text".into());
+                }
+                if at != t.at && (m.from != "you" || at < t.at) {
+                    return Err(format!("fix: #{at} must be the decision's own message or a later one of the human's"));
+                }
+                Ok(made("rewrite", t.id.clone(), t.version(), text, String::new()))
             }
             "add" => {
-                let (Some(t), Some(src)) = (fix["text"].as_str(), fix["at"].as_u64()) else { return };
-                let chapter = label_id(&fix["id"]).and_then(|id| all.iter().find(|i| i.id == id).map(|i| i.chapter.clone())).unwrap_or_default();
-                page.added.retain(|i| i.at != src);
-                page.added.push(Item { id: format!("m.{src}"), at: src, recap: 0, text: t.trim().to_string(), status: Status::InForce, by: None, why: format!("#{at}"), judged: Judged::Check, chapter, important: false, rewritten: None });
+                if text.is_empty() {
+                    return Err("fix: give the text".into());
+                }
+                if m.from != "you" {
+                    return Err(format!("fix: #{at} is not the human's: only the human settles a rule"));
+                }
+                let chapter = target.map(|t| t.chapter.clone()).unwrap_or_default();
+                Ok(made("add", format!("m.{at}.{}", now_ms()), String::new(), text, chapter))
             }
-            _ => return,
+            _ => Err("fix: not one this verdict makes".into()),
         }
-        let _ = decisions::save(project, chat, &page);
     }
 }
 

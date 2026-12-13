@@ -75,9 +75,12 @@ impl Hub {
         tokio::spawn(async move {
             let mut force = force;
             loop {
+                let pending = hub.pending_doubts(&chat);
                 if let Err(e) = hub.decisions_sort(&project, &chat, force).await {
                     tracing::warn!(chat, error = e, "sorting out decisions");
                     hub.emit(json!({ "t": "decisions_error", "project": project, "chat": chat, "error": e }));
+                } else {
+                    hub.check_wiki_doubts(&project, &chat, pending).await;
                 }
                 force = false;
                 if !busy(|on, again| {
@@ -501,7 +504,7 @@ Rules:
         }
         let stale = decisions::need(page.as_ref(), &marks, upto) != Need::Nothing;
         let titles: std::collections::HashMap<u64, String> = recaps::index(project).into_iter().filter(|r| r.chat == chat).map(|r| (r.id, recaps_name(&r))).collect();
-        let all = current_items(&marks, page.as_ref());
+        let all = current_items(&project, chat, &marks, page.as_ref());
         let evs = decisions::events(project, chat);
         let counts = decisions::counts(&all, &evs, &self.cited(project, chat));
         let sorted = page.is_some();
@@ -519,13 +522,14 @@ Rules:
         let week = now_ms().saturating_sub(7 * 86_400_000);
         let recent = |k: &[&str]| evs.iter().filter(|e| e.time >= week && k.contains(&e.kind.as_str())).count();
         let used_week = self.cited(project, chat).iter().filter(|(at, t)| *t >= week && all.iter().any(|i| i.at == *at)).count();
+        let doubts_week = self.with_ws(chat, |ws| ws.doubts.iter().filter(|d| d.time >= week).count());
         let working = busy(|on, _| on.contains(&format!("{project}/{chat}")));
         json!({
             "t": "decisions", "project": project, "chat": chat, "items": items, "upto": page.as_ref().map(|p| p.upto), "recaps_upto": upto,
             "built": page.as_ref().map(|p| p.built), "stale": stale, "sorted": page.is_some(), "working": working,
             "chapters": page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default(), "terms": terms(project, chat),
             "sorted_recaps": sorted_recaps(project, chat, page.as_ref()),
-            "week": { "found": recent(&["found"]), "opened": recent(&["opened"]), "used": used_week, "doubts": recent(&["supported", "misused", "missed", "outdated", "unclear", "missing", "unverified"]), "fixed": recent(&["outdated", "unclear", "missing"]) },
+            "week": { "found": recent(&["found"]), "opened": recent(&["opened"]), "used": used_week, "doubts": doubts_week, "fixed": decisions::fixes(project, chat).iter().filter(|f| f.time >= week).count() },
             "log": page.map(|p| p.log).unwrap_or_default(),
         })
     }
@@ -535,21 +539,36 @@ Rules:
     /// some decision's are kept by whoever counts them.
     pub(super) fn cited(&self, project: &str, chat: &str) -> Vec<(u64, u64)> {
         static PUT_AWAY: Mutex<Option<std::collections::HashMap<(String, u64, usize), Vec<(u64, u64)>>>> = Mutex::new(None);
-        let refs = |m: &crate::workspace::Message| -> Vec<(u64, u64)> {
-            if m.from == "you" || m.from == "system" {
-                return Vec::new();
+        // Each number once per turn of an agent: citing it again in the same answer is the same use.
+        let refs = |ms: &[crate::workspace::Message]| -> Vec<(u64, u64)> {
+            let mut out = Vec::new();
+            let mut turn: std::collections::HashMap<&str, (usize, Vec<u64>)> = std::collections::HashMap::new();
+            for (k, m) in ms.iter().enumerate() {
+                if m.from == "you" || m.from == "system" {
+                    continue;
+                }
+                let t = turn.entry(m.from.as_str()).or_insert((k, Vec::new()));
+                if m.turn {
+                    *t = (k, Vec::new());
+                }
+                let Body::Text { text } = &m.body else { continue };
+                for n in numbers_in(text).into_iter().filter(|n| *n < m.seq) {
+                    if !t.1.contains(&n) {
+                        t.1.push(n);
+                        out.push((n, m.ts));
+                    }
+                }
             }
-            let Body::Text { text } = &m.body else { return Vec::new() };
-            numbers_in(text).into_iter().filter(|n| *n < m.seq).map(|n| (n, m.ts)).collect()
+            out
         };
-        let mut out: Vec<(u64, u64)> = self.with_ws(chat, |ws| ws.messages.iter().flat_map(refs).collect());
+        let mut out: Vec<(u64, u64)> = self.with_ws(chat, |ws| refs(&ws.messages));
         let recs = self.with_ws(chat, |ws| ws.recaps.iter().filter(|r| !r.deleted).map(|r| r.id).collect::<Vec<_>>());
         for id in recs {
             let Ok(msgs) = recaps::messages(project, id) else { continue };
             let key = (project.to_string(), id, msgs.len());
             let mut cache = PUT_AWAY.lock().unwrap();
             let cache = cache.get_or_insert_with(Default::default);
-            out.extend(cache.entry(key).or_insert_with(|| msgs.iter().flat_map(refs).collect()).iter().copied());
+            out.extend(cache.entry(key).or_insert_with(|| refs(&msgs)).iter().copied());
         }
         out
     }
@@ -559,19 +578,19 @@ Rules:
         self.with_ws(chat, |ws| ws.recaps.iter().find(|r| !r.deleted).map(|r| r.project.clone()))
     }
 
-    /// `chat_read` read messages `from`–`to` of the chat (a short stretch: one being looked up, not
-    /// read through): the decisions made at them were opened.
-    pub fn decisions_opened(&self, chat: &str, member: &str, from: u64, to: u64) {
-        if to < from || to - from > OPENED_SPAN {
+    /// `chat_read` gave back these messages of the chat (a few: looked up, not read through): the
+    /// decisions made at them were opened.
+    pub fn decisions_opened(&self, chat: &str, member: &str, seen: &[u64]) {
+        if seen.is_empty() || seen.len() > OPENED_SPAN {
             return;
         }
         let Some(project) = self.wiki_project(chat) else { return };
         let (marks, _) = decisions::marks(project.as_str(), chat);
         let page = decisions::load(&project, chat);
         let now = now_ms();
-        let evs: Vec<decisions::Event> = current_items(&marks, page.as_ref())
+        let evs: Vec<decisions::Event> = current_items(&project, chat, &marks, page.as_ref())
             .into_iter()
-            .filter(|i| i.at >= from && i.at <= to)
+            .filter(|i| seen.contains(&i.at))
             .map(|i| decisions::Event { time: now, kind: "opened".into(), id: i.id.clone(), by: member.into(), v: i.version() })
             .collect();
         decisions::log(&project, chat, &evs);
@@ -582,7 +601,7 @@ Rules:
         let Some(project) = self.wiki_project(chat) else { return Ok("This chat has no Wiki yet: it is made from its recaps.".into()) };
         let (marks, upto) = decisions::marks(&project, chat);
         let page = decisions::load(&project, chat);
-        let all: Vec<Item> = current_items(&marks, page.as_ref()).into_iter().filter(|i| !retired(i)).collect();
+        let all: Vec<Item> = current_items(&project, chat, &marks, page.as_ref()).into_iter().filter(|i| !retired(i)).collect();
         if all.is_empty() {
             return Ok("This chat's recaps mark no decisions yet.".into());
         }
@@ -769,8 +788,8 @@ impl Labels {
 }
 
 /// The chat's decisions as they stand: each its recap marks, with what the page says of it (all in
-/// force before it was ever sorted out), and those a checked doubt added.
-pub(super) fn current_items(marks: &[Mark], page: Option<&Page>) -> Vec<Item> {
+/// force before it was ever sorted out), and the corrections checked doubts made laid over them.
+pub(super) fn current_items(project: &str, chat: &str, marks: &[Mark], page: Option<&Page>) -> Vec<Item> {
     let mut out: Vec<Item> = marks
         .iter()
         .map(|m| match page.and_then(|p| p.items.iter().find(|i| i.id == m.id && i.text == m.text)) {
@@ -778,8 +797,7 @@ pub(super) fn current_items(marks: &[Mark], page: Option<&Page>) -> Vec<Item> {
             None => Item { id: m.id.clone(), at: m.at, recap: m.recap, text: m.text.clone(), status: Status::InForce, by: None, why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None },
         })
         .collect();
-    out.extend(page.map(|p| p.added.clone()).unwrap_or_default());
-    out.sort_by_key(|i| i.at);
+    decisions::apply_fixes(&mut out, &decisions::fixes(project, chat));
     out
 }
 
@@ -794,7 +812,7 @@ fn retired(i: &Item) -> bool {
 }
 
 /// A `chat_read` of at most this many messages looks them up (more reads through): it opens the decisions there.
-const OPENED_SPAN: u64 = 20;
+const OPENED_SPAN: usize = 21;
 
 /// This many decisions or fewer: an agent joining gets them all; more, the important and most
 /// used of them and the chapters to look the rest up in.
@@ -806,7 +824,7 @@ const JOIN_TOP: usize = 30;
 pub fn decisions_text(project: &str, chat: &str, cited: &[(u64, u64)]) -> String {
     let (marks, upto) = decisions::marks(project, chat);
     let page = decisions::load(project, chat);
-    let all: Vec<Item> = current_items(&marks, page.as_ref()).into_iter().filter(|i| !retired(i)).collect();
+    let all: Vec<Item> = current_items(&project, chat, &marks, page.as_ref()).into_iter().filter(|i| !retired(i)).collect();
     if all.is_empty() {
         return String::new();
     }

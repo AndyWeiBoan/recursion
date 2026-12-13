@@ -202,7 +202,7 @@ export type Cmd =
   | { t: "panel_order"; window: string; panels: string[] }
   | { t: "ws_move_agent"; panel: string; member: string; to: number }
   | { t: "ws_agent_settings"; panel: string; member: string; alias: string; model: string | null; effort: string | null; prompt: string; mode: PermMode; guides: Record<string, boolean>; mcp: Record<string, boolean>; skills: Record<string, boolean>; rule_picks: Record<string, boolean> }
-  | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; sels?: CodeSel[] }
+  | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; doubts?: number[] }
   | { t: "files_list"; panel: string }
   | { t: "ws_skills"; panel: string }
   | { t: "recap_clear"; panel: string; upto?: number; summarize?: boolean; compact?: boolean }
@@ -215,7 +215,7 @@ export type Cmd =
   | { t: "recap_cancel"; panel: string }
   | { t: "recap_summarize_all"; panel: string }
   | { t: "recap_index"; panel: string }
-  | { t: "doubt_mark"; panel: string; msg: string; note: string }
+  | { t: "doubt_mark"; panel: string; msg: string; quote?: string; note: string }
   | { t: "doubt_clear"; panel: string; msg: string }
   | { t: "decisions"; project: string; chat: string }
   | { t: "decisions_sort"; project: string; chat: string }
@@ -659,7 +659,7 @@ export interface Workspace {
   /** Stretches of it put away as recaps (#55), oldest first. */
   recaps?: import("./recaps").RecapRef[];
   /** Agent messages the human doubted, and what checking found. */
-  doubts?: { msg: string; note: string; time: number; state: "checking" | "done" | "failed"; verdict?: string; thread?: string; error?: string }[];
+  doubts?: { msg: string; quote?: string; ask?: string; note: string; time: number; state: "pending" | "checking" | "done" | "failed"; verdict?: string; report?: string; thread?: string; error?: string }[];
 }
 
 export interface Artifact {

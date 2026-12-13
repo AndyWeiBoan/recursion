@@ -1025,13 +1025,13 @@ function useIsDiagram(doc: string | null) {
 // Quotes on their way into a chat's box (from the menus, or a document's page), the selected
 // part or the whole message: the composer writes each one in at its caret, so one message can
 // answer several. Outside React: the menus give them, the composer takes them.
-type QuoteAsk = { msg: string; quote: string };
+type QuoteAsk = { msg: string; quote: string; doubt?: boolean };
 const quoteTakers = new Map<string, (q: QuoteAsk) => void>();
 const quoteWaiting = new Map<string, QuoteAsk[]>();
-function quoteInBox(panel: string, msg: string, quote = "") {
+function quoteInBox(panel: string, msg: string, quote = "", doubt = false) {
   const take = quoteTakers.get(panel);
-  if (take) take({ msg, quote });
-  else quoteWaiting.set(panel, [...(quoteWaiting.get(panel) ?? []), { msg, quote }]);
+  if (take) take({ msg, quote, doubt });
+  else quoteWaiting.set(panel, [...(quoteWaiting.get(panel) ?? []), { msg, quote, doubt }]);
 }
 function takeQuotes(panel: string, take: (q: QuoteAsk) => void) {
   quoteTakers.set(panel, take);
@@ -1850,7 +1850,7 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
   // Put the chat away up to here (#55): only when everyone is idle and nothing waits.
   const ws = useWorkspace(panel);
   const blocked = recapBlocked(ws);
-  const doubted = ws?.doubts?.some((d) => d.msg === m.id && d.state !== "checking");
+  const doubted = ws?.doubts?.some((d) => d.msg === m.id && !d.ask && d.state !== "checking");
   return createPortal(
     <div
       className="menu ctx-menu"
@@ -1900,8 +1900,8 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
             <Icon name="flag" size={14} /> {tr("menu.undoubt")}
           </button>
         ) : (
-          <button role="menuitem" onClick={act(() => send({ t: "doubt_mark", panel, msg: m.id, note: "" }))} title={tr("menu.doubtHint")}>
-            <Icon name="flag" size={14} /> {tr("menu.doubt")}
+          <button role="menuitem" onClick={act(() => (quoteInBox(panel, m.id, menu.quote ?? "", true), window.getSelection()?.removeAllRanges()))} title={tr("menu.doubtHint")}>
+            <Icon name="flag" size={14} /> {menu.quote ? tr("menu.doubtSelection") : tr("menu.doubt")}
           </button>
         )
       )}
@@ -2008,6 +2008,7 @@ const MessageView = memo(function MessageView({
             <div className="bubble you" data-msg={m.id}>
               {m.reply_to && <ReplyQuote panel={panel} r={m.reply_to} byId={byId} />}
               {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, true, true) }} />}
+              <DoubtResults panel={panel} msg={m.id} question />
               {[...(m.sel ? [m.sel] : []), ...(m.sels ?? [])].map((s, i) => (
                 <SelTag key={i} sel={s} />
               ))}
@@ -2038,7 +2039,7 @@ const MessageView = memo(function MessageView({
                 </button>
               </>
             ) : (
-              <>→ {to} · {time(m.ts)}</>
+              <MessageDelivery panel={panel} msg={m.id} to={to} ts={m.ts} />
             )}
           </div>
         </div>
@@ -2213,26 +2214,38 @@ function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel
           <Icon name="thread" size={13} /> {threads}
         </button>
       )}
-      {!m.streaming && who && <DoubtFlag panel={panel} msg={m.id} />}
+      {!m.streaming && who && <DoubtResults panel={panel} msg={m.id} />}
     </div>
   );
 }
 
-/** The human's doubt about an agent's message: being checked, or what checking found (its thread opens it). */
-function DoubtFlag({ panel, msg }: { panel: string; msg: string }) {
-  const d = useWorkspace(panel)?.doubts?.find((x) => x.msg === msg);
-  if (!d) return null;
-  const label = d.state === "checking" ? tr("doubt.checking") : d.state === "failed" ? tr("doubt.failed", { why: d.error ?? "" }) : tr(`doubt.v.${d.verdict}`);
-  return (
-    <button
-      className={`doubt-flag ${d.state}${d.verdict ? " " + d.verdict : ""}`}
-      title={label}
-      disabled={!d.thread}
-      onClick={() => d.thread && openThreads(panel, { view: { kind: "thread", id: d.thread }, msg: null })}
-    >
-      <Icon name={d.state === "checking" ? "busy" : "flag"} size={13} /> {d.state === "checking" ? tr("doubt.checkingShort") : label}
-    </button>
-  );
+function MessageDelivery({ panel, msg, to, ts }: { panel: string; msg: string; to: string; ts: number }) {
+  const marked = useWorkspace(panel)?.doubts?.some((d) => d.ask === msg && !d.thread);
+  return <>{!marked && `→ ${to} · `}{time(ts)}</>;
+}
+
+/** Findings belong to the questions that raised them. Older checks can still open their thread. */
+function DoubtResults({ panel, msg, question = false }: { panel: string; msg: string; question?: boolean }) {
+  const doubts = useWorkspace(panel)?.doubts?.filter((d) => question ? d.ask === msg : !d.ask && d.msg === msg);
+  if (!doubts?.length) return null;
+  return doubts.map((d) => {
+    const label = d.state === "pending" ? tr("doubt.pending") : d.state === "checking" ? tr("doubt.checkingShort") : d.state === "failed" ? tr("doubt.failed", { why: d.error ?? "" }) : tr(`doubt.v.${d.verdict}`);
+    const cls = `doubt-flag ${d.state}${d.verdict ? " " + d.verdict : ""}`;
+    const badge = <><Icon name={d.state === "checking" ? "busy" : "flag"} size={13} /> {label}</>;
+    if (d.report) {
+      return (
+        <details className="doubt-result" key={d.msg}>
+          <summary className={cls}>{badge}</summary>
+          <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(d.report, {}) }} />
+        </details>
+      );
+    }
+    if (d.thread) {
+      const id = d.thread;
+      return <button key={d.msg} className={cls} onClick={() => openThreads(panel, { view: { kind: "thread", id }, msg: null })}>{badge}</button>;
+    }
+    return <span key={d.msg} className={cls} title={d.state === "pending" ? tr("doubt.pendingHint") : undefined}>{badge}</span>;
+  });
 }
 
 type ToolMsg = Extract<Msg, { kind: "tool" }>;
@@ -2594,6 +2607,8 @@ function Composer({
   }, [panel, disabled]);
   // Things from the 產出 drawer this message points at (dragged in, or added with ↳).
   const [refs, setRefs] = useState<OutputRef[]>([]);
+  // Messages quoted in the box as doubts (their numbers).
+  const [doubts, setDoubts] = useState<number[]>([]);
   // Asked of the agents from the composer's menu: a document, the todo list.
   const [asks, setAsks] = useState<Ask[]>([]);
   const [asking, setAsking] = useState<HTMLElement | null>(null);
@@ -2628,9 +2643,11 @@ function Composer({
   // right under it for the answer.
   useEffect(
     () =>
-      takeQuotes(panel, ({ msg, quote }) => {
+      takeQuotes(panel, ({ msg, quote, doubt }) => {
         const m = messagesRef.current.find((x) => x.id === msg);
         if (!m || (m.kind !== "text" && m.kind !== "doc")) return;
+        // A doubt: quoted like an answer, what is written under it is the question about it.
+        if (doubt) setDoubts((d) => (d.includes(m.seq) ? d : [...d, m.seq]));
         setText((t) => {
           const at = Math.min(caretAt.current, t.length);
           const before = t.slice(0, at), after = t.slice(at);
@@ -2789,7 +2806,13 @@ function Composer({
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
       leaveRewind(false);
-    } else send({ t: "ws_send", panel, text, files, refs, asks, skill: skill ?? undefined, sel: edSel.length ? toCodeSel(edSel[0]) : undefined, sels: edSel.slice(1).map(toCodeSel) });
+    } else {
+      // Only the doubts still quoted in what is sent.
+      const quoted = quotedSeqs(text);
+      const still = doubts.filter((n) => quoted.includes(n));
+      send({ t: "ws_send", panel, text, files, refs, asks, skill: skill ?? undefined, sel: edSel.length ? toCodeSel(edSel[0]) : undefined, sels: edSel.slice(1).map(toCodeSel), doubts: still.length ? still : undefined });
+    }
+    setDoubts([]);
     if (edSel.length && session) dropEditorSel(session);
     setText("");
     setBig(false);
@@ -2954,8 +2977,16 @@ function Composer({
             </button>
           </div>
         ))}
-      {files.length + refs.length + asks.length > 0 || skill ? (
+      {files.length + refs.length + asks.length + doubts.length > 0 || skill ? (
         <div className="cmp-files">
+          {doubts.map((n) => (
+            <span key={n} className="file-chip doubt-chip" title={tr("doubt.chipHint")}>
+              <Icon name="flag" size={13} /> {tr("doubt.chip", { n })}
+              <button className="file-chip-x" onClick={() => setDoubts((d) => d.filter((x) => x !== n))} aria-label={tr("doubt.chipRemove")}>
+                <Icon name="close" />
+              </button>
+            </span>
+          ))}
           {asks.map((a) => (
             <AskChip key={a} a={a} onRemove={() => setAsks((x) => x.filter((y) => y !== a))} />
           ))}

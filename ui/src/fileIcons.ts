@@ -1,7 +1,12 @@
 // A file's or folder's icon: Tabler's outline icons (MIT, see fileicons/LICENSE), line drawings in
 // the same hand as the app's own (Lucide), the languages' known marks, tinted in their colours. Only
 // the ones we use, kept in fileicons/.
-const URLS = import.meta.glob("./fileicons/*.svg", { eager: true, query: "?url", import: "default" }) as Record<string, string>;
+// Keep the rendered masks inline. WebKit can reuse a cached SVG response for Vite's
+// module import at the same path, rejecting the module because it has an image MIME type.
+const SVGS = import.meta.glob<string>("./fileicons/*.svg", { eager: true, query: "?raw", import: "default" });
+const URLS = Object.fromEntries(
+  Object.entries(SVGS).map(([path, svg]) => [path, `data:image/svg+xml,${encodeURIComponent(svg)}`]),
+);
 const url = (name: string) => URLS[`./fileicons/${name}.svg`] ?? URLS["./fileicons/file.svg"];
 
 type Look = { url: string; color?: string };
