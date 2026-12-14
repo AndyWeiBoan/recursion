@@ -2999,6 +2999,7 @@ function Composer({
           ))}
         </div>
       ) : null}
+      <div className="cmp-row">
       <textarea
         ref={ref}
         rows={1}
@@ -3082,11 +3083,12 @@ function Composer({
           }
         }}
       />
-      </div>
       {/* Stopping lives on each agent in the sidebar (and Esc stops all); sending while they work queues. */}
       <button className="send-btn" onClick={submit} disabled={disabled || (!text.trim() && !files.length && !refs.length)} title={busy ? tr("composer.sendQueued") : tr("composer.send")}>
         <Icon name="up" />
       </button>
+      </div>
+      </div>
     </div>
   );
 }

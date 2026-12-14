@@ -744,7 +744,6 @@
   "thread.waitAgent": "Waiting for the agent…",
   "thread.replyPlaceholder": "Reply to @{alias}… (Enter to send)",
   "thread.bringHint": "Ask the agent for a conclusion and post it to the chat",
-  "thread.earlier": "See the {n} earlier messages",
   "thread.bring": "Bring back to chat",
   "status.background": "Background work",
   "status.bgN": "Background {n}",

@@ -610,7 +610,11 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .cmp-tool:disabled { opacity: .5; cursor: default; }
 .cmp-tool:focus:not(:focus-visible) { outline: none; }
 .cmp-sep { flex: none; width: 1px; height: 16px; background: var(--line); margin: 0 6px; }
-.send-btn { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--or); color: var(--on-accent); font-weight: 700; font-size: 16px; }
+.cmp-row { display: flex; align-items: flex-end; gap: 6px; padding-right: 6px; }
+.cmp-box .cmp-row textarea { flex: 1 1 0; min-width: 0; width: auto; }
+.cmp-box .cmp-row { flex: 1; min-height: 0; }
+.cmp-row .send-btn { margin-bottom: 6px; }
+.send-btn { flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--or); color: var(--on-accent); font-weight: 700; font-size: 16px; }
 .send-btn:disabled { background: var(--sel); color: var(--dim); cursor: default; }
 .stop-btn { height: 34px; }
 .mention-menu { position: absolute; left: 14px; bottom: calc(100% + 4px); z-index: 30; min-width: 220px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 10px; padding: 4px; display: grid; box-shadow: 0 14px 34px -10px color-mix(in srgb, #000 calc(80% * var(--shade)), transparent); }
@@ -3442,12 +3446,11 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .ftree-body { padding: 4px 6px; overflow-y: auto; }
 
 /* a thread opened under its row in 素材: its messages in a box of their own, the answer box below */
-.td-thread-inline { display: flex; flex-direction: column; margin: 0 4px 8px 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
-/* No scroll box of its own: the list scrolls; a wide table scrolls sideways in its message. */
-.td-thread-inline .td-body { flex: none; overflow: visible; }
+/* A fixed height: the messages scroll inside, the reply box and Bring back stay in view under them. */
+.td-thread-inline { display: flex; flex-direction: column; height: min(460px, 62vh); margin: 0 4px 8px 20px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.td-thread-inline .td-body { flex: 1; min-height: 0; overflow-y: auto; }
+.td-thread-inline .td-compose, .td-thread-inline .td-foot, .td-thread-inline .td-rewind { flex: none; }
 .td-thread-inline .td-msg .md { overflow-x: auto; }
-.td-earlier { display: flex; align-items: center; gap: 4px; align-self: flex-start; padding: 2px 6px; margin: -4px 0 -2px -6px; border-radius: 6px; font-size: 12px; color: var(--dim); }
-.td-earlier:hover { color: var(--fg); background: var(--hover); }
 
 /* A row that opens in place (a doc, a thread, a picture) says so: a › on its left that turns down when open. */
 .td-open[aria-expanded] { position: relative; padding-left: 20px; }

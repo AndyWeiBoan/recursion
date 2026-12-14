@@ -563,14 +563,6 @@ function ThreadRow({ panel, t, byId }: { panel: string; t: Thread; byId: Map<str
   );
 }
 
-/** Where an inline thread starts: its last INLINE_SHOWN messages that aren't system lines. */
-const INLINE_SHOWN = 3;
-function inlineCut(ms: Thread["messages"]): number {
-  let seen = 0;
-  for (let i = ms.length - 1; i >= 0; i--) if (ms[i].from !== "system" && ++seen === INLINE_SHOWN) return i;
-  return 0;
-}
-
 /** Takes an item off the 產出 list; the chat keeps showing it. */
 export function RemoveButton({ panel, id, name }: { panel: string; id: string; name: string }) {
   return (
@@ -1056,8 +1048,6 @@ export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel:
     setText((cur) => `${q}\n\n${cur}`);
     setQuoted((n) => n + 1);
   };
-  // Under its row the list does the scrolling: only the latest few messages, the rest one click away.
-  const hidden = inline && rewindAt === null ? inlineCut(t.messages) : 0;
   const doomed = rewindAt === null ? 0 : t.messages.slice(rewindAt + 1).filter((m) => m.from !== "system").length;
   const onMenu = (e: React.MouseEvent, i: number) => {
     e.preventDefault();
@@ -1082,14 +1072,7 @@ export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel:
       </header>}
       <div className="td-body" ref={box}>
         {!inline && <Quote panel={panel} text={t.quote} msg={t.msg} whole={!!t.whole} />}
-        {hidden > 0 && (
-          <button className="td-earlier" onClick={() => setThreadView(panel, { kind: "thread", id: t.id })}>
-            {tr("thread.earlier", { n: t.messages.slice(0, hidden).filter((m) => m.from !== "system").length })}
-            <Icon name="next" size={13} />
-          </button>
-        )}
         {t.messages.map((m, i) => {
-          if (i < hidden) return null;
           const cut = i === rewindAt ? <div key="rewind-cut" className="rewind-cut">{tr("rewind.cut")}</div> : null;
           const faded = rewindAt !== null && i >= rewindAt ? " rewound" : "";
           const el =
