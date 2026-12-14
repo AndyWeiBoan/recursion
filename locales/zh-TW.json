@@ -733,6 +733,7 @@
   "thread.waitAgent": "等 agent 回完…",
   "thread.replyPlaceholder": "回覆 @{alias}…（Enter 送出）",
   "thread.bringHint": "請 agent 寫一段結論，貼回主對話",
+  "thread.earlier": "看前面 {n} 則",
   "thread.bring": "帶回主對話",
   "status.background": "背景工作中",
   "status.bgN": "背景 {n}",

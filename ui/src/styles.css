@@ -3442,8 +3442,12 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .ftree-body { padding: 4px 6px; overflow-y: auto; }
 
 /* a thread opened under its row in 素材: its messages in a box of their own, the answer box below */
-.td-thread-inline { display: flex; flex-direction: column; max-height: 420px; margin: 0 4px 8px 38px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
-.td-thread-inline .td-body { flex: 1; min-height: 0; overflow-y: auto; }
+.td-thread-inline { display: flex; flex-direction: column; margin: 0 4px 8px 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+/* No scroll box of its own: the list scrolls; a wide table scrolls sideways in its message. */
+.td-thread-inline .td-body { flex: none; overflow: visible; }
+.td-thread-inline .td-msg .md { overflow-x: auto; }
+.td-earlier { display: flex; align-items: center; gap: 4px; align-self: flex-start; padding: 2px 6px; margin: -4px 0 -2px -6px; border-radius: 6px; font-size: 12px; color: var(--dim); }
+.td-earlier:hover { color: var(--fg); background: var(--hover); }
 
 /* A row that opens in place (a doc, a thread, a picture) says so: a › on its left that turns down when open. */
 .td-open[aria-expanded] { position: relative; padding-left: 20px; }
