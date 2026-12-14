@@ -3564,3 +3564,40 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .td-msg.memory .td-who { color: var(--or); }
 .wiki-maybe.retired { color: var(--err); }
 .doubt-chip { color: var(--or); border-color: color-mix(in srgb, var(--or) 45%, transparent); }
+
+/* ---------- The Claude look (themes with look: "claude"): Claude's desktop app ----------
+   One centred column; agents' replies as plain text with no bubble, yours in a soft rounded
+   one; names, times and tool calls in the sans, quiet and grey; a rounded box to write in, a
+   shade lighter than the panel. Every part of the box (formatting bar, chips, @, files,
+   skills) is as it is: only how it looks changes. */
+:root[data-look="claude"] .ws-log { font-family: var(--sans); font-size: 14px; padding: 18px 24px 24px; gap: 10px; }
+:root[data-look="claude"] .ws-log > * { width: 100%; max-width: 780px; margin-left: auto; margin-right: auto; }
+:root[data-look="claude"] .row.first { margin-top: 18px; }
+:root[data-look="claude"] .row.you { margin-top: 18px; }
+:root[data-look="claude"] .bubble-col { max-width: min(80%, 640px); }
+:root[data-look="claude"] .bubble.you { background: var(--raised); border: 0; border-radius: 16px; padding: 9px 16px; font-size: 14.5px; line-height: 1.6; }
+:root[data-look="claude"] .agent-col { max-width: 100%; gap: 6px; }
+:root[data-look="claude"] .bubble.agent { background: none; border: 0; border-radius: 0; padding: 0 2px; }
+:root[data-look="claude"] .bubble.agent .md { font-family: var(--sans); font-size: 15px; line-height: 1.7; }
+:root[data-look="claude"] .bubble.agent .md code, :root[data-look="claude"] .bubble.agent .md pre { font-family: var(--mono); font-size: 13px; }
+:root[data-look="claude"] .bubble.agent .md table { font-size: 14px; }
+:root[data-look="claude"] .bubble.agent .md th, :root[data-look="claude"] .bubble.agent .md td { border-left: 0; border-right: 0; }
+:root[data-look="claude"] .name, :root[data-look="claude"] .meta, :root[data-look="claude"] .message-number.part-number { font-family: var(--sans); }
+:root[data-look="claude"] .name b { font-size: 13px; font-weight: 600; }
+/* A tool call: one quiet grey line ("Listed /path ›"), as Claude's app tells what it did. */
+:root[data-look="claude"] .m-tool { font-family: var(--sans); font-size: 13.5px; color: var(--dim); }
+:root[data-look="claude"] .m-tool-head { color: var(--dim); }
+/* The box: rounded, a shade lighter than the panel, no line over it. */
+:root[data-look="claude"] .ws-input { border-top: 0; padding: 6px 24px 18px; }
+:root[data-look="claude"] .ws-input > * { max-width: 780px; margin-left: auto; margin-right: auto; }
+:root[data-look="claude"] .cmp-box { background: color-mix(in srgb, #fff 70%, var(--bg)); border: 1px solid var(--line-mid); border-radius: 18px; box-shadow: 0 2px 12px -4px color-mix(in srgb, #000 calc(16% * var(--shade)), transparent); }
+:root[data-look="claude"][data-theme="dark"] .cmp-box { background: var(--box); border-color: transparent; box-shadow: none; }
+:root[data-look="claude"] .cmp-box:focus-within { border-color: color-mix(in srgb, var(--fg) 18%, transparent); }
+:root[data-look="claude"] .ws-input textarea { font-size: 15px; padding: 8px 14px 10px; }
+/* The sidebar as Claude's: quiet rows. */
+:root[data-look="claude"] .sidebar { position: relative; }
+/* Message numbers and times on a hover only; "Ran N tools" as one grey line in the sans. */
+:root[data-look="claude"] .message-number.part-number { opacity: 0; transition: opacity .15s; }
+:root[data-look="claude"] .agent-col:hover .message-number.part-number { opacity: 1; }
+:root[data-look="claude"] .m-tools-sum, :root[data-look="claude"] .m-tools-n, :root[data-look="claude"] .m-tools { font-family: var(--sans); font-size: 13.5px; color: var(--dim); }
+

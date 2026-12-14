@@ -10,6 +10,7 @@ import { useAppVersion } from "./Update";
 import { WHATS_NEW, newsSeen, useNews } from "./whatsNew";
 import { openProject } from "./openProject";
 import { leaves, type Account, type AgentKind } from "./types";
+import { FloatMenu } from "./SessionTree";
 
 const PICKS_KEY = "recursion.welcomeOff";
 
@@ -112,6 +113,32 @@ export function WelcomeView({ focused }: { focused: boolean }) {
     const s = state?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(panel)));
     return s ? (s.home ? "Home" : s.name) : "";
   };
+  const [pickAt, setPickAt] = useState<HTMLElement | null>(null);
+  const agentList = agents.length ? (
+    <>
+      {agents.map((a) => {
+              const on = !off.has(a.account.id);
+              const used = a.account.usage.five_hour;
+              return (
+                <button key={a.account.id} className={`welcome-agent${on ? " on" : ""}`} aria-pressed={on} onClick={() => toggle(a.account.id)} title={a.account.email ?? a.account.name}>
+                  <BrandMark kind={a.kind as "claude" | "codex"} size={18} />
+                  <span>@{a.alias}</span>
+                  {a.account.name && <span className="dim">{a.account.name}</span>}
+                  {used !== undefined && (
+                    <span className="welcome-meter" title={t("usage.meter", { label: t("usage.5h.long"), pct: Math.round(used * 100) })}>
+                      <i style={{ width: `${Math.min(100, used * 100)}%` }} className={used > 0.9 ? "hi" : used > 0.7 ? "mid" : ""} />
+                    </span>
+                  )}
+                  <span className="welcome-tick">{on && <Icon name="check" size={10} />}</span>
+                </button>
+              );
+            })}
+    </>
+  ) : (
+    <button className="welcome-agent add" onClick={() => openSettings("accounts")}>
+              <Icon name="user" size={14} /> {t("welcome.noAccounts")}
+            </button>
+  );
   const examples = [t("welcome.example1"), t("welcome.example2"), t("welcome.example3")];
 
   return (
@@ -145,45 +172,26 @@ export function WelcomeView({ focused }: { focused: boolean }) {
             </div>
           )}
           <div className="welcome-box-bar">
-            <span className={`welcome-to${picked.length ? "" : " none"}`}>
+            <button className={`welcome-to${picked.length ? "" : " none"}${pickAt ? " on" : ""}`} onClick={(e) => setPickAt(pickAt ? null : e.currentTarget)}>
               <span className="welcome-faces">
                 {picked.map((a) => (
                   <BrandMark key={a.account.id} kind={a.kind as "claude" | "codex"} size={16} />
                 ))}
               </span>
               {to}
-            </span>
+              <Icon name="dropdown" size={12} />
+            </button>
             <button className="welcome-send" disabled={!ready} onClick={ask} title={t("welcome.send")} aria-label={t("welcome.send")}>
               <Icon name={sending ? "busy" : "up"} size={15} />
             </button>
           </div>
         </div>
-        {agents.length ? (
-          <div className="welcome-agents">
-            {agents.map((a) => {
-              const on = !off.has(a.account.id);
-              const used = a.account.usage.five_hour;
-              return (
-                <button key={a.account.id} className={`welcome-agent${on ? " on" : ""}`} aria-pressed={on} onClick={() => toggle(a.account.id)} title={a.account.email ?? a.account.name}>
-                  <BrandMark kind={a.kind as "claude" | "codex"} size={18} />
-                  <span>@{a.alias}</span>
-                  {a.account.name && <span className="dim">{a.account.name}</span>}
-                  {used !== undefined && (
-                    <span className="welcome-meter" title={t("usage.meter", { label: t("usage.5h.long"), pct: Math.round(used * 100) })}>
-                      <i style={{ width: `${Math.min(100, used * 100)}%` }} className={used > 0.9 ? "hi" : used > 0.7 ? "mid" : ""} />
-                    </span>
-                  )}
-                  <span className="welcome-tick">{on && <Icon name="check" size={10} />}</span>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="welcome-agents">
-            <button className="welcome-agent add" onClick={() => openSettings("accounts")}>
-              <Icon name="user" size={14} /> {t("welcome.noAccounts")}
-            </button>
-          </div>
+        {/* Who it goes to, a row under the box; the Claude look hides it for the menu on the box's "everyone (2)". */}
+        <div className="welcome-agents">{agentList}</div>
+        {pickAt && (
+          <FloatMenu anchor={pickAt} onClose={() => setPickAt(null)} className="welcome-pick" stay>
+            {agentList}
+          </FloatMenu>
         )}
 
         <div className="welcome-head">

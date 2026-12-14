@@ -6,10 +6,13 @@ import { runWorkflow, startDebate } from "./Workflows";
 import { useWorkflows } from "./workflowStore";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
-import { AgentsPop, agentState, FloatMenu } from "./SessionTree";
+import { AgentMenuItems, AgentsPop, agentState, FloatMenu } from "./SessionTree";
 import { accountLabel, accountTag } from "./Setup";
-import { FileChip, FilePicker, isImagePath } from "./Files";
+import { FileChip, FilePicker } from "./Files";
 import { useDragWidth } from "./Layout";
+import { useTheme } from "./theme";
+import { openAgentSettings } from "./AgentSettings";
+import { openSettingsWindow } from "./SettingsWindow";
 import { BrandMark, Icon, type IconName } from "./icons";
 import { apply, codeBlock, continueList, inCodeBlock, prefix, wrap, type Edit } from "./format";
 import { t as tr } from "./i18n";
@@ -27,7 +30,7 @@ import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openRun, openThreads, useThreadsUI } from "./threadsUI";
 import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
-import { accountName, isMac, onChatRequest, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
+import { accountName, isMac, onChatRequest, requestAddAgent, requestChatSettings, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
 import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
 import { dropEditorSel, selWhere, toCodeSel, useEditorSel } from "./editorSel";
 import { ChangesCard, openDiff } from "./DiffView";
@@ -310,6 +313,9 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
   }, [panel]);
 
   const members = ws?.members ?? [];
+  // The Claude look keeps a new chat's card up until the first word is said, so several agents can be picked.
+  const claudeLook = useTheme().shown.look === "claude";
+  const fresh = !(ws?.messages ?? []).some((m) => m.kind !== "system");
   // Agents that left stay findable by id, so their old messages, votes and threads keep their names.
   const byId = useMemo(() => {
     const gone = Object.entries(ws?.former ?? {}).map(([id, f]): [string, Member] => [id, { id, kind: f.kind, alias: f.alias, cost_usd: 0, status: "idle", usage: {} }]);
@@ -376,9 +382,10 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
     <div className="ws-shell">
       <div className="ws">
         <ChatBar panel={panel} />
-        {members.length === 0 && ws.messages.length === 0 ? (
+        {(members.length === 0 && ws.messages.length === 0) || (claudeLook && fresh) ? (
           <div className="ws-log ws-center">
             <AddAgent panel={panel} big />
+            <NewChatCard panel={panel} />
           </div>
         ) : (
           <div className="ws-main">
@@ -486,51 +493,19 @@ export function ChatHead({ panel }: { panel: string }) {
   );
 }
 
-/** In the chat's panel header, left of its split buttons: 檔案 and 素材, icons only, each opening
- * the drawer on its own (one or the other). */
+/** In the chat's panel header (or the tab bar), left of its split buttons: 素材, an icon only. */
 export function ChatHeadButtons({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
-  const ui = useThreadsUI(panel);
-  const { state } = useSnapshot();
-  const [adding, setAdding] = useState<HTMLElement | null>(null);
   if (!ws) return null;
-  const files = ui.open && ui.view.kind === "files";
-  const session = state?.sessions.find((s) => s.windows.some((w) => JSON.stringify(w.root).includes(`"${panel}"`)))?.id;
-  // ＋: a terminal or a browser as this chat's sub-window (the tabs' ＋ opens windows of the project's own).
-  const open = (kind: "terminal" | "browser") => (setAdding(null), session && send({ t: "window_create", session, kind, from: panel }));
-  return (
-    <>
-      <button className={`head-btn${adding ? " on" : ""}`} onClick={(e) => setAdding(adding ? null : e.currentTarget)} title={tr("sub.new")} aria-label={tr("sub.new")}>
-        <Icon name="add" size={15} />
-      </button>
-      {adding && (
-        <FloatMenu anchor={adding} onClose={() => setAdding(null)}>
-          <div className="menu-label">{tr("sub.new")}</div>
-          <button onClick={() => open("terminal")}>
-            <Icon name="terminal" size={14} /> {tr("kind.terminal")}
-          </button>
-          <button onClick={() => open("browser")}>
-            <Icon name="browser" size={14} /> {tr("kind.browser")}
-          </button>
-        </FloatMenu>
-      )}
-      <button className={`head-btn${files ? " on" : ""}`} onClick={() => (files ? closeThreads(panel) : openThreads(panel, { view: { kind: "files" }, msg: null }))} title={tr("files.title")} aria-label={tr("files.title")}>
-        <Icon name="folder" size={15} />
-      </button>
-      <MaterialsButton panel={panel} ws={ws} />
-    </>
-  );
+  return <MaterialsButton panel={panel} ws={ws} />;
 }
 
-/** Materials (素材): opens the drawer of what the chat made, with how many, orange when some are new. */
+/** Materials (素材): opens the drawer of what the chat made; a dot when some are new or a run waits. */
 function MaterialsButton({ panel, ws }: { panel: string; ws: Workspace }) {
   const ui = useThreadsUI(panel);
   // What the drawer lists that the human hasn't opened it to see yet (their own pictures aside).
   const listed = [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id));
   const unseen = useUnseen(`recursion.seen.${panel}`, listed, ui.open);
-  // As the 產出 list counts them: no pages the agents opened, and the pictures the human attached.
-  const pictures = ws.messages.reduce((n, m) => n + (m.from === "you" ? (m.files ?? []).filter(isImagePath).length : 0), 0);
-  const outputs = pictures + listed.length;
   // Runs waiting for the human (debates and workflows' runs): said on the button, and a click goes
   // to them (辯論 when a debate waits, else 任務).
   const waiting = (ws.todo_lists ?? []).filter((l) => l.from && needsYou(l));
@@ -546,9 +521,23 @@ function MaterialsButton({ panel, ws }: { panel: string; ws: Workspace }) {
       aria-label={tr("outputs.title")}
     >
       <Icon name="outputs" size={15} />
-      {outputs > 0 && <span className={`chat-outputs-n${unseen ? " new" : ""}`} title={unseen ? tr("outputs.new", { n: unseen }) : undefined}>{countText(outputs)}</span>}
-      {needing > 0 && <span className="td-badge" title={tr("run.needCount", { n: needing })}>{needing}</span>}
+      {(unseen > 0 || needing > 0) && <span className={`head-dot${needing ? " warn" : ""}`} title={needing ? tr("run.needCount", { n: needing }) : tr("outputs.new", { n: unseen })} />}
     </button>
+  );
+}
+
+/** An agent's context use as a percent (amber from 80%), its numbers in the tooltip. */
+function MembersCtx({ m }: { m: Member }) {
+  const used = m.context_used ?? 0;
+  const max = m.context_window ?? 0;
+  if (!max || (m.context_estimated && !used)) return null;
+  const pct = Math.round(Math.min(1, used / max) * 100);
+  const title = tr(m.context_estimated ? "ctx.estimated" : "ctx.title", { used: used.toLocaleString(), max: max.toLocaleString(), pct });
+  return (
+    <span className={`members-ctx${pct >= 80 ? " full" : ""}`} title={title}>
+      {m.context_estimated ? "~" : ""}
+      {pct}%
+    </span>
   );
 }
 
@@ -558,7 +547,7 @@ function ChatBar({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
   const accounts = useAccounts();
   const [adding, setAdding] = useState(false);
-  const [setting, setSetting] = useState(false);
+  const [setting, setSetting] = useState<false | "settings" | "extensions">(false);
   // One agent's card (its chip), or all of them, under what opened it.
   const [pop, setPop] = useState<{ member: string | null; el: HTMLElement } | null>(null);
   const members = ws?.members ?? [];
@@ -569,13 +558,33 @@ function ChatBar({ panel }: { panel: string }) {
   // not be left waiting to pop up once the first agent is in.
   const emptyNow = useRef(empty);
   emptyNow.current = empty;
-  useEffect(() => onChatRequest(panel, (what) => (what === "settings" ? setSetting(true) : !emptyNow.current && setAdding(true))), [panel]);
+  // Its settings and extensions open in its settings window (a sub-window), not a dialog.
+  useEffect(() => onChatRequest(panel, (what) => (what === "addAgent" ? !emptyNow.current && setAdding(true) : openSettingsWindow(panel, what === "extensions" ? "ext" : "chat"))), [panel]);
   const settings = setting && (
     <Modal title={tr("scope.chat")} onClose={() => setSetting(false)}>
-      <ChatSettingsForm panel={panel} onDone={() => setSetting(false)} />
+      <ChatSettingsForm panel={panel} start={setting || "settings"} onDone={() => setSetting(false)} />
     </Modal>
   );
-  if (empty) return <div className="chat-bar empty">{settings}</div>;
+  // The Claude look adds an agent from a short menu (the kind; the rest as last time), the full form a step further.
+  const [quick, setQuick] = useState<HTMLElement | null>(null);
+  const addAgent = (e: React.MouseEvent<HTMLElement>) => (document.documentElement.dataset.look === "claude" ? setQuick(quick ? null : e.currentTarget) : setAdding((v) => !v));
+  const quickMenu = quick && <QuickAdd panel={panel} members={members} anchor={quick} onClose={() => setQuick(null)} onMore={() => (setQuick(null), setAdding(true))} />;
+  const addForm = adding && (
+    <Modal title={tr("agent.new")} onClose={() => setAdding(false)}>
+      <AddAgent panel={panel} onDone={() => setAdding(false)} />
+    </Modal>
+  );
+  if (empty)
+    return (
+      <div className="chat-bar empty">
+        <button className="chat-btn chat-quick-add" onClick={addAgent}>
+          <Icon name="add" size={13} /> {tr("agent.addShort")}
+        </button>
+        {quickMenu}
+        {addForm}
+        {settings}
+      </div>
+    );
   return (
     <div className="chat-bar">
       <span className="chat-faces">
@@ -620,21 +629,185 @@ function ChatBar({ panel }: { panel: string }) {
         })}
       </span>
       <span className="chat-bar-acts">
-        <button className="chat-btn" onClick={() => setAdding((v) => !v)}>
+        <button className="chat-btn" onClick={addAgent}>
           <Icon name="add" size={13} /> {tr("agent.addShort")}
         </button>
-        <button className={`chat-btn${ws.settings?.rules ? " has-rules" : ""}`} onClick={() => setSetting(true)}>
+        <button className={`chat-btn${ws.settings?.rules ? " has-rules" : ""}`} onClick={() => openSettingsWindow(panel)}>
           <Icon name="settings" size={13} /> {tr("chat.settingsShort")}
         </button>
       </span>
       {pop && <AgentsPop anchor={pop.el} panel={panel} members={pop.member ? members.filter((m) => m.id === pop.member) : members} side="below" onClose={() => setPop(null)} />}
-      {adding && (
-        <Modal title={tr("agent.new")} onClose={() => setAdding(false)}>
-          <AddAgent panel={panel} onDone={() => setAdding(false)} />
-        </Modal>
-      )}
+      {quickMenu}
+      {addForm}
       {settings}
     </div>
+  );
+}
+
+/** The Claude look's "who is here" in the box, by the send button: faces and "everyone (2) ⌄";
+ *  its menu lists the agents (a click: its card, the speaker: mute), adds one, opens the chat's
+ *  settings. It stands in for the row of chips under the box. */
+function MembersPill({ panel, members }: { panel: string; members: Member[] }) {
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  // One agent's own menu (model, effort, permissions, mute, remove…), beside its row.
+  const [agentMenu, setAgentMenu] = useState<{ el: HTMLElement; member: string } | null>(null);
+  const [adding, setAdding] = useState<HTMLElement | null>(null);
+  const shown = members.filter((m) => !m.temp_run);
+  const pill = useRef<HTMLButtonElement>(null);
+  const opened = agentMenu && shown.find((m) => m.id === agentMenu.member);
+  return (
+    <>
+      <button ref={pill} className={`cmp-members${menu ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={(e) => setMenu(menu ? null : e.currentTarget)} title={tr("agents.title")}>
+        <span className="welcome-faces">
+          {shown.slice(0, 3).map((m) => (
+            <BrandMark key={m.id} kind={m.kind} size={16} />
+          ))}
+        </span>
+        {shown.length ? tr("welcome.everyone", { n: shown.length }) : tr("agent.addShort")}
+        <Icon name="dropdown" size={12} />
+      </button>
+      {/* Both menus stay when the pointer leaves: it goes from one to the other (Esc or a click away closes). */}
+      {menu && (
+        <FloatMenu anchor={menu} onClose={() => (setMenu(null), setAgentMenu(null))} className="members-menu" stay>
+          {shown.map((m) => {
+            const busy = shownStatus(m) !== "idle";
+            const more = (e: React.MouseEvent<HTMLElement>) => (e.stopPropagation(), setAgentMenu(agentMenu?.member === m.id ? null : { el: e.currentTarget.closest(".members-row") as HTMLElement, member: m.id }));
+            return (
+              <div key={m.id} role="button" className={`members-row${agentMenu?.member === m.id ? " on" : ""}`} onClick={more}>
+                <Avatar m={m} size={18} />
+                {/* The name takes the room, cut with … when long; what it is doing shows while it works. */}
+                <span className="members-name" title={`@${m.alias} · ${modelLabel(m)}`}>@{m.alias}</span>
+                {busy && <span className="members-st">{agentState(m)}</span>}
+                {/* How full its context is, at rest; the buttons take its place on hover. */}
+                {!busy && <MembersCtx m={m} />}
+                {/* Working: stop just this one (Esc stops them all). */}
+                {busy && (
+                  <button className="members-act members-stop" title={tr("agent.stopHint", { alias: m.alias })} aria-label={tr("agent.stop", { alias: m.alias })} onClick={(e) => (e.stopPropagation(), send({ t: "ws_stop_agent", panel, member: m.id }))}>
+                    <Icon name="stop" size={12} />
+                  </button>
+                )}
+                {/* At hand: mute, compact, settings; the rest (info, effort, permissions, remove) under ⋯. */}
+                <button className={`members-act${m.muted ? " on" : ""}`} title={m.muted ? tr("agent.unmute") : `${tr("agent.mute")}（${tr("agent.mutedHint")}）`} aria-label={m.muted ? tr("agent.unmute") : tr("agent.mute")} onClick={(e) => (e.stopPropagation(), send({ t: "ws_mute", panel, member: m.id, on: !m.muted }))}>
+                  <Icon name={m.muted ? "muted" : "unmuted"} size={14} />
+                </button>
+                <button className="members-act" disabled={!m.cli_session_id} title={tr("agent.compactHint")} aria-label={tr("agent.compact")} onClick={(e) => (e.stopPropagation(), send({ t: "ws_compact", panel, member: m.id }))}>
+                  <Icon name="zoomOut" size={14} />
+                </button>
+                <button className="members-act" title={tr("agent.settings")} aria-label={tr("agent.settings")} onClick={(e) => (e.stopPropagation(), setMenu(null), openAgentSettings({ panel, member: m.id }))}>
+                  <Icon name="settings" size={14} />
+                </button>
+                <button className="members-act" title={tr("agent.menu", { alias: m.alias })} aria-label={tr("agent.menu", { alias: m.alias })} onClick={more}>
+                  <Icon name="more" size={14} />
+                </button>
+                {/* Out of the chat in one click, the menu staying open for the next one. */}
+                <button className="members-act members-kick" title={tr("agent.remove", { alias: m.alias })} aria-label={tr("agent.remove", { alias: m.alias })} onClick={(e) => (e.stopPropagation(), setAgentMenu(null), send({ t: "ws_remove_agent", panel, member: m.id }))}>
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+            );
+          })}
+          {shown.length > 0 && <div className="menu-sep" />}
+          <button onClick={() => (setMenu(null), setAdding(pill.current))}>
+            <Icon name="add" size={14} /> {tr("agent.addShort")}
+          </button>
+          <button onClick={() => (setMenu(null), requestChatSettings(panel))}>
+            <Icon name="settings" size={14} /> {tr("chat.settingsShort")}
+          </button>
+        </FloatMenu>
+      )}
+      {menu && opened && (
+        <FloatMenu anchor={agentMenu!.el} onClose={() => setAgentMenu(null)} className="members-agent-menu" stay>
+          <AgentMenuItems panel={panel} m={opened} close={() => setAgentMenu(null)} />
+        </FloatMenu>
+      )}
+      {adding && <QuickAdd panel={panel} members={members} anchor={adding} stay onClose={() => setAdding(null)} onMore={() => (setAdding(null), requestAddAgent(panel))} />}
+    </>
+  );
+}
+
+/** The Claude look's new chat: one small card, as Claude's app starts a session: the chat's name
+ *  to type, then who to bring in (a click, the rest as last time). Its model and permissions are on
+ *  the agent's chip once it is in; the full form is under "More options…". */
+function NewChatCard({ panel }: { panel: string }) {
+  const { state } = useSnapshot();
+  const [pick, setPick] = useState<HTMLElement | null>(null);
+  const [form, setForm] = useState(false);
+  const ws = useWorkspace(panel);
+  const members = (ws?.members ?? []).filter((m) => !m.temp_run);
+  const title = state?.panels[panel]?.title ?? "";
+  return (
+    <div className="new-chat-card">
+      <label className="ncc-row">
+        <Icon name="chat" size={15} />
+        <input
+          defaultValue={title}
+          placeholder={tr("chat.namePlaceholder")}
+          onBlur={(e) => {
+            const v = e.target.value.trim();
+            if (v && v !== title) send({ t: "panel_rename", panel, name: v });
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === "Enter") (e.preventDefault(), e.currentTarget.blur());
+          }}
+        />
+      </label>
+      {/* Who is in: one chip each (✕ takes it out), then ＋ for one more; none yet: "Choose agents ⌄". */}
+      <div className="ncc-row ncc-agents">
+        <Icon name="agents" size={15} />
+        {members.map((m) => (
+          <span key={m.id} className="ncc-chip">
+            <Avatar m={m} size={16} /> @{m.alias}
+            <button onClick={() => send({ t: "ws_remove_agent", panel, member: m.id })} title={tr("common.remove")} aria-label={tr("common.remove")}>
+              <Icon name="close" size={11} />
+            </button>
+          </span>
+        ))}
+        <button className={`ncc-pick${pick ? " on" : ""}${members.length ? " more" : ""}`} onClick={(e) => setPick(pick ? null : e.currentTarget)} title={tr("agent.addShort")}>
+          {members.length ? <Icon name="add" size={14} /> : <>{tr("chat.pickAgent")} <Icon name="dropdown" size={13} /></>}
+        </button>
+      </div>
+      {pick && <QuickAdd panel={panel} members={members} anchor={pick} stay onClose={() => setPick(null)} onMore={() => (setPick(null), setForm(true))} />}
+      {form && (
+        <Modal title={tr("agent.new")} onClose={() => setForm(false)}>
+          <AddAgent panel={panel} onDone={() => setForm(false)} />
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+/** Add an agent in one click: pick Claude, Codex or a local model; its name, account, model and
+ *  permissions are as last time (changed after from its chip). "More options…" opens the form. */
+function QuickAdd({ panel, members, anchor, stay, onClose, onMore }: { panel: string; members: Member[]; anchor: HTMLElement; /** Stays open to add more. */ stay?: boolean; onClose: () => void; onMore: () => void }) {
+  const accounts = useAllAccounts();
+  const d = lastAgent();
+  const add = (kind: AgentKind) => {
+    const account = accounts.find((a) => a.kind === kind && a.logged_in) ?? accounts.find((a) => a.kind === kind);
+    if (!account) return;
+    const base = kind === "acp" ? "local" : kind;
+    const taken = members.map((m) => m.alias.toLowerCase());
+    let alias = base;
+    for (let i = 2; taken.includes(alias); i++) alias = base + i;
+    const model = (kind === "claude" ? d.claude_model : kind === "codex" ? d.codex_model : undefined) ?? null;
+    send({ t: "ws_add_agent", panel, kind, alias, model, account: account.id, mode: d.mode ?? "edits" });
+    if (!stay) onClose();
+  };
+  return (
+    <FloatMenu anchor={anchor} onClose={onClose} className="quick-add">
+      {(["claude", "codex"] as AgentKind[]).map((k) => {
+        const has = accounts.some((a) => a.kind === k);
+        return (
+          <button key={k} disabled={!has} onClick={() => add(k)} title={has ? undefined : tr("agent.noAccountOfKind", { name: KIND_NAME[k] })}>
+            <BrandMark kind={k} size={16} /> {KIND_NAME[k]}
+          </button>
+        );
+      })}
+      {/* A local model needs its server's model picked: the form. */}
+      <button onClick={onMore}>
+        <Icon name="more" size={15} /> {tr("agent.moreOptions")}
+      </button>
+    </FloatMenu>
   );
 }
 
@@ -731,10 +904,27 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
       }}
     >
       <div className="add-head">
+        {/* The new chat's own page: its name first, to type over, then who to bring in. */}
+        {big && (
+          <input
+            className="add-chat-name"
+            defaultValue={state?.panels[panel]?.title ?? ""}
+            placeholder={tr("chat.namePlaceholder")}
+            aria-label={tr("chat.namePlaceholder")}
+            onBlur={(e) => {
+              const v = e.target.value.trim();
+              if (v && v !== state?.panels[panel]?.title) send({ t: "panel_rename", panel, name: v });
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter") (e.preventDefault(), e.currentTarget.blur());
+            }}
+          />
+        )}
         <h3>{big ? tr("chat.noMembers") : tr("agent.new")}</h3>
         {big && <p>{tr("chat.noMembersHint")}</p>}
       </div>
-      {chats.length > 1 && (
+      {chats.length > 1 && !big && (
         <div className="field">
           <label htmlFor={`chat-${id}`}>{tr("agent.whichChat")}</label>
           <div className="select-wrap">
@@ -2189,7 +2379,12 @@ const MessageView = memo(function MessageView({
 function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel: string; m: Extract<Msg, { kind: "text" }>; who?: Member; byId: Map<string, Member>; aliases: Record<string, string>; showNumber: boolean; threads: number }) {
   return (
     <div className="bubble-part" data-msg={m.id} data-threadable={!m.streaming && who ? "" : undefined}>
-      {showNumber && <div className="message-number part-number">#{m.seq} · {time(m.ts)}</div>}
+      {showNumber && (
+        <div className="message-number part-number" title={time(m.ts)}>
+          #{m.seq}
+          <span className="part-time"> · {time(m.ts)}</span>
+        </div>
+      )}
       {m.from_thread && (
         <button className="from-thread" onClick={() => openThreads(panel, { view: { kind: "thread", id: m.from_thread!.thread }, msg: null })}>
           <Icon name="bring" size={13} /> {tr("thread.conclusionOf", { num: m.from_thread.num })}
@@ -3084,6 +3279,7 @@ function Composer({
         }}
       />
       {/* Stopping lives on each agent in the sidebar (and Esc stops all); sending while they work queues. */}
+      <MembersPill panel={panel} members={members} />
       <button className="send-btn" onClick={submit} disabled={disabled || (!text.trim() && !files.length && !refs.length)} title={busy ? tr("composer.sendQueued") : tr("composer.send")}>
         <Icon name="up" />
       </button>

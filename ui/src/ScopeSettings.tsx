@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
 import { copyPath, copyText, fromHome } from "./clipboard";
 import { FloatMenu } from "./SessionTree";
-import { send, toast, useAccounts, useChatLayers, useGuide, useGuides, useLibrary, useMcp, useSnapshot, useWorkspace, type GuideFile, type LibraryKind } from "./client";
+import { getSnapshot, send, toast, useAccounts, useChatLayers, useGuide, useGuides, useLibrary, useMcp, useSnapshot, useWorkspace, type GuideFile, type LibraryKind } from "./client";
 import { BrandMark } from "./icons";
 import { LibraryCard } from "./Library";
 import { t } from "./i18n";
@@ -15,6 +15,8 @@ import { chatsOf, type ChatSettings } from "./types";
 import { Modal, renderMarkdown } from "./WorkspaceView";
 import { StatusDot, statusLine } from "./Mcp";
 import { PickList, PickTabs, layered, type Below, type Layer, type Overrides } from "./PickList";
+import { Picker } from "./AgentSettings";
+import { chatOfSession, openSettingsWindow } from "./SettingsWindow";
 import { openSettings } from "./Settings";
 import { Icon } from "./icons";
 import { cleanGroup, groupsOf, rowsOf, useKnowledge } from "./knowledgeStore";
@@ -24,7 +26,12 @@ let openId: string | null = null;
 /** The tab to open on (Knowledge, from a chat's Materials). */
 let openTab: SessionTab | null = null;
 const subs = new Set<() => void>();
+/** Its extensions view (the files, MCP, Skills, Rules, Knowledge its agents may use). */
+export const openSessionExtensions = (id: string) => openSessionSettings(id, "guides");
 export function openSessionSettings(id: string | null, tab?: SessionTab) {
+  // Its settings (not a tab of its extensions) in the settings window of one of its chats, when it has one.
+  const chat = id && !tab ? chatOfSession(getSnapshot().state, id) : null;
+  if (chat) return openSettingsWindow(chat, "project");
   openId = id;
   openTab = tab ?? null;
   subs.forEach((f) => f());
@@ -56,6 +63,8 @@ function SessionForm({ id, name, cwd, prompt: initialPrompt, mcp: initialMcp, sk
   const [picks, setPicks] = useState<string[] | null>(null);
   const picked = picks ?? guides?.picks ?? [];
   const [tab, setTab] = useState<SessionTab>(() => openTab ?? "guides");
+  // Two views of one form (one save): its settings, and its extensions (opened on a tab: that one).
+  const [part, setPart] = useState<"settings" | "extensions">(() => (openTab ? "extensions" : "settings"));
   const know = useKnowledge();
   const [scope, setScope] = useState<string[] | null>(null);
   const [skills, setSkills] = useState(initialSkills);
@@ -71,6 +80,15 @@ function SessionForm({ id, name, cwd, prompt: initialPrompt, mcp: initialMcp, sk
     return { key: c.panel, name: c.label, own: { guides: l?.guides, mcp: l?.mcp, skills: l?.skills, rule_picks: l?.rule_picks } };
   });
   const below = (f: Field) => belowOf(members, f, clears, setClears, "chats");
+  const extSummary = [
+    [skills.length, "Skills"],
+    [mcp.length, "MCP"],
+    [rules.length, t("lib.rules")],
+    [(scope ?? know?.scopes[id] ?? []).length, t("kind.knowledge")],
+  ]
+    .filter(([n]) => n)
+    .map(([n, l]) => `${n} ${l}`)
+    .join(" · ");
   const save = () => {
     send({ t: "session_settings", session: id, cwd, defaults: {}, mcp, skills, rules, prompt: prompt.trim(), ...(picks ? { guides: picks } : {}) });
     sendClears((panel) => ({ panel }), clears);
@@ -79,43 +97,69 @@ function SessionForm({ id, name, cwd, prompt: initialPrompt, mcp: initialMcp, sk
   };
   return (
     <form className="poll-form scope-form" onSubmit={(e) => (e.preventDefault(), save())}>
-      <h3>{t("scope.sessionTitle", { name })}</h3>
-      <PathField path={cwd} />
-      <label className="field">
-        <span className="scope-label">
-          {t("scope.prompt")}
-          <span className="dim">{[...prompt].length}</span>
+      <div className="dlg-head">
+        <span className="dlg-ic">
+          <Icon name={part === "settings" ? "folder" : "plug"} size={17} />
         </span>
-        <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={5} placeholder={t("scope.promptPlaceholder")} />
-        <span className="field-hint">
-          {t("scope.promptHint")} <b>{t("scope.promptOver")}</b>
-        </span>
-      </label>
-      {/* What the agents may use, one tab each, in one look (PickList); Rules, Skills and roles
-          join as tabs of the same kind. */}
-      <PickTabs
-        tabs={[
-          { id: "guides", label: t("scope.guidesTab"), n: guides ? picked.filter((p) => guides.found.some((f) => f.path === p)).length : undefined },
-          { id: "mcp", label: "MCP", n: mcp.length },
-          { id: "skill", label: "Skills", n: skills.length },
-          { id: "rule", label: t("lib.rules"), n: rules.length },
-          { id: "knowledge", label: t("kind.knowledge"), n: (scope ?? know?.scopes[id] ?? []).length },
-        ]}
-        on={tab}
-        pick={setTab}
-      />
-      {tab === "knowledge" ? (
-        <ScopePicker name={name} groups={know ? groupsOf(rowsOf(know)) : []} value={scope ?? know?.scopes[id] ?? [cleanGroup(name)]} onChange={setScope} />
-      ) : tab === "guides" ? (
-        <GuidePicker session={id} found={guides?.found} picked={picked} onChange={setPicks} below={below("guides")} />
-      ) : tab === "mcp" ? (
-        <McpPicker value={mcp} onChange={setMcp} below={below("mcp")} onManage={() => (onDone(), openSettings("mcp", "mcp"))} />
+        <div className="dlg-title">
+          <span className="dlg-name">{part === "settings" ? name : t("ext.title", { name })}</span>
+          <span className="dlg-sub">{part === "settings" ? t("scope.session") : t("ext.sub")}</span>
+        </div>
+      </div>
+      {part === "settings" ? (
+        <>
+          <PathField path={cwd} />
+          <label className="dlg-label" htmlFor={`prompt-${id}`}>
+            {t("scope.prompt")} · <span>{t("scope.promptHint")} {t("scope.promptOver")}</span>
+          </label>
+          <textarea id={`prompt-${id}`} className="dlg-text" value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={6} placeholder={t("scope.promptPlaceholder")} />
+        </>
       ) : (
-        <LibraryPicker key={tab} kind={tab} value={tab === "skill" ? skills : rules} onChange={tab === "skill" ? setSkills : setRules} below={below(tab === "skill" ? "skills" : "rule_picks")} onManage={() => (onDone(), openSettings("mcp", tab))} />
+        <div className="dlg-ext">
+          {/* What the agents may use, one tab each, in one look (PickList). */}
+          <PickTabs
+            tabs={[
+              { id: "guides", label: t("scope.guidesTab"), n: guides ? picked.filter((p) => guides.found.some((f) => f.path === p)).length : undefined },
+              { id: "mcp", label: "MCP", n: mcp.length },
+              { id: "skill", label: "Skills", n: skills.length },
+              { id: "rule", label: t("lib.rules"), n: rules.length },
+              { id: "knowledge", label: t("kind.knowledge"), n: (scope ?? know?.scopes[id] ?? []).length },
+            ]}
+            on={tab}
+            pick={setTab}
+          />
+          {tab === "knowledge" ? (
+            <ScopePicker name={name} groups={know ? groupsOf(rowsOf(know)) : []} value={scope ?? know?.scopes[id] ?? [cleanGroup(name)]} onChange={setScope} />
+          ) : tab === "guides" ? (
+            <GuidePicker session={id} found={guides?.found} picked={picked} onChange={setPicks} below={below("guides")} />
+          ) : tab === "mcp" ? (
+            <McpPicker value={mcp} onChange={setMcp} below={below("mcp")} onManage={() => (onDone(), openSettings("mcp", "mcp"))} />
+          ) : (
+            <LibraryPicker key={tab} kind={tab} value={tab === "skill" ? skills : rules} onChange={tab === "skill" ? setSkills : setRules} below={below(tab === "skill" ? "skills" : "rule_picks")} onManage={() => (onDone(), openSettings("mcp", tab))} />
+          )}
+        </div>
       )}
-      <button className="add-submit" type="submit">
-        {t("scope.save")}
-      </button>
+      <div className="mcp-form-foot">
+        <button type="button" className="dlg-switch-view" onClick={() => setPart(part === "settings" ? "extensions" : "settings")}>
+          {part === "settings" ? (
+            <>
+              <Icon name="plug" size={14} /> {t("ext.short")}
+              <span className="dim">{extSummary}</span>
+              <Icon name="expand" size={13} />
+            </>
+          ) : (
+            <>
+              <Icon name="prev" size={13} /> {t("ext.back")}
+            </>
+          )}
+        </button>
+        <button type="button" onClick={onDone}>
+          {t("common.cancel")}
+        </button>
+        <button className="primary" type="submit">
+          {t("scope.save")}
+        </button>
+      </div>
     </form>
   );
 }
@@ -305,7 +349,9 @@ function GuideCard({ session, path, onClose }: { session: string; path: string; 
 
 /** A chat's settings: its name, the rules every agent gets, the usage limit, and its changes
  *  to the project's instructions files and MCP servers. */
-export function ChatSettingsForm({ panel, onDone }: { panel: string; onDone: () => void }) {
+export function ChatSettingsForm({ panel, start = "settings", onDone }: { panel: string; start?: "settings" | "extensions"; onDone: () => void }) {
+  // Two views of one form (one save): its settings, and its extensions.
+  const [part, setPart] = useState(start);
   const ws = useWorkspace(panel);
   const cur: ChatSettings = ws?.settings ?? { name: "", rules: "" };
   // The chat's name as its tab and the sidebar show it (renamed there, an older chat's settings may still have the one before).
@@ -315,7 +361,7 @@ export function ChatSettingsForm({ panel, onDone }: { panel: string; onDone: () 
   const [limit, setLimit] = useState<number | null>(cur.usage_limit ?? null);
   const [guides, setGuides] = useState<Overrides>(cur.guides ?? {});
   const [mcp, setMcp] = useState<Overrides>(cur.mcp ?? {});
-  const [tab, setTab] = useState<"guides" | "mcp" | "skill" | "rule" | "usage">("guides");
+  const [tab, setTab] = useState<"guides" | "mcp" | "skill" | "rule">("guides");
   const [skills, setSkills] = useState<Overrides>(cur.skills ?? {});
   const [rulePicks, setRulePicks] = useState<Overrides>(cur.rule_picks ?? {});
   const project = useProjectOf(panel);
@@ -331,6 +377,14 @@ export function ChatSettingsForm({ panel, onDone }: { panel: string; onDone: () 
     .filter((a): a is NonNullable<typeof a> => !!a)
     .map((a) => `${a.kind === "claude" ? "Claude" : "Codex"}${a.id.endsWith("-default") ? "" : `（${a.name || a.email}）`} ${Object.entries(a.usage).map(([k, u]) => `${k === "five_hour" ? t("usage.5h") : k === "seven_day" ? t("usage.7d") : k} ${Math.round(u * 100)}%`).join(" · ")}`)
     .filter((x) => /%/.test(x));
+  const extSummary = [
+    [layered(project.skills, [skills]).length, "Skills"],
+    [layered(project.mcp, [mcp]).length, "MCP"],
+    [layered(project.rules, [rulePicks]).length, t("lib.rules")],
+  ]
+    .filter(([n]) => n)
+    .map(([n, l]) => `${n} ${l}`)
+    .join(" · ");
   const save = () => {
     send({ t: "ws_settings", panel, settings: { name: name.trim(), rules: rules.trim(), usage_limit: limit ?? undefined, guides, mcp, skills, rule_picks: rulePicks } });
     sendClears((member) => ({ panel, member }), clears);
@@ -338,61 +392,89 @@ export function ChatSettingsForm({ panel, onDone }: { panel: string; onDone: () 
   };
   return (
     <form className="poll-form scope-form" onSubmit={(e) => (e.preventDefault(), save())}>
-      <h3>{t("scope.chat")}</h3>
-      <label className="field">
-        <span>{t("scope.chatName")}</span>
-        <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t("kind.workspace")} />
-      </label>
-      <label className="field">
-        <span>{t("scope.rules")}</span>
-        <textarea value={rules} onChange={(e) => setRules(e.target.value)} rows={4} placeholder={t("scope.rulesPlaceholder")} />
-        <span className="field-hint">{t("scope.rulesHint")}</span>
-      </label>
-      {/* What the agents may use and how much of their accounts, one tab each, in a box of one height. */}
-      <div className="scope-tabbox">
-        <PickTabs
-          tabs={[
-            { id: "guides", label: t("scope.guidesTab"), n: project.found ? layered(project.guides, [guides]).filter((p) => project.found!.some((f) => f.path === p)).length : undefined },
-            { id: "mcp", label: "MCP", n: layered(project.mcp, [mcp]).length },
-            { id: "skill", label: "Skills", n: layered(project.skills, [skills]).length },
-            { id: "rule", label: t("lib.rules"), n: layered(project.rules, [rulePicks]).length },
-            { id: "usage", label: t("scope.usageLimit") },
-          ]}
-          on={tab}
-          pick={setTab}
-        />
-        {tab === "guides" ? (
-          <GuidePicker session={project.session?.id ?? ""} found={project.found} layer={{ base: project.guides, from, own: guides, onOwn: setGuides }} below={below("guides")} />
-        ) : tab === "mcp" ? (
-          <McpPicker layer={{ base: project.mcp, from, own: mcp, onOwn: setMcp }} below={below("mcp")} onManage={() => (onDone(), openSettings("mcp", "mcp"))} />
-        ) : tab === "skill" ? (
-          <LibraryPicker key="skill" kind="skill" layer={{ base: project.skills, from, own: skills, onOwn: setSkills }} below={below("skills")} onManage={() => (onDone(), openSettings("mcp", "skill"))} />
-        ) : tab === "rule" ? (
-          <LibraryPicker key="rule" kind="rule" layer={{ base: project.rules, from, own: rulePicks, onOwn: setRulePicks }} below={below("rule_picks")} onManage={() => (onDone(), openSettings("mcp", "rule"))} />
-        ) : (
-          <div className="field">
-            <div className="mode-seg" role="radiogroup" aria-label={t("scope.usageLimit")} style={{ gridTemplateColumns: `repeat(${LIMITS.length}, 1fr)` }}>
-              {LIMITS.map((p) => (
-                <button key={p ?? "none"} type="button" role="radio" aria-checked={limit === p} className={limit === p ? "on" : ""} onClick={() => setLimit(p)}>
-                  {p === null ? t("scope.noLimit") : `${p}%`}
-                </button>
-              ))}
-            </div>
-            <span className="field-hint">
-              {t("scope.usageHint")}
-              {used.length > 0 && (
-                <>
-                  <br />
-                  {t("scope.usageNow", { list: used.join("；") })}
-                </>
-              )}
+      <div className="dlg-head">
+        <span className="dlg-ic">
+          <Icon name={part === "settings" ? "chat" : "plug"} size={17} />
+        </span>
+        <div className="dlg-title">
+          {part === "settings" ? (
+            <span className="dlg-name">
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("kind.workspace")} aria-label={t("scope.chatName")} size={Math.max(6, [...(name || t("kind.workspace"))].length + 1)} />
             </span>
-          </div>
-        )}
+          ) : (
+            <span className="dlg-name">{t("ext.title", { name: name || t("kind.workspace") })}</span>
+          )}
+          <span className="dlg-sub">{part === "settings" ? t("scope.chat") : t("ext.sub")}</span>
+        </div>
       </div>
-      <button className="add-submit" type="submit">
-        {t("scope.save")}
-      </button>
+      {part === "settings" ? (
+        <>
+          <div className="dlg-group">
+            <div className="dlg-row">
+              <span className="dlg-k">
+                {t("scope.usageLimit")}
+                <small>
+                  {t("scope.usageHint")}
+                  {used.length > 0 && (
+                    <>
+                      {" "}
+                      {t("scope.usageNow", { list: used.join("；") })}
+                    </>
+                  )}
+                </small>
+              </span>
+              <Picker value={limit === null ? "" : String(limit)} onChange={(v) => setLimit(v ? Number(v) : null)} options={LIMITS.map((p) => ({ value: p === null ? "" : String(p), label: p === null ? t("scope.noLimit") : `${p}%` }))} />
+            </div>
+          </div>
+          <label className="dlg-label" htmlFor={`rules-${panel}`}>
+            {t("scope.rules")} · <span>{t("scope.rulesHint")}</span>
+          </label>
+          <textarea id={`rules-${panel}`} className="dlg-text" value={rules} onChange={(e) => setRules(e.target.value)} rows={5} placeholder={t("scope.rulesPlaceholder")} />
+        </>
+      ) : (
+        <div className="dlg-ext">
+          <PickTabs
+            tabs={[
+              { id: "guides", label: t("scope.guidesTab"), n: project.found ? layered(project.guides, [guides]).filter((p) => project.found!.some((f) => f.path === p)).length : undefined },
+              { id: "mcp", label: "MCP", n: layered(project.mcp, [mcp]).length },
+              { id: "skill", label: "Skills", n: layered(project.skills, [skills]).length },
+              { id: "rule", label: t("lib.rules"), n: layered(project.rules, [rulePicks]).length },
+            ]}
+            on={tab}
+            pick={setTab}
+          />
+          {tab === "guides" ? (
+            <GuidePicker session={project.session?.id ?? ""} found={project.found} layer={{ base: project.guides, from, own: guides, onOwn: setGuides }} below={below("guides")} />
+          ) : tab === "mcp" ? (
+            <McpPicker layer={{ base: project.mcp, from, own: mcp, onOwn: setMcp }} below={below("mcp")} onManage={() => (onDone(), openSettings("mcp", "mcp"))} />
+          ) : tab === "skill" ? (
+            <LibraryPicker key="skill" kind="skill" layer={{ base: project.skills, from, own: skills, onOwn: setSkills }} below={below("skills")} onManage={() => (onDone(), openSettings("mcp", "skill"))} />
+          ) : (
+            <LibraryPicker key="rule" kind="rule" layer={{ base: project.rules, from, own: rulePicks, onOwn: setRulePicks }} below={below("rule_picks")} onManage={() => (onDone(), openSettings("mcp", "rule"))} />
+          )}
+        </div>
+      )}
+      <div className="mcp-form-foot">
+        <button type="button" className="dlg-switch-view" onClick={() => setPart(part === "settings" ? "extensions" : "settings")}>
+          {part === "settings" ? (
+            <>
+              <Icon name="plug" size={14} /> {t("ext.short")}
+              <span className="dim">{extSummary}</span>
+              <Icon name="expand" size={13} />
+            </>
+          ) : (
+            <>
+              <Icon name="prev" size={13} /> {t("ext.back")}
+            </>
+          )}
+        </button>
+        <button type="button" onClick={onDone}>
+          {t("common.cancel")}
+        </button>
+        <button className="primary" type="submit">
+          {t("scope.save")}
+        </button>
+      </div>
     </form>
   );
 }

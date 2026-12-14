@@ -142,32 +142,42 @@ function AgentRow({ m, panel }: { m: Member; panel: string }) {
       )}
       {menu && (
         <FloatMenu anchor={more.current ?? row.current} onClose={() => setMenu(false)}>
-          <button onClick={() => (setMenu(false), openAgentInfo({ panel, member: m.id }))}>{t("info.open")}</button>
-          <button onClick={() => (setMenu(false), openAgentSettings({ panel, member: m.id }))}>{t("agent.settings")}</button>
-          <button onClick={() => (setMenu(false), setEditing(true))}>{t("common.rename")}</button>
-          <button disabled={!m.cli_session_id} title={t("agent.compactHint")} onClick={() => (setMenu(false), send({ t: "ws_compact", panel, member: m.id }))}>
-            {t("agent.compact")}
-          </button>
-          <button title={m.muted ? undefined : t("agent.mutedHint")} onClick={() => (setMenu(false), send({ t: "ws_mute", panel, member: m.id, on: !m.muted }))}>
-            {m.muted ? t("agent.unmute") : t("agent.mute")}
-          </button>
-          <div className="menu-sep" />
-          {/* The built-in agent has no effort levels. */}
-          {m.kind !== "acp" && <EffortMenu panel={panel} m={m} done={() => setMenu(false)} />}
-          <SubMenu label={t("perm.title")}>
-            {PERM_MODES.map((p) => (
-              <button key={p.id} className={`menu-check${(m.mode ?? "edits") === p.id ? " on" : ""}`} title={p.hint} onClick={() => (setMenu(false), saveAgent(panel, m, { mode: p.id }))}>
-                <Icon name={p.id} size={13} /> {p.label}
-              </button>
-            ))}
-          </SubMenu>
-          <div className="menu-sep" />
-          <button className="danger" onClick={() => (setMenu(false), send({ t: "ws_remove_agent", panel, member: m.id }))}>
-            {t("agent.remove", { alias: m.alias })}
-          </button>
+          <AgentMenuItems panel={panel} m={m} close={() => setMenu(false)} onRename={() => setEditing(true)} />
         </FloatMenu>
       )}
     </div>
+  );
+}
+
+/** An agent's menu (its ⋯ in the sidebar, in the chat's box): info, settings, rename, compact,
+ *  mute, effort, permissions, remove. */
+export function AgentMenuItems({ panel, m, close, onRename }: { panel: string; m: Member; close: () => void; onRename?: () => void }) {
+  return (
+    <>
+      <button onClick={() => (close(), openAgentInfo({ panel, member: m.id }))}>{t("info.open")}</button>
+      <button onClick={() => (close(), openAgentSettings({ panel, member: m.id }))}>{t("agent.settings")}</button>
+      {onRename && <button onClick={() => (close(), onRename())}>{t("common.rename")}</button>}
+      <button disabled={!m.cli_session_id} title={t("agent.compactHint")} onClick={() => (close(), send({ t: "ws_compact", panel, member: m.id }))}>
+        {t("agent.compact")}
+      </button>
+      <button title={m.muted ? undefined : t("agent.mutedHint")} onClick={() => (close(), send({ t: "ws_mute", panel, member: m.id, on: !m.muted }))}>
+        {m.muted ? t("agent.unmute") : t("agent.mute")}
+      </button>
+      <div className="menu-sep" />
+      {/* The built-in agent has no effort levels. */}
+      {m.kind !== "acp" && <EffortMenu panel={panel} m={m} done={() => close()} />}
+      <SubMenu label={t("perm.title")}>
+        {PERM_MODES.map((p) => (
+          <button key={p.id} className={`menu-check${(m.mode ?? "edits") === p.id ? " on" : ""}`} title={p.hint} onClick={() => (close(), saveAgent(panel, m, { mode: p.id }))}>
+            <Icon name={p.id} size={13} /> {p.label}
+          </button>
+        ))}
+      </SubMenu>
+      <div className="menu-sep" />
+      <button className="danger" onClick={() => (close(), send({ t: "ws_remove_agent", panel, member: m.id }))}>
+        {t("agent.remove", { alias: m.alias })}
+      </button>
+    </>
   );
 }
 
@@ -321,6 +331,7 @@ export function describe(p: Panel, n: number, docs: Doc[], terms: Record<string,
   if (p.kind === "dashboard") return { icon: ICON.dashboard, cls: "home-page", label: t("kind.dashboard"), detail: "" };
   if (p.kind === "knowledge") return { icon: ICON.knowledge, cls: "home-page", label: t("kind.knowledge"), detail: "" };
   if (p.kind === "automation") return { icon: ICON.automation, cls: "home-page", label: t("kind.automation"), detail: "" };
+  if (p.url?.startsWith("settings:")) return { icon: "settings" as IconName, cls: "browser", label: p.title || t("sw.title"), detail: "" };
   if (p.url?.startsWith("doc:")) {
     const d = docs.find((x) => x.id === p.url!.slice(4));
     // Named after the document it shows (unless renamed): "Document 1" says nothing.
@@ -593,8 +604,8 @@ function EffortMenu({ panel, m, done }: { panel: string; m: Member; done: () => 
 
 /** One window (a tab): its panels. The one on screen (of the session on screen: every session has an
  * active window) is lit as a whole. Windows have no names or menu here: their panels do. */
-function WindowGroup({ on, top, children }: { on: boolean; top?: boolean; children: React.ReactNode }) {
-  return <div className={`tree-win${on ? " on" : ""}${top ? " tree-top" : ""}`}>{children}</div>;
+function WindowGroup({ on, top, chat, children }: { on: boolean; top?: boolean; chat?: boolean; children: React.ReactNode }) {
+  return <div className={`tree-win${on ? " on" : ""}${top ? " tree-top" : ""}${chat ? "" : " no-chat"}`}>{children}</div>;
 }
 
 function loadSet(key: string): Set<string> {
@@ -630,7 +641,7 @@ function KindGroup({ id, kind, wins, here, onDrag, children }: { id: string; kin
     closeChecked(`kind:${id}`, panels, () => wins.forEach((w) => send({ t: "window_close", session: id.slice(0, id.indexOf(":")), window: w.id })));
   };
   return (
-    <div className={`tree-kind tree-top${here && !open ? " on" : ""}`}>
+    <div className={`tree-kind tree-top${here && !open ? " on" : ""}${kind === "workspace" ? "" : " no-chat"}`}>
       <div className="tree-row tree-kind-head" role="button" aria-expanded={open} onClick={toggle} onPointerDown={(e) => onDrag(e, e.currentTarget.parentElement!)}>
         <span className={`sess-fold tree-fold${open ? "" : " closed"}`}>
           <Icon name="expand" size={12} />
@@ -739,6 +750,11 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
         );
       })}
       </div>}
+      {!session.home && !rest.some((w) => leaves(w.root).some((id) => state.panels[id]?.kind === "workspace")) && (
+        <button className="tree-row tree-new-chat" onClick={() => (send({ t: "session_select", session: session.id }), send({ t: "window_create", session: session.id, kind: "workspace" }))}>
+          <Icon name="add" size={14} /> {t("side.newChat")}
+        </button>
+      )}
       {rest.map((w) => {
         const kind = kindOf(w);
         if (!kind || !crowded.has(kind)) return windowRow(w);
@@ -783,8 +799,9 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
           .map((id) => (
             <PanelRow key={id} p={state.panels[id]} n={nth.get(id) ?? 1} shown={on && w.focus === id} docs={docs} terms={terms} members={roster[id] ?? []} onDrag={dragPanel(id)} />
           ));
+        const chat = ids.some((id) => state.panels[id]?.kind === "workspace");
         if (page || solo) return (
-          <WindowGroup key={w.id} on={on} top={!page && !grouped}>
+          <WindowGroup key={w.id} on={on} top={!page && !grouped} chat={chat}>
             {rows}
           </WindowGroup>
         );
@@ -793,7 +810,7 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
         const live = ids.filter((id) => state.panels[id]);
         const lead = live.find((id) => state.panels[id].kind === "workspace") ?? (live.includes(w.focus) ? w.focus : live[0]);
         return (
-          <WindowGroup key={w.id} on={on} top={!grouped}>
+          <WindowGroup key={w.id} on={on} top={!grouped} chat={chat}>
             {lead && <PanelRow key={lead} p={state.panels[lead]} n={nth.get(lead) ?? 1} shown={on} docs={docs} terms={terms} members={roster[lead] ?? []} split onDrag={grouped ? () => {} : (e, item) => dragTop(topOf(w.id))(e, item.closest<HTMLElement>(".tree-top")!)} />}
           </WindowGroup>
         );

@@ -5,6 +5,7 @@ import { installClipboardKeys } from "./clipboard";
 import { connect } from "./client";
 import { startBeat } from "./beat";
 import "./styles.css";
+import "./look-claude.css";
 // Before the first paint: the fonts chosen on this computer.
 import "./appearance";
 

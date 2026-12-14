@@ -742,11 +742,24 @@ impl State {
     }
 
     pub fn close_window(&mut self, session: &str, window: &str) -> Res<Vec<String>> {
+        // A chat's sub-window (opened from it) hands back to that chat when it closes.
+        let chat = {
+            let s = self.sessions.iter().find(|s| s.id == session).ok_or(ModelError::NotFound("session"))?;
+            let w = s.windows.iter().find(|w| w.id == window).ok_or(ModelError::NotFound("window"))?;
+            std::iter::once(w.focus.clone()).chain(w.panel_ids()).find_map(|p| self.panels.get(&p).and_then(|p| p.from.clone()))
+        };
         let s = self.session_mut(session)?;
         let idx = s.windows.iter().position(|w| w.id == window).ok_or(ModelError::NotFound("window"))?;
         let w = s.windows.remove(idx);
         if s.active_window.as_deref() == Some(window) {
-            s.active_window = s.windows.get(idx.saturating_sub(1)).or(s.windows.first()).map(|w| w.id.clone());
+            let home = chat.as_ref().and_then(|c| s.windows.iter_mut().find(|w| w.panel_ids().contains(c)).map(|w| (w, c)));
+            s.active_window = match home {
+                Some((w, c)) => {
+                    w.focus = c.clone();
+                    Some(w.id.clone())
+                }
+                None => s.windows.get(idx.saturating_sub(1)).or(s.windows.first()).map(|w| w.id.clone()),
+            };
         }
         let removed = w.panel_ids();
         removed.iter().for_each(|p| {
@@ -998,6 +1011,11 @@ impl State {
         self.open_in_window(from, format!("file:{path}"))
     }
 
+    /// The settings of chat `from` in a window of its own (its sub-window): one per chat.
+    pub fn open_settings_window(&mut self, from: &str) -> Res<String> {
+        self.open_in_window(from, format!("settings:{from}"))
+    }
+
     /// A viewer showing `url` in a new window (tab) of `from`'s session, shown there.
     fn open_in_window(&mut self, from: &str, url: String) -> Res<String> {
         let (si, _) = self.locate_panel(from)?;
@@ -1115,6 +1133,20 @@ mod tests {
         let Node::Split { children, sizes, .. } = &root else { panic!() };
         assert_eq!(sizes, &vec![0.5, 0.5]);
         assert!(matches!(&children[1], Node::Split { sizes, .. } if sizes == &vec![0.3, 0.7]));
+    }
+
+    #[test]
+    fn closing_a_sub_window_goes_back_to_its_chat() {
+        let mut st = State::default();
+        let s = st.create_session("p".into(), "/tmp/p".into(), PanelKind::Workspace);
+        let chat = st.sessions[0].windows[0].focus.clone();
+        st.create_window(&s, PanelKind::Terminal).unwrap();
+        let sub = st.open_settings_window(&chat).unwrap();
+        st.focus_panel(&sub).unwrap();
+        st.close_panel(&sub).unwrap();
+        let s = &st.sessions[0];
+        let shown = s.windows.iter().find(|w| Some(&w.id) == s.active_window.as_ref()).unwrap();
+        assert_eq!(shown.focus, chat, "the chat it was opened from, not the terminal beside it");
     }
 
     fn one_session() -> (State, String) {

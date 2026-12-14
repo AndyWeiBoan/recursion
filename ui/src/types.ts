@@ -298,6 +298,7 @@ export type Cmd =
   | { t: "models_list"; kind: AgentKind; refresh?: boolean }
   | { t: "doc_open"; panel: string; doc: string }
   | { t: "doc_open_window"; panel: string; doc: string }
+  | { t: "settings_open_window"; panel: string }
   | { t: "artifact_open"; panel: string; artifact: string }
   | { t: "output_remove"; panel: string; id: string }
   | { t: "ws_roster" }

@@ -59,6 +59,9 @@ function apply() {
   shown = resolve();
   const root = document.documentElement;
   root.dataset.theme = shown.dark ? "dark" : "light";
+  // A look beyond the colors (styles.css's `:root[data-look]`), for the themes that have one.
+  // The layout is one for every theme now (the Claude-style one); a theme only picks colors.
+  root.dataset.look = shown.look ?? "claude";
   // Recursion's own are styles.css's values; any other sets every token.
   const own = shown.id === "default-dark" || shown.id === "default-light";
   const set = own ? null : tokens(shown);

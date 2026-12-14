@@ -1,5 +1,7 @@
 import { TasksPage } from "./TasksPage";
+import { SettingsWindow } from "./SettingsWindow";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { openThreads } from "./threadsUI";
 import { FileBody } from "./Files";
 import { DiagramView } from "./Diagram";
@@ -201,6 +203,13 @@ function SplitView({ node, ctx }: { node: Extract<Node, { type: "split" }>; ctx:
   );
 }
 
+/** Whether a panel touches its window's top edge: under a column split only the first child does. */
+function atTop(n: Node, id: string): boolean {
+  if (n.type === "leaf") return n.panel === id;
+  const kids = n.dir === "column" ? n.children.slice(0, 1) : n.children;
+  return kids.some((c) => atTop(c, id));
+}
+
 function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
   const focused = ctx.window.focus === panel.id;
   const dropOver = useDropOver();
@@ -215,6 +224,8 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
     if (!focused) send({ t: "panel_focus", panel: panel.id });
   };
   const docId = panel.kind === "browser" && panel.url?.startsWith("doc:") ? panel.url.slice(4) : null;
+  // A chat's settings window (settings:<chat>).
+  const settingsOf = panel.kind === "browser" && panel.url?.startsWith("settings:") ? panel.url.slice(9) : null;
   const doc = docId ? ctx.docs.find((d) => d.id === docId) : undefined;
   // A document, diagram or file shown here came from a chat: a way back to that chat's 產出.
   const { state } = useSnapshot();
@@ -223,7 +234,7 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
   // Its icon and name, as in the sidebar and the tabs.
   const me = describe(panel, (session && state ? panelNumbers(session, state.panels).get(panel.id) : undefined) ?? 1, ctx.docs, ctx.terms);
   const file = panel.kind === "browser" ? viewerPath(panel.url) : null;
-  const viewer = panel.kind === "browser" && (docId || file !== null);
+  const viewer = panel.kind === "browser" && (docId || file !== null || !!settingsOf);
   // A chat's sub-window, alone in its window: the tab before it names it, ← goes back to the chat,
   // its × closes it; the header keeps only the splits.
   const isSub = !!(session && state && solo && windowGroups(session.windows, state.panels).owner.has(ctx.window.id));
@@ -248,8 +259,54 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
             ? me.label
             : "";
 
+  const acts = (
+    <>
+    {panel.kind === "workspace" && (
+      <span className="head-acts">
+        <ChatHeadButtons panel={panel.id} />
+      </span>
+    )}
+    <span className="tools">
+      <button
+        title={t("panel.splitRight") + "（⌘D）"}
+        onClick={(e) => requestKind(t("panel.splitRight"), e.currentTarget.getBoundingClientRect(), (kind) => send({ t: "panel_split", panel: panel.id, dir: "row", kind }))}
+      >
+        <Icon name="splitRight" />
+      </button>
+      <button
+        title={t("panel.splitDown") + "（⌘⇧D）"}
+        onClick={(e) => requestKind(t("panel.splitDown"), e.currentTarget.getBoundingClientRect(), (kind) => send({ t: "panel_split", panel: panel.id, dir: "column", kind }))}
+      >
+        <Icon name="splitDown" />
+      </button>
+      {!isSub && <button title={t("common.close") + "（⌘W）"} onClick={() => closeChecked(`panel:${panel.id}`, [panel.id], () => send({ t: "panel_close", panel: panel.id }))}><Icon name="close" size={18} /></button>}
+    </span>
+    </>
+  );
+  // A panel along the window's top edge keeps no header: its buttons go up into the tab bar's row,
+  // over its own column (the first one's into the tab bar itself, which ends where that column does).
+  const top = atTop(ctx.window.root, panel.id);
+  const first = leaves(ctx.window.root)[0] === panel.id;
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setSlot(document.getElementById("tab-tools")), []);
+  const toTabs = first ? slot : null;
+  const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const main = el?.closest(".main");
+    if (!first || !el || !(main instanceof HTMLElement)) return;
+    const cut = () => main.style.setProperty("--tabs-cut", `${Math.max(0, main.getBoundingClientRect().right - el.getBoundingClientRect().right)}px`);
+    const ro = new ResizeObserver(cut);
+    ro.observe(el);
+    ro.observe(main);
+    cut();
+    return () => {
+      ro.disconnect();
+      main.style.removeProperty("--tabs-cut");
+    };
+  }, [first]);
   return (
-    <section className={`panel${focused ? " focused" : ""}${can ? " movable" : ""}${lifted ? " lifted" : ""}`} data-panel={panel.id} onMouseDown={focus}>
+    <section ref={ref} className={`panel${focused ? " focused" : ""}${top ? " tools-up" : ""}${can ? " movable" : ""}${lifted ? " lifted" : ""}`} data-panel={panel.id} data-bare={(top && ["workspace", "terminal", "welcome", "dashboard", "knowledge", "automation"].includes(panel.kind)) || (top && !!settingsOf) || undefined} onMouseDown={focus}>
       <header
         className="panel-head"
         onContextMenu={(e) => (e.preventDefault(), setMenu({ x: e.clientX, y: e.clientY }))}
@@ -279,29 +336,11 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
             <Icon name="outputs" size={14} /> {t("outputs.title")}
           </button>
         )}
-        {/* 檔案 and 素材: always there, left of the split buttons (which show on hover). */}
-        {panel.kind === "workspace" && (
-          <span className="head-acts">
-            <ChatHeadButtons panel={panel.id} />
-          </span>
-        )}
-        <span className="tools">
-          <button
-            title={t("panel.splitRight") + "（⌘D）"}
-            onClick={(e) => requestKind(t("panel.splitRight"), e.currentTarget.getBoundingClientRect(), (kind) => send({ t: "panel_split", panel: panel.id, dir: "row", kind }))}
-          >
-            <Icon name="splitRight" />
-          </button>
-          <button
-            title={t("panel.splitDown") + "（⌘⇧D）"}
-            onClick={(e) => requestKind(t("panel.splitDown"), e.currentTarget.getBoundingClientRect(), (kind) => send({ t: "panel_split", panel: panel.id, dir: "column", kind }))}
-          >
-            <Icon name="splitDown" />
-          </button>
-          {!isSub && <button title={t("common.close") + "（⌘W）"} onClick={() => closeChecked(`panel:${panel.id}`, [panel.id], () => send({ t: "panel_close", panel: panel.id }))}><Icon name="close" size={18} /></button>}
-        </span>
+        {/* ＋ and 素材, then the splits and ×: in the tab bar while the panel is the focused one. */}
+        {toTabs ? createPortal(<span className="tab-tools">{acts}</span>, toTabs) : top ? null : acts}
         {menu && <PanelContextMenu p={panel} at={menu} onRename={() => setRenaming(true)} onClose={() => setMenu(null)} />}
       </header>
+      {top && !first && <span className="tab-tools up">{acts}</span>}
       <div className="panel-body">
         {dropOver === panel.id && <div className="drop-over">{t(panel.kind === "terminal" ? "drop.paste" : "drop.attach")}</div>}
         {panel.kind === "terminal" && <TerminalBody id={panel.id} focused={focused} />}
@@ -312,6 +351,8 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
         {panel.kind === "automation" && <TasksPage />}
         {file !== null ? (
           <FileBody panel={panel.id} path={file} />
+        ) : settingsOf ? (
+          <SettingsWindow chat={settingsOf} />
         ) : docId ? (
           <DocBody session={ctx.session} doc={docId} rev={doc?.rev ?? 0} diagram={doc?.kind === "diagram"} title={doc?.title ?? ""} chat={sourceChat} />
         ) : (

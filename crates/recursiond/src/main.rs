@@ -461,6 +461,8 @@ enum In {
     DocOpen { panel: String, doc: String },
     /// A document in a new window (tab) of its own.
     DocOpenWindow { panel: String, doc: String },
+    /// A chat's settings (its own, its agents', its project's, their extensions) in a sub-window.
+    SettingsOpenWindow { panel: String },
     /// Open an entry of a chat's 產出 list: a document in its panel, a page in the agent's browser.
     ArtifactOpen { panel: String, artifact: String },
     WsRoster,
@@ -1601,6 +1603,9 @@ impl App {
             }
             DocOpenWindow { panel, doc } => {
                 self.state.lock().unwrap().open_doc_window(&panel, &doc).map_err(e)?;
+            }
+            SettingsOpenWindow { panel } => {
+                self.state.lock().unwrap().open_settings_window(&panel).map_err(e)?;
             }
             ArtifactOpen { panel, artifact } => {
                 let a = self.hub.artifact(&panel, &artifact).ok_or_else(|| tr!("err.noOutput"))?;

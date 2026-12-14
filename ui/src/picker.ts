@@ -12,8 +12,9 @@ export function registerPicker(fn: (r: PickRequest | null) => void) {
   };
 }
 
-export function requestKind(title: string, anchor: DOMRect | null, onPick: (k: PanelKind) => void) {
-  show?.({ title, anchor, onPick });
+/** `onSub`: the menu can also open it as the current chat's sub-window (a terminal or a browser). */
+export function requestKind(title: string, anchor: DOMRect | null, onPick: (k: PanelKind) => void, onSub?: (k: PanelKind) => void) {
+  show?.({ title, anchor, onPick, onSub });
 }
 
 export function closePicker() {

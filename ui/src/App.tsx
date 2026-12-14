@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { NavArrows } from "./SubTabs";
 import { t } from "./i18n";
 import { getSnapshot, isMac, send, useAccounts, useRoster, useSnapshot, useToast } from "./client";
 import { KindPicker, type PickRequest } from "./KindPicker";
@@ -19,7 +20,7 @@ import { overlay, pruneBrowsers, viewerPath, zoomBrowser } from "./browsers";
 import { startTabDrag, usePanelDrag } from "./panelDrag";
 import { describe, DOUBLE_MS, FloatMenu, InlineEdit, PanelContextMenu, panelNumbers, SessionTree } from "./SessionTree";
 import { ago, openSettings, SettingsModal } from "./Settings";
-import { openSessionSettings, SessionSettingsModal } from "./ScopeSettings";
+import { openSessionExtensions, openSessionSettings, SessionSettingsModal } from "./ScopeSettings";
 import { UsagePanel } from "./Usage";
 import { UpdateNotice } from "./Update";
 import { Onboarding, SetupTerminal } from "./Setup";
@@ -121,7 +122,7 @@ function useShortcuts(toggleSidebar: () => void) {
       if (!session) return;
       if (k === "t") {
         stop();
-        requestKind(t("window.new"), null, (kind) => send({ t: "window_create", session: session.id, kind }));
+        newWindow(session, state!, null);
       } else if (k === "d" && window) {
         stop();
         const down = isMac ? e.shiftKey : e.altKey;
@@ -192,7 +193,7 @@ export default function App() {
     if (!state) return;
     const alive = new Set(Object.values(state.panels).filter((p) => p.kind === "terminal").map((p) => p.id));
     pruneTerminals(alive);
-    pruneBrowsers(new Set(Object.values(state.panels).filter((p) => p.kind === "browser" && !p.url?.startsWith("doc:") && viewerPath(p.url) === null).map((p) => p.id)));
+    pruneBrowsers(new Set(Object.values(state.panels).filter((p) => p.kind === "browser" && !p.url?.startsWith("doc:") && !p.url?.startsWith("settings:") && viewerPath(p.url) === null).map((p) => p.id)));
   }, [state]);
   useEffect(() => (pick ? overlay() : undefined), [pick]);
   // A drawer's chat was closed or turned into something else: drop the zoom with it.
@@ -220,8 +221,12 @@ export default function App() {
       <div className="corner" data-tauri-drag-region>
         <WindowLights />
         <button className="icon-btn" title={`${t("side.title")}（${isMac ? "⌘B" : "Ctrl+Shift+B"}）`} onClick={toggleSidebar} aria-label={t("side.toggle")}>
-          <SidebarIcon />
+          <Icon name="sidebar" size={18} />
         </button>
+        {/* ‹ › beside the toggle, as Claude's app has them. */}
+        <span className="corner-nav">
+          <NavArrows session={state?.sessions.find((x) => x.id === state.active_session)} state={state} />
+        </span>
       </div>
       <div className="side-slot">
         <Sidebar state={state} terms={terms} />
@@ -320,7 +325,28 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
   const loggedOut = accounts.filter((a) => !a.logged_in && !a.id.endsWith("-default")).length;
   return (
     <aside className="sidebar">
-      <div className="side-top" data-tauri-drag-region />
+      {/* Its top: the recently closed at the right (‹ › sit by the toggle, as in Claude's app). */}
+      <div className="side-top" data-tauri-drag-region>
+        <ClosedButton />
+      </div>
+      {/* The Claude look's top of the sidebar: where to go, as Claude's app lists it (Home's tree is hidden there). */}
+      <div className="side-nav">
+        <button onClick={newSession} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
+          <Icon name="folder" size={15} /> {t("side.projects")}
+        </button>
+        <button onClick={() => send({ t: "home_page", kind: "dashboard" })}>
+          <Icon name="usage" size={15} /> {t("kind.dashboard")}
+        </button>
+        <button onClick={() => send({ t: "home_page", kind: "knowledge" })}>
+          <Icon name="knowledge" size={15} /> {t("kind.knowledge")}
+        </button>
+        <button onClick={() => send({ t: "home_page", kind: "automation" })}>
+          <Icon name="todoList" size={15} /> {t("kind.automation")}
+        </button>
+        <button onClick={() => send({ t: "home_page", kind: "welcome" })}>
+          <Icon name="more" size={15} /> {t("common.more")}
+        </button>
+      </div>
       <nav className="sessions">
         {groups.map(([group, list]) => (
           <div key={group} className="group">
@@ -387,6 +413,17 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                         {s.name}
                       </span>
                     )}
+                    {/* The Claude look: a new chat in this project, on a hover, by its ⋯. */}
+                    {!s.home && (
+                      <button
+                        className="sess-new-chat"
+                        onClick={(e) => (e.stopPropagation(), send({ t: "session_select", session: s.id }), send({ t: "window_create", session: s.id, kind: "workspace" }))}
+                        title={t("side.newChat")}
+                        aria-label={t("side.newChat")}
+                      >
+                        <Icon name="add" size={14} />
+                      </button>
+                    )}
                     <button
                       className="sess-more"
                       onClick={(e) => {
@@ -423,6 +460,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                           <>
                             <button onClick={() => (setMenu(null), setEditing(s.id))}>{t("common.rename")}</button>
                             <button onClick={() => (setMenu(null), openSessionSettings(s.id))}>{t("scope.sessionMenu")}</button>
+                            <button onClick={() => (setMenu(null), openSessionExtensions(s.id))}>{t("ext.open")}</button>
                             <button onClick={() => (setMenu(null), void copyPath(s.cwd))} title={s.cwd}>
                               {t("path.copyAbs")}
                             </button>
@@ -748,12 +786,13 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
       <button
         className="icon-btn"
         title={`${t("window.new")}（${isMac ? "⌘T" : "Ctrl+Shift+T"}）`}
-        onClick={(e) => requestKind(t("window.new"), e.currentTarget.getBoundingClientRect(), (kind) => send({ t: "window_create", session: session.id, kind }))}
+        onClick={(e) => newWindow(session, state, e.currentTarget.getBoundingClientRect())}
       >
         <Icon name="add" />
       </button>
       {drag && !drag.solo && <div className={`tab tab-ghost${drag.target?.kind === "new" ? " drop" : ""}`}><Icon name="add" size={14} /> {t("panel.ownWindow")}</div>}
       <div className="tabs-fill" data-tauri-drag-region />
+      <span id="tab-tools" />
       <ClosedButton />
     </div>
     </>
@@ -819,15 +858,6 @@ function Empty({ status, error, hasState }: { status: string; error: string | nu
   );
 }
 
-function SidebarIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="1.5" y="2.5" width="13" height="11" rx="2.5" stroke="currentColor" strokeWidth="1.3" />
-      <path d="M6 2.5v11" stroke="currentColor" strokeWidth="1.3" />
-    </svg>
-  );
-}
-
 function Toast() {
   const t = useToast();
   if (!t) return null;
@@ -835,5 +865,18 @@ function Toast() {
     <div className={`toast${t.ok ? " ok" : ""}`} role="status" key={t.id}>
       {t.text}
     </div>
+  );
+}
+
+/** ＋ / ⌘T: a new window of the project's, or, with a chat on screen, one of that chat's sub-windows. */
+function newWindow(session: Session, state: State, anchor: DOMRect | null) {
+  const win = session.windows.find((w) => w.id === session.active_window);
+  const head = win && (windowGroups(session.windows, state.panels).owner.get(win.id) ?? win);
+  const chat = head && leaves(head.root).find((id) => state.panels[id]?.kind === "workspace");
+  requestKind(
+    t("window.new"),
+    anchor,
+    (kind) => send({ t: "window_create", session: session.id, kind }),
+    chat ? (kind) => send({ t: "window_create", session: session.id, kind, from: chat }) : undefined,
   );
 }

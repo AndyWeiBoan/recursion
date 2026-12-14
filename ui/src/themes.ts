@@ -21,6 +21,9 @@ export interface ThemeDef {
   warn: string;
   blue: string;
   term: ITheme;
+  /** A look beyond its colors (styles.css, `:root[data-look]`): "claude" sets agents' replies
+   *  in a serif without a bubble, yours in a soft rounded one, all in one centred column. */
+  look?: "claude";
 }
 
 const ansi = (c: string[]) => {
@@ -135,11 +138,35 @@ export const THEMES: ThemeDef[] = [
     term: { background: "#fdf6e3", foreground: "#586e75", cursor: "#586e75", cursorAccent: "#fdf6e3", selectionBackground: "#eee8d5",
       ...ansi(["#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#93a1a1", "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#073642"]) },
   },
+  // Claude's desktop app: warm paper and charcoal, terracotta; and a plain white and grey.
+  {
+    id: "claude-light", name: "Claude Light", dark: false, look: "claude",
+    bg: "#f5f4ee", side: "#efede5", raised: "#e8e5db", fg: "#2b2a27", dim: "#73706a",
+    accent: "#c96442", ok: "#4c7a4e", err: "#b53b2e", warn: "#a66a22", blue: "#3d6fb4",
+    term: { background: "#faf9f5", foreground: "#2b2a27", cursor: "#c96442", cursorAccent: "#faf9f5", selectionBackground: "#c9644233",
+      ...ansi(["#2b2a27", "#b53b2e", "#4c7a4e", "#a66a22", "#3d6fb4", "#8a4f9e", "#2f7c78", "#73706a", "#a19d93", "#c9644a", "#5e8f60", "#b8762e", "#5683c4", "#9c62b0", "#3b8f8a", "#d6d2c4"]) },
+  },
+  {
+    id: "claude-gray", name: "Claude White Grey", dark: false, look: "claude",
+    bg: "#ffffff", side: "#f4f4f5", raised: "#efeff1", fg: "#1f1f22", dim: "#6b6b73",
+    accent: "#c96442", ok: "#3f7a52", err: "#b53b2e", warn: "#a66a22", blue: "#3d6fb4",
+    term: { background: "#fafafa", foreground: "#1f1f22", cursor: "#c96442", cursorAccent: "#fafafa", selectionBackground: "#c9644226",
+      ...ansi(["#1f1f22", "#b53b2e", "#3f7a52", "#a66a22", "#3d6fb4", "#8a4f9e", "#2f7c78", "#6b6b73", "#9e9ea6", "#c9644a", "#4f8f62", "#b8762e", "#5683c4", "#9c62b0", "#3b8f8a", "#d4d4d8"]) },
+  },
+  {
+    id: "claude-dark", name: "Claude Dark", dark: true, look: "claude",
+    // As Claude's desktop app draws it: a near-black panel, a warm darker grey beside it.
+    bg: "#191919", side: "#252220", raised: "#2b2b2a", fg: "#ece9e4", dim: "#9e9a94",
+    accent: "#d97757", ok: "#8db78f", err: "#e0705f", warn: "#e0a55c", blue: "#8aaee0",
+    term: { background: "#1f1e1d", foreground: "#edeae3", cursor: "#d97757", cursorAccent: "#1f1e1d", selectionBackground: "#d9775740",
+      ...ansi(["#30302e", "#e0705f", "#8db78f", "#e0a55c", "#8aaee0", "#c49ad6", "#7cc2bd", "#d6d2c8", "#7a766f", "#f08a78", "#a6cfa8", "#efbd7c", "#a6c4ee", "#d4b2e4", "#9ad6d1", "#ffffff"]) },
+  },
 ];
 
 /** Themes that come as a dark and a light one: following the system, one or the other. */
 export const FAMILIES = [
   { id: "default", name: "Default", dark: "default-dark", light: "default-light", sub: "Dark / Light" },
+  { id: "claude", name: "Claude", dark: "claude-dark", light: "claude-light", sub: "Dark / Light" },
   { id: "tokyo-night", name: "Tokyo Night", dark: "tokyo-night", light: "tokyo-night-day", sub: "Night / Day" },
   { id: "catppuccin", name: "Catppuccin", dark: "catppuccin-mocha", light: "catppuccin-latte", sub: "Mocha / Latte" },
   { id: "github", name: "GitHub", dark: "github-dark", light: "github-light", sub: "Dark / Light" },

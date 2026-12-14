@@ -953,7 +953,7 @@ export function useRoster(chatsKey: string): Record<string, Member[]> {
 }
 
 // A chat's add-agent form or its settings, asked for from outside the chat (a panel's menu).
-type ChatAsk = "addAgent" | "settings";
+type ChatAsk = "addAgent" | "settings" | "extensions";
 const chatListeners = new Map<string, (what: ChatAsk) => void>();
 // A queued message taken back: the chat's box takes it in again.
 const unqueuedListeners = new Map<string, (m: Msg) => void>();
@@ -982,6 +982,7 @@ function requestInChat(panel: string, what: ChatAsk) {
 }
 export const requestAddAgent = (panel: string) => requestInChat(panel, "addAgent");
 export const requestChatSettings = (panel: string) => requestInChat(panel, "settings");
+export const requestChatExtensions = (panel: string) => requestInChat(panel, "extensions");
 
 // ---------- a project's guidance files (AGENTS.md, CLAUDE.md…; see guides.rs) ----------
 export type GuideFile = { path: string; lines: number };

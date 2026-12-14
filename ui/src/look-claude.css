@@ -1,0 +1,761 @@
+/* The box's ground, a shade up from the panel, as Claude's app draws it (#303030 on its #191919);
+   from each theme's own colors, so every theme has it. */
+:root { --box: color-mix(in srgb, var(--fg) 9%, var(--bg)); }
+
+/* ---------- The Claude look, the chat's messages (with styles.css's look block) ----------
+   Claude's app puts nothing over its replies: no model, account, time or tokens, no lines
+   between paragraphs. Here they stay, but only for the reply the pointer is on. */
+
+/* An agent's turn: a small avatar and its name; the rest comes up on a hover. */
+:root[data-look="claude"] .row.agent .avatar { transform: scale(.82); transform-origin: top center; }
+:root[data-look="claude"] .row.agent .name { gap: 6px; font-size: 12px; }
+:root[data-look="claude"] .row.agent .name > :not(b) { opacity: 0; transition: opacity .15s; }
+:root[data-look="claude"] .row.agent:hover .name > :not(b) { opacity: 1; }
+/* The parts of one turn read as one reply: no dashed line between them. */
+:root[data-look="claude"] .bubble-part + .bubble-part { border-top: 0; padding-top: 0; margin-top: 12px; }
+
+/* Your message: "#12 · → All · 21:52" under it on a hover only. */
+:root[data-look="claude"] .row.you .meta { opacity: 0; transition: opacity .15s; }
+:root[data-look="claude"] .row.you:hover .meta, :root[data-look="claude"] .row.you .meta:has(.queued) { opacity: 1; }
+
+/* A quoted message: a thin quiet bar, no tinted block. */
+:root[data-look="claude"] .reply-quote { background: none; border-left-width: 2px; border-left-color: var(--line-bright); border-radius: 0; padding: 1px 10px; }
+:root[data-look="claude"] .reply-quote:hover { background: var(--hover); }
+
+/* System lines ("@x joined", runs): small and faint, like Claude's status lines. */
+:root[data-look="claude"] .m-sys { font-size: 11.5px; opacity: .75; }
+
+/* Chips under a reply (doubts, threads): borderless grey text until pointed at. */
+:root[data-look="claude"] .doubt-flag { border-color: transparent; padding-left: 0; }
+:root[data-look="claude"] .doubt-flag:hover:not(:disabled) { border-color: var(--line-mid); padding-left: 8px; }
+
+/* A part's "#12 · 21:50" floats at its top right on a hover, so it holds no line of its own. */
+:root[data-look="claude"] .bubble-part { position: relative; }
+:root[data-look="claude"] .message-number.part-number { position: absolute; top: -16px; right: 0; margin: 0; font-size: 11px; color: var(--dim); }
+:root[data-look="claude"] .agent-col:hover .message-number.part-number { opacity: 0; }
+:root[data-look="claude"] .bubble-part:hover .message-number.part-number { opacity: 1; }
+
+/* ---------- The sidebar as Claude's: where to go, then the chats, then you ----------
+   Home's tree gives way to a short list at the top; each project is a small grey heading
+   over its chats; no folder icons, no counts. */
+.side-nav { display: none; }
+:root[data-look="claude"] .sidebar { grid-template-rows: var(--titlebar) auto minmax(0, 1fr) auto; }
+:root[data-look="claude"] .side-nav { display: flex; flex-direction: column; gap: 1px; padding: 4px 8px 8px; }
+:root[data-look="claude"] .tree { margin: 0 0 6px; padding-left: 0; border-left: 0; }
+:root[data-look="claude"] .side-nav button { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; font: 13.5px var(--sans); color: var(--fg); text-align: left; }
+:root[data-look="claude"] .side-nav button:hover { background: var(--hover); }
+:root[data-look="claude"] .side-nav button svg { color: var(--dim); }
+:root[data-look="claude"] .sess-block.home, :root[data-look="claude"] .projects-head { display: none; }
+:root[data-look="claude"] .sessions { padding-top: 6px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess { padding: 10px 8px 4px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-ic { display: none; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-name { font-size: 12px; font-weight: 500; color: var(--dim); }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-fold { order: 2; opacity: .6; }
+:root[data-look="claude"] .sess.on, :root[data-look="claude"] .sess.cur { background: none; }
+:root[data-look="claude"] .tree-row { padding: 6px 8px; font-size: 13.5px; border-radius: 8px; }
+:root[data-look="claude"] .tree-row .tree-ic, :root[data-look="claude"] .tree-fold { display: none; }
+:root[data-look="claude"] .tree-row .agent-count:not(.work):not(.wait):not(.bg) { display: none; }
+:root[data-look="claude"] .tree-row.on { background: var(--hover); }
+
+/* ---------- The chat's agents under the box, not over the chat ----------
+   Claude's app has one header; the members sit with the model under where you write. */
+:root[data-look="claude"] .ws { grid-template-rows: minmax(0, 1fr) auto auto; }
+:root[data-look="claude"] .ws > .chat-bar { order: 3; height: 30px; width: 100%; max-width: 780px; margin: -12px auto 8px; padding: 0 24px; border: 0; background: none; }
+:root[data-look="claude"] .ws > .chat-bar.empty { margin: 0; }
+:root[data-look="claude"] .ws > .ws-main, :root[data-look="claude"] .ws > .ws-log { order: 1; }
+:root[data-look="claude"] .ws > .ws-input { order: 2; }
+:root[data-look="claude"] .chat-chip { border-color: transparent; color: var(--dim); }
+:root[data-look="claude"] .chat-chip:hover, :root[data-look="claude"] .chat-chip.on { background: var(--hover); color: var(--fg); }
+:root[data-look="claude"] .chat-btn { border-color: transparent; }
+:root[data-look="claude"] .chat-btn:hover { background: var(--hover); }
+:root[data-look="claude"] .tree-row .tree-name { font-weight: 400; }
+:root[data-look="claude"] .tree-row .tree-detail { display: none; }
+
+/* Claude's density: rows about 28px, 13px text, 14px icons; project headings 11.5px. */
+:root[data-look="claude"] .side-nav { padding: 2px 8px 6px; gap: 0; }
+:root[data-look="claude"] .side-nav button { gap: 9px; padding: 5px 8px; font-size: 13px; line-height: 18px; }
+:root[data-look="claude"] .side-nav button svg { width: 14px; height: 14px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess { padding: 6px 8px 2px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-name { font-size: 11.5px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-fold svg { width: 11px; height: 11px; }
+:root[data-look="claude"] .sess-block + .sess-block { margin-top: 4px; }
+:root[data-look="claude"] .tree-row { padding: 5px 8px; font-size: 13px; line-height: 18px; }
+:root[data-look="claude"] .tree, :root[data-look="claude"] .tree-win { gap: 0; }
+:root[data-look="claude"] .tree-row { min-height: 0; }
+:root[data-look="claude"] .sessions > .group > .sess-block:not(.home):first-of-type { margin-top: 8px; }
+
+/* A size up from Claude's own (asked): rows about 32px, 14px text, 16px icons. */
+:root[data-look="claude"] .side-nav button { gap: 10px; padding: 6px 10px; font-size: 14px; line-height: 20px; }
+:root[data-look="claude"] .side-nav button svg { width: 16px; height: 16px; }
+:root[data-look="claude"] .tree-row { padding: 6px 10px; font-size: 14px; line-height: 20px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess { padding: 8px 10px 3px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-name { font-size: 12.5px; }
+/* Icons as bright as the words, as in Claude's sidebar. */
+:root[data-look="claude"] .side-nav button svg { color: var(--fg); opacity: .9; }
+
+/* Weight: Claude's app draws in the Mac's SF Pro with thin (1.5) icon lines. Linux's fallback
+   (Noto Sans) and Lucide's 2px lines read heavier, so take SF Pro or Inter when there. */
+:root[data-look="claude"] { --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter Variable", "Inter", "PingFang TC", "Noto Sans TC", sans-serif; }
+:root[data-look="claude"] svg.ic { stroke-width: 1.5; }
+:root[data-look="claude"] body { -webkit-font-smoothing: antialiased; }
+/* Asked: the sidebar's icons bolder and brighter than the text around them. */
+:root[data-look="claude"] .side-nav svg.ic { stroke-width: 2.2; color: color-mix(in srgb, var(--fg) 100%, #fff 15%); opacity: 1; }
+
+/* ---------- Measured off Claude's app (5K capture, in points) ----------
+   text 14 · row pitch 34 (2.4× the text) · icon 15 (≈1.07×) with 2px lines, as bright as the
+   text · 11 from icon to text · 19 from the edge to the icon, and the chats' names start there
+   too · the lit row 31 high, radius 8 · a section heading 12, dim, 52 under the last item,
+   33 over its first chat. */
+:root[data-look="claude"] .side-nav { padding: 2px 8px 0; gap: 3px; }
+:root[data-look="claude"] .side-nav button { gap: 11px; height: 31px; padding: 0 11px; font-size: 14px; line-height: 1; border-radius: 8px; }
+:root[data-look="claude"] .side-nav svg.ic { width: 15px; height: 15px; stroke-width: 2; color: var(--fg); opacity: 1; }
+:root[data-look="claude"] .sessions { padding: 0 8px 16px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess { height: 33px; padding: 0 11px; margin-top: 19px; align-items: center; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-name { font-size: 12px; }
+:root[data-look="claude"] .sess-block + .sess-block { margin-top: 0; }
+:root[data-look="claude"] .sessions > .group > .sess-block:not(.home):first-of-type { margin-top: 0; }
+:root[data-look="claude"] .tree, :root[data-look="claude"] .tree-win { gap: 3px; }
+:root[data-look="claude"] .tree-row { height: 31px; padding: 0 11px; font-size: 14px; line-height: 1; border-radius: 8px; }
+/* Icon size, measured by pixels: Claude's "+" is 13pt across with a 1.5pt line, as tall as its
+   text. Lucide draws within padding (the "+" fills 14 of its 24 units), so that takes a 19px box;
+   the box's padding comes off the gap and the left inset to keep 19 / 11 to the drawn lines. */
+:root[data-look="claude"] .side-nav button { gap: 8px; padding: 0 8px; }
+:root[data-look="claude"] .side-nav svg.ic { width: 19px; height: 19px; stroke-width: 1.9; }
+:root[data-look="claude"] .side-nav svg.ic { width: 20px; height: 20px; }
+:root[data-look="claude"] .side-nav button { gap: 7px; padding: 0 7px; }
+/* A project's fold arrow as Claude's "無資料夾 ⌄": right after the name, as dim as it, 14px. */
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-name { flex: 0 1 auto; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-fold { order: 0; opacity: 1; color: var(--dim); width: 16px; height: 16px; margin-left: -2px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-fold svg { width: 14px; height: 14px; stroke-width: 2; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-name { order: -1; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-more { margin-left: auto; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-name { margin-right: 0; }
+
+/* ---------- Tabs as Claude's (its side pane's "新增分頁 · 終端機 ✕ · ＋") ----------
+   Measured: a 43pt bar; a tab is its icon and name in 14px, no ground; the one on screen sits
+   on a raised 31pt pill with a hairline, radius 8, and only it shows its ✕; ＋ plain, 18px. */
+:root[data-look="claude"] .tabs { height: 43px; gap: 4px; padding: 0 10px; border-bottom-color: var(--line); }
+:root[data-look="claude"] .tab { height: 31px; gap: 8px; padding: 0 8px 0 11px; border-radius: 8px; font-size: 14px; color: var(--dim); border: 1px solid transparent; }
+:root[data-look="claude"] .tab:hover { color: var(--fg); background: none; }
+:root[data-look="claude"] .tab.on { color: var(--fg); background: var(--raised); border-color: var(--line-mid); }
+:root[data-look="claude"] .tab .ic, :root[data-look="claude"] .tab-part > .ic { width: 16px; height: 16px; color: inherit; }
+:root[data-look="claude"] .tab-part.ic-workspace > .ic, :root[data-look="claude"] .tab-part.ic-browser > .ic, :root[data-look="claude"] .tab-part.ic-split > .ic { color: inherit; }
+:root[data-look="claude"] .tab .tab-x { width: 20px; height: 20px; }
+:root[data-look="claude"] .tabs > button:not(.tab) .ic { width: 18px; height: 18px; }
+/* The sub-windows' row: the same tabs, a size down; no monospace for file names. */
+:root[data-look="claude"] .subtabs { font-family: var(--sans); font-size: 13px; gap: 4px; }
+:root[data-look="claude"] .subtab { height: 27px; gap: 7px; padding: 0 7px 0 10px; border-radius: 8px; border: 1px solid transparent; }
+:root[data-look="claude"] .subtab:hover { background: none; color: var(--fg); }
+:root[data-look="claude"] .subtab.on { background: var(--raised); border-color: var(--line-mid); color: var(--fg); }
+:root[data-look="claude"] .subtab .ic { width: 15px; height: 15px; }
+:root[data-look="claude"] .tab { flex: 0 0 auto; width: auto; min-width: 0; }
+:root[data-look="claude"] .panel-head { height: 38px; font-family: var(--sans); font-size: 13px; padding: 0 8px 0 10px; }
+:root[data-look="claude"] .tab.on .tab-x, :root[data-look="claude"] .subtab.on .tab-x { opacity: 1; }
+:root[data-look="claude"] .tab:not(.on):not(:hover) .tab-x { display: none; }
+
+/* The sidebar lists chats only: terminals, browsers, docs and files live in their chat's tabs.
+   A project with no chat says so with a quiet "＋ New chat" (hidden in the other looks). */
+.tree-new-chat { display: none; }
+:root[data-look="claude"] .tree .no-chat { display: none; }
+:root[data-look="claude"] .tree-new-chat { display: flex; gap: 8px; color: var(--dim); }
+:root[data-look="claude"] .tree-new-chat:hover { color: var(--fg); background: var(--hover); }
+/* Claude's app has no "＋ New chat" row under a folder: a project's ＋ shows by its ⋯ on a hover. */
+:root[data-look="claude"] .tree-new-chat { display: none; }
+.sess-new-chat { display: none; }
+:root[data-look="claude"] .sess-new-chat { display: grid; place-items: center; width: 22px; height: 22px; margin-left: auto; border-radius: 6px; color: var(--dim); opacity: 0; }
+:root[data-look="claude"] .sess:hover .sess-new-chat { opacity: 1; }
+:root[data-look="claude"] .sess-new-chat:hover { background: var(--hover); color: var(--fg); }
+:root[data-look="claude"] .sess-new-chat + .sess-more { margin-left: 0; }
+/* ＋ and ⋯ as one quiet pair at the right, alike: same size, colour and hover. */
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-new-chat { margin-left: auto; width: 22px; height: 22px; border-radius: 4px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-new-chat + .sess-more { margin-left: 0; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-more { width: 22px; height: 22px; padding: 0; display: grid; place-items: center; }
+:root[data-look="claude"] .sess-new-chat:hover, :root[data-look="claude"] .sess-block > .sess .sess-more:hover { background: none; color: var(--fg); }
+:root[data-look="claude"] .sess-new-chat svg.ic { width: 14px; height: 14px; stroke-width: 2; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess:hover { background: none; }
+/* A touch smaller (asked): icon 18, text 13.5, rows 29 + 3 apart; the chats' rows alike. */
+:root[data-look="claude"] .side-nav button { height: 29px; font-size: 13.5px; gap: 8px; }
+:root[data-look="claude"] .side-nav svg.ic { width: 18px; height: 18px; stroke-width: 1.9; }
+:root[data-look="claude"] .tree-row { height: 29px; font-size: 13.5px; }
+
+/* ---------- Welcome (Home's first page) in the Claude look ----------
+   A greeting over a box like the chat's (rounded, a shade up, no orange ring); the agents as
+   quiet pills under it; recent chats as a plain list, not cards; all in the sans; the version
+   as grey text. Orange only on the send button once there is something to send. */
+:root[data-look="claude"] .welcome-inner { max-width: 720px; padding-top: 12vh; }
+:root[data-look="claude"] .welcome h1 { font-size: 30px; font-weight: 500; letter-spacing: -.4px; margin-bottom: 6px; }
+:root[data-look="claude"] .welcome-sub { font-size: 13.5px; margin-bottom: 26px; }
+:root[data-look="claude"] .welcome-box { border: 1px solid var(--line-mid); border-radius: 18px; box-shadow: none; background: color-mix(in srgb, #fff 70%, var(--bg)); padding: 14px 14px 10px 18px; }
+:root[data-look="claude"][data-theme="dark"] .welcome-box { background: var(--box); border-color: transparent; }
+:root[data-look="claude"] .welcome-box:focus-within { border-color: color-mix(in srgb, var(--fg) 18%, transparent); }
+:root[data-look="claude"] .welcome-box textarea { font-size: 15px; min-height: 52px; }
+:root[data-look="claude"] .welcome-to { background: none; color: var(--dim); font-size: 12.5px; }
+:root[data-look="claude"] .welcome-faces > .brand { box-shadow: 0 0 0 2px var(--box); }
+:root[data-look="claude"] .welcome-send { width: 32px; height: 32px; border-radius: 50%; }
+:root[data-look="claude"] .welcome-send:disabled { background: var(--hover); color: var(--dim); opacity: 1; }
+:root[data-look="claude"] .welcome-agents { gap: 4px; margin: 12px 0 44px; }
+:root[data-look="claude"] .welcome-agent { border: 0; background: none; font-family: var(--sans); font-size: 13px; padding: 4px 10px 4px 5px; color: var(--dim); }
+:root[data-look="claude"] .welcome-agent.on { background: none; color: var(--fg); }
+:root[data-look="claude"] .welcome-agent:hover { background: var(--hover); }
+:root[data-look="claude"] .welcome-agent .dim { font-size: 12px; }
+:root[data-look="claude"] .welcome-meter { width: 28px; height: 3px; }
+:root[data-look="claude"] .welcome-tick { width: 14px; height: 14px; border-width: 1.5px; }
+:root[data-look="claude"] .welcome-agent.on .welcome-tick { background: none; border-color: transparent; color: var(--fg); }
+:root[data-look="claude"] .welcome-head { margin-bottom: 4px; padding: 0 10px; }
+:root[data-look="claude"] .welcome-head h2 { font-size: 12.5px; font-weight: 500; color: var(--dim); }
+:root[data-look="claude"] .welcome-link { font-size: 12.5px; }
+:root[data-look="claude"] .welcome-cards { display: flex; flex-direction: column; gap: 1px; }
+:root[data-look="claude"] .welcome-card { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; grid-template-areas: "title last foot"; align-items: baseline; column-gap: 12px; background: none; border: 0; border-radius: 10px; padding: 9px 10px; }
+:root[data-look="claude"] .welcome-card:hover { background: var(--hover); }
+:root[data-look="claude"] .welcome-card b { grid-area: title; font-family: var(--sans); font-size: 14px; font-weight: 500; }
+:root[data-look="claude"] .welcome-card b .ic { display: none; }
+:root[data-look="claude"] .welcome-where { display: none; }
+:root[data-look="claude"] .welcome-last { grid-area: last; margin: 0; font-size: 13px; color: var(--dim); -webkit-line-clamp: 1; }
+:root[data-look="claude"] .welcome-card-foot { grid-area: foot; margin: 0; gap: 10px; font-size: 12px; }
+:root[data-look="claude"] .welcome-card-foot .welcome-faces { display: none; }
+:root[data-look="claude"] .welcome-examples button { background: none; border: 0; border-radius: 10px; padding: 9px 10px; color: var(--dim); }
+:root[data-look="claude"] .welcome-examples button:hover { background: var(--hover); color: var(--fg); }
+:root[data-look="claude"] .welcome-examples .ic-workspace { color: var(--dim); }
+:root[data-look="claude"] .welcome-news { margin-top: 36px; border-top: 0; padding: 0 10px; font-size: 12px; }
+:root[data-look="claude"] .welcome-ver { background: none; color: var(--dim); font-family: var(--sans); font-weight: 500; padding: 0; }
+/* Welcome is just the greeting, the box and who it goes to (asked): no recent chats, no
+   "open project", no version line; the sidebar has those. */
+:root[data-look="claude"] .welcome-head, :root[data-look="claude"] .welcome-cards, :root[data-look="claude"] .welcome-examples, :root[data-look="claude"] .welcome-news { display: none; }
+:root[data-look="claude"] .welcome-inner { padding-top: 22vh; }
+/* Who it goes to: only the menu on the box's "everyone (2) ⌄", no row under the box. */
+:root[data-look="claude"] .welcome-inner > .welcome-agents { display: none; }
+:root[data-look="claude"] .welcome-box { margin-bottom: 40px; }
+button.welcome-to { color: inherit; font: inherit; }
+:root[data-look="claude"] .welcome-to:hover, :root[data-look="claude"] .welcome-to.on { color: var(--fg); background: var(--hover); }
+.welcome-pick { display: grid; gap: 2px; padding: 6px; min-width: 300px; }
+.welcome-pick .welcome-agent { justify-content: flex-start; border: 0; border-radius: 7px; background: none; font-family: var(--sans); font-size: 13px; padding: 6px 8px; }
+.welcome-pick .welcome-agent:hover { background: var(--hover); }
+.welcome-pick .welcome-tick { margin-left: auto; }
+/* A chat's ⋯ always at the row's right end: the label takes the room (with agents too, whose
+   count is hidden while idle), a working count sits just left of the ⋯. */
+:root[data-look="claude"] .tree-row .tree-label, :root[data-look="claude"] .tree-row.has-agents .tree-label { margin-right: auto; }
+:root[data-look="claude"] .tree-row .agent-count { margin-right: 4px; }
+
+/* ---------- A new chat's page (no members yet), in the Claude look ----------
+   Like Welcome: no card, a centred column; the chat's name big at the top, to type over; then
+   who to bring in: the three kinds as quiet pills (picked: a shade up, no orange), the fields as
+   soft boxes with grey labels, the permission switch the same; orange only on "Add". */
+.add-chat-name { display: none; }
+:root[data-look="claude"] .add-card.big { width: min(560px, 100%); background: none; border: 0; box-shadow: none; padding: 0; gap: 18px; }
+:root[data-look="claude"] .add-card.big .add-head { text-align: center; gap: 6px; margin-bottom: 6px; }
+:root[data-look="claude"] .add-chat-name { display: block; width: 100%; box-sizing: border-box; padding: 4px 10px; border: 0; border-radius: 10px; outline: none; background: none; color: var(--fg); font: 500 30px/1.25 var(--sans); letter-spacing: -.4px; text-align: center; }
+:root[data-look="claude"] .add-chat-name:hover { background: var(--hover); }
+:root[data-look="claude"] .add-chat-name:focus { background: var(--hover); }
+:root[data-look="claude"] .add-chat-name::placeholder { color: var(--dim); }
+:root[data-look="claude"] .add-card.big .add-head h3 { display: none; }
+:root[data-look="claude"] .add-card.big .add-head p { font-size: 13.5px; }
+:root[data-look="claude"] .add-card.big .kind-cards { display: flex; justify-content: center; gap: 6px; }
+:root[data-look="claude"] .add-card.big .kind-cards .kind-card { flex-direction: row; align-items: center; gap: 8px; padding: 6px 14px 6px 7px; border: 1px solid transparent; border-radius: 999px; background: none; }
+:root[data-look="claude"] .add-card.big .kind-card:hover { background: var(--hover); border-color: transparent; }
+:root[data-look="claude"] .add-card.big .kind-card.on { background: var(--raised); border-color: var(--line-mid); }
+:root[data-look="claude"] .add-card.big .kind-card .brand, :root[data-look="claude"] .add-card.big .kind-card > :first-child { transform: scale(.75); }
+:root[data-look="claude"] .add-card.big .kind-text > :not(:first-child), :root[data-look="claude"] .add-card.big .kind-check { display: none; }
+:root[data-look="claude"] .add-card.big .field label, :root[data-look="claude"] .add-card.big .field-label { font-size: 12.5px; color: var(--dim); }
+:root[data-look="claude"] .add-card.big .input-wrap, :root[data-look="claude"] .add-card.big .select-wrap { height: 40px; border-radius: 10px; border-color: transparent; background: color-mix(in srgb, #fff 70%, var(--bg)); }
+:root[data-look="claude"][data-theme="dark"] .add-card.big .input-wrap, :root[data-look="claude"][data-theme="dark"] .add-card.big .select-wrap { background: var(--box); }
+:root[data-look="claude"] .add-card.big .input-wrap:focus-within, :root[data-look="claude"] .add-card.big .select-wrap:focus-within { border-color: color-mix(in srgb, var(--fg) 18%, transparent); }
+:root[data-look="claude"] .add-card.big .input-wrap input, :root[data-look="claude"] .add-card.big .input-wrap .at { font-family: var(--sans); font-size: 14px; }
+:root[data-look="claude"] .add-card.big .select-wrap select { font-size: 14px; }
+:root[data-look="claude"] .add-card.big .mode-seg { border: 0; background: #0000; padding: 0; gap: 4px; }
+:root[data-look="claude"] .add-card.big .mode-seg button { padding: 8px 4px; border-radius: 10px; font-size: 13px; }
+:root[data-look="claude"] .add-card.big .mode-seg button.on { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-mid); color: var(--fg); }
+:root[data-look="claude"] .add-card.big .mode-seg button.on.m-auto { background: var(--raised); color: var(--warn); }
+:root[data-look="claude"] .add-card.big .add-submit { height: 40px; border-radius: 10px; font-weight: 500; font-size: 14px; }
+:root[data-look="claude"] .add-card.big .add-hint { text-align: center; font-size: 12px; }
+
+/* ---------- A new chat, step by step on one page ----------
+   Its name at the top (type over it); the form below it gives way to the row under the box:
+   "＋ Agent" there adds one in a click (kind only), each agent's chip opens its model and
+   permissions. The full form stays a step away ("More options…"). */
+.chat-quick-add { display: none; }
+:root[data-look="claude"] .ws > .chat-bar.empty { height: 30px; margin: -12px auto 8px; padding: 0 24px; }
+:root[data-look="claude"] .chat-bar.empty .chat-quick-add { display: inline-flex; }
+:root[data-look="claude"] .add-card.big > :not(.add-head) { display: none; }
+:root[data-look="claude"] .add-card.big .add-head p { margin-top: 2px; }
+.quick-add { min-width: 200px; }
+.quick-add button { display: flex; align-items: center; gap: 9px; }
+/* (".empty" is also the empty project page's class: not its grid.) */
+:root[data-look="claude"] .ws > .chat-bar.empty { grid-row: auto; display: flex; grid-template-rows: none; }
+:root[data-look="claude"] .ws > .chat-bar, :root[data-look="claude"] .ws > .chat-bar.empty { box-sizing: border-box; width: calc(100% - 48px); max-width: 780px; padding: 0 2px; }
+
+/* ---------- The new chat as one small card (Claude's "recursion / 選擇環境" card) ----------
+   Centred, about 400 wide: a row with the chat's name to type, a hairline, a row "Choose
+   agents ⌄". The big form, the title and the row under the box give way to it. */
+.new-chat-card { display: none; }
+:root[data-look="claude"] .add-card.big { display: none; }
+:root[data-look="claude"] .ws > .chat-bar.empty { display: none; }
+:root[data-look="claude"] .new-chat-card { display: grid; width: min(400px, 100%); border: 1px solid var(--line-mid); border-radius: 12px; overflow: hidden; font-family: var(--sans); }
+:root[data-look="claude"] .ncc-row { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 14px; font-size: 14px; color: var(--fg); text-align: left; }
+:root[data-look="claude"] .ncc-row + .ncc-row { border-top: 1px solid var(--line-mid); }
+:root[data-look="claude"] .ncc-row .ic { flex: none; color: var(--dim); }
+:root[data-look="claude"] .ncc-row input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: none; color: var(--fg); font: inherit; }
+:root[data-look="claude"] .ncc-row input::placeholder { color: var(--dim); }
+:root[data-look="claude"] .ncc-pick { color: var(--dim); }
+:root[data-look="claude"] .ncc-pick:hover, :root[data-look="claude"] .ncc-pick.on { color: var(--fg); background: var(--hover); }
+:root[data-look="claude"] .ncc-pick .ic:last-child { margin-left: -4px; }
+
+/* The box and what stands over it (the queue / "Thinking… esc stops all" line, quotes, the
+   rewind bar) stacked in one centred column: the line no longer squeezes the box aside. */
+:root[data-look="claude"] .ws-input { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 6px; }
+:root[data-look="claude"] .ws-input > :not(.queue-bar):not(.mention-menu) { box-sizing: border-box; width: 100%; max-width: 780px; margin-left: auto; margin-right: auto; }
+:root[data-look="claude"] .ws-input > .queue-bar { left: 50%; right: auto; width: min(780px, calc(100% - 48px)); transform: translateX(-50%); box-sizing: border-box; }
+/* The card's agents row: chips of who is in (✕ on a hover), ＋ for one more. */
+:root[data-look="claude"] .ncc-agents { flex-wrap: wrap; height: auto; min-height: 44px; padding-top: 6px; padding-bottom: 6px; gap: 6px; }
+:root[data-look="claude"] .ncc-agents > .ic { margin-right: 4px; }
+:root[data-look="claude"] .ncc-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px 0 6px; border-radius: 999px; background: var(--raised); font-size: 13px; }
+:root[data-look="claude"] .ncc-chip button { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--dim); opacity: 0; }
+:root[data-look="claude"] .ncc-chip:hover button { opacity: 1; }
+:root[data-look="claude"] .ncc-chip button:hover { color: var(--fg); background: var(--hover); }
+:root[data-look="claude"] .ncc-pick { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border-radius: 8px; color: var(--dim); font-size: 14px; }
+:root[data-look="claude"] .ncc-pick.more { width: 28px; justify-content: center; padding: 0; border-radius: 50%; }
+:root[data-look="claude"] .ncc-pick:hover, :root[data-look="claude"] .ncc-pick.on { color: var(--fg); background: var(--hover); }
+:root[data-look="claude"] .ncc-agents { cursor: default; }
+
+/* ---------- The box: steady, like Claude's ----------
+   Its tools no longer come and go with the pointer (that made the box jump and, while typing,
+   slip down): one fixed row under the text, as Claude's "＋ … 🎤" row; the formatting buttons
+   go (their keys still work: Ctrl+B, Ctrl+I…), files, polls, asks, skills and the big box stay.
+   The drag line to make it taller is felt (the cursor), not drawn in orange. */
+:root[data-look="claude"] .cmp-bar { order: 2; padding: 0 8px 6px; }
+:root[data-look="claude"] .cmp-bar > :not(.cmp-sep ~ *) { display: none; }
+:root[data-look="claude"] .cmp-bar .cmp-tool { color: var(--dim); }
+:root[data-look="claude"] .cmp-bar .cmp-tool:hover, :root[data-look="claude"] .cmp-bar .cmp-tool.on { color: var(--fg); }
+:root[data-look="claude"] .cmp-resize:hover, :root[data-look="claude"] .cmp-box.resizing .cmp-resize { background: none; }
+/* In the box's column, "@x Thinking… esc stops all" is one line: its flex-basis of 100% (a full row
+   in the old wrapping layout) would be the column's whole height and push the box off screen. */
+:root[data-look="claude"] .ws-input > .ws-busy-row { flex: none; }
+
+/* ---------- Who is here, in the box (Claude's "Opus 5.5 · 中 · 自動" place) ----------
+   The bottom row of the box: the tools at the left; at the right the agents' pill ("everyone
+   (2) ⌄": its menu lists them, adds one, opens the chat's settings) and the send button. The
+   row of chips, "+ Agent" and "Settings" under the box go. */
+.cmp-members { display: none; }
+:root[data-look="claude"] .ws > .chat-bar { display: none; }
+:root[data-look="claude"] .cmp-box { position: relative; }
+:root[data-look="claude"] .cmp-bar { min-height: 40px; padding-right: 210px; }
+:root[data-look="claude"] .cmp-row .send-btn { position: absolute; right: 8px; bottom: 6px; width: 32px; height: 32px; border-radius: 50%; }
+:root[data-look="claude"] .cmp-members { position: absolute; right: 46px; bottom: 8px; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 4px; border-radius: 999px; font: 12.5px var(--sans); color: var(--dim); }
+:root[data-look="claude"] .cmp-members .welcome-faces > .brand { box-shadow: 0 0 0 2px var(--box); }
+:root[data-look="claude"] .cmp-members:hover, :root[data-look="claude"] .cmp-members.on { background: var(--hover); color: var(--fg); }
+.members-menu { min-width: 260px; }
+.members-menu .members-row { display: flex; align-items: center; gap: 8px; }
+.members-menu .members-row .dim { margin-left: auto; font-size: 12px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.members-menu > button { display: flex; align-items: center; gap: 8px; }
+/* An agent's row in the box's menu: ■ while it works (stops only it), ⋯ its own menu. */
+.members-menu .members-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: default; font-size: 13px; }
+.members-menu .members-row:hover, .members-menu .members-row.on { background: var(--hover); }
+.members-menu .members-st { margin-left: auto; font-size: 12px; color: var(--or); }
+.members-menu .members-act { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; color: var(--dim); }
+.members-menu .members-act:hover { color: var(--fg); background: var(--hover); }
+.members-menu .members-stop { color: var(--fg); }
+.members-menu { width: 300px; }
+.members-menu .members-row { gap: 2px; }
+.members-menu .members-row > .avatar { margin-right: 6px; }
+.members-menu .members-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.members-menu .members-st { margin: 0 4px 0 0; max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.members-menu .members-act.on { color: var(--or); }
+.members-menu .members-act:disabled { opacity: .35; }
+/* Name at the left, the icons pushed to the right, whatever the row's width. */
+.members-menu .members-row { width: 100%; box-sizing: border-box; justify-content: flex-start; }
+.members-menu .members-name { text-align: left; margin-right: auto; }
+.members-menu .members-kick:hover { color: var(--err); }
+
+/* ---------- Dialogs as Claude's ("新增環境", measured on the Mac) ----------
+   The panel #303030 (--box) with a hairline, radius 14; the title 18 semibold; labels in the
+   text's own colour, 13.5; fields a shade up again (#3b3b3b), no border, radius 10, 40 high;
+   tabs as words with a line under the chosen one; the buttons small at the bottom right
+   (Cancel grey, the main one filled, orange only when it does something); ✕ in a soft square. */
+:root[data-look="claude"] { --box-2: color-mix(in srgb, var(--fg) 14%, var(--bg)); }
+:root[data-look="claude"] .modal { background: var(--box); border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent); border-radius: 14px; }
+:root[data-look="claude"] .modal-x { top: 18px; right: 18px; width: 28px; height: 28px; background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
+:root[data-look="claude"] .modal-x:hover { background: color-mix(in srgb, var(--fg) 14%, transparent); }
+:root[data-look="claude"] .modal .add-card, :root[data-look="claude"] .modal .poll-form { padding: 26px 26px 22px; gap: 16px; }
+:root[data-look="claude"] .modal .add-head h3, :root[data-look="claude"] .modal h3 { font-size: 18px; font-weight: 600; }
+:root[data-look="claude"] .modal .add-head p { font-size: 13px; }
+:root[data-look="claude"] .modal .field label, :root[data-look="claude"] .modal .field-label, :root[data-look="claude"] .modal .scope-label { font-size: 13.5px; color: var(--fg); }
+:root[data-look="claude"] .modal .field-hint { font-size: 12.5px; }
+:root[data-look="claude"] .modal .input-wrap, :root[data-look="claude"] .modal .select-wrap { height: 40px; border: 0; border-radius: 10px; background: var(--box-2); }
+:root[data-look="claude"] .modal .input-wrap input, :root[data-look="claude"] .modal .input-wrap .at { font-family: var(--sans); font-size: 14px; }
+:root[data-look="claude"] .modal .select-wrap select { font-size: 14px; }
+:root[data-look="claude"] .modal textarea { background: var(--box-2); border: 0; border-radius: 10px; font-size: 14px; }
+:root[data-look="claude"] .modal .input-wrap:focus-within, :root[data-look="claude"] .modal .select-wrap:focus-within, :root[data-look="claude"] .modal textarea:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 25%, transparent); border-color: transparent; }
+/* Segmented choices (effort, permissions) on the same ground; the chosen one a step up. */
+:root[data-look="claude"] .modal .mode-seg { border: 0; background: var(--box-2); border-radius: 10px; padding: 3px; }
+:root[data-look="claude"] .modal .mode-seg button { border-radius: 8px; font-family: var(--sans); }
+:root[data-look="claude"] .modal .mode-seg button.on { background: color-mix(in srgb, var(--fg) 12%, var(--box-2)); color: var(--fg); }
+:root[data-look="claude"] .modal .mode-seg button.on.m-auto { background: color-mix(in srgb, var(--fg) 12%, var(--box-2)); color: var(--warn); }
+/* Tabs: words, the chosen one underlined, a hairline under all. */
+:root[data-look="claude"] .modal .pick-tabs { gap: 18px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 10%, transparent); }
+:root[data-look="claude"] .modal .pick-tabs button { padding: 6px 2px 8px; border-radius: 0; font-size: 13.5px; background: none; box-shadow: inset 0 -2px 0 transparent; }
+:root[data-look="claude"] .modal .pick-tabs button:hover { background: none; }
+:root[data-look="claude"] .modal .pick-tabs button.on { background: none; color: var(--fg); box-shadow: inset 0 -2px 0 var(--fg); }
+/* The buttons: small, at the bottom right. */
+:root[data-look="claude"] .modal .add-submit { justify-self: end; width: auto; height: 32px; padding: 0 16px; border-radius: 8px; font-size: 13.5px; font-weight: 500; }
+:root[data-look="claude"] .modal .mcp-form-foot button { height: 32px; padding: 0 16px; border: 0; border-radius: 8px; font-size: 13.5px; background: color-mix(in srgb, var(--fg) 12%, var(--box)); color: var(--fg); }
+:root[data-look="claude"] .modal .mcp-form-foot button.primary { background: var(--or); color: var(--on-accent); }
+:root[data-look="claude"] .modal .mcp-form-foot button:disabled, :root[data-look="claude"] .modal .add-submit:disabled { background: color-mix(in srgb, var(--fg) 7%, var(--box)); color: var(--dim); }
+/* Dashed empty boxes ("No instructions files…") as Claude's: a soft dashed line, less tall. */
+:root[data-look="claude"] .modal .picks-none { border-color: color-mix(in srgb, var(--fg) 14%, transparent); border-radius: 10px; }
+
+/* ---------- Settings and extensions dialogs (the design card "設定與擴充分開") ----------
+   A head of face (or folder / plug icon), name and a grey line; settings as one grouped list,
+   a row each: its name (a grey line under it) at the left, its value ⌄ at the right; then the
+   rules box. Extensions: tabs as words over the lists. The foot: "Extensions · 2 Skills ›" (or
+   "‹ Settings") at the left, Cancel and Save at the right. Not only for the Claude look: these
+   dialogs have no other layout now. */
+.dlg-head { display: flex; align-items: center; gap: 12px; margin: -4px 30px 2px 0; }
+.dlg-ic { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 9px; background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.dlg-title { display: grid; min-width: 0; }
+.dlg-name { display: flex; align-items: center; font-size: 17px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-name input { min-width: 0; max-width: 100%; padding: 1px 4px; margin-left: 1px; border: 0; border-radius: 6px; outline: none; background: none; color: inherit; font: inherit; }
+.dlg-name input:hover, .dlg-name input:focus { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.dlg-sub { font-size: 12.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-group { display: grid; border-radius: 12px; overflow: hidden; background: var(--box-2, color-mix(in srgb, var(--fg) 14%, var(--bg))); }
+.dlg-row { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 14px; }
+.dlg-row + .dlg-row { border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); }
+.dlg-row-wrap { flex-wrap: wrap; }
+.dlg-k { flex: 1; min-width: 0; display: grid; font-size: 14px; color: var(--fg); }
+.dlg-k small { font-size: 12px; color: var(--dim); line-height: 1.35; }
+.dlg-k small.warn, .dlg-pick.warn { color: var(--warn); }
+.dlg-pick { position: relative; display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--dim); font-size: 13.5px; }
+.dlg-pick select { -webkit-appearance: none; appearance: none; max-width: 200px; padding: 4px 20px 4px 8px; margin-right: -18px; border: 0; border-radius: 7px; outline: none; background: none; color: inherit; font: inherit; text-align: right; cursor: pointer; }
+.dlg-pick select:hover, .dlg-pick select:focus { background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); }
+.dlg-pick .ic { pointer-events: none; }
+.dlg-row .model-refresh, .dlg-row > button:not(.dlg-switch) { flex: none; }
+.dlg-row .rl-mine { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.dlg-switch { position: relative; flex: none; width: 34px; height: 20px; padding: 0; border-radius: 99px; background: color-mix(in srgb, var(--fg) 28%, transparent); }
+.dlg-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
+.dlg-switch.on { background: var(--or); }
+.dlg-switch.on::after { left: 16px; }
+.dlg-label { margin: 4px 4px -8px; font-size: 13px; color: var(--fg); }
+.dlg-label span { color: var(--dim); font-size: 12.5px; }
+.dlg-text { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 0; border-radius: 12px; outline: none; resize: vertical; background: var(--box-2, color-mix(in srgb, var(--fg) 14%, var(--bg))); color: var(--fg); font: inherit; font-size: 14px; line-height: 1.5; }
+.dlg-text:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 25%, transparent); }
+.dlg-ext { display: grid; gap: 12px; align-content: start; min-height: 340px; }
+.mcp-form-foot .dlg-switch-view { margin-right: auto; display: inline-flex; align-items: center; gap: 6px; border: 0; background: none !important; padding: 0 4px; color: var(--dim); }
+.mcp-form-foot .dlg-switch-view:hover { color: var(--fg); }
+.mcp-form-foot .dlg-switch-view .dim { font-size: 12.5px; }
+.modal:has(.dlg-ext) { width: min(600px, 100%); }
+:root[data-look="claude"] .modal .path-field { height: 40px; border: 0; border-radius: 12px; background: var(--box-2); padding: 0 6px 0 12px; }
+:root[data-look="claude"] .modal .field-label { font-size: 13px; }
+.dlg-name input { padding-left: 1px; margin-left: 0; }
+.mcp-form-foot { align-items: center; }
+.mcp-form-foot .primary { margin-top: 0; }
+
+/* ---------- Second pass on the dialogs: what the mock had and the first pass missed ----------
+   Short grey lines (two lines at most, not paragraphs); the name a plain title until pointed at;
+   no "Folder" label over the path; and the extensions' lists as the mock drew them: a search
+   box of its own, then one soft box of 46px rows, the name at the left and a switch at the
+   right (not a checkbox in a bordered table), the long explanation as one quiet line. */
+.dlg-k small, .dlg-label span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dlg-label { display: grid; gap: 2px; }
+.dlg-name input { background: none !important; }
+.dlg-name input:hover { box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--fg) 30%, transparent); border-radius: 0; }
+.dlg-name input:focus { box-shadow: inset 0 -1px 0 var(--fg); border-radius: 0; }
+.modal .scope-form > .field:has(.path-field) > .field-label { display: none; }
+.dlg-ext .picks { border: 0; border-radius: 0; overflow: visible; --row: 46px; }
+.dlg-ext .picks-tools { height: auto; padding: 0 0 10px; border: 0; }
+.dlg-ext .picks-search { height: 36px; border: 0; border-radius: 10px; background: var(--box-2, color-mix(in srgb, var(--fg) 14%, var(--bg))); padding: 0 12px; }
+.dlg-ext .picks-search input { font-size: 13.5px; }
+.dlg-ext .picks-list { height: auto; max-height: calc(var(--row) * 6); border-radius: 12px; background: var(--box-2, color-mix(in srgb, var(--fg) 14%, var(--bg))); }
+.dlg-ext .pick-row { display: flex; padding: 0 14px; gap: 10px; border-top-color: color-mix(in srgb, var(--fg) 8%, transparent); }
+.dlg-ext .pick-row .pick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-ext .pick-row .pick-meta { margin-left: auto; white-space: nowrap; }
+.dlg-ext .pick-row .pick-eye { flex: none; }
+.dlg-ext .pick-row input[type="checkbox"] { order: 9; flex: none; margin-left: 4px; -webkit-appearance: none; appearance: none; position: relative; width: 34px; height: 20px; border-radius: 99px; background: color-mix(in srgb, var(--fg) 28%, transparent); cursor: pointer; transition: background .15s; }
+.dlg-ext .pick-row input[type="checkbox"]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
+.dlg-ext .pick-row input[type="checkbox"]:checked { background: var(--or); }
+.dlg-ext .pick-row input[type="checkbox"]:checked::after { left: 16px; }
+.dlg-ext .pick-name, .dlg-ext .pick-name b { font-family: var(--sans); font-size: 14px; }
+.dlg-ext .pick-hint { font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dlg-ext .picks-none { border-color: color-mix(in srgb, var(--fg) 14%, transparent); border-radius: 12px; height: 200px; }
+
+/* ==========  One design language for every dialog and menu: the new chat's card  ==========
+   Outlined, not filled: on the panel's own ground, a hairline box (radius 12) cut into rows by
+   hairlines; each row an icon or a name at the left, its value at the right, 44-48px high, the
+   text dim until it holds something. Fields and text boxes the same outline. Buttons neutral:
+   the main one light on dark (dark on light), the others outlined; orange stays for sending.
+   Switches on are the text's colour, not orange. Menus: the same ground and hairline. */
+:root[data-look="claude"] { --hair: color-mix(in srgb, var(--fg) 13%, transparent); --hair-2: color-mix(in srgb, var(--fg) 22%, transparent); }
+:root[data-look="claude"] .modal { background: var(--bg); border-color: var(--hair-2); }
+:root[data-look="claude"] .modal-x { background: none; border: 1px solid var(--hair); color: var(--dim); }
+:root[data-look="claude"] .modal-x:hover { color: var(--fg); background: none; border-color: var(--hair-2); }
+.dlg-ic { background: none !important; border: 1px solid var(--hair, var(--line-mid)); color: var(--dim); }
+:root[data-look="claude"] .dlg-group, :root[data-look="claude"] .dlg-ext .picks-list { background: none; border: 1px solid var(--hair); }
+:root[data-look="claude"] .dlg-row + .dlg-row, :root[data-look="claude"] .dlg-ext .pick-row { border-top-color: var(--hair); }
+:root[data-look="claude"] .dlg-text, :root[data-look="claude"] .modal textarea,
+:root[data-look="claude"] .modal .input-wrap, :root[data-look="claude"] .modal .select-wrap,
+:root[data-look="claude"] .modal .path-field, :root[data-look="claude"] .dlg-ext .picks-search { background: none; border: 1px solid var(--hair); box-shadow: none; }
+:root[data-look="claude"] .dlg-text:focus, :root[data-look="claude"] .modal textarea:focus,
+:root[data-look="claude"] .modal .input-wrap:focus-within, :root[data-look="claude"] .modal .select-wrap:focus-within, :root[data-look="claude"] .dlg-ext .picks-search:focus-within { border-color: var(--hair-2); box-shadow: none; }
+:root[data-look="claude"] .modal .mode-seg { background: none; border: 1px solid var(--hair); }
+:root[data-look="claude"] .modal .mode-seg button.on, :root[data-look="claude"] .modal .mode-seg button.on.m-auto { background: color-mix(in srgb, var(--fg) 9%, transparent); }
+:root[data-look="claude"] .modal .pick-tabs { border-bottom-color: var(--hair); }
+/* Buttons. */
+:root[data-look="claude"] .primary, :root[data-look="claude"] .add-submit,
+:root[data-look="claude"] .modal .mcp-form-foot button.primary { background: var(--fg); color: var(--bg); border: 0; font-weight: 500; filter: none; }
+:root[data-look="claude"] .primary:hover, :root[data-look="claude"] .add-submit:hover { filter: none; background: color-mix(in srgb, var(--fg) 88%, var(--bg)); }
+:root[data-look="claude"] .primary:disabled, :root[data-look="claude"] .add-submit:disabled,
+:root[data-look="claude"] .modal .mcp-form-foot button:disabled { background: none; border: 1px solid var(--hair); color: var(--dim); }
+:root[data-look="claude"] .modal .mcp-form-foot button:not(.primary):not(.dlg-switch-view) { background: none; border: 1px solid var(--hair-2); color: var(--fg); }
+:root[data-look="claude"] .modal .mcp-form-foot button:not(.primary):not(.dlg-switch-view):hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+/* Switches. */
+:root[data-look="claude"] .dlg-switch.on, :root[data-look="claude"] .dlg-ext .pick-row input[type="checkbox"]:checked { background: var(--fg); }
+:root[data-look="claude"] .dlg-switch.on::after, :root[data-look="claude"] .dlg-ext .pick-row input[type="checkbox"]:checked::after { background: var(--bg); }
+/* Menus and pop-overs. */
+:root[data-look="claude"] .menu, :root[data-look="claude"] .agents-pop { background: var(--bg); border: 1px solid var(--hair-2); border-radius: 12px; padding: 5px; box-shadow: 0 16px 40px -12px color-mix(in srgb, #000 calc(70% * var(--shade)), transparent); }
+:root[data-look="claude"] .menu button, :root[data-look="claude"] .menu .members-row { padding: 7px 10px; border-radius: 7px; font: 13.5px var(--sans); color: var(--fg); }
+:root[data-look="claude"] .menu button:hover, :root[data-look="claude"] .menu .members-row:hover, :root[data-look="claude"] .menu .members-row.on { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+:root[data-look="claude"] .menu button.on { color: var(--fg); }
+:root[data-look="claude"] .menu button.danger { color: var(--err); }
+:root[data-look="claude"] .menu-sep { background: var(--hair); margin: 5px 4px; }
+:root[data-look="claude"] .menu .members-act { padding: 0; }
+.dlg-ext .pick-hint { display: none; }
+
+/* ==========  The settings sub-window (減法版)  ==========
+   Text only, hairlines, one accent (white). A left column of names (the chat, each agent, the
+   project, extensions); at the right one page of rows: the name at the left, the value at the
+   right, a hairline between; saved as changed. */
+.sw-win { display: flex; height: 100%; min-height: 0; background: var(--bg); font-family: var(--sans); }
+.sw-nav { width: 190px; flex: none; display: flex; flex-direction: column; gap: 1px; padding: 16px 10px; border-right: 1px solid var(--hair, var(--line)); overflow-y: auto; }
+.sw-nav button { height: 30px; flex: none; padding: 0 10px; border-radius: 7px; text-align: left; font-size: 13.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw-nav button:hover { color: var(--fg); }
+.sw-nav button.on { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.sw-gap { height: 14px; flex: none; }
+.sw-main { flex: 1; min-width: 0; overflow-y: auto; padding: 22px 36px 40px; }
+.sw-main > * { max-width: 640px; }
+.sw-h { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.sw-row { display: flex; align-items: center; gap: 16px; min-height: 52px; border-top: 1px solid var(--hair, var(--line)); }
+.sw-h + .sw-row { border-top: 0; }
+.sw-col { flex-direction: column; align-items: stretch; gap: 8px; padding: 14px 0; }
+.sw-k { flex: 1; min-width: 0; font-size: 14px; color: var(--fg); text-align: left; }
+.sw-k.dim { color: var(--dim); }
+.sw-link:hover { color: var(--err); }
+.sw-input { width: 220px; max-width: 50%; height: 30px; padding: 0 8px; border: 0; border-radius: 7px; outline: none; background: none; color: var(--dim); font: inherit; font-size: 13.5px; text-align: right; }
+.sw-input:hover, .sw-input:focus { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.sw-value { color: var(--dim); font-size: 13.5px; padding: 4px 8px; border-radius: 7px; }
+.sw-value:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.sw-text { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--hair-2, var(--line-mid)); border-radius: 8px; outline: none; resize: vertical; background: none; color: var(--fg); font: inherit; font-size: 13.5px; line-height: 1.55; }
+.sw-text:focus { border-color: color-mix(in srgb, var(--fg) 30%, transparent); }
+.sw-win .dlg-pick { color: var(--dim); }
+.sw-win .dlg-switch.on { background: var(--fg); }
+.sw-win .dlg-switch.on::after { background: var(--bg); }
+.sw-ext { min-height: 0; }
+/* The menus' selected ✓ and toggles white, not orange (the minimal set's one accent). */
+:root[data-look="claude"] .menu button.menu-check.on::before { color: var(--fg); }
+
+/* The settings window as the new chat's card (asked): in the middle of the window, one
+   outlined card of icon rows, the pages as a row of words above it. */
+.sw-win { flex-direction: column; align-items: center; overflow-y: auto; padding: 8vh 16px 40px; box-sizing: border-box; }
+.sw-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; margin-bottom: 14px; }
+.sw-tabs button { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 13.5px; color: var(--dim); }
+.sw-tabs button:hover { color: var(--fg); }
+.sw-tabs button.on { color: var(--fg); background: color-mix(in srgb, var(--fg) 7%, transparent); }
+.sw-main { flex: none; width: min(460px, 100%); padding: 0; overflow: visible; }
+.sw-main > * { max-width: none; }
+.sw-card { border: 1px solid var(--line-mid); border-radius: 12px; overflow: hidden; }
+.sw-card .sw-row { min-height: 46px; gap: 10px; padding: 0 14px; border-top: 1px solid var(--line-mid); }
+.sw-card .sw-row:first-child { border-top: 0; }
+.sw-card .sw-row > .ic, .sw-card .sw-k > .ic { flex: none; color: var(--dim); }
+.sw-card .sw-k { display: flex; align-items: center; gap: 10px; }
+.sw-card .sw-col { padding: 12px 14px; gap: 8px; }
+.sw-card .sw-text { border: 0; padding: 4px 0 0 25px; resize: none; color: var(--fg); }
+.sw-card .sw-text:focus { border: 0; }
+.sw-card .sw-input { width: 200px; }
+.sw-card .dlg-ext { padding: 12px 14px; min-height: 0; }
+.sw-card .dlg-ext .picks-list { border-color: var(--line-mid); }
+.sw-win { width: 100%; flex: 1; align-self: stretch; }
+.panel-body:has(> .sw-win) { display: flex; }
+
+/* Extensions in the settings window: one card, not a card in a card. Its kinds as words like
+   the tabs above; the search the card's first row; then a row per item, the name, a grey
+   line cut short, the switch at the right always in sight. */
+.sw-card:has(.dlg-ext) { border: 0; border-radius: 0; overflow: visible; }
+.sw-card .sw-ext { padding: 0; gap: 10px; }
+.sw-ext .pick-tabs { justify-content: center; gap: 2px; margin: 0; border: 0; }
+.sw-ext .pick-tabs button { height: 28px; padding: 0 10px; border-radius: 8px; box-shadow: none; font-size: 13px; color: var(--dim); background: none; }
+.sw-ext .pick-tabs button.on { color: var(--fg); background: color-mix(in srgb, var(--fg) 7%, transparent); box-shadow: none; }
+.sw-ext .picks { width: 100%; min-width: 0; border: 1px solid var(--line-mid); border-radius: 12px; overflow: hidden; }
+.sw-ext .picks-tools { padding: 0 14px; height: 46px; border-bottom: 1px solid var(--line-mid); }
+.sw-ext .picks-search { flex: 1; height: 100%; padding: 0; border: 0 !important; border-radius: 0; background: none; box-shadow: none !important; }
+.sw-ext .picks-list { border: 0 !important; border-radius: 0; background: none; max-height: 46vh; }
+.sw-ext .pick-row { min-width: 0; overflow: hidden; height: 46px; }
+.sw-ext .pick-row .pick-name { flex: 0 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--fg); }
+.sw-ext .pick-row .pick-name * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw-ext .pick-row .pick-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sw-ext .pick-row input[type="checkbox"] { margin-left: auto; }
+.sw-ext .pick-row.on input[type="checkbox"], .sw-ext .pick-row input[type="checkbox"]:checked { background: var(--fg); }
+.sw-ext .pick-row input[type="checkbox"]:checked::after { background: var(--bg); }
+.sw-ext .picks-tools > .dim { font-size: 12px; }
+.sw-ext .pick-row .pick-name { flex: 0 0 auto; max-width: 55%; }
+.sw-ext .pick-row .pick-meta { flex: 1 1 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.sw-ext .pick-row .pick-meta > * { flex: none; }
+.sw-ext .pick-row .pick-meta > :last-child:not(.pick-src) { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Agents: a row each opening its page; on its page, the first row goes back. */
+.sw-card .sw-go { width: 100%; text-align: left; color: var(--fg); }
+.sw-card .sw-go:hover { background: color-mix(in srgb, var(--fg) 4%, transparent); }
+.sw-card .sw-go > .ic:last-child { color: var(--dim); }
+.sw-v { color: var(--dim); font-size: 13.5px; white-space: nowrap; }
+.sw-card .sw-back { min-height: 40px; }
+.sw-card .sw-back .sw-k { flex: 1; }
+/* ‹ › at the start of the sub-window bar (Claude's back and forward), in place of "← Back to chat". */
+.subtab-nav { display: inline-flex; gap: 2px; margin-right: 6px; flex: none; }
+.subtab-arrow { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--fg); }
+.subtab-arrow:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.subtab-arrow:disabled { color: var(--dim); opacity: .45; cursor: default; }
+/* Icons in the settings card a size up, as tall as the text's caps and ascenders. */
+.sw-card .sw-row > .ic, .sw-card .sw-k > .ic { width: 17px; height: 17px; }
+/* ‹ › at the top of the sidebar, at its right (Claude's back and forward). */
+.side-top { display: flex; align-items: center; justify-content: flex-end; padding-right: 10px; box-sizing: border-box; }
+.side-nav-arrows { display: inline-flex; gap: 2px; }
+.side-nav-arrows button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--fg); }
+.side-nav-arrows button:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.side-nav-arrows button:disabled { color: var(--dim); opacity: .4; cursor: default; }
+.subtab-nav { display: none; }
+/* As tall and as thin as the sidebar toggle beside them (its 1.3px lines, its 11px height), its colour. */
+.side-nav-arrows svg.ic { stroke-width: 1.4; }
+.side-nav-arrows button { color: var(--dim); }
+.side-nav-arrows button:hover:not(:disabled) { color: var(--fg); background: var(--hover); }
+.side-nav-arrows button:disabled { color: var(--dim); opacity: .35; }
+/* The sidebar toggle and ‹ › in the sidebar's own icon set: 18px, 1.9 lines, as bright as
+   Projects… beneath them (dim only when ‹ › can't go). */
+.corner .icon-btn svg.ic, .side-nav-arrows svg.ic { stroke-width: 1.9; }
+.corner .icon-btn, .side-nav-arrows button { color: var(--fg); }
+.side-nav-arrows button:disabled { color: var(--dim); opacity: .45; }
+/* Sidebar folded away: the tabs start after the window's lights and the toggle, not under them
+   (the look's own tab padding had dropped that). */
+:root[data-look="claude"] .side-gone .main > .tabs, :root[data-look="claude"] .side-gone .empty > .tabs { padding-left: calc(var(--corner-w) + 4px); }
+.corner-nav { display: none; }
+.side-gone .corner-nav { display: inline-flex; }
+.side-gone { --corner-w: 210px; }
+
+/* ==========  Every text box like the chat's box  ==========
+   The ground a shade up from the panel (--box), a hairline that only brightens when it has the
+   cursor; no orange ring, no sunken black, radius 8 (10 for big ones). Inline renames too. The
+   selection a neutral grey, not blue. */
+:root[data-look="claude"] { --field: var(--box); --field-line: color-mix(in srgb, var(--fg) 12%, transparent); --field-focus: color-mix(in srgb, var(--fg) 28%, transparent); }
+:root[data-look="claude"] .sess-edit, :root[data-look="claude"] .tree-edit {
+  background: var(--field); border: 1px solid var(--field-focus); border-radius: 7px; color: var(--fg); padding: 2px 8px; }
+:root[data-look="claude"] .br-bar input, :root[data-look="claude"] .acct-add input, :root[data-look="claude"] .poll-form input, :root[data-look="claude"] .poll-form textarea,
+:root[data-look="claude"] .fp input, :root[data-look="claude"] .mcp-form input, :root[data-look="claude"] .mcp-form textarea, :root[data-look="claude"] .tc-form .tc-part,
+:root[data-look="claude"] .agent-form textarea, :root[data-look="claude"] .repos-add input, :root[data-look="claude"] .wf-taskline select, :root[data-look="claude"] .wf-who-pop > input,
+:root[data-look="claude"] .td-search, :root[data-look="claude"] .td-compose, :root[data-look="claude"] .picks-search, :root[data-look="claude"] .input-wrap, :root[data-look="claude"] .select-wrap {
+  background: var(--field); border-color: var(--field-line); }
+:root[data-look="claude"] .br-bar input:focus, :root[data-look="claude"] .acct-add input:focus, :root[data-look="claude"] .poll-form input:focus, :root[data-look="claude"] .poll-form textarea:focus,
+:root[data-look="claude"] .fp input:focus, :root[data-look="claude"] .mcp-form input:focus, :root[data-look="claude"] .mcp-form textarea:focus, :root[data-look="claude"] .tc-form .tc-part:focus,
+:root[data-look="claude"] .agent-form textarea:focus, :root[data-look="claude"] .repos-add input:focus, :root[data-look="claude"] .wf-taskline select:focus-visible, :root[data-look="claude"] .wf-who-pop > input:focus,
+:root[data-look="claude"] .td-search:focus-within, :root[data-look="claude"] .td-compose:focus-within, :root[data-look="claude"] .picks-search:focus-within,
+:root[data-look="claude"] .input-wrap:focus-within, :root[data-look="claude"] .select-wrap:focus-within, :root[data-look="claude"] .cmp-box:focus-within {
+  border-color: var(--field-focus); box-shadow: none; outline: none; }
+/* Any other field the app has: no orange focus ring either. */
+:root[data-look="claude"] input:focus-visible, :root[data-look="claude"] textarea:focus-visible, :root[data-look="claude"] select:focus-visible { outline: none; }
+:root[data-look="claude"] ::selection { background: color-mix(in srgb, var(--fg) 24%, transparent); }
+:root[data-look="claude"] .debate-fold:focus-visible { outline-color: var(--field-focus); }
+:root[data-look="claude"] .modal .input-wrap, :root[data-look="claude"] .modal .select-wrap, :root[data-look="claude"] .modal textarea, :root[data-look="claude"] .modal .path-field,
+:root[data-look="claude"] .dlg-text, :root[data-look="claude"] .dlg-ext .picks-search { background: var(--field); border: 1px solid var(--field-line); }
+:root[data-look="claude"] .modal .input-wrap:focus-within, :root[data-look="claude"] .modal .select-wrap:focus-within, :root[data-look="claude"] .modal textarea:focus, :root[data-look="claude"] .dlg-text:focus { border-color: var(--field-focus); box-shadow: none; }
+
+/* ---------- The "split / new window" picker as the other menus ----------
+   A plain menu: one 34px row each, a 16px monochrome icon, the name, its key as a dim letter at
+   the right; no second line, no coloured icons, no key hints at the foot. */
+:root[data-look="claude"] .picker { width: 220px; background: var(--bg); border: 1px solid var(--hair-2, var(--line-strong)); border-radius: 12px; padding: 5px; box-shadow: 0 16px 40px -12px color-mix(in srgb, #000 calc(70% * var(--shade)), transparent); }
+:root[data-look="claude"] .picker-title { padding: 6px 10px 4px; font-size: 12px; }
+:root[data-look="claude"] .picker-item { grid-template-columns: 16px minmax(0, 1fr) auto; gap: 10px; height: 34px; padding: 0 10px; border-radius: 7px; }
+:root[data-look="claude"] .picker-item.on { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+:root[data-look="claude"] .picker-ic, :root[data-look="claude"] .picker-ic.ic-workspace, :root[data-look="claude"] .picker-ic.ic-browser, :root[data-look="claude"] .picker-ic.ic-terminal { width: 16px; height: 16px; color: var(--dim); }
+:root[data-look="claude"] .picker-ic svg.ic { width: 16px; height: 16px; stroke-width: 1.9; }
+:root[data-look="claude"] .picker-item.on .picker-ic { color: var(--fg); }
+:root[data-look="claude"] .picker-label { font-size: 13.5px; }
+:root[data-look="claude"] .picker-hint, :root[data-look="claude"] .picker-foot { display: none; }
+:root[data-look="claude"] .picker kbd { border: 0; padding: 0; background: none; font: 12px var(--sans); color: var(--dim); }
+/* ‹ › always by the toggle (Claude's place); the recently closed at the sidebar's top right, and
+   back in the tab bar only while the sidebar is folded away. */
+.corner-nav { display: inline-flex; }
+.app { --corner-w: 210px; }
+.side-top .side-nav-arrows { display: none; }
+.main .closed-btn, .empty .closed-btn { display: none; }
+.side-gone .main .closed-btn, .side-gone .empty .closed-btn { display: grid; }
+.side-top .closed-btn { margin-right: 0; }
+.closed-btn svg.ic { width: 18px; height: 18px; stroke-width: 1.9; }
+.side-top .closed-btn { color: var(--fg); }
+
+/* A lone panel's buttons (＋, 素材, splits, ×) sit at the right of the tab bar; its header goes when it held nothing else. */
+#tab-tools { display: contents; }
+.tab-tools { flex: none; display: flex; align-items: center; gap: 2px; margin-right: 4px; }
+.tab-tools .head-acts { margin-left: 0; gap: 2px; }
+.tab-tools .tools { display: flex; gap: 2px; opacity: 1; }
+.tab-tools button { position: relative; box-sizing: border-box; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--dim); display: grid; place-items: center; cursor: pointer; }
+.tab-tools button:hover, .tab-tools button.on { background: var(--hover, rgba(255,255,255,.06)); color: var(--fg); }
+.tab-tools svg.ic { width: 17px; height: 17px; }
+.panel[data-bare] > .panel-head:not(:has(.subtabs, .recap-status, .chat-outputs)) { height: 0; overflow: hidden; border: 0; padding: 0; }
+.head-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--fg); }
+.head-dot.warn { background: var(--warn); }
+.panel[data-bare]:not(:has(> .panel-head :is(.subtabs, .recap-status, .chat-outputs))) { grid-template-rows: 0 minmax(0, 1fr); }
+/* The window's first split runs up through the tab bar, as in Claude. */
+.layout > .split-row > .split-cell-wrap > .divider-row::before { content: ""; position: absolute; left: 0; width: 1px; bottom: 100%; height: var(--titlebar); background: var(--line); pointer-events: none; }
+:root[data-look="claude"] .main > .tabs { padding-right: calc(10px + var(--tabs-cut, 0px)); }
+.tab-tools.up { position: absolute; right: 4px; top: calc(-1 * var(--titlebar)); height: var(--titlebar); z-index: 5; }
+/* The new-window menu's Window / Sub-window switch: two quiet text tabs, the chosen one lit. */
+.picker-mode { display: flex; gap: 2px; padding: 3px; margin: 2px 2px 4px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.picker-mode button { flex: 1; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--dim); font: 12.5px var(--sans); cursor: pointer; }
+.picker-mode button:hover { color: var(--fg); }
+.picker-mode button.on { background: color-mix(in srgb, var(--fg) 10%, transparent); color: var(--fg); }
+/* An agent row's buttons slide out only while the mouse is on the row (or its ⋯ menu is open); stop and a muted mark stay. */
+.members-menu .members-act:not(.members-stop):not(.on) { width: 0; opacity: 0; overflow: hidden; transform: translateX(6px); transition: width .16s ease, opacity .16s ease, transform .16s ease; }
+.members-menu .members-row:hover .members-act:not(.members-stop), .members-menu .members-row.on .members-act:not(.members-stop) { width: 24px; opacity: 1; transform: none; }
+.members-menu .members-row:hover .members-act:disabled, .members-menu .members-row.on .members-act:disabled { opacity: .35; }
+.members-menu .members-row { min-height: 38px; }
+.members-menu { width: 244px; min-width: 0; }
+/* #n · time on the agent's name line, centred on it, instead of hanging just below it. */
+:root[data-look="claude"] .message-number.part-number { top: -27px; height: 21px; line-height: 21px; }
+/* The agent's column spans the row, so #n · time sits at the row's right end even on a one-word reply. */
+:root[data-look="claude"] .row.agent > .agent-col { flex: 1; }
+:root[data-look="claude"] .agent-col > .bubble.agent { justify-self: stretch; }
+/* Where the name line runs long (a narrow panel), #n · time covers its end instead of printing over it. */
+:root[data-look="claude"] .message-number.part-number { z-index: 1; padding-left: 28px; background: linear-gradient(to right, transparent, var(--bg) 22px); }
+/* #n · time: under the message's own text, at its left, on hover (where Claude shows a message's actions), not far off at the row's end. */
+:root[data-look="claude"] .message-number.part-number { top: 100%; right: auto; left: 0; height: auto; line-height: 16px; margin-top: 2px; padding: 0; background: none; }
+/* The composer stacks as a column: rows over the box (quote target, reply, queue) keep their own height,
+   not a full-height basis that pushed the box off screen. */
+:root[data-look="claude"] .ws-input > :is(.quote-to, .reply-bar, .queue-bar) { flex: none; }
+:root[data-look="claude"] .ws-input > .quote-to { width: 100%; box-sizing: border-box; max-width: 780px; margin: 0 auto; padding: 0 4px 4px; }
+/* #n in the left gutter beside the message's first line, on hover (as Slack shows a line's time); the time is its tooltip. */
+:root[data-look="claude"] .message-number.part-number { top: 0; left: auto; right: 100%; height: 25.5px; line-height: 25.5px; margin: 0 12px 0 0; text-align: right; }
+:root[data-look="claude"] .part-number .part-time { display: none; }
+/* The @ menu opens over the box's left edge (the box is centred, at most 780px wide), not the panel's. */
+:root[data-look="claude"] .ws-input > .mention-menu { left: max(24px, calc(50% - 390px)); font-family: var(--sans); }
+:root[data-look="claude"] .ws-input > .mention-menu :is(button, .dim) { font-family: var(--sans); }
+/* A chat's row while agents work: a small quiet dot instead of a numbered orange pill (still opens the agents on click).
+   Working: a soft pulse; waiting on you: amber; background work only: a hollow ring. */
+:root[data-look="claude"] .tree-row .agent-count { min-width: 0; width: 18px; height: 18px; padding: 0; border-radius: 50%; font-size: 0; background: none; box-shadow: none; outline: 0; display: grid; place-items: center; }
+:root[data-look="claude"] .tree-row .agent-count::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
+:root[data-look="claude"] .tree-row .agent-count.work::before { background: var(--fg); animation: count-pulse 1.4s ease-in-out infinite; }
+:root[data-look="claude"] .tree-row .agent-count.wait::before { background: var(--warn); }
+:root[data-look="claude"] .tree-row .agent-count.bg::before { background: none; box-shadow: inset 0 0 0 1.5px var(--dim); }
+:root[data-look="claude"] .tree-row .agent-count:hover, :root[data-look="claude"] .tree-row .agent-count.on { background: var(--hover); }
+:root[data-look="claude"] .tree-row .agent-count-full { display: none; }
+@keyframes count-pulse { 50% { opacity: .3; } }
+:root[data-look="claude"] .tree-row .agent-count { align-self: center; margin-top: 0; margin-bottom: 0; line-height: 0; vertical-align: middle; }
+:root[data-look="claude"] .tree-row .agent-count::before { display: block; }
+/* The hidden count was a second grid item pushing the dot up: the dot is placed on its own, dead centre. */
+:root[data-look="claude"] .tree-row .agent-count { display: block; color: transparent; overflow: hidden; }
+:root[data-look="claude"] .tree-row .agent-count:not(.work):not(.wait):not(.bg) { display: none; }
+:root[data-look="claude"] .tree-row .agent-count::before { position: absolute; left: 6px; top: 6px; }
+/* Agent rows: never wider than the menu (a long name is cut with …); context use at rest, the buttons on hover. */
+:root[data-look="claude"] .members-menu .members-row { max-width: 100%; min-width: 0; overflow: hidden; }
+:root[data-look="claude"] .members-menu .members-row > :not(.members-name) { flex-shrink: 0; }
+.members-ctx { margin-left: auto; padding-right: 4px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.members-ctx.full { color: var(--warn); }
+.members-menu .members-row:hover .members-ctx, .members-menu .members-row.on .members-ctx { display: none; }
+/* With the window split, the tabs live over the first column only: when they don't fit there they
+   shrink (names cut with …), and the ＋ and that column's buttons stay before the divider. */
+:root[data-look="claude"] .main > .tabs { overflow: hidden; }
+:root[data-look="claude"] .main > .tabs > .tab { flex: 0 1 auto; min-width: 44px; }
+:root[data-look="claude"] .main > .tabs > .tab .tab-part { overflow: hidden; }
+:root[data-look="claude"] .main > .tabs > :not(.tab):not(.tabs-fill) { flex-shrink: 0; }
+#tab-tools > .tab-tools { flex-shrink: 0; }

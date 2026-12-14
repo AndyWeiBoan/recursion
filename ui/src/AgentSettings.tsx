@@ -11,10 +11,12 @@ import { t } from "./i18n";
 import { Icon } from "./icons";
 import { PickTabs, layered, type Overrides } from "./PickList";
 import { PERM_MODES, type Member, type PermMode } from "./types";
-import { Modal, isRunning } from "./WorkspaceView";
+import { Avatar, Modal, isRunning } from "./WorkspaceView";
 import { useRoles } from "./workflowStore";
+import { openSettingsWindow } from "./SettingsWindow";
 
-type Open = { panel: string; member: string };
+/** `part`: its settings (who it is, how it works) or its extensions (files, MCP, Skills, Rules). */
+type Open = { panel: string; member: string; part?: "settings" | "extensions" };
 
 // Claude doesn't say which effort is a model's default; an agent running it with none picked does
 // (its `running_effort`), so what one agent showed is remembered for the others.
@@ -36,6 +38,8 @@ function learn(key: string, effort: string) {
 let open: Open | null = null;
 const subs = new Set<() => void>();
 export function openAgentSettings(o: Open | null) {
+  // In the chat's settings window now (its agent's page, or the extensions).
+  if (o) return openSettingsWindow(o.panel, o.part === "extensions" ? "ext" : { member: o.member });
   open = o;
   subs.forEach((f) => f());
 }
@@ -65,18 +69,19 @@ export function AgentSettingsLayer() {
   if (!o || !m) return null;
   return (
     <Modal title={t("agent.settingsTitle", { alias: m.alias })} onClose={() => openAgentSettings(null)}>
-      <AgentForm key={`${o.panel}/${m.id}`} panel={o.panel} m={m} onDone={() => openAgentSettings(null)} />
+      <AgentForm key={`${o.panel}/${m.id}`} panel={o.panel} m={m} start={o.part ?? "settings"} onDone={() => openAgentSettings(null)} />
     </Modal>
   );
 }
 
-function AgentForm({ panel, m, onDone }: { panel: string; m: Member; onDone: () => void }) {
+function AgentForm({ panel, m, start, onDone }: { panel: string; m: Member; start: "settings" | "extensions"; onDone: () => void }) {
+  // Two views of one form (one save): its settings, short enough to see at once, and its extensions.
+  const [part, setPart] = useState(start);
   const [alias, setAlias] = useState(m.alias);
   const [model, setModel] = useState(m.model ?? "");
   const [effort, setEffort] = useState(m.effort ?? "");
   const [prompt, setPrompt] = useState(m.prompt ?? "");
   const [mode, setMode] = useState<PermMode>(m.mode ?? "edits");
-  const [group, setGroup] = useState<"how" | "uses">("how");
   const [uses, setUses] = useState<"guides" | "mcp" | "skill" | "rule">("guides");
   const [skills, setSkills] = useState<Overrides>(m.skills ?? {});
   const [rulePicks, setRulePicks] = useState<Overrides>(m.rule_picks ?? {});
@@ -108,6 +113,14 @@ function AgentForm({ panel, m, onDone }: { panel: string; m: Member; onDone: () 
   const same = (a: Overrides, b?: Overrides) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b ?? {}).sort());
   const changed = rolesChanged || restarts || alias.trim() !== m.alias || prompt.trim() !== (m.prompt ?? "") || !same(guides, m.guides) || !same(mcp, m.mcp) || !same(skills, m.skills) || !same(rulePicks, m.rule_picks);
   const busy = isRunning(m) || m.status === "waiting_permission";
+  const extSummary = [
+    [layered(skillBase, [skills]).length, "Skills"],
+    [layered(mcpBase, [mcp]).length, "MCP"],
+    [layered(ruleBase, [rulePicks]).length, t("lib.rules")],
+  ]
+    .filter(([n]) => n)
+    .map(([n, l]) => `${n} ${l}`)
+    .join(" · ");
   const id = `agent-${m.id}`;
   return (
     <form
@@ -119,133 +132,120 @@ function AgentForm({ panel, m, onDone }: { panel: string; m: Member; onDone: () 
         onDone();
       }}
     >
-      <div className="add-head">
-        <h3>{t("agent.settingsTitle", { alias: m.alias })}</h3>
-        <p>{t("agent.settingsScope")}</p>
-      </div>
-      <div className="agent-form-two">
-        <div className="field">
-          <label htmlFor={`alias-${id}`}>{t("agent.alias")}</label>
-          <div className="input-wrap">
-            <span className="at">@</span>
-            <input id={`alias-${id}`} value={alias} onChange={(e) => setAlias(e.target.value)} spellCheck={false} autoComplete="off" />
-          </div>
-        </div>
-        <div className="field">
-          <div className="field-label-row">
-            <label htmlFor={`model-${id}`}>{t("agent.model")}</label>
-            <ModelRefresh kind={m.kind} />
-          </div>
-          <div className="select-wrap">
-            <select id={`model-${id}`} value={model} onChange={(e) => pickModel(e.target.value)}>
-              {options.map((x) => (
-                <option key={x.value} value={x.value} title={x.description}>
-                  {x.label}
-                </option>
-              ))}
-            </select>
-            <span className="chev" aria-hidden="true">
-              <Icon name="dropdown" size={14} />
+      {/* Its face and name at the top: the name is edited right there. */}
+      <div className="dlg-head">
+        <Avatar m={m} size={32} />
+        <div className="dlg-title">
+          {part === "settings" ? (
+            <span className="dlg-name">
+              @<input value={alias} onChange={(e) => setAlias(e.target.value)} spellCheck={false} autoComplete="off" aria-label={t("agent.alias")} size={Math.max(4, [...alias].length + 1)} />
             </span>
-          </div>
+          ) : (
+            <span className="dlg-name">{t("ext.title", { name: "@" + alias })}</span>
+          )}
+          <span className="dlg-sub">{t("agent.settingsScope")}</span>
         </div>
       </div>
-      <div className="field">
-        <label htmlFor={`prompt-${id}`} className="scope-label">
-          {t("agent.prompt")}
-          <span className="dim">{[...prompt].length}</span>
-        </label>
-        <textarea id={`prompt-${id}`} value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} placeholder={t("agent.promptPlaceholder")} />
-        <span className="field-hint">{t("agent.promptHint")}</span>
-      </div>
-      {/* Two tabs: its behavior (effort and permissions, one above the other) and its resources
-          (instructions files, MCP servers: a tab each). One height whichever is on. */}
-      <div className="scope-tabbox">
-        <PickTabs
-          tabs={[
-            { id: "how", label: t("agent.howTab") },
-            { id: "uses", label: t("agent.toolsTitle") },
-          ]}
-          on={group}
-          pick={setGroup}
-        />
-        {group === "how" ? (
-          <>
-          <div className="field">
-            <span className="field-label">{t("agent.effort")}</span>
-            {efforts.length ? (
-              <div className="mode-seg effort-seg" role="radiogroup" aria-label={t("agent.effort")} style={{ gridTemplateColumns: `repeat(${efforts.length}, 1fr)` }}>
-                {efforts.map((e) => (
-                  // Picking the default level picks "default": it follows the CLI if that changes.
-                  <button key={e} type="button" role="radio" aria-checked={shownEffort === e} className={shownEffort === e ? "on" : ""} onClick={() => setEffort(e === def ? "" : e)}>
-                    {e}
-                    {e === def && <span className="effort-def">{t("agent.defaultEffort")}</span>}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            <span className="field-hint">{list.loading ? t("agent.modelsLoading", { kind: m.kind === "claude" ? "Claude" : "Codex" }) : !efforts.length ? t("agent.effortNone") : def ? t(`agent.effortHint.${m.kind}`) : t("agent.effortDefaultUnknown")}</span>
-          </div>
-          <div className="field">
-            <span className="field-label">{t("perm.title")}</span>
-            <div className="mode-seg" role="radiogroup" aria-label={t("perm.title")}>
-              {PERM_MODES.map((p) => (
-                <button key={p.id} type="button" role="radio" aria-checked={mode === p.id} className={`${mode === p.id ? "on" : ""} m-${p.id}`} onClick={() => setMode(p.id)}>
-                  <Icon name={p.id} size={13} /> {p.label}
-                </button>
-              ))}
+      {part === "settings" ? (
+        <>
+          <div className="dlg-group">
+            <div className="dlg-row">
+              <span className="dlg-k">{t("agent.model")}</span>
+              <ModelRefresh kind={m.kind} />
+              <Picker value={model} onChange={pickModel} options={options.map((x) => ({ value: x.value, label: x.label, title: x.description }))} />
             </div>
-            <span className={`field-hint${mode === "auto" ? " warn" : ""}`}>{PERM_MODES.find((p) => p.id === mode)?.hint}</span>
-          </div>
-          <div className="field">
-            <span className="field-label">{t("role.mine")}</span>
-            <div className="rl-mine">
-              {allRoles.map((r) => {
-                const on = roles.includes(r.id);
-                return (
-                  <button key={r.id} type="button" className={`rl-who${on ? " on" : ""}`} title={r.duty} onClick={() => setRoles(on ? roles.filter((x) => x !== r.id) : [...roles, r.id])}>
-                    {on && <Icon name="check" size={11} />}
-                    {r.name}
-                  </button>
-                );
-              })}
-              {!allRoles.length && <span className="dim">{t("role.mineNone")}</span>}
+            <div className="dlg-row">
+              <span className="dlg-k">
+                {t("agent.effort")}
+                <small>{list.loading ? t("agent.modelsLoading", { kind: m.kind === "claude" ? "Claude" : "Codex" }) : !efforts.length ? t("agent.effortNone") : def ? t(`agent.effortHint.${m.kind}`) : t("agent.effortDefaultUnknown")}</small>
+              </span>
+              {efforts.length > 0 && (
+                // Picking the default level picks "default": it follows the CLI if that changes.
+                <Picker value={shownEffort ?? ""} onChange={(e) => setEffort(e === def ? "" : e)} options={efforts.map((e) => ({ value: e, label: e === def ? `${e}（${t("agent.defaultEffort")}）` : e }))} />
+              )}
             </div>
-            {(() => {
-              // What its roles add on top of its own Skills (they stay on whatever is ticked below).
-              const carried = [...new Set(allRoles.filter((r) => roles.includes(r.id)).flatMap((r) => r.skills ?? []))];
-              return carried.length > 0 && <span className="field-hint">{t("role.fromRoles", { skills: carried.join("、") })}</span>;
-            })()}
-            <span className="field-hint">{t("role.mineHint")}</span>
+            <div className="dlg-row">
+              <span className="dlg-k">
+                {t("perm.title")}
+                <small className={mode === "auto" ? "warn" : undefined}>{PERM_MODES.find((p) => p.id === mode)?.hint}</small>
+              </span>
+              <Picker value={mode} onChange={(v) => setMode(v as PermMode)} warn={mode === "auto"} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} />
+            </div>
+            <div className="dlg-row dlg-row-wrap">
+              <span className="dlg-k">
+                {t("role.mine")}
+                {(() => {
+                  // What its roles add on top of its own Skills (they stay on whatever is ticked in its extensions).
+                  const carried = [...new Set(allRoles.filter((r) => roles.includes(r.id)).flatMap((r) => r.skills ?? []))];
+                  return <small>{carried.length > 0 ? t("role.fromRoles", { skills: carried.join("、") }) : t("role.mineHint")}</small>;
+                })()}
+              </span>
+              <span className="rl-mine">
+                {allRoles.map((r) => {
+                  const on = roles.includes(r.id);
+                  return (
+                    <button key={r.id} type="button" className={`rl-who${on ? " on" : ""}`} title={r.duty} onClick={() => setRoles(on ? roles.filter((x) => x !== r.id) : [...roles, r.id])}>
+                      {on && <Icon name="check" size={11} />}
+                      {r.name}
+                    </button>
+                  );
+                })}
+                {!allRoles.length && <span className="dim">{t("role.mineNone")}</span>}
+              </span>
+            </div>
+            <div className="dlg-row">
+              <span className="dlg-k">
+                {t("agent.mute")}
+                <small>{t("agent.mutedHint")}</small>
+              </span>
+              {/* At once, like the speaker in the chat: not part of what Save sends. */}
+              <button type="button" role="switch" aria-checked={!!m.muted} className={`dlg-switch${m.muted ? " on" : ""}`} onClick={() => send({ t: "ws_mute", panel, member: m.id, on: !m.muted })} />
+            </div>
           </div>
-          </>
-        ) : (
-          <>
-            <PickTabs
-              sub
-              tabs={[
-                { id: "guides", label: t("scope.guidesTab"), n: project.found ? layered(guideBase, [guides]).filter((p) => project.found!.some((f) => f.path === p)).length : undefined },
-                { id: "mcp", label: "MCP", n: layered(mcpBase, [mcp]).length },
-                { id: "skill", label: "Skills", n: layered(skillBase, [skills]).length },
-                { id: "rule", label: t("lib.rules"), n: layered(ruleBase, [rulePicks]).length },
-              ]}
-              on={uses}
-              pick={setUses}
-            />
-            {uses === "guides" ? (
-              <GuidePicker session={project.session?.id ?? ""} found={project.found} layer={{ base: guideBase, from: fromLayer(chat?.guides), own: guides, onOwn: setGuides }} />
-            ) : uses === "mcp" ? (
-              <McpPicker layer={{ base: mcpBase, from: fromLayer(chat?.mcp), own: mcp, onOwn: setMcp }} onManage={() => (onDone(), openSettings("mcp", "mcp"))} />
-            ) : uses === "skill" ? (
-              <LibraryPicker key="skill" kind="skill" layer={{ base: skillBase, from: fromLayer(chat?.skills), own: skills, onOwn: setSkills }} onManage={() => (onDone(), openSettings("mcp", "skill"))} />
-            ) : (
-              <LibraryPicker key="rule" kind="rule" layer={{ base: ruleBase, from: fromLayer(chat?.rule_picks), own: rulePicks, onOwn: setRulePicks }} onManage={() => (onDone(), openSettings("mcp", "rule"))} />
-            )}
-          </>
-        )}
-      </div>
+          <label className="dlg-label" htmlFor={`prompt-${id}`}>
+            {t("agent.prompt")} · <span>{t("agent.promptHint")}</span>
+          </label>
+          <textarea id={`prompt-${id}`} className="dlg-text" value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} placeholder={t("agent.promptPlaceholder")} />
+        </>
+      ) : (
+        <div className="dlg-ext">
+          <PickTabs
+            tabs={[
+              { id: "guides", label: t("scope.guidesTab"), n: project.found ? layered(guideBase, [guides]).filter((p) => project.found!.some((f) => f.path === p)).length : undefined },
+              { id: "mcp", label: "MCP", n: layered(mcpBase, [mcp]).length },
+              { id: "skill", label: "Skills", n: layered(skillBase, [skills]).length },
+              { id: "rule", label: t("lib.rules"), n: layered(ruleBase, [rulePicks]).length },
+            ]}
+            on={uses}
+            pick={setUses}
+          />
+          {uses === "guides" ? (
+            <GuidePicker session={project.session?.id ?? ""} found={project.found} layer={{ base: guideBase, from: fromLayer(chat?.guides), own: guides, onOwn: setGuides }} />
+          ) : uses === "mcp" ? (
+            <McpPicker layer={{ base: mcpBase, from: fromLayer(chat?.mcp), own: mcp, onOwn: setMcp }} onManage={() => (onDone(), openSettings("mcp", "mcp"))} />
+          ) : uses === "skill" ? (
+            <LibraryPicker key="skill" kind="skill" layer={{ base: skillBase, from: fromLayer(chat?.skills), own: skills, onOwn: setSkills }} onManage={() => (onDone(), openSettings("mcp", "skill"))} />
+          ) : (
+            <LibraryPicker key="rule" kind="rule" layer={{ base: ruleBase, from: fromLayer(chat?.rule_picks), own: rulePicks, onOwn: setRulePicks }} onManage={() => (onDone(), openSettings("mcp", "rule"))} />
+          )}
+        </div>
+      )}
       {busy && restarts && <p className="agent-form-note">{t("agent.settingsBusy")}</p>}
       <div className="mcp-form-foot">
+        {/* The other view, and what is in its extensions at a glance. */}
+        <button type="button" className="dlg-switch-view" onClick={() => setPart(part === "settings" ? "extensions" : "settings")}>
+          {part === "settings" ? (
+            <>
+              <Icon name="plug" size={14} /> {t("ext.short")}
+              <span className="dim">{extSummary}</span>
+              <Icon name="expand" size={13} />
+            </>
+          ) : (
+            <>
+              <Icon name="prev" size={13} /> {t("ext.back")}
+            </>
+          )}
+        </button>
         <button type="button" onClick={onDone}>
           {t("common.cancel")}
         </button>
@@ -254,5 +254,22 @@ function AgentForm({ panel, m, onDone }: { panel: string; m: Member; onDone: () 
         </button>
       </div>
     </form>
+  );
+}
+
+/** A setting's value at the right of its row, as Claude's settings show it: the value and ⌄, a
+ *  native list on a click. */
+export function Picker({ value, onChange, options, warn }: { value: string; onChange: (v: string) => void; options: { value: string; label: string; title?: string }[]; warn?: boolean }) {
+  return (
+    <span className={`dlg-pick${warn ? " warn" : ""}`}>
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        {options.map((o) => (
+          <option key={o.value} value={o.value} title={o.title}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <Icon name="dropdown" size={13} />
+    </span>
   );
 }
