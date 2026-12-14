@@ -105,6 +105,8 @@ type Spec = (Option<String>, Option<String>, PermMode);
 
 /// A chat's project as its agents see it: where it is, its prompt, the instructions files it ticked.
 pub struct Project {
+    /// Its id (the session's): whose recaps and Wiki.
+    pub id: String,
     pub cwd: String,
     pub prompt: String,
     pub picks: Vec<String>,

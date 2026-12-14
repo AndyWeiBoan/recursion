@@ -1,5 +1,5 @@
-//! Sorting out a chat's decisions in force (decisions.rs): which of its recaps' decisions still
-//! hold. An agent, on the model recaps are written on, reads them in order (each with the message
+//! Sorting out a project's decisions in force (decisions.rs): which of its chats' recaps'
+//! decisions still hold. An agent, on the model recaps are written on, reads them in order (each with the message
 //! it was decided at) and says which a later one replaced and which aren't decisions; checked
 //! against the order they were made in, sent back until it fits. Started when a recap is saved,
 //! deleted or put back, and by the human.
@@ -46,7 +46,7 @@ pub(super) struct Run {
     cost_usd: Option<f64>,
 }
 
-/// Chats being sorted out now, and those asked again meanwhile (sorted out once more after).
+/// Projects being sorted out now, and those asked again meanwhile (sorted out once more after).
 static BUSY: Mutex<Option<(HashSet<String>, HashSet<String>)>> = Mutex::new(None);
 
 fn busy<T>(f: impl FnOnce(&mut HashSet<String>, &mut HashSet<String>) -> T) -> T {
@@ -56,10 +56,11 @@ fn busy<T>(f: impl FnOnce(&mut HashSet<String>, &mut HashSet<String>) -> T) -> T
 }
 
 impl Hub {
-    /// Sort out `chat`'s decisions if they need it, in the background (one at a time per chat:
-    /// asked again meanwhile, once more after). `force`: all of them again, even if they don't.
+    /// Sort out the project's decisions if they need it, in the background (one at a time per
+    /// project: asked again meanwhile, once more after). `chat`: the one that asked (whose writer
+    /// it falls back on). `force`: all of them again, even if they don't.
     pub fn decisions_kick(self: &Arc<Self>, project: &str, chat: &str, force: bool) {
-        let key = format!("{project}/{chat}");
+        let key = project.to_string();
         if !busy(|on, again| {
             if on.contains(&key) {
                 again.insert(key.clone());
@@ -99,9 +100,9 @@ impl Hub {
     }
 
     async fn decisions_sort(&self, project: &str, chat: &str, force: bool) -> Result<(), String> {
-        let (marks, upto) = decisions::marks(project, chat);
-        let old = decisions::load(project, chat);
-        let need = if force && !marks.is_empty() { Need::All } else { decisions::need(old.as_ref(), &marks, upto) };
+        let (marks, reach) = decisions::marks(project);
+        let old = decisions::load(project);
+        let need = if force && !marks.is_empty() { Need::All } else { decisions::need(old.as_ref(), &marks, &reach) };
         let kind = match need {
             Need::Nothing => return Ok(()),
             Need::All => "all",
@@ -110,8 +111,8 @@ impl Hub {
         // Only further on, nothing new to judge (a recap with no decisions): no writer to ask.
         if matches!(&need, Need::New(new) if new.is_empty()) {
             if let Some(mut page) = old {
-                page.upto = upto;
-                decisions::save(project, chat, &page)?;
+                page.reach = reach;
+                decisions::save(project, &page)?;
             }
             return Ok(());
         }
@@ -119,7 +120,7 @@ impl Hub {
         let started = std::time::Instant::now();
         let w = self.decisions_writer(chat).await?;
         self.emit(json!({ "t": "decisions_working", "project": project, "chat": chat, "model": w.model }));
-        let said = self.decisions_said(project, chat, &marks);
+        let said = self.decisions_said(project, &marks);
         let labels = Labels::of(&marks);
         let run = Mutex::new(Run { model: w.model.clone(), ..Default::default() });
         let report = |pct: f64| self.emit(json!({ "t": "decisions_progress", "project": project, "chat": chat, "pct": pct }));
@@ -190,21 +191,21 @@ impl Hub {
         // Importance judged for those placed in chapters this run (all, or the new ones).
         let judged_importance: Vec<String> = chapters.iter().flat_map(|(_, ids)| ids.clone()).collect();
         let answer = Answer { items: verdicts, chapters, important, judged_importance };
-        let mut page = decisions::apply(old.as_ref(), &marks, upto, &asked, &answer, kind, now_ms());
+        let mut page = decisions::apply(old.as_ref(), &marks, &reach, &asked, &answer, kind, now_ms());
         let run = run.into_inner().unwrap();
         if let Some(l) = page.log.last_mut() {
             (l.model, l.tokens_in, l.tokens_out, l.cost_usd, l.secs) = (run.model, run.input, run.output, run.cost_usd, started.elapsed().as_secs());
         }
         // What the human set while this ran stays as they set it.
-        if let Some(now) = decisions::load(project, chat) {
+        if let Some(now) = decisions::load(project) {
             for h in now.items.iter().filter(|i| i.judged == Judged::Human) {
                 if let Some(i) = page.items.iter_mut().find(|i| i.id == h.id && i.text == h.text) {
                     *i = Item { chapter: i.chapter.clone(), ..h.clone() };
                 }
             }
         }
-        decisions::save(project, chat, &page)?;
-        tracing::info!(chat, kind, decisions = page.items.len(), in_force = page.items.iter().filter(|i| i.status == Status::InForce).count(), chapters = page.chapters.len(), "decisions sorted out");
+        decisions::save(project, &page)?;
+        tracing::info!(project, kind, decisions = page.items.len(), in_force = page.items.iter().filter(|i| i.status == Status::InForce).count(), chapters = page.chapters.len(), "decisions sorted out");
         Ok(())
     }
 
@@ -230,16 +231,18 @@ impl Hub {
         Ok(Writer { m, model, env: self.env().await, dir: dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() })
     }
 
-    /// The start of the message each decision was made at, from its recap's files (read once per recap).
-    fn decisions_said(&self, project: &str, chat: &str, marks: &[Mark]) -> std::collections::HashMap<u64, String> {
-        let mut said = std::collections::HashMap::new();
-        let names = self.with_ws(chat, |ws| ws.names());
-        for r in marks.iter().map(|m| m.recap).collect::<HashSet<_>>() {
+    /// The start of the message each decision was made at (by its chat and number), from its
+    /// recap's files (read once per recap).
+    fn decisions_said(&self, project: &str, marks: &[Mark]) -> Said {
+        let mut said = Said::new();
+        let mut names: std::collections::HashMap<String, std::collections::HashMap<String, String>> = std::collections::HashMap::new();
+        for (r, chat) in marks.iter().map(|m| (m.recap, m.chat.clone())).collect::<HashSet<_>>() {
+            let names = names.entry(chat.clone()).or_insert_with(|| self.with_ws(&chat, |ws| ws.names()));
             if let Ok(msgs) = recaps::messages(project, r) {
                 for m in msgs.iter() {
                     if let Body::Text { text } = &m.body {
                         let who = if m.from == "you" { "human".to_string() } else { format!("@{}", names.get(&m.from).cloned().unwrap_or_default()) };
-                        said.insert(m.seq, format!("{who}: {}", text.chars().take(VERIFY_SAID).collect::<String>().replace('\n', " ")));
+                        said.insert((chat.clone(), m.seq), format!("{who}: {}", text.chars().take(VERIFY_SAID).collect::<String>().replace('\n', " ")));
                     }
                 }
             }
@@ -251,7 +254,7 @@ impl Hub {
     async fn decisions_chapters_all(&self, w: &Writer, labels: &Labels, marks: &[Mark], run: &Mutex<Run>, progress: &(dyn Fn(f64) + Send + Sync)) -> Result<Chaptered, String> {
         let list: Vec<String> = marks.iter().map(|m| format!("{}: {}", labels.of_id(&m.id), m.text)).collect();
         let prompt = format!(
-            "Below is every decision a chat's recaps marked, in the order they were made, each with its label.
+            "Below is every decision a project's chats' recaps marked, in the order they were made, each with its label.
 
 Sort them into chapters: one subject each (a part of the product, a way of working), so that decisions about the same thing, \
 including one that later changed another, sit in the same chapter. Answer with only a JSON object, nothing around it:
@@ -300,7 +303,7 @@ The decisions:
             .collect();
         let list: Vec<String> = new.iter().map(|m| format!("{}: {}", labels.of_id(&m.id), m.text)).collect();
         let prompt = format!(
-            "A chat's decisions are sorted into chapters (below, each with a few of its decisions). Put each new decision into the chapter \
+            "A project's decisions are sorted into chapters (below, each with a few of its decisions). Put each new decision into the chapter \
 it belongs to, or a new one (a few words, in the language of the decisions) when none fits; and say which of them are important: \
 those that would cost much if an agent missed them (data lost, permissions widened, compatibility broken, or how the product is \
 built), few of them. Answer with only a JSON object, nothing around it:
@@ -327,7 +330,7 @@ The new decisions:
     /// Some chapters, each with its decisions in the order they were made: which a later one in
     /// the same chapter replaced.
     #[allow(clippy::too_many_arguments)]
-    async fn decisions_judge(&self, w: &Writer, labels: &Labels, batch: &[(String, Vec<&Mark>)], said: &std::collections::HashMap<u64, String>, human: &(dyn Fn(&Mark) -> bool + Sync), old: Option<&Page>, run: &Mutex<Run>) -> Result<Vec<decisions::Verdict>, String> {
+    async fn decisions_judge(&self, w: &Writer, labels: &Labels, batch: &[(String, Vec<&Mark>)], said: &Said, human: &(dyn Fn(&Mark) -> bool + Sync), old: Option<&Page>, run: &Mutex<Run>) -> Result<Vec<decisions::Verdict>, String> {
         let line = |m: &Mark| {
             let fixed = if human(m) {
                 let s = old.and_then(|p| p.items.iter().find(|i| i.id == m.id)).map(|i| i.status).unwrap_or(Status::InForce);
@@ -335,12 +338,12 @@ The new decisions:
             } else {
                 String::new()
             };
-            let msg = said.get(&m.at).map(|s| format!("\n    said: {}", s.chars().take(SAID).collect::<String>())).unwrap_or_default();
+            let msg = said.get(&(m.chat.clone(), m.at)).map(|s| format!("\n    said: {}", s.chars().take(SAID).collect::<String>())).unwrap_or_default();
             format!("{}: {}{fixed}{msg}", labels.of_id(&m.id), m.text)
         };
         let sections: Vec<String> = batch.iter().map(|(t, ms)| format!("## {}\n{}", if t.is_empty() { "(no chapter)" } else { t }, ms.iter().map(|m| line(m)).collect::<Vec<_>>().join("\n"))).collect();
         let prompt = format!(
-            "These are a chat's decisions, by chapter (each chapter one subject), in the order they were made, each with its label and the start of the message it was made at.
+            "These are a project's decisions (from its chats), by chapter (each chapter one subject), in the order they were made, each with its label and the start of the message it was made at.
 
 Find every one a later one in the same chapter may have replaced: changed, reversed or taken the place of, so the two \
 can't both hold. Each pair you name is checked again on its own against both messages, so name any that may be one; leave \
@@ -358,7 +361,7 @@ name the one right after it (by), not the last.
 {}",
             sections.join("\n\n")
         );
-        let known: Vec<Vec<(String, u64)>> = batch.iter().map(|(_, ms)| ms.iter().map(|m| (m.id.clone(), m.at)).collect()).collect();
+        let known: Vec<Vec<(String, u64)>> = batch.iter().map(|(_, ms)| ms.iter().map(|m| (m.id.clone(), m.when)).collect()).collect();
         let fixed: Vec<String> = batch.iter().flat_map(|(_, ms)| ms.iter().filter(|m| human(m)).map(|m| m.id.clone())).collect();
         let n: usize = batch.iter().map(|(_, ms)| ms.len()).sum();
         self.decisions_turn(w, &prompt, run, n * 30 + 50, &|_| {}, |v| {
@@ -382,7 +385,7 @@ name the one right after it (by), not the last.
     /// The pairs found (`candidates`: the earlier, the later), each checked against both messages
     /// whole: those that can't both hold are what was replaced. One replaced by several: by the first.
     #[allow(clippy::too_many_arguments)]
-    async fn decisions_verify(&self, w: &Writer, labels: &Labels, marks: &[Mark], candidates: Vec<decisions::Verdict>, said: &std::collections::HashMap<u64, String>, run: &Mutex<Run>, progress: &(dyn Fn(f64) + Send + Sync)) -> Result<Vec<decisions::Verdict>, String> {
+    async fn decisions_verify(&self, w: &Writer, labels: &Labels, marks: &[Mark], candidates: Vec<decisions::Verdict>, said: &Said, run: &Mutex<Run>, progress: &(dyn Fn(f64) + Send + Sync)) -> Result<Vec<decisions::Verdict>, String> {
         let mark = |id: &str| marks.iter().find(|m| m.id == id);
         let mut pairs: Vec<decisions::Verdict> = Vec::new();
         for c in candidates {
@@ -390,7 +393,7 @@ name the one right after it (by), not the last.
                 pairs.push(c);
             }
         }
-        let side = |m: &Mark| format!("{}: {}\n    said: {}", labels.of_id(&m.id), m.text, said.get(&m.at).map(String::as_str).unwrap_or("—"));
+        let side = |m: &Mark| format!("{}: {}\n    said: {}", labels.of_id(&m.id), m.text, said.get(&(m.chat.clone(), m.at)).map(String::as_str).unwrap_or("—"));
         let batches: Vec<&[decisions::Verdict]> = pairs.chunks(VERIFY_MAX).collect();
         let total = batches.len().max(1);
         let done = std::sync::atomic::AtomicUsize::new(0);
@@ -402,7 +405,7 @@ name the one right after it (by), not the last.
             jobs.push(Box::pin(async move {
                 let listed: Vec<String> = batch.iter().enumerate().map(|(n, p)| format!("Pair {}:\n  earlier {}\n  later {}", n + 1, side(mark(&p.id).unwrap()), side(mark(&p.by).unwrap()))).collect();
                 let prompt = format!(
-                    "Each pair below is two decisions of a chat, an earlier and a later one, each with the message it was made at.
+                    "Each pair below is two decisions of a project (made in its chats), an earlier and a later one, each with the message it was made at.
 
 For each pair, say whether both can hold at once. They can't when the later one changes, reverses or takes the place of \
 the earlier: following the later, you could no longer do what the earlier says. They can when the later only adds to it, \
@@ -440,7 +443,7 @@ Rules:
         use futures_util::StreamExt;
         for r in futures_util::stream::iter(jobs).buffered(4).collect::<Vec<_>>().await {
             for v in r? {
-                let at = |id: &str| mark(id).map(|m| m.at).unwrap_or(u64::MAX);
+                let at = |id: &str| mark(id).map(|m| m.when).unwrap_or(u64::MAX);
                 match out.iter_mut().find(|x| x.id == v.id) {
                     Some(x) if at(&v.by) < at(&x.by) => *x = v,
                     Some(_) => {}
@@ -495,24 +498,26 @@ Rules:
     /// A chat's decisions as the views show them: each with its state (all in force, unjudged,
     /// before it was ever sorted out), whether that is out of date, and whether it is being done.
     pub fn decisions_view(&self, project: &str, chat: &str) -> Value {
-        let (marks, upto) = decisions::marks(project, chat);
-        let mut page = decisions::load(project, chat);
+        let (marks, reach) = decisions::marks(project);
+        let mut page = decisions::load(project);
         // Recaps with no decisions since: nothing to judge, it only goes further (saved, no writer asked).
-        if let Some(p) = page.as_mut().filter(|p| matches!(decisions::need(Some(p), &marks, upto), Need::New(ref n) if n.is_empty())) {
-            p.upto = upto;
-            let _ = decisions::save(project, chat, p);
+        if let Some(p) = page.as_mut().filter(|p| matches!(decisions::need(Some(p), &marks, &reach), Need::New(ref n) if n.is_empty())) {
+            p.reach = reach.clone();
+            let _ = decisions::save(project, p);
         }
-        let stale = decisions::need(page.as_ref(), &marks, upto) != Need::Nothing;
-        let titles: std::collections::HashMap<u64, String> = recaps::index(project).into_iter().filter(|r| r.chat == chat).map(|r| (r.id, recaps_name(&r))).collect();
-        let all = current_items(&project, chat, &marks, page.as_ref());
-        let evs = decisions::events(project, chat);
-        let counts = decisions::counts(&all, &evs, &self.cited(project, chat));
+        let stale = decisions::need(page.as_ref(), &marks, &reach) != Need::Nothing;
+        let titles: std::collections::HashMap<u64, String> = recaps::index(project).into_iter().map(|r| (r.id, recaps_name(&r))).collect();
+        let labels = chat_labels(project);
+        let all = current_items(project, &marks, page.as_ref());
+        let evs = decisions::events(project);
+        let cited = self.cited_all(project, &all);
+        let counts = decisions::counts(&all, &evs, &cited);
         let sorted = page.is_some();
         let items: Vec<Value> = all
             .iter()
             .map(|i| {
                 json!({
-                    "id": i.id, "at": i.at, "recap": i.recap, "recap_title": titles.get(&i.recap), "text": i.words(), "rewritten": i.rewritten.is_some(),
+                    "id": i.id, "at": i.at, "recap": i.recap, "recap_title": titles.get(&i.recap), "chat": i.chat, "chat_label": labels.get(&i.chat), "text": i.words(), "rewritten": i.rewritten.is_some(),
                     "status": sorted.then_some(i.status), "by": i.by, "why": i.why, "judged": sorted.then_some(i.judged), "chapter": i.chapter,
                     "important": i.important, "added": i.recap == 0, "stats": counts.get(&i.id),
                 })
@@ -521,15 +526,18 @@ Rules:
         // The last week, all decisions together.
         let week = now_ms().saturating_sub(7 * 86_400_000);
         let recent = |k: &[&str]| evs.iter().filter(|e| e.time >= week && k.contains(&e.kind.as_str())).count();
-        let used_week = self.cited(project, chat).iter().filter(|(at, t)| *t >= week && all.iter().any(|i| i.at == *at)).count();
-        let doubts_week = self.with_ws(chat, |ws| ws.doubts.iter().filter(|d| d.time >= week).count());
-        let working = busy(|on, _| on.contains(&format!("{project}/{chat}")));
+        let used_week = cited.iter().filter(|(c, at, t)| *t >= week && all.iter().any(|i| i.at == *at && i.chat == *c)).count();
+        let chats: HashSet<&str> = reach.keys().map(String::as_str).chain(std::iter::once(chat)).collect();
+        let doubts_week: usize = chats.iter().map(|c| self.with_ws(c, |ws| ws.doubts.iter().filter(|d| d.time >= week).count())).sum();
+        let working = busy(|on, _| on.contains(project));
         json!({
-            "t": "decisions", "project": project, "chat": chat, "items": items, "upto": page.as_ref().map(|p| p.upto), "recaps_upto": upto,
+            "t": "decisions", "project": project, "chat": chat, "items": items,
+            "upto": page.as_ref().map(|p| p.reach.get(chat).copied().unwrap_or(0)), "recaps_upto": reach.get(chat).copied().unwrap_or(0),
+            "chats": reach.keys().map(|c| json!({ "chat": c, "label": labels.get(c), "upto": page.as_ref().and_then(|p| p.reach.get(c)), "recaps_upto": reach.get(c) })).collect::<Vec<_>>(),
             "built": page.as_ref().map(|p| p.built), "stale": stale, "sorted": page.is_some(), "working": working,
-            "chapters": page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default(), "terms": terms(project, chat),
-            "sorted_recaps": sorted_recaps(project, chat, page.as_ref()),
-            "week": { "found": recent(&["found"]), "opened": recent(&["opened"]), "used": used_week, "doubts": doubts_week, "fixed": decisions::fixes(project, chat).iter().filter(|f| f.time >= week).count() },
+            "chapters": page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default(), "terms": terms(project),
+            "sorted_recaps": sorted_recaps(project, page.as_ref()),
+            "week": { "found": recent(&["found"]), "opened": recent(&["opened"]), "used": used_week, "doubts": doubts_week, "fixed": decisions::fixes(project).iter().filter(|f| f.time >= week).count() },
             "log": page.map(|p| p.log).unwrap_or_default(),
         })
     }
@@ -573,9 +581,17 @@ Rules:
         out
     }
 
-    /// The chat's project, from its recaps (none: it has no Wiki).
+    /// `cited` for every chat with a decision among `items`: (the chat, number, when).
+    pub(super) fn cited_all(&self, project: &str, items: &[Item]) -> Cited {
+        let chats: std::collections::BTreeSet<&str> = items.iter().map(|i| i.chat.as_str()).collect();
+        chats.into_iter().flat_map(|c| self.cited(project, c).into_iter().map(move |(n, t)| (c.to_string(), n, t))).collect()
+    }
+
+    /// The chat's project, from its recaps, else its session (a new chat reads the Wiki its
+    /// project's other chats made); none with no recaps in it: it has no Wiki.
     fn wiki_project(&self, chat: &str) -> Option<String> {
         self.with_ws(chat, |ws| ws.recaps.iter().find(|r| !r.deleted).map(|r| r.project.clone()))
+            .or_else(|| self.project_lookup.get().and_then(|f| f(chat)).map(|p| p.id).filter(|p| !p.is_empty() && !recaps::index(p).is_empty()))
     }
 
     /// `chat_read` gave back these messages of the chat (a few: looked up, not read through): the
@@ -585,12 +601,12 @@ Rules:
             return;
         }
         let Some(project) = self.wiki_project(chat) else { return };
-        let (marks, _) = decisions::marks(project.as_str(), chat);
-        let page = decisions::load(&project, chat);
+        let (marks, _) = decisions::marks(&project);
+        let page = decisions::load(&project);
         let now = now_ms();
-        let evs: Vec<decisions::Event> = current_items(&project, chat, &marks, page.as_ref())
+        let evs: Vec<decisions::Event> = current_items(&project, &marks, page.as_ref())
             .into_iter()
-            .filter(|i| seen.contains(&i.at))
+            .filter(|i| i.chat == chat && seen.contains(&i.at))
             .map(|i| decisions::Event { time: now, kind: "opened".into(), id: i.id.clone(), by: member.into(), v: i.version() })
             .collect();
         decisions::log(&project, chat, &evs);
@@ -598,13 +614,16 @@ Rules:
 
     /// The `wiki_read` MCP tool.
     pub fn wiki_tool(&self, chat: &str, member: &str, args: &Value) -> Result<String, String> {
-        let Some(project) = self.wiki_project(chat) else { return Ok("This chat has no Wiki yet: it is made from its recaps.".into()) };
-        let (marks, upto) = decisions::marks(&project, chat);
-        let page = decisions::load(&project, chat);
-        let all: Vec<Item> = current_items(&project, chat, &marks, page.as_ref()).into_iter().filter(|i| !retired(i)).collect();
+        let Some(project) = self.wiki_project(chat) else { return Ok("This project has no Wiki yet: it is made from its chats' recaps.".into()) };
+        let (marks, reach) = decisions::marks(&project);
+        let upto = reach.get(chat).copied().unwrap_or(0);
+        let page = decisions::load(&project);
+        let all: Vec<Item> = current_items(&project, &marks, page.as_ref()).into_iter().filter(|i| !retired(i)).collect();
         if all.is_empty() {
-            return Ok("This chat's recaps mark no decisions yet.".into());
+            return Ok("This project's recaps mark no decisions yet.".into());
         }
+        let names = chat_labels(&project);
+        let line = |i: &Item| line(i, &all, chat, &project, &names);
         let chapters: Vec<String> = page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default();
         let chapter_of = |i: &Item| if chapters.contains(&i.chapter) { i.chapter.clone() } else { String::new() };
         let low = |s: &str| s.to_lowercase();
@@ -626,7 +645,7 @@ Rules:
                         (n > 0).then(|| format!("- {} — {n} decisions", if c.is_empty() { "Other" } else { c }))
                     })
                     .collect();
-                return Ok(format!("The Wiki's chapters (decisions up to #{upto}); read one with chapter:\n{}", dir.join("\n")));
+                return Ok(format!("The project Wiki's chapters (this chat's decisions up to #{upto}, and its other chats'); read one with chapter:\n{}", dir.join("\n")));
             }
         };
         if picked.is_empty() {
@@ -643,20 +662,20 @@ Rules:
                 out.push(format!("## {}", if c.is_empty() { "Other" } else { &c }));
                 last = Some(c);
             }
-            out.push(line(i, &all));
+            out.push(line(i));
         }
         Ok(format!(
-            "{}\n(In the order they were made: when two clash, the later holds. Read a decision's message with chat_read before you rely on its details.)",
+            "{}\n(In the order they were made: when two clash, the later holds. Read a decision's message before you rely on its details: one of this chat with chat_read, one of another chat in its recap with knowledge_read.)",
             out.join("\n")
         ))
     }
 
     /// The human sets a decision's state (`status` None: back to the agent's judging).
     pub fn decisions_set(self: &Arc<Self>, project: &str, chat: &str, id: &str, status: Option<&str>, by: Option<String>) -> Result<(), String> {
-        let (marks, upto) = decisions::marks(project, chat);
+        let (marks, reach) = decisions::marks(project);
         // Never sorted out: every decision in force until it is, this one as set.
-        let mut page = decisions::load(project, chat).unwrap_or_else(|| {
-            let mut p = decisions::apply(None, &marks, upto, &[], &Answer::default(), "all", now_ms());
+        let mut page = decisions::load(project).unwrap_or_else(|| {
+            let mut p = decisions::apply(None, &marks, &reach, &[], &Answer::default(), "all", now_ms());
             p.basis = String::new();
             p.log.clear();
             p
@@ -666,30 +685,41 @@ Rules:
             None => None,
         };
         decisions::set(&mut page, id, status, by)?;
-        decisions::save(project, chat, &page)?;
+        decisions::save(project, &page)?;
         self.emit(json!({ "t": "decisions_changed", "project": project, "chat": chat }));
         Ok(())
     }
 }
 
-/// The chat's recaps the Wiki was sorted out from as they are now: summed up, within how far it
-/// goes, and every decision they mark on it as marked.
-fn sorted_recaps(project: &str, chat: &str, page: Option<&Page>) -> Vec<u64> {
+/// Messages citing a message by its number: (the chat, the number, when).
+pub(super) type Cited = Vec<(String, u64, u64)>;
+
+/// The start of each decision's message, by its chat and number.
+type Said = std::collections::HashMap<(String, u64), String>;
+
+/// Each chat's name, as its latest recap has it.
+pub(super) fn chat_labels(project: &str) -> std::collections::HashMap<String, String> {
+    recaps::index(project).into_iter().filter(|r| !r.chat_label.is_empty()).map(|r| (r.chat, r.chat_label)).collect()
+}
+
+/// The recaps the Wiki was sorted out from as they are now: summed up, within how far it goes in
+/// their chat, and every decision they mark on it as marked.
+fn sorted_recaps(project: &str, page: Option<&Page>) -> Vec<u64> {
     let Some(page) = page else { return Vec::new() };
-    let (marks, _) = decisions::marks(project, chat);
+    let (marks, _) = decisions::marks(project);
     recaps::index(project)
         .into_iter()
-        .filter(|r| r.chat == chat && r.summarized() && r.to <= page.upto)
+        .filter(|r| r.summarized() && r.to <= page.reach.get(&r.chat).copied().unwrap_or(0))
         .filter(|r| marks.iter().filter(|m| m.recap == r.id).all(|m| page.items.iter().any(|i| i.id == m.id && i.text == m.text)))
         .map(|r| r.id)
         .collect()
 }
 
-/// The chat's terms, from its recaps' glossaries: one per name (any case), told as the latest
+/// The project's terms, from its recaps' glossaries: one per name (any case), told as the latest
 /// recap that has it tells it, with every recap it comes up in and where.
-fn terms(project: &str, chat: &str) -> Vec<Value> {
-    let mut rs: Vec<recaps::Recap> = recaps::index(project).into_iter().filter(|r| r.chat == chat && r.summarized()).collect();
-    rs.sort_by_key(|r| r.from);
+fn terms(project: &str) -> Vec<Value> {
+    let mut rs: Vec<recaps::Recap> = recaps::index(project).into_iter().filter(|r| r.summarized()).collect();
+    rs.sort_by_key(|r| r.start);
     // (name, description, recaps, where: (recap, message)).
     let mut out: Vec<(String, String, Vec<u64>, Vec<(u64, u64)>)> = Vec::new();
     for r in &rs {
@@ -787,17 +817,17 @@ impl Labels {
     }
 }
 
-/// The chat's decisions as they stand: each its recap marks, with what the page says of it (all in
-/// force before it was ever sorted out), and the corrections checked doubts made laid over them.
-pub(super) fn current_items(project: &str, chat: &str, marks: &[Mark], page: Option<&Page>) -> Vec<Item> {
+/// The project's decisions as they stand: each its recap marks, with what the page says of it (all
+/// in force before it was ever sorted out), and the corrections checked doubts made laid over them.
+pub(super) fn current_items(project: &str, marks: &[Mark], page: Option<&Page>) -> Vec<Item> {
     let mut out: Vec<Item> = marks
         .iter()
         .map(|m| match page.and_then(|p| p.items.iter().find(|i| i.id == m.id && i.text == m.text)) {
-            Some(i) => i.clone(),
-            None => Item { id: m.id.clone(), at: m.at, recap: m.recap, text: m.text.clone(), status: Status::InForce, by: None, why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None },
+            Some(i) => Item { chat: m.chat.clone(), when: m.when, at: m.at, recap: m.recap, ..i.clone() },
+            None => Item::of(m),
         })
         .collect();
-    decisions::apply_fixes(&mut out, &decisions::fixes(project, chat));
+    decisions::apply_fixes(&mut out, &decisions::fixes(project));
     out
 }
 
@@ -819,26 +849,28 @@ const OPENED_SPAN: usize = 21;
 const JOIN_ALL: usize = 60;
 const JOIN_TOP: usize = 30;
 
-/// What an agent joining a chat is told of its decisions: those in force, each pointing to its
-/// message, and how far that goes (and that it is out of date, if it is).
-pub fn decisions_text(project: &str, chat: &str, cited: &[(u64, u64)]) -> String {
-    let (marks, upto) = decisions::marks(project, chat);
-    let page = decisions::load(project, chat);
-    let all: Vec<Item> = current_items(&project, chat, &marks, page.as_ref()).into_iter().filter(|i| !retired(i)).collect();
+/// What an agent joining a chat is told of its project's decisions: those in force, each pointing
+/// to its message, and how far that goes (and that it is out of date, if it is). `cited`: see `Hub::cited_all`.
+pub fn decisions_text(project: &str, chat: &str, cited: &dyn Fn(&[Item]) -> Cited) -> String {
+    let (marks, reach) = decisions::marks(project);
+    let upto = reach.get(chat).copied().unwrap_or(0);
+    let page = decisions::load(project);
+    let all: Vec<Item> = current_items(project, &marks, page.as_ref()).into_iter().filter(|i| !retired(i)).collect();
     if all.is_empty() {
         return String::new();
     }
-    let stale = decisions::need(page.as_ref(), &marks, upto) != Need::Nothing;
-    let state = match &page {
-        Some(p) if stale => format!(" Sorted into chapters up to #{}; later recaps aren't yet.", p.upto),
-        _ => String::new(),
-    };
+    let names = chat_labels(project);
+    let line = |i: &Item| line(i, &all, chat, project, &names);
+    let stale = decisions::need(page.as_ref(), &marks, &reach) != Need::Nothing;
+    let state = if page.is_some() && stale { " The latest recaps aren't sorted into chapters yet." } else { "" };
+    let others = all.iter().any(|i| i.chat != chat);
     let head = format!(
-        "Decisions made in this chat, from its recaps up to #{upto}, by subject and in the order they were made.{state} \
-A later decision can change an earlier one: when two clash, the one with the larger number, decided later, holds. \
-\"may have been changed by #N\" is a guess: read both messages before you rely on either. Messages after #{upto} may \
-change them too: the chat wins over this list. Each is at the message its number points to: before you act on one, or \
-answer about its details, read that message with chat_read.\n"
+        "Decisions made in this project{}, from its recaps (this chat's up to #{upto}), by subject and in the order they were made.{state} \
+A later decision can change an earlier one, in this chat or another: when two clash, the one decided later holds. \
+\"may have been changed by …\" is a guess: read both messages before you rely on either. Messages after #{upto} may \
+change them too: the chat wins over this list. Each points to the message it was made at: before you act on one, or \
+answer about its details, read that message (one of this chat with chat_read; one of another chat in its recap, with knowledge_read).\n",
+        if others { " (this chat and its other chats)" } else { "" }
     );
     let chapters: Vec<String> = page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default();
     let chapter_of = |i: &Item| if chapters.contains(&i.chapter) { i.chapter.clone() } else { String::new() };
@@ -848,7 +880,7 @@ answer about its details, read that message with chat_read.\n"
     if all.len() <= JOIN_ALL || chapters.is_empty() {
         let mut list = Vec::new();
         for c in &order {
-            let these: Vec<String> = all.iter().filter(|i| &chapter_of(i) == c).map(|i| line(i, &all)).collect();
+            let these: Vec<String> = all.iter().filter(|i| &chapter_of(i) == c).map(&line).collect();
             if these.is_empty() {
                 continue;
             }
@@ -860,19 +892,19 @@ answer about its details, read that message with chat_read.\n"
         return format!("{head}{}\n", list.join("\n"));
     }
     // Many: the chapters to look up with wiki_read, and the decisions most worth having at hand.
-    let evs = decisions::events(project, chat);
-    let counts = decisions::counts(&all, &evs, cited);
+    let evs = decisions::events(project);
+    let counts = decisions::counts(&all, &evs, &cited(&all));
     let now = now_ms();
     let mut top: Vec<&Item> = all.iter().collect();
     top.sort_by(|a, b| decisions::rank(b, counts.get(&b.id).unwrap_or(&Default::default()), now).total_cmp(&decisions::rank(a, counts.get(&a.id).unwrap_or(&Default::default()), now)));
     top.truncate(JOIN_TOP);
-    top.sort_by_key(|i| i.at);
+    top.sort_by_key(|i| i.when);
     let dir: Vec<String> = order
         .iter()
         .filter_map(|c| {
             let these: Vec<&Item> = all.iter().filter(|i| &chapter_of(i) == c).collect();
-            let last = these.iter().map(|i| i.at).max()?;
-            Some(format!("- {} — {} decisions, latest #{last}", if c.is_empty() { "Other" } else { c }, these.len()))
+            let last = these.iter().max_by_key(|i| i.when)?;
+            Some(format!("- {} — {} decisions, latest {}", if c.is_empty() { "Other" } else { c }, these.len(), place(last, chat, &names)))
         })
         .collect();
     format!(
@@ -881,7 +913,7 @@ work on its subject.\nChapters:\n{}\nThe ones most worth having at hand (importa
         all.len(),
         chapters.len(),
         dir.join("\n"),
-        top.iter().map(|i| line(i, &all)).collect::<Vec<_>>().join("\n")
+        top.iter().map(|i| line(i)).collect::<Vec<_>>().join("\n")
     )
 }
 
@@ -908,18 +940,28 @@ pub(super) fn numbers_in(text: &str) -> Vec<u64> {
     out
 }
 
+/// Where a decision was made, as an agent in `here` is told: "#12" in that chat, else its chat too.
+fn place(i: &Item, here: &str, names: &std::collections::HashMap<String, String>) -> String {
+    if i.chat == here || i.chat.is_empty() {
+        format!("#{}", i.at)
+    } else {
+        format!("#{} in chat \"{}\"", i.at, names.get(&i.chat).map(String::as_str).unwrap_or("?"))
+    }
+}
+
 /// A decision as an agent is told it: its words, its message, and a guess that a later one changed it.
-fn line(i: &Item, all: &[Item]) -> String {
-    let maybe = (i.status == Status::Replaced).then(|| i.by.as_ref().and_then(|b| all.iter().find(|x| &x.id == b))).flatten().map(|b| format!(" — may have been changed by #{}", b.at)).unwrap_or_default();
-    format!("- {} (#{}){maybe}", i.words(), i.at)
+fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collections::HashMap<String, String>) -> String {
+    let maybe = (i.status == Status::Replaced).then(|| i.by.as_ref().and_then(|b| all.iter().find(|x| &x.id == b))).flatten().map(|b| format!(" — may have been changed by {}", place(b, here, names))).unwrap_or_default();
+    let read = if i.chat != here && !i.chat.is_empty() && i.recap > 0 { format!("; its recap: knowledge_read \"{}\"", crate::knowledge::recap_id(project, i.recap)) } else { String::new() };
+    format!("- {} ({}{read}){maybe}", i.words(), place(i, here, names))
 }
 
 /// The `wiki_read` MCP tool.
 pub fn wiki_tools() -> Value {
     json!([{
         "name": "wiki_read",
-        "description": "Read this chat's Wiki: the decisions made in it, by chapter (subject), each with the message it was made at (#N, \
-read it with chat_read) and, when a later one may have changed it, which. Give a `chapter` (its title, or part of it) for that \
+        "description": "Read this project's Wiki: the decisions made in its chats, by chapter (subject), each with the message it was made at \
+(#N in this chat, read it with chat_read; one of another chat names it, read it in its recap with knowledge_read) and, when a later one may have changed it, which. Give a `chapter` (its title, or part of it) for that \
 chapter whole, or `query` (words) for the decisions that mention them; with neither, the chapters. Read the chapter of what you \
 are about to work on before you start.",
         "inputSchema": {

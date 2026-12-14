@@ -259,7 +259,7 @@ export function rowsOf(d: KData): KRow[] {
   const decisions: KRow[] = (d.decisions ?? []).map((x) => ({
     key: x.key,
     kind: "decisions",
-    name: t("dec.rowName", { chat: x.chat_label || d.chats?.[x.chat]?.name || "—" }),
+    name: t("dec.rowName", { project: x.project_name || "—" }),
     group: x.group,
     tags: [],
     version: 1,

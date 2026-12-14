@@ -598,11 +598,12 @@ impl App {
                 recaps::index(&p).into_iter().map(move |r| serde_json::json!({ "key": knowledge::recap_id(&p, r.id), "project": p, "project_name": pname, "group": knowledge::recap_group(&r, &pname), "recap": r }))
             })
             .collect();
-        // Each chat's decisions in force, a row of its own beside its recaps (in the group of its latest).
+        // Each project's decisions in force (its Wiki), a row of its own beside its recaps (in the
+        // group of its latest; `chat`: the chat of that one, to open it in).
         let mut decisions: Vec<serde_json::Value> = Vec::new();
         for r in recaps.iter().rev() {
             let (Some(p), Some(chat)) = (r["project"].as_str(), r["recap"]["chat"].as_str()) else { continue };
-            if decisions.iter().any(|d| d["chat"] == chat && d["project"] == p) {
+            if decisions.iter().any(|d| d["project"] == p) {
                 continue;
             }
             let v = self.hub.decisions_view(p, chat);
@@ -612,7 +613,7 @@ impl App {
             }
             let count = |s: Option<&str>| items.iter().filter(|i| i["status"].as_str() == s).count();
             decisions.push(serde_json::json!({
-                "key": format!("decisions:{p}:{chat}"), "project": p, "project_name": r["project_name"], "chat": chat, "chat_label": r["recap"]["chat_label"],
+                "key": format!("decisions:{p}"), "project": p, "project_name": r["project_name"], "chat": chat, "chat_label": r["recap"]["chat_label"],
                 "group": r["group"], "in_force": count(Some("in_force")) + count(None), "replaced": count(Some("replaced")), "not_decision": count(Some("not_decision")),
                 "upto": v["upto"], "recaps_upto": v["recaps_upto"], "built": v["built"], "stale": v["stale"], "sorted": v["sorted"], "working": v["working"],
             }));
@@ -2763,7 +2764,7 @@ async fn main() -> anyhow::Result<()> {
         a2.upgrade().unwrap().hub.set_project_lookup(move |panel| {
             let s = a2.upgrade().and_then(|a| a.state.lock().unwrap().session_of_panel(panel).cloned())?;
             let picks = s.guides.clone().unwrap_or_else(|| guides::default_picks(&guides::scan(&s.cwd)));
-            Some(agents::Project { cwd: s.cwd, prompt: s.prompt, picks, skills: s.skills, rules: s.rules })
+            Some(agents::Project { id: s.id, cwd: s.cwd, prompt: s.prompt, picks, skills: s.skills, rules: s.rules })
         });
     }
 

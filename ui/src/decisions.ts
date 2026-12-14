@@ -1,5 +1,6 @@
-// A chat's decisions in force (the daemon's decisions.rs): each decision its recaps marked, with
-// its state. Asked for while something shows them, again whenever they change.
+// A project's decisions in force, its Wiki (the daemon's decisions.rs): each decision its chats'
+// recaps marked, with its state. Asked for (from a chat) while something shows them, again whenever
+// they change; what happens to the project's Wiki goes to every chat of it watching.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { send } from "./client";
 
@@ -10,6 +11,9 @@ export type Decision = {
   at: number;
   recap: number;
   recap_title?: string;
+  /** The chat it was made in (whose message `at` is), and its name. */
+  chat: string;
+  chat_label?: string | null;
   text: string;
   /** None: never sorted out yet (taken as in force). */
   status: DecisionStatus | null;
@@ -32,9 +36,11 @@ export type Decisions = {
   project: string;
   chat: string;
   items: Decision[];
-  /** Sorted out up to; how far the summed-up recaps go now. */
+  /** This chat: sorted out up to; how far its summed-up recaps go now. */
   upto: number | null;
   recaps_upto: number;
+  /** Every chat with recaps in the project. */
+  chats?: { chat: string; label?: string | null; upto?: number | null; recaps_upto?: number }[];
   built: number | null;
   stale: boolean;
   sorted: boolean;
@@ -62,13 +68,22 @@ const ask = (project: string, chat: string) => send({ t: "decisions", project, c
 export function onDecisionsEvent(m: { t: string; [k: string]: unknown }) {
   const project = m.project as string;
   const chat = m.chat as string;
-  const k = key(project, chat);
+  if (m.t === "decisions") {
+    const k = key(project, chat);
+    views.set(k, m as unknown as Decisions);
+    if (!(m as unknown as Decisions).working) working.delete(k);
+    else if (!working.has(k)) working.set(k, { model: "", since: Date.now() });
+    changed();
+    return;
+  }
+  // The project's Wiki: to every chat of it shown or watched here (and the one it came from).
+  const ks = new Set([key(project, chat), ...[...views.keys(), ...watched.keys()].filter((x) => x.startsWith(`${project}/`))]);
+  for (const k of ks) one(m, project, k.slice(project.length + 1), k);
+  changed();
+}
+
+function one(m: { t: string; [k: string]: unknown }, project: string, chat: string, k: string) {
   switch (m.t) {
-    case "decisions":
-      views.set(k, m as unknown as Decisions);
-      if (!(m as unknown as Decisions).working) working.delete(k);
-      else if (!working.has(k)) working.set(k, { model: "", since: Date.now() });
-      break;
     case "decisions_working":
       working.set(k, { model: (m.model as string) ?? "", since: working.get(k)?.since ?? Date.now() });
       errors.delete(k);
@@ -90,7 +105,6 @@ export function onDecisionsEvent(m: { t: string; [k: string]: unknown }) {
       if (watched.get(k)) ask(project, chat);
       break;
   }
-  changed();
 }
 
 export function useDecisions(project: string | undefined, chat: string | undefined) {

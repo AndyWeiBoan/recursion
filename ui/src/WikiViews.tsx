@@ -58,8 +58,9 @@ const OTHER = "\u0000";
  *  takes one off, by saying it isn't a decision. */
 const listed = (d: Decision) => !(d.status === "not_decision" && d.judged === "human");
 
+/** Its items come in the order they were made, across the project's chats. */
 function chaptersOf(view: Decisions) {
-  const live = view.items.filter(listed).sort((a, b) => a.at - b.at);
+  const live = view.items.filter(listed);
   const titles = [...view.chapters.filter((c) => live.some((d) => d.chapter === c)), ...(live.some((d) => !d.chapter || !view.chapters.includes(d.chapter)) ? [OTHER] : [])];
   return titles.map((title) => ({ title, items: live.filter((d) => (title === OTHER ? !d.chapter || !view.chapters.includes(d.chapter) : d.chapter === title)) }));
 }
@@ -74,8 +75,14 @@ function historyOf(items: Decision[], id: string): Decision[] {
     }
   };
   walk(id);
-  return out.sort((a, b) => a.at - b.at);
+  const order = new Map(items.map((d, i) => [d.id, i]));
+  return out.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
 }
+
+/** Where a decision was made, as a chat sees it: "#12" there, its chat too elsewhere. */
+const placeOf = (d: Decision, here: string) => (d.chat === here || !d.chat ? `#${d.at}` : `${d.chat_label || "?"} #${d.at}`);
+/** The chats the project's Wiki comes from. */
+const chatCount = (view: Decisions) => new Set(view.items.map((d) => d.chat)).size;
 
 const chapterName = (c: string) => (c === OTHER ? tr("wiki.other") : c);
 
@@ -131,6 +138,7 @@ export function WikiCard({ panel, project }: { panel: string; project: string })
         <p className="recap-card-summary">
           {tr("wiki.summary", { n, c: chapters.filter((c) => c.title !== OTHER).length })}
           {maybe > 0 && <span className="dim"> · {tr("wiki.maybeCount", { n: maybe })}</span>}
+          {chatCount(view) > 1 && <span className="dim"> · {tr("wiki.scope", { n: chatCount(view) })}</span>}
           <span className="dim"> · {working ? "" : !view.sorted ? tr("dec.unsorted") : view.stale ? tr("dec.stale") : tr("dec.upto", { n: view.upto ?? 0 })}</span>
         </p>
         {view.terms.length > 0 && (
@@ -212,7 +220,12 @@ export function WikiViewer({ panel }: { panel: string }) {
   const [query, setQuery] = useState("");
   const [unfolded, setUnfolded] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<{ el: HTMLElement; d: Decision } | null>(null);
-  const chapters = useMemo(() => (view ? chaptersOf(view) : []), [view]);
+  // Only the decisions made in the chat it was opened from.
+  const [onlyHere, setOnlyHere] = useState(false);
+  const here = v?.chat ?? "";
+  const mixed = !!view && view.items.some((d) => d.chat !== here);
+  const seen = useMemo(() => (view && onlyHere && mixed ? { ...view, items: view.items.filter((d) => d.chat === here) } : view), [view, onlyHere, mixed, here]);
+  const chapters = useMemo(() => (seen ? chaptersOf(seen) : []), [seen]);
   useEffect(() => {
     if (!v) return;
     setQuery("");
@@ -222,12 +235,12 @@ export function WikiViewer({ panel }: { panel: string }) {
   // Nothing picked: the first chapter.
   const chapter = pick && "chapter" in pick ? pick.chapter : !pick && chapters.length ? chapters[0].title : null;
   const q = query.trim().toLowerCase();
-  const found = useMemo(() => (view && q ? view.items.filter((d) => listed(d) && (d.text.toLowerCase().includes(q) || String(d.at) === q)) : []), [view, q]);
+  const found = useMemo(() => (seen && q ? seen.items.filter((d) => listed(d) && (d.text.toLowerCase().includes(q) || String(d.at) === q)) : []), [seen, q]);
   if (!v) return null;
   const close = () => closeWiki(panel);
   const show = (recap: number, at: number) => (v.list ? openForeignRecap(panel, v.project, v.list, recap, at) : openRecap(panel, recap, at));
   const items = view?.items ?? [];
-  const byHuman = items.filter((d) => d.judged === "human" && d.status === "not_decision");
+  const byHuman = (seen?.items ?? []).filter((d) => d.judged === "human" && d.status === "not_decision");
   const term = view && pick && "term" in pick ? view.terms.find((t) => t.name === pick.term) : undefined;
   const shown = q ? found : chapter !== null ? (chapters.find((c) => c.title === chapter)?.items ?? []) : pick && "set" in pick ? byHuman : [];
   const set = (d: Decision, s: DecisionStatus | null) => (setDecision(v.project, v.chat, d.id, s, s === "replaced" ? d.by : null), setMenu(null));
@@ -254,6 +267,12 @@ export function WikiViewer({ panel }: { panel: string }) {
                 </button>
               </div>
               {error && <p className="dec-error">{tr("dec.error", { why: error })}</p>}
+              {mixed && (
+                <label className="wiki-only">
+                  <input type="checkbox" checked={onlyHere} onChange={(e) => setOnlyHere(e.target.checked)} /> {tr("wiki.onlyHere")}
+                  <span className="dim"> · {tr("wiki.scope", { n: chatCount(view) })}</span>
+                </label>
+              )}
               <input className="rv-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tr("wiki.search")} spellCheck={false} />
               <div className="recap-section">{tr("wiki.chapters", { n: chapters.length })}</div>
               <ol className="rv-chapters">
@@ -326,12 +345,13 @@ export function WikiViewer({ panel }: { panel: string }) {
                               ) : (
                                 d.status === "replaced" && d.by && (
                                   <span className="wiki-maybe">
-                                    {tr("wiki.maybe", { n: items.find((x) => x.id === d.by)?.at ?? "?" })}
+                                    {tr("wiki.maybe", { n: ((b) => (b ? placeOf(b, here) : "?"))(items.find((x) => x.id === d.by)) })}
                                     {d.why && `：${d.why}`}
                                   </span>
                                 )
                               )}
                               <span className="dim wiki-dec-meta">
+                                {d.chat !== here && d.chat_label ? `${d.chat_label} · ` : ""}
                                 {d.recap_title} · #{d.at}
                                 {past.length > 0 && ` · ${tr("wiki.changes", { n: past.length })}`}
                                 {d.judged === "human" && ` · ${tr("dec.byHuman")}`}
@@ -342,7 +362,7 @@ export function WikiViewer({ panel }: { panel: string }) {
                               </span>
                             </button>
                             <button className="dec-at" onClick={() => show(d.recap, d.at)} title={tr("dec.openMsg")}>
-                              #{d.at}
+                              {placeOf(d, here)}
                             </button>
                             <button className="dec-more" aria-label={tr("dec.menu")} onClick={(e) => setMenu({ el: e.currentTarget, d })}>
                               <Icon name="more" size={14} />
@@ -353,7 +373,7 @@ export function WikiViewer({ panel }: { panel: string }) {
                               {past.map((p) => (
                                 <li key={p.id}>
                                   <span className="wiki-when">
-                                    {p.recap_title} · <button onClick={() => show(p.recap, p.at)}>#{p.at}</button>
+                                    {p.recap_title} · <button onClick={() => show(p.recap, p.at)}>{placeOf(p, here)}</button>
                                   </span>
                                   <span className="wiki-was">{p.text}</span>
                                   {p.why && <span className="dim wiki-why">→ {p.why}</span>}
@@ -361,7 +381,7 @@ export function WikiViewer({ panel }: { panel: string }) {
                               ))}
                               <li className="now">
                                 <span className="wiki-when">
-                                  {d.recap_title} · <button onClick={() => show(d.recap, d.at)}>#{d.at}</button> · {tr("wiki.now")}
+                                  {d.recap_title} · <button onClick={() => show(d.recap, d.at)}>{placeOf(d, here)}</button> · {tr("wiki.now")}
                                 </span>
                                 <span className="wiki-was">{d.text}</span>
                               </li>

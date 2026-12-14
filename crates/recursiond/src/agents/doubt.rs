@@ -147,13 +147,14 @@ impl Hub {
             Body::Text { text } => text.chars().take(n).collect::<String>(),
             _ => String::new(),
         };
-        let (marks, _) = decisions::marks(project, panel);
-        let all = super::decide::current_items(project, panel, &marks, decisions::load(project, panel).as_ref());
+        // This chat's decisions in the project's Wiki: the messages they point to are the ones read here.
+        let (marks, _) = decisions::marks(project);
+        let all: Vec<Item> = super::decide::current_items(project, &marks, decisions::load(project).as_ref()).into_iter().filter(|i| i.chat == panel).collect();
         // The decisions it may be about: those the message cites, those its author looked up in
         // that turn, and those whose words it shares most.
         let cands: Vec<Item> = {
             let since = before.as_ref().map(|b| b.ts).unwrap_or(0);
-            let looked: Vec<String> = decisions::events(project, panel).into_iter().filter(|e| e.by == doubted.from && e.time >= since && e.time <= doubted.ts + 60_000).map(|e| e.id).collect();
+            let looked: Vec<String> = decisions::events(project).into_iter().filter(|e| e.by == doubted.from && e.time >= since && e.time <= doubted.ts + 60_000).map(|e| e.id).collect();
             let cited = super::decide::numbers_in(&text(&doubted, DOUBTED));
             let words = grams(&format!("{quote} {note} {}", text(&doubted, DOUBTED)));
             let mut scored: Vec<(usize, &Item)> = all
@@ -301,7 +302,7 @@ in that message word for word. Otherwise answer unverified, or leave fix out. wh
         let target = label_id(&fix["id"]).and_then(|id| all.iter().find(|i| i.id == id));
         let text = fix["text"].as_str().unwrap_or("").trim().to_string();
         let why = fix["why"].as_str().unwrap_or("").trim().to_string();
-        let made = |kind: &str, id: String, v: String, text: String, chapter: String| Fix { time: now_ms(), kind: kind.into(), id, v, text, chapter, at, quote: quote.clone(), why: why.clone(), doubt: doubt.into() };
+        let made = |kind: &str, id: String, v: String, text: String, chapter: String| Fix { time: now_ms(), kind: kind.into(), id, v, text, chapter, at, quote: quote.clone(), why: why.clone(), doubt: doubt.into(), chat: panel.to_string(), when: 0 };
         match kind {
             "retire" => {
                 let t = target.ok_or("fix: id must be one of the decisions listed")?;

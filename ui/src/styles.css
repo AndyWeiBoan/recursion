@@ -3460,6 +3460,7 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 @media (prefers-reduced-motion: reduce) { .td-open[aria-expanded]::before { transition: none; } }
 
 /* The Wiki's pieces (WikiViews): ↻ and › buttons, the progress bar, the decisions list bits. */
+.wiki-only { display: flex; align-items: center; gap: 6px; margin: 4px 0 8px; font-size: 12.5px; cursor: pointer; }
 .dec-line { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; text-align: left; }
 .dec-line:hover { border-color: var(--dim-2); }
 .dec-line .dim { font-size: 12px; }

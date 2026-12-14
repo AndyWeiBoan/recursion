@@ -1,15 +1,19 @@
-//! A chat's Wiki: every decision its recaps marked, each with a state (in force, or replaced by a
-//! later one; or, the human says, not a decision after all) and a chapter (its subject). The recaps
-//! hold what was decided; this holds only the states, kept beside them in
-//! `recaps/<project>/decisions/<chat>.json`. An agent (agents/decide.rs) works them out: for the
-//! new decisions only when the recaps grew by a stretch at the end, all of them again when an
-//! earlier recap changed or went. A state the human set stays as they set it.
+//! A project's Wiki: every decision its chats' recaps marked, each with a state (in force, or
+//! replaced by a later one, in the same chat or another; or, the human says, not a decision after
+//! all) and a chapter (its subject). The recaps hold what was decided; this holds only the states,
+//! kept beside them in `recaps/<project>/decisions/_project.json`. An agent (agents/decide.rs)
+//! works them out: for the new decisions only when a chat's recaps grew by a stretch at the end,
+//! all of them again when an earlier recap changed or went. A state the human set stays as they set it.
 //!
 //! A decision is known by its recap and its place among that recap's decisions (`3.12`), not by
-//! its message: one message can hold several.
+//! its message: one message can hold several. Recap numbers are the project's, so this is one
+//! across its chats; its message (`at`) is its chat's, and `when` orders decisions across chats.
+//! (Each chat had a Wiki of its own before, `<chat>.json`: read into the project's until it is
+//! sorted out again. Corrections and events stay in files per chat, read together.)
 
 use crate::recaps;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,6 +56,11 @@ pub struct Item {
     /// The message it was decided at, and the recap that marked it.
     pub at: u64,
     pub recap: u64,
+    /// Its chat (whose message `at` is), and about when it was decided (ms): the order across chats.
+    #[serde(default)]
+    pub chat: String,
+    #[serde(default)]
+    pub when: u64,
     pub text: String,
     pub status: Status,
     /// Replaced: the decision (its id) that replaced it.
@@ -74,6 +83,10 @@ pub struct Item {
 }
 
 impl Item {
+    /// One its recap marks, as it is before it is judged: in force.
+    pub fn of(m: &Mark) -> Item {
+        Item { id: m.id.clone(), at: m.at, recap: m.recap, chat: m.chat.clone(), when: m.when, text: m.text.clone(), status: Status::InForce, by: None, why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None }
+    }
     /// Its words as they stand: rewritten, else as its recap has them.
     pub fn words(&self) -> &str {
         self.rewritten.as_deref().unwrap_or(&self.text)
@@ -114,8 +127,12 @@ pub struct LogLine {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Page {
-    /// Sorted out up to this message: the end of the chat's last recap then.
+    /// A chat's own Wiki (before the project's): sorted out up to this message.
+    #[serde(default, skip_serializing)]
     pub upto: u64,
+    /// Sorted out up to, in each chat: the end of its last recap then.
+    #[serde(default)]
+    pub reach: BTreeMap<String, u64>,
     pub built: u64,
     /// What the recaps' decisions were when sorted out (see `basis`): another now, it is out of date.
     pub basis: String,
@@ -137,38 +154,104 @@ pub struct Mark {
     pub id: String,
     pub at: u64,
     pub recap: u64,
+    pub chat: String,
+    pub when: u64,
     pub text: String,
 }
 
-fn path(project: &str, chat: &str) -> PathBuf {
-    recaps::dir(project).join("decisions").join(format!("{chat}.json"))
+fn ddir(project: &str) -> PathBuf {
+    recaps::dir(project).join("decisions")
 }
 
-/// The page, if there is one in this shape (one from before decisions had ids reads as none).
-pub fn load(project: &str, chat: &str) -> Option<Page> {
-    std::fs::read_to_string(path(project, chat)).ok().and_then(|s| serde_json::from_str(&s).ok())
+fn path(project: &str) -> PathBuf {
+    ddir(project).join("_project.json")
 }
 
-pub fn save(project: &str, chat: &str, page: &Page) -> Result<(), String> {
-    let p = path(project, chat);
+/// The files of the decisions folder named `<chat><ext>` (not the project's own), with their chat.
+fn per_chat(project: &str, ext: &str) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(ddir(project))
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let chat = name.strip_suffix(ext)?;
+                    (!chat.is_empty() && !chat.starts_with('_') && !chat.contains('.')).then(|| (chat.to_string(), e.path()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// The project's page, if there is one in this shape (one from before decisions had ids reads as
+/// none). None yet: the chats' own pages read together, to be sorted out again as one.
+pub fn load(project: &str) -> Option<Page> {
+    if let Some(p) = std::fs::read_to_string(path(project)).ok().and_then(|s| serde_json::from_str(&s).ok()) {
+        return Some(p);
+    }
+    let olds: Vec<(String, Page)> = per_chat(project, ".json").into_iter().filter_map(|(c, p)| Some((c, std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Page>(&s).ok())?))).collect();
+    if olds.is_empty() {
+        return None;
+    }
+    let mut page = Page::default();
+    for (chat, old) in olds {
+        page.reach.insert(chat.clone(), old.upto);
+        page.built = page.built.max(old.built);
+        page.items.extend(old.items.into_iter().map(|i| Item { chat: chat.clone(), ..i }));
+        page.added.extend(old.added.into_iter().map(|i| Item { chat: chat.clone(), ..i }));
+        for c in old.chapters {
+            if !page.chapters.contains(&c) {
+                page.chapters.push(c);
+            }
+        }
+        page.log.extend(old.log);
+    }
+    page.log.sort_by_key(|l| l.time);
+    if page.log.len() > 50 {
+        page.log.drain(..page.log.len() - 50);
+    }
+    // Never sorted out as one: all of it again (see `need`).
+    page.basis = String::new();
+    Some(page)
+}
+
+pub fn save(project: &str, page: &Page) -> Result<(), String> {
+    let p = path(project);
     std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(page).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
 }
 
-/// The decisions the chat's summed-up recaps mark, in the order they were made, and how far those recaps go.
-pub fn marks(project: &str, chat: &str) -> (Vec<Mark>, u64) {
-    let rs: Vec<recaps::Recap> = recaps::index(project).into_iter().filter(|r| r.chat == chat && r.summarized()).collect();
-    let upto = rs.iter().map(|r| r.to).max().unwrap_or(0);
+/// About when message `at` of a recap was written: its first and last messages' times, spread
+/// over the messages between (a chat's recaps don't overlap, so it keeps their order).
+fn when_in(r: &recaps::Recap, at: u64) -> u64 {
+    let span = r.to.saturating_sub(r.from).max(1);
+    let k = at.clamp(r.from, r.to.max(r.from)) - r.from;
+    r.start + (r.end.saturating_sub(r.start) as u128 * k as u128 / span as u128) as u64
+}
+
+/// How far each chat's summed-up recaps go.
+pub type Reach = BTreeMap<String, u64>;
+
+/// The decisions the project's summed-up recaps mark, in the order they were made, and how far
+/// those recaps go in each chat.
+pub fn marks(project: &str) -> (Vec<Mark>, Reach) {
+    let rs: Vec<recaps::Recap> = recaps::index(project).into_iter().filter(|r| r.summarized()).collect();
+    let mut reach = Reach::new();
+    for r in &rs {
+        let e = reach.entry(r.chat.clone()).or_insert(0);
+        *e = (*e).max(r.to);
+    }
     let mut out: Vec<Mark> = rs
         .iter()
         .flat_map(|r| {
-            r.draft.chapters.iter().flat_map(|c| &c.marks).filter(|m| m.kind == "decision").enumerate().map(|(k, m)| Mark { id: format!("{}.{}", r.id, k + 1), at: m.at, recap: r.id, text: m.text.clone() })
+            r.draft.chapters.iter().flat_map(|c| &c.marks).filter(|m| m.kind == "decision").enumerate().map(|(k, m)| Mark { id: format!("{}.{}", r.id, k + 1), at: m.at, recap: r.id, chat: r.chat.clone(), when: when_in(r, m.at), text: m.text.clone() })
         })
         .collect();
-    out.sort_by_key(|m| m.at);
-    (out, upto)
+    out.sort_by(|a, b| (a.when, &a.chat, a.at).cmp(&(b.when, &b.chat, b.at)));
+    (out, reach)
 }
 
 /// What the marks are, in a few characters: it changes when any is added, dropped or reworded.
@@ -176,7 +259,7 @@ pub fn basis(marks: &[Mark]) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for m in marks {
-        (&m.id, m.at, &m.text).hash(&mut h);
+        (&m.id, &m.chat, m.at, &m.text).hash(&mut h);
     }
     format!("{:016x}", h.finish())
 }
@@ -195,16 +278,21 @@ pub enum Need {
     All,
 }
 
-/// `upto`: how far the summed-up recaps go now. One with no decisions still moves the page on
-/// (to nothing new to judge: `New` with none).
-pub fn need(page: Option<&Page>, marks: &[Mark], upto: u64) -> Need {
+/// `reach`: how far the summed-up recaps go now, in each chat. One with no decisions still moves
+/// the page on (to nothing new to judge: `New` with none). A page never sorted out as one (the
+/// chats' own read together, or one given back to the agent's judging) is all again.
+pub fn need(page: Option<&Page>, marks: &[Mark], reach: &Reach) -> Need {
     let Some(page) = page else { return if marks.is_empty() { Need::Nothing } else { Need::All } };
+    if page.basis.is_empty() && !marks.is_empty() {
+        return Need::All;
+    }
+    let had = |chat: &str| page.reach.get(chat).copied().unwrap_or(0);
     if page.basis == basis(marks) {
-        return if upto > page.upto { Need::New(Vec::new()) } else { Need::Nothing };
+        return if reach.iter().any(|(c, n)| *n > had(c)) { Need::New(Vec::new()) } else { Need::Nothing };
     }
     let gone = page.items.iter().any(|i| !marks.iter().any(|m| same(m, i)));
     let new: Vec<Mark> = marks.iter().filter(|m| !page.items.iter().any(|i| same(m, i))).cloned().collect();
-    if gone || new.iter().any(|m| m.at <= page.upto) {
+    if gone || new.iter().any(|m| m.at <= had(&m.chat)) {
         Need::All
     } else {
         Need::New(new)
@@ -231,7 +319,7 @@ pub struct Answer {
 }
 
 /// Verdicts checked against the order things happened in: only a decision made after another
-/// replaces it, and both must be among those listed (`known`: id → message). All that is wrong,
+/// replaces it, and both must be among those listed (`known`: id → when it was made). All that is wrong,
 /// in one error to send back (in the labels the agent was shown, by `label`).
 pub fn check(verdicts: &[Verdict], known: &[(String, u64)], label: &dyn Fn(&str) -> String) -> Result<(), String> {
     let at = |id: &str| known.iter().find(|(k, _)| k == id).map(|(_, a)| *a);
@@ -254,7 +342,7 @@ pub fn check(verdicts: &[Verdict], known: &[(String, u64)], label: &dyn Fn(&str)
 /// The page sorted out: `marks` as they are now; those `asked` about in force unless a verdict
 /// says a later one replaced them, the rest as they were (`old`); the human's own as they set
 /// them; each with the chapter the answer gave it, else the one it had.
-pub fn apply(old: Option<&Page>, marks: &[Mark], upto: u64, asked: &[String], answer: &Answer, kind: &str, now: u64) -> Page {
+pub fn apply(old: Option<&Page>, marks: &[Mark], reach: &Reach, asked: &[String], answer: &Answer, kind: &str, now: u64) -> Page {
     let important = |id: &str| answer.important.iter().any(|x| x == id);
     let chapter_of = |id: &str| answer.chapters.iter().find(|(_, ids)| ids.iter().any(|x| x == id)).map(|(t, _)| t.trim().to_string()).filter(|t| !t.is_empty());
     let mut items = Vec::with_capacity(marks.len());
@@ -268,6 +356,8 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], upto: u64, asked: &[String], an
                     id: m.id.clone(),
                     at: m.at,
                     recap: m.recap,
+                    chat: m.chat.clone(),
+                    when: m.when,
                     text: m.text.clone(),
                     status: if v.is_some() { Status::Replaced } else { Status::InForce },
                     by: v.map(|v| v.by.clone()),
@@ -279,7 +369,7 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], upto: u64, asked: &[String], an
                 }
             }
             Some(b) => b.clone(),
-            None => Item { id: m.id.clone(), at: m.at, recap: m.recap, text: m.text.clone(), status: Status::InForce, by: None, why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None },
+            None => Item::of(m),
         };
         // Importance as the answer gave it, on a run that judged it; else as it was.
         if answer.judged_importance.iter().any(|x| x == &m.id) {
@@ -287,6 +377,8 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], upto: u64, asked: &[String], an
         }
         item.recap = m.recap;
         item.at = m.at;
+        item.chat = m.chat.clone();
+        item.when = m.when;
         if let Some(c) = chapter_of(&m.id) {
             item.chapter = c;
         }
@@ -319,7 +411,7 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], upto: u64, asked: &[String], an
     }
     chapters.retain(|c| items.iter().any(|i| &i.chapter == c));
     let added = old.map(|p| p.added.clone()).unwrap_or_default();
-    Page { upto, built: now, basis: basis(marks), items, chapters, added, log }
+    Page { upto: 0, reach: reach.clone(), built: now, basis: basis(marks), items, chapters, added, log }
 }
 
 /// Set one decision's state by hand (`None`: back to the agent's judging, from the next sorting).
@@ -369,10 +461,15 @@ pub struct Fix {
     pub why: String,
     #[serde(default)]
     pub doubt: String,
+    /// The chat of the message `at` (from its file's name), and about when that was (ms; 0: unknown).
+    #[serde(default, skip_serializing)]
+    pub chat: String,
+    #[serde(default)]
+    pub when: u64,
 }
 
 fn fixes_path(project: &str, chat: &str) -> PathBuf {
-    recaps::dir(project).join("decisions").join(format!("{chat}.fixes.jsonl"))
+    ddir(project).join(format!("{chat}.fixes.jsonl"))
 }
 
 /// Keep a correction: appended, so one made while the Wiki is sorted out is never written over.
@@ -384,8 +481,14 @@ pub fn log_fix(project: &str, chat: &str, fix: &Fix) -> Result<(), String> {
     std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(line.as_bytes())).map_err(|e| e.to_string())
 }
 
-pub fn fixes(project: &str, chat: &str) -> Vec<Fix> {
-    std::fs::read_to_string(fixes_path(project, chat)).map(|s| s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default()
+/// Every chat's corrections, in the order they were made.
+pub fn fixes(project: &str) -> Vec<Fix> {
+    let mut out: Vec<Fix> = per_chat(project, ".fixes.jsonl")
+        .into_iter()
+        .flat_map(|(chat, p)| std::fs::read_to_string(p).map(|s| s.lines().filter_map(|l| serde_json::from_str::<Fix>(l).ok()).map(|f| Fix { chat: chat.clone(), ..f }).collect::<Vec<_>>()).unwrap_or_default())
+        .collect();
+    out.sort_by_key(|f| f.time);
+    out
 }
 
 /// The corrections laid over the decisions, in the order they were made: each only on the
@@ -394,7 +497,7 @@ pub fn apply_fixes(items: &mut Vec<Item>, fixes: &[Fix]) {
     for f in fixes {
         match f.kind.as_str() {
             "retire" | "rewrite" => {
-                let by = items.iter().filter(|i| i.at == f.at).map(|i| i.id.clone()).collect::<Vec<_>>();
+                let by = items.iter().filter(|i| i.at == f.at && i.chat == f.chat).map(|i| i.id.clone()).collect::<Vec<_>>();
                 let Some(i) = items.iter_mut().find(|i| i.id == f.id && i.version() == f.v) else { continue };
                 if f.kind == "retire" {
                     i.status = Status::Replaced;
@@ -410,6 +513,8 @@ pub fn apply_fixes(items: &mut Vec<Item>, fixes: &[Fix]) {
                 id: f.id.clone(),
                 at: f.at,
                 recap: 0,
+                chat: f.chat.clone(),
+                when: if f.when > 0 { f.when } else { f.time },
                 text: f.text.clone(),
                 status: Status::InForce,
                 by: None,
@@ -422,7 +527,7 @@ pub fn apply_fixes(items: &mut Vec<Item>, fixes: &[Fix]) {
             _ => {}
         }
     }
-    items.sort_by_key(|i| i.at);
+    items.sort_by(|a, b| (a.when, &a.chat, a.at).cmp(&(b.when, &b.chat, b.at)));
 }
 
 /// What happened to a decision, one line of `decisions/<chat>.events.jsonl`: found by `wiki_read`,
@@ -445,7 +550,7 @@ pub struct Event {
 }
 
 fn events_path(project: &str, chat: &str) -> PathBuf {
-    recaps::dir(project).join("decisions").join(format!("{chat}.events.jsonl"))
+    ddir(project).join(format!("{chat}.events.jsonl"))
 }
 
 pub fn log(project: &str, chat: &str, events: &[Event]) {
@@ -461,8 +566,11 @@ pub fn log(project: &str, chat: &str, events: &[Event]) {
     }
 }
 
-pub fn events(project: &str, chat: &str) -> Vec<Event> {
-    std::fs::read_to_string(events_path(project, chat)).map(|s| s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default()
+/// Every chat's events, in the order they happened.
+pub fn events(project: &str) -> Vec<Event> {
+    let mut out: Vec<Event> = per_chat(project, ".events.jsonl").into_iter().flat_map(|(_, p)| std::fs::read_to_string(p).map(|s| s.lines().filter_map(|l| serde_json::from_str::<Event>(l).ok()).collect::<Vec<_>>()).unwrap_or_default()).collect();
+    out.sort_by_key(|e| e.time);
+    out
 }
 
 /// What a decision went through, counted.
@@ -486,8 +594,8 @@ pub struct Counts {
 const LOOK_AGAIN: u64 = 10 * 60_000;
 
 /// Each decision's counts: from its events, and from the agents' messages citing it (`cited`:
-/// (message number cited, when)).
-pub fn counts(items: &[Item], evs: &[Event], cited: &[(u64, u64)]) -> std::collections::HashMap<String, Counts> {
+/// (the chat, message number cited, when)).
+pub fn counts(items: &[Item], evs: &[Event], cited: &[(String, u64, u64)]) -> std::collections::HashMap<String, Counts> {
     let mut out: std::collections::HashMap<String, Counts> = std::collections::HashMap::new();
     for i in items {
         let c = out.entry(i.id.clone()).or_default();
@@ -520,8 +628,8 @@ pub fn counts(items: &[Item], evs: &[Event], cited: &[(u64, u64)]) -> std::colle
             }
         }
         // Cited by its message's number: its use, unless that message holds others too (which one is not known).
-        let alone = items.iter().filter(|x| x.at == i.at).count() == 1;
-        for (_, t) in cited.iter().filter(|(at, _)| alone && *at == i.at) {
+        let alone = items.iter().filter(|x| x.at == i.at && x.chat == i.chat).count() == 1;
+        for (_, _, t) in cited.iter().filter(|(c, at, _)| alone && *at == i.at && *c == i.chat) {
             c.used += 1;
             c.last = c.last.max(*t);
         }
@@ -545,7 +653,14 @@ mod tests {
     use super::*;
 
     fn m(id: &str, at: u64, text: &str) -> Mark {
-        Mark { id: id.into(), at, recap: id.split('.').next().unwrap().parse().unwrap(), text: text.into() }
+        Mark { id: id.into(), at, recap: id.split('.').next().unwrap().parse().unwrap(), chat: "c".into(), when: at, text: text.into() }
+    }
+    /// How far chat "c" goes.
+    fn r(n: u64) -> Reach {
+        Reach::from([("c".to_string(), n)])
+    }
+    fn cite(xs: &[(u64, u64)]) -> Vec<(String, u64, u64)> {
+        xs.iter().map(|(a, t)| ("c".to_string(), *a, *t)).collect()
     }
     fn v(id: &str, by: &str) -> Verdict {
         Verdict { id: id.into(), by: by.into(), why: String::new() }
@@ -560,25 +675,25 @@ mod tests {
     #[test]
     fn a_stretch_at_the_end_is_new_anything_else_is_all_again() {
         let marks = vec![m("1.1", 3, "a"), m("2.1", 12, "b")];
-        assert_eq!(need(None, &marks, 20), Need::All, "never sorted out");
-        let page = apply(None, &marks, 20, &ids(&marks), &ans(vec![]), "all", 1);
-        assert_eq!(need(Some(&page), &marks, 20), Need::Nothing);
+        assert_eq!(need(None, &marks, &r(20)), Need::All, "never sorted out");
+        let page = apply(None, &marks, &r(20), &ids(&marks), &ans(vec![]), "all", 1);
+        assert_eq!(need(Some(&page), &marks, &r(20)), Need::Nothing);
         let grown = vec![m("1.1", 3, "a"), m("2.1", 12, "b"), m("3.1", 25, "c")];
-        assert_eq!(need(Some(&page), &grown, 30), Need::New(vec![m("3.1", 25, "c")]));
-        assert_eq!(need(Some(&page), &marks, 40), Need::New(vec![]), "a recap with no decisions still moves it on");
+        assert_eq!(need(Some(&page), &grown, &r(30)), Need::New(vec![m("3.1", 25, "c")]));
+        assert_eq!(need(Some(&page), &marks, &r(40)), Need::New(vec![]), "a recap with no decisions still moves it on");
         // Recap 1 summed up again: one more decision, inside what was sorted out.
         let redone = vec![m("1.1", 3, "a"), m("1.2", 7, "a2"), m("2.1", 12, "b")];
-        assert_eq!(need(Some(&page), &redone, 20), Need::All);
+        assert_eq!(need(Some(&page), &redone, &r(20)), Need::All);
         // Reworded, or its recap deleted.
-        assert_eq!(need(Some(&page), &[m("1.1", 3, "a!"), m("2.1", 12, "b")], 20), Need::All);
-        assert_eq!(need(Some(&page), &[m("2.1", 12, "b")], 20), Need::All);
+        assert_eq!(need(Some(&page), &[m("1.1", 3, "a!"), m("2.1", 12, "b")], &r(20)), Need::All);
+        assert_eq!(need(Some(&page), &[m("2.1", 12, "b")], &r(20)), Need::All);
     }
 
     #[test]
     fn two_decisions_at_one_message_are_judged_apart() {
         // #2131 holds two: the browser one is replaced, the other isn't.
         let marks = vec![m("1.1", 2131, "瀏覽器加一般模式"), m("1.2", 2131, "ask_write 開放改標題"), m("2.1", 2290, "不做內建瀏覽器")];
-        let page = apply(None, &marks, 3000, &ids(&marks), &ans(vec![v("1.1", "2.1")]), "all", 1);
+        let page = apply(None, &marks, &r(3000), &ids(&marks), &ans(vec![v("1.1", "2.1")]), "all", 1);
         assert_eq!(page.items.iter().map(|i| i.status).collect::<Vec<_>>(), vec![Status::Replaced, Status::InForce, Status::InForce]);
     }
 
@@ -596,16 +711,16 @@ mod tests {
     fn the_humans_states_stay_and_a_lost_replacer_puts_one_back() {
         let marks = vec![m("1.1", 3, "a"), m("2.1", 12, "b"), m("2.2", 20, "c")];
         let all = ids(&marks);
-        let mut page = apply(None, &marks, 30, &all, &ans(vec![v("1.1", "2.1")]), "all", 1);
+        let mut page = apply(None, &marks, &r(30), &all, &ans(vec![v("1.1", "2.1")]), "all", 1);
         assert_eq!(page.items[0].status, Status::Replaced);
         set(&mut page, "2.1", Some(Status::NotDecision), None).unwrap();
         // Sorted out again: the agent says nothing of #12, the human's state stays.
-        let again = apply(Some(&page), &marks, 30, &all, &ans(vec![]), "all", 2);
+        let again = apply(Some(&page), &marks, &r(30), &all, &ans(vec![]), "all", 2);
         assert_eq!(again.items[1].status, Status::NotDecision);
         assert_eq!(again.items[1].judged, Judged::Human);
         assert_eq!(again.items[0].status, Status::InForce);
         // Recap 2 deleted: 1.1 was replaced by 2.1, which is gone, so it holds again.
-        let left = apply(Some(&page), &marks[..1], 10, &[], &ans(vec![]), "all", 2);
+        let left = apply(Some(&page), &marks[..1], &r(10), &[], &ans(vec![]), "all", 2);
         assert_eq!(left.items[0].status, Status::InForce);
     }
 
@@ -613,12 +728,12 @@ mod tests {
     fn chapters_keep_their_order_and_a_new_one_joins_its_own() {
         let marks = vec![m("1.1", 3, "a"), m("2.1", 12, "b"), m("2.2", 20, "c")];
         let a = Answer { items: vec![v("1.1", "2.1")], chapters: vec![("側欄".into(), vec!["1.1".into(), "2.1".into()]), ("發版".into(), vec!["2.2".into()])], ..Default::default() };
-        let page = apply(None, &marks, 30, &ids(&marks), &a, "all", 1);
+        let page = apply(None, &marks, &r(30), &ids(&marks), &a, "all", 1);
         assert_eq!(page.chapters, vec!["側欄", "發版"]);
         assert_eq!(page.items.iter().map(|i| i.chapter.as_str()).collect::<Vec<_>>(), vec!["側欄", "側欄", "發版"]);
         let grown = vec![m("1.1", 3, "a"), m("2.1", 12, "b"), m("2.2", 20, "c"), m("3.1", 31, "d")];
         let b = Answer { items: vec![v("2.2", "3.1")], chapters: vec![("發版".into(), vec!["3.1".into()])], ..Default::default() };
-        let next = apply(Some(&page), &grown, 40, &["2.2".into(), "3.1".into()], &b, "new", 2);
+        let next = apply(Some(&page), &grown, &r(40), &["2.2".into(), "3.1".into()], &b, "new", 2);
         assert_eq!(next.items[1].chapter, "側欄");
         assert_eq!(next.items[3].chapter, "發版");
         assert_eq!(next.items[2].status, Status::Replaced);
@@ -628,11 +743,11 @@ mod tests {
     #[test]
     fn counts_follow_the_version_and_rank_keeps_the_important() {
         let marks = vec![m("1.1", 3, "a"), m("2.1", 12, "b")];
-        let mut page = apply(None, &marks, 20, &ids(&marks), &ans(vec![]), "all", 1);
+        let mut page = apply(None, &marks, &r(20), &ids(&marks), &ans(vec![]), "all", 1);
         let v_old = page.items[0].version();
         let ev = |kind: &str, v: &str| Event { time: 10, kind: kind.into(), id: "1.1".into(), by: "x".into(), v: v.into() };
         let evs = vec![ev("found", &v_old), ev("opened", &v_old), ev("outdated", &v_old), ev("missed", &v_old)];
-        let c = counts(&page.items, &evs, &[(3, 50), (3, 60), (12, 70)]);
+        let c = counts(&page.items, &evs, &cite(&[(3, 50), (3, 60), (12, 70)]));
         assert_eq!((c["1.1"].found, c["1.1"].opened, c["1.1"].used, c["1.1"].doubts, c["1.1"].wrong, c["1.1"].missed), (1, 1, 2, 2, 1, 1));
         assert_eq!(c["1.1"].last, 60);
         // Rewritten: the error on the old words isn't its own any more.
@@ -650,8 +765,8 @@ mod tests {
     #[test]
     fn corrections_hold_for_the_words_they_were_made_on() {
         let marks = vec![m("1.1", 3, "a"), m("2.1", 12, "b"), m("2.2", 12, "c")];
-        let page = apply(None, &marks, 20, &ids(&marks), &ans(vec![]), "all", 1);
-        let fix = |kind: &str, id: &str, v: &str, text: &str, at: u64| Fix { time: 1, kind: kind.into(), id: id.into(), v: v.into(), text: text.into(), chapter: String::new(), at, quote: "q".into(), why: "w".into(), doubt: "d".into() };
+        let page = apply(None, &marks, &r(20), &ids(&marks), &ans(vec![]), "all", 1);
+        let fix = |kind: &str, id: &str, v: &str, text: &str, at: u64| Fix { time: 1, kind: kind.into(), id: id.into(), v: v.into(), text: text.into(), chapter: String::new(), at, quote: "q".into(), why: "w".into(), doubt: "d".into(), chat: "c".into(), when: at };
         let v1 = page.items[0].version();
         let fixes = vec![fix("rewrite", "1.1", &v1, "a, clearer", 3), fix("retire", "1.1", &version_of("a, clearer"), "", 15), fix("add", "m.18.1", "", "new rule", 18)];
         let mut items = page.items.clone();
@@ -660,11 +775,63 @@ mod tests {
         assert_eq!((items[0].status, items[0].judged), (Status::Replaced, Judged::Check), "the retire was on the rewritten words");
         assert_eq!(items.last().map(|i| (i.id.as_str(), i.at)), Some(("m.18.1", 18)));
         // Its recap summed up again with other words: the corrections no longer apply.
-        let mut redone = apply(None, &[m("1.1", 3, "a!"), m("2.1", 12, "b"), m("2.2", 12, "c")], 20, &["1.1".into(), "2.1".into(), "2.2".into()], &ans(vec![]), "all", 2).items;
+        let mut redone = apply(None, &[m("1.1", 3, "a!"), m("2.1", 12, "b"), m("2.2", 12, "c")], &r(20), &["1.1".into(), "2.1".into(), "2.2".into()], &ans(vec![]), "all", 2).items;
         apply_fixes(&mut redone, &fixes[..2]);
         assert_eq!((redone[0].words(), redone[0].status), ("a!", Status::InForce));
         // Two at one message: citing #12 isn't counted to either.
-        let c = counts(&page.items, &[], &[(12, 5), (3, 6)]);
+        let c = counts(&page.items, &[], &cite(&[(12, 5), (3, 6)]));
         assert_eq!((c["2.1"].used, c["2.2"].used, c["1.1"].used), (0, 0, 1));
+    }
+
+    #[test]
+    fn a_later_decision_in_another_chat_replaces_one() {
+        let mut marks = vec![m("1.1", 900, "a"), m("2.1", 5, "b")];
+        // Chat "d"'s #5 was made after chat "c"'s #900.
+        marks[1].chat = "d".into();
+        marks[1].when = 1000;
+        let reach = Reach::from([("c".to_string(), 950), ("d".to_string(), 10)]);
+        let known: Vec<(String, u64)> = marks.iter().map(|m| (m.id.clone(), m.when)).collect();
+        assert!(check(&[v("1.1", "2.1")], &known, &|s: &str| s.to_string()).is_ok());
+        let page = apply(None, &marks, &reach, &ids(&marks), &ans(vec![v("1.1", "2.1")]), "all", 1);
+        assert_eq!((page.items[0].status, page.items[1].chat.as_str()), (Status::Replaced, "d"));
+        assert_eq!(need(Some(&page), &marks, &reach), Need::Nothing);
+        // Chat "d" goes on: only its new stretch; a page never sorted out as one is all again.
+        assert_eq!(need(Some(&page), &marks, &Reach::from([("c".to_string(), 950), ("d".to_string(), 30)])), Need::New(vec![]));
+        assert_eq!(need(Some(&Page { basis: String::new(), ..page.clone() }), &marks, &reach), Need::All);
+    }
+
+    #[test]
+    fn the_chats_own_pages_are_read_as_the_projects_until_it_has_one() {
+        let project = format!("wiki-merge-{}", std::process::id());
+        let _ = std::fs::remove_dir_all(recaps::dir(&project));
+        std::fs::create_dir_all(ddir(&project)).unwrap();
+        let mut a = apply(None, &[m("1.1", 3, "a")], &r(10), &["1.1".into()], &ans(vec![]), "all", 1);
+        set(&mut a, "1.1", Some(Status::NotDecision), None).unwrap();
+        a.upto = 10;
+        let b = Page { upto: 7, items: vec![Item::of(&m("2.1", 5, "b"))], chapters: vec!["發版".into()], ..Default::default() };
+        // As a chat's own page was written: `upto`, no `reach`, items without their chat.
+        let old = |p: &Page| {
+            let mut v = serde_json::to_value(p).unwrap();
+            v["upto"] = p.upto.into();
+            v.as_object_mut().unwrap().remove("reach");
+            for i in v["items"].as_array_mut().unwrap() {
+                i.as_object_mut().unwrap().remove("chat");
+            }
+            v.to_string()
+        };
+        std::fs::write(ddir(&project).join("chatA.json"), old(&a)).unwrap();
+        std::fs::write(ddir(&project).join("chatB.json"), old(&b)).unwrap();
+        std::fs::write(ddir(&project).join("chatB.events.jsonl"), "{\"time\":1,\"kind\":\"found\",\"id\":\"2.1\"}\n").unwrap();
+        let page = load(&project).unwrap();
+        assert_eq!(page.reach, Reach::from([("chatA".to_string(), 10), ("chatB".to_string(), 7)]));
+        assert_eq!(page.items.iter().map(|i| (i.id.as_str(), i.chat.as_str())).collect::<Vec<_>>(), vec![("1.1", "chatA"), ("2.1", "chatB")]);
+        assert_eq!((page.items[0].status, page.items[0].judged), (Status::NotDecision, Judged::Human), "the human's state comes along");
+        assert_eq!(page.chapters, vec!["發版"]);
+        assert_eq!(need(Some(&page), &[m("1.1", 3, "a")], &r(10)), Need::All, "sorted out again as one");
+        assert_eq!(events(&project).len(), 1);
+        // Once the project's is saved, it is the one read.
+        save(&project, &Page { basis: "x".into(), ..Default::default() }).unwrap();
+        assert_eq!(load(&project).unwrap().basis, "x");
+        let _ = std::fs::remove_dir_all(recaps::dir(&project));
     }
 }
