@@ -5,6 +5,7 @@ import { send, useAccounts } from "./client";
 import { openSettings } from "./Settings";
 import type { Account } from "./types";
 import { Collapse } from "./Collapse";
+import { RingFace } from "./RingFace";
 import { BrandMark, Icon } from "./icons";
 import { sameLogin } from "./Setup";
 
@@ -36,21 +37,6 @@ export function resetWhen(at: number | undefined, lang: string) {
   if (m < 60) return t("usage.inM", { m });
   if (m < 24 * 60) return t("usage.inHm", { h: Math.floor(m / 60), m: m % 60 });
   return new Date(at * 1000).toLocaleString(lang, { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
-}
-
-/** A ring filled to `v` (0..1), its percent in the middle. */
-function Ring({ v, size = 38 }: { v: number; size?: number }) {
-  const r = size / 2 - 3;
-  const c = 2 * Math.PI * r;
-  return (
-    <span className={`usage-ring ${level(v)}`} style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        <circle cx={size / 2} cy={size / 2} r={r} className="usage-ring-track" />
-        <circle cx={size / 2} cy={size / 2} r={r} className="usage-ring-fill" strokeDasharray={`${c * v} ${c}`} />
-      </svg>
-      <span className="usage-ring-num">{Math.round(v * 100)}%</span>
-    </span>
-  );
 }
 
 /** "3 分鐘前": when an account's numbers were last read. */
@@ -111,21 +97,25 @@ export function UsagePanel() {
         <div className="usage-accts">
           {shown.map((a) => (
             <button key={a.id} className="usage-acct" onClick={() => openSettings("accounts")} title={t("usage.openAccounts", { who: a.email ?? t("acct.notLoggedIn") })}>
-              <span className="usage-name">
-                <BrandMark kind={a.kind} size={12} />
-                <span className="usage-label">{label(a)}</span>
-                {/* Only when the numbers are old: fresh ones need no "updated just now" line. */}
-                {a.usage_at > 0 && Date.now() - a.usage_at > 60 * 60000 && (
-                  <span className="usage-old" title={t("usage.updated", { when: new Date(a.usage_at).toLocaleString() })}>
-                    {ago(a.usage_at)}
-                  </span>
-                )}
+              {/* As in the chat's agents menu: its mark in a ring of the 5-hour window's use. */}
+              <RingFace pct={hasData(a) && a.usage.five_hour !== undefined ? Math.min(1, a.usage.five_hour) : undefined} size={24}>
+                <BrandMark kind={a.kind} size={16} />
+              </RingFace>
+              <span className="usage-who">
+                <b>
+                  {label(a)}
+                  {a.usage_at > 0 && Date.now() - a.usage_at > 60 * 60000 && (
+                    <span className="usage-old" title={t("usage.updated", { when: new Date(a.usage_at).toLocaleString() })}>
+                      {ago(a.usage_at)}
+                    </span>
+                  )}
+                </b>
+                {a.email && a.email !== a.name && <small>{a.email}</small>}
+                {twins(a) > 1 && <small>{t("acct.sharedLogin", { n: twins(a) })}</small>}
+                {!hasData(a) && <small>{a.logged_in ? t("usage.unavailable") : t("acct.notLoggedIn")}</small>}
+                {hasData(a) && a.logged_in && a.expired && <small>{t("usage.stale")}</small>}
+                {hasData(a) && <UsageLine a={a} lang={lang} />}
               </span>
-              {a.email && a.email !== a.name && <span className="usage-email">{a.email}</span>}
-              {twins(a) > 1 && <span className="usage-email">{t("acct.sharedLogin", { n: twins(a) })}</span>}
-              {!hasData(a) && <span className="usage-none">{a.logged_in ? t("usage.unavailable") : t("acct.notLoggedIn")}</span>}
-              {hasData(a) && a.logged_in && a.expired && <span className="usage-none"><Icon name="key" size={12} /> {t("usage.stale")}</span>}
-              {hasData(a) && <UsageMeters a={a} lang={lang} />}
             </button>
           ))}
         </div>
@@ -134,39 +124,22 @@ export function UsagePanel() {
   );
 }
 
-/** The 5-hour window as a bar, the week as a ring, and when each resets under the bar. */
-function UsageMeters({ a, lang }: { a: Account; lang: string }) {
+/** "5h 7% · wk 19%", then when each resets, in two quiet lines under the account. */
+function UsageLine({ a, lang }: { a: Account; lang: string }) {
   const five = a.usage.five_hour;
   const week = a.usage.seven_day;
+  const pct = (v: number) => `${Math.round(Math.min(1, v) * 100)}%`;
   const when = (k: string) => resetWhen(a.resets?.[k], lang);
-  const resets = [five !== undefined && when("five_hour") && `${t("usage.5h")} ${when("five_hour")}`, week !== undefined && when("seven_day") && `${t("usage.7d")} ${when("seven_day")}`].filter(Boolean).join(" · ");
   const full = (k: string) => (a.resets?.[k] ? new Date(a.resets[k] * 1000).toLocaleString(lang) : "");
+  const nums = [five !== undefined && `${t("usage.5h")} ${pct(five)}`, week !== undefined && `${t("usage.7d")} ${pct(week)}`].filter(Boolean).join(" · ");
+  const resets = [five !== undefined && when("five_hour") && `${t("usage.5h")} ${when("five_hour")}`, week !== undefined && when("seven_day") && `${t("usage.7d")} ${when("seven_day")}`].filter(Boolean).join(" · ");
   return (
-    <span className="usage-meters">
-      <span className="usage-left">
-        {five !== undefined && (
-          <>
-            <span className="usage-row">
-              <span className="usage-win">{t("usage.5h")}</span>
-              <span className={`usage-num ${level(Math.min(1, five))}`}>{Math.round(Math.min(1, five) * 100)}%</span>
-            </span>
-            <span className="ctx-bar">
-              <i className={`ctx-fill ${level(Math.min(1, five))}`} style={{ width: `${Math.min(1, five) * 100}%` }} />
-            </span>
-          </>
-        )}
-        {resets && (
-          <span className="usage-reset" title={[full("five_hour") && `${t("usage.5h")} ${full("five_hour")}`, full("seven_day") && `${t("usage.7d")} ${full("seven_day")}`].filter(Boolean).join("\n")}>
-            {resets}
-          </span>
-        )}
-      </span>
-      {week !== undefined && (
-        <span className="usage-week" title={t("usage.7d")}>
-          <Ring v={Math.min(1, week)} />
-        </span>
+    <>
+      {nums && <small className="usage-nums">{nums}</small>}
+      {resets && (
+        <small title={[full("five_hour") && `${t("usage.5h")} ${full("five_hour")}`, full("seven_day") && `${t("usage.7d")} ${full("seven_day")}`].filter(Boolean).join("\n")}>{resets}</small>
       )}
-    </span>
+    </>
   );
 }
 
@@ -182,6 +155,13 @@ export function UsageRefresh() {
     timer.current = window.setTimeout(() => setRefreshing(false), Math.max(0, since.current + 800 - Date.now()));
   }, [all]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  // While it asks, the panel's rings sweep and its numbers dim (CSS on the panel's class).
+  const btn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const panel = btn.current?.closest(".usage-panel");
+    panel?.classList.toggle("refreshing", refreshing);
+    return () => panel?.classList.remove("refreshing");
+  }, [refreshing]);
   const refresh = () => {
     send({ t: "accounts_refresh" });
     since.current = Date.now();
@@ -190,7 +170,7 @@ export function UsageRefresh() {
     timer.current = window.setTimeout(() => setRefreshing(false), 15000);
   };
   return (
-    <button className={`usage-refresh${refreshing ? " spinning" : ""}`} onClick={refresh} title={t("usage.refresh")} aria-label={t("usage.refresh")}>
+    <button ref={btn} className={`usage-refresh${refreshing ? " spinning" : ""}`} onClick={refresh} title={t("usage.refresh")} aria-label={t("usage.refresh")}>
       <Icon name="reload" size={14} />
     </button>
   );

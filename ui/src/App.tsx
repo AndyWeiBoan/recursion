@@ -317,6 +317,9 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
   const home = state?.sessions.find((s) => s.home);
   const homeChats = home ? (chats[home.id]?.length ?? 0) : 0;
   const [homeMenu, setHomeMenu] = useState<HTMLElement | null>(null);
+  // The Home page on screen, lit in the nav like the chat on screen is in the list.
+  const homeWin = home && state?.active_session === home.id ? home.windows.find((w) => w.id === home.active_window) : undefined;
+  const pageOn = homeWin && leaves(homeWin.root).length === 1 ? state?.panels[homeWin.focus]?.kind : undefined;
   const roster = useRoster(
     Object.values(chats)
       .flat()
@@ -337,7 +340,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
       <div className="side-nav">
         {/* Welcome is Home: ⋯ starts a chat there, and its chats fold under it (› only when it has some). */}
         {home ? (
-          <div className={`side-home${homeMenu ? " menu-on" : ""}`}>
+          <div className={`side-home${homeMenu ? " menu-on" : ""}${pageOn === "welcome" ? " on" : ""}`}>
             <button className="side-home-row" onClick={() => send({ t: "home_page", kind: "welcome" })}>
               <Icon name="welcome" size={15} /> {t("kind.welcome")}
               {homeChats > 0 && (
@@ -372,13 +375,13 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
             <SessionTree session={home} state={state} terms={terms} roster={roster} />
           </Collapse>
         )}
-        <button onClick={() => send({ t: "home_page", kind: "dashboard" })}>
+        <button className={pageOn === "dashboard" ? "on" : undefined} onClick={() => send({ t: "home_page", kind: "dashboard" })}>
           <Icon name="usage" size={15} /> {t("kind.dashboard")}
         </button>
-        <button onClick={() => send({ t: "home_page", kind: "knowledge" })}>
+        <button className={pageOn === "knowledge" ? "on" : undefined} onClick={() => send({ t: "home_page", kind: "knowledge" })}>
           <Icon name="knowledge" size={15} /> {t("kind.knowledge")}
         </button>
-        <button onClick={() => send({ t: "home_page", kind: "automation" })}>
+        <button className={pageOn === "automation" ? "on" : undefined} onClick={() => send({ t: "home_page", kind: "automation" })}>
           <Icon name="todoList" size={15} /> {t("kind.automation")}
         </button>
         {/* Under a line: open (or start) a project. */}

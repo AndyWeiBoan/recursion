@@ -11,6 +11,7 @@ import { WHATS_NEW, newsSeen, useNews } from "./whatsNew";
 import { openProject } from "./openProject";
 import { leaves, type Account, type AgentKind } from "./types";
 import { FloatMenu } from "./SessionTree";
+import { RingFace } from "./RingFace";
 
 const PICKS_KEY = "recursion.welcomeOff";
 
@@ -121,14 +122,14 @@ export function WelcomeView({ focused }: { focused: boolean }) {
               const used = a.account.usage.five_hour;
               return (
                 <button key={a.account.id} className={`welcome-agent${on ? " on" : ""}`} aria-pressed={on} onClick={() => toggle(a.account.id)} title={a.account.email ?? a.account.name}>
-                  <BrandMark kind={a.kind as "claude" | "codex"} size={18} />
-                  <span>@{a.alias}</span>
-                  {a.account.name && <span className="dim">{a.account.name}</span>}
-                  {used !== undefined && (
-                    <span className="welcome-meter" title={t("usage.meter", { label: t("usage.5h.long"), pct: Math.round(used * 100) })}>
-                      <i style={{ width: `${Math.min(100, used * 100)}%` }} className={used > 0.9 ? "hi" : used > 0.7 ? "mid" : ""} />
-                    </span>
-                  )}
+                  {/* Its mark in a ring of the account's 5-hour use, as in the chat's agents menu. */}
+                  <RingFace pct={used} title={used !== undefined ? t("usage.meter", { label: t("usage.5h.long"), pct: Math.round(used * 100) }) : undefined}>
+                    <BrandMark kind={a.kind as "claude" | "codex"} size={20} />
+                  </RingFace>
+                  <span className="welcome-who">
+                    <b>@{a.alias}</b>
+                    {a.account.name && <small>{a.account.name}</small>}
+                  </span>
                   <span className="welcome-tick">{on && <Icon name="check" size={10} />}</span>
                 </button>
               );
