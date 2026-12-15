@@ -902,3 +902,26 @@ button.welcome-to { color: inherit; font: inherit; }
 :root[data-look="claude"] .usage-acct { gap: 10px; }
 /* Usage rows line up with the Agents rows above: the mark the same size and on the same line, the text starting where theirs does. */
 :root[data-look="claude"] .usage-acct { padding-left: 4px; gap: 4px; }
+/* Spacing as drawn: folded headings 45px apart; under an open one, rows of 36px set in a little
+   from the heading (their lit background starts at the heading's text), and a wider gap after the list. */
+:root[data-look="claude"] .sess-block:not(.home) > .sess { height: 33px; margin-top: 12px; }
+:root[data-look="claude"] .sessions .tree { margin: 3px 0 0; }
+:root[data-look="claude"] .sessions .tree-row { height: 36px; margin: 0 7px 3px; padding-left: 10px; border-radius: 9px; }
+/* One lit layer only: the chat's row, not also the window box around it. */
+:root[data-look="claude"] .sessions .tree-win.on, :root[data-look="claude"] .side-nav .tree-win.on { background: none; }
+/* Closer to the drawing: the heading in the rows' size (dim), a touch more room under it, the row's text 8px in. */
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-name { font-size: 14px; font-weight: 400; color: var(--dim); }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-fold svg { width: 14px; height: 14px; }
+:root[data-look="claude"] .sessions .tree { margin-top: 5px; }
+:root[data-look="claude"] .sessions .tree-row { padding-left: 8px; font-size: 14px; }
+:root[data-look="claude"] .sessions .tree-row.on { background: color-mix(in srgb, var(--fg) 9%, transparent); }
+:root[data-look="claude"] .sessions .tree-row { border-radius: 7px; }
+/* Text the drawing's size (its CJK names read about 15px), the arrow 15px after the name, no box behind the arrow on hover. */
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-name, :root[data-look="claude"] .sessions .tree-row { font-size: 15px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-fold { margin-left: 2px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess .sess-fold:hover { background: none; color: var(--fg); }
+/* Folded projects closer together: 36px apart; an open one keeps its room above. */
+:root[data-look="claude"] .sess-block:not(.home) > .sess { margin-top: 3px; }
+/* All of an open project's room sits inside what folds (padding, not margins or rules that flip at once),
+   so folding is one smooth slide with no jump at the start or end. */
+:root[data-look="claude"] .sessions .tree { margin: 0; padding: 5px 0 16px; }
