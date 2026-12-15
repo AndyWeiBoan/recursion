@@ -776,3 +776,31 @@ button.welcome-to { color: inherit; font: inherit; }
 :root[data-look="claude"] .main > .tabs > .tab .tab-part { overflow: hidden; }
 :root[data-look="claude"] .main > .tabs > :not(.tab):not(.tabs-fill) { flex-shrink: 0; }
 #tab-tools > .tab-tools { flex-shrink: 0; }
+
+/* Icons: thicker everywhere they are the main ink (nav, toolbar, tabs), and in
+   dark themes a neutral bright white instead of the warm text color, which read
+   as dim next to the text. Deliberately grey icons (dim, disabled) are left. */
+:root[data-look="claude"] .side-nav svg.ic,
+:root[data-look="claude"] .side-nav-arrows svg.ic,
+:root[data-look="claude"] .corner .icon-btn svg.ic,
+:root[data-look="claude"] .tab-tools svg.ic,
+:root[data-look="claude"] .tabs svg.ic,
+:root[data-look="claude"] .closed-btn svg.ic,
+:root[data-look="claude"] .sess-new-chat svg.ic,
+:root[data-look="claude"] .picker-ic svg.ic { stroke-width: 2; }
+:root[data-look="claude"][data-theme="dark"] { --icon-fg: color-mix(in srgb, var(--fg) 60%, #fff); }
+:root[data-look="claude"][data-theme="dark"] .side-nav svg.ic,
+:root[data-look="claude"][data-theme="dark"] .side-nav-arrows button:not(:disabled) svg.ic,
+:root[data-look="claude"][data-theme="dark"] .corner .icon-btn:not(:disabled) svg.ic,
+:root[data-look="claude"][data-theme="dark"] .tab-tools button:not(:disabled) svg.ic,
+:root[data-look="claude"][data-theme="dark"] .tab.on .ic,
+:root[data-look="claude"][data-theme="dark"] .closed-btn svg.ic,
+:root[data-look="claude"][data-theme="dark"] .sess-new-chat svg.ic { color: var(--icon-fg); }
+
+/* Recently closed rides with the sidebar's slide: gone the moment the sidebar
+   starts to fold (or to open), back with a short fade once it has settled. */
+.closed-btn { transition: opacity .15s ease; }
+.no-sidebar .side-top .closed-btn,
+.side-gone .side-top .closed-btn,
+.side-gone:not(.no-sidebar) .main .closed-btn,
+.side-gone:not(.no-sidebar) .empty .closed-btn { opacity: 0; transition: none; pointer-events: none; }

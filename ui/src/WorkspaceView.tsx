@@ -2807,6 +2807,57 @@ function SkillPicker({ panel, to, picked, onPick, onClose }: { panel: string; to
   );
 }
 
+/** The asks picker, in the Skill picker's own panel: search, one line each, ↑↓ and Enter pick.
+ *  A doc, a todo list or a workflow toggle on the message; Debate starts one from what's typed. */
+function AskPicker({ asks, onPick, onClose }: { asks: Ask[]; onPick: (id: Ask | "debate") => void; onClose: (escaped?: boolean) => void }) {
+  const [q, setQ] = useState("");
+  const [sel, setSel] = useState(0);
+  const all: { id: Ask | "debate"; label: string; hint: string; cmd: string }[] = [
+    ...ASKS.map((a) => ({ id: a.id, label: a.label, hint: a.hint, cmd: "/" + a.id })),
+    { id: "debate", label: tr("wf.kind.debate"), hint: tr("ask.debateHint"), cmd: tr("ask.debateCmd") },
+  ];
+  const words = q.trim().toLowerCase().replace(/^\//, "").split(/\s+/).filter(Boolean);
+  const shown = all.filter((x) => words.every((w) => `${x.cmd} ${x.id} ${x.label} ${x.hint}`.toLowerCase().includes(w)));
+  useEffect(() => setSel(0), [q]);
+  return (
+    <div className="fp" onMouseDown={(e) => e.stopPropagation()}>
+      <input
+        autoFocus
+        value={q}
+        placeholder={tr("ask.search")}
+        spellCheck={false}
+        onChange={(e) => setQ(e.target.value)}
+        onBlur={() => onClose()}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "ArrowDown") return e.preventDefault(), setSel((s) => Math.min(s + 1, shown.length - 1));
+          if (e.key === "ArrowUp") return e.preventDefault(), setSel((s) => Math.max(s - 1, 0));
+          if (e.key === "Enter" && shown[sel]) return e.preventDefault(), onPick(shown[sel].id);
+          if (e.key === "Escape") return e.preventDefault(), e.stopPropagation(), onClose(true);
+        }}
+      />
+      <div className="fp-list" role="listbox">
+        {shown.length === 0 && <div className="fp-empty">{tr("ask.noMatch")}</div>}
+        {shown.map((x, i) => (
+          <button
+            key={x.id}
+            role="option"
+            aria-selected={i === sel}
+            className={`sp-row${i === sel ? " on" : ""}${x.id !== "debate" && asks.includes(x.id) ? " picked" : ""}`}
+            title={x.hint}
+            onMouseDown={(e) => (e.preventDefault(), onPick(x.id))}
+            onMouseEnter={() => setSel(i)}
+          >
+            <b>{x.label}</b>
+            <span className="sp-desc">{x.hint}</span>
+            <em className="sp-only">{x.cmd}</em>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Composer({
   panel,
   members,
@@ -2876,7 +2927,7 @@ function Composer({
   const [doubts, setDoubts] = useState<number[]>([]);
   // Asked of the agents from the composer's menu: a document, the todo list.
   const [asks, setAsks] = useState<Ask[]>([]);
-  const [asking, setAsking] = useState<HTMLElement | null>(null);
+  const [asking, setAsking] = useState(false);
   // A Skill the agents are to use for this message (#49).
   const [skill, setSkill] = useState<string | null>(null);
   const [skillPicking, setSkillPicking] = useState(false);
@@ -3166,46 +3217,34 @@ function Composer({
           </button>
         ))}
         <span className="cmp-sep" />
-        <button className={`cmp-tool${picking ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setPicking((v) => !v), setSkillPicking(false))} disabled={disabled} title={tr("file.attach")} aria-label={tr("file.attach")}>
+        <button className={`cmp-tool${picking ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setPicking((v) => !v), setSkillPicking(false), setAsking(false))} disabled={disabled} title={tr("file.attach")} aria-label={tr("file.attach")}>
           <Icon name="attach" />
         </button>
         <button className="cmp-tool" onClick={() => setPolling(true)} disabled={disabled} title={tr("poll.buttonHint")} aria-label={tr("poll.start")}>
           <Icon name="poll" />
         </button>
-        <button className={`cmp-tool${asking || asks.length ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={(e) => setAsking(asking ? null : e.currentTarget)} disabled={disabled} title={tr("ask.button")} aria-label={tr("ask.button")} aria-expanded={!!asking}>
+        <button className={`cmp-tool${asking || asks.length ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setAsking((v) => !v), setPicking(false), setSkillPicking(false))} disabled={disabled} title={tr("ask.button")} aria-label={tr("ask.button")} aria-expanded={asking}>
           <Icon name="asks" />
         </button>
-        <button className={`cmp-tool${skillPicking || skill ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setSkillPicking((v) => !v), setPicking(false))} disabled={disabled} title={tr("skill.button")} aria-label={tr("skill.button")} aria-expanded={skillPicking}>
+        <button className={`cmp-tool${skillPicking || skill ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setSkillPicking((v) => !v), setPicking(false), setAsking(false))} disabled={disabled} title={tr("skill.button")} aria-label={tr("skill.button")} aria-expanded={skillPicking}>
           <Icon name="skill" />
         </button>
         <button className={`cmp-tool cmp-big${big ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setBig((v) => !v), ref.current?.focus())} title={tr(big ? "composer.small" : "composer.big")} aria-label={tr(big ? "composer.small" : "composer.big")} aria-pressed={big}>
           <Icon name={big ? "zoomOut" : "zoomIn"} />
         </button>
-        {asking && (
-          <FloatMenu anchor={asking} onClose={() => setAsking(null)}>
-            <span className="menu-label">{tr("ask.title")}</span>
-            {ASKS.map((a) => (
-              <button key={a.id} className={`menu-check ask-item${asks.includes(a.id) ? " on" : ""}`} onClick={() => (setAsks((x) => (x.includes(a.id) ? x.filter((y) => y !== a.id) : [...x.filter((y) => y !== OTHER_PLAN[a.id]), a.id])), setAsking(null), ref.current?.focus())}>
-                <Icon name={a.icon} size={14} />
-                <span className="ask-main">
-                  <b>{a.label}</b>
-                  <span className="dim">{a.hint}</span>
-                </span>
-                <code>/{a.id}</code>
-              </button>
-            ))}
-            <div className="menu-sep" />
-            <button className="menu-check ask-item" onClick={() => (setAsking(null), debateOn(text.replace(/^\/(?:辯論|debate)\s*/i, "")))}>
-              <Icon name="poll" size={14} />
-              <span className="ask-main">
-                <b>{tr("wf.kind.debate")}</b>
-                <span className="dim">{tr("ask.debateHint")}</span>
-              </span>
-              <code>{tr("ask.debateCmd")}</code>
-            </button>
-          </FloatMenu>
-        )}
       </div>
+      {asking && (
+        <AskPicker
+          asks={asks}
+          onPick={(id) => {
+            setAsking(false);
+            if (id === "debate") return debateOn(text.replace(/^\/(?:辯論|debate)\s*/i, ""));
+            setAsks((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x.filter((y) => y !== OTHER_PLAN[id]), id]));
+            ref.current?.focus();
+          }}
+          onClose={(escaped) => (setAsking(false), escaped && ref.current?.focus())}
+        />
+      )}
       {skillPicking && (
         <SkillPicker
           panel={panel}

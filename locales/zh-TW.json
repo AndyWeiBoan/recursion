@@ -1403,6 +1403,8 @@
   "outputs.emptyFiles": "還沒有檔案。你在訊息裡附上的檔案、agent 分享的檔案會列在這裡。",
   "outputs.openFile": "打開檔案",
   "ask.button": "請 agent 寫成文件，或排成待辦、流程",
+  "ask.search": "搜尋指令…",
+  "ask.noMatch": "沒有符合的指令",
   "ask.title": "請 agent…",
   "ask.doc": "寫成文件",
   "ask.docHint": "把回答寫成一份文件，放進素材",

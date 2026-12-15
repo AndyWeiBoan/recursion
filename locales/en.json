@@ -1420,6 +1420,8 @@
   "outputs.emptyFiles": "No files yet. Files you attach to messages, and files the agents share, show up here.",
   "outputs.openFile": "Open the file",
   "ask.button": "Ask the agents for a document, a todo list or a workflow",
+  "ask.search": "Search commands…",
+  "ask.noMatch": "No command matches",
   "ask.title": "Ask the agents to…",
   "ask.doc": "Write a doc",
   "ask.docHint": "Put the answer in a document, in the materials",
