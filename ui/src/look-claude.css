@@ -804,3 +804,43 @@ button.welcome-to { color: inherit; font: inherit; }
 .side-gone .side-top .closed-btn,
 .side-gone:not(.no-sidebar) .main .closed-btn,
 .side-gone:not(.no-sidebar) .empty .closed-btn { opacity: 0; transition: none; pointer-events: none; }
+/* A project's ⋯ shows on hover only, like its ＋ (not kept up on the project on screen). */
+:root[data-look="claude"] .sess.cur:not(:hover) .sess-more:not(.on) { opacity: 0; }
+/* A lower composer at rest: one line of text over the tool row, less padding between them. */
+:root[data-look="claude"] .ws-input textarea { padding: 10px 14px 2px; min-height: 0; }
+:root[data-look="claude"] .cmp-bar { min-height: 36px; }
+/* A chat row's dot sits where the project's ⋯ is (same column, centred on it); the row's own ⋯ takes room only on hover. */
+:root[data-look="claude"] .sessions .tree-row:not(:hover) .tree-menu-wrap:not(:has(.on, :focus-visible)) { display: none; }
+:root[data-look="claude"] .sessions .tree-row .agent-count { margin-right: 2px; margin-left: auto; }
+/* At rest the icons that stay (stop, a muted mark) all sit in the row's last slot, so they line up row to row. */
+.members-menu .members-row:not(:hover):not(.on) .members-act:is(.members-stop, .on) { order: 10; }
+.members-menu .members-row:not(:hover):not(.on) :is(.members-st, .members-ctx) { margin-left: auto; }
+/* What a working agent is doing ("Thinking…"): quiet grey, not orange (orange is only for send). */
+.members-menu .members-st { color: var(--dim); }
+/* The nav's line, with New project under it. */
+:root[data-look="claude"] .side-nav-sep { height: 1px; margin: 6px 10px; background: var(--line); }
+/* Welcome = Home in the sidebar: a nav row with its fold arrow right after the name and ⋯ on hover. */
+.side-home { position: relative; display: flex; align-items: center; border-radius: 8px; }
+.side-home:hover, .side-home.menu-on { background: var(--hover); }
+:root[data-look="claude"] .side-nav .side-home .side-home-row { flex: 1; min-width: 0; background: none; }
+:root[data-look="claude"] .side-nav .side-home .side-home-row:hover { background: none; }
+.side-home-fold { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: -4px; color: var(--dim); cursor: pointer; }
+.side-home-fold svg.ic { width: 13px; height: 13px; }
+:root[data-look="claude"] .side-nav .side-home .side-home-more { flex: none; width: 24px; height: 24px; margin-right: 6px; padding: 0; display: grid; place-items: center; border-radius: 6px; color: var(--dim); opacity: 0; background: none; }
+.side-home:hover .side-home-more, .side-home.menu-on .side-home-more { opacity: 1; }
+:root[data-look="claude"] .side-nav .side-home .side-home-more:hover { color: var(--fg); }
+/* Home's chats under Welcome: the same rows as a project's chats. */
+:root[data-look="claude"] .side-nav .tree { margin: 0; }
+/* On one of Home's pages there are no windows: no tabs, no ＋, no split buttons up top. */
+.tabs.on-page #tab-tools { display: none; }
+:root[data-look="claude"] .side-nav .side-home:hover .side-home-more, :root[data-look="claude"] .side-nav .side-home.menu-on .side-home-more { opacity: 1; }
+:root[data-look="claude"] .side-nav .side-home-fold:hover { background: none; color: var(--fg); }
+/* Home's chats line up with the nav labels' text. */
+:root[data-look="claude"] .side-nav .tree-row { padding-left: 35px; }
+/* Agents, Usage and Settings line up with the nav above: icon centred on the same line, label starting where the nav labels do. */
+:root[data-look="claude"] :is(.agents-head, .usage-head, .side-accounts) { padding-left: 8px; gap: 11px; }
+:root[data-look="claude"] :is(.agents-head, .usage-head, .side-accounts) > svg.ic:first-child, :root[data-look="claude"] :is(.agents-head, .usage-head, .side-accounts) > :first-child > svg.ic { width: 16px; height: 16px; }
+/* Usage's accounts start at the section's icon, not indented under its label. */
+:root[data-look="claude"] .usage-acct { padding-left: 8px; }
+/* Agents' groups and rows start at the section's icon too. */
+:root[data-look="claude"] :is(.agents-grp-head, .agents-row) { padding-left: 8px; }

@@ -313,6 +313,10 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
       return next;
     });
   const chats = useMemo(() => Object.fromEntries((state?.sessions ?? []).map((s) => [s.id, chatsOf(s, state!)])), [state]);
+  // Home, shown as the sidebar's Welcome row: its chats fold under it.
+  const home = state?.sessions.find((s) => s.home);
+  const homeChats = home ? (chats[home.id]?.length ?? 0) : 0;
+  const [homeMenu, setHomeMenu] = useState<HTMLElement | null>(null);
   const roster = useRoster(
     Object.values(chats)
       .flat()
@@ -331,9 +335,43 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
       </div>
       {/* The Claude look's top of the sidebar: where to go, as Claude's app lists it (Home's tree is hidden there). */}
       <div className="side-nav">
-        <button onClick={newSession} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
-          <Icon name="folder" size={15} /> {t("side.projects")}
-        </button>
+        {/* Welcome is Home: ⋯ starts a chat there, and its chats fold under it (› only when it has some). */}
+        {home ? (
+          <div className={`side-home${homeMenu ? " menu-on" : ""}`}>
+            <button className="side-home-row" onClick={() => send({ t: "home_page", kind: "welcome" })}>
+              <Icon name="welcome" size={15} /> {t("kind.welcome")}
+              {homeChats > 0 && (
+                <span
+                  className={`sess-fold side-home-fold${collapsed.has(home.id) ? " closed" : ""}`}
+                  role="button"
+                  aria-expanded={!collapsed.has(home.id)}
+                  onClick={(e) => (e.stopPropagation(), toggle(home.id))}
+                >
+                  <Icon name="expand" size={12} />
+                </span>
+              )}
+            </button>
+            <button className="sess-more side-home-more" aria-label={t("common.more")} onClick={(e) => setHomeMenu(homeMenu ? null : e.currentTarget)}>
+              <Icon name="more" size={15} />
+            </button>
+            {homeMenu && (
+              <FloatMenu anchor={homeMenu} onClose={() => setHomeMenu(null)}>
+                <button onClick={() => (setHomeMenu(null), send({ t: "session_select", session: home.id }), send({ t: "window_create", session: home.id, kind: "workspace" }))}>
+                  {t("side.newChat")}
+                </button>
+              </FloatMenu>
+            )}
+          </div>
+        ) : (
+          <button onClick={() => send({ t: "home_page", kind: "welcome" })}>
+            <Icon name="welcome" size={15} /> {t("kind.welcome")}
+          </button>
+        )}
+        {home && state && homeChats > 0 && (
+          <Collapse open={!collapsed.has(home.id)}>
+            <SessionTree session={home} state={state} terms={terms} roster={roster} />
+          </Collapse>
+        )}
         <button onClick={() => send({ t: "home_page", kind: "dashboard" })}>
           <Icon name="usage" size={15} /> {t("kind.dashboard")}
         </button>
@@ -343,8 +381,10 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
         <button onClick={() => send({ t: "home_page", kind: "automation" })}>
           <Icon name="todoList" size={15} /> {t("kind.automation")}
         </button>
-        <button onClick={() => send({ t: "home_page", kind: "welcome" })}>
-          <Icon name="more" size={15} /> {t("common.more")}
+        {/* Under a line: open (or start) a project. */}
+        <div className="side-nav-sep" role="separator" />
+        <button onClick={newSession} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
+          <Icon name="folderAdd" size={15} /> {t("side.newProject")}
         </button>
       </div>
       <nav className="sessions">
@@ -425,7 +465,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                       </button>
                     )}
                     <button
-                      className="sess-more"
+                      className={`sess-more${menu === s.id ? " on" : ""}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         setMenuAt(e.currentTarget);
@@ -635,7 +675,11 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
   const act = session.active_window ?? "";
   const actWin = session.windows.find((x) => x.id === act);
   const subHead = owner.get(act) ?? (under.has(act) ? actWin : undefined);
-  const shown = heads;
+  // Home's pages (Welcome, Dashboard, Knowledge, Tasks) aren't tabs: the sidebar's rows switch between them.
+  const homePage = (x: Win) => !!session.home && leaves(x.root).length === 1 && (isHomePage(state.panels[x.focus]?.kind) || state.panels[x.focus]?.kind === "automation");
+  const onPage = !!actWin && homePage(actWin);
+  // On one of them, no tabs at all (Home's chats are under Welcome in the sidebar).
+  const shown = onPage ? [] : heads.filter((x) => !homePage(x));
   const folded = (x: Win) => crowded.has(kindOf(x) as PanelKind);
   const plain = shown.filter((x) => !folded(x));
   const groupWin = groupMenu ? shown.find((x) => x.id === groupMenu.win) : undefined;
@@ -645,7 +689,7 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
       .map((id) => ({ id, win: x.id, ...describe(state.panels[id], nth.get(id) ?? 1, session.docs ?? [], terms) }));
   return (
     <>
-    <div className="tabs" data-tauri-drag-region>
+    <div className={`tabs${onPage ? " on-page" : ""}`} data-tauri-drag-region>
       {menu && state.panels[menu.id] && (
         <PanelContextMenu p={state.panels[menu.id]} at={menu} onRename={() => setRenaming(menu.id)} onClose={() => setMenu(null)} />
       )}
@@ -783,13 +827,15 @@ function Tabs({ session, state, terms }: { session: Session; state: State; terms
           </div>
         );
       })}
-      <button
-        className="icon-btn"
-        title={`${t("window.new")}（${isMac ? "⌘T" : "Ctrl+Shift+T"}）`}
-        onClick={(e) => newWindow(session, state, e.currentTarget.getBoundingClientRect())}
-      >
-        <Icon name="add" />
-      </button>
+      {!onPage && (
+        <button
+          className="icon-btn"
+          title={`${t("window.new")}（${isMac ? "⌘T" : "Ctrl+Shift+T"}）`}
+          onClick={(e) => newWindow(session, state, e.currentTarget.getBoundingClientRect())}
+        >
+          <Icon name="add" />
+        </button>
+      )}
       {drag && !drag.solo && <div className={`tab tab-ghost${drag.target?.kind === "new" ? " drop" : ""}`}><Icon name="add" size={14} /> {t("panel.ownWindow")}</div>}
       <div className="tabs-fill" data-tauri-drag-region />
       <span id="tab-tools" />
