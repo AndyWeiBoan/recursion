@@ -302,6 +302,10 @@ enum In {
     /// The human doubts an agent's message (agents/doubt.rs): checked in the background.
     DoubtMark { panel: String, msg: String, #[serde(default)] quote: String, #[serde(default)] note: String },
     DoubtClear { panel: String, msg: String },
+    /// 👍 (up true), 👎 (up false, with what is wrong) or neither (no up) on an agent's answer (agents/rate.rs).
+    MsgRate { panel: String, msg: String, #[serde(default)] up: Option<bool>, #[serde(default)] note: String },
+    /// The same agent answers again.
+    MsgRedo { panel: String, msg: String },
     /// A chat's decisions in force (decisions.rs), with their states.
     Decisions { project: String, chat: String },
     /// Sort a chat's decisions out again, all of them, in the background.
@@ -1871,6 +1875,16 @@ impl App {
             }
             DoubtClear { panel, msg } => {
                 self.hub.doubt_clear(&panel, &msg);
+                changed = false;
+            }
+            MsgRate { panel, msg, up, note } => {
+                let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
+                self.hub.rate(&panel, &msg, up, note, cwd).await?;
+                changed = false;
+            }
+            MsgRedo { panel, msg } => {
+                let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
+                self.hub.redo(&panel, &msg, cwd).await?;
                 changed = false;
             }
             Decisions { project, chat } => {

@@ -121,7 +121,7 @@ impl Hub {
     }
 
     /// A message of the chat by its number, still in it or put away in a recap.
-    fn message_at(&self, panel: &str, seq: u64) -> Option<Message> {
+    pub(super) fn message_at(&self, panel: &str, seq: u64) -> Option<Message> {
         self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.seq == seq).cloned()).or_else(|| self.recap_messages(panel, Some((seq, seq))).into_iter().find(|m| m.seq == seq))
     }
 

@@ -202,6 +202,8 @@ export type Cmd =
   | { t: "panel_order"; window: string; panels: string[] }
   | { t: "ws_move_agent"; panel: string; member: string; to: number }
   | { t: "ws_agent_settings"; panel: string; member: string; alias: string; model: string | null; effort: string | null; prompt: string; mode: PermMode; guides: Record<string, boolean>; mcp: Record<string, boolean>; skills: Record<string, boolean>; rule_picks: Record<string, boolean> }
+  | { t: "msg_rate"; panel: string; msg: string; up?: boolean; note?: string }
+  | { t: "msg_redo"; panel: string; msg: string }
   | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; doubts?: number[] }
   | { t: "files_list"; panel: string }
   | { t: "ws_skills"; panel: string }
@@ -434,6 +436,9 @@ export interface OutputRef {
   title: string;
 }
 
+/** 👍 (up) or 👎 on an agent's answer; a 👍 is put in the Wiki (`state`, the entries it made in `ids`). */
+export type Rating = { msg: string; up: boolean; note?: string; time: number; state?: "working" | "done" | "failed"; ids?: string[]; error?: string };
+
 export interface ReplyRef {
   msg: string;
   from: string;
@@ -443,7 +448,7 @@ export interface ReplyRef {
 }
 
 /** What the human asked the agents to make of a message (the composer's menu). */
-export type Ask = "doc" | "todo" | "workflow" | "nvim" | "vscode";
+export type Ask = "doc" | "todo" | "workflow" | "nvim" | "vscode" | "redo";
 
 /** A file an agent changed in a turn (changes.rs): lines added and removed. */
 export type ChangedFile = { path: string; add: number; del: number; new?: boolean; gone?: boolean };
@@ -660,6 +665,8 @@ export interface Workspace {
   /** Stretches of it put away as recaps (#55), oldest first. */
   recaps?: import("./recaps").RecapRef[];
   /** Agent messages the human doubted, and what checking found. */
+  /** The human's 👍 / 👎 on agents' answers, by the answer's first message (agents/rate.rs). */
+  ratings?: Rating[];
   doubts?: { msg: string; quote?: string; ask?: string; note: string; time: number; state: "pending" | "checking" | "done" | "failed"; verdict?: string; report?: string; thread?: string; error?: string }[];
 }
 

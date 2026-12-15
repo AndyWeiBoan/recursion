@@ -37,7 +37,8 @@ import { ChangesCard, openDiff } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { addToChat, RefChip, takeRefs } from "./refs";
-import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace } from "./types";
+import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating } from "./types";
+import { TurnActions } from "./TurnActions";
 import { markSeen } from "./seen";
 
 // Code blocks get colours: the fence's language when it names one, otherwise a confident guess.
@@ -310,6 +311,7 @@ function DocSubmission({ via, panel }: { via: DocVia; panel: string }) {
 const NO_THREADS: Thread[] = [];
 const NO_POLLS: Poll[] = [];
 const NO_RECAPS: RecapRef[] = [];
+const NO_RATINGS: Rating[] = [];
 
 export function WorkspaceView({ panel, focused }: { panel: string; focused: boolean }) {
   const ws = useWorkspace(panel);
@@ -398,7 +400,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
           </div>
         ) : (
           <div className="ws-main">
-            <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} runLines={runLines} />
+            <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} runLines={runLines} ratings={ws.ratings ?? NO_RATINGS} />
           </div>
         )}
         <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
@@ -1619,8 +1621,10 @@ const Transcript = memo(function Transcript({
   debates,
   results,
   runLines,
+  ratings,
 }: {
   panel: string;
+  ratings: Rating[];
   debates: Map<string, Plan>;
   results: Map<string, Msg[]>;
   runLines: Map<string, { plan: Plan; what: "start" | "need" | "end"; words: number }[]>;
@@ -1737,6 +1741,25 @@ const Transcript = memo(function Transcript({
     }
     return { turns, inTurn };
   }, [messages]);
+  // Each agent's latest answer (its actions always shown), the answer each message belongs to, and
+  // the answers asked again (↻: the human's message quoting one, `asks` "redo").
+  const { latestOf, redone } = useMemo(() => {
+    const latestOf = new Map<string, string>();
+    const headOf = new Map<string, string>();
+    for (const [head, list] of turns) {
+      latestOf.set(list[0].from, head);
+      for (const x of list) headOf.set(x.id, head);
+    }
+    const redone = new Map<string, Msg>();
+    for (const x of messages)
+      if (x.from === "you" && x.asks?.includes("redo") && x.reply_to) {
+        const head = headOf.get(x.reply_to.msg);
+        if (head) redone.set(head, x);
+      }
+    return { latestOf, redone };
+  }, [turns, messages]);
+  const ratingOf = useMemo(() => new Map(ratings.map((r) => [r.msg, r])), [ratings]);
+  const [shownEarlier, setShownEarlier] = useState<Set<string>>(() => new Set());
   // Only the latest messages are drawn (a long chat drew them all: switching to it, every bit of a
   // streamed reply and every change of the log's width laid out all of them, #40). Scrolled near
   // the top, earlier ones are drawn too, the view kept where it was. At the bottom it follows the
@@ -1871,9 +1894,44 @@ const Transcript = memo(function Transcript({
         ...rest.map((x) => ({ m: x })),
       ];
       const who = byId.get(m.from);
-      return blocks.map((b, k) => (
-        <MessageView key={b.m.id} panel={panel} m={b.m} who={who} byId={byId} first={k === 0} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} changes={b.changes} />
-      ));
+      // Answered again: the earlier answer folds to a line, opened with a click.
+      if (redone.has(m.id) && !shownEarlier.has(m.id))
+        return (
+          <div key={m.id} className="row agent turn-earlier" data-msg={m.id}>
+            <span className="avatar-space" />
+            <div className="agent-col">
+              <button className="turn-earlier-btn" onClick={() => setShownEarlier((s) => new Set(s).add(m.id))}>
+                <Icon name="reload" size={12} /> @{who?.alias ?? "agent"} · {tr("act.earlier")} <Icon name="next" size={12} />
+              </button>
+            </div>
+          </div>
+        );
+      // Its actions once it is done: not while it writes, works or waits for a permission.
+      const latest = latestOf.get(m.from) === m.id;
+      const working = turn.some((x) => x.streaming || (x.kind === "permission" && x.state === "pending")) || (latest && !!who && who.status !== "idle");
+      const showActions = !!who && !working && turn.some((x) => x.kind === "text" || x.kind === "tool" || x.kind === "changes" || x.kind === "doc" || x.kind === "error");
+      return (
+        <div key={m.id} className="turn">
+          {blocks.map((b, k) => (
+            <MessageView key={b.m.id} panel={panel} m={b.m} who={who} byId={byId} first={k === 0} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} changes={b.changes} />
+          ))}
+          {showActions && (
+            <div className="row agent turn-actions-row">
+              <span className="avatar-space" />
+              <TurnActions panel={panel} turn={turn} who={who} rating={ratingOf.get(m.id)} latest={latest && !redone.has(m.id)} />
+            </div>
+          )}
+        </div>
+      );
+    }
+    // ↻: the human asked an agent to answer again; a line, not a bubble.
+    if (m.from === "you" && m.asks?.includes("redo")) {
+      const to = byId.get(m.to?.[0] ?? "") ?? (m.reply_to ? byId.get(m.reply_to.from) : undefined);
+      return (
+        <div key={m.id} className="redo-line" data-msg={m.id}>
+          <Icon name="reload" size={12} /> {tr("act.redoLine", { alias: to?.alias ?? "agent" })}
+        </div>
+      );
     }
     const prev = messages[i - 1];
     const first = !prev || prev.from !== m.from || prev.kind === "system" || prev.kind === "guard" || !!m.turn;

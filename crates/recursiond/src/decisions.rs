@@ -440,7 +440,7 @@ pub fn set(page: &mut Page, id: &str, status: Option<Status>, by: Option<String>
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Fix {
     pub time: u64,
-    /// "retire", "rewrite" or "add".
+    /// "retire", "rewrite" or "add"; "pin" / "unpin" from the human's 👍 (agents/rate.rs).
     pub kind: String,
     /// The decision (retire, rewrite), or the one added ("m.<message>.<time>").
     pub id: String,
@@ -509,6 +509,24 @@ pub fn apply_fixes(items: &mut Vec<Item>, fixes: &[Fix]) {
                     i.rewritten = Some(f.text.clone());
                 }
             }
+            // The human's 👍 on an agent's answer (agents/rate.rs): what it settles, kept as theirs.
+            "pin" if !items.iter().any(|i| i.id == f.id) => items.push(Item {
+                id: f.id.clone(),
+                at: f.at,
+                recap: 0,
+                chat: f.chat.clone(),
+                when: if f.when > 0 { f.when } else { f.time },
+                text: f.text.clone(),
+                status: Status::InForce,
+                by: None,
+                why: String::new(),
+                judged: Judged::Human,
+                chapter: f.chapter.clone(),
+                important: false,
+                rewritten: None,
+            }),
+            // That 👍 taken back.
+            "unpin" => items.retain(|i| i.id != f.id),
             "add" if !items.iter().any(|i| i.id == f.id) => items.push(Item {
                 id: f.id.clone(),
                 at: f.at,
@@ -651,6 +669,20 @@ pub fn rank(i: &Item, c: &Counts, now: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thumbs_up_is_the_humans_until_taken_back() {
+        let fix = |kind: &str, id: &str, time: u64| Fix { time, kind: kind.into(), id: id.into(), v: String::new(), text: "Guests are kept 30 days".into(), chapter: String::new(), at: 7, quote: String::new(), why: String::new(), doubt: String::new(), chat: "c".into(), when: 5 };
+        let mut items = Vec::new();
+        apply_fixes(&mut items, &[fix("pin", "p.7.1.0", 1)]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].judged, Judged::Human);
+        assert_eq!(items[0].status, Status::InForce);
+        assert_eq!(items[0].recap, 0);
+        let mut items = Vec::new();
+        apply_fixes(&mut items, &[fix("pin", "p.7.1.0", 1), fix("unpin", "p.7.1.0", 2)]);
+        assert!(items.is_empty());
+    }
 
     fn m(id: &str, at: u64, text: &str) -> Mark {
         Mark { id: id.into(), at, recap: id.split('.').next().unwrap().parse().unwrap(), chat: "c".into(), when: at, text: text.into() }

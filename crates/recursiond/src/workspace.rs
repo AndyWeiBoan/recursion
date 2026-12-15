@@ -422,6 +422,25 @@ pub const REPLY_EXCERPT: usize = 300;
 /// The most of a selected part a reply keeps.
 pub const REPLY_QUOTE: usize = 2000;
 
+/// The human's 👍 or 👎 on an agent's answer (a turn, by its first message): agents/rate.rs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Rating {
+    pub msg: String,
+    pub up: bool,
+    /// 👎: what the human said was wrong (may be none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub time: u64,
+    /// 👍: "working" while its decisions are written into the Wiki, then "done" or "failed".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub state: String,
+    /// 👍: the Wiki entries it made (decisions::Fix "pin" ids).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// The human doubts an agent's message: checked against the chat's Wiki and messages.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Doubt {
@@ -591,6 +610,9 @@ pub struct Workspace {
     /// Messages the human doubted, and what checking them found (agents/doubt.rs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doubts: Vec<Doubt>,
+    /// The human's 👍 / 👎 on agents' answers (agents/rate.rs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ratings: Vec<Rating>,
     /// The recap being made, if any (see recaps.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap_making: Option<crate::recaps::Making>,

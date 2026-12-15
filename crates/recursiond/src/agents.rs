@@ -18,6 +18,7 @@ mod chat;
 pub mod recap;
 pub mod decide;
 mod doubt;
+mod rate;
 mod acp;
 mod codex;
 mod info;
@@ -1663,7 +1664,7 @@ impl Hub {
         m.to = if all { vec![] } else { targeted.clone() };
         m.files = files;
         m.refs = refs;
-        m.asks = asks.into_iter().filter(|a| ["doc", "todo", "workflow", "nvim", "vscode"].contains(&a.as_str())).collect();
+        m.asks = asks.into_iter().filter(|a| ["doc", "todo", "workflow", "nvim", "vscode", "redo"].contains(&a.as_str())).collect();
         // Only a Skill one of its agents has.
         m.skill = skill.filter(|s| members.iter().any(|x| self.member_skills(panel, &x.id).contains(s)));
         m.via = via;
@@ -3185,6 +3186,7 @@ fn ask_brief(a: &str) -> &'static str {
         "workflow" => "\n(the human asks for this as a workflow to keep: design it, don't do it. Lay the work out in steps (a step's tasks run alongside; give each a goal, and how, checks and references where useful) and save it with the `workflow_write` tool, which makes a draft in this chat's Tasks › Workflow. Don't carry out any of it: no `task_add`, `task_claim`, or doing a step's work yourself. Then say in a few lines what you made; the human reads it, edits it if needed, publishes it and runs it with ▶)",
         "nvim" => "\n(the human asks to be shown this in Neovim: open the files at their lines with the `file_open` tool, editor \"nvim\", then say in a line what you opened; never run an editor in your own shell)",
         "vscode" => "\n(the human asks to be shown this in VS Code: open the files at their lines with the `file_open` tool, editor \"vscode\", then say in a line what you opened)",
+        "redo" => "\n(the human set your answer quoted here aside and asks you to answer what it answered again: think it over afresh rather than repeat it; they still see the earlier one)",
         _ => "",
     }
 }

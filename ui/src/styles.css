@@ -3626,3 +3626,39 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 :root[data-look="claude"] .agent-col:hover .message-number.part-number { opacity: 1; }
 :root[data-look="claude"] .m-tools-sum, :root[data-look="claude"] .m-tools-n, :root[data-look="claude"] .m-tools { font-family: var(--sans); font-size: 13.5px; color: var(--dim); }
 
+
+/* Under an agent's answer: copy · 👍 · 👎 · ↻ (TurnActions). The latest answer's always shows; an
+   earlier one's on hover, its room kept so nothing moves. */
+.turn { display: contents; }
+.turn-actions-row { margin-top: -4px; }
+.turn-actions { display: grid; gap: 6px; min-width: 0; }
+.ta-bar { display: flex; align-items: center; gap: 2px; margin-left: -6px; min-height: 28px; flex-wrap: wrap; }
+.turn-actions.ghost .ta-bar { opacity: 0; transition: opacity .12s; }
+.turn:hover .turn-actions.ghost .ta-bar, .turn-actions.ghost:focus-within .ta-bar { opacity: 1; }
+.ta-b { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 28px; height: 28px; padding: 0; border-radius: 7px; color: var(--dim); }
+.ta-b:hover { background: var(--hover); color: var(--fg); }
+.ta-b.on { color: var(--fg); }
+.ta-b.up.on { color: var(--ok); }
+.ta-b.up.on svg, .ta-b.down.on svg { fill: currentColor; fill-opacity: .25; }
+.ta-retry { padding: 0 9px; font-size: 12.5px; color: var(--fg); }
+.ta-chip { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; font-size: 12px; }
+.ta-chip.ok { color: var(--ok); }
+.ta-chip.bad { color: var(--pk); max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ta-chip.dim { color: var(--dim); }
+.ta-link { padding: 0; font-size: 12px; color: var(--dim); text-decoration: underline; }
+.ta-link:hover { color: var(--fg); }
+.ta-pop { display: grid; gap: 4px; max-width: 380px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); font-size: 13px; }
+.ta-pop .dim { color: var(--dim); }
+.ta-pop-btns { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
+.ta-pop-btns button { padding: 3px 10px; border: 1px solid var(--line); border-radius: 7px; font-size: 12.5px; }
+.ta-pop-btns button.primary { margin-top: 0; padding: 3px 10px; font-weight: 500; background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.ta-ask { display: grid; gap: 4px; max-width: 540px; }
+.ta-ask-box { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border: 1px solid var(--line); border-radius: 12px; }
+.ta-ask-box:focus-within { border-color: color-mix(in srgb, var(--fg) 30%, var(--line)); }
+.ta-ask-box input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font: 14px var(--sans); }
+.ta-cancel { font-size: 12.5px; color: var(--dim); padding: 2px 6px; }
+.ta-send { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--fg); color: var(--bg); }
+.ta-local { font-size: 11.5px; color: var(--dim-2); padding-left: 2px; }
+.turn-earlier-btn { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; margin-left: -8px; border-radius: 7px; font-size: 12.5px; color: var(--dim); }
+.turn-earlier-btn:hover { background: var(--hover); color: var(--fg); }
+.redo-line { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 10px; font-size: 12.5px; color: var(--dim); }

@@ -589,7 +589,7 @@ Rules:
 
     /// The chat's project, from its recaps, else its session (a new chat reads the Wiki its
     /// project's other chats made); none with no recaps in it: it has no Wiki.
-    fn wiki_project(&self, chat: &str) -> Option<String> {
+    pub(super) fn wiki_project(&self, chat: &str) -> Option<String> {
         self.with_ws(chat, |ws| ws.recaps.iter().find(|r| !r.deleted).map(|r| r.project.clone()))
             .or_else(|| self.project_lookup.get().and_then(|f| f(chat)).map(|p| p.id).filter(|p| !p.is_empty() && !recaps::index(p).is_empty()))
     }
