@@ -117,11 +117,12 @@ export function ImageThumb({ panel, path, size }: { panel: string; path: string;
   return thumb ? <img className="img-thumb" src={thumb} alt="" style={{ maxHeight: size, maxWidth: size * 1.6 }} /> : <span ref={setEl} className="img-thumb-wait"><Icon name="file" size={13} /></span>;
 }
 
-export function FileChip({ panel, path, onRemove }: { panel: string; path: string; onRemove?: () => void }) {
+/** `onOpen`: what a click does instead of opening the file in a tab of its own. */
+export function FileChip({ panel, path, onRemove, onOpen }: { panel: string; path: string; onRemove?: () => void; onOpen?: () => void }) {
   const image = isImagePath(path);
   return (
     <span className={`file-chip${image ? " image" : ""}`}>
-      <button className={`file-chip-open${path.startsWith("/") ? " outside" : ""}`} onClick={() => send({ t: "file_open", panel, path })} title={t("file.open", { path }) + (path.startsWith("/") && !image ? `\n${t("file.outside")}` : "")}>
+      <button className={`file-chip-open${path.startsWith("/") ? " outside" : ""}`} onClick={onOpen ?? (() => send({ t: "file_open", panel, path }))} title={t("file.open", { path }) + (path.startsWith("/") && !image ? `\n${t("file.outside")}` : "")}>
         {image ? <ImageThumb panel={panel} path={path} size={44} /> : <Icon name="file" size={13} />}
         {!image && base(path)}
       </button>

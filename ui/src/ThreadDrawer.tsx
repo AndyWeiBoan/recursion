@@ -817,9 +817,10 @@ function setActivePreview(panel: string, id: string | null) {
   previewSubs.forEach((listener) => listener());
 }
 
-/** Open a preview under its Materials row from a document card or a message reference. */
-export function previewInDrawer(panel: string, ref: { doc: string } | { artifact: string }) {
-  const row = "doc" in ref ? `[data-target="${CSS.escape(ref.doc)}"]` : `[data-artifact="${CSS.escape(ref.artifact)}"]`;
+/** Open a preview under its Materials row from a document card, a message reference, or a
+ *  picture in a message (`preview`: its row's id, `img:<message>/<path>`). */
+export function previewInDrawer(panel: string, ref: { doc: string } | { artifact: string } | { preview: string }) {
+  const row = "doc" in ref ? `[data-target="${CSS.escape(ref.doc)}"]` : "artifact" in ref ? `[data-artifact="${CSS.escape(ref.artifact)}"]` : `[data-preview-id="${CSS.escape(ref.preview)}"]`;
   const find = () => document.querySelector<HTMLElement>(`[data-panel="${CSS.escape(panel)}"] .thread-drawer .td-item${row}`);
   const open = (el: HTMLElement) => (el.classList.remove("finding"), el.querySelector<HTMLElement>(".td-open")?.click());
   // Not opened at once: the list scrolls to its row first, so it is seen where it is among the

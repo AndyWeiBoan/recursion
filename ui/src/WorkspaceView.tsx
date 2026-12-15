@@ -8,7 +8,7 @@ import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { AgentMenuItems, AgentsPop, agentState, FloatMenu } from "./SessionTree";
 import { accountLabel, accountTag } from "./Setup";
-import { FileChip, FilePicker } from "./Files";
+import { FileChip, FilePicker, isImagePath } from "./Files";
 import { useDragWidth } from "./Layout";
 import { useTheme } from "./theme";
 import { openAgentSettings } from "./AgentSettings";
@@ -2200,8 +2200,9 @@ const MessageView = memo(function MessageView({
                     <AskChip key={a} a={a} />
                   ))}
                   {m.skill && <SkillChip name={m.skill} />}
+                  {/* A picture opens under its row in Materials, beside the chat, not in a tab of its own. */}
                   {m.files?.map((f) => (
-                    <FileChip key={f} panel={panel} path={f} />
+                    <FileChip key={f} panel={panel} path={f} onOpen={isImagePath(f) ? () => previewInDrawer(panel, { preview: `img:${m.id}/${f}` }) : undefined} />
                   ))}
                   {m.refs?.map((r) => (
                     <RefChip key={`${r.kind}/${r.id}/${r.item ?? ""}`} panel={panel} r={r} />
