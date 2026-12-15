@@ -175,6 +175,9 @@
 :root[data-look="claude"] .sess-block:not(.home) > .sess:hover { background: none; }
 /* A touch smaller (asked): icon 18, text 13.5, rows 29 + 3 apart; the chats' rows alike. */
 :root[data-look="claude"] .side-nav button { height: 29px; font-size: 13.5px; gap: 8px; }
+/* The places at the top a little further apart, as in Claude's app: rows 31 + 3 (34 from one to the next). */
+:root[data-look="claude"] .side-nav { gap: 3px; }
+:root[data-look="claude"] .side-nav button { height: 31px; gap: 10px; }
 :root[data-look="claude"] .side-nav svg.ic { width: 18px; height: 18px; stroke-width: 1.9; }
 :root[data-look="claude"] .tree-row { height: 29px; font-size: 13.5px; }
 
