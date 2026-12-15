@@ -713,7 +713,7 @@ button.welcome-to { color: inherit; font: inherit; }
 .members-menu .members-row:hover .members-act:not(.members-stop), .members-menu .members-row.on .members-act:not(.members-stop) { width: 24px; opacity: 1; transform: none; }
 .members-menu .members-row:hover .members-act:disabled, .members-menu .members-row.on .members-act:disabled { opacity: .35; }
 .members-menu .members-row { min-height: 38px; }
-.members-menu { width: 244px; min-width: 0; }
+.members-menu { width: 280px; min-width: 0; }
 /* #n · time on the agent's name line, centred on it, instead of hanging just below it. */
 :root[data-look="claude"] .message-number.part-number { top: -27px; height: 21px; line-height: 21px; }
 /* The agent's column spans the row, so #n · time sits at the row's right end even on a one-word reply. */
@@ -754,7 +754,9 @@ button.welcome-to { color: inherit; font: inherit; }
 :root[data-look="claude"] .members-menu .members-row > :not(.members-name) { flex-shrink: 0; }
 .members-ctx { margin-left: auto; padding-right: 4px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .members-ctx.full { color: var(--warn); }
-.members-menu .members-row:hover .members-ctx, .members-menu .members-row.on .members-ctx { display: none; }
+/* On hover the buttons take the place of what it shows at rest: its context use, or what it is doing (stop stays). */
+.members-menu .members-row:hover .members-ctx, .members-menu .members-row.on .members-ctx,
+.members-menu .members-row:hover .members-st, .members-menu .members-row.on .members-st { display: none; }
 /* With the window split, the tabs live over the first column only: when they don't fit there they
    shrink (names cut with …), and the ＋ and that column's buttons stay before the divider. */
 :root[data-look="claude"] .main > .tabs { overflow: hidden; }
