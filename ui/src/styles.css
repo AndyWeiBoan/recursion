@@ -3596,7 +3596,7 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
    shade lighter than the panel. Every part of the box (formatting bar, chips, @, files,
    skills) is as it is: only how it looks changes. */
 :root[data-look="claude"] .ws-log { font-family: var(--sans); font-size: 14px; padding: 18px 24px 24px; gap: 10px; }
-:root[data-look="claude"] .ws-log > * { width: 100%; max-width: 780px; margin-left: auto; margin-right: auto; }
+:root[data-look="claude"] .ws-log > *, :root[data-look="claude"] .ws-log > .turn > * { width: 100%; max-width: 780px; margin-left: auto; margin-right: auto; }
 :root[data-look="claude"] .row.first { margin-top: 18px; }
 :root[data-look="claude"] .row.you { margin-top: 18px; }
 :root[data-look="claude"] .bubble-col { max-width: min(80%, 640px); }

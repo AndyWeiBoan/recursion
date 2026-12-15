@@ -2,8 +2,11 @@
 // agents, its project and the extensions, one page each, picked at the left. Plain rows of a
 // name and its value with a hairline between them; a change is saved as it is made (no Save).
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { send, useModels, useSnapshot, useWorkspace } from "./client";
-import { AddAgent, Avatar, modelLabel } from "./WorkspaceView";
+import { onReconnect, send, useModels, useSnapshot, useWorkspace } from "./client";
+import { Avatar, KIND_NAME, modelLabel, useAddAgent } from "./WorkspaceView";
+import { BrandMark } from "./icons";
+import { accountLabel } from "./Setup";
+import type { AgentKind } from "./types";
 import { copyPath, fromHome } from "./clipboard";
 import { effortsFor, Picker } from "./AgentSettings";
 import { GuidePicker, LibraryPicker, McpPicker, fromLayer, useProjectOf } from "./ScopeSettings";
@@ -77,6 +80,15 @@ export function SettingsWindow({ chat }: { chat: string }) {
     () => pageOf(chat),
   );
   const ws = useWorkspace(chat);
+  // Its chat's state, asked for here too: opened again after a reload, the window may be the only
+  // thing showing that chat (it stayed blank, waiting for the chat's own view to ask).
+  useEffect(() => {
+    send({ t: "ws_attach", panel: chat });
+    const off = onReconnect(() => send({ t: "ws_attach", panel: chat }));
+    return () => {
+      off();
+    };
+  }, [chat]);
   const members = (ws?.members ?? []).filter((m) => !m.temp_run);
   const project = useProjectOf(chat);
   const on = (p: SettingsPage) => page === p;
@@ -185,8 +197,18 @@ function AgentsPage({ chat, members }: { chat: string; members: Member[] }) {
   );
 }
 
-/** One more agent: the kind, its name, account, model and permissions; back to the list once in. */
+/** One more agent, in the same rows as an agent's own page: the kind, its name, account, model and
+ * permissions (and the chat it joins, when the project has more); back to the list once in. */
 function AddAgentPage({ chat }: { chat: string }) {
+  const f = useAddAgent(chat);
+  const kinds: AgentKind[] = ["claude", "codex", "acp"];
+  const modelOptions =
+    f.kind === "acp"
+      ? f.served?.models.length
+        ? f.served.models.map((x) => ({ value: x.id, label: x.loaded ? `${x.id} · ${t("server.loaded")}` : x.id }))
+        : [{ value: "", label: f.served?.loading ? t("server.asking") : t("server.noModels") }]
+      : f.options.map((x) => ({ value: x.value, label: x.label, title: x.description }));
+  const hint = PERM_MODES.find((p) => p.id === f.mode)?.hint;
   return (
     <>
       <div className="sw-card">
@@ -194,9 +216,49 @@ function AddAgentPage({ chat }: { chat: string }) {
           <Icon name="prev" size={14} />
           <span className="sw-k dim">{t("agents.title")}</span>
         </button>
-      </div>
-      <div className="sw-card sw-add">
-        <AddAgent panel={chat} embedded onDone={() => setPage(chat, "agents")} />
+        {f.chats.length > 1 && (
+          <Row icon="chat" k={t("agent.whichChat")}>
+            <Picker value={f.target} onChange={f.changeTarget} options={f.chats.map((c) => ({ value: c.panel, label: c.label }))} />
+          </Row>
+        )}
+        <Row icon="agents" k={t("agent.kind")}>
+          <span className="sw-seg" role="radiogroup" aria-label={t("agent.kind")}>
+            {kinds.map((k) => (
+              <button key={k} type="button" role="radio" aria-checked={f.kind === k} className={f.kind === k ? "on" : ""} disabled={!f.usable(k)} title={f.usable(k) ? undefined : t("agent.noAccountOfKind", { name: KIND_NAME[k] })} onClick={() => f.changeKind(k)}>
+                <BrandMark kind={k} size={14} /> {KIND_NAME[k]}
+              </button>
+            ))}
+          </span>
+        </Row>
+        <Row icon="user" k={t("agent.alias")}>
+          <input className="sw-input" value={f.alias} spellCheck={false} autoComplete="off" onChange={(e) => (f.setAlias(e.target.value.replace(/^@/, "")), f.setTouched(true))} />
+        </Row>
+        {(f.accounts.length > 1 || f.kind === "acp") && f.accounts.length > 0 ? (
+          <Row icon="key" k={f.kind === "acp" ? t("server.one") : t("settings.accounts")}>
+            <Picker value={f.pickedAccount?.id ?? ""} onChange={f.setAccount} options={f.accounts.map((a) => ({ value: a.id, label: accountLabel(a) + (!a.logged_in ? t(a.kind === "acp" ? "server.downParen" : "acct.notLoggedInParen") : a.expired ? t("acct.expiredParen") : "") }))} />
+          </Row>
+        ) : f.pickedAccount ? (
+          <Row icon="key" k={t("settings.accounts")}>
+            <span className="sw-v">{accountLabel(f.pickedAccount)}</span>
+          </Row>
+        ) : (
+          <Row icon="key" k={t("settings.accounts")}>
+            <span className="sw-v warn">{t("acct.noneOfKind", { name: KIND_NAME[f.kind] })}</span>
+          </Row>
+        )}
+        <Row icon="skill" k={t("agent.model")}>
+          <Picker value={f.kind === "acp" ? f.servedModel : f.model} onChange={f.setModel} options={modelOptions} />
+        </Row>
+        <Row icon={f.mode} k={t("perm.title")}>
+          <Picker value={f.mode} warn={f.mode === "auto"} onChange={(v) => f.setMode(v as PermMode)} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} />
+        </Row>
+        {f.mode === "auto" && hint && <div className="sw-hint warn">{hint}</div>}
+        <div className="sw-row sw-foot">
+          <span className="sw-k dim">{f.chats.length > 1 ? f.chats.find((c) => c.panel === f.target)?.label : ""}</span>
+          <button type="button" className="sw-primary" disabled={!f.ready} onClick={() => f.submit(() => setPage(chat, "agents"))}>
+            {t("agent.join", { alias: f.alias.trim() || "…" })}
+          </button>
+        </div>
       </div>
     </>
   );

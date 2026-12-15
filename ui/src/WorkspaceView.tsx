@@ -230,7 +230,7 @@ function renderUncached(text: string, mentions: Record<string, string>, breaks: 
   return html;
 }
 
-const KIND_NAME: Record<AgentKind, string> = { claude: "Claude", codex: "Codex", get acp() { return tr("agent.local"); } };
+export const KIND_NAME: Record<AgentKind, string> = { claude: "Claude", codex: "Codex", get acp() { return tr("agent.local"); } };
 
 export const STATUS_LABEL: Record<Member["status"], string> = {
   get idle() { return tr("status.idle"); },
@@ -842,7 +842,9 @@ function rememberAgent(kind: AgentKind, model: string, mode: PermMode) {
   } catch {}
 }
 
-export function AddAgent({ panel, big, embedded, onDone }: { panel: string; big?: boolean; /** In the settings window: under its tabs, no title of its own. */ embedded?: boolean; onDone?: () => void }) {
+/** What adding an agent takes (the kind, its name, account, model and permissions, and the chat it
+ * joins), kept as it is picked; `submit` adds it. The form below and the settings window's page share it. */
+export function useAddAgent(panel: string) {
   // Any chat of this session can be the target; the one it was opened from is the default.
   const { state } = useSnapshot();
   const [defaults] = useState(lastAgent);
@@ -891,24 +893,43 @@ export function AddAgent({ panel, big, embedded, onDone }: { panel: string; big?
   const servedModel = model || served?.models.find((m) => m.loaded)?.id || served?.models[0]?.id || "";
   const options = list.models.length ? list.models : [{ value: "", label: tr("agent.defaultModel"), description: "" }];
   const picked = options.find((m) => m.value === model);
+  const submit = (onDone?: () => void) => {
+      if (!pickedAccount) return;
+      if (kind === "acp") {
+        if (!servedModel) return;
+        send({ t: "ws_add_agent", panel: target, kind, alias, model: servedModel, account: pickedAccount.id, mode });
+        if (target !== panel) send({ t: "panel_focus", panel: target });
+        onDone?.();
+        return;
+      }
+      send({ t: "ws_add_agent", panel: target, kind, alias, model: model || null, account: pickedAccount.id, mode });
+      rememberAgent(kind, model, mode);
+      if (target !== panel) send({ t: "panel_focus", panel: target });
+      onDone?.();
+  };
+  const changeKind = (k: AgentKind) => {
+    setKind(k);
+    setModel(k === "acp" ? "" : defaultModel(k));
+    setAccount("");
+    if (!touched) setAlias(free(k));
+  };
+  const changeTarget = (c: string) => {
+    setTarget(c);
+    if (!touched) setAlias(free(kind, c));
+  };
+  const ready = !!alias.trim() && !!pickedAccount && !(kind === "acp" && !servedModel);
+  return { state, chats, target, changeTarget, roster, kind, changeKind, usable, alias, setAlias, setTouched, model, setModel, mode, setMode, accounts, account, setAccount, pickedAccount, list, served, servedModel, options, picked, submit, ready };
+}
+
+export function AddAgent({ panel, big, embedded, onDone }: { panel: string; big?: boolean; /** In the settings window: under its tabs, no title of its own. */ embedded?: boolean; onDone?: () => void }) {
+  const { state, chats, target, changeTarget, roster, kind, changeKind, usable, alias, setAlias, setTouched, model, setModel, mode, setMode, accounts, pickedAccount, setAccount, list, served, servedModel, options, picked, submit } = useAddAgent(panel);
   const id = `${panel}${big ? "-big" : "-pop"}`;
   return (
     <form
       className={`add-card${big ? " big" : ""}${embedded ? " embedded" : ""}`}
       onSubmit={(e) => {
         e.preventDefault();
-        if (!pickedAccount) return;
-        if (kind === "acp") {
-          if (!servedModel) return;
-          send({ t: "ws_add_agent", panel: target, kind, alias, model: servedModel, account: pickedAccount.id, mode });
-          if (target !== panel) send({ t: "panel_focus", panel: target });
-          onDone?.();
-          return;
-        }
-        send({ t: "ws_add_agent", panel: target, kind, alias, model: model || null, account: pickedAccount.id, mode });
-        rememberAgent(kind, model, mode);
-        if (target !== panel) send({ t: "panel_focus", panel: target });
-        onDone?.();
+        submit(onDone);
       }}
     >
       {!embedded && <div className="add-head">
@@ -939,10 +960,7 @@ export function AddAgent({ panel, big, embedded, onDone }: { panel: string; big?
             <select
               id={`chat-${id}`}
               value={target}
-              onChange={(e) => {
-                setTarget(e.target.value);
-                if (!touched) setAlias(free(kind, e.target.value));
-              }}
+              onChange={(e) => changeTarget(e.target.value)}
             >
               {chats.map((c) => (
                 <option key={c.panel} value={c.panel}>
@@ -967,12 +985,7 @@ export function AddAgent({ panel, big, embedded, onDone }: { panel: string; big?
             className={`kind-card${kind === k ? " on" : ""}`}
             disabled={!usable(k)}
             title={usable(k) ? undefined : tr("agent.noAccountOfKind", { name: KIND_NAME[k] })}
-            onClick={() => {
-              setKind(k);
-              setModel(k === "acp" ? "" : defaultModel(k));
-              setAccount("");
-              if (!touched) setAlias(free(k));
-            }}
+            onClick={() => changeKind(k)}
           >
             <BrandMark kind={k} size={30} />
             <span className="kind-text">
