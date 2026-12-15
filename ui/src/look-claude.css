@@ -754,9 +754,8 @@ button.welcome-to { color: inherit; font: inherit; }
 :root[data-look="claude"] .members-menu .members-row > :not(.members-name) { flex-shrink: 0; }
 .members-ctx { margin-left: auto; padding-right: 4px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .members-ctx.full { color: var(--warn); }
-/* On hover the buttons take the place of what it shows at rest: its context use, or what it is doing (stop stays). */
-.members-menu .members-row:hover .members-ctx, .members-menu .members-row.on .members-ctx,
-.members-menu .members-row:hover .members-st, .members-menu .members-row.on .members-st { display: none; }
+/* At rest the buttons take the place of its context use on hover; working, it keeps what it is doing, its context use and stop. */
+.members-menu .members-row:not(.busy):hover .members-ctx, .members-menu .members-row:not(.busy).on .members-ctx { display: none; }
 /* With the window split, the tabs live over the first column only: when they don't fit there they
    shrink (names cut with …), and the ＋ and that column's buttons stay before the divider. */
 :root[data-look="claude"] .main > .tabs { overflow: hidden; }

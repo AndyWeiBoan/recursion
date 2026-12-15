@@ -671,36 +671,40 @@ function MembersPill({ panel, members }: { panel: string; members: Member[] }) {
             const busy = shownStatus(m) !== "idle";
             const more = (e: React.MouseEvent<HTMLElement>) => (e.stopPropagation(), setAgentMenu(agentMenu?.member === m.id ? null : { el: e.currentTarget.closest(".members-row") as HTMLElement, member: m.id }));
             return (
-              <div key={m.id} role="button" className={`members-row${agentMenu?.member === m.id ? " on" : ""}`} onClick={more}>
+              <div key={m.id} role="button" className={`members-row${busy ? " busy" : ""}${agentMenu?.member === m.id ? " on" : ""}`} onClick={more}>
                 <Avatar m={m} size={18} />
                 {/* The name takes the room, cut with … when long; what it is doing shows while it works. */}
                 <span className="members-name" title={`@${m.alias} · ${modelLabel(m)}`}>@{m.alias}</span>
                 {busy && <span className="members-st">{agentState(m)}</span>}
-                {/* How full its context is, at rest; the buttons take its place on hover. */}
-                {!busy && <MembersCtx m={m} />}
+                {/* How full its context is; at rest the buttons take its place on hover. */}
+                <MembersCtx m={m} />
                 {/* Working: stop just this one (Esc stops them all). */}
                 {busy && (
                   <button className="members-act members-stop" title={tr("agent.stopHint", { alias: m.alias })} aria-label={tr("agent.stop", { alias: m.alias })} onClick={(e) => (e.stopPropagation(), send({ t: "ws_stop_agent", panel, member: m.id }))}>
                     <Icon name="stop" size={12} />
                   </button>
                 )}
-                {/* At hand: mute, compact, settings; the rest (info, effort, permissions, remove) under ⋯. */}
-                <button className={`members-act${m.muted ? " on" : ""}`} title={m.muted ? tr("agent.unmute") : `${tr("agent.mute")}（${tr("agent.mutedHint")}）`} aria-label={m.muted ? tr("agent.unmute") : tr("agent.mute")} onClick={(e) => (e.stopPropagation(), send({ t: "ws_mute", panel, member: m.id, on: !m.muted }))}>
-                  <Icon name={m.muted ? "muted" : "unmuted"} size={14} />
-                </button>
-                <button className="members-act" disabled={!m.cli_session_id} title={tr("agent.compactHint")} aria-label={tr("agent.compact")} onClick={(e) => (e.stopPropagation(), send({ t: "ws_compact", panel, member: m.id }))}>
-                  <Icon name="zoomOut" size={14} />
-                </button>
-                <button className="members-act" title={tr("agent.settings")} aria-label={tr("agent.settings")} onClick={(e) => (e.stopPropagation(), setMenu(null), openAgentSettings({ panel, member: m.id }))}>
-                  <Icon name="settings" size={14} />
-                </button>
-                <button className="members-act" title={tr("agent.menu", { alias: m.alias })} aria-label={tr("agent.menu", { alias: m.alias })} onClick={more}>
-                  <Icon name="more" size={14} />
-                </button>
-                {/* Out of the chat in one click, the menu staying open for the next one. */}
-                <button className="members-act members-kick" title={tr("agent.remove", { alias: m.alias })} aria-label={tr("agent.remove", { alias: m.alias })} onClick={(e) => (e.stopPropagation(), setAgentMenu(null), send({ t: "ws_remove_agent", panel, member: m.id }))}>
-                  <Icon name="close" size={14} />
-                </button>
+                {/* At hand while it rests: mute, compact, settings; the rest under ⋯ (a click on the row). */}
+                {!busy && (
+                  <>
+                    <button className={`members-act${m.muted ? " on" : ""}`} title={m.muted ? tr("agent.unmute") : `${tr("agent.mute")}（${tr("agent.mutedHint")}）`} aria-label={m.muted ? tr("agent.unmute") : tr("agent.mute")} onClick={(e) => (e.stopPropagation(), send({ t: "ws_mute", panel, member: m.id, on: !m.muted }))}>
+                      <Icon name={m.muted ? "muted" : "unmuted"} size={14} />
+                    </button>
+                    <button className="members-act" disabled={!m.cli_session_id} title={tr("agent.compactHint")} aria-label={tr("agent.compact")} onClick={(e) => (e.stopPropagation(), send({ t: "ws_compact", panel, member: m.id }))}>
+                      <Icon name="zoomOut" size={14} />
+                    </button>
+                    <button className="members-act" title={tr("agent.settings")} aria-label={tr("agent.settings")} onClick={(e) => (e.stopPropagation(), setMenu(null), openAgentSettings({ panel, member: m.id }))}>
+                      <Icon name="settings" size={14} />
+                    </button>
+                    <button className="members-act" title={tr("agent.menu", { alias: m.alias })} aria-label={tr("agent.menu", { alias: m.alias })} onClick={more}>
+                      <Icon name="more" size={14} />
+                    </button>
+                    {/* Out of the chat in one click, the menu staying open for the next one. */}
+                    <button className="members-act members-kick" title={tr("agent.remove", { alias: m.alias })} aria-label={tr("agent.remove", { alias: m.alias })} onClick={(e) => (e.stopPropagation(), setAgentMenu(null), send({ t: "ws_remove_agent", panel, member: m.id }))}>
+                      <Icon name="close" size={14} />
+                    </button>
+                  </>
+                )}
               </div>
             );
           })}
