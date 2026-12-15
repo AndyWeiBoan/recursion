@@ -203,6 +203,12 @@ function SplitView({ node, ctx }: { node: Extract<Node, { type: "split" }>; ctx:
   );
 }
 
+/** The top-edge panel the window's tabs sit over: its chat's, else its first. */
+function tabsHost(root: Node, panels: Record<string, Panel>): string {
+  const all = leaves(root);
+  return all.find((id) => panels[id]?.kind === "workspace" && atTop(root, id)) ?? all[0];
+}
+
 /** Whether a panel touches its window's top edge: under a column split only the first child does. */
 function atTop(n: Node, id: string): boolean {
   if (n.type === "leaf") return n.panel === id;
@@ -284,27 +290,46 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
     </>
   );
   // A panel along the window's top edge keeps no header: its buttons go up into the tab bar's row,
-  // over its own column (the first one's into the tab bar itself, which ends where that column does).
+  // over its own column. The tabs (and a chat's sub-windows) sit over one column: the chat's, so they
+  // go with it when panels swap sides; with no chat on top, the first column's.
   const top = atTop(ctx.window.root, panel.id);
-  const first = leaves(ctx.window.root)[0] === panel.id;
+  const first = tabsHost(ctx.window.root, ctx.panels) === panel.id;
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => setSlot(document.getElementById("tab-tools")), []);
   const toTabs = first ? slot : null;
   const ref = useRef<HTMLElement>(null);
+  // Where the tabs go: over this panel's column. Measured after every render (panels swapped or
+  // resized move it without changing its size) and on resizes.
+  const placeTabs = () => {
+    const el = ref.current;
+    const main = el?.closest(".main");
+    if (!first || !el || !(main instanceof HTMLElement)) return;
+    // By layout offsets, not the on-screen box: a panel that was just swapped glides into place
+    // under a transform, and its box would still say where it came from.
+    let left = 0;
+    for (let n: HTMLElement | null = el; n && n !== main; n = n.offsetParent as HTMLElement | null) left += n.offsetLeft;
+    main.dataset.tabsHost = panel.id;
+    main.style.setProperty("--tabs-cut", `${Math.max(0, main.clientWidth - left - el.offsetWidth)}px`);
+    main.style.setProperty("--tabs-start", `${Math.max(0, left)}px`);
+  };
+  useLayoutEffect(placeTabs);
   useLayoutEffect(() => {
     const el = ref.current;
     const main = el?.closest(".main");
     if (!first || !el || !(main instanceof HTMLElement)) return;
-    const cut = () => main.style.setProperty("--tabs-cut", `${Math.max(0, main.getBoundingClientRect().right - el.getBoundingClientRect().right)}px`);
-    const ro = new ResizeObserver(cut);
+    const ro = new ResizeObserver(placeTabs);
     ro.observe(el);
     ro.observe(main);
-    cut();
     return () => {
       ro.disconnect();
+      // Only the panel that set them clears them: when the tabs move to another panel (panels swapped),
+      // that one may already have set its own.
+      if (main.dataset.tabsHost !== panel.id) return;
+      delete main.dataset.tabsHost;
       main.style.removeProperty("--tabs-cut");
+      main.style.removeProperty("--tabs-start");
     };
-  }, [first]);
+  }, [first, panel.id]);
   return (
     <section ref={ref} className={`panel${focused ? " focused" : ""}${top ? " tools-up" : ""}${can ? " movable" : ""}${lifted ? " lifted" : ""}`} data-panel={panel.id} data-bare={(top && ["workspace", "terminal", "welcome", "dashboard", "knowledge", "automation"].includes(panel.kind)) || (top && !!settingsOf) || undefined} onMouseDown={focus}>
       <header
@@ -314,8 +339,8 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
           startPanelDrag(e, panel.id, solo, can)
         }
       >
-        {/* The chat's sub-windows, in its window's first panel's header. */}
-        {session && state && leaves(ctx.window.root)[0] === panel.id && <SubTabs session={session} state={state} terms={ctx.terms} />}
+        {/* The chat's sub-windows, in the header of the panel the tabs sit over. */}
+        {session && state && first && <SubTabs session={session} state={state} terms={ctx.terms} />}
         {/* The tab names a window's only panel already; split, each says which it is. */}
         {!solo && (
           <span className={`kind tab-part ic-${me.cls}`} onDoubleClick={() => setRenaming(true)} title={t("common.doubleClickRename")}>
@@ -337,10 +362,15 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
           </button>
         )}
         {/* ＋ and 素材, then the splits and ×: in the tab bar while the panel is the focused one. */}
-        {toTabs ? createPortal(<span className="tab-tools">{acts}</span>, toTabs) : top ? null : acts}
+        {toTabs ? createPortal(<span className={`tab-tools${can ? " movable" : ""}`} onPointerDown={(e) => startPanelDrag(e, panel.id, solo, can)}>{acts}</span>, toTabs) : top ? null : acts}
         {menu && <PanelContextMenu p={panel} at={menu} onRename={() => setRenaming(true)} onClose={() => setMenu(null)} />}
       </header>
-      {top && !first && <span className="tab-tools up">{acts}</span>}
+      {/* Its strip of the tab row: the buttons at its right, and the rest a handle to drag the panel elsewhere. */}
+      {top && !first && (
+        <div className={`tab-tools up${can ? " movable" : ""}`} onPointerDown={(e) => startPanelDrag(e, panel.id, solo, can)}>
+          {acts}
+        </div>
+      )}
       <div className="panel-body">
         {dropOver === panel.id && <div className="drop-over">{t(panel.kind === "terminal" ? "drop.paste" : "drop.attach")}</div>}
         {panel.kind === "terminal" && <TerminalBody id={panel.id} focused={focused} />}

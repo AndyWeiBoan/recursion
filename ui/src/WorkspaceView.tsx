@@ -689,8 +689,12 @@ function MembersPill({ panel, members }: { panel: string; members: Member[] }) {
                 </RingFace>
                 <span className="members-who" title={`@${m.alias} · ${modelLabel(m)}`}>
                   <b>@{m.alias}</b>
-                  <small>{[busy ? agentState(m) : ctxText(m), m.muted ? tr("agent.mutedTag") : ""].filter(Boolean).join(" · ")}</small>
+                  <small>{busy ? agentState(m) : ctxText(m)}</small>
                 </span>
+                {/* Compact its conversation (shown on hover; not while it works or before it has one). */}
+                <button className="members-btn members-compact" disabled={busy || !m.cli_session_id} title={tr("agent.compactHint")} aria-label={tr("agent.compact")} onClick={(e) => (e.stopPropagation(), send({ t: "ws_compact", panel, member: m.id }))}>
+                  <Icon name="zoomOut" size={15} />
+                </button>
                 {/* Working: stop just this one (Esc stops them all); resting: mute it. */}
                 {busy ? (
                   <button className="members-btn members-stop" title={tr("agent.stopHint", { alias: m.alias })} aria-label={tr("agent.stop", { alias: m.alias })} onClick={(e) => (e.stopPropagation(), send({ t: "ws_stop_agent", panel, member: m.id }))}>

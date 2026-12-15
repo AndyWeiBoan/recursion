@@ -925,3 +925,15 @@ button.welcome-to { color: inherit; font: inherit; }
 /* All of an open project's room sits inside what folds (padding, not margins or rules that flip at once),
    so folding is one smooth slide with no jump at the start or end. */
 :root[data-look="claude"] .sessions .tree { margin: 0; padding: 5px 0 16px; }
+/* A top panel's strip of the tab row spans its column: grab its empty part to drag the panel (to swap sides). */
+.tab-tools.up { left: 0; justify-content: flex-end; }
+.tab-tools.movable { cursor: grab; }
+.tab-tools.movable button { cursor: default; }
+:root[data-look="claude"] #tab-tools > .tab-tools.movable { padding-left: 14px; }
+/* Compact sits before the speaker, in a fixed slot that shows on the row's hover. */
+.members-menu .members-compact { opacity: 0; }
+.members-menu .members-row:hover .members-compact:not(:disabled) { opacity: 1; }
+.members-menu .members-compact:disabled { pointer-events: none; }
+/* The tabs start over their column too (when it isn't the first), clear of the corner when the sidebar is folded. */
+:root[data-look="claude"] .main > .tabs { padding-left: max(10px, calc(10px + var(--tabs-start, 0px))); }
+:root[data-look="claude"] .side-gone .main > .tabs { padding-left: max(calc(var(--corner-w) + 4px), calc(10px + var(--tabs-start, 0px))); }

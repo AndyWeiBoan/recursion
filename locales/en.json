@@ -2396,7 +2396,6 @@
   "wt.s.lock": "Locked",
   "wt.s.gone": "Folder missing",
   "agent.mute": "Mute",
-  "agent.mutedTag": "Muted",
   "agent.unmute": "Unmute",
   "agent.mutedHint": "Muted: it doesn't speak in the chat, not even named with @; it still does its workflow tasks, and reads what it missed once unmuted.",
   "chat.muteAll": "Mute all",
