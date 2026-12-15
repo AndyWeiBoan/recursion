@@ -199,6 +199,15 @@ function renderUncached(text: string, mentions: Record<string, string>, breaks: 
   html = html.replace(/(?<!<pre>)<code>([\w@.\/-]+\.[A-Za-z0-9]{1,10}):(\d+)(?:[-–](\d+))?<\/code>/g, (_, path: string, a: string, b?: string) =>
     `<code class="loc-tag" data-path="${path}" data-line="${a}" title="${tr("loc.hint")}">${path}:${a}${b ? `–${b}` : ""}</code>`,
   );
+  // Table cells by length, so the columns share the room sensibly: a short one (`2 筆（12:23）`, `🔴 bug`) stays
+  // on one line; a name in code (`Higgs.Report.Workbench.Website`) wraps only after its dots; a long one keeps
+  // room for a few words, not a character a line.
+  html = html.replace(/<td([^>]*)>([\s\S]*?)<\/td>/g, (all, attrs: string, inner: string) => {
+    const plain = inner.replace(/<[^>]+>/g, "").replace(/&[a-z#0-9]+;/gi, "x");
+    if (plain.length <= 14) return `<td${attrs} class="short">${inner}</td>`;
+    if (/^\s*<code>[^<]*<\/code>\s*$/.test(inner) && plain.length <= 48) return `<td${attrs} class="ident">${inner.replace(/([./:_-])(?=[^<\s])/g, "$1<wbr>")}</td>`;
+    return plain.length > 60 ? `<td${attrs} class="long">${inner}</td>` : all;
+  });
   // Every code block gets a copy button (handled by the click listener below).
   html = html.replace(/<pre>/g, `<div class="code-wrap"><button class="code-copy" type="button" title="${tr("code.copy")}">${tr("code.copy")}</button><pre>`).replace(/<\/pre>/g, "</pre></div>");
   if (Object.keys(mentions).length) {

@@ -412,9 +412,14 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 600; }
 .md table { border-collapse: collapse; margin: 6px 0 10px; font-size: 12.5px; display: block; overflow-x: auto; max-width: 100%; }
-/* A short column (步驟) next to long ones was squeezed to a character a line: every column keeps room for a few words, and a table too wide scrolls. */
-.md th, .md td { border: 1px solid var(--line); padding: 4px 9px; text-align: left; min-width: 6em; }
-.md th { color: var(--dim); font-weight: 500; }
+/* A short column (步驟) next to long ones was squeezed to a character a line: its heading stays on one line, so
+   the column is at least as wide as it. No fixed width for every column: short ones (#, 量) took 6em each and
+   left the long ones a few characters a line. Cells read from the top, as a row of text does. */
+.md th, .md td { border: 1px solid var(--line); padding: 4px 9px; text-align: left; vertical-align: top; }
+.md th { color: var(--dim); font-weight: 500; white-space: nowrap; }
+.md td.short { white-space: nowrap; overflow-wrap: normal; }
+.md td.ident, .md td.ident code { overflow-wrap: normal; }
+.md td.long { min-width: 10em; }
 .md a { color: var(--bl); }
 .md del, .md s { text-decoration: line-through; opacity: .75; }
 .md blockquote { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--line); color: var(--dim); }
