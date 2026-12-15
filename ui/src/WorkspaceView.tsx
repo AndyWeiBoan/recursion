@@ -326,7 +326,8 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
   const members = ws?.members ?? [];
   // The Claude look keeps a new chat's card up until the first word is said, so several agents can be picked.
   const claudeLook = useTheme().shown.look === "claude";
-  const fresh = !(ws?.messages ?? []).some((m) => m.kind !== "system");
+  // A chat whose messages were all archived is not new: it shows where they went.
+  const fresh = !(ws?.messages ?? []).some((m) => m.kind !== "system") && !(ws?.recaps ?? []).length;
   // Agents that left stay findable by id, so their old messages, votes and threads keep their names.
   const byId = useMemo(() => {
     const gone = Object.entries(ws?.former ?? {}).map(([id, f]): [string, Member] => [id, { id, kind: f.kind, alias: f.alias, cost_usd: 0, status: "idle", usage: {} }]);
@@ -1636,18 +1637,16 @@ const Transcript = memo(function Transcript({
   waiting?: Round["waiting"];
   recaps: RecapRef[];
 }) {
-  // Where the last stretch put away was: a line before the first message after it (or at the end).
-  // The earlier ones are only counted there; Materials' recaps list has them all.
-  const lastRecap = useMemo(() => recaps.reduce<RecapRef | null>((a, r) => (a && a.to > r.to ? a : r), null), [recaps]);
+  // Every stretch archived: a line before the first message after it (or at the end), in order.
   const putAway = useMemo(() => {
     const at = new Map<number, RecapRef[]>();
-    for (const r of lastRecap ? [lastRecap] : []) {
+    for (const r of [...recaps].sort((a, b) => a.to - b.to)) {
       const i = messages.findIndex((m) => m.seq > r.to);
       const k = i < 0 ? messages.length : i;
       at.set(k, [...(at.get(k) ?? []), r]);
     }
     return at;
-  }, [lastRecap, messages]);
+  }, [recaps, messages]);
   const notes = (i: number) =>
     (putAway.get(i) ?? []).map((r) => (
       <div key={`recap-${r.id}`} className="m-sys recap-note">
@@ -1661,12 +1660,6 @@ const Transcript = memo(function Transcript({
             {" · "}
             <button onClick={() => openRecap(panel, r.id)}>{tr("recap.noteOpen")}</button>
           </>
-        )}
-        {recaps.length > 1 && (
-          <span className="recap-earlier">
-            {tr("recap.noteEarlier", { n: recaps.length - 1 })}{" · "}
-            <button onClick={() => openThreads(panel, { filter: "recap", view: { kind: "list" }, msg: null, query: "" })}>{tr("recap.noteAll")}</button>
-          </span>
         )}
       </div>
     ));
