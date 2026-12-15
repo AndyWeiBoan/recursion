@@ -568,6 +568,9 @@ button.welcome-to { color: inherit; font: inherit; }
 .sw-card .sw-text:focus { border: 0; }
 .sw-card .sw-input { width: 200px; }
 .sw-card .dlg-ext { padding: 12px 14px; min-height: 0; }
+/* Adding an agent, as a page of the settings window: the form in the card, no frame of its own. */
+.sw-add { margin-top: 12px; }
+.sw-add .add-card.embedded { width: auto; max-width: none; margin: 0; padding: 16px; border: 0; border-radius: 0; box-shadow: none; background: none; }
 .sw-card .dlg-ext .picks-list { border-color: var(--line-mid); }
 .sw-win { width: 100%; flex: 1; align-self: stretch; }
 .panel-body:has(> .sw-win) { display: flex; }

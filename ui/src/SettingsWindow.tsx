@@ -2,8 +2,8 @@
 // agents, its project and the extensions, one page each, picked at the left. Plain rows of a
 // name and its value with a hairline between them; a change is saved as it is made (no Save).
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { requestAddAgent, send, useModels, useSnapshot, useWorkspace } from "./client";
-import { Avatar, modelLabel } from "./WorkspaceView";
+import { send, useModels, useSnapshot, useWorkspace } from "./client";
+import { AddAgent, Avatar, modelLabel } from "./WorkspaceView";
 import { copyPath, fromHome } from "./clipboard";
 import { effortsFor, Picker } from "./AgentSettings";
 import { GuidePicker, LibraryPicker, McpPicker, fromLayer, useProjectOf } from "./ScopeSettings";
@@ -13,8 +13,8 @@ import { t } from "./i18n";
 import { Icon, type IconName } from "./icons";
 import { chatsOf, PERM_MODES, type ChatSettings, type Member, type PermMode } from "./types";
 
-/** What the window shows: the chat, one of its agents (by id), its project, or the extensions. */
-export type SettingsPage = "chat" | "agents" | "project" | "ext" | { member: string };
+/** What the window shows: the chat, its agents, one of them (by id), adding one, its project, or the extensions. */
+export type SettingsPage = "chat" | "agents" | "add" | "project" | "ext" | { member: string };
 
 // The page to open on, set by whoever opens the window (the agent's ⚙, the project's menu…).
 const pages = new Map<string, SettingsPage>();
@@ -90,7 +90,7 @@ export function SettingsWindow({ chat }: { chat: string }) {
           {t("sw.chat")}
         </button>
         {/* The agents: one tab, a list of them, each opening its own page (one level down). */}
-        <button className={page === "agents" || typeof page === "object" ? "on" : ""} onClick={() => setPage(chat, "agents")}>
+        <button className={page === "agents" || page === "add" || typeof page === "object" ? "on" : ""} onClick={() => setPage(chat, "agents")}>
           {t("agents.title")}
         </button>
         <button className={on("project") ? "on" : ""} onClick={() => setPage(chat, "project")}>
@@ -107,6 +107,8 @@ export function SettingsWindow({ chat }: { chat: string }) {
           project.session ? <ProjectPage key={project.session.id} id={project.session.id} /> : null
         ) : page === "ext" ? (
           <ExtPage chat={chat} />
+        ) : page === "add" ? (
+          <AddAgentPage chat={chat} />
         ) : page === "agents" || !member ? (
           <AgentsPage chat={chat} members={members} />
         ) : member ? (
@@ -175,11 +177,28 @@ function AgentsPage({ chat, members }: { chat: string; members: Member[] }) {
           <Icon name="expand" size={14} />
         </button>
       ))}
-      <button type="button" className="sw-row sw-go" onClick={() => requestAddAgent(chat)}>
+      <button type="button" className="sw-row sw-go" onClick={() => setPage(chat, "add")}>
         <Icon name="add" size={17} />
         <span className="sw-k dim">{t("agent.addShort")}</span>
       </button>
     </div>
+  );
+}
+
+/** One more agent: the kind, its name, account, model and permissions; back to the list once in. */
+function AddAgentPage({ chat }: { chat: string }) {
+  return (
+    <>
+      <div className="sw-card">
+        <button type="button" className="sw-row sw-go sw-back" onClick={() => setPage(chat, "agents")}>
+          <Icon name="prev" size={14} />
+          <span className="sw-k dim">{t("agents.title")}</span>
+        </button>
+      </div>
+      <div className="sw-card sw-add">
+        <AddAgent panel={chat} embedded onDone={() => setPage(chat, "agents")} />
+      </div>
+    </>
   );
 }
 

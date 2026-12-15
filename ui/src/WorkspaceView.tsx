@@ -30,7 +30,7 @@ import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openRun, openThreads, useThreadsUI } from "./threadsUI";
 import { onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
-import { accountName, isMac, onChatRequest, requestAddAgent, requestChatSettings, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
+import { accountName, isMac, onChatRequest, requestChatSettings, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
 import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
 import { dropEditorSel, selWhere, toCodeSel, useEditorSel } from "./editorSel";
 import { ChangesCard, openDiff } from "./DiffView";
@@ -546,7 +546,6 @@ function MembersCtx({ m }: { m: Member }) {
 function ChatBar({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
   const accounts = useAccounts();
-  const [adding, setAdding] = useState(false);
   const [setting, setSetting] = useState<false | "settings" | "extensions">(false);
   // One agent's card (its chip), or all of them, under what opened it.
   const [pop, setPop] = useState<{ member: string | null; el: HTMLElement } | null>(null);
@@ -559,7 +558,8 @@ function ChatBar({ panel }: { panel: string }) {
   const emptyNow = useRef(empty);
   emptyNow.current = empty;
   // Its settings and extensions open in its settings window (a sub-window), not a dialog.
-  useEffect(() => onChatRequest(panel, (what) => (what === "addAgent" ? !emptyNow.current && setAdding(true) : openSettingsWindow(panel, what === "extensions" ? "ext" : "chat"))), [panel]);
+  // Adding one: the settings window's page for it (where its "+ Agent" goes), not a dialog.
+  useEffect(() => onChatRequest(panel, (what) => (what === "addAgent" ? !emptyNow.current && openSettingsWindow(panel, "add") : openSettingsWindow(panel, what === "extensions" ? "ext" : "chat"))), [panel]);
   const settings = setting && (
     <Modal title={tr("scope.chat")} onClose={() => setSetting(false)}>
       <ChatSettingsForm panel={panel} start={setting || "settings"} onDone={() => setSetting(false)} />
@@ -567,13 +567,10 @@ function ChatBar({ panel }: { panel: string }) {
   );
   // The Claude look adds an agent from a short menu (the kind; the rest as last time), the full form a step further.
   const [quick, setQuick] = useState<HTMLElement | null>(null);
-  const addAgent = (e: React.MouseEvent<HTMLElement>) => (document.documentElement.dataset.look === "claude" ? setQuick(quick ? null : e.currentTarget) : setAdding((v) => !v));
-  const quickMenu = quick && <QuickAdd panel={panel} members={members} anchor={quick} onClose={() => setQuick(null)} onMore={() => (setQuick(null), setAdding(true))} />;
-  const addForm = adding && (
-    <Modal title={tr("agent.new")} onClose={() => setAdding(false)}>
-      <AddAgent panel={panel} onDone={() => setAdding(false)} />
-    </Modal>
-  );
+  const addAgent = (e: React.MouseEvent<HTMLElement>) => (document.documentElement.dataset.look === "claude" ? setQuick(quick ? null : e.currentTarget) : openSettingsWindow(panel, "add"));
+  // The full form is a page of the chat's settings window, not a dialog of its own.
+  const quickMenu = quick && <QuickAdd panel={panel} members={members} anchor={quick} onClose={() => setQuick(null)} onMore={() => (setQuick(null), openSettingsWindow(panel, "add"))} />;
+  const addForm = null;
   if (empty)
     return (
       <div className="chat-bar empty">
@@ -655,6 +652,7 @@ function MembersPill({ panel, members }: { panel: string; members: Member[] }) {
   const shown = members.filter((m) => !m.temp_run);
   const pill = useRef<HTMLButtonElement>(null);
   const opened = agentMenu && shown.find((m) => m.id === agentMenu.member);
+
   return (
     <>
       <button ref={pill} className={`cmp-members${menu ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={(e) => setMenu(menu ? null : e.currentTarget)} title={tr("agents.title")}>
@@ -720,7 +718,7 @@ function MembersPill({ panel, members }: { panel: string; members: Member[] }) {
           <AgentMenuItems panel={panel} m={opened} close={() => setAgentMenu(null)} />
         </FloatMenu>
       )}
-      {adding && <QuickAdd panel={panel} members={members} anchor={adding} stay onClose={() => setAdding(null)} onMore={() => (setAdding(null), requestAddAgent(panel))} />}
+      {adding && <QuickAdd panel={panel} members={members} anchor={adding} stay onClose={() => setAdding(null)} onMore={() => (setAdding(null), openSettingsWindow(panel, "add"))} />}
     </>
   );
 }
@@ -731,7 +729,6 @@ function MembersPill({ panel, members }: { panel: string; members: Member[] }) {
 function NewChatCard({ panel }: { panel: string }) {
   const { state } = useSnapshot();
   const [pick, setPick] = useState<HTMLElement | null>(null);
-  const [form, setForm] = useState(false);
   const ws = useWorkspace(panel);
   const members = (ws?.members ?? []).filter((m) => !m.temp_run);
   const title = state?.panels[panel]?.title ?? "";
@@ -767,12 +764,7 @@ function NewChatCard({ panel }: { panel: string }) {
           {members.length ? <Icon name="add" size={14} /> : <>{tr("chat.pickAgent")} <Icon name="dropdown" size={13} /></>}
         </button>
       </div>
-      {pick && <QuickAdd panel={panel} members={members} anchor={pick} stay onClose={() => setPick(null)} onMore={() => (setPick(null), setForm(true))} />}
-      {form && (
-        <Modal title={tr("agent.new")} onClose={() => setForm(false)}>
-          <AddAgent panel={panel} onDone={() => setForm(false)} />
-        </Modal>
-      )}
+      {pick && <QuickAdd panel={panel} members={members} anchor={pick} stay onClose={() => setPick(null)} onMore={() => (setPick(null), openSettingsWindow(panel, "add"))} />}
     </div>
   );
 }
@@ -834,7 +826,7 @@ function rememberAgent(kind: AgentKind, model: string, mode: PermMode) {
   } catch {}
 }
 
-function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone?: () => void }) {
+export function AddAgent({ panel, big, embedded, onDone }: { panel: string; big?: boolean; /** In the settings window: under its tabs, no title of its own. */ embedded?: boolean; onDone?: () => void }) {
   // Any chat of this session can be the target; the one it was opened from is the default.
   const { state } = useSnapshot();
   const [defaults] = useState(lastAgent);
@@ -886,7 +878,7 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
   const id = `${panel}${big ? "-big" : "-pop"}`;
   return (
     <form
-      className={`add-card${big ? " big" : ""}`}
+      className={`add-card${big ? " big" : ""}${embedded ? " embedded" : ""}`}
       onSubmit={(e) => {
         e.preventDefault();
         if (!pickedAccount) return;
@@ -903,7 +895,7 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
         onDone?.();
       }}
     >
-      <div className="add-head">
+      {!embedded && <div className="add-head">
         {/* The new chat's own page: its name first, to type over, then who to bring in. */}
         {big && (
           <input
@@ -923,7 +915,7 @@ function AddAgent({ panel, big, onDone }: { panel: string; big?: boolean; onDone
         )}
         <h3>{big ? tr("chat.noMembers") : tr("agent.new")}</h3>
         {big && <p>{tr("chat.noMembersHint")}</p>}
-      </div>
+      </div>}
       {chats.length > 1 && !big && (
         <div className="field">
           <label htmlFor={`chat-${id}`}>{tr("agent.whichChat")}</label>
