@@ -2689,5 +2689,13 @@
   "sw.name": "Name",
   "subtabs.forward": "Forward",
   "oui.pick": "Pick",
-  "oui.picked": "Picked"
+  "oui.picked": "Picked",
+  "oui.send": "Send",
+  "oui.sent": "Sent",
+  "ask.pick": "Let me pick",
+  "ask.pickHint": "Answer with options in the chat to pick from",
+  "ask.show": "Show me",
+  "ask.showHint": "Show in the chat how it will look",
+  "oui.multi": "pick any",
+  "oui.other": "Other: write your own"
 }

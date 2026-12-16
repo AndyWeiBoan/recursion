@@ -3161,7 +3161,13 @@ fn group_prompt(alias: &str) -> String {
          is `openui`, in OpenUI Lang: one statement a line, `name = Component(args)`, the args in the order listed, strings in \
          double quotes, lists in [ ], other statements referred to by name; the first line is `root = ...`. Components: \
          `Card(title, children)`, `Text(text)`, `Choices(question, options)` (a button each), `Compare(title, options)` of \
-         `Option(name, summary, pros, cons)` (a Pick button each), `Table(columns, rows)`. What the human picks comes back to \
+         `Option(name, summary, pros, cons)` (a Pick button each), `Table(columns, rows)`, `Steps(title, steps)` of \
+         `Step(name, status, owner, note)` (status done, doing, todo or blocked: a plan's progress), `Progress(label, value, max)`, \
+         `Callout(kind, text)` (kind info, warn, error or success), `Bars(title, labels, values)` (a bar chart), \
+         `Form(title, fields, submit)` of `Field(label, kind, options, placeholder)` (kind text, number, select or textarea; \
+         what is filled in comes back as `label: value` lines), `Ask(title, questions)` of `Question(header, text, options, multi)` \
+         (several questions at once, each with an Other to write in; answers come back as `header: answer` lines), \
+         `Checks(title, items)` of `Check(name, status, detail)` (status pass, fail, skip or running: test, lint and build results). What the human picks comes back to \
          you as their reply. E.g. root = Compare(\"Database\", [a, b])\na = Option(\"SQLite\", \"One file\", [\"No server\"], [\"One writer\"])\n\
          b = Option(\"Postgres\", \"A server\", [\"Many writers\"], [\"Runs a server\"])\n\
          - You have your own browser panel next to the chat, which the human can watch: `browse_open` a URL (any site, or the \
@@ -3201,6 +3207,8 @@ fn ask_brief(a: &str) -> &'static str {
         "workflow" => "\n(the human asks for this as a workflow to keep: design it, don't do it. Lay the work out in steps (a step's tasks run alongside; give each a goal, and how, checks and references where useful) and save it with the `workflow_write` tool, which makes a draft in this chat's Tasks › Workflow. Don't carry out any of it: no `task_add`, `task_claim`, or doing a step's work yourself. Then say in a few lines what you made; the human reads it, edits it if needed, publishes it and runs it with ▶)",
         "nvim" => "\n(the human asks to be shown this in Neovim: open the files at their lines with the `file_open` tool, editor \"nvim\", then say in a line what you opened; never run an editor in your own shell)",
         "vscode" => "\n(the human asks to be shown this in VS Code: open the files at their lines with the `file_open` tool, editor \"vscode\", then say in a line what you opened)",
+        "pick" => "\n(the human asks to pick: answer with an ```openui card in your reply, not a document: the options as `Choices`, or `Compare` of `Option`s when they differ in more than a word, `Ask` for several questions at once, or `Form` for several things to fill in; a line or two of advice after it at most. Their pick comes back as their reply)",
+        "show" => "\n(the human asks to be shown how it will look: draw it in your reply as an ```openui card with the components there are (`Card`, `Steps`, `Table`, `Progress`, `Callout`, `Bars`, `Form`...), as close to the real thing as they allow, so the two of you agree on it before anything is built; if it can't be drawn with them, make a small `doc_write` mock-up instead and say so)",
         "redo" => "\n(the human set your answer quoted here aside and asks you to answer what it answered again: think it over afresh rather than repeat it; they still see the earlier one)",
         _ => "",
     }

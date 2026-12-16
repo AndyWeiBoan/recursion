@@ -1029,3 +1029,53 @@ button.welcome-to { color: inherit; font: inherit; }
 .oui-table th, .oui-table td { padding: 6px 10px; border-bottom: 1px solid var(--line-mid); text-align: left; }
 .oui-table th { color: var(--dim); font-weight: 500; }
 .oui-raw { white-space: pre-wrap; color: var(--dim); }
+/* More OpenUI components (issue #65): steps (a timeline), progress, callouts, bars, a form, asks, checks. Black and white. */
+.oui-head { display: flex; align-items: center; gap: 10px; }
+.oui-head .oui-title { flex: 1; }
+.oui-pill { font-size: 12px; color: var(--dim); border: 1px solid var(--line-mid); border-radius: 99px; padding: 1px 9px; }
+.oui-dim { color: var(--dim); }
+.oui-steps { position: relative; display: grid; gap: 12px; padding-left: 22px; }
+.oui-steps::before { content: ""; position: absolute; left: 6px; top: 7px; bottom: 7px; width: 1px; background: var(--line-mid); }
+.oui-step { position: relative; }
+.oui-step::before { content: ""; position: absolute; left: -20px; top: 5px; width: 11px; height: 11px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--dim); background: var(--bg); }
+.oui-step.done::before { background: var(--fg); border-color: var(--fg); }
+.oui-step.doing::before { border-color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 16%, transparent); }
+.oui-step.blocked::before { border-color: var(--warn); }
+.oui-step-row { display: flex; gap: 8px; align-items: baseline; }
+.oui-step-name { flex: 1; }
+.oui-step.todo .oui-step-name { color: var(--dim); }
+.oui-owner { font-size: 12px; color: var(--dim); }
+.oui-step small { display: block; color: var(--dim); font-size: 12px; margin-top: 1px; }
+.oui-progress-l { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; }
+.oui-bar, .oui-bars-track { display: block; height: 4px; border-radius: 4px; background: var(--line-mid); overflow: hidden; }
+.oui-bar > i, .oui-bars-track > i { display: block; height: 100%; background: var(--fg); border-radius: 4px; }
+.oui-callout { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line-mid); border-radius: 10px; font-size: 13px; }
+.oui-callout-mark { flex: none; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; border: 1px solid currentColor; color: var(--dim); }
+.oui-callout.warn .oui-callout-mark { color: var(--warn); }
+.oui-callout.error .oui-callout-mark { color: var(--err); }
+.oui-callout.success .oui-callout-mark { color: var(--fg); }
+.oui-bars { display: grid; gap: 7px; }
+.oui-bars-row { display: grid; grid-template-columns: minmax(60px, max-content) 1fr auto; gap: 10px; align-items: center; font-size: 13px; }
+.oui-bars-track { height: 8px; }
+.oui-form { gap: 10px; }
+.oui-field { display: grid; gap: 4px; font-size: 13px; }
+.oui-field > span { color: var(--dim); }
+.oui-field input, .oui-field select, .oui-field textarea { padding: 7px 10px; border: 1px solid var(--line-mid); border-radius: 8px; background: none; color: var(--fg); font: inherit; font-size: 13.5px; outline: none; }
+.oui-field input:focus, .oui-field select:focus, .oui-field textarea:focus { border-color: color-mix(in srgb, var(--fg) 40%, transparent); }
+.oui-field select option { background: var(--bg); }
+.oui-pill.fail { color: var(--err); border-color: color-mix(in srgb, var(--err) 50%, transparent); }
+.oui-checks { display: grid; }
+.oui-check { display: grid; grid-template-columns: 18px 1fr; column-gap: 8px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line-mid); font-size: 13px; }
+.oui-check:first-child { border-top: 0; }
+.oui-check small { grid-column: 2; color: var(--dim); font-size: 12px; white-space: pre-wrap; }
+.oui-check-mark { text-align: center; color: var(--dim); }
+.oui-check.pass .oui-check-mark { color: var(--fg); }
+.oui-check.fail .oui-check-mark, .oui-check.fail .oui-check-name { color: var(--err); }
+.oui-check.skip .oui-check-name { color: var(--dim); }
+.oui-check.running .oui-check-mark::before { content: ""; display: inline-block; width: 9px; height: 9px; border: 1.5px solid var(--dim); border-top-color: transparent; border-radius: 50%; animation: oui-spin .8s linear infinite; }
+@keyframes oui-spin { to { transform: rotate(360deg); } }
+.oui-ask { gap: 14px; }
+.oui-q-block { display: grid; gap: 8px; }
+.oui-q-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.oui-other { padding: 6px 10px; border: 1px solid var(--line-mid); border-radius: 8px; background: none; color: var(--fg); font: inherit; font-size: 13px; outline: none; }
+.oui-other:focus { border-color: color-mix(in srgb, var(--fg) 40%, transparent); }

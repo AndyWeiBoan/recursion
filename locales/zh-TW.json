@@ -2671,5 +2671,13 @@
   "sw.name": "名稱",
   "subtabs.forward": "下一頁",
   "oui.pick": "選這個",
-  "oui.picked": "已選"
+  "oui.picked": "已選",
+  "oui.send": "送出",
+  "oui.sent": "已送出",
+  "ask.pick": "讓我選",
+  "ask.pickHint": "在聊天裡列出選項讓你直接點選",
+  "ask.show": "畫給我看",
+  "ask.showHint": "在聊天裡畫出它會長怎樣",
+  "oui.multi": "可複選",
+  "oui.other": "其他：自己寫"
 }

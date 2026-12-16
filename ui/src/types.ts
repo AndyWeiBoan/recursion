@@ -448,7 +448,7 @@ export interface ReplyRef {
 }
 
 /** What the human asked the agents to make of a message (the composer's menu). */
-export type Ask = "doc" | "todo" | "workflow" | "nvim" | "vscode" | "redo";
+export type Ask = "doc" | "todo" | "workflow" | "nvim" | "vscode" | "redo" | "pick" | "show";
 
 /** A file an agent changed in a turn (changes.rs): lines added and removed. */
 export type ChangedFile = { path: string; add: number; del: number; new?: boolean; gone?: boolean };
