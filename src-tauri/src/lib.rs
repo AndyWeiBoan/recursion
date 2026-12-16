@@ -318,6 +318,21 @@ struct PendingUpdate(std::sync::Mutex<Option<tauri_plugin_updater::Update>>);
 #[tauri::command]
 async fn update_check(app: tauri::AppHandle, pending: tauri::State<'_, PendingUpdate>) -> Result<Option<String>, String> {
     use tauri_plugin_updater::UpdaterExt;
+    // Built from source (target/release/recursion-app): the bundler leaves that binary marked as an
+    // AppImage, so the updater would write the downloaded AppImage over it (it did, and left it
+    // unable to start). Only a real AppImage (its runtime sets APPIMAGE), a deb or an rpm updates itself.
+    #[cfg(target_os = "linux")]
+    {
+        use tauri::utils::{config::BundleType, platform::bundle_type};
+        let packaged = match bundle_type() {
+            Some(BundleType::Deb | BundleType::Rpm) => true,
+            Some(BundleType::AppImage) => std::env::var_os("APPIMAGE").is_some(),
+            _ => false,
+        };
+        if !packaged {
+            return Err("This copy was built from source and doesn't update itself: pull and build again, or install the AppImage, deb or rpm from the releases page".into());
+        }
+    }
     // A request that never answers (a connection the Mac's sleep left half open) would leave
     // Settings on 「檢查中…」 for good: give up after 30 s, then it can be asked again.
     let mut found = app.updater_builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
@@ -357,6 +372,12 @@ async fn update_install(app: tauri::AppHandle, pending: tauri::State<'_, Pending
         )
         .await
         .map_err(|e| e.to_string())?;
+    // The AppImage written in place of the old one must still be runnable, or the restart opens nothing.
+    #[cfg(target_os = "linux")]
+    if let Some(path) = std::env::var_os("APPIMAGE") {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+    }
     app.restart();
 }
 
