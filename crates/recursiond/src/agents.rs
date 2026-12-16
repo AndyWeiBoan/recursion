@@ -2003,6 +2003,9 @@ impl Hub {
         let acp = self.procs.lock().unwrap().get(&(panel.to_string(), member.clone())).and_then(|p| p.acp.clone());
         match (rpc, acp) {
             (_, Some(acp)) => acp.interrupt(self, panel, &member).await,
+            // Between turns there is no turn to interrupt: the commands it left running in the
+            // background stop only with its process.
+            (Some(rpc), None) if rpc.turn_id.lock().unwrap().is_none() => return self.kill(panel, &member).await,
             (Some(rpc), None) => rpc.interrupt(self, panel, &member).await,
             (None, None) => {
                 let _ = self.write(panel, &member, json!({ "type": "control_request", "request_id": mid(), "request": { "subtype": "interrupt" } })).await;
@@ -2020,6 +2023,11 @@ impl Hub {
             // delivered once it stopped) is left alone.
             let same = hub.rt(&panel, |r| r.turns_started.get(&member).copied().unwrap_or(0) == turn);
             let busy = hub.with_ws(&panel, |ws| ws.members.iter().any(|m| m.id == member && m.status != MemberStatus::Idle));
+            // Background work that didn't stop when asked (Codex's from an earlier turn) goes with its process.
+            let bg = hub.with_ws(&panel, |ws| ws.members.iter().any(|m| m.id == member && !m.bg_tasks.is_empty()));
+            if bg && !busy && same {
+                hub.kill(&panel, &member).await;
+            }
             if busy && same {
                 hub.kill(&panel, &member).await;
                 hub.update_member(&panel, &member, |m| m.status = MemberStatus::Idle);
