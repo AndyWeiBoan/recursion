@@ -41,6 +41,7 @@ import { addToChat, RefChip, takeRefs } from "./refs";
 import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating } from "./types";
 import { TurnActions } from "./TurnActions";
 import { markSeen } from "./seen";
+import { atBottom, Follow } from "./follow";
 
 // Code blocks get colours: the fence's language when it names one, otherwise a confident guess.
 // Its own instance: the shared `marked` would stack the extension on every hot reload.
@@ -1675,48 +1676,35 @@ const Transcript = memo(function Transcript({
   // Following the newest message while the view is at the bottom. Scrolled up, it stays put
   // (several agents writing at once would otherwise keep dragging it down) and a button jumps
   // back, counting what came in meanwhile.
-  const stick = useRef(true);
   const [away, setAway] = useState<number | null>(null); // messages.length when it left the bottom
-  const jumping = useRef(false);
+  // A slide given up (cut short) takes where the view really is, as a scroll would (`settle`, below).
+  const settle = useRef<(el: HTMLElement) => void>(() => {});
+  const [follow] = useState(() => new Follow(() => box.current && settle.current(box.current)));
+  useEffect(() => () => follow.dispose(), [follow]);
   // @names in messages, in the colour of each agent's name.
   const aliases = useMemo(() => Object.fromEntries([...byId.values()].map((m) => [m.alias.toLowerCase(), colorFor(m.id)])), [byId]);
   const last = messages[messages.length - 1];
 
-  const followed = useRef<number | null>(null); // the end last followed to, see below
   // Sending something brings you to it, sliding there (put there at once, the log jumped a stretch).
   const sent = useRef(messages.length);
-  const slide = useRef(false);
   if (messages.length !== sent.current) {
-    if (messages.length > sent.current && last?.from === "you") {
-      stick.current = true;
-      followed.current = null;
-      slide.current = true;
-    }
+    if (messages.length > sent.current && last?.from === "you") follow.sent();
     sent.current = messages.length;
   }
-  // Content that grows (also a reply still being written further up) keeps the bottom in view. Only
-  // when the end moved: writing scrollTop on every render fought a smooth jump or the trackpad's
-  // momentum at the edge, a small shake.
+  // Content that grows (also a reply still being written further up) keeps the bottom in view.
   useLayoutEffect(() => {
     const el = box.current;
-    if (el) {
-      const end = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (stick.current && followed.current !== end) {
-        // While sliding, an end that moves (a reply starting) is slid to as well.
-        // (Marked jumping only when far from it: a slide of a few pixels may end without a scroll event.)
-        if (slide.current && end - el.scrollTop > 40) jumping.current = true;
-        if (jumping.current) el.scrollTo({ top: end, behavior: "smooth" });
-        else el.scrollTop = end;
-        slide.current = false;
-      }
-      followed.current = end;
+    const to = el && follow.layout(el);
+    if (el && to) {
+      if (to.smooth) el.scrollTo({ top: to.top, behavior: "smooth" });
+      else el.scrollTop = to.top;
     }
-    if (stick.current && away !== null) setAway(null);
+    if (follow.stick && away !== null) setAway(null);
   });
   const toLatest = () => {
     const el = box.current;
     if (!el) return;
-    stick.current = jumping.current = true;
+    follow.toLatest();
     setAway(null);
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
@@ -1791,7 +1779,7 @@ const Transcript = memo(function Transcript({
     const el = box.current;
     if (!el || from === 0 || anchor.current) return;
     anchor.current = { height: el.scrollHeight, top: el.scrollTop };
-    stick.current = false;
+    follow.stick = false;
     setStart(back(from, SHOWN));
   };
   // What was drawn above pushes the view down by its height: take it back (WebKit doesn't).
@@ -1801,6 +1789,20 @@ const Transcript = memo(function Transcript({
     el.scrollTop = a.top + el.scrollHeight - a.height;
     anchor.current = null;
   }, [from]);
+  settle.current = (el) => {
+    const bottom = atBottom(el);
+    follow.stick = bottom;
+    if (bottom) setAway(null);
+    else if (away === null) setAway(messages.length);
+    // Back at the bottom it follows the end again (drawing only the latest); up, it stays put.
+    if (bottom && start !== null) setStart(null);
+    else if (!bottom && start === null) setStart(from);
+    // Not at the bottom: there, following the end draws only the latest again, and if those are
+    // shorter than 400px above the view, drawing earlier ones and dropping them would take turns
+    // without end, the log flickering between the two. (Not while sliding down either: putting
+    // the view back after drawing them would cut the slide short.)
+    if (el.scrollTop < 400 && !bottom) earlier();
+  };
   // Jumping to a message not drawn yet: draw back to a little before it.
   const latest = useRef({ messages, from });
   latest.current = { messages, from };
@@ -1809,7 +1811,7 @@ const Transcript = memo(function Transcript({
       onReveal((msg) => {
         const i = latest.current.messages.findIndex((m) => m.id === msg);
         if (i < 0 || i >= latest.current.from) return false;
-        stick.current = false;
+        follow.stick = false;
         setStart(align(i - 10));
         return true;
       }),
@@ -1967,23 +1969,11 @@ const Transcript = memo(function Transcript({
         setPick(null);
         setMenu({ x: e.clientX, y: e.clientY, msg, threadable: el.dataset.threadable !== undefined, quote });
       }}
+      onWheel={() => follow.input()}
+      onTouchStart={() => follow.input()}
       onScroll={(e) => {
         const el = e.currentTarget;
-        const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-        if (jumping.current) {
-          if (bottom) jumping.current = false;
-        } else {
-          stick.current = bottom;
-          if (bottom) setAway(null);
-          else if (away === null) setAway(messages.length);
-          // Back at the bottom it follows the end again (drawing only the latest); up, it stays put.
-          if (bottom && start !== null) setStart(null);
-          else if (!bottom && start === null) setStart(from);
-        }
-        // Not at the bottom: there, following the end draws only the latest again, and if those are
-        // shorter than 400px above the view, drawing earlier ones and dropping them would take turns
-        // without end, the log flickering between the two.
-        if (el.scrollTop < 400 && !bottom) earlier();
+        if (follow.scrolled(el)) settle.current(el);
         setPick(null);
         setMenu(null);
       }}
