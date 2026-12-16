@@ -1685,20 +1685,30 @@ const Transcript = memo(function Transcript({
   const aliases = useMemo(() => Object.fromEntries([...byId.values()].map((m) => [m.alias.toLowerCase(), colorFor(m.id)])), [byId]);
   const last = messages[messages.length - 1];
 
-  // Sending something brings you to it, sliding there (put there at once, the log jumped a stretch).
+  // Sending brings you back to the latest message, even after reading history.
   const sent = useRef(messages.length);
   if (messages.length !== sent.current) {
     if (messages.length > sent.current && last?.from === "you") follow.sent();
     sent.current = messages.length;
   }
-  // Content that grows (also a reply still being written further up) keeps the bottom in view.
-  useLayoutEffect(() => {
+  const followBottom = () => {
     const el = box.current;
     const to = el && follow.layout(el);
     if (el && to) {
       if (to.smooth) el.scrollTo({ top: to.top, behavior: "smooth" });
       else el.scrollTop = to.top;
     }
+  };
+  // Watch the viewport as well: the composer can change its height without rendering Transcript.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const observer = new ResizeObserver(followBottom);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [follow]);
+  useLayoutEffect(() => {
+    followBottom();
     if (follow.stick && away !== null) setAway(null);
   });
   const toLatest = () => {
@@ -3047,10 +3057,17 @@ function Composer({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.style.height = "auto";
     // Quoting several messages wants room: up to half the window then. ⤢ makes it that tall.
     const most = quotedSeqs(text).length ? Math.max(AUTO, window.innerHeight * 0.5) : AUTO;
-    const h = big ? Math.round(window.innerHeight * 0.55) : fixed ? tall.width : Math.min(el.scrollHeight + 2, most);
+    let h = big ? Math.round(window.innerHeight * 0.55) : tall.width;
+    if (!big && !fixed) {
+      // Keep the chat viewport from growing temporarily while measuring the textarea.
+      const row = el.parentElement!;
+      row.style.minHeight = `${row.offsetHeight}px`;
+      el.style.height = "auto";
+      h = Math.min(el.scrollHeight + 2, most);
+      row.style.minHeight = "";
+    }
     el.style.height = h + "px";
     el.style.overflowY = el.scrollHeight > h ? "auto" : "hidden";
   }, [text, tall.width, fixed, big]);

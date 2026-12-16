@@ -19,15 +19,16 @@ function follower(view) {
 
 test("at the bottom, new content keeps the end in view, at once", () => {
   const { f } = follower({ g: geo(600) });
-  assert.deepEqual(f.layout(geo(600)), { top: 600, smooth: false });
+  assert.equal(f.layout(geo(600)), null, "already at the bottom");
   assert.deepEqual(f.layout(geo(600, 1100)), { top: 700, smooth: false });
   assert.equal(f.layout(geo(700, 1100)), null, "the end didn't move: the view is left alone");
 });
 
-test("sending a tall message slides down; its own scroll events aren't the human leaving", () => {
+test("sending from history slides down; its own scroll events aren't the human leaving", () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   const { f, calls } = follower({ g: geo(600) });
   f.layout(geo(600));
+  f.stick = false;
   f.sent();
   assert.deepEqual(f.layout(geo(600, 1200)), { top: 800, smooth: true });
   assert.equal(f.jumping, true);
@@ -39,17 +40,25 @@ test("sending a tall message slides down; its own scroll events aren't the human
   mock.timers.reset();
 });
 
-test("a short message is put in view at once and leaves nothing marked sliding", () => {
+test("sending from the bottom keeps the latest message visible without an animation", () => {
   const { f } = follower({ g: geo(600) });
   f.layout(geo(600));
   f.sent();
-  assert.deepEqual(f.layout(geo(600, 1030)), { top: 630, smooth: false });
-  assert.equal(f.jumping, false, "a slide of a few pixels may end without a scroll event");
+  assert.deepEqual(f.layout(geo(600, 1230)), { top: 830, smooth: false });
+  assert.equal(f.jumping, false);
+});
+
+test("typing that grows the composer keeps a bottom-pinned chat pinned", () => {
+  const { f } = follower({ g: geo(600) });
+  f.layout(geo(600));
+  assert.deepEqual(f.layout(geo(600, 1000, 360)), { top: 640, smooth: false });
+  assert.equal(f.layout(geo(640, 1000, 360)), null, "typing with the same height leaves scroll alone");
 });
 
 test("a slide that moves on as the reply grows slides to the new end", () => {
   const { f } = follower({ g: geo(600) });
   f.layout(geo(600));
+  f.stick = false;
   f.sent();
   f.layout(geo(600, 1200));
   assert.deepEqual(f.layout(geo(700, 1300)), { top: 900, smooth: true });
@@ -61,6 +70,7 @@ test("a slide cut short is given up: the view's real place is taken, jump to lat
   const view = { g: geo(600) };
   const { f, calls } = follower(view);
   f.layout(view.g);
+  f.stick = false;
   f.sent();
   f.layout(geo(600, 1200));
   view.g = geo(650, 1200); // it stopped half-way, with no more scroll events

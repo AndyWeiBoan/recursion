@@ -1,5 +1,5 @@
 // Following the end of a chat log: at the bottom it keeps the newest message in view; scrolled up
-// it stays put. Sending something brings the view down, sliding; so does "jump to latest". While
+// it stays put. Sending from history and "jump to latest" slide down. While
 // it slides, its own scroll events aren't the human leaving the bottom. Kept apart from the
 // component, with no DOM, so it can be tested (scripts/follow-test.mjs).
 
@@ -28,11 +28,11 @@ export class Follow {
     this.wait = wait;
   }
 
-  /** The human sent a message: go to it, sliding. */
+  /** Sending from the bottom keeps the new message at the bottom in the same frame. */
   sent() {
+    this.slide = !this.stick;
     this.stick = true;
     this.followed = null;
-    this.slide = true;
   }
 
   /** After a render: where to put the view, if anywhere. Only when the end moved: writing it on
@@ -44,7 +44,7 @@ export class Follow {
       // Marked sliding only when far from it: a slide of a few pixels may end without a scroll event.
       if (this.slide && end - g.scrollTop > NEAR) this.jump();
       // While sliding, an end that moves (a reply starting) is slid to as well.
-      out = { top: end, smooth: this.jumping };
+      if (Math.abs(end - g.scrollTop) >= 1) out = { top: end, smooth: this.jumping };
       this.slide = false;
     }
     this.followed = end;
