@@ -1,3 +1,5 @@
 allowBuilds:
   esbuild: true
   "@tauri-apps/cli": true
+  # Its postinstall only sends install telemetry: not run.
+  "@openuidev/lang-core": false

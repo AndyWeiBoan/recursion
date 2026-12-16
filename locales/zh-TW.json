@@ -2669,5 +2669,7 @@
   "sw.project": "專案",
   "sw.title": "設定",
   "sw.name": "名稱",
-  "subtabs.forward": "下一頁"
+  "subtabs.forward": "下一頁",
+  "oui.pick": "選這個",
+  "oui.picked": "已選"
 }

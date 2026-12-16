@@ -1005,3 +1005,27 @@ button.welcome-to { color: inherit; font: inherit; }
 /* Full auto: a small mark by its value instead of a warning line under the row. */
 .sw-v.sw-warn { display: inline-flex; align-items: center; gap: 6px; }
 .sw-v.sw-warn > .ic { color: var(--warn); }
+/* OpenUI blocks in a reply (ui/src/OpenUI.tsx), in the settings cards' hairline style. */
+.oui { margin: 8px 0; display: grid; gap: 8px; }
+.oui-card { border: 1px solid var(--line-mid); border-radius: 12px; padding: 12px 14px; display: grid; gap: 10px; }
+.oui-title { font-weight: 600; }
+.oui-text { margin: 0; color: var(--dim); }
+.oui-q { margin-bottom: 8px; }
+.oui-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.oui button { padding: 6px 12px; border: 1px solid var(--line-mid); border-radius: 8px; background: none; color: var(--fg); font: inherit; font-size: 13px; cursor: pointer; }
+.oui button:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+.oui button.on, .oui-opt.on > button { border-color: var(--fg); }
+.oui button:disabled { opacity: .45; cursor: default; }
+.oui-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+.oui-opt { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--line-mid); border-radius: 10px; }
+.oui-opt.on { border-color: var(--fg); }
+.oui-opt small { color: var(--dim); }
+.oui-opt ul { margin: 4px 0 6px; padding: 0; list-style: none; font-size: 12.5px; flex: 1; }
+.oui-opt li::before { display: inline-block; width: 14px; color: var(--dim); }
+.oui-opt li.pro::before { content: "+"; }
+.oui-opt li.con::before { content: "−"; }
+.oui-opt > button { align-self: flex-start; }
+.oui-table { border-collapse: collapse; font-size: 13px; }
+.oui-table th, .oui-table td { padding: 6px 10px; border-bottom: 1px solid var(--line-mid); text-align: left; }
+.oui-table th { color: var(--dim); font-weight: 500; }
+.oui-raw { white-space: pre-wrap; color: var(--dim); }

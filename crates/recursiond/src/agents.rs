@@ -3157,6 +3157,13 @@ fn group_prompt(alias: &str) -> String {
          fill in or answer something, make a document with a form or buttons that calls `recursion.reply(...)` on submit, \
          sending only what the human picked or typed (e.g. `{{\"database\": \"SQLite\"}}`); your advice comes after, in the chat. \
          Never ask them to copy text back into the chat.\n\
+         - For a quick choice or comparison right in your reply (no document needed), write a fenced code block whose language \
+         is `openui`, in OpenUI Lang: one statement a line, `name = Component(args)`, the args in the order listed, strings in \
+         double quotes, lists in [ ], other statements referred to by name; the first line is `root = ...`. Components: \
+         `Card(title, children)`, `Text(text)`, `Choices(question, options)` (a button each), `Compare(title, options)` of \
+         `Option(name, summary, pros, cons)` (a Pick button each), `Table(columns, rows)`. What the human picks comes back to \
+         you as their reply. E.g. root = Compare(\"Database\", [a, b])\na = Option(\"SQLite\", \"One file\", [\"No server\"], [\"One writer\"])\n\
+         b = Option(\"Postgres\", \"A server\", [\"Many writers\"], [\"Runs a server\"])\n\
          - You have your own browser panel next to the chat, which the human can watch: `browse_open` a URL (any site, or the \
          project's dev server such as http://localhost:5173) to get the page as text with numbered links, buttons and fields, then \
          `browse_click`, `browse_fill`, `browse_read` and `browse_screenshot`. It shares the human's logins, so never buy, post, \

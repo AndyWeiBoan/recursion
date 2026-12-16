@@ -22,7 +22,7 @@ import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import { Marked } from "marked";
 import { markedHighlight } from "marked-highlight";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
 import { KnowledgeChangeView } from "./KnowledgeChange";
@@ -42,6 +42,8 @@ import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type Age
 import { TurnActions } from "./TurnActions";
 import { markSeen } from "./seen";
 import { atBottom, Follow } from "./follow";
+import { splitOpenUI } from "./openuiSplit";
+const OpenUIBlock = lazy(() => import("./OpenUI"));
 
 // Code blocks get colours: the fence's language when it names one, otherwise a confident guess.
 // Its own instance: the shared `marked` would stack the extension on every hot reload.
@@ -1174,7 +1176,8 @@ function ReplyQuote({ panel, r, byId }: { panel: string; r: NonNullable<Msg["rep
         ) : r.quote ? (
           <q>{excerpt(r.quote)}</q>
         ) : (
-          excerpt(r.text)
+          // An OpenUI card's source isn't for reading: its title stands for it.
+          excerpt(r.text.replace(/```openui[^\n]*\n([\s\S]*?)(```|$)/g, (_, body: string) => /\("([^"]*)"/.exec(body)?.[1] ?? "").trim() || r.text)
         )}
       </span>
     </button>
@@ -2463,7 +2466,20 @@ function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel
       )}
       {m.reply_to && <ReplyQuote panel={panel} r={m.reply_to} byId={byId} />}
       {/* While it streams, a reply's opening `↩#12` isn't turned into the quote yet: hide it. */}
-      <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text, aliases, false, true) + (m.streaming ? '<span class="caret"></span>' : "") }} />
+      {m.text.includes("```openui") ? (
+        // OpenUI blocks drawn as components between the markdown around them.
+        splitOpenUI(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text).map((x, i) =>
+          x.ui !== undefined ? (
+            <Suspense key={i} fallback={<pre className="oui-raw">{x.ui}</pre>}>
+              <OpenUIBlock src={x.ui} done={!!x.done || !m.streaming} panel={panel} msg={m.id} alias={who?.alias} />
+            </Suspense>
+          ) : (
+            <div key={i} className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(x.md ?? "", aliases, false, true) }} />
+          ),
+        )
+      ) : (
+        <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text, aliases, false, true) + (m.streaming ? '<span class="caret"></span>' : "") }} />
+      )}
       {!m.streaming && who && threads > 0 && (
         <button
           className="thread-btn has"

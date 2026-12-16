@@ -2687,5 +2687,7 @@
   "sw.project": "Project",
   "sw.title": "Settings",
   "sw.name": "Name",
-  "subtabs.forward": "Forward"
+  "subtabs.forward": "Forward",
+  "oui.pick": "Pick",
+  "oui.picked": "Picked"
 }
