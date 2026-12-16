@@ -937,3 +937,41 @@ button.welcome-to { color: inherit; font: inherit; }
 /* The tabs start over their column too (when it isn't the first), clear of the corner when the sidebar is folded. */
 :root[data-look="claude"] .main > .tabs { padding-left: max(10px, calc(10px + var(--tabs-start, 0px))); }
 :root[data-look="claude"] .side-gone .main > .tabs { padding-left: max(calc(var(--corner-w) + 4px), calc(10px + var(--tabs-start, 0px))); }
+
+/* Rows that fold out in place (a choice, an agent, a list of extensions): the chevron turns down,
+   what is under it sits a shade lighter, a choice's lines with a tick at the picked one. Grey only. */
+.sw-chev { flex: none; color: var(--dim); transition: transform .15s; }
+.sw-card .sw-go > .sw-chev:last-child { color: var(--dim); }
+.sw-open .sw-chev { transform: rotate(90deg); }
+.sw-card .sw-open { background: color-mix(in srgb, var(--fg) 4%, transparent); }
+.sw-fold { border-top: 1px solid var(--line-mid); background: color-mix(in srgb, var(--fg) 4%, transparent); padding: 4px 0 8px; }
+.sw-opt { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 7px 14px 7px 17px; text-align: left; font-size: 13.5px; color: var(--dim); }
+.sw-opt:hover, .sw-opt.on { color: var(--fg); }
+.sw-opt > .ic { flex: none; margin-top: 3px; visibility: hidden; }
+.sw-opt.on > .ic { visibility: visible; }
+.sw-opt-l { min-width: 0; }
+.sw-opt small { display: block; margin-top: 1px; font-size: 12px; line-height: 1.5; color: var(--dim); opacity: .8; }
+.sw-fold-hint { padding: 6px 14px 2px 41px; font-size: 12px; line-height: 1.6; color: var(--dim); opacity: .8; }
+.sw-confirm { display: flex; align-items: center; gap: 8px; padding: 6px 14px 2px 41px; font-size: 12.5px; color: var(--fg); }
+.sw-confirm .f1 { flex: 1; min-width: 0; }
+.sw-quiet { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 13.5px; color: var(--dim); }
+.sw-quiet:hover { color: var(--fg); }
+/* An agent's rows under its own row, one step in. */
+.sw-nest { border-top: 1px solid var(--line-mid); background: color-mix(in srgb, var(--fg) 3%, transparent); }
+.sw-card .sw-nest .sw-row { padding-left: 38px; min-height: 42px; }
+.sw-card .sw-nest .sw-row:first-child { border-top: 0; }
+.sw-card .sw-nest .sw-col { padding-left: 38px; }
+.sw-nest .sw-opt { padding-left: 41px; }
+.sw-nest .sw-fold-hint, .sw-nest .sw-confirm { padding-left: 65px; }
+.sw-nest .sw-hint { padding-left: 65px; }
+.sw-hint.warn { display: flex; align-items: center; gap: 6px; color: var(--fg); }
+.sw-v.warn { color: var(--fg); }
+/* An extension list folded out: its search and rows inside the card, no card of their own. */
+.sw-ext-fold { padding: 0; }
+.sw-ext-fold .picks { border: 0; border-radius: 0; }
+.sw-ext-fold .picks-tools { padding: 0 14px 0 41px; height: 42px; border-bottom: 1px solid var(--line-mid); }
+.sw-ext-fold .pick-row { padding-left: 41px; height: 42px; }
+.sw-ext-fold .picks-list { max-height: 40vh; }
+.sw-ext-fold .picks-none { height: auto; padding: 18px 14px; border: 0; }
+.sw-ext-fold .picks-list { height: auto; }
+.sw-ext-fold .field-hint, .sw-ext-fold .pick-hint { display: block; min-height: 0; padding: 8px 14px 2px 41px; font-size: 12px; color: var(--dim); opacity: .8; }

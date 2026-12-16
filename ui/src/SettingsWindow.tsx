@@ -1,16 +1,17 @@
-// A chat's settings in a sub-window of its own (a `settings:<chat>` panel): the chat, each of its
-// agents, its project and the extensions, one page each, picked at the left. Plain rows of a
-// name and its value with a hairline between them; a change is saved as it is made (no Save).
-import { useEffect, useState, useSyncExternalStore } from "react";
+// A chat's settings in a sub-window of its own (a `settings:<chat>` panel): the chat, its agents,
+// its project and the extensions, a tab each over one card. Plain rows of a name and its value with
+// a hairline between them; what has more to it (a choice, an agent, a list) folds out under its row
+// rather than opening a page; a change is saved as it is made (no Save).
+import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { onReconnect, send, useModels, useSnapshot, useWorkspace } from "./client";
 import { Avatar, KIND_NAME, modelLabel, useAddAgent } from "./WorkspaceView";
 import { BrandMark } from "./icons";
 import { accountLabel } from "./Setup";
 import type { AgentKind } from "./types";
 import { copyPath, fromHome } from "./clipboard";
-import { effortsFor, Picker } from "./AgentSettings";
+import { effortsFor } from "./AgentSettings";
 import { GuidePicker, LibraryPicker, McpPicker, fromLayer, useProjectOf } from "./ScopeSettings";
-import { PickTabs, layered, type Overrides } from "./PickList";
+import { layered, type Overrides } from "./PickList";
 import { openSettings } from "./Settings";
 import { t } from "./i18n";
 import { Icon, type IconName } from "./icons";
@@ -74,6 +75,84 @@ export function openSettingsWindow(chat: string, page: SettingsPage = "chat") {
 
 const LIMITS: (number | null)[] = [null, 50, 70, 80, 90];
 
+// Esc folds up the innermost open row (a choice inside an agent before the agent), one press each.
+const escStack: (() => void)[] = [];
+let escOn = false;
+function useEscClose(open: boolean, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    if (!escOn) {
+      escOn = true;
+      window.addEventListener(
+        "keydown",
+        (e) => {
+          if (e.key !== "Escape" || !escStack.length) return;
+          const at = e.target as HTMLElement | null;
+          if (at && at !== document.body && !at.closest?.(".sw-win")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          escStack[escStack.length - 1]();
+        },
+        true,
+      );
+    }
+    const f = () => close();
+    escStack.push(f);
+    return () => {
+      const i = escStack.lastIndexOf(f);
+      if (i >= 0) escStack.splice(i, 1);
+    };
+  }, [open]);
+}
+
+/** Rows that fold out below themselves, one at a time in a scope (opening one folds the other). */
+const FoldCtx = createContext<{ open: string | null; toggle: (k: string) => void; close: () => void }>({ open: null, toggle: () => {}, close: () => {} });
+function FoldScope({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState<string | null>(null);
+  useEscClose(open !== null, () => setOpen(null));
+  return <FoldCtx.Provider value={{ open, toggle: (k) => setOpen((o) => (o === k ? null : k)), close: () => setOpen(null) }}>{children}</FoldCtx.Provider>;
+}
+
+/** A row that opens what is under it in place (no page to go to, no way back to find). */
+function Fold({ id, icon, k, value, dim, children }: { id: string; icon: IconName | React.ReactNode; k: string; value?: React.ReactNode; dim?: boolean; children: React.ReactNode }) {
+  const f = useContext(FoldCtx);
+  const on = f.open === id;
+  return (
+    <>
+      <button type="button" className={`sw-row sw-go${on ? " sw-open" : ""}`} aria-expanded={on} onClick={() => f.toggle(id)}>
+        {typeof icon === "string" ? <Icon name={icon as IconName} size={17} /> : icon}
+        <span className={`sw-k${dim ? " dim" : ""}`}>{k}</span>
+        {value !== undefined && <span className="sw-v">{value}</span>}
+        <Icon name="expand" size={14} className="sw-chev" />
+      </button>
+      {on && <div className="sw-fold">{children}</div>}
+    </>
+  );
+}
+
+/** One of a few: the row shows the one picked; folded out, a line each (its note under it), a tick
+ *  at the picked one; picking folds it up again. */
+function Choose({ id, icon, k, value, options, onChange, hint }: { id: string; icon: IconName; k: string; value: string; options: { value: string; label: string; title?: string }[]; onChange: (v: string) => void; hint?: React.ReactNode }) {
+  const f = useContext(FoldCtx);
+  const cur = options.find((o) => o.value === value);
+  return (
+    <Fold id={id} icon={icon} k={k} value={cur?.label ?? value}>
+      <div role="radiogroup" aria-label={k}>
+        {options.map((o) => (
+          <button key={o.value} type="button" role="radio" aria-checked={o.value === value} className={`sw-opt${o.value === value ? " on" : ""}`} onClick={() => (onChange(o.value), f.close())}>
+            <Icon name="check" size={14} />
+            <span className="sw-opt-l">
+              {o.label}
+              {o.title && <small>{o.title}</small>}
+            </span>
+          </button>
+        ))}
+      </div>
+      {hint && <div className="sw-fold-hint">{hint}</div>}
+    </Fold>
+  );
+}
+
 export function SettingsWindow({ chat }: { chat: string }) {
   const page = useSyncExternalStore(
     (f) => (subs.add(f), () => subs.delete(f)),
@@ -92,7 +171,6 @@ export function SettingsWindow({ chat }: { chat: string }) {
   const members = (ws?.members ?? []).filter((m) => !m.temp_run);
   const project = useProjectOf(chat);
   const on = (p: SettingsPage) => page === p;
-  const member = typeof page === "object" ? members.find((m) => m.id === page.member) : undefined;
   if (!ws) return <div className="sw-win" />;
   return (
     <div className="sw-win">
@@ -101,7 +179,7 @@ export function SettingsWindow({ chat }: { chat: string }) {
         <button className={on("chat") ? "on" : ""} onClick={() => setPage(chat, "chat")}>
           {t("sw.chat")}
         </button>
-        {/* The agents: one tab, a list of them, each opening its own page (one level down). */}
+        {/* The agents: one tab, a row each that folds out its settings (and one to add one). */}
         <button className={page === "agents" || page === "add" || typeof page === "object" ? "on" : ""} onClick={() => setPage(chat, "agents")}>
           {t("agents.title")}
         </button>
@@ -119,14 +197,8 @@ export function SettingsWindow({ chat }: { chat: string }) {
           project.session ? <ProjectPage key={project.session.id} id={project.session.id} /> : null
         ) : page === "ext" ? (
           <ExtPage chat={chat} />
-        ) : page === "add" ? (
-          <AddAgentPage chat={chat} />
-        ) : page === "agents" || !member ? (
-          <AgentsPage chat={chat} members={members} />
-        ) : member ? (
-          <AgentPage key={member.id} chat={chat} m={member} />
         ) : (
-          <ChatPage chat={chat} />
+          <AgentsPage chat={chat} members={members} page={page} />
         )}
       </div>
     </div>
@@ -160,46 +232,79 @@ function ChatPage({ chat }: { chat: string }) {
   const rules = useDraft(cur.rules, (v) => save({ rules: v }));
   const limit = cur.usage_limit ?? null;
   return (
-    <>
-      <div className="sw-card">
-      <Row icon="chat" k={t("scope.chatName")}>
-        <input className="sw-input" {...name} placeholder={t("kind.workspace")} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
-      </Row>
-      <Row icon="usage" k={t("scope.usageLimit")}>
-        <Picker value={limit === null ? "" : String(limit)} onChange={(v) => save({ usage_limit: v ? Number(v) : undefined })} options={LIMITS.map((p) => ({ value: p === null ? "" : String(p), label: p === null ? t("scope.noLimit") : `${p}%` }))} />
-      </Row>
-      <div className="sw-row sw-col">
-        <span className="sw-k"><Icon name="note" size={17} /> {t("scope.rules")}</span>
-        <textarea className="sw-text" rows={5} {...rules} placeholder={t("scope.rulesPlaceholder")} />
-      </div>
-      </div>
-    </>
-  );
-}
-
-/** The chat's agents: a row each (face, name, model, ›) opening its page; one more at the end. */
-function AgentsPage({ chat, members }: { chat: string; members: Member[] }) {
-  return (
     <div className="sw-card">
-      {members.map((m) => (
-        <button key={m.id} type="button" className="sw-row sw-go" onClick={() => setPage(chat, { member: m.id })}>
-          <Avatar m={m} size={20} />
-          <span className="sw-k">@{m.alias}</span>
-          <span className="sw-v">{modelLabel(m)}</span>
-          <Icon name="expand" size={14} />
-        </button>
-      ))}
-      <button type="button" className="sw-row sw-go" onClick={() => setPage(chat, "add")}>
-        <Icon name="add" size={17} />
-        <span className="sw-k dim">{t("agent.addShort")}</span>
-      </button>
+      <FoldScope>
+        <Row icon="chat" k={t("scope.chatName")}>
+          <input className="sw-input" {...name} placeholder={t("kind.workspace")} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+        </Row>
+        <Choose
+          id="limit"
+          icon="usage"
+          k={t("scope.usageLimit")}
+          value={limit === null ? "" : String(limit)}
+          onChange={(v) => save({ usage_limit: v ? Number(v) : undefined })}
+          options={LIMITS.map((p) => ({ value: p === null ? "" : String(p), label: p === null ? t("scope.noLimit") : `${p}%` }))}
+          hint={t("scope.usageHint")}
+        />
+        <div className="sw-row sw-col">
+          <span className="sw-k"><Icon name="note" size={17} /> {t("scope.rules")}</span>
+          <textarea className="sw-text" rows={5} {...rules} placeholder={t("scope.rulesPlaceholder")} />
+        </div>
+      </FoldScope>
     </div>
   );
 }
 
-/** One more agent, in the same rows as an agent's own page: the kind, its name, account, model and
- * permissions (and the chat it joins, when the project has more); back to the list once in. */
-function AddAgentPage({ chat }: { chat: string }) {
+/** The chat's agents: a row each (face, name, model) that folds out its settings right under it,
+ *  one at a time; the last row folds out a new one's. Which is open is the window's page, so the
+ *  agent's ⚙ opens on its own, and ‹ › go through them. */
+function AgentsPage({ chat, members, page }: { chat: string; members: Member[]; page: SettingsPage }) {
+  const open = page === "add" ? "add" : typeof page === "object" ? page.member : null;
+  useEscClose(open !== null, () => setPage(chat, "agents"));
+  return (
+    <div className="sw-card">
+      {members.map((m) => {
+        const on = open === m.id;
+        return (
+          <Fragment key={m.id}>
+            <button type="button" className={`sw-row sw-go${on ? " sw-open" : ""}`} aria-expanded={on} onClick={() => setPage(chat, on ? "agents" : { member: m.id })}>
+              <Avatar m={m} size={20} />
+              <span className="sw-k">@{m.alias}</span>
+              <span className="sw-v">
+                {modelLabel(m)}
+                {m.muted ? ` · ${t("agent.mute")}` : ""}
+              </span>
+              <Icon name="expand" size={14} className="sw-chev" />
+            </button>
+            {on && (
+              <div className="sw-nest">
+                <FoldScope>
+                  <AgentBody key={m.id} chat={chat} m={m} />
+                </FoldScope>
+              </div>
+            )}
+          </Fragment>
+        );
+      })}
+      <button type="button" className={`sw-row sw-go${open === "add" ? " sw-open" : ""}`} aria-expanded={open === "add"} onClick={() => setPage(chat, open === "add" ? "agents" : "add")}>
+        <Icon name="add" size={17} />
+        <span className="sw-k dim">{t("agent.addShort")}</span>
+        <Icon name="expand" size={14} className="sw-chev" />
+      </button>
+      {open === "add" && (
+        <div className="sw-nest">
+          <FoldScope>
+            <AddAgentBody chat={chat} />
+          </FoldScope>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One more agent, in the same rows as an agent's own: the kind, its name, account, model and
+ *  permissions (and the chat it joins, when the project has more). */
+function AddAgentBody({ chat }: { chat: string }) {
   const f = useAddAgent(chat);
   const kinds: AgentKind[] = ["claude", "codex", "acp"];
   const modelOptions =
@@ -209,62 +314,55 @@ function AddAgentPage({ chat }: { chat: string }) {
         : [{ value: "", label: f.served?.loading ? t("server.asking") : t("server.noModels") }]
       : f.options.map((x) => ({ value: x.value, label: x.label, title: x.description }));
   const hint = PERM_MODES.find((p) => p.id === f.mode)?.hint;
+  const acctLabel = (a: (typeof f.accounts)[number]) => accountLabel(a) + (!a.logged_in ? t(a.kind === "acp" ? "server.downParen" : "acct.notLoggedInParen") : a.expired ? t("acct.expiredParen") : "");
   return (
     <>
-      <div className="sw-card">
-        <button type="button" className="sw-row sw-go sw-back" onClick={() => setPage(chat, "agents")}>
-          <Icon name="prev" size={14} />
-          <span className="sw-k dim">{t("agents.title")}</span>
-        </button>
-        {f.chats.length > 1 && (
-          <Row icon="chat" k={t("agent.whichChat")}>
-            <Picker value={f.target} onChange={f.changeTarget} options={f.chats.map((c) => ({ value: c.panel, label: c.label }))} />
-          </Row>
-        )}
-        <Row icon="agents" k={t("agent.kind")}>
-          <span className="sw-seg" role="radiogroup" aria-label={t("agent.kind")}>
-            {kinds.map((k) => (
-              <button key={k} type="button" role="radio" aria-checked={f.kind === k} className={f.kind === k ? "on" : ""} disabled={!f.usable(k)} title={f.usable(k) ? undefined : t("agent.noAccountOfKind", { name: KIND_NAME[k] })} onClick={() => f.changeKind(k)}>
-                <BrandMark kind={k} size={14} /> {KIND_NAME[k]}
-              </button>
-            ))}
-          </span>
+      {f.chats.length > 1 && <Choose id="which" icon="chat" k={t("agent.whichChat")} value={f.target} onChange={f.changeTarget} options={f.chats.map((c) => ({ value: c.panel, label: c.label }))} />}
+      <Row icon="agents" k={t("agent.kind")}>
+        <span className="sw-seg" role="radiogroup" aria-label={t("agent.kind")}>
+          {kinds.map((k) => (
+            <button key={k} type="button" role="radio" aria-checked={f.kind === k} className={f.kind === k ? "on" : ""} disabled={!f.usable(k)} title={f.usable(k) ? undefined : t("agent.noAccountOfKind", { name: KIND_NAME[k] })} onClick={() => f.changeKind(k)}>
+              <BrandMark kind={k} size={14} /> {KIND_NAME[k]}
+            </button>
+          ))}
+        </span>
+      </Row>
+      <Row icon="user" k={t("agent.alias")}>
+        <input className="sw-input" value={f.alias} spellCheck={false} autoComplete="off" onChange={(e) => (f.setAlias(e.target.value.replace(/^@/, "")), f.setTouched(true))} />
+      </Row>
+      {(f.accounts.length > 1 || f.kind === "acp") && f.accounts.length > 0 ? (
+        <Choose id="acct" icon="key" k={f.kind === "acp" ? t("server.one") : t("settings.accounts")} value={f.pickedAccount?.id ?? ""} onChange={f.setAccount} options={f.accounts.map((a) => ({ value: a.id, label: acctLabel(a) }))} />
+      ) : f.pickedAccount ? (
+        <Row icon="key" k={t("settings.accounts")}>
+          <span className="sw-v">{accountLabel(f.pickedAccount)}</span>
         </Row>
-        <Row icon="user" k={t("agent.alias")}>
-          <input className="sw-input" value={f.alias} spellCheck={false} autoComplete="off" onChange={(e) => (f.setAlias(e.target.value.replace(/^@/, "")), f.setTouched(true))} />
+      ) : (
+        <Row icon="key" k={t("settings.accounts")}>
+          <span className="sw-v warn">{t("acct.noneOfKind", { name: KIND_NAME[f.kind] })}</span>
         </Row>
-        {(f.accounts.length > 1 || f.kind === "acp") && f.accounts.length > 0 ? (
-          <Row icon="key" k={f.kind === "acp" ? t("server.one") : t("settings.accounts")}>
-            <Picker value={f.pickedAccount?.id ?? ""} onChange={f.setAccount} options={f.accounts.map((a) => ({ value: a.id, label: accountLabel(a) + (!a.logged_in ? t(a.kind === "acp" ? "server.downParen" : "acct.notLoggedInParen") : a.expired ? t("acct.expiredParen") : "") }))} />
-          </Row>
-        ) : f.pickedAccount ? (
-          <Row icon="key" k={t("settings.accounts")}>
-            <span className="sw-v">{accountLabel(f.pickedAccount)}</span>
-          </Row>
-        ) : (
-          <Row icon="key" k={t("settings.accounts")}>
-            <span className="sw-v warn">{t("acct.noneOfKind", { name: KIND_NAME[f.kind] })}</span>
-          </Row>
-        )}
-        <Row icon="skill" k={t("agent.model")}>
-          <Picker value={f.kind === "acp" ? f.servedModel : f.model} onChange={f.setModel} options={modelOptions} />
-        </Row>
-        <Row icon={f.mode} k={t("perm.title")}>
-          <Picker value={f.mode} warn={f.mode === "auto"} onChange={(v) => f.setMode(v as PermMode)} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} />
-        </Row>
-        {f.mode === "auto" && hint && <div className="sw-hint warn">{hint}</div>}
-        <div className="sw-row sw-foot">
-          <span className="sw-k dim">{f.chats.length > 1 ? f.chats.find((c) => c.panel === f.target)?.label : ""}</span>
-          <button type="button" className="sw-primary" disabled={!f.ready} onClick={() => f.submit(() => setPage(chat, "agents"))}>
-            {t("agent.join", { alias: f.alias.trim() || "…" })}
-          </button>
+      )}
+      <Choose id="model" icon="skill" k={t("agent.model")} value={f.kind === "acp" ? f.servedModel : f.model} onChange={f.setModel} options={modelOptions} />
+      <Choose id="perm" icon={f.mode} k={t("perm.title")} value={f.mode} onChange={(v) => f.setMode(v as PermMode)} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} />
+      {f.mode === "auto" && hint && (
+        <div className="sw-hint warn">
+          <Icon name="warn" size={13} /> {hint}
         </div>
+      )}
+      <div className="sw-row sw-foot">
+        <span className="sw-k dim">{f.chats.length > 1 ? f.chats.find((c) => c.panel === f.target)?.label : ""}</span>
+        <button type="button" className="sw-quiet" onClick={() => setPage(chat, "agents")}>
+          {t("common.cancel")}
+        </button>
+        <button type="button" className="sw-primary" disabled={!f.ready} onClick={() => f.submit(() => setPage(chat, "agents"))}>
+          {t("agent.join", { alias: f.alias.trim() || "…" })}
+        </button>
       </div>
     </>
   );
 }
 
-function AgentPage({ chat, m }: { chat: string; m: Member }) {
+/** An agent's settings, folded out under its row. */
+function AgentBody({ chat, m }: { chat: string; m: Member }) {
   const list = useModels(m.kind);
   const model = m.model ?? "";
   const options = list.models.some((x) => x.value === model) ? list.models : [...list.models, { value: model, label: model || t("agent.defaultModel"), description: "", efforts: [] }];
@@ -273,36 +371,31 @@ function AgentPage({ chat, m }: { chat: string; m: Member }) {
     send({ t: "ws_agent_settings", panel: chat, member: m.id, alias: m.alias, model: m.model ?? null, effort: m.effort ?? null, prompt: m.prompt ?? "", mode: m.mode ?? "edits", guides: m.guides ?? {}, mcp: m.mcp ?? {}, skills: m.skills ?? {}, rule_picks: m.rule_picks ?? {}, ...patch });
   const prompt = useDraft(m.prompt ?? "", (v) => save({ prompt: v }));
   const alias = useDraft(m.alias, (v) => v && save({ alias: v.replace(/^@/, "") }));
+  const mode = m.mode ?? "edits";
+  const f = useContext(FoldCtx);
   return (
     <>
-      <div className="sw-card">
-        <button type="button" className="sw-row sw-go sw-back" onClick={() => setPage(chat, "agents")}>
-          <Icon name="prev" size={14} />
-          <span className="sw-k dim">{t("agents.title")}</span>
-          <Avatar m={m} size={20} />
-          <span className="sw-v">@{m.alias}</span>
-        </button>
       <Row icon="user" k={t("agent.alias")}>
         <input className="sw-input" {...alias} spellCheck={false} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
       </Row>
-      <Row icon="skill" k={t("agent.model")}>
-        <Picker
-          value={model}
-          onChange={(v) => {
-            const next = options.find((x) => x.value === v)?.efforts ?? [];
-            save({ model: v || null, ...(m.effort && !next.includes(m.effort) ? { effort: null } : {}) });
-          }}
-          options={options.map((x) => ({ value: x.value, label: x.label, title: x.description }))}
-        />
-      </Row>
-      {efforts.length > 0 && (
-        <Row icon="clock" k={t("agent.effort")}>
-          <Picker value={m.effort || def || ""} onChange={(e) => save({ effort: e === def ? null : e })} options={efforts.map((e) => ({ value: e, label: e }))} />
-        </Row>
+      <Choose
+        id="model"
+        icon="skill"
+        k={t("agent.model")}
+        value={model}
+        onChange={(v) => {
+          const next = options.find((x) => x.value === v)?.efforts ?? [];
+          save({ model: v || null, ...(m.effort && !next.includes(m.effort) ? { effort: null } : {}) });
+        }}
+        options={options.map((x) => ({ value: x.value, label: x.label, title: x.description }))}
+      />
+      {efforts.length > 0 && <Choose id="effort" icon="clock" k={t("agent.effort")} value={m.effort || def || ""} onChange={(e) => save({ effort: e === def ? null : e })} options={efforts.map((e) => ({ value: e, label: e }))} />}
+      <Choose id="perm" icon={mode} k={t("perm.title")} value={mode} onChange={(v) => save({ mode: v as PermMode })} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} />
+      {mode === "auto" && f.open !== "perm" && (
+        <div className="sw-hint warn">
+          <Icon name="warn" size={13} /> {PERM_MODES.find((p) => p.id === "auto")?.hint}
+        </div>
       )}
-      <Row icon={m.mode ?? "edits"} k={t("perm.title")}>
-        <Picker value={m.mode ?? "edits"} onChange={(v) => save({ mode: v as PermMode })} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} />
-      </Row>
       <Row icon={m.muted ? "muted" : "unmuted"} k={t("agent.mute")}>
         <button type="button" role="switch" aria-checked={!!m.muted} className={`dlg-switch${m.muted ? " on" : ""}`} onClick={() => send({ t: "ws_mute", panel: chat, member: m.id, on: !m.muted })} />
       </Row>
@@ -310,13 +403,17 @@ function AgentPage({ chat, m }: { chat: string; m: Member }) {
         <span className="sw-k"><Icon name="note" size={17} /> {t("agent.prompt")}</span>
         <textarea className="sw-text" rows={3} {...prompt} placeholder={t("agent.promptPlaceholder")} />
       </div>
-      <div className="sw-row">
-        <Icon name="close" size={17} />
-        <button type="button" className="sw-k dim sw-link" onClick={() => (setPage(chat, "agents"), send({ t: "ws_remove_agent", panel: chat, member: m.id }))}>
-          {t("agent.remove", { alias: m.alias })}
-        </button>
-      </div>
-      </div>
+      <Fold id="rm" icon="close" k={t("agent.remove", { alias: m.alias })} dim>
+        <div className="sw-confirm">
+          <span className="f1">{t("agent.removeAsk", { alias: m.alias })}</span>
+          <button type="button" className="sw-quiet" onClick={() => f.close()}>
+            {t("common.cancel")}
+          </button>
+          <button type="button" className="sw-primary" onClick={() => (setPage(chat, "agents"), send({ t: "ws_remove_agent", panel: chat, member: m.id }))}>
+            {t("agent.removeShort")}
+          </button>
+        </div>
+      </Fold>
     </>
   );
 }
@@ -347,42 +444,42 @@ function ProjectPage({ id }: { id: string }) {
   );
 }
 
-/** The chat's extensions: what its agents may use, on top of the project's (a switch each). */
+/** The chat's extensions: what its agents may use, on top of the project's. A row per kind with how
+ *  many are on, folding out its list (a switch each) in place. */
 function ExtPage({ chat }: { chat: string }) {
   const ws = useWorkspace(chat);
   const title = useSnapshot().state?.panels[chat]?.title;
   const cur: ChatSettings = ws?.settings ?? { name: "", rules: "" };
   const project = useProjectOf(chat);
-  const [tab, setTab] = useState<"guides" | "mcp" | "skill" | "rule">("skill");
   const from = fromLayer();
   const save = (patch: Partial<ChatSettings>) => send({ t: "ws_settings", panel: chat, settings: { ...cur, name: title ?? cur.name, ...patch } });
   const own = (field: "guides" | "mcp" | "skills" | "rule_picks") => ({ base: field === "guides" ? project.guides : field === "mcp" ? project.mcp : field === "skills" ? project.skills : project.rules, from, own: cur[field] ?? {}, onOwn: (o: Overrides) => save({ [field]: o }) });
+  const n = (k: number | undefined) => (k === undefined ? undefined : t("ext.nOn", { n: k }));
   return (
-    <>
-      <div className="sw-card">
-      <div className="dlg-ext sw-ext">
-        <PickTabs
-          tabs={[
-            { id: "skill", label: "Skills", n: layered(project.skills, [cur.skills]).length },
-            { id: "mcp", label: "MCP", n: layered(project.mcp, [cur.mcp]).length },
-            { id: "guides", label: t("scope.guidesTab"), n: project.found ? layered(project.guides, [cur.guides]).filter((p) => project.found!.some((f) => f.path === p)).length : undefined },
-            { id: "rule", label: t("lib.rules"), n: layered(project.rules, [cur.rule_picks]).length },
-          ]}
-          on={tab}
-          pick={setTab}
-        />
-        {tab === "guides" ? (
-          <GuidePicker session={project.session?.id ?? ""} found={project.found} layer={own("guides")} />
-        ) : tab === "mcp" ? (
-          <McpPicker layer={own("mcp")} onManage={() => openSettings("mcp", "mcp")} />
-        ) : tab === "skill" ? (
-          <LibraryPicker key="skill" kind="skill" layer={own("skills")} onManage={() => openSettings("mcp", "skill")} />
-        ) : (
-          <LibraryPicker key="rule" kind="rule" layer={own("rule_picks")} onManage={() => openSettings("mcp", "rule")} />
-        )}
-      </div>
-      </div>
-    </>
+    <div className="sw-card">
+      <FoldScope>
+        <Fold id="skill" icon="skill" k="Skills" value={n(layered(project.skills, [cur.skills]).length)}>
+          <div className="sw-ext sw-ext-fold">
+            <LibraryPicker key="skill" kind="skill" layer={own("skills")} onManage={() => openSettings("mcp", "skill")} />
+          </div>
+        </Fold>
+        <Fold id="mcp" icon="plug" k="MCP" value={n(layered(project.mcp, [cur.mcp]).length)}>
+          <div className="sw-ext sw-ext-fold">
+            <McpPicker layer={own("mcp")} onManage={() => openSettings("mcp", "mcp")} />
+          </div>
+        </Fold>
+        <Fold id="guides" icon="doc" k={t("scope.guidesTab")} value={n(project.found ? layered(project.guides, [cur.guides]).filter((p) => project.found!.some((f) => f.path === p)).length : undefined)}>
+          <div className="sw-ext sw-ext-fold">
+            <GuidePicker session={project.session?.id ?? ""} found={project.found} layer={own("guides")} />
+          </div>
+        </Fold>
+        <Fold id="rule" icon="flag" k={t("lib.rules")} value={n(layered(project.rules, [cur.rule_picks]).length)}>
+          <div className="sw-ext sw-ext-fold">
+            <LibraryPicker key="rule" kind="rule" layer={own("rule_picks")} onManage={() => openSettings("mcp", "rule")} />
+          </div>
+        </Fold>
+      </FoldScope>
+    </div>
   );
 }
 
