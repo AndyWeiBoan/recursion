@@ -1683,12 +1683,14 @@ const Transcript = memo(function Transcript({
   const last = messages[messages.length - 1];
 
   const followed = useRef<number | null>(null); // the end last followed to, see below
-  // Sending something brings you to it.
+  // Sending something brings you to it, sliding there (put there at once, the log jumped a stretch).
   const sent = useRef(messages.length);
+  const slide = useRef(false);
   if (messages.length !== sent.current) {
     if (messages.length > sent.current && last?.from === "you") {
       stick.current = true;
       followed.current = null;
+      slide.current = true;
     }
     sent.current = messages.length;
   }
@@ -1699,7 +1701,14 @@ const Transcript = memo(function Transcript({
     const el = box.current;
     if (el) {
       const end = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (stick.current && followed.current !== end) el.scrollTop = end;
+      if (stick.current && followed.current !== end) {
+        // While sliding, an end that moves (a reply starting) is slid to as well.
+        // (Marked jumping only when far from it: a slide of a few pixels may end without a scroll event.)
+        if (slide.current && end - el.scrollTop > 40) jumping.current = true;
+        if (jumping.current) el.scrollTo({ top: end, behavior: "smooth" });
+        else el.scrollTop = end;
+        slide.current = false;
+      }
       followed.current = end;
     }
     if (stick.current && away !== null) setAway(null);

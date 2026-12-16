@@ -13,6 +13,7 @@ import { effortsFor } from "./AgentSettings";
 import { GuidePicker, LibraryPicker, McpPicker, fromLayer, useProjectOf } from "./ScopeSettings";
 import { layered, type Overrides } from "./PickList";
 import { openSettings } from "./Settings";
+import { FloatMenu } from "./SessionTree";
 import { t } from "./i18n";
 import { Icon, type IconName } from "./icons";
 import { chatsOf, PERM_MODES, type ChatSettings, type Member, type PermMode } from "./types";
@@ -119,13 +120,13 @@ function Fold({ id, icon, k, value, dim, children }: { id: string; icon: IconNam
   const on = f.open === id;
   return (
     <>
-      <button type="button" className={`sw-row sw-go${on ? " sw-open" : ""}`} aria-expanded={on} onClick={() => f.toggle(id)}>
+      <button type="button" className={`sw-row sw-go${on ? " sw-open sw-folded" : ""}`} aria-expanded={on} onClick={() => f.toggle(id)}>
         {typeof icon === "string" ? <Icon name={icon as IconName} size={17} /> : icon}
         <span className={`sw-k${dim ? " dim" : ""}`}>{k}</span>
         {value !== undefined && <span className="sw-v">{value}</span>}
         <Icon name="expand" size={14} className="sw-chev" />
       </button>
-      {on && <div className="sw-fold">{children}</div>}
+      {on && <div className="sw-fold sw-folded">{children}</div>}
     </>
   );
 }
@@ -150,6 +151,35 @@ function Choose({ id, icon, k, value, options, onChange, hint }: { id: string; i
       </div>
       {hint && <div className="sw-fold-hint">{hint}</div>}
     </Fold>
+  );
+}
+
+/** One of many (a model): the row shows the one picked; a click drops a menu of them under it. */
+function Drop({ icon, k, value, options, onChange, notes, warn }: { icon: IconName; k: string; value: string; options: { value: string; label: string; title?: string }[]; onChange: (v: string) => void; /** Each one's note under it, not only on hover. */ notes?: boolean; /** The one picked asks for care: a mark by it, its note on hover. */ warn?: string }) {
+  const [at, setAt] = useState<HTMLElement | null>(null);
+  const cur = options.find((o) => o.value === value);
+  return (
+    <>
+      <button type="button" className={`sw-row sw-go sw-drop${at ? " sw-open" : ""}`} aria-haspopup="listbox" aria-expanded={!!at} onClick={(e) => setAt(at ? null : (e.currentTarget.querySelector<HTMLElement>(".sw-drop-at") ?? e.currentTarget))}>
+        <Icon name={icon} size={17} />
+        <span className="sw-k">{k}</span>
+        <span className={`sw-v sw-drop-at${warn ? " sw-warn" : ""}`} title={warn}>
+          {warn && <Icon name="warn" size={13} />}
+          {cur?.label ?? value}
+        </span>
+        <Icon name="expand" size={14} className="sw-chev" />
+      </button>
+      {at && (
+        <FloatMenu anchor={at} onClose={() => setAt(null)} className="sw-drop-menu" stay>
+          {options.map((o) => (
+            <button key={o.value} type="button" role="option" aria-selected={o.value === value} className={`menu-check${o.value === value ? " on" : ""}${notes ? " sw-drop-noted" : ""}`} title={(!notes && o.title) || undefined} onClick={() => (setAt(null), onChange(o.value))}>
+              {o.label}
+              {notes && o.title && <small>{o.title}</small>}
+            </button>
+          ))}
+        </FloatMenu>
+      )}
+    </>
   );
 }
 
@@ -341,13 +371,8 @@ function AddAgentBody({ chat }: { chat: string }) {
           <span className="sw-v warn">{t("acct.noneOfKind", { name: KIND_NAME[f.kind] })}</span>
         </Row>
       )}
-      <Choose id="model" icon="skill" k={t("agent.model")} value={f.kind === "acp" ? f.servedModel : f.model} onChange={f.setModel} options={modelOptions} />
-      <Choose id="perm" icon={f.mode} k={t("perm.title")} value={f.mode} onChange={(v) => f.setMode(v as PermMode)} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} />
-      {f.mode === "auto" && hint && (
-        <div className="sw-hint warn">
-          <Icon name="warn" size={13} /> {hint}
-        </div>
-      )}
+      <Drop icon="skill" k={t("agent.model")} value={f.kind === "acp" ? f.servedModel : f.model} onChange={f.setModel} options={modelOptions} />
+      <Drop icon={f.mode} k={t("perm.title")} value={f.mode} onChange={(v) => f.setMode(v as PermMode)} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} notes warn={f.mode === "auto" ? hint : undefined} />
       <div className="sw-row sw-foot">
         <span className="sw-k dim">{f.chats.length > 1 ? f.chats.find((c) => c.panel === f.target)?.label : ""}</span>
         <button type="button" className="sw-quiet" onClick={() => setPage(chat, "agents")}>
@@ -367,7 +392,7 @@ function AgentBody({ chat, m }: { chat: string; m: Member }) {
   const model = m.model ?? "";
   const options = list.models.some((x) => x.value === model) ? list.models : [...list.models, { value: model, label: model || t("agent.defaultModel"), description: "", efforts: [] }];
   const { efforts, def } = effortsFor(m, options, model);
-  const save = (patch: { model?: string | null; effort?: string | null; mode?: PermMode; prompt?: string; alias?: string }) =>
+  const save = (patch: { model?: string | null; effort?: string | null; mode?: PermMode; prompt?: string; alias?: string } & Partial<Pick<Member, "guides" | "mcp" | "skills" | "rule_picks">>) =>
     send({ t: "ws_agent_settings", panel: chat, member: m.id, alias: m.alias, model: m.model ?? null, effort: m.effort ?? null, prompt: m.prompt ?? "", mode: m.mode ?? "edits", guides: m.guides ?? {}, mcp: m.mcp ?? {}, skills: m.skills ?? {}, rule_picks: m.rule_picks ?? {}, ...patch });
   const prompt = useDraft(m.prompt ?? "", (v) => save({ prompt: v }));
   const alias = useDraft(m.alias, (v) => v && save({ alias: v.replace(/^@/, "") }));
@@ -378,8 +403,7 @@ function AgentBody({ chat, m }: { chat: string; m: Member }) {
       <Row icon="user" k={t("agent.alias")}>
         <input className="sw-input" {...alias} spellCheck={false} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
       </Row>
-      <Choose
-        id="model"
+      <Drop
         icon="skill"
         k={t("agent.model")}
         value={model}
@@ -389,16 +413,12 @@ function AgentBody({ chat, m }: { chat: string; m: Member }) {
         }}
         options={options.map((x) => ({ value: x.value, label: x.label, title: x.description }))}
       />
-      {efforts.length > 0 && <Choose id="effort" icon="clock" k={t("agent.effort")} value={m.effort || def || ""} onChange={(e) => save({ effort: e === def ? null : e })} options={efforts.map((e) => ({ value: e, label: e }))} />}
-      <Choose id="perm" icon={mode} k={t("perm.title")} value={mode} onChange={(v) => save({ mode: v as PermMode })} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} />
-      {mode === "auto" && f.open !== "perm" && (
-        <div className="sw-hint warn">
-          <Icon name="warn" size={13} /> {PERM_MODES.find((p) => p.id === "auto")?.hint}
-        </div>
-      )}
+      {efforts.length > 0 && <Drop icon="clock" k={t("agent.effort")} value={m.effort || def || ""} onChange={(e) => save({ effort: e === def ? null : e })} options={efforts.map((e) => ({ value: e, label: e }))} />}
+      <Drop icon={mode} k={t("perm.title")} value={mode} onChange={(v) => save({ mode: v as PermMode })} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} notes warn={mode === "auto" ? PERM_MODES.find((p) => p.id === "auto")?.hint : undefined} />
       <Row icon={m.muted ? "muted" : "unmuted"} k={t("agent.mute")}>
         <button type="button" role="switch" aria-checked={!!m.muted} className={`dlg-switch${m.muted ? " on" : ""}`} onClick={() => send({ t: "ws_mute", panel: chat, member: m.id, on: !m.muted })} />
       </Row>
+      <AgentExt chat={chat} m={m} save={save} />
       <div className="sw-row sw-col">
         <span className="sw-k"><Icon name="note" size={17} /> {t("agent.prompt")}</span>
         <textarea className="sw-text" rows={3} {...prompt} placeholder={t("agent.promptPlaceholder")} />
@@ -440,6 +460,41 @@ function ProjectPage({ id }: { id: string }) {
         <textarea className="sw-text" rows={6} {...prompt} placeholder={t("scope.promptPlaceholder")} />
       </div>
       </div>
+    </>
+  );
+}
+
+/** One agent's extensions, on top of the chat's (and so the project's): the same rows as the
+ *  Extensions page, folding out the same lists. */
+function AgentExt({ chat, m, save }: { chat: string; m: Member; save: (patch: Partial<Pick<Member, "guides" | "mcp" | "skills" | "rule_picks">>) => void }) {
+  const ws = useWorkspace(chat);
+  const cs = ws?.settings;
+  const project = useProjectOf(chat);
+  const base = { guides: layered(project.guides, [cs?.guides]), mcp: layered(project.mcp, [cs?.mcp]), skills: layered(project.skills, [cs?.skills]), rule_picks: layered(project.rules, [cs?.rule_picks]) };
+  const own = (field: "guides" | "mcp" | "skills" | "rule_picks") => ({ base: base[field], from: fromLayer(cs?.[field]), own: m[field] ?? {}, onOwn: (o: Overrides) => save({ [field]: o }) });
+  const n = (k: number | undefined) => (k === undefined ? undefined : t("ext.nOn", { n: k }));
+  return (
+    <>
+      <Fold id="skill" icon="skill" k="Skills" value={n(layered(base.skills, [m.skills]).length)}>
+        <div className="sw-ext sw-ext-fold">
+          <LibraryPicker key="skill" kind="skill" layer={own("skills")} onManage={() => openSettings("mcp", "skill")} />
+        </div>
+      </Fold>
+      <Fold id="mcp" icon="plug" k="MCP" value={n(layered(base.mcp, [m.mcp]).length)}>
+        <div className="sw-ext sw-ext-fold">
+          <McpPicker layer={own("mcp")} onManage={() => openSettings("mcp", "mcp")} />
+        </div>
+      </Fold>
+      <Fold id="guides" icon="doc" k={t("scope.guidesTab")} value={n(project.found ? layered(base.guides, [m.guides]).filter((p) => project.found!.some((f) => f.path === p)).length : undefined)}>
+        <div className="sw-ext sw-ext-fold">
+          <GuidePicker session={project.session?.id ?? ""} found={project.found} layer={own("guides")} />
+        </div>
+      </Fold>
+      <Fold id="rule" icon="flag" k={t("lib.rules")} value={n(layered(base.rule_picks, [m.rule_picks]).length)}>
+        <div className="sw-ext sw-ext-fold">
+          <LibraryPicker key="rule" kind="rule" layer={own("rule_picks")} onManage={() => openSettings("mcp", "rule")} />
+        </div>
+      </Fold>
     </>
   );
 }

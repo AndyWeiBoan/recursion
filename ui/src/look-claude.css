@@ -975,3 +975,33 @@ button.welcome-to { color: inherit; font: inherit; }
 .sw-ext-fold .picks-none { height: auto; padding: 18px 14px; border: 0; }
 .sw-ext-fold .picks-list { height: auto; }
 .sw-ext-fold .field-hint, .sw-ext-fold .pick-hint { display: block; min-height: 0; padding: 8px 14px 2px 41px; font-size: 12px; color: var(--dim); opacity: .8; }
+/* Settings: a model is picked from a menu dropped under its row (a long list folded out pushed the rest away). */
+.sw-drop .sw-chev { transform: rotate(90deg); }
+.sw-drop.sw-open .sw-chev { transform: rotate(-90deg); }
+.float-menu.sw-drop-menu { min-width: 180px; max-height: min(360px, 60vh); overflow-y: auto; }
+/* Settings' lists (Extensions, an agent's): a switch at the end of each row like the other rows'
+   (Mute), the preview's eye before it, and the search a plain line, no box behind it. */
+:root[data-look="claude"] .sw-ext .picks-search, :root[data-look="claude"] .sw-ext .picks-search:focus-within { background: none; border: 0; box-shadow: none; }
+:root[data-look="claude"] .sw-ext .pick-row { display: flex; align-items: center; gap: 10px; padding-right: 14px; }
+:root[data-look="claude"] .sw-ext .pick-row .pick-name { flex: 0 1 auto; max-width: 45%; }
+:root[data-look="claude"] .sw-ext .pick-row .pick-name > button, :root[data-look="claude"] .sw-ext .pick-row .pick-name > b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+:root[data-look="claude"] .sw-ext .pick-row .pick-name > button * { overflow: visible; }
+:root[data-look="claude"] .sw-ext .pick-row .pick-meta { flex: 1 1 0; min-width: 0; }
+:root[data-look="claude"] .sw-ext .pick-row .pick-name, :root[data-look="claude"] .sw-ext .pick-row .pick-name b { font-family: var(--sans); font-size: 13.5px; }
+:root[data-look="claude"] .sw-ext .pick-row .pick-eye { flex: none; order: 8; margin-left: auto; opacity: .7; }
+:root[data-look="claude"] .sw-ext .pick-row .pick-eye:hover { opacity: 1; }
+:root[data-look="claude"] .sw-ext .pick-row input[type="checkbox"] { order: 9; flex: none; margin: 0 0 0 2px; -webkit-appearance: none; appearance: none; position: relative; width: 34px; height: 20px; border: 0; border-radius: 99px; background: color-mix(in srgb, var(--fg) 28%, transparent); cursor: pointer; transition: background .15s; }
+:root[data-look="claude"] .sw-ext .pick-row input[type="checkbox"]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
+:root[data-look="claude"] .sw-ext .pick-row input[type="checkbox"]:checked { background: var(--fg); }
+:root[data-look="claude"] .sw-ext .pick-row input[type="checkbox"]:checked::after { left: 16px; background: var(--bg); }
+/* The row folded out and what it opened, outlined together in white: which one is open shows at a glance. */
+.sw-card .sw-folded { position: relative; }
+.sw-card .sw-folded::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--fg); pointer-events: none; z-index: 2; }
+.sw-card .sw-row.sw-folded::after { border-bottom: 0; }
+.sw-card .sw-fold.sw-folded::after { border-top: 0; }
+/* A drop-down whose choices need a word each (permissions): the note in small grey under the name. */
+:root[data-look="claude"] .sw-drop-menu button.sw-drop-noted { white-space: normal; max-width: 300px; }
+.sw-drop-menu .sw-drop-noted small { display: block; margin: 2px 0 0 16px; font-size: 12px; line-height: 1.45; color: var(--dim); }
+/* Full auto: a small mark by its value instead of a warning line under the row. */
+.sw-v.sw-warn { display: inline-flex; align-items: center; gap: 6px; }
+.sw-v.sw-warn > .ic { color: var(--warn); }
