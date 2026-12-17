@@ -44,6 +44,9 @@ import { markSeen } from "./seen";
 import { atBottom, Follow } from "./follow";
 import { splitOpenUI } from "./openuiSplit";
 const OpenUIBlock = lazy(() => import("./OpenUI"));
+/** Under the line being written, the least room kept (px); and above the human's message sent, at the top. */
+const ROOM_MIN = 72;
+const ROOM_TOP = 12;
 
 // Code blocks get colours: the fence's language when it names one, otherwise a confident guess.
 // Its own instance: the shared `marked` would stack the extension on every hot reload.
@@ -382,7 +385,10 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
       else if (!p.auto) lines.push([latest.get(id), "end"]);
       for (const [at, what] of lines) if (at) runLines.set(at, [...(runLines.get(at) ?? []), { plan: p, what, words: words.get(id) ?? 0 }]);
     }
+    // The human's messages waiting for busy agents: by the box, not in the chat, till they go out.
+    const queued = new Set((ws?.round?.waiting ?? []).flatMap((w) => w.msgs));
     const chat = (ws?.messages ?? []).filter((m) => {
+      if (queued.has(m.id)) return false;
       // Said to the human on a run's task (not a debater's speech): in the chat too.
       if (m.run) return !debates.has(m.run.plan) || (!!m.run.ask && m.kind === "text" && !debates.get(m.run.plan)!.from?.debate);
       if (m.kind === "run" && debates.has(m.plan)) return runLines.has(m.id);
@@ -390,7 +396,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
       return true;
     });
     return { chat, results, runLines };
-  }, [ws?.messages, ws?.polls, debates]);
+  }, [ws?.messages, ws?.polls, ws?.round?.waiting, debates]);
 
   if (!ws) return <div className="ws"><div className="ws-log" /></div>;
 
@@ -1687,6 +1693,13 @@ const Transcript = memo(function Transcript({
   const settle = useRef<(el: HTMLElement) => void>(() => {});
   const [follow] = useState(() => new Follow(() => box.current && settle.current(box.current)));
   useEffect(() => () => follow.dispose(), [follow]);
+  // A press in the log let go anywhere (the scrollbar dragged out of it, say).
+  useEffect(() => {
+    const up = () => follow.hold(false);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    return () => (window.removeEventListener("pointerup", up), window.removeEventListener("pointercancel", up));
+  }, [follow]);
   // @names in messages, in the colour of each agent's name.
   const aliases = useMemo(() => Object.fromEntries([...byId.values()].map((m) => [m.alias.toLowerCase(), colorFor(m.id)])), [byId]);
   const last = messages[messages.length - 1];
@@ -1697,7 +1710,30 @@ const Transcript = memo(function Transcript({
     if (messages.length > sent.current && last?.from === "you") follow.sent();
     sent.current = messages.length;
   }
+  // Room under the last message, as Claude's app keeps it: the human's latest message goes to the
+  // top of the view when sent, the reply fills the space under it with nothing moving, and once it
+  // reaches near the bottom the line being written stays ROOM_MIN above it, the rest moving up
+  // under it. The room is the space the reply hasn't filled yet; following the end does the rest.
+  // Only while following: scrolled up, it is left as it is (nothing may move then).
+  const room = useRef<HTMLDivElement>(null);
+  const lastYou = useMemo(() => messages.findLast((m) => m.from === "you" && m.kind === "text" && !m.asks?.includes("redo"))?.id, [messages]);
+  // Which message the room is made under, if any (set once turns are known, below).
+  const roomFor = useRef<string | undefined>(undefined);
+  const fitRoom = () => {
+    const el = box.current, r = room.current;
+    if (!el || !r || !follow.stick) return;
+    const id = roomFor.current;
+    const row = id ? el.querySelector(`[data-msg="${CSS.escape(id)}"]`)?.closest(".row") : null;
+    let want = ROOM_MIN;
+    if (row) {
+      const at = row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+      const below = el.scrollHeight - r.offsetHeight - at;
+      want = Math.max(ROOM_MIN, el.clientHeight - below - ROOM_TOP);
+    }
+    if (Math.abs(r.offsetHeight - want) >= 1) r.style.height = `${want}px`;
+  };
   const followBottom = () => {
+    fitRoom();
     const el = box.current;
     const to = el && follow.layout(el);
     if (el && to) {
@@ -1705,7 +1741,49 @@ const Transcript = memo(function Transcript({
       else el.scrollTop = to.top;
     }
   };
+  // Scrolled up, what the human reads stays where it is on screen while things above it change
+  // size: a message growing or shrinking, a card folding, an action row coming and going, an image
+  // loading. Browsers' own scroll anchoring doesn't do it here (WebKit has none, and Chrome's
+  // doesn't hold in this flex column), so the log does it: it remembers the first row in view and
+  // how far down the view it was, and puts it back there after every change.
+  const pin = useRef<{ row: Element; y: number } | null>(null);
+  const takePin = () => {
+    const el = box.current;
+    if (!el) return;
+    const top = el.getBoundingClientRect().top;
+    // The first row that starts in view: one cut by the top edge may be the one changing (a reply
+    // above growing), and holding its top would let what is under it move. A row taller than the
+    // view, none starting in it: the one across the top.
+    pin.current = null;
+    let across: Element | null = null;
+    // The log's rows as laid out: a turn's wrapper has no box of its own (display: contents), its rows do.
+    const rows: Element[] = [];
+    const walk = (p: Element) => {
+      for (const c of p.children) (c.classList.contains("turn") ? walk(c) : rows.push(c));
+    };
+    walk(el);
+    for (const row of rows) {
+      const r = row.getBoundingClientRect();
+      if (r.height === 0 || r.bottom <= top || row === room.current) continue;
+      if (r.top >= top) {
+        pin.current = { row, y: r.top - top };
+        return;
+      }
+      across ??= row;
+    }
+    if (across) pin.current = { row: across, y: across.getBoundingClientRect().top - top };
+  };
+  const keepPin = () => {
+    const el = box.current, p = pin.current;
+    // At the bottom the end is followed instead; sliding down or drawing earlier messages, those
+    // place the view themselves.
+    if (!el || !p || follow.stick || follow.jumping || anchor.current || !p.row.isConnected) return;
+    const d = p.row.getBoundingClientRect().top - el.getBoundingClientRect().top - p.y;
+    if (Math.abs(d) >= 1) el.scrollTop += d;
+  };
   // Watch the viewport as well: the composer can change its height without rendering Transcript.
+  // (Not every row too, to keep the pin through an image loading: in WebKit its callbacks raced the
+  // following of the end and threw the view up, measured.)
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -1714,8 +1792,10 @@ const Transcript = memo(function Transcript({
     return () => observer.disconnect();
   }, [follow]);
   useLayoutEffect(() => {
+    keepPin();
     followBottom();
     if (follow.stick && away !== null) setAway(null);
+    takePin();
   });
   const toLatest = () => {
     const el = box.current;
@@ -1769,6 +1849,31 @@ const Transcript = memo(function Transcript({
       }
     return { latestOf, redone };
   }, [turns, messages]);
+  // The room under the human's latest message is only made while it is the one being answered: not
+  // while it waits in the queue, nor while an agent's turn begun before it is still going (it goes
+  // on above the message, and would be pushed out of sight, leaving a blank screen).
+  const answering = useMemo(() => {
+    const at = lastYou ? messages.findIndex((m) => m.id === lastYou) : -1;
+    if (at < 0 || queued.has(lastYou!)) return false;
+    const order = new Map(messages.map((m, i) => [m.id, i]));
+    // Each agent's latest turn only: an older one is over, even with a tool call never answered.
+    const latest = new Map<string, { at: number; list: Msg[] }>();
+    for (const [head, list] of turns) {
+      const i = order.get(head) ?? -1;
+      if (i > (latest.get(list[0].from)?.at ?? -2)) latest.set(list[0].from, { at: i, list });
+    }
+    for (const [from, { at: i, list }] of latest) {
+      // Begun after this message: answering it.
+      if (i > at) continue;
+      // Still going: its agent at work and the turn writing, waiting for a permission, or a tool
+      // call not back yet. (Not the status alone: thinking about this very message, before its
+      // first word, looks the same.)
+      if (byId.get(from)?.status === "idle") continue;
+      if (list.some((x) => x.streaming || (x.kind === "permission" && x.state === "pending") || (x.kind === "tool" && x.result == null && !x.ended))) return false;
+    }
+    return true;
+  }, [lastYou, messages, queued, turns, byId]);
+  roomFor.current = answering ? lastYou : undefined;
   const ratingOf = useMemo(() => new Map(ratings.map((r) => [r.msg, r])), [ratings]);
   const [shownEarlier, setShownEarlier] = useState<Set<string>>(() => new Set());
   // Only the latest messages are drawn (a long chat drew them all: switching to it, every bit of a
@@ -1987,9 +2092,13 @@ const Transcript = memo(function Transcript({
       }}
       onWheel={() => follow.input()}
       onTouchStart={() => follow.input()}
+      onKeyDown={() => follow.input()}
+      onPointerDown={() => follow.hold(true)}
       onScroll={(e) => {
         const el = e.currentTarget;
         if (follow.scrolled(el)) settle.current(el);
+        else followBottom();
+        takePin();
         setPick(null);
         setMenu(null);
       }}
@@ -2034,6 +2143,7 @@ const Transcript = memo(function Transcript({
         );
       })}
       {notes(messages.length)}
+      <div className="log-room" ref={room} aria-hidden />
       {pick &&
         createPortal(
           <div
@@ -3200,12 +3310,28 @@ function Composer({
       ) : null}
       {!!round?.waiting?.length && (
         <div className="queue-bar">
+          {/* What waits, by the box and out of the chat: it goes in when an agent takes it. Till
+              then it can come back to the box, to be changed or dropped. */}
           <span className="queue-list">
             {round.waiting.map((w, i) => (
-              <span key={i}>{tr("queue.waiting", { n: w.msgs.length, who: w.on.map(alias).join("、") })}</span>
+              <Fragment key={i}>
+                <span className="queue-who"><Icon name="clock" size={12} /> {tr("queue.waiting", { n: w.msgs.length, who: w.on.map(alias).join("、") })}</span>
+                {w.msgs.map((id) => {
+                  const m = messages.find((x) => x.id === id);
+                  const said = m?.kind === "text" ? m.text.replace(/\s+/g, " ").trim() : "";
+                  return (
+                    <span key={id} className="queue-msg">
+                      <span className="queue-text" title={m?.kind === "text" ? m.text : undefined}>{said || (m?.files?.length ? m.files.join(", ") : "…")}</span>
+                      <button className="reply-x" onClick={() => send({ t: "ws_unqueue", panel, msg: id })} title={`${tr("queue.unqueue")}：${tr("queue.unqueueHint")}`} aria-label={tr("queue.unqueue")}>
+                        <Icon name="edit" size={14} />
+                      </button>
+                    </span>
+                  );
+                })}
+              </Fragment>
             ))}
           </span>
-          <button onClick={() => send({ t: "ws_send_now", panel })}>{tr("queue.sendNow")}</button>
+          <button className="queue-now" onClick={() => send({ t: "ws_send_now", panel })}>{tr("queue.sendNow")}</button>
         </div>
       )}
       {rewindAt >= 0 && (

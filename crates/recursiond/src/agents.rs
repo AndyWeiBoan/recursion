@@ -156,6 +156,8 @@ struct Runtime {
     busy: HashSet<String>,
     /// Human messages not delivered yet, oldest first.
     queue: Vec<Batch>,
+    /// Messages `release` just let go, for `pump` to bring to the end of the chat (see `arrive`).
+    released: Vec<String>,
     /// Bumped on every human message; the merge window only closes if still current.
     send_gen: u64,
     /// When the human last typed in this chat's box (ms): a message waits while they still do.
@@ -239,7 +241,8 @@ impl Runtime {
                 i += 1;
                 continue;
             }
-            self.queue.remove(i);
+            let b = self.queue.remove(i);
+            self.released.extend(b.msgs.into_iter().map(|(id, _)| id));
             // A compacting agent doesn't hold anyone up; it catches up after.
             let (compacting, needs): (Vec<String>, Vec<String>) = needs.into_iter().partition(|m| self.compacting.contains_key(m));
             self.missed.extend(compacting);
@@ -985,6 +988,31 @@ impl Hub {
         self.emit(json!({ "t": "ws_msg", "panel": panel, "msg": &m }));
         self.mark_dirty(panel);
         m
+    }
+
+    /// Messages that waited for busy agents go into the chat when they go out, as the newest:
+    /// after what was said meanwhile (the answer they waited for), with a new number, so the
+    /// agents read them in that order too. One with nothing after it stays as it is.
+    fn arrive(&self, panel: &str, ids: &[String]) {
+        let moved = self.with_ws(panel, |ws| {
+            let mut moved = vec![];
+            for id in ids {
+                let Some(i) = ws.messages.iter().position(|m| &m.id == id) else { continue };
+                if i + 1 == ws.messages.len() {
+                    continue;
+                }
+                let m = ws.messages.remove(i);
+                moved.push(ws.push(m));
+            }
+            moved
+        });
+        for m in &moved {
+            self.emit(json!({ "t": "ws_msg_removed", "panel": panel, "id": &m.id }));
+            self.emit(json!({ "t": "ws_msg", "panel": panel, "msg": m }));
+        }
+        if !moved.is_empty() {
+            self.mark_dirty(panel);
+        }
     }
 
     fn remove_msgs(&self, panel: &str, ids: &[String]) {
@@ -1794,7 +1822,8 @@ impl Hub {
     /// needs one of: it takes their locks.
     async fn pump(self: &Arc<Self>, panel: &str, cwd: &str) {
         let members = self.speakers(panel);
-        let go = self.rt(panel, |r| r.release(&members));
+        let (go, released) = self.rt(panel, |r| (r.release(&members), std::mem::take(&mut r.released)));
+        self.arrive(panel, &released);
         self.emit_round(panel);
         for t in go {
             self.trigger(panel, &t, cwd).await;
@@ -2182,10 +2211,13 @@ impl Hub {
         // answers still being written go next time, whole.
         let members: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|x| x.id.clone()).collect());
         let skills = self.member_skills(panel, &m.id);
-        let (waiting, answering, late) = self.rt(panel, |r| {
+        // Others' human messages still waiting aren't read by anyone yet: they come at the end,
+        // with a new number, once they go out (`arrive`).
+        let (waiting, answering, late, queued) = self.rt(panel, |r| {
             let waiting = r.queue.iter().filter(|b| b.needs(&members).contains(&m.id)).flat_map(|b| b.msgs.iter().map(|x| x.1)).min();
             let answering: HashSet<String> = r.busy.iter().filter(|b| **b != m.id).cloned().collect();
-            (waiting, answering, r.held.get(&m.id).cloned().unwrap_or_default())
+            let queued: HashSet<String> = r.queue.iter().filter(|b| !b.open).flat_map(|b| b.msgs.iter().map(|x| x.0.clone())).collect();
+            (waiting, answering, r.held.get(&m.id).cloned().unwrap_or_default(), queued)
         });
         let (batch, upto, images, held) = self.with_ws(panel, |ws| {
             let names = ws.names();
@@ -2201,7 +2233,7 @@ impl Hub {
                     _ => false,
                 },
             };
-            let new = |x: &&Message| ((x.seq > m.seen && x.seq < upto) || late.contains(&x.seq)) && (x.from != m.id || x.from_thread.is_some()) && (x.run.is_none() || x.from == m.id) && ours(x);
+            let new = |x: &&Message| ((x.seq > m.seen && x.seq < upto) || late.contains(&x.seq)) && (x.from != m.id || x.from_thread.is_some()) && (x.run.is_none() || x.from == m.id) && !queued.contains(&x.id) && ours(x);
             let (held, unseen): (Vec<&Message>, Vec<&Message>) = ws.messages.iter().filter(new).partition(|x| answering.contains(&x.from));
             let held: HashSet<u64> = held.iter().map(|x| x.seq).collect();
             // `seen` is the last seq handed over, so the next delivery starts after it.
@@ -3276,6 +3308,31 @@ mod mute_tests {
         hub.mute(&panel, None, false, "/tmp".into()).await.unwrap();
         assert!(hub.with_ws(&panel, |ws| ws.members.iter().all(|m| !m.muted)));
     }
+    #[tokio::test]
+    async fn a_message_that_waited_goes_into_the_chat_after_the_answer_it_waited_for() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let m: Member = serde_json::from_value(json!({ "id": "a", "alias": "claude", "kind": "claude" })).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(m));
+        hub.rt(&panel, |r| r.busy.insert("a".into()));
+        // Sent while @claude answers: it waits, and @claude goes on saying things.
+        let q = hub.with_ws(&panel, |ws| ws.push(msg("you", Body::Text { text: "next".into() }, false)));
+        hub.rt(&panel, |r| r.queue.push(Batch { to: Some(["a".to_string()].into()), msgs: vec![(q.id.clone(), q.seq)], open: false }));
+        let said = hub.with_ws(&panel, |ws| ws.push(msg("a", Body::Text { text: "done".into() }, false)));
+        let members = hub.speakers(&panel);
+        assert!(hub.rt(&panel, |r| r.release(&members)).is_empty(), "still waiting");
+        // @claude is done: it goes out, and into the chat as the newest, numbered after.
+        hub.rt(&panel, |r| r.busy.remove("a"));
+        let released = hub.rt(&panel, |r| { r.release(&members); std::mem::take(&mut r.released) });
+        hub.arrive(&panel, &released);
+        let (ids, seqs): (Vec<String>, Vec<u64>) = hub.with_ws(&panel, |ws| ws.messages.iter().map(|m| (m.id.clone(), m.seq)).unzip());
+        assert_eq!(ids, vec![said.id.clone(), q.id.clone()]);
+        assert!(seqs[1] > seqs[0]);
+        // Already the newest: left as it is.
+        hub.arrive(&panel, std::slice::from_ref(&q.id));
+        assert_eq!(hub.with_ws(&panel, |ws| ws.messages.last().map(|m| m.seq)), Some(seqs[1]));
+    }
+
     #[tokio::test]
     async fn a_muted_voter_is_still_asked_for_its_vote_while_the_poll_is_open() {
         let hub = Hub::new();
