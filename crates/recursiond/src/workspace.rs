@@ -286,6 +286,10 @@ pub struct Message {
     /// document, doc_write), "todo" (the chat's todo list).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<String>,
+    /// The spells the human cast on it, as they were then (a spell changed later doesn't
+    /// change what this message said).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spells: Vec<SpellUse>,
     /// The Skill the human picked in the composer for this message: the agents that have it are
     /// told to load it before answering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1746,7 +1750,7 @@ mod tests {
 
     #[test]
     fn message_roundtrip_flattens_body() {
-        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, sel: None, sels: vec![], usage: None, run: None, body: Body::Text { text: "hi".into() } };
+        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], usage: None, run: None, body: Body::Text { text: "hi".into() } };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["kind"], "text");
         assert_eq!(v["text"], "hi");
@@ -2050,4 +2054,11 @@ mod run_line_tests {
         let old: Message = serde_json::from_str(&line.replace(r#""woke":"m1""#, r#""to":"m1""#)).expect("an old run line reads");
         assert_eq!(old.to, vec!["m1".to_string()]);
     }
+}
+
+/// A spell as cast on a message: its name and what it said.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SpellUse {
+    pub name: String,
+    pub prompt: String,
 }

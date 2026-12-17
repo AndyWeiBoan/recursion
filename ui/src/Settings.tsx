@@ -16,12 +16,14 @@ import { LibraryPane } from "./Library";
 import { PickTabs } from "./PickList";
 import { Icon, type IconName } from "./icons";
 import { RemotePane } from "./Remote";
+import { SpellsPane } from "./Spells";
 
-export type SettingsPage = "general" | "accounts" | "mcp" | "remote" | "keys" | "about";
+export type SettingsPage = "general" | "accounts" | "mcp" | "spells" | "remote" | "keys" | "about";
 const PAGES: { id: SettingsPage; label: string; icon: IconName }[] = [
   { id: "general", get label() { return t("settings.general"); }, icon: "settings" },
   { id: "accounts", get label() { return t("settings.accounts"); }, icon: "user" },
   { id: "mcp", get label() { return t("settings.mcp"); }, icon: "plug" },
+  { id: "spells", get label() { return t("settings.spells"); }, icon: "asks" },
   { id: "remote", get label() { return t("settings.remote"); }, icon: "conn" },
   { id: "keys", get label() { return t("settings.keys"); }, icon: "keyboard" },
   { id: "about", get label() { return t("settings.about"); }, icon: "info" },
@@ -346,6 +348,7 @@ export function SettingsModal() {
           {page === "general" && <General />}
           {page === "accounts" && <AccountsPane />}
           {page === "mcp" && <Resources />}
+          {page === "spells" && <SpellsPane />}
           {page === "remote" && <RemotePane />}
           {page === "keys" && <Keys />}
           {page === "about" && <About />}

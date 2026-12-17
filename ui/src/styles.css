@@ -3677,3 +3677,23 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .queue-msg .tk-btn { flex: none; justify-content: center; }
 .queue-msg .tk-btn + .tk-btn, .queue-pad { width: 132px; }
 .queue-pad { flex: none; }
+
+/* Settings › Spells. */
+.spells { display: grid; gap: 8px; max-width: 720px; }
+.spells-sub { color: var(--dim); font-size: 12.5px; margin-bottom: 6px; }
+.spells-empty { color: var(--dim); font-size: 13px; padding: 10px 0; }
+.spell-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: var(--raised); min-width: 0; }
+.spell-row.dragging { opacity: .45; }
+.spell-grip { color: var(--dim); cursor: grab; display: inline-flex; }
+.spell-name { font-weight: 600; flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spell-prompt { flex: 1; min-width: 0; color: var(--dim); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spell-row .tk-btn { flex: none; }
+.spell-edit { display: grid; gap: 4px; border: 1px solid var(--line-strong); border-radius: 10px; padding: 12px; background: var(--raised); }
+.spell-edit label { font-size: 12px; color: var(--dim); margin-top: 4px; }
+.spell-edit input, .spell-edit textarea { background: var(--bg); border: 1px solid var(--line-strong); border-radius: 7px; color: var(--fg); padding: 7px 9px; font: inherit; font-size: 13px; resize: vertical; }
+.spell-err { color: var(--err-soft); font-size: 12px; }
+.spell-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.spells-add { justify-self: start; }
+.spell-name.off { color: var(--dim); text-decoration: line-through; }
+.spell-hidden { font-style: normal; font-size: 11px; border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; margin-right: 6px; color: var(--dim); }
+.sp-row.sp-manage { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 7px; color: var(--dim); }

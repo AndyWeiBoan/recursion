@@ -95,7 +95,14 @@ export interface State {
   recap_model?: string | null;
   /** Sessions and chats the human closed, newest last; they can be opened again. */
   closed?: Closed[];
+  /** The human's spells (Spells.tsx), shared by every chat. */
+  spells?: Spell[];
 }
+
+/** A prompt the human keeps and casts on a message; `name` is also its /command. */
+export type Spell = { id: string; name: string; prompt: string; action?: "debate"; hidden?: boolean };
+/** A spell as cast on a message: as it was then. */
+export type SpellUse = { name: string; prompt: string };
 
 export type Closed = { id: string; at: number } & (
   | { kind: "session"; session: Session; panels: Panel[] }
@@ -204,7 +211,7 @@ export type Cmd =
   | { t: "ws_agent_settings"; panel: string; member: string; alias: string; model: string | null; effort: string | null; prompt: string; mode: PermMode; guides: Record<string, boolean>; mcp: Record<string, boolean>; skills: Record<string, boolean>; rule_picks: Record<string, boolean> }
   | { t: "msg_rate"; panel: string; msg: string; up?: boolean; note?: string }
   | { t: "msg_redo"; panel: string; msg: string }
-  | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; doubts?: number[] }
+  | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; spells?: SpellUse[]; sel?: CodeSel; sels?: CodeSel[]; doubts?: number[] }
   | { t: "files_list"; panel: string }
   | { t: "ws_skills"; panel: string }
   | { t: "recap_clear"; panel: string; upto?: number; summarize?: boolean; compact?: boolean }
@@ -214,6 +221,7 @@ export type Cmd =
   | { t: "recap_delete"; panel: string; id: number }
   | { t: "recap_restore"; panel: string; id: number }
   | { t: "set_recap_model"; model: string | null }
+  | { t: "set_spells"; spells: Spell[] }
   | { t: "recap_cancel"; panel: string }
   | { t: "recap_summarize_all"; panel: string }
   | { t: "recap_index"; panel: string }
@@ -296,7 +304,7 @@ export type Cmd =
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
   | { t: "ws_stop"; panel: string }
   | { t: "ws_send_now"; panel: string }
-  | { t: "ws_rewind"; panel: string; msg: string; text: string; files: string[]; refs: OutputRef[]; asks?: Ask[]; skill?: string }
+  | { t: "ws_rewind"; panel: string; msg: string; text: string; files: string[]; refs: OutputRef[]; asks?: Ask[]; skill?: string; spells?: SpellUse[] }
   | { t: "models_list"; kind: AgentKind; refresh?: boolean }
   | { t: "doc_open"; panel: string; doc: string }
   | { t: "doc_open_window"; panel: string; doc: string }
@@ -458,7 +466,7 @@ export type CodeSel = { file: string; from: number; to: number; func?: string; f
  * counted, its last words (its report), kept out of the chat. */
 export type Sub = { tools: number; report?: string; done: boolean };
 
-export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; usage?: TurnUsage; run?: { plan: string; task: string; ask?: boolean } } & (
+export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; spells?: SpellUse[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; usage?: TurnUsage; run?: { plan: string; task: string; ask?: boolean } } & (
   | { kind: "text"; text: string }
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean; sub?: Sub; ended?: number }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }

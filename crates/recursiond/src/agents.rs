@@ -368,7 +368,7 @@ pub fn excerpt(text: &str) -> String {
 }
 
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
-    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], skill: None, sel: None, sels: vec![], usage: None, run: None, body }
+    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], usage: None, run: None, body }
 }
 
 impl Hub {
@@ -1648,7 +1648,7 @@ impl Hub {
     /// A human message. It is shown right away and goes out at once, unless the human is typing
     /// the next (then once they stop, see `typing`), when the agents it is for are free.
     #[allow(clippy::too_many_arguments)]
-    pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, sel: Vec<crate::workspace::CodeSel>, doubts: &[u64]) -> Result<(), String> {
+    pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, spells: Vec<crate::workspace::SpellUse>, sel: Vec<crate::workspace::CodeSel>, doubts: &[u64]) -> Result<(), String> {
         let text = text.trim().to_string();
         // Only files in the project, or picked from the computer (granted).
         let files: Vec<String> = files.into_iter().filter(|f| self.usable_file(panel, &cwd, f).is_some()).collect();
@@ -1693,6 +1693,7 @@ impl Hub {
         m.files = files;
         m.refs = refs;
         m.asks = asks.into_iter().filter(|a| ASKS.contains(&a.as_str())).collect();
+        m.spells = spells.into_iter().filter(|s| !s.name.trim().is_empty()).take(8).map(|s| crate::workspace::SpellUse { name: s.name.trim().chars().take(40).collect(), prompt: s.prompt.trim().chars().take(4000).collect() }).collect();
         // Only a Skill one of its agents has.
         m.skill = skill.filter(|s| members.iter().any(|x| self.member_skills(panel, &x.id).contains(s)));
         m.via = via;
@@ -2289,6 +2290,10 @@ impl Hub {
                         // Picked from the composer's menu: what to make of it, said plainly.
                         for a in &x.asks {
                             files.push_str(ask_brief(a));
+                        }
+                        // Spells the human cast on it: their own words for how to answer.
+                        for s in &x.spells {
+                            files.push_str(&format!("\n(the human cast their spell \"{}\" on this message: {})", s.name, s.prompt));
                         }
                         // A Skill picked for it: only to the agents that have it.
                         for c in x.sel.iter().chain(&x.sels) {
@@ -3558,7 +3563,7 @@ mod quote_tests {
         hub.with_ws(&panel, |ws| ws.members.push(member));
         let original = hub.push_msg(&panel, msg("a", Body::Text { text: "The current rule.".into() }, false));
         let text = format!("> ↩#{} @claude\n> current rule\n\nIs this still current?", original.seq);
-        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], &[original.seq]).await.unwrap();
+        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], vec![], &[original.seq]).await.unwrap();
 
         let pending = hub.pending_doubts(&panel);
         assert_eq!(pending.len(), 1);
@@ -3584,13 +3589,13 @@ mod quote_tests {
         let one = hub.push_msg(&panel, msg("a", Body::Text { text: "壓縮聊天的做法".into() }, false));
         let two = hub.push_msg(&panel, msg("b", Body::Text { text: "輸入框可以排版".into() }, false));
         let text = format!("> ↩#{} @claude\n> 壓縮\n\n先手動。\n\n> ↩#{} @codex\n> 排版\n\n用純文字。", one.seq, two.seq);
-        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], &[]).await.unwrap();
+        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], vec![], &[]).await.unwrap();
         let sent = hub.with_ws(&panel, |ws| ws.messages.last().cloned().unwrap());
         assert_eq!(sent.replies.iter().map(|r| (r.msg.as_str(), r.quote.as_str())).collect::<Vec<_>>(), vec![(one.id.as_str(), "壓縮"), (two.id.as_str(), "排版")]);
         assert_eq!(sent.to, vec!["a", "b"], "the authors of the quotes, not @opus");
         assert!(sent.reply_to.is_none());
         let text = format!("> ↩#{} @claude\n> 壓縮\n\n@opus 你覺得呢", one.seq);
-        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], &[]).await.unwrap();
+        hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], vec![], &[]).await.unwrap();
         assert_eq!(hub.with_ws(&panel, |ws| ws.messages.last().unwrap().to.clone()), vec!["c"], "an @ outside the quotes decides");
     }
 }

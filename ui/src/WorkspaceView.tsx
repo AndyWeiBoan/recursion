@@ -6,6 +6,7 @@ import { runWorkflow, startDebate } from "./Workflows";
 import { useWorkflows } from "./workflowStore";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
+import { castOf, SpellChip, useSpells } from "./Spells";
 import { AgentMenuItems, AgentsPop, agentState, FloatMenu } from "./SessionTree";
 import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
@@ -38,7 +39,7 @@ import { ChangesCard, openDiff } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { addToChat, RefChip, takeRefs } from "./refs";
-import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating } from "./types";
+import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating, type SpellUse } from "./types";
 import { TurnActions } from "./TurnActions";
 import { markSeen } from "./seen";
 import { atBottom, Follow } from "./follow";
@@ -46,7 +47,7 @@ import { splitOpenUI } from "./openuiSplit";
 const OpenUIBlock = lazy(() => import("./OpenUI"));
 /** Under the line being written, the least room kept (px); and above the human's message sent, at the top. */
 const ROOM_MIN = 72;
-const ROOM_TOP = 12;
+const ROOM_TOP = 64;
 
 // Code blocks get colours: the fence's language when it names one, otherwise a confident guess.
 // Its own instance: the shared `marked` would stack the extension on every hot reload.
@@ -2396,10 +2397,13 @@ const MessageView = memo(function MessageView({
               {[...(m.sel ? [m.sel] : []), ...(m.sels ?? [])].map((s, i) => (
                 <SelTag key={i} sel={s} />
               ))}
-              {!!(m.files?.length || m.refs?.length || m.asks?.length || m.skill) && (
+              {!!(m.files?.length || m.refs?.length || m.asks?.length || m.spells?.length || m.skill) && (
                 <div className="bubble-files">
                   {m.asks?.map((a) => (
                     <AskChip key={a} a={a} />
+                  ))}
+                  {m.spells?.map((x) => (
+                    <SpellChip key={x.name} s={x} />
                   ))}
                   {m.skill && <SkillChip name={m.skill} />}
                   {/* A picture opens under its row in Materials, beside the chat, not in a tab of its own. */}
@@ -2947,12 +2951,21 @@ function SkillPicker({ panel, to, picked, onPick, onClose }: { panel: string; to
 
 /** The asks picker, in the Skill picker's own panel: search, one line each, ↑↓ and Enter pick.
  *  A doc, a todo list or a workflow toggle on the message; Debate starts one from what's typed. */
-function AskPicker({ asks, onPick, onClose }: { asks: Ask[]; onPick: (id: Ask | "debate") => void; onClose: (escaped?: boolean) => void }) {
+/** A prompt's first sentence, for a one-line hint (the whole one is its tooltip). */
+const firstSentence = (p: string) => {
+  const m = /^[\s\S]*?[.。!?！？](?=\s|$)/.exec(p.trim());
+  return (m ? m[0] : p).replace(/\s+/g, " ").slice(0, 90);
+};
+
+function AskPicker({ cast, onPick, onClose }: { cast: SpellUse[]; onPick: (id: string) => void; onClose: (escaped?: boolean) => void }) {
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
-  const all: { id: Ask | "debate"; label: string; hint: string; cmd: string }[] = [
-    ...ASKS.map((a) => ({ id: a.id, label: a.label, hint: a.hint, cmd: "/" + a.id })),
-    { id: "debate", label: tr("wf.kind.debate"), hint: tr("ask.debateHint"), cmd: tr("ask.debateCmd") },
+  const spells = useSpells();
+  // Everything in the menu is a spell, the human's to change (Settings › Spells); the asks of
+  // older messages still show on them.
+  const all: { id: string; label: string; hint: string; full?: string; cmd: string; on?: boolean }[] = [
+    ...spells.filter((x) => !x.hidden).map((x) => ({ id: "spell:" + x.id, label: x.name, hint: x.action === "debate" ? tr("spell.debateNote") : firstSentence(x.prompt), full: x.prompt, cmd: "/" + x.name, on: cast.some((c) => c.name === x.name) })),
+    { id: "spells:manage", label: tr("spell.manage"), hint: "", cmd: "" },
   ];
   const words = q.trim().toLowerCase().replace(/^\//, "").split(/\s+/).filter(Boolean);
   const shown = all.filter((x) => words.every((w) => `${x.cmd} ${x.id} ${x.label} ${x.hint}`.toLowerCase().includes(w)));
@@ -2981,8 +2994,8 @@ function AskPicker({ asks, onPick, onClose }: { asks: Ask[]; onPick: (id: Ask | 
             key={x.id}
             role="option"
             aria-selected={i === sel}
-            className={`sp-row${i === sel ? " on" : ""}${x.id !== "debate" && asks.includes(x.id) ? " picked" : ""}`}
-            title={x.hint}
+            className={`sp-row${i === sel ? " on" : ""}${x.on ? " picked" : ""}${x.id === "spells:manage" ? " sp-manage" : ""}`}
+            title={x.full || x.hint}
             onMouseDown={(e) => (e.preventDefault(), onPick(x.id))}
             onMouseEnter={() => setSel(i)}
           >
@@ -3065,6 +3078,8 @@ function Composer({
   const [doubts, setDoubts] = useState<number[]>([]);
   // Asked of the agents from the composer's menu: a document, the todo list.
   const [asks, setAsks] = useState<Ask[]>([]);
+  const [cast, setCast] = useState<SpellUse[]>([]);
+  const spellList = useSpells();
   const [asking, setAsking] = useState(false);
   // A Skill the agents are to use for this message (#49).
   const [skill, setSkill] = useState<string | null>(null);
@@ -3088,6 +3103,7 @@ function Composer({
         setFiles((f) => [...new Set([...(m.files ?? []), ...f])]);
         setRefs((r) => [...(m.refs ?? []).filter((x) => !r.some((y) => sameRef(x, y))), ...r]);
         setAsks((a) => [...new Set([...(m.asks ?? []), ...a])]);
+        setCast((c) => [...(m.spells ?? []).filter((x) => !c.some((y) => y.name === x.name)), ...c]);
         if (m.skill) setSkill((s) => s ?? m.skill!);
         ref.current?.focus();
       }),
@@ -3125,7 +3141,7 @@ function Composer({
   // the first Rewind, however many times the target changed since.
   const rewindId = useRewinding(panel);
   const rewindAt = rewindId ? messages.findIndex((m) => m.id === rewindId) : -1;
-  const draft = useRef<{ text: string; files: string[]; refs: OutputRef[]; asks: Ask[]; skill: string | null } | null>(null);
+  const draft = useRef<{ text: string; files: string[]; refs: OutputRef[]; asks: Ask[]; cast: SpellUse[]; skill: string | null } | null>(null);
   const shownRewind = useRef<string | null>(null);
   const fill = (t: string) => {
     setText(t);
@@ -3145,6 +3161,7 @@ function Composer({
       setFiles(d.files);
       setRefs(d.refs);
       setAsks(d.asks);
+      setCast(d.cast);
       setSkill(d.skill);
       fill(d.text);
     }
@@ -3153,13 +3170,14 @@ function Composer({
     if (!rewindId || rewindId === shownRewind.current) return;
     const m = messages[rewindAt];
     if (!m || m.kind !== "text") return;
-    if (!shownRewind.current) draft.current = { text, files, refs, asks, skill };
+    if (!shownRewind.current) draft.current = { text, files, refs, asks, cast, skill };
     shownRewind.current = rewindId;
     setHist(null);
     setFiles(m.files ?? []);
     setRefs(m.refs ?? []);
     // What it asked for (Let me pick, a skill) comes back with it, and goes again unless taken off.
     setAsks((m.asks ?? []).filter((a) => a !== "redo"));
+    setCast(m.spells ?? []);
     setSkill(m.skill ?? null);
     fill(m.text);
   }, [rewindId]);
@@ -3269,14 +3287,27 @@ function Composer({
     // `/辯論 題目`: a debate on it, the @named debating (asked to confirm, then it starts).
     const deb = /^\/(?:辯論|debate)(?:\s+([\s\S]*))?$/i.exec(text.trim());
     if (deb && !rewindId) return debateOn(deb[1] ?? "");
+    // `/name` at the start casts that spell (each one there, before the words).
+    let said = text;
+    const spells = [...cast];
+    for (let m; (m = /^\s*\/(\S+)(?:\s+|$)/.exec(said)); ) {
+      const sp = spellList.find((x) => x.name.toLowerCase() === m![1].toLowerCase());
+      if (!sp) break;
+      // The Debate spell, under whatever name: a debate on the rest.
+      if (sp.action === "debate") return rewindId ? undefined : debateOn(said.slice(m[0].length));
+      if (!spells.some((x) => x.name === sp.name)) spells.push(castOf(sp));
+      said = said.slice(m[0].length);
+    }
+    if (!said.trim() && !files.length && !refs.length && !edSel.length) return;
+    const text_ = said;
     if (rewindId) {
-      send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs, asks, skill: skill ?? undefined });
+      send({ t: "ws_rewind", panel, msg: rewindId, text: text_, files, refs, asks, skill: skill ?? undefined, spells });
       leaveRewind(false);
     } else {
       // Only the doubts still quoted in what is sent.
-      const quoted = quotedSeqs(text);
+      const quoted = quotedSeqs(text_);
       const still = doubts.filter((n) => quoted.includes(n));
-      send({ t: "ws_send", panel, text, files, refs, asks, skill: skill ?? undefined, sel: edSel.length ? toCodeSel(edSel[0]) : undefined, sels: edSel.slice(1).map(toCodeSel), doubts: still.length ? still : undefined });
+      send({ t: "ws_send", panel, text: text_, files, refs, asks, skill: skill ?? undefined, spells, sel: edSel.length ? toCodeSel(edSel[0]) : undefined, sels: edSel.slice(1).map(toCodeSel), doubts: still.length ? still : undefined });
     }
     setDoubts([]);
     if (edSel.length && session) dropEditorSel(session);
@@ -3286,6 +3317,7 @@ function Composer({
     setFiles([]);
     setRefs([]);
     setAsks([]);
+    setCast([]);
     setSkill(null);
     setCaret(0);
   };
@@ -3402,7 +3434,7 @@ function Composer({
         <button className="cmp-tool" onClick={() => setPolling(true)} disabled={disabled} title={tr("poll.buttonHint")} aria-label={tr("poll.start")}>
           <Icon name="poll" />
         </button>
-        <button className={`cmp-tool${asking || asks.length ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setAsking((v) => !v), setPicking(false), setSkillPicking(false))} disabled={disabled} title={tr("ask.button")} aria-label={tr("ask.button")} aria-expanded={asking}>
+        <button className={`cmp-tool${asking || asks.length || cast.length ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setAsking((v) => !v), setPicking(false), setSkillPicking(false))} disabled={disabled} title={tr("ask.button")} aria-label={tr("ask.button")} aria-expanded={asking}>
           <Icon name="asks" />
         </button>
         <button className={`cmp-tool${skillPicking || skill ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setSkillPicking((v) => !v), setPicking(false), setAsking(false))} disabled={disabled} title={tr("skill.button")} aria-label={tr("skill.button")} aria-expanded={skillPicking}>
@@ -3414,10 +3446,18 @@ function Composer({
       </div>
       {asking && (
         <AskPicker
-          asks={asks}
-          onPick={(id) => {
+          cast={cast}
+          onPick={(pick) => {
             setAsking(false);
-            if (id === "debate") return debateOn(text.replace(/^\/(?:辯論|debate)\s*/i, ""));
+            if (pick === "debate") return debateOn(text.replace(/^\/(?:辯論|debate)\s*/i, ""));
+            if (pick === "spells:manage") return openSettings("spells");
+            if (pick.startsWith("spell:")) {
+              const sp = spellList.find((x) => "spell:" + x.id === pick);
+              if (sp?.action === "debate") return debateOn(text.replace(/^\/\S+\s*/, ""));
+              if (sp) setCast((c) => (c.some((x) => x.name === sp.name) ? c.filter((x) => x.name !== sp.name) : [...c, castOf(sp)]));
+              return ref.current?.focus();
+            }
+            const id = pick as Ask;
             setAsks((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x.filter((y) => y !== OTHER_PLAN[id]), id]));
             ref.current?.focus();
           }}
@@ -3460,7 +3500,7 @@ function Composer({
             </button>
           </div>
         ))}
-      {files.length + refs.length + asks.length + doubts.length > 0 || skill ? (
+      {files.length + refs.length + asks.length + cast.length + doubts.length > 0 || skill ? (
         <div className="cmp-files">
           {doubts.map((n) => (
             <span key={n} className="file-chip doubt-chip" title={tr("doubt.chipHint")}>
@@ -3472,6 +3512,9 @@ function Composer({
           ))}
           {asks.map((a) => (
             <AskChip key={a} a={a} onRemove={() => setAsks((x) => x.filter((y) => y !== a))} />
+          ))}
+          {cast.map((x) => (
+            <SpellChip key={x.name} s={x} onRemove={() => setCast((c) => c.filter((y) => y.name !== x.name))} />
           ))}
           {skill && <SkillChip name={skill} onRemove={() => setSkill(null)} />}
           {files.map((f) => (

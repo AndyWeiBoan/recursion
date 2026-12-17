@@ -209,6 +209,68 @@ impl AutoLimits {
 }
 
 
+/// A spell: a prompt the human keeps and casts on a message (the composer's menu, or `/name`),
+/// said to the agents after it. Shared by every chat. One with an `action` does something of its
+/// own instead (Debate starts a debate): only its name, place and whether it shows are the human's.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Spell {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Kept but out of the menu.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+/// How far the menu's own picks have been made spells (`State::spells_seed`).
+const SEEDED: u32 = 2;
+
+impl Spell {
+    fn new(id: &str, name: String, prompt: &str) -> Spell {
+        Spell { id: id.into(), name, prompt: prompt.into(), action: None, hidden: false }
+    }
+
+    /// The composer menu's picks as spells: Pick and Show first (stage 1), then Doc, Todo,
+    /// Workflow and Debate (stage 2). Each stage once: one the human deleted stays deleted.
+    pub fn seed(st: &mut State) {
+        use crate::i18n::tr;
+        if st.spells_seed >= SEEDED {
+            return;
+        }
+        let first = st.spells.is_none();
+        let list = st.spells.get_or_insert_with(Vec::new);
+        let mut add = vec![];
+        if first {
+            add.push(Spell::new("pick", tr!("spell.seed.pick"), "Answer with an ```openui card in your reply, not a document: the options as `Choices`, or `Compare` of `Option`s when they differ in more than a word, `Ask` for several questions at once, or `Form` for several things to fill in; a line or two of advice after it at most. My pick comes back as my reply."));
+            add.push(Spell::new("show", tr!("spell.seed.show"), "Show me how it will look: draw it in your reply as an ```openui card with the components there are (`Card`, `Steps`, `Table`, `Progress`, `Callout`, `Bars`, `Form`...), as close to the real thing as they allow, so we agree on it before anything is built; if it can't be drawn with them, make a small `doc_write` mock-up instead and say so."));
+        }
+        add.push(Spell::new("doc", tr!("spell.seed.doc"), "Write this as a document with the `doc_write` tool, then keep your chat reply short. A `doc_write` document is kept on this computer, in Recursion, not published online, so a project rule against online docs or artifacts doesn't bar it."));
+        add.push(Spell::new("todo", tr!("spell.seed.todo"), "Make this a todo list: unless another agent has already laid it out (check the plans first), add its tasks in order with `task_add`, kind \"todo\" (each step one task: they're done one at a time; give each a goal, and how and references where useful), then take them in turn with `task_claim` and finish each with `task_done`."));
+        add.push(Spell::new("workflow", tr!("spell.seed.workflow"), "Make this a workflow to keep: design it, don't do it. Lay the work out in steps (a step's tasks run alongside; give each a goal, and how, checks and references where useful) and save it with the `workflow_write` tool, which makes a draft in this chat's Tasks › Workflow. Don't carry out any of it: no `task_add`, `task_claim`, or doing a step's work yourself. Then say in a few lines what you made; I read it, edit it if needed, publish it and run it with ▶."));
+        add.push(Spell { action: Some("debate".into()), ..Spell::new("debate", tr!("spell.seed.debate"), "") });
+        for s in add {
+            if !list.iter().any(|x| x.id == s.id || x.name.eq_ignore_ascii_case(&s.name)) {
+                list.push(s);
+            }
+        }
+        st.spells_seed = SEEDED;
+    }
+
+    /// Spells as the human may keep them: named (no spaces: it is a /command), each name once,
+    /// within bounds; a prompt, or an action there is.
+    pub fn clean(list: Vec<Spell>) -> Vec<Spell> {
+        let mut seen = std::collections::HashSet::new();
+        list.into_iter()
+            .map(|s| Spell { id: s.id.trim().chars().take(40).collect(), name: s.name.trim().chars().take(40).collect(), prompt: s.prompt.trim().chars().take(4000).collect(), action: s.action.filter(|a| a == "debate"), hidden: s.hidden })
+            .filter(|s| !s.id.is_empty() && !s.name.is_empty() && !s.name.contains(char::is_whitespace) && (s.action.is_some() || !s.prompt.is_empty()) && seen.insert(s.name.to_lowercase()))
+            .take(100)
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
     pub sessions: Vec<Session>,
@@ -230,6 +292,12 @@ pub struct State {
     /// When running plans stop waking an agent (its quota, its context, stale usage).
     #[serde(default)]
     pub auto_limits: AutoLimits,
+    /// The human's spells; `None` before any were kept (the first start seeds them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spells: Option<Vec<Spell>>,
+    /// How far the menu's own picks were made spells (`Spell::seed`).
+    #[serde(default)]
+    pub spells_seed: u32,
     /// Sessions and chats the human closed, newest last: they can be opened again until deleted.
     #[serde(default)]
     pub closed: Vec<Closed>,

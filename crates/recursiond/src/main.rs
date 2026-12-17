@@ -351,15 +351,17 @@ enum In {
     SetTheme { theme: Option<String> },
     /// The model recaps are summed up on (`None`: the default, Sonnet).
     SetRecapModel { model: Option<String> },
+    /// The human's spells, all of them, in order.
+    SetSpells { spells: Vec<model::Spell> },
     WsRemoveAgent { panel: String, member: String },
     /// Every agent out of the chat at once; they can come back together from the closed list.
     WsRemoveAllAgents { panel: String },
     WsRenameAgent { panel: String, member: String, alias: String },
     WsAgentSettings { panel: String, member: String, alias: String, model: Option<String>, effort: Option<String>, #[serde(default)] prompt: String, mode: workspace::PermMode, #[serde(default)] guides: workspace::Overrides, #[serde(default)] mcp: workspace::Overrides, #[serde(default)] skills: workspace::Overrides, #[serde(default)] rule_picks: workspace::Overrides },
-    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] sel: Option<workspace::CodeSel>, #[serde(default)] sels: Vec<workspace::CodeSel>, #[serde(default)] doubts: Vec<u64> },
+    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] spells: Vec<workspace::SpellUse>, #[serde(default)] sel: Option<workspace::CodeSel>, #[serde(default)] sels: Vec<workspace::CodeSel>, #[serde(default)] doubts: Vec<u64> },
     /// Start the chat again from the human's message `msg`: it and everything after are deleted,
     /// the agents' conversations go back to before it, and `text` is sent in its place.
-    WsRewind { panel: String, msg: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String> },
+    WsRewind { panel: String, msg: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] spells: Vec<workspace::SpellUse> },
     /// The project's files, for the 📎 picker.
     FilesList { panel: String },
     /// The Skills this chat's agents have, for the composer's Skill menu.
@@ -1172,7 +1174,7 @@ impl App {
                     }
                 }
                 if res.is_ok() {
-                    res = self.hub.send(&panel, text, cwd, None, None, None, files, vec![], vec![], None, vec![], &[]).await;
+                    res = self.hub.send(&panel, text, cwd, None, None, None, files, vec![], vec![], None, vec![], vec![], &[]).await;
                 }
                 if let Err(err) = res {
                     // Nothing half made: the chat goes, and its files with it.
@@ -2013,6 +2015,9 @@ impl App {
                 agents::recap::set_writer_model(model.as_deref());
                 self.state.lock().unwrap().recap_model = model;
             }
+            SetSpells { spells } => {
+                self.state.lock().unwrap().spells = Some(model::Spell::clean(spells));
+            }
             SetTheme { theme } => {
                 // A theme's id or a family ("fam:<id>"), as the UI names them (themes.ts).
                 self.state.lock().unwrap().theme = theme.filter(|t| !t.is_empty() && t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ':'));
@@ -2103,7 +2108,7 @@ impl App {
                 }
                 self.keep_removed(&panel, gone);
             }
-            WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill, sel, sels, doubts } => {
+            WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill, spells, sel, sels, doubts } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 // Knowledge put in a message is referenced by the chat from then on: its agents may read what they were pointed at.
                 let know: Vec<knowledge::Ref> = refs.iter().filter(|r| r.kind == workspace::RefKind::Knowledge).map(|r| knowledge::Ref { id: r.id.clone(), v: knowledge::items().iter().find(|x| x.id == r.id).map(|x| x.version).unwrap_or(0) }).collect();
@@ -2125,12 +2130,12 @@ impl App {
                     knowledge::set_refs(&panel, fresh, &[])?;
                     self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
                 }
-                self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks, skill, sel.into_iter().chain(sels).collect(), &doubts).await?;
+                self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks, skill, spells, sel.into_iter().chain(sels).collect(), &doubts).await?;
                 changed = false;
             }
-            WsRewind { panel, msg, text, reply_to, files, refs, asks, skill } => {
+            WsRewind { panel, msg, text, reply_to, files, refs, asks, skill, spells } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
-                self.hub.rewind(&panel, &msg, text, cwd, reply_to.as_deref(), files, refs, asks, skill).await?;
+                self.hub.rewind(&panel, &msg, text, cwd, reply_to.as_deref(), files, refs, asks, skill, spells).await?;
                 changed = false;
             }
             WsSkills { panel } => {
@@ -2608,6 +2613,8 @@ fn load_state() -> State {
         .unwrap_or_default();
     i18n::set_lang(st.lang.as_deref());
     agents::recap::set_writer_model(st.recap_model.as_deref());
+    // The composer menu's own picks become spells, once: the human's to change, drop or reorder.
+    model::Spell::seed(&mut st);
     // Home is always there, first: older states get it too.
     let had = st.active_session.is_some();
     let cwd = dirs::home_dir().unwrap_or_default().to_string_lossy().to_string();

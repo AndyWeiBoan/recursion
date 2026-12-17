@@ -110,7 +110,7 @@ impl Hub {
                 if !note.is_empty() {
                     let alias = self.alias_of(panel, &head.from).unwrap_or_default();
                     let quoted = said.as_ref().map(|s| format!("> ↩#{} @{alias}\n\n", s.seq)).unwrap_or_default();
-                    self.send(panel, format!("{quoted}@{alias} {note}"), cwd, None, None, None, vec![], vec![], vec![], None, vec![], &[]).await?;
+                    self.send(panel, format!("{quoted}@{alias} {note}"), cwd, None, None, None, vec![], vec![], vec![], None, vec![], vec![], &[]).await?;
                 }
             }
         }
@@ -226,6 +226,6 @@ the answer is in. A finding with no rule in it (\"QAT is clean\") is still one e
         // Quoting its answer (its first words): the agent sees which one, the chat ties the two together.
         let said = turn.iter().find(|m| matches!(m.body, Body::Text { .. }));
         let text = format!("@{alias} {}", tr!("rate.redoText"));
-        self.send(panel, text, cwd, None, said.map(|m| m.id.as_str()), None, vec![], vec![], vec!["redo".into()], None, vec![], &[]).await
+        self.send(panel, text, cwd, None, said.map(|m| m.id.as_str()), None, vec![], vec![], vec!["redo".into()], None, vec![], vec![], &[]).await
     }
 }
