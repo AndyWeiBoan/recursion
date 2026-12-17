@@ -2766,5 +2766,10 @@
   "menu.translate": "翻譯",
   "translate.making": "翻譯中…",
   "translate.remove": "移除翻譯",
-  "translate.retry": "再試一次"
+  "translate.retry": "再試一次",
+  "act.translate": "逐句翻譯",
+  "act.translateHide": "收起翻譯",
+  "act.translateZh": "翻成中文",
+  "act.translateEn": "翻成英文",
+  "translate.retryAll": "重試"
 }

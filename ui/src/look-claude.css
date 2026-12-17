@@ -1127,3 +1127,26 @@ button.welcome-to { color: inherit; font: inherit; }
 .oui-cb input { accent-color: var(--fg); }
 .oui-approve-why { display: flex; gap: 6px; }
 .oui-approve-why .oui-other { flex: 1; min-width: 0; }
+/* 文A under an answer: hovered, 中 and EN slide out beside it; the answer then reads sentence by
+   sentence, each translation a dim line under its sentence. */
+/* One control, not three: hovered, the icon and its two languages sit in one pill; the language
+   showing is the lit one (the icon itself carries no label). */
+.ta-tr { display: inline-flex; align-items: center; border-radius: 8px; transition: background .18s ease; }
+.ta-tr:hover, .ta-tr:focus-within { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.ta-tr .ta-tr-ic, .ta-tr .ta-tr-ic:hover { background: none; color: var(--dim); cursor: default; }
+.ta-tr .ta-b.busy svg { animation: ta-tr-pulse 1s ease-in-out infinite alternate; }
+@keyframes ta-tr-pulse { to { opacity: .35; } }
+.ta-tr .ta-b.bad { color: var(--err); }
+.ta-tr-langs { display: inline-flex; gap: 2px; max-width: 0; overflow: hidden; opacity: 0; transition: max-width .18s ease, opacity .18s ease, margin .18s ease; }
+.ta-tr:hover .ta-tr-langs, .ta-tr:focus-within .ta-tr-langs { max-width: 80px; opacity: 1; margin-right: 3px; }
+.ta-tr-langs button { height: 22px; min-width: 28px; padding: 0 6px; border-radius: 6px; font: 12px var(--sans); color: var(--dim); }
+.ta-tr-langs button:hover { background: var(--hover); color: var(--fg); }
+.ta-tr-langs button.on { color: var(--fg); background: color-mix(in srgb, var(--fg) 12%, transparent); }
+.md-bi .m-bi-s { margin: 0 0 10px; }
+.md-bi .m-bi-s > p { margin: 0; }
+.md-bi li .m-bi-s { margin-bottom: 6px; }
+/* Like an editor's virtual text: dim italics, set under the line it belongs to. */
+.md-bi .m-bi { margin: -4px 0 12px; color: var(--dim); font-style: italic; font-size: .94em; }
+.md-bi .m-bi p { margin: 0; }
+.md-bi .m-bi.making { height: .9em; width: 55%; margin-top: 5px; border-left: 0; padding: 0; border-radius: 4px; background: color-mix(in srgb, var(--fg) 8%, transparent); animation: ta-tr-pulse 1s ease-in-out infinite alternate; }
+.md-bi .m-bi-err { margin-top: 6px; font-size: 12.5px; color: var(--err); }

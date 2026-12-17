@@ -7,6 +7,7 @@ import { t } from "./i18n";
 import { Icon } from "./icons";
 import type { Member, Msg, Rating } from "./types";
 import { openWiki } from "./WikiViews";
+import { sentencesToTranslate, showTranslation, useShownTranslation, type Lang } from "./bilingual";
 
 export function TurnActions({ panel, turn, who, rating, latest }: { panel: string; turn: Msg[]; who?: Member; rating?: Rating; latest: boolean }) {
   const head = turn[0];
@@ -42,6 +43,20 @@ export function TurnActions({ panel, turn, who, rating, latest }: { panel: strin
   };
   const redo = () => (changed > 0 ? setConfirm(true) : send({ t: "msg_redo", panel, msg: head.id }));
   const project = getWorkspace(panel)?.recaps?.find((x) => !x.deleted)?.project;
+  // 文A: the answer's words sentence by sentence, each with its translation under it. Hovered, 中 and
+  // EN slide out to pick the language; a plain click shows (or hides) it in the one picked last.
+  const texts = turn.filter((m): m is Extract<Msg, { kind: "text" }> => m.kind === "text" && !m.streaming && !!m.text.trim());
+  const showing = useShownTranslation(texts[0]?.id ?? "");
+  const making = !!showing && texts.some((m) => m.bilingual?.some((b) => b.to === showing && b.making));
+  const failedTr = !!showing && texts.some((m) => m.bilingual?.some((b) => b.to === showing && b.error));
+  const translate = (lang: Lang) => {
+    for (const m of texts) {
+      const sentences = sentencesToTranslate(m.text);
+      if (sentences.length) send({ t: "ws_translate_sentences", panel, msg: m.id, to: lang, sentences });
+    }
+    showTranslation(texts.map((m) => m.id), lang);
+  };
+  const hide = () => showTranslation(texts.map((m) => m.id), null);
   // Shown on the latest answer, on one rated, or while something of it is open; else on hover.
   const shown = latest || !!rating || asking || confirm || copied;
   return (
@@ -72,6 +87,17 @@ export function TurnActions({ panel, turn, who, rating, latest }: { panel: strin
               <Icon name="reload" size={15} />
             </button>
           )
+        )}
+        {texts.length > 0 && !turn.some((m) => m.streaming) && (
+          <span className={`ta-tr${showing ? " on" : ""}`}>
+            <span className={`ta-b ta-tr-ic${making ? " busy" : ""}${failedTr ? " bad" : ""}`} title={t("act.translate")} aria-hidden>
+              <Icon name="translate" size={15} />
+            </span>
+            <span className="ta-tr-langs">
+              <button className={showing === "zh-TW" ? "on" : undefined} aria-pressed={showing === "zh-TW"} onClick={() => (showing === "zh-TW" ? hide() : translate("zh-TW"))} title={showing === "zh-TW" ? t("act.translateHide") : t("act.translateZh")}>中</button>
+              <button className={showing === "en" ? "on" : undefined} aria-pressed={showing === "en"} onClick={() => (showing === "en" ? hide() : translate("en"))} title={showing === "en" ? t("act.translateHide") : t("act.translateEn")}>EN</button>
+            </span>
+          </span>
         )}
         {up && rating?.state === "working" && <span className="ta-chip dim">{t("act.pinning")}</span>}
         {up && rating?.state === "done" && (

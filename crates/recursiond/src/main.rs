@@ -497,6 +497,8 @@ enum In {
     /// Translate a part of a message for the human (English↔Chinese), shown under it.
     WsTranslate { panel: String, msg: String, quote: String },
     WsUntranslate { panel: String, msg: String, quote: String },
+    /// Translate a whole message sentence by sentence into `to` ("en" or "zh-TW"), each shown under its own.
+    WsTranslateSentences { panel: String, msg: String, to: String, sentences: Vec<String> },
     ThreadSend { panel: String, thread: String, text: String },
     /// Start a thread again from the human's message at index `at` (see `Hub::thread_rewind`).
     ThreadRewind { panel: String, thread: String, at: usize, text: String },
@@ -1511,6 +1513,10 @@ impl App {
             }
             WsTranslate { panel, msg, quote } => {
                 self.hub.translate(&panel, &msg, &quote)?;
+                changed = false;
+            }
+            WsTranslateSentences { panel, msg, to, sentences } => {
+                self.hub.translate_sentences(&panel, &msg, &to, sentences)?;
                 changed = false;
             }
             WsUntranslate { panel, msg, quote } => {

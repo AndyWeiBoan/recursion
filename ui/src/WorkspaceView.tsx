@@ -39,10 +39,11 @@ import { ChangesCard, openDiff } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { addToChat, RefChip, takeRefs } from "./refs";
-import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating, type SpellUse } from "./types";
+import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type Bilingual, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating, type SpellUse } from "./types";
 import { TurnActions } from "./TurnActions";
 import { markSeen } from "./seen";
 import { atBottom, Follow } from "./follow";
+import { piecesOf, useShownTranslation } from "./bilingual";
 import { splitOpenUI } from "./openuiSplit";
 const OpenUIBlock = lazy(() => import("./OpenUI"));
 /** Under the line being written, the least room kept (px); and above the human's message sent, at the top. */
@@ -2264,17 +2265,8 @@ const Transcript = memo(function Transcript({
             >
               <Icon name="reply" size={14} /> {tr("menu.replyThis")} <kbd>R</kbd>
             </button>
-            {/* English to Chinese, Chinese to English: shown under the message, for the human only. */}
-            <button
-              role="menuitem"
-              onClick={() => {
-                send({ t: "ws_translate", panel, msg: pick.msg, quote: pick.quote });
-                window.getSelection()?.removeAllRanges();
-                setPick(null);
-              }}
-            >
-              <Icon name="translate" size={14} /> {tr("menu.translate")}
-            </button>
+            {/* Translating is the 文A button under the answer now, the whole of it sentence by sentence;
+                translations made here before still show under their messages. */}
             <button
               role="menuitem"
               className="sel-discuss"
@@ -2684,7 +2676,32 @@ const MessageView = memo(function MessageView({
 }, sameProps);
 
 /** One text message inside an agent's turn bubble: right-click, threads and quotes work per part. */
+/** A message with its translation (its 文A button): laid out as it is, each paragraph, heading or
+ *  list item followed by a dim line of its sentences' translations, in order. A bar while it is
+ *  being made; nothing under a part already in the language. */
+function bilingualHtml(text: string, bi: Bilingual | undefined, aliases: Record<string, string>): string {
+  const got = new Map((bi?.src ?? []).map((s, i) => [s, bi?.dst[i]]));
+  const under = (sentences: string[]) => {
+    const dst = sentences.map((s) => got.get(s));
+    if (dst.some((d) => d === undefined)) return bi?.error ? "" : '<div class="m-bi making"></div>';
+    if (dst.every((d, i) => d!.trim() === sentences[i].trim())) return "";
+    const joined = dst.map((d) => d!.trim()).reduce((a, d) => (!a ? d : /[\u3000-\u9fff\uff00-\uffef]$/.test(a) || /^[\u3000-\u9fff\uff00-\uffef]/.test(d) ? a + d : `${a} ${d}`), "");
+    return `<div class="m-bi">${renderMarkdown(joined, aliases, false, false)}</div>`;
+  };
+  const html = piecesOf(text)
+    .map((p) => {
+      if ("raw" in p) return renderMarkdown(p.raw, aliases, false, true);
+      if (p.kind === "h") return renderMarkdown(`${"#".repeat(p.depth)} ${p.sentences[0] ?? ""}`, aliases, false, true) + under(p.sentences);
+      if (p.kind === "p") return renderMarkdown(p.text, aliases, false, true) + under(p.sentences);
+      const items = p.items.map((it) => `<li>${renderMarkdown(it.text, aliases, false, true)}${under(it.sentences)}</li>`).join("");
+      return p.ordered ? `<ol start="${p.start}">${items}</ol>` : `<ul>${items}</ul>`;
+    })
+    .join("");
+  return bi?.error ? `${html}<div class="m-bi-err">${DOMPurify.sanitize(bi.error)}</div>` : html;
+}
+
 function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel: string; m: Extract<Msg, { kind: "text" }>; who?: Member; byId: Map<string, Member>; aliases: Record<string, string>; showNumber: boolean; threads: number }) {
+  const lang = useShownTranslation(m.id);
   return (
     <div className="bubble-part" data-msg={m.id} data-threadable={!m.streaming && who ? "" : undefined}>
       {showNumber && (
@@ -2700,7 +2717,9 @@ function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel
       )}
       {m.reply_to && <ReplyQuote panel={panel} r={m.reply_to} byId={byId} />}
       {/* While it streams, a reply's opening `↩#12` isn't turned into the quote yet: hide it. */}
-      {m.text.includes("```openui") ? (
+      {lang && !m.streaming ? (
+        <div className="md md-bi" dangerouslySetInnerHTML={{ __html: bilingualHtml(m.text, m.bilingual?.find((b) => b.to === lang), aliases) }} />
+      ) : m.text.includes("```openui") ? (
         // OpenUI blocks drawn as components between the markdown around them.
         splitOpenUI(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text).map((x, i) =>
           x.ui !== undefined ? (

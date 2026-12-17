@@ -2784,5 +2784,10 @@
   "menu.translate": "Translate",
   "translate.making": "Translating…",
   "translate.remove": "Remove translation",
-  "translate.retry": "Try again"
+  "translate.retry": "Try again",
+  "act.translate": "Translate, sentence by sentence",
+  "act.translateHide": "Hide the translation",
+  "act.translateZh": "Into Chinese",
+  "act.translateEn": "Into English",
+  "translate.retryAll": "Try again"
 }

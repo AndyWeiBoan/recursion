@@ -169,6 +169,7 @@ export type Cmd =
   | { t: "set_tools_off"; off: string[] }
   | { t: "ws_translate"; panel: string; msg: string; quote: string }
   | { t: "ws_untranslate"; panel: string; msg: string; quote: string }
+  | { t: "ws_translate_sentences"; panel: string; msg: string; to: "en" | "zh-TW"; sentences: string[] }
   | { t: "session_settings"; session: string; cwd: string; defaults: AgentDefaults; mcp?: string[]; prompt?: string; guides?: string[]; skills?: string[]; rules?: string[] }
   | { t: "library_list"; kind: "skill" | "rule" }
   | { t: "chat_layers"; session: string }
@@ -476,7 +477,9 @@ export type TodoStep = { text: string; state: "todo" | "doing" | "done" };
 
 /** A part of a message translated for the human (empty text: being made). */
 export type Translation = { quote: string; text: string; failed?: boolean };
-export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; spells?: SpellUse[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; translations?: Translation[]; usage?: TurnUsage; run?: { plan: string; task: string; ask?: boolean } } & (
+/** A whole message translated sentence by sentence (its 文A button): `dst[i]` is `src[i]`'s translation. */
+export type Bilingual = { to: "en" | "zh-TW"; src: string[]; dst: string[]; making?: boolean; error?: string };
+export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; spells?: SpellUse[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; translations?: Translation[]; bilingual?: Bilingual[]; usage?: TurnUsage; run?: { plan: string; task: string; ask?: boolean } } & (
   | { kind: "text"; text: string }
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean; sub?: Sub; ended?: number }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }
