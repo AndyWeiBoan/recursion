@@ -3309,29 +3309,42 @@ function Composer({
         </div>
       ) : null}
       {!!round?.waiting?.length && (
+        // What waits, by the box and out of the chat: it goes in when an agent takes it. Till then
+        // each can come back to the box (to be changed or dropped), or all go now, interrupting.
         <div className="queue-bar">
-          {/* What waits, by the box and out of the chat: it goes in when an agent takes it. Till
-              then it can come back to the box, to be changed or dropped. */}
-          <span className="queue-list">
-            {round.waiting.map((w, i) => (
-              <Fragment key={i}>
+          {Object.values(
+            round.waiting.reduce<Record<string, { on: string[]; msgs: string[] }>>((g, w) => {
+              const k = [...w.on].sort().join(",");
+              (g[k] ??= { on: w.on, msgs: [] }).msgs.push(...w.msgs);
+              return g;
+            }, {}),
+          ).map((w, i) => (
+            <div key={i} className="queue-group">
+              <div className="queue-head">
                 <span className="queue-who"><Icon name="clock" size={12} /> {tr("queue.waiting", { n: w.msgs.length, who: w.on.map(alias).join("、") })}</span>
-                {w.msgs.map((id) => {
-                  const m = messages.find((x) => x.id === id);
-                  const said = m?.kind === "text" ? m.text.replace(/\s+/g, " ").trim() : "";
-                  return (
-                    <span key={id} className="queue-msg">
-                      <span className="queue-text" title={m?.kind === "text" ? m.text : undefined}>{said || (m?.files?.length ? m.files.join(", ") : "…")}</span>
-                      <button className="reply-x" onClick={() => send({ t: "ws_unqueue", panel, msg: id })} title={`${tr("queue.unqueue")}：${tr("queue.unqueueHint")}`} aria-label={tr("queue.unqueue")}>
-                        <Icon name="edit" size={14} />
+              </div>
+              {w.msgs.map((id, j) => {
+                const m = messages.find((x) => x.id === id);
+                const said = m?.kind === "text" ? m.text.replace(/\s+/g, " ").trim() : "";
+                return (
+                  <div key={id} className="queue-msg">
+                    <span className="queue-text" title={m?.kind === "text" ? m.text : undefined}>{said || (m?.files?.length ? m.files.join(", ") : "…")}</span>
+                    <button className="tk-btn" onClick={() => send({ t: "ws_unqueue", panel, msg: id })} title={tr("queue.unqueueHint")}>
+                      {tr("queue.unqueue")}
+                    </button>
+                    {/* Interrupting sends everything waiting: once, on the first line. */}
+                    {i === 0 && j === 0 ? (
+                      <button className="tk-btn" onClick={() => send({ t: "ws_send_now", panel })} title={tr("queue.sendNowHint")}>
+                        {tr("queue.sendNow")}
                       </button>
-                    </span>
-                  );
-                })}
-              </Fragment>
-            ))}
-          </span>
-          <button className="queue-now" onClick={() => send({ t: "ws_send_now", panel })}>{tr("queue.sendNow")}</button>
+                    ) : (
+                      <span className="queue-pad" aria-hidden />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ))}
         </div>
       )}
       {rewindAt >= 0 && (

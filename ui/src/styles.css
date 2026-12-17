@@ -677,16 +677,15 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .queue-bar { position: absolute; left: 14px; right: 14px; bottom: calc(100% + 6px); display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 9px; padding: 6px 8px 6px 12px; font-size: 12.5px; color: var(--dim); box-shadow: 0 10px 24px -12px color-mix(in srgb, #000 calc(80% * var(--shade)), transparent); }
 .queue-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .queue-list > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* What waits, quiet like the reply bar: who it waits for, each message, its pencil to take it back. */
-.queue-bar { align-items: flex-start; }
-.queue-bar .queue-list { flex: 1; gap: 4px; }
-.queue-who { display: inline-flex; align-items: center; gap: 5px; }
-.queue-list > .queue-msg { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border-left: 3px solid var(--line-strong); border-radius: 4px 8px 8px 4px; background: var(--bg); color: var(--fg); font-size: 13px; }
+/* What waits: who for and "interrupt and send" on top, each message under it with its own "take back". */
+.queue-bar { flex-direction: column; align-items: stretch; gap: 8px; padding: 8px 10px 8px 12px; }
+.queue-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.queue-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.queue-who { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-msg { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--fg); font-size: 13px; }
 .queue-msg .queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.queue-bar .queue-msg .reply-x { width: 22px; height: 22px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: none; color: var(--dim); }
-.queue-bar .queue-msg .reply-x:hover { background: var(--hover); color: var(--fg); }
-.queue-bar .queue-now { border: none; color: var(--dim); padding: 0 6px; line-height: 18px; }
-.queue-bar .queue-now:hover { background: var(--hover); color: var(--fg); }
+.queue-bar .tk-btn { height: 24px; border: 1px solid var(--line-strong); color: var(--fg-2); border-radius: 7px; padding: 0 10px; }
+.queue-bar .tk-btn:hover { background: var(--hover); color: var(--fg); }
 .meta .queued { color: var(--or); }
 .meta .unqueue { margin-left: 8px; padding: 0 6px; border-radius: 5px; color: var(--dim); font: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .meta .unqueue:hover { color: var(--fg); background: var(--hover); }
@@ -3673,3 +3672,8 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .turn-earlier-btn:hover { background: var(--hover); color: var(--fg); }
 .redo-line { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 10px; font-size: 12.5px; color: var(--dim); }
 .log-room { flex: none; height: 72px; }
+.queue-bar { gap: 6px; }
+.queue-msg { gap: 6px; }
+.queue-msg .tk-btn { flex: none; justify-content: center; }
+.queue-msg .tk-btn + .tk-btn, .queue-pad { width: 132px; }
+.queue-pad { flex: none; }
