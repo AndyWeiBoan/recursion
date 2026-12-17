@@ -2778,5 +2778,11 @@
   "spell.desc.show": "Show me how it will look, drawn in the reply",
   "spell.desc.doc": "Write it as a document",
   "spell.desc.todo": "Make it a to-do list and work through it",
-  "spell.desc.workflow": "Keep it as a workflow to run later, not now"
+  "spell.desc.workflow": "Keep it as a workflow to run later, not now",
+  "translate.empty": "The translation came back empty",
+  "translate.noMsg": "That message is no longer in the chat",
+  "menu.translate": "Translate",
+  "translate.making": "Translating…",
+  "translate.remove": "Remove translation",
+  "translate.retry": "Try again"
 }

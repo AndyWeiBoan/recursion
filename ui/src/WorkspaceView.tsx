@@ -1258,6 +1258,37 @@ function TodoPlan({ panel, m }: { panel: string; m: Msg & { kind: "todo" } }) {
   );
 }
 
+/** The parts of a message the human had translated, each under it: what was picked, its
+ *  translation (or that it is being made, or why it failed), and ✕ to take it away. */
+function Translations({ panel, m }: { panel: string; m: Msg }) {
+  if (!m.translations?.length) return null;
+  return (
+    <div className="m-trans-list">
+      {m.translations.map((x) => (
+        <div key={x.quote} className={`m-trans${x.failed ? " failed" : ""}`}>
+          <Icon name="translate" size={12} />
+          <div className="m-trans-body">
+            {x.quote.length < (m.kind === "text" ? m.text.trim().length : Infinity) && <div className="m-trans-quote">{x.quote}</div>}
+            {x.text ? (
+              <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(x.text, {}) }} />
+            ) : (
+              <span className="m-trans-making">{tr("translate.making")}</span>
+            )}
+          </div>
+          {x.failed && (
+            <button className="m-trans-btn" onClick={() => send({ t: "ws_translate", panel, msg: m.id, quote: x.quote })} title={tr("translate.retry")}>
+              <Icon name="reload" size={12} />
+            </button>
+          )}
+          <button className="m-trans-btn" onClick={() => send({ t: "ws_untranslate", panel, msg: m.id, quote: x.quote })} title={tr("translate.remove")} aria-label={tr("translate.remove")}>
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Everyone still working, on one line above the chat box (so scrolling up never hides it),
  *  grouped by what they are doing; one with a to-do list says the step it is on instead. */
 function BusyLine({ busy, messages }: { busy: Member[]; messages: Msg[] }) {
@@ -1732,10 +1763,12 @@ const Transcript = memo(function Transcript({
   waiting?: Round["waiting"];
   recaps: RecapRef[];
 }) {
-  // Every stretch archived: a line before the first message after it (or at the end), in order.
+  // Where the last stretch archived was: one line, before the first message after it (or at the
+  // end); the earlier ones are counted on it, all of them a click away (Materials' recaps).
   const putAway = useMemo(() => {
     const at = new Map<number, RecapRef[]>();
-    for (const r of [...recaps].sort((a, b) => a.to - b.to)) {
+    const last = recaps.reduce<RecapRef | null>((a, r) => (a && a.to > r.to ? a : r), null);
+    for (const r of last ? [last] : []) {
       const i = messages.findIndex((m) => m.seq > r.to);
       const k = i < 0 ? messages.length : i;
       at.set(k, [...(at.get(k) ?? []), r]);
@@ -1755,6 +1788,12 @@ const Transcript = memo(function Transcript({
             {" · "}
             <button onClick={() => openRecap(panel, r.id)}>{tr("recap.noteOpen")}</button>
           </>
+        )}
+        {recaps.length > 1 && (
+          <span className="recap-earlier">
+            {tr("recap.noteEarlier", { n: recaps.length - 1 })}{" · "}
+            <button onClick={() => openThreads(panel, { filter: "recap", view: { kind: "list" }, msg: null, query: "" })}>{tr("recap.noteAll")}</button>
+          </span>
         )}
       </div>
     ));
@@ -2225,6 +2264,17 @@ const Transcript = memo(function Transcript({
             >
               <Icon name="reply" size={14} /> {tr("menu.replyThis")} <kbd>R</kbd>
             </button>
+            {/* English to Chinese, Chinese to English: shown under the message, for the human only. */}
+            <button
+              role="menuitem"
+              onClick={() => {
+                send({ t: "ws_translate", panel, msg: pick.msg, quote: pick.quote });
+                window.getSelection()?.removeAllRanges();
+                setPick(null);
+              }}
+            >
+              <Icon name="translate" size={14} /> {tr("menu.translate")}
+            </button>
             <button
               role="menuitem"
               className="sel-discuss"
@@ -2448,6 +2498,7 @@ const MessageView = memo(function MessageView({
               {m.reply_to && <ReplyQuote panel={panel} r={m.reply_to} byId={byId} />}
               {m.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, true, true) }} />}
               <DoubtResults panel={panel} msg={m.id} question />
+              <Translations panel={panel} m={m} />
               {[...(m.sel ? [m.sel] : []), ...(m.sels ?? [])].map((s, i) => (
                 <SelTag key={i} sel={s} />
               ))}
@@ -2626,6 +2677,7 @@ const MessageView = memo(function MessageView({
           </div>
         )}
         {body}
+        <Translations panel={panel} m={m} />
       </div>
     </div>
   );

@@ -3,6 +3,7 @@
 // as they are (see KIND in WorkspaceView).
 import {
   createLucideIcon,
+  Languages,
   ThumbsUp,
   ThumbsDown,
   Clock,
@@ -184,6 +185,7 @@ const ICONS = {
   reply: Reply,
   bring: CornerUpLeft,
   quote: CornerDownRight,
+  translate: Languages,
   result: CornerDownRight,
   open: ExternalLink,
   find: LocateFixed,

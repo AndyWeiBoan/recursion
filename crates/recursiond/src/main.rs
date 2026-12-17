@@ -494,6 +494,9 @@ enum In {
     /// The human opened something counted there (a Knowledge item): `kind` "know", `name` its id.
     StatsView { kind: String, name: String },
     ThreadOpen { panel: String, msg: String, quote: String, text: String },
+    /// Translate a part of a message for the human (English↔Chinese), shown under it.
+    WsTranslate { panel: String, msg: String, quote: String },
+    WsUntranslate { panel: String, msg: String, quote: String },
     ThreadSend { panel: String, thread: String, text: String },
     /// Start a thread again from the human's message at index `at` (see `Hub::thread_rewind`).
     ThreadRewind { panel: String, thread: String, at: usize, text: String },
@@ -1504,6 +1507,14 @@ impl App {
                 self.hub.adopt_docs(&panel, &docs);
                 reply = Some(self.hub.snapshot(&panel).to_string());
                 self.hub.recap_resend(&panel);
+                changed = false;
+            }
+            WsTranslate { panel, msg, quote } => {
+                self.hub.translate(&panel, &msg, &quote)?;
+                changed = false;
+            }
+            WsUntranslate { panel, msg, quote } => {
+                self.hub.untranslate(&panel, &msg, &quote);
                 changed = false;
             }
             ThreadOpen { panel, msg, quote, text } => {

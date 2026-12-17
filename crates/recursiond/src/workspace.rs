@@ -242,6 +242,17 @@ impl TodoStep {
     }
 }
 
+/// A part of a message translated for the human: the words picked, and their translation
+/// (empty while it is being made; `failed` if it couldn't be).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Translation {
+    pub quote: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+}
+
 /// What a subagent did under a tool call that started it (Claude's Agent tool, Codex's spawned
 /// agent): kept out of the chat, so it doesn't read as its parent's own words; the card folds it
 /// under the call. `report`: the last thing it wrote (its hand-back); `done`: it has finished.
@@ -323,6 +334,10 @@ pub struct Message {
     /// More code quoted with it, after `sel` (several picked in the diff window).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sels: Vec<CodeSel>,
+    /// Parts of it the human had translated (English to Chinese, Chinese to English): shown
+    /// under it, for the human only; agents are never given them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub translations: Vec<Translation>,
     /// What the whole turn cost; set on the turn's first message when the turn ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TurnUsage>,
@@ -1781,7 +1796,7 @@ mod tests {
 
     #[test]
     fn message_roundtrip_flattens_body() {
-        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], usage: None, run: None, body: Body::Text { text: "hi".into() } };
+        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], usage: None, run: None, body: Body::Text { text: "hi".into() } };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["kind"], "text");
         assert_eq!(v["text"], "hi");

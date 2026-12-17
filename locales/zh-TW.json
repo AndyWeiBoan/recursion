@@ -2760,5 +2760,11 @@
   "spell.desc.show": "畫給我看：在回覆裡用卡片示意",
   "spell.desc.doc": "寫成一份文件",
   "spell.desc.todo": "整理成待辦清單，逐項做完",
-  "spell.desc.workflow": "存成可重複用的流程，先不執行"
+  "spell.desc.workflow": "存成可重複用的流程，先不執行",
+  "translate.empty": "翻譯結果是空的",
+  "translate.noMsg": "這則訊息已經不在聊天裡了",
+  "menu.translate": "翻譯",
+  "translate.making": "翻譯中…",
+  "translate.remove": "移除翻譯",
+  "translate.retry": "再試一次"
 }
