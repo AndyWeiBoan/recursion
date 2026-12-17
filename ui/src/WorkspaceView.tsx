@@ -22,7 +22,7 @@ import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import { Marked } from "marked";
 import { markedHighlight } from "marked-highlight";
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { overlay } from "./browsers";
 import { KnowledgeChangeView } from "./KnowledgeChange";
@@ -2021,9 +2021,17 @@ const Transcript = memo(function Transcript({
       {messages.slice(from).map((m, k) => {
         const i = from + k;
         if (inTurn.has(m.id)) return null;
-        // Rewinding: this message and everything after it fade (see .rewind-cut).
-        if (m.id === cut) return [...notes(i), <div key="rewind-cut" className="rewind-cut">{tr("rewind.cut")}</div>, view(m, i)];
-        return [...notes(i), view(m, i)];
+        // Keyed by the message, not by where it is in the slice: only the last SHOWN are drawn, so each
+        // new message moves the slice on by one, and position keys had React rebuild every message
+        // on screen (a flash on every send and every reply).
+        return (
+          <Fragment key={m.id}>
+            {notes(i)}
+            {/* Rewinding: this message and everything after it fade (see .rewind-cut). */}
+            {m.id === cut && <div className="rewind-cut">{tr("rewind.cut")}</div>}
+            {view(m, i)}
+          </Fragment>
+        );
       })}
       {notes(messages.length)}
       {pick &&
