@@ -3079,6 +3079,9 @@ function Composer({
   // Asked of the agents from the composer's menu: a document, the todo list.
   const [asks, setAsks] = useState<Ask[]>([]);
   const [cast, setCast] = useState<SpellUse[]>([]);
+  // The formatting tools shown over the text (the A in the row below), kept between sessions.
+  const [fmtOn, setFmtOn] = useState(() => { try { return localStorage.getItem("cmp-fmt") === "1"; } catch { return false; } });
+  useEffect(() => { try { localStorage.setItem("cmp-fmt", fmtOn ? "1" : "0"); } catch { /* private window */ } }, [fmtOn]);
   const spellList = useSpells();
   const [asking, setAsking] = useState(false);
   // A Skill the agents are to use for this message (#49).
@@ -3412,7 +3415,9 @@ function Composer({
       )}
       <div className={`cmp-box${disabled ? " off" : ""}${tall.dragging ? " resizing" : ""}`}>
         <div className="cmp-resize" onPointerDown={tall.onPointerDown} onDoubleClick={tall.reset} title={tr("composer.resize")} role="separator" aria-orientation="horizontal" />
-      <div className="cmp-bar" role="toolbar" aria-label={tr("fmt.toolbar")}>
+      {/* The formatting tools, over the text, while the A below is on. */}
+      {fmtOn && (
+      <div className="cmp-fmt" role="toolbar" aria-label={tr("fmt.toolbar")}>
         {TOOLS.map((tool) => (
           <button
             key={tool.key}
@@ -3427,7 +3432,13 @@ function Composer({
             <Icon name={tool.key.slice(4) as IconName} />
           </button>
         ))}
+      </div>
+      )}
+      <div className="cmp-bar">
         <span className="cmp-sep" />
+        <button className={`cmp-tool${fmtOn ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => setFmtOn((v) => !v)} disabled={disabled} title={tr("fmt.toolbar")} aria-label={tr("fmt.toolbar")} aria-pressed={fmtOn}>
+          <Icon name="format" />
+        </button>
         <button className={`cmp-tool${picking ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setPicking((v) => !v), setSkillPicking(false), setAsking(false))} disabled={disabled} title={tr("file.attach")} aria-label={tr("file.attach")}>
           <Icon name="attach" />
         </button>

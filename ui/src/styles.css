@@ -3697,3 +3697,7 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .spell-name.off { color: var(--dim); text-decoration: line-through; }
 .spell-hidden { font-style: normal; font-size: 11px; border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; margin-right: 6px; color: var(--dim); }
 .sp-row.sp-manage { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 7px; color: var(--dim); }
+/* The formatting tools over the composer's text (the A in its row turns them on). */
+.cmp-fmt { display: flex; align-items: center; gap: 1px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); margin: 0 6px; padding-bottom: 4px; overflow-x: auto; scrollbar-width: none; }
+.cmp-fmt .cmp-tool { color: var(--dim); }
+.cmp-fmt .cmp-tool:hover { color: var(--fg); }

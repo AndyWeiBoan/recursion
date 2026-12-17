@@ -134,8 +134,8 @@ pub struct Role {
 /// The group a tool of Recursion's is in; None: always there (the ones every agent needs).
 pub fn group(tool: &str) -> Option<&'static str> {
     Some(match tool {
-        "chat_read" | "doc_read" | "doc_list" | "knowledge_read" | "knowledge_search" | "workflow_list" | "workflow_read" | "poll_list" | "poll_read" => "read",
-        "doc_write" | "diagram_write" | "recap_write" | "file_share" | "knowledge_write" | "knowledge_delete" => "materials",
+        "chat_read" | "doc_read" | "doc_list" | "knowledge_read" | "knowledge_search" | "workflow_list" | "workflow_read" | "poll_list" | "poll_read" | "spell_list" => "read",
+        "doc_write" | "diagram_write" | "recap_write" | "file_share" | "knowledge_write" | "knowledge_delete" | "spell_write" | "spell_delete" => "materials",
         "workflow_write" => "workflows",
         t if t.starts_with("task_") || t == "poll_vote" => "tasks",
         // Panels it opens beside the chat for the human to see: its browser, a terminal.

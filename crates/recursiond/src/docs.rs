@@ -65,7 +65,38 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::agents::decide::wiki_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::knowledge::tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::workflows::tools().as_array().unwrap().clone());
+    all.as_array_mut().unwrap().extend(spell_tools().as_array().unwrap().clone());
     all
+}
+
+/// The human's spells, for agents to read and keep up (`spell_*`).
+fn spell_tools() -> Value {
+    json!([
+        {
+            "name": "spell_list",
+            "description": "List the human's spells: prompts they keep and cast on a message (the composer's menu, or /name), said to you after it. Shared by every chat.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "spell_write",
+            "description": "Add a spell for the human, or change one (by its name): its name (its /command, no spaces) and its prompt, written to the agents in the first person as the human (\"Answer with…\", \"Show me…\"). Only when the human asks for it. A spell that does something of its own (Debate) takes a new name only. The human sees the change in Settings › Spells at once.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "The spell's name; an existing one changes it, a new one adds it" },
+                    "prompt": { "type": "string", "description": "What it says to the agents (for a new spell, or to change it)" },
+                    "rename": { "type": "string", "description": "A new name for it" },
+                    "hidden": { "type": "boolean", "description": "Out of the composer's menu (kept), or back in it" }
+                },
+                "required": ["name"]
+            }
+        },
+        {
+            "name": "spell_delete",
+            "description": "Delete one of the human's spells, by name. Only when the human asks for it. Debate can only be hidden (spell_write hidden: true).",
+            "inputSchema": { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] }
+        }
+    ])
 }
 
 fn doc_tools() -> Value {
@@ -191,6 +222,12 @@ impl App {
         }
         if name.starts_with("knowledge_") {
             return match self.knowledge_tool(panel, member, alias, name, args) {
+                Ok(t) => text(t, false),
+                Err(e) => text(e, true),
+            };
+        }
+        if name.starts_with("spell_") {
+            return match self.spell_tool(name, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };
@@ -329,6 +366,67 @@ To revise it, call doc_write again with id \"{}\".",
     /// Saves a new or revised document and posts its card. Nothing opens: the human opens it from
     /// the card or the chat's Materials when they want to.
     #[allow(clippy::too_many_arguments)]
+    /// The `spell_*` tools: the human's spells, kept in the state like their Settings change them.
+    fn spell_tool(&self, name: &str, args: &Value) -> Result<String, String> {
+        use crate::model::Spell;
+        let arg = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        let line = |s: &Spell| format!("/{}{}: {}", s.name, if s.hidden { " (hidden)" } else { "" }, if s.action.is_some() { "(starts a debate on what was typed, with the @named)".to_string() } else { s.prompt.clone() });
+        let mut st = self.state.lock().unwrap();
+        let list = st.spells.get_or_insert_with(Vec::new);
+        let named = arg("name").map(|n| n.trim_start_matches('/').to_string());
+        let at = named.as_ref().and_then(|n| list.iter().position(|s| s.name.eq_ignore_ascii_case(n)));
+        let out = match name {
+            "spell_list" => return Ok(if list.is_empty() { "No spells yet.".into() } else { list.iter().map(line).collect::<Vec<_>>().join("\n") }),
+            "spell_write" => {
+                let n = named.ok_or("Give the spell's `name`.")?;
+                let mut s = match at {
+                    Some(i) => list[i].clone(),
+                    None => Spell { id: crate::model::new_id(), name: n.clone(), prompt: String::new(), action: None, hidden: false },
+                };
+                if let Some(p) = arg("prompt") {
+                    if s.action.is_some() {
+                        return Err(format!("/{} starts a debate: it has no prompt to change, only its name.", s.name));
+                    }
+                    s.prompt = p;
+                }
+                if let Some(r) = arg("rename") {
+                    s.name = r.trim_start_matches('/').to_string();
+                }
+                if let Some(h) = args["hidden"].as_bool() {
+                    s.hidden = h;
+                }
+                if s.name.contains(char::is_whitespace) {
+                    return Err("A spell's name is its /command: no spaces.".into());
+                }
+                if list.iter().enumerate().any(|(i, x)| Some(i) != at && x.name.eq_ignore_ascii_case(&s.name)) {
+                    return Err(format!("There is a /{} already.", s.name));
+                }
+                if s.action.is_none() && s.prompt.is_empty() {
+                    return Err("Give it a `prompt`: what it says to the agents.".into());
+                }
+                let said = format!("{} {}", if at.is_some() { "Changed" } else { "Added" }, line(&s));
+                match at {
+                    Some(i) => list[i] = s,
+                    None => list.push(s),
+                }
+                said
+            }
+            "spell_delete" => {
+                let i = at.ok_or_else(|| format!("No spell /{}. spell_list shows them.", named.unwrap_or_default()))?;
+                if list[i].action.is_some() {
+                    return Err(format!("/{} can't be deleted, only hidden (spell_write with hidden: true).", list[i].name));
+                }
+                format!("Deleted /{}.", list.remove(i).name)
+            }
+            _ => return Err(format!("Unknown tool {name}")),
+        };
+        let cleaned = Spell::clean(std::mem::take(list));
+        *list = cleaned;
+        drop(st);
+        self.mark_changed();
+        Ok(out)
+    }
+
     fn save_doc(&self, session: &str, docs: &[Doc], panel: &str, member: &str, alias: &str, id: Option<&str>, kind: DocKind, title: String, content: &str, spec: Option<&str>) -> Result<(Doc, bool), String> {
         if let Some(id) = id {
             if !docs.iter().any(|d| d.id == id) {

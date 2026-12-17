@@ -2,6 +2,7 @@
 // read as one family. Use them by name; Claude's and Codex's own marks are not icons and stay
 // as they are (see KIND in WorkspaceView).
 import {
+  createLucideIcon,
   ThumbsUp,
   ThumbsDown,
   Clock,
@@ -111,9 +112,17 @@ import {
 } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+// An A with a pen at its foot (formatting), drawn in Lucide's grid and stroke.
+const APen = createLucideIcon("APen", [
+  ["path", { d: "m3 19 6-15 6 15", key: "a" }],
+  ["path", { d: "M5.4 13h7.2", key: "b" }],
+  ["path", { d: "M21.4 12.6a1.4 1.4 0 0 0-2-2L14 16v2h2z", key: "c" }],
+]);
+
 const ICONS = {
   // the chat box toolbar
   bold: Bold,
+  format: APen,
   italic: Italic,
   strike: Strikethrough,
   code: Code,
