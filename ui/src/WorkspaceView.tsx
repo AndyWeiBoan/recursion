@@ -3007,7 +3007,7 @@ function Composer({
   // the first Rewind, however many times the target changed since.
   const rewindId = useRewinding(panel);
   const rewindAt = rewindId ? messages.findIndex((m) => m.id === rewindId) : -1;
-  const draft = useRef<{ text: string; files: string[]; refs: OutputRef[] } | null>(null);
+  const draft = useRef<{ text: string; files: string[]; refs: OutputRef[]; asks: Ask[]; skill: string | null } | null>(null);
   const shownRewind = useRef<string | null>(null);
   const fill = (t: string) => {
     setText(t);
@@ -3026,6 +3026,8 @@ function Composer({
     if (restore && d) {
       setFiles(d.files);
       setRefs(d.refs);
+      setAsks(d.asks);
+      setSkill(d.skill);
       fill(d.text);
     }
   };
@@ -3033,11 +3035,14 @@ function Composer({
     if (!rewindId || rewindId === shownRewind.current) return;
     const m = messages[rewindAt];
     if (!m || m.kind !== "text") return;
-    if (!shownRewind.current) draft.current = { text, files, refs };
+    if (!shownRewind.current) draft.current = { text, files, refs, asks, skill };
     shownRewind.current = rewindId;
     setHist(null);
     setFiles(m.files ?? []);
     setRefs(m.refs ?? []);
+    // What it asked for (Let me pick, a skill) comes back with it, and goes again unless taken off.
+    setAsks((m.asks ?? []).filter((a) => a !== "redo"));
+    setSkill(m.skill ?? null);
     fill(m.text);
   }, [rewindId]);
   // The target went away meanwhile (rewound elsewhere, say).
@@ -3147,7 +3152,7 @@ function Composer({
     const deb = /^\/(?:辯論|debate)(?:\s+([\s\S]*))?$/i.exec(text.trim());
     if (deb && !rewindId) return debateOn(deb[1] ?? "");
     if (rewindId) {
-      send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs });
+      send({ t: "ws_rewind", panel, msg: rewindId, text, files, refs, asks, skill: skill ?? undefined });
       leaveRewind(false);
     } else {
       // Only the doubts still quoted in what is sent.

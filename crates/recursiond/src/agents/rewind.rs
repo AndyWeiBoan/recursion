@@ -12,16 +12,17 @@ use std::sync::Arc;
 const MAX_TURNS: usize = 200;
 
 impl Hub {
-    /// Rewind to the human's message `target` and send `text` in its place. One rewind at a time
-    /// per chat.
-    pub async fn rewind(self: &Arc<Self>, panel: &str, target: &str, text: String, cwd: String, reply_to: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>) -> Result<(), String> {
+    /// Rewind to the human's message `target` and send `text` in its place, with what it asks for
+    /// (Let me pick, a skill) as the composer had it. One rewind at a time per chat.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn rewind(self: &Arc<Self>, panel: &str, target: &str, text: String, cwd: String, reply_to: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>) -> Result<(), String> {
         if self.rt(panel, |r| std::mem::replace(&mut r.rewinding, true)) {
             return Err(tr!("chat.err.rewinding"));
         }
         let done = self.rewind_to(panel, target, &cwd).await;
         self.rt(panel, |r| r.rewinding = false);
         done?;
-        self.send(panel, text, cwd, None, reply_to, None, files, refs, vec![], None, vec![], &[]).await
+        self.send(panel, text, cwd, None, reply_to, None, files, refs, asks, skill, vec![], &[]).await
     }
 
     async fn rewind_to(self: &Arc<Self>, panel: &str, target: &str, cwd: &str) -> Result<(), String> {

@@ -296,7 +296,7 @@ export type Cmd =
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
   | { t: "ws_stop"; panel: string }
   | { t: "ws_send_now"; panel: string }
-  | { t: "ws_rewind"; panel: string; msg: string; text: string; files: string[]; refs: OutputRef[] }
+  | { t: "ws_rewind"; panel: string; msg: string; text: string; files: string[]; refs: OutputRef[]; asks?: Ask[]; skill?: string }
   | { t: "models_list"; kind: AgentKind; refresh?: boolean }
   | { t: "doc_open"; panel: string; doc: string }
   | { t: "doc_open_window"; panel: string; doc: string }
