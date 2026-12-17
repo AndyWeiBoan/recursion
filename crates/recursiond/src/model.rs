@@ -218,6 +218,9 @@ pub struct Spell {
     pub name: String,
     #[serde(default)]
     pub prompt: String,
+    /// A line saying what it does, shown in the list (none: Settings says it from the prompt).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub desc: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// Kept but out of the menu.
@@ -230,7 +233,7 @@ const SEEDED: u32 = 2;
 
 impl Spell {
     fn new(id: &str, name: String, prompt: &str) -> Spell {
-        Spell { id: id.into(), name, prompt: prompt.into(), action: None, hidden: false }
+        Spell { id: id.into(), name, prompt: prompt.into(), desc: String::new(), action: None, hidden: false }
     }
 
     /// The composer menu's picks as spells: Pick and Show first (stage 1), then Doc, Todo,
@@ -264,7 +267,7 @@ impl Spell {
     pub fn clean(list: Vec<Spell>) -> Vec<Spell> {
         let mut seen = std::collections::HashSet::new();
         list.into_iter()
-            .map(|s| Spell { id: s.id.trim().chars().take(40).collect(), name: s.name.trim().chars().take(40).collect(), prompt: s.prompt.trim().chars().take(4000).collect(), action: s.action.filter(|a| a == "debate"), hidden: s.hidden })
+            .map(|s| Spell { id: s.id.trim().chars().take(40).collect(), name: s.name.trim().chars().take(40).collect(), prompt: s.prompt.trim().chars().take(4000).collect(), desc: s.desc.trim().chars().take(120).collect(), action: s.action.filter(|a| a == "debate"), hidden: s.hidden })
             .filter(|s| !s.id.is_empty() && !s.name.is_empty() && !s.name.contains(char::is_whitespace) && (s.action.is_some() || !s.prompt.is_empty()) && seen.insert(s.name.to_lowercase()))
             .take(100)
             .collect()
@@ -283,6 +286,9 @@ pub struct State {
     /// `None` is Recursion's own, following the system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    /// Agents' own tools the human turned off (Settings > Agents, agenttools.rs); all on by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools_off: Vec<String>,
     /// The model recaps are summed up on (one the Claude CLI offers); `None` is Sonnet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap_model: Option<String>,

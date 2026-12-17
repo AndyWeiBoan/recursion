@@ -217,6 +217,29 @@ pub enum Body {
     /// wakes a member (`woke`), what that member is told. Not `to`: a body sits flattened in its
     /// message, whose `to` is the human's addressees.
     Run { plan: String, #[serde(default, skip_serializing_if = "Option::is_none")] task: Option<String>, text: String, #[serde(default, skip_serializing_if = "Option::is_none")] woke: Option<String>, #[serde(default, skip_serializing_if = "String::is_empty")] brief: String },
+    /// What an agent means to do in its turn and how far it is (Claude's TodoWrite, Codex's plan,
+    /// an ACP agent's plan): one per turn, updated in place as the agent ticks it off.
+    Todo { todos: Vec<TodoStep> },
+}
+
+/// One thing an agent means to do. `state`: "todo", "doing" or "done".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TodoStep {
+    pub text: String,
+    pub state: String,
+}
+
+impl TodoStep {
+    /// From the agents' own words for a step's state: Claude's and ACP's `pending` /
+    /// `in_progress` / `completed`, Codex's `pending` / `inProgress` / `completed`.
+    pub fn new(text: &str, status: &str) -> Self {
+        let state = match status {
+            "completed" | "done" => "done",
+            "in_progress" | "inProgress" | "doing" => "doing",
+            _ => "todo",
+        };
+        TodoStep { text: text.trim().to_string(), state: state.into() }
+    }
 }
 
 /// What a subagent did under a tool call that started it (Claude's Agent tool, Codex's spawned
@@ -1567,6 +1590,11 @@ impl Workspace {
                         if *state == PermState::Pending {
                             *state = PermState::Denied;
                         }
+                    }
+                    // A tool call still running died with the daemon (no agent is connected yet):
+                    // over, not running for good.
+                    if let Body::Tool { result: result @ None, ended: None, .. } = &mut m.body {
+                        *result = Some(tr!("tool.ended"));
                     }
                 });
                 w

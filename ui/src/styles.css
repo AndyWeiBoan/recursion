@@ -1001,6 +1001,18 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 
 /* Several tool calls in a row, folded into one line. */
 .m-tools { display: grid; gap: 4px; padding: 2px; }
+/* An agent's to-do list in its turn: no frame, like its tool calls under it. */
+.m-todo { display: grid; gap: 1px; padding: 2px; font-size: 13px; color: var(--dim); }
+.m-todo-head { all: unset; cursor: pointer; display: flex; align-items: center; gap: 6px; width: fit-content; line-height: 24px; }
+.m-todo-head:hover { color: var(--fg); }
+.m-todo-step { display: flex; align-items: center; gap: 9px; padding: 1px 0 1px 18px; min-width: 0; }
+.m-todo-mark { width: 10px; height: 10px; border: 1px solid var(--dim); border-radius: 50%; flex: none; box-sizing: border-box; }
+.m-todo-step.st-doing { color: var(--fg); }
+.m-todo.live .m-todo-step.st-doing .m-todo-mark { border: 1.5px solid var(--fg); border-right-color: transparent; animation: todo-spin 1.3s linear infinite; }
+.m-todo-step.st-done { color: var(--faint, var(--dim)); text-decoration: line-through; }
+.m-todo-step.st-done .m-todo-mark { border-radius: 0; border-width: 0 0 1.4px 1.4px; width: 9px; height: 5px; transform: rotate(-45deg); margin: 0 1px 3px 0; }
+@keyframes todo-spin { to { transform: rotate(360deg); } }
+.ws-busy-now { color: var(--fg); }
 .m-tools-sum { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-tools-fail { color: var(--pk); }
 .m-tools.err > .m-tool-head .tool-ic { color: var(--pk); }
@@ -3682,22 +3694,46 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .spells { display: grid; gap: 8px; max-width: 720px; }
 .spells-sub { color: var(--dim); font-size: 12.5px; margin-bottom: 6px; }
 .spells-empty { color: var(--dim); font-size: 13px; padding: 10px 0; }
-.spell-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: var(--raised); min-width: 0; }
+.spell-list { border: 1px solid var(--line); border-radius: 12px; background: var(--raised); overflow: hidden; }
+.spell-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--line); min-width: 0; cursor: pointer; }
+.spell-list > :first-child { border-top: 0; }
+.spell-row:hover { background: color-mix(in srgb, var(--fg) 4%, transparent); }
+.spell-row:focus-visible { outline: 2px solid var(--line-strong); outline-offset: -2px; }
 .spell-row.dragging { opacity: .45; }
-.spell-grip { color: var(--dim); cursor: grab; display: inline-flex; }
+.spell-grip { color: var(--dim); cursor: grab; display: inline-flex; opacity: 0; transition: opacity .15s; }
+.spell-row:hover .spell-grip { opacity: 1; }
 .spell-name { font-weight: 600; flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.spell-prompt { flex: 1; min-width: 0; color: var(--dim); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.spell-row .tk-btn { flex: none; }
+.spell-prompt { flex: 1; min-width: 0; color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spell-row.off .spell-name, .spell-row.off .spell-prompt { opacity: .45; }
+.spell-tag { flex: none; font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; }
+.spell-chev { color: var(--dim); display: inline-flex; flex: none; }
+.spell-row .dlg-switch { flex: none; }
+.spell-list > .spell-edit { border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+.spell-list > .spell-edit:first-child { border-top: 0; }
+.spell-del { margin-right: auto; background: none; border: 0; padding: 0; color: var(--danger, #e5534b); font: inherit; font-size: 13px; cursor: pointer; }
+.spells-add { justify-self: start; background: none; border: 0; padding: 6px 0; color: var(--dim); font: inherit; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.spells-add:hover { color: var(--fg); }
 .spell-edit { display: grid; gap: 4px; border: 1px solid var(--line-strong); border-radius: 10px; padding: 12px; background: var(--raised); }
 .spell-edit label { font-size: 12px; color: var(--dim); margin-top: 4px; }
 .spell-edit input, .spell-edit textarea { background: var(--bg); border: 1px solid var(--line-strong); border-radius: 7px; color: var(--fg); padding: 7px 9px; font: inherit; font-size: 13px; resize: vertical; }
 .spell-err { color: var(--err-soft); font-size: 12px; }
 .spell-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .spells-add { justify-self: start; }
-.spell-name.off { color: var(--dim); text-decoration: line-through; }
 .spell-hidden { font-style: normal; font-size: 11px; border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; margin-right: 6px; color: var(--dim); }
 .sp-row.sp-manage { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 7px; color: var(--dim); }
 /* The formatting tools over the composer's text (the A in its row turns them on). */
 .cmp-fmt { display: flex; align-items: center; gap: 1px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); margin: 0 6px; padding-bottom: 4px; overflow-x: auto; scrollbar-width: none; }
 .cmp-fmt .cmp-tool { color: var(--dim); }
 .cmp-fmt .cmp-tool:hover { color: var(--fg); }
+
+/* Settings > Agents: a tool a row, its switch at the right. */
+.set-tool-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.set-tool-row > div { display: flex; flex-direction: column; gap: 2px; }
+
+/* An agent's turn as it comes: each row of it fades in, once, as it is added. */
+.turn.fresh > .row { animation: turn-in .35s ease-out both; }
+@keyframes turn-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .turn.fresh > .row { animation: none; } }
+
+/* Each agent's latest turn: a small dot in its colour by its name. */
+.turn.latest .name > b::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 7px; border-radius: 50%; vertical-align: 2px; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 16%, transparent); }

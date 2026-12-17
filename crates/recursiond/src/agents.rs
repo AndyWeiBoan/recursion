@@ -34,6 +34,32 @@ pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;
 pub use recap::tools as recap_tools;
 
+/// The `todo_update` MCP tool.
+pub fn progress_tools() -> Value {
+    json!([{
+        "name": "todo_update",
+        "description": "Show your to-do list for the work you are doing now, in your reply in the chat. Send the whole list each \
+time: when you plan the steps, and again as each one starts or ends. state: todo, doing or done.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "text": { "type": "string", "description": "The step, a few words" },
+                            "state": { "type": "string", "enum": ["todo", "doing", "done"] }
+                        },
+                        "required": ["text", "state"]
+                    }
+                }
+            },
+            "required": ["steps"]
+        }
+    }])
+}
+
 pub use models::ModelOption;
 
 /// PATH and binaries resolved from the user's login shell (GUI apps start with a bare PATH).
@@ -179,6 +205,8 @@ struct Runtime {
     /// member → when its turn in progress was handed to it (ms), and the `seq` of the human
     /// message it had last been given then.
     turn_start: HashMap<String, (u64, Option<u64>)>,
+    /// member → its to-do list's message in the turn in progress (updated in place).
+    turn_todo: HashMap<String, String>,
     /// Bumped when the chat's rules change; each member gets them again once (see `deliver`).
     rules_version: u64,
     rules_seen: HashMap<String, u64>,
@@ -593,6 +621,7 @@ impl Hub {
         }
         let (first, start) = self.rt(panel, |r| {
             r.turn_run.remove(member);
+            r.turn_todo.remove(member);
             (r.turn_first.remove(member), r.turn_start.remove(member))
         });
         // Nothing of its is still being written once its turn is over (a tool call cut short by a
@@ -600,6 +629,22 @@ impl Hub {
         let open: Vec<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| m.from == member && m.streaming).map(|m| m.id.clone()).collect());
         for id in open {
             self.update_msg(panel, &id, |m| m.streaming = false);
+        }
+        // Claude's tool calls of this turn that never heard back (the turn stopped while they
+        // ran) are over with it: else they show as running for good. (Codex's commands may
+        // outlive their turn, and it ends its own when its process goes.)
+        let claude = self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && m.kind == AgentKind::Claude));
+        if let (true, Some((since, _))) = (claude, start) {
+            let cut: Vec<String> = self.with_ws(panel, |ws| {
+                ws.messages.iter().filter(|m| m.from == member && m.ts >= since && matches!(&m.body, Body::Tool { result: None, ended: None, .. })).map(|m| m.id.clone()).collect()
+            });
+            for id in cut {
+                self.update_msg(panel, &id, |m| {
+                    if let Body::Tool { result, .. } = &mut m.body {
+                        *result = Some(tr!("tool.ended"));
+                    }
+                });
+            }
         }
         if let (Some(id), Some(mut u)) = (first, usage) {
             u.started = start.map(|s| s.0);
@@ -958,7 +1003,7 @@ impl Hub {
         // Said while on a task of a running plan: that task's, out of the chat. Its words and tool
         // calls only: what asks the human (a permission) or makes something (a document, a poll)
         // stays in the chat.
-        if speaking && msg.run.is_none() && matches!(msg.body, Body::Text { .. } | Body::Tool { .. }) {
+        if speaking && msg.run.is_none() && matches!(msg.body, Body::Text { .. } | Body::Tool { .. } | Body::Todo { .. }) {
             msg.run = self.with_ws(panel, |ws| {
                 ws.todo_lists.iter().filter(|l| l.auto.is_some() && l.from.is_some()).find_map(|l| l.items.iter().find(|t| t.state == crate::workspace::TaskState::Doing && t.worker.as_deref() == Some(msg.from.as_str())).map(|t| crate::workspace::RunTag::new(l.id.clone(), t.id.clone())))
             });
@@ -1029,6 +1074,40 @@ impl Hub {
     fn rt<R>(&self, panel: &str, f: impl FnOnce(&mut Runtime) -> R) -> R {
         let mut map = self.runtime.lock().unwrap();
         f(map.entry(panel.to_string()).or_default())
+    }
+
+    /// An agent's to-do list in its turn: the turn's one card, updated in place (a new one if the
+    /// turn has none yet). An empty list is left out (nothing to show).
+    fn set_todo(&self, panel: &str, member: &str, todos: Vec<crate::workspace::TodoStep>) {
+        let todos: Vec<_> = todos.into_iter().filter(|t| !t.text.is_empty()).collect();
+        if todos.is_empty() {
+            return;
+        }
+        let id = self.rt(panel, |r| r.turn_todo.get(member).cloned());
+        let here = id.as_deref().is_some_and(|id| self.with_ws(panel, |ws| ws.message_mut(id).is_some()));
+        match id.filter(|_| here) {
+            Some(id) => self.update_msg(panel, &id, |m| m.body = Body::Todo { todos }),
+            None => {
+                let m = self.push_msg(panel, msg(member, Body::Todo { todos }, false));
+                self.rt(panel, |r| r.turn_todo.insert(member.to_string(), m.id.clone()));
+            }
+        }
+    }
+
+    /// The `todo_update` MCP tool: any agent's to-do list, whatever its own tools are.
+    pub fn todo_list_tool(&self, panel: &str, member: &str, args: &Value) -> Result<String, String> {
+        let steps = args["steps"].as_array().ok_or("Give `steps`: a list of {text, state}.")?;
+        let todos: Vec<_> = steps
+            .iter()
+            .map(|s| crate::workspace::TodoStep::new(s["text"].as_str().unwrap_or("").trim(), s["state"].as_str().unwrap_or("")))
+            .collect();
+        let done = todos.iter().filter(|t| t.state == "done").count();
+        let n = todos.iter().filter(|t| !t.text.is_empty()).count();
+        if n == 0 {
+            return Err("The list is empty.".into());
+        }
+        self.set_todo(panel, member, todos);
+        Ok(format!("To-do list shown: {done} / {n} done."))
     }
 
     fn update_msg(&self, panel: &str, id: &str, f: impl FnOnce(&mut Message)) {
@@ -2028,14 +2107,37 @@ impl Hub {
     /// Interrupt one agent's turn, killing it if it doesn't stop within a few seconds.
     async fn interrupt(self: &Arc<Self>, panel: &str, member: &str) {
         let member = member.to_string();
+        // Compacting: stopped, its process goes, and the compact ends here (said to have stopped);
+        // what it missed meanwhile goes to it then, as when a compact ends (else it would wait
+        // for an end that never comes, and the agent not hear what is sent to it).
+        if self.is_compacting(panel, &member) {
+            self.kill(panel, &member).await;
+            self.compact_done(panel, &member, None, Some(tr!("chat.stopped"))).await;
+            return;
+        }
         let turn = self.rt(panel, |r| r.turns_started.get(&member).copied().unwrap_or(0));
         let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), member.clone())).and_then(|p| p.codex.clone());
         let acp = self.procs.lock().unwrap().get(&(panel.to_string(), member.clone())).and_then(|p| p.acp.clone());
         match (rpc, acp) {
             (_, Some(acp)) => acp.interrupt(self, panel, &member).await,
-            // Between turns there is no turn to interrupt: the commands it left running in the
-            // background stop only with its process.
-            (Some(rpc), None) if rpc.turn_id.lock().unwrap().is_none() => return self.kill(panel, &member).await,
+            // No turn id: between turns, or a turn just handed over that Codex hasn't given an id
+            // yet. There is nothing to interrupt: the process goes (the commands it left running
+            // in the background stop only with it). A turn just begun goes with it, and nothing
+            // will say it ended: it ends here, or the agent would stay answering, its lock held,
+            // and never hear the next message.
+            (Some(rpc), None) if rpc.turn_id.lock().unwrap().is_none() => {
+                self.kill(panel, &member).await;
+                if self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && m.status != MemberStatus::Idle)) {
+                    self.update_member(panel, &member, |m| m.status = MemberStatus::Idle);
+                    let (again, cwd) = self.rt(panel, |r| (r.pending.remove(&member), r.cwd.clone()));
+                    if again {
+                        spawn_trigger(self.clone(), panel.to_string(), member.clone(), cwd);
+                    } else {
+                        spawn_member_done(self.clone(), panel.to_string(), member.clone(), cwd);
+                    }
+                }
+                return;
+            }
             (Some(rpc), None) => rpc.interrupt(self, panel, &member).await,
             (None, None) => {
                 let _ = self.write(panel, &member, json!({ "type": "control_request", "request_id": mid(), "request": { "subtype": "interrupt" } })).await;
@@ -2978,6 +3080,10 @@ impl ClaudeReader {
                             let name = block["name"].as_str().unwrap_or("tool").to_string();
                             let (summary, detail) = summarize_tool(&name, &block["input"], &self.cwd);
                             self.calls.insert(tid.clone(), (name.clone(), block["input"].clone()));
+                            if name == "TodoWrite" {
+                                let todos = block["input"]["todos"].as_array().map(|a| a.iter().map(|t| crate::workspace::TodoStep::new(t["content"].as_str().unwrap_or(""), t["status"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
+                                hub.set_todo(&panel, &member, todos);
+                            }
                             if matches!(name.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
                                 let input = &block["input"];
                                 hub.note_edit(&panel, &member, input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or(""));
@@ -3166,6 +3272,7 @@ fn squash(s: &str) -> String {
 
 /// Instructions shared by every agent kind.
 fn group_prompt(alias: &str) -> String {
+    let todo = todo_rule();
     format!(
         "You are @{alias}, an agent in a Recursion group chat: a human working with one or more AI agents in the same project.\n\
          - The chat is turn-based. Each time the human speaks, every addressed agent replies exactly once, all at the same time; \
@@ -3222,8 +3329,18 @@ fn group_prompt(alias: &str) -> String {
          one sees it there, and it never returns.\n\
          - The human may start a poll: vote with `poll_vote` (option letter and a one-sentence reason), then keep your reply \
          to a sentence. You don't see the others' votes until it closes; `poll_list` / `poll_read` show past results.\n\
-         - Reply in the human's language."
+         {todo}- Reply in the human's language."
     )
+}
+
+/// The to-do rule of the group prompt, while Recursion's to-do tool is on (Settings > Agents).
+fn todo_rule() -> &'static str {
+    if crate::agenttools::on("recursion.todo_update") {
+        "- Before any work of three steps or more, first list the steps with `todo_update`, then send the whole list again \
+         each time a step starts or ends: the human follows your progress by it.\n"
+    } else {
+        ""
+    }
 }
 
 /// Plain fn so the readers' future types don't recurse into the round machinery.
@@ -3313,6 +3430,26 @@ mod mute_tests {
         hub.mute(&panel, None, false, "/tmp".into()).await.unwrap();
         assert!(hub.with_ws(&panel, |ws| ws.members.iter().all(|m| !m.muted)));
     }
+    // Claude stopped mid tool call: the call never hears back, and its turn's end closes it (it
+    // spun for good, #7165). One of an earlier turn is left as it was.
+    #[tokio::test]
+    async fn a_stopped_turns_running_tool_ends_with_it() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let m: Member = serde_json::from_value(json!({ "id": "a", "alias": "claude", "kind": "claude" })).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(m));
+        let tool = |id: &str| Body::Tool { tool_use_id: id.into(), name: "Bash".into(), summary: String::new(), detail: String::new(), result: None, is_error: false, size: None, sub: None, ended: None };
+        let mut old = msg("a", tool("t0"), false);
+        old.ts = 1;
+        let old = hub.push_msg(&panel, old);
+        hub.rt(&panel, |r| r.turn_start.insert("a".into(), (crate::workspace::now_ms(), None)));
+        let cut = hub.push_msg(&panel, msg("a", tool("t1"), false));
+        hub.finish_turn(&panel, "a", None);
+        let res = |id: &str| hub.with_ws(&panel, |ws| ws.messages.iter().find(|m| m.id == id).and_then(|m| match &m.body { Body::Tool { result, .. } => result.clone(), _ => None }));
+        assert!(res(&cut.id).is_some(), "this turn's call is over");
+        assert!(res(&old.id).is_none(), "an earlier turn's is not touched");
+    }
+
     #[tokio::test]
     async fn a_message_that_waited_goes_into_the_chat_after_the_answer_it_waited_for() {
         let hub = Hub::new();

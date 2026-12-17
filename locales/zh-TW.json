@@ -2743,5 +2743,22 @@
   "oui.reason": "原因（選填）",
   "oui.kind.Diff": "變更",
   "oui.kind.Tabs": "分頁",
-  "oui.kind.Approve": "核准"
+  "oui.kind.Approve": "核准",
+  "todo.head": "待辦 {done} / {n}",
+  "todo.stopped": "已停止",
+  "todo.busy": "{who} 正在：{step}（{n} / {of}）",
+  "settings.agents": "Agents",
+  "agentTools.hint": "Recursion 幫各家 agent 開的工具，預設全開；改了之後，agent 下次啟動才生效。",
+  "agentTools.codexPlan": "Codex 的計畫：工作時在聊天裡顯示待辦清單",
+  "agentTools.todo": "Recursion 提供的待辦工具，給沒有內建計畫的 agent 用",
+  "spell.desc": "一句說明（列表上顯示這個）",
+  "spell.descHint": "例如：用卡片回答，不寫文件",
+  "spell.builtin": "內建",
+  "spell.deleteThis": "刪除這個咒語",
+  "spell.inMenu": "在選單顯示 /{name}",
+  "spell.desc.pick": "用卡片給我選項，不寫文件",
+  "spell.desc.show": "畫給我看：在回覆裡用卡片示意",
+  "spell.desc.doc": "寫成一份文件",
+  "spell.desc.todo": "整理成待辦清單，逐項做完",
+  "spell.desc.workflow": "存成可重複用的流程，先不執行"
 }

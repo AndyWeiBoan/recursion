@@ -6,6 +6,7 @@
 mod accounts;
 mod webui;
 mod agents;
+mod agenttools;
 mod audit;
 mod browse;
 mod changes;
@@ -349,6 +350,8 @@ enum In {
     /// The human's language; `None` follows the system.
     SetLang { lang: Option<String> },
     SetTheme { theme: Option<String> },
+    /// Agents' own tools turned off (Settings > Agents); all on by default.
+    SetToolsOff { off: Vec<String> },
     /// The model recaps are summed up on (`None`: the default, Sonnet).
     SetRecapModel { model: Option<String> },
     /// The human's spells, all of them, in order.
@@ -2022,6 +2025,11 @@ impl App {
                 // A theme's id or a family ("fam:<id>"), as the UI names them (themes.ts).
                 self.state.lock().unwrap().theme = theme.filter(|t| !t.is_empty() && t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ':'));
             }
+            SetToolsOff { off } => {
+                let off = agenttools::clean(off);
+                agenttools::set_off(&off);
+                self.state.lock().unwrap().tools_off = off;
+            }
             WsSetMode { panel, member, mode } => {
                 self.hub.set_mode(&panel, &member, mode).await?;
                 changed = false;
@@ -2612,6 +2620,7 @@ fn load_state() -> State {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     i18n::set_lang(st.lang.as_deref());
+    agenttools::set_off(&st.tools_off);
     agents::recap::set_writer_model(st.recap_model.as_deref());
     // The composer menu's own picks become spells, once: the human's to change, drop or reorder.
     model::Spell::seed(&mut st);

@@ -388,7 +388,20 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
     }
     // The human's messages waiting for busy agents: by the box, not in the chat, till they go out.
     const queued = new Set((ws?.round?.waiting ?? []).flatMap((w) => w.msgs));
-    const chat = (ws?.messages ?? []).filter((m) => {
+    // A to-do tool's call that began a turn is left out: the turn begins with what comes next of
+    // its agent's (else it would run on in the turn before).
+    const carry = new Set<string>();
+    const chat = (ws?.messages ?? []).flatMap((m) => {
+      if (m.kind === "tool" && (m.name === "TodoWrite" || /(^|__|\.)todo_update$/.test(m.name))) {
+        if (m.turn) carry.add(m.from);
+        return [];
+      }
+      if (carry.has(m.from)) {
+        carry.delete(m.from);
+        if (!m.turn) m = { ...m, turn: true };
+      }
+      return [m];
+    }).filter((m) => {
       if (queued.has(m.id)) return false;
       // Said to the human on a run's task (not a debater's speech): in the chat too.
       if (m.run) return !debates.has(m.run.plan) || (!!m.run.ask && m.kind === "text" && !debates.get(m.run.plan)!.from?.debate);
@@ -1194,10 +1207,67 @@ function ReplyQuote({ panel, r, byId }: { panel: string; r: NonNullable<Msg["rep
   );
 }
 
+/** A member's to-do card in its turn still going: the last one it wrote, with no turn of its
+ *  after it. */
+function liveTodo(messages: Msg[], member: Member): (Msg & { kind: "todo" }) | null {
+  if (member.status === "idle") return null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.from !== member.id) continue;
+    if (m.kind === "todo") return m;
+    if (m.turn) return null;
+  }
+  return null;
+}
+
+/** The step it is on, and which of how many. */
+function todoNow(m: Msg & { kind: "todo" }) {
+  const i = m.todos.findIndex((t) => t.state === "doing");
+  return i < 0 ? null : { text: m.todos[i].text, n: i + 1, of: m.todos.length };
+}
+
+/** What an agent means to do in its turn (its to-do list, ticked off as it goes). While it works:
+ *  the step it is on and the next two; the rest, done ones too, behind "To-do d / n". When the
+ *  turn is over, only that line (stopped, if it ended with steps left). */
+function TodoPlan({ panel, m }: { panel: string; m: Msg & { kind: "todo" } }) {
+  const ws = useWorkspace(panel);
+  const who = ws?.members.find((x) => x.id === m.from);
+  const live = !!ws && !!who && liveTodo(ws.messages, who)?.id === m.id;
+  const [open, setOpen] = useState(false);
+  const done = m.todos.filter((t) => t.state === "done").length;
+  const stopped = !live && done < m.todos.length;
+  // From the step it is on (an agent may skip ahead, leaving earlier ones not done), else the
+  // first not done.
+  const doing = m.todos.findIndex((t) => t.state === "doing");
+  const first = doing >= 0 ? doing : m.todos.findIndex((t) => t.state !== "done");
+  const shown = open ? m.todos : live && first >= 0 ? m.todos.slice(first, first + 3) : [];
+  return (
+    <div className={`m-todo${live ? " live" : ""}`}>
+      <button className="m-todo-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span className="tool-ic"><Icon name={open ? "dropdown" : "expand"} size={12} /></span>
+        {tr("todo.head", { done, n: m.todos.length })}
+        {stopped && <span className="dim"> · {tr("todo.stopped")}</span>}
+      </button>
+      {shown.map((t, i) => (
+        <div key={i} className={`m-todo-step st-${t.state}`}>
+          <span className="m-todo-mark" />
+          {t.text}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Everyone still working, on one line above the chat box (so scrolling up never hides it),
- *  grouped by what they are doing. */
-function BusyLine({ busy }: { busy: Member[] }) {
+ *  grouped by what they are doing; one with a to-do list says the step it is on instead. */
+function BusyLine({ busy, messages }: { busy: Member[]; messages: Msg[] }) {
   if (!busy.length) return null;
+  const now = new Map(busy.flatMap((b) => {
+    const todo = !inBackground(b) && liveTodo(messages, b);
+    const step = todo && todoNow(todo);
+    return step ? [[b.id, step] as const] : [];
+  }));
+  const rest = busy.filter((b) => !now.has(b.id));
   return (
     <div className="ws-busy-row">
       <span className="ws-busy-faces">
@@ -1206,10 +1276,16 @@ function BusyLine({ busy }: { busy: Member[] }) {
         ))}
       </span>
       <span className="ws-busy">
-        {[...new Set(busy.filter((b) => !inBackground(b)).map(shownStatus))].map((st, i) => (
-          <span key={st}>
+        {[...now].map(([id, step], i) => (
+          <span key={id} className="ws-busy-now">
             {i > 0 && " · "}
-            {busy
+            {tr("todo.busy", { who: `@${busy.find((b) => b.id === id)!.alias}`, step: step.text, n: step.n, of: step.of })}
+          </span>
+        ))}
+        {[...new Set(rest.filter((b) => !inBackground(b)).map(shownStatus))].map((st, i) => (
+          <span key={st}>
+            {(i > 0 || now.size > 0) && " · "}
+            {rest
               .filter((b) => !inBackground(b) && shownStatus(b) === st)
               .map((b) => `@${b.alias}`)
               .join(tr("common.listSep"))}{" "}
@@ -1711,15 +1787,15 @@ const Transcript = memo(function Transcript({
     if (messages.length > sent.current && last?.from === "you") follow.sent();
     sent.current = messages.length;
   }
-  // Room under the last message, as Claude's app keeps it: the human's latest message goes to the
-  // top of the view when sent, the reply fills the space under it with nothing moving, and once it
-  // reaches near the bottom the line being written stays ROOM_MIN above it, the rest moving up
-  // under it. The room is the space the reply hasn't filled yet; following the end does the rest.
-  // Only while following: scrolled up, it is left as it is (nothing may move then).
+  // Room under the last message: ROOM_MIN, the log kept at the bottom, a new message coming in
+  // under the others (the human's sent one too: it no longer goes to the top of the view with the
+  // space under it left for the reply). `roomFor` could still make room under one message, as
+  // before; nothing sets it now. Only while following: scrolled up, it is left as it is.
   const room = useRef<HTMLDivElement>(null);
-  const lastYou = useMemo(() => messages.findLast((m) => m.from === "you" && m.kind === "text" && !m.asks?.includes("redo"))?.id, [messages]);
   // Which message the room is made under, if any (set once turns are known, below).
   const roomFor = useRef<string | undefined>(undefined);
+  // Agents' turns begun after the log opened fade in as they come (not the ones there already).
+  const [openedAt] = useState(() => Date.now());
   const fitRoom = () => {
     const el = box.current, r = room.current;
     if (!el || !r || !follow.stick) return;
@@ -1813,7 +1889,7 @@ const Transcript = memo(function Transcript({
     const turns = new Map<string, Msg[]>();
     const inTurn = new Set<string>();
     const open = new Map<string, string>();
-    const own = new Set(["text", "tool", "doc", "permission", "error", "changes"]);
+    const own = new Set(["text", "tool", "doc", "permission", "error", "changes", "todo"]);
     for (const m of messages) {
       if (m.from === "you" || m.from === "system" || !own.has(m.kind)) continue;
       // A debate's speech stands alone, and ends what its agent was saying before.
@@ -1850,31 +1926,6 @@ const Transcript = memo(function Transcript({
       }
     return { latestOf, redone };
   }, [turns, messages]);
-  // The room under the human's latest message is only made while it is the one being answered: not
-  // while it waits in the queue, nor while an agent's turn begun before it is still going (it goes
-  // on above the message, and would be pushed out of sight, leaving a blank screen).
-  const answering = useMemo(() => {
-    const at = lastYou ? messages.findIndex((m) => m.id === lastYou) : -1;
-    if (at < 0 || queued.has(lastYou!)) return false;
-    const order = new Map(messages.map((m, i) => [m.id, i]));
-    // Each agent's latest turn only: an older one is over, even with a tool call never answered.
-    const latest = new Map<string, { at: number; list: Msg[] }>();
-    for (const [head, list] of turns) {
-      const i = order.get(head) ?? -1;
-      if (i > (latest.get(list[0].from)?.at ?? -2)) latest.set(list[0].from, { at: i, list });
-    }
-    for (const [from, { at: i, list }] of latest) {
-      // Begun after this message: answering it.
-      if (i > at) continue;
-      // Still going: its agent at work and the turn writing, waiting for a permission, or a tool
-      // call not back yet. (Not the status alone: thinking about this very message, before its
-      // first word, looks the same.)
-      if (byId.get(from)?.status === "idle") continue;
-      if (list.some((x) => x.streaming || (x.kind === "permission" && x.state === "pending") || (x.kind === "tool" && x.result == null && !x.ended))) return false;
-    }
-    return true;
-  }, [lastYou, messages, queued, turns, byId]);
-  roomFor.current = answering ? lastYou : undefined;
   const ratingOf = useMemo(() => new Map(ratings.map((r) => [r.msg, r])), [ratings]);
   const [shownEarlier, setShownEarlier] = useState<Set<string>>(() => new Set());
   // Only the latest messages are drawn (a long chat drew them all: switching to it, every bit of a
@@ -2016,10 +2067,13 @@ const Transcript = memo(function Transcript({
       const agents = turn.filter(agent);
       // What the turn changed: one button right under its words, before the tool calls.
       const changes = turn.filter((x) => x.kind === "changes");
-      const rest = turn.filter((x) => x.kind !== "text" && x.kind !== "tool" && x.kind !== "changes");
+      // What it means to do: under its words, above the tool calls (the plan, then what it ran).
+      const todos = turn.filter((x) => x.kind === "todo");
+      const rest = turn.filter((x) => x.kind !== "text" && x.kind !== "tool" && x.kind !== "changes" && x.kind !== "todo");
       // Its tool calls and what they changed: one folded line under its words.
       const blocks: { m: Msg; parts?: Msg[]; group?: Msg[]; changes?: Msg[] }[] = [
         ...(texts.length ? [{ m: texts[0], parts: texts }] : []),
+        ...todos.map((x) => ({ m: x })),
         ...(tools.length || changes.length ? [{ m: tools[0] ?? changes[0], group: tools, changes }] : []),
         ...agents.map((x) => ({ m: x })),
         ...rest.map((x) => ({ m: x })),
@@ -2042,7 +2096,7 @@ const Transcript = memo(function Transcript({
       const working = turn.some((x) => x.streaming || (x.kind === "permission" && x.state === "pending")) || (latest && !!who && who.status !== "idle");
       const showActions = !!who && !working && turn.some((x) => x.kind === "text" || x.kind === "tool" || x.kind === "changes" || x.kind === "doc" || x.kind === "error");
       return (
-        <div key={m.id} className="turn">
+        <div key={m.id} className={`turn${m.ts > openedAt ? " fresh" : ""}${latest ? " latest" : ""}`}>
           {blocks.map((b, k) => (
             <MessageView key={b.m.id} panel={panel} m={b.m} who={who} byId={byId} first={k === 0} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} changes={b.changes} />
           ))}
@@ -2492,6 +2546,9 @@ const MessageView = memo(function MessageView({
           )}
         </div>
       );
+      break;
+    case "todo":
+      body = <TodoPlan panel={panel} m={m} />;
       break;
     case "tool":
     case "changes":
@@ -3336,7 +3393,7 @@ function Composer({
   const skipped = to.filter((m) => expiredAccount(m, accounts));
   return (
     <div className="ws-input">
-      <BusyLine busy={working} />
+      <BusyLine busy={working} messages={messages} />
       {skipped.length > 0 && (text.trim() || files.length || refs.length) ? (
         <div className={`queue-bar expired-bar${round?.waiting?.length ? " stacked" : ""}`}>
           <span className="queue-list"><Icon name="key" size={13} /> {tr("acct.expiredSend", { who: skipped.map((m) => "@" + m.alias).join("、") })}</span>

@@ -150,7 +150,12 @@ impl Hub {
             let off: Vec<String> = own.iter().map(|p| format!("{{path={},enabled=false}}", serde_json::to_string(&p.to_string_lossy()).unwrap_or_default())).collect();
             cmd.args(["-c", &format!("skills.config=[{}]", off.join(","))]);
         }
-        cmd.arg("app-server").current_dir(&dir).env("PATH", &env.path);
+        cmd.arg("app-server");
+        // Codex keeps its plan tool off unless asked; its plan is the to-do card in the chat. Said
+        // either way: off in Settings > Agents stays off even if Codex's own config turns it on.
+        let plan = if crate::agenttools::on("codex.update_plan") { "true" } else { "false" };
+        cmd.args(["-c", &format!("tools.update_plan.enabled={plan}")]);
+        cmd.current_dir(&dir).env("PATH", &env.path);
         self.accounts.apply(&mut cmd, m.kind, m.account.as_deref());
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         self.update_member(panel, &m.id, |m| m.status = MemberStatus::Starting);
@@ -316,11 +321,14 @@ struct Reader {
     /// its own (they come on this connection, with its thread id): folded into that card, never
     /// this member's words, and its turn ending doesn't end ours.
     subs: HashMap<String, String>,
+    /// Errors already shown this turn: Codex sends a failed turn's error twice, as an `error`
+    /// notification and again on `turn/completed`, and the chat shows it once.
+    turn_errors: Vec<String>,
 }
 
 impl Reader {
     fn new(hub: Arc<Hub>, panel: String, member: String, cwd: String, rpc: Arc<Rpc>) -> Self {
-        Reader { hub, panel, member, cwd, rpc, items: HashMap::new(), bg: HashMap::new(), turn_text: String::new(), turn_text_ids: Vec::new(), turn_usage: TurnUsage::default(), subs: HashMap::new() }
+        Reader { hub, panel, member, cwd, rpc, items: HashMap::new(), bg: HashMap::new(), turn_text: String::new(), turn_text_ids: Vec::new(), turn_usage: TurnUsage::default(), subs: HashMap::new(), turn_errors: Vec::new() }
     }
 
     fn push(&mut self, item_id: &str, body: Body, streaming: bool) -> String {
@@ -653,9 +661,17 @@ impl Reader {
                     }
                 }
             }
+            // Its plan for the turn: the chat's to-do card for it.
+            "turn/plan/updated" => {
+                let todos = params["plan"].as_array().map(|a| a.iter().map(|s| crate::workspace::TodoStep::new(s["step"].as_str().unwrap_or(""), s["status"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
+                hub.set_todo(&panel, &member, todos);
+            }
             "error" => {
                 let text = params["error"]["message"].as_str().or(params["message"].as_str()).unwrap_or("Codex reported an error").to_string();
-                hub.system(&panel, &member, text, true);
+                if !self.turn_errors.contains(&text) {
+                    self.turn_errors.push(text.clone());
+                    hub.system(&panel, &member, text, true);
+                }
             }
             "thread/tokenUsage/updated" => {
                 hub.touch(&panel, &member);
@@ -689,9 +705,12 @@ impl Reader {
                 let usage = std::mem::take(&mut self.turn_usage);
                 hub.finish_turn(&panel, &member, (usage.input + usage.output > 0).then_some(usage));
                 *self.rpc.turn_id.lock().unwrap() = None;
+                let shown = std::mem::take(&mut self.turn_errors);
                 if turn["status"] == "failed" {
                     let text = turn["error"]["message"].as_str().unwrap_or("Codex turn failed").to_string();
-                    hub.system(&panel, &member, text, true);
+                    if !shown.contains(&text) {
+                        hub.system(&panel, &member, text, true);
+                    }
                 }
                 // A command still running goes on in the background; its card waits for the result.
                 let running: Vec<(String, String, String)> = self
@@ -767,6 +786,94 @@ mod issue_regressions {
         assert!(result.unwrap_err().contains("turn rejected"));
         let seen = hub.with_ws(&panel, |ws| ws.members[0].seen);
         assert_eq!(seen, 0, "a rejected turn must leave the human's message to be delivered again");
+    }
+
+    // Stopped just as a turn was handed to it (no turn id from Codex yet): its process goes, and
+    // with it anything that would say the turn ended. It is free again at once: idle, its lock
+    // let go, so what the human sends it next reaches it (it had gone deaf, #7000).
+    #[tokio::test]
+    async fn stopped_before_its_turn_has_an_id_it_still_hears_the_next_message() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"astra","alias":"astra","kind":"codex"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member.clone()));
+        let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let rpc = Arc::new(Rpc::new());
+        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: Some(rpc), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false });
+        // Its turn just handed over: answering, its lock taken, Codex not yet back with the turn's id.
+        hub.update_member(&panel, "astra", |m| m.status = MemberStatus::Thinking);
+        hub.rt(&panel, |r| r.busy.insert("astra".into()));
+        hub.stop_member(&panel, "astra").await;
+        for _ in 0..50 {
+            if !hub.rt(&panel, |r| r.busy.contains("astra")) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].status), MemberStatus::Idle);
+        assert!(!hub.rt(&panel, |r| r.busy.contains("astra")), "its lock is let go");
+        // A message for it now goes out to it, not waiting for a turn that will never end.
+        hub.rt(&panel, |r| r.queue.push(crate::agents::Batch { to: Some(["astra".to_string()].into()), msgs: vec![("m1".into(), 1)], open: false }));
+        let members = hub.speakers(&panel);
+        assert_eq!(hub.rt(&panel, |r| r.release(&members)), vec!["astra".to_string()]);
+    }
+
+    // Stopped while compacting: the process goes, and with it the end of the compact that would
+    // have handed it what it missed meanwhile. The compact ends here: idle, no longer
+    // compacting, and what waited for it goes to it in a round of its own.
+    #[tokio::test]
+    async fn stopped_while_compacting_it_gets_what_it_missed() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"astra","alias":"astra","kind":"codex"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member.clone()));
+        let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let rpc = Arc::new(Rpc::new());
+        *rpc.turn_id.lock().unwrap() = Some("compact-turn".into());
+        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: Some(rpc), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false });
+        hub.update_member(&panel, "astra", |m| m.status = MemberStatus::Compacting);
+        // A round went on without it meanwhile.
+        hub.rt(&panel, |r| { r.compacting.insert("astra".into(), "/tmp".into()); r.missed.insert("astra".into()); });
+        hub.stop_member(&panel, "astra").await;
+        assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].status), MemberStatus::Idle);
+        assert!(!hub.is_compacting(&panel, "astra"), "no longer compacting");
+        assert!(hub.rt(&panel, |r| r.queue.iter().any(|b| b.to.as_ref().is_some_and(|t| t.contains("astra")))), "what it missed is on its way to it");
+    }
+
+    // A turn the provider refuses comes as an `error` notification and again on `turn/completed`
+    // with the same message: the chat shows it once. The next turn's error still shows.
+    #[tokio::test]
+    async fn a_failed_turns_error_shows_once() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let mut reader = Reader::new(hub.clone(), panel.clone(), "audit".into(), "/tmp".into(), Arc::new(Rpc::new()));
+        let flagged = "Invalid prompt: your prompt was flagged";
+        let errors = |hub: &Arc<Hub>| hub.snapshot(&panel)["ws"]["messages"].as_array().unwrap().iter().filter(|m| m["kind"] == "error").count();
+        reader.handle(json!({"method":"error","params":{"error":{"message":flagged},"willRetry":false}})).await;
+        reader.handle(json!({"method":"turn/completed","params":{"turn":{"id":"t1","status":"failed","error":{"message":flagged}}}})).await;
+        assert_eq!(errors(&hub), 1, "the same error twice in one turn shows once");
+        reader.handle(json!({"method":"turn/completed","params":{"turn":{"id":"t2","status":"failed","error":{"message":flagged}}}})).await;
+        assert_eq!(errors(&hub), 2, "a later turn's failure shows again");
+    }
+
+    // Codex's plan for a turn is one to-do card, updated in place; the next turn gets its own.
+    #[tokio::test]
+    async fn a_turns_plan_is_one_todo_card_updated_in_place() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let mut reader = Reader::new(hub.clone(), panel.clone(), "audit".into(), "/tmp".into(), Arc::new(Rpc::new()));
+        let todos = |hub: &Arc<Hub>| hub.snapshot(&panel)["ws"]["messages"].as_array().unwrap().iter().filter(|m| m["kind"] == "todo").cloned().collect::<Vec<_>>();
+        let plan = |a: &str, b: &str| json!({"method":"turn/plan/updated","params":{"turnId":"t1","plan":[{"step":"read","status":a},{"step":"fix","status":b}]}});
+        reader.handle(plan("inProgress", "pending")).await;
+        reader.handle(plan("completed", "inProgress")).await;
+        let cards = todos(&hub);
+        assert_eq!(cards.len(), 1, "one card per turn: {cards:?}");
+        assert_eq!(cards[0]["todos"], json!([{"text":"read","state":"done"},{"text":"fix","state":"doing"}]));
+        reader.handle(json!({"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}})).await;
+        reader.handle(plan("pending", "pending")).await;
+        assert_eq!(todos(&hub).len(), 2, "the next turn's plan is a card of its own");
     }
 
     async fn check_mcp_failure(result: Value, error: Value) {

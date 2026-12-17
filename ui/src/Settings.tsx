@@ -18,9 +18,10 @@ import { Icon, type IconName } from "./icons";
 import { RemotePane } from "./Remote";
 import { SpellsPane } from "./Spells";
 
-export type SettingsPage = "general" | "accounts" | "mcp" | "spells" | "remote" | "keys" | "about";
+export type SettingsPage = "general" | "agents" | "accounts" | "mcp" | "spells" | "remote" | "keys" | "about";
 const PAGES: { id: SettingsPage; label: string; icon: IconName }[] = [
   { id: "general", get label() { return t("settings.general"); }, icon: "settings" },
+  { id: "agents", get label() { return t("settings.agents"); }, icon: "agents" },
   { id: "accounts", get label() { return t("settings.accounts"); }, icon: "user" },
   { id: "mcp", get label() { return t("settings.mcp"); }, icon: "plug" },
   { id: "spells", get label() { return t("settings.spells"); }, icon: "asks" },
@@ -149,6 +150,40 @@ export function ago(ms: number) {
   if (m < 60) return t("time.minAgo", { n: m });
   const h = Math.floor(m / 60);
   return h < 24 ? t("time.hourAgo", { n: h }) : t("time.dayAgo", { n: Math.floor(h / 24) });
+}
+
+/** Agents' own tools, a list per kind, all on unless turned off here (the daemon's agenttools.rs). */
+const AGENT_TOOLS: { kind: string; tools: { id: string; name: string; key: string }[] }[] = [
+  { kind: "Codex", tools: [{ id: "codex.update_plan", name: "update_plan", key: "agentTools.codexPlan" }] },
+  { kind: "Claude · Gemini · ACP", tools: [{ id: "recursion.todo_update", name: "todo_update", key: "agentTools.todo" }] },
+];
+
+function AgentTools() {
+  const { state } = useSnapshot();
+  const off = state?.tools_off ?? [];
+  const flip = (id: string) => send({ t: "set_tools_off", off: off.includes(id) ? off.filter((x) => x !== id) : [...off, id] });
+  return (
+    <div className="set-general">
+      <p className="field-hint">{t("agentTools.hint")}</p>
+      {AGENT_TOOLS.map((g) => (
+        <div key={g.kind} className="field">
+          <span className="field-label">{g.kind}</span>
+          {g.tools.map((x) => {
+            const on = !off.includes(x.id);
+            return (
+              <div key={x.id} className="set-tool-row">
+                <div>
+                  <code>{x.name}</code>
+                  <span className="field-hint">{t(x.key)}</span>
+                </div>
+                <button type="button" role="switch" aria-checked={on} aria-label={x.name} className={`dlg-switch${on ? " on" : ""}`} onClick={() => flip(x.id)} />
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 /** General settings: the language, and light or dark. */
@@ -346,6 +381,7 @@ export function SettingsModal() {
         <div className="set-page">
           <h2>{title}</h2>
           {page === "general" && <General />}
+          {page === "agents" && <AgentTools />}
           {page === "accounts" && <AccountsPane />}
           {page === "mcp" && <Resources />}
           {page === "spells" && <SpellsPane />}

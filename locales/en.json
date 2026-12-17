@@ -2761,5 +2761,22 @@
   "oui.reason": "Why (optional)",
   "oui.kind.Diff": "Changes",
   "oui.kind.Tabs": "Tabs",
-  "oui.kind.Approve": "Approval"
+  "oui.kind.Approve": "Approval",
+  "todo.head": "To-do {done} / {n}",
+  "todo.stopped": "stopped",
+  "todo.busy": "{who} is on: {step} ({n} / {of})",
+  "settings.agents": "Agents",
+  "agentTools.hint": "Tools Recursion turns on for each kind of agent. All are on by default; a change applies the next time an agent starts.",
+  "agentTools.codexPlan": "Codex's plan: its to-do list shows in the chat as it works",
+  "agentTools.todo": "Recursion's to-do tool, for agents without a plan of their own",
+  "spell.desc": "One line saying what it does (shown in the list)",
+  "spell.descHint": "e.g. Answer with a card, not a document",
+  "spell.builtin": "Built-in",
+  "spell.deleteThis": "Delete this spell",
+  "spell.inMenu": "Show /{name} in the menu",
+  "spell.desc.pick": "Give me options as a card, not a document",
+  "spell.desc.show": "Show me how it will look, drawn in the reply",
+  "spell.desc.doc": "Write it as a document",
+  "spell.desc.todo": "Make it a to-do list and work through it",
+  "spell.desc.workflow": "Keep it as a workflow to run later, not now"
 }

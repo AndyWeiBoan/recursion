@@ -91,6 +91,8 @@ export interface State {
   lang?: string | null;
   /** The color theme (themes.ts); absent: Recursion's own, following the system. */
   theme?: string | null;
+  /** Agents' own tools turned off in Settings > Agents; all on by default. */
+  tools_off?: string[];
   /** The model recaps are summed up on; absent: Sonnet. */
   recap_model?: string | null;
   /** Sessions and chats the human closed, newest last; they can be opened again. */
@@ -100,7 +102,7 @@ export interface State {
 }
 
 /** A prompt the human keeps and casts on a message; `name` is also its /command. */
-export type Spell = { id: string; name: string; prompt: string; action?: "debate"; hidden?: boolean };
+export type Spell = { id: string; name: string; prompt: string; desc?: string; action?: "debate"; hidden?: boolean };
 /** A spell as cast on a message: as it was then. */
 export type SpellUse = { name: string; prompt: string };
 
@@ -164,6 +166,7 @@ export type Cmd =
   | { t: "ws_set_mode"; panel: string; member: string; mode: PermMode }
   | { t: "set_lang"; lang: string | null }
   | { t: "set_theme"; theme: string | null }
+  | { t: "set_tools_off"; off: string[] }
   | { t: "session_settings"; session: string; cwd: string; defaults: AgentDefaults; mcp?: string[]; prompt?: string; guides?: string[]; skills?: string[]; rules?: string[] }
   | { t: "library_list"; kind: "skill" | "rule" }
   | { t: "chat_layers"; session: string }
@@ -466,6 +469,9 @@ export type CodeSel = { file: string; from: number; to: number; func?: string; f
  * counted, its last words (its report), kept out of the chat. */
 export type Sub = { tools: number; report?: string; done: boolean };
 
+/** One thing an agent means to do in its turn. */
+export type TodoStep = { text: string; state: "todo" | "doing" | "done" };
+
 export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; spells?: SpellUse[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; usage?: TurnUsage; run?: { plan: string; task: string; ask?: boolean } } & (
   | { kind: "text"; text: string }
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean; sub?: Sub; ended?: number }
@@ -474,6 +480,8 @@ export type Msg = { id: string; ts: number; from: string; seq: number; to?: stri
   /** What a plan running by itself did; `woke`: the member it woke (it was told `brief`). */
   | { kind: "run"; plan: string; task?: string; text: string; woke?: string; brief?: string }
   | { kind: "changes"; changes: string; changed: ChangedFile[] }
+  /** What the agent means to do in its turn, updated in place as it ticks it off. */
+  | { kind: "todo"; todos: TodoStep[] }
   | { kind: "error"; text: string }
   | { kind: "guard"; text: string; resolved: boolean }
   | { kind: "relogin"; account: string; name: string; text: string; resolved: boolean }

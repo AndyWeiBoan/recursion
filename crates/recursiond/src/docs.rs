@@ -60,6 +60,9 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::termtool::tools());
     all.as_array_mut().unwrap().extend(crate::agents::poll_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::todo_tools().as_array().unwrap().clone());
+    if crate::agenttools::on("recursion.todo_update") {
+        all.as_array_mut().unwrap().extend(crate::agents::progress_tools().as_array().unwrap().clone());
+    }
     all.as_array_mut().unwrap().extend(crate::agents::chat_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::recap_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::decide::wiki_tools().as_array().unwrap().clone());
@@ -232,6 +235,14 @@ impl App {
                 Err(e) => text(e, true),
             };
         }
+        // Off in Settings: it leaves the tool list of agents started from then on; one already
+        // working keeps it till it restarts (as the page says), so its list doesn't break midway.
+        if name == "todo_update" {
+            return match self.hub.todo_list_tool(panel, member, args) {
+                Ok(t) => text(t, false),
+                Err(e) => text(e, true),
+            };
+        }
         if name.starts_with("poll_") {
             return match self.hub.poll_tool(panel, member, name, args) {
                 Ok(t) => text(t, false),
@@ -381,7 +392,7 @@ To revise it, call doc_write again with id \"{}\".",
                 let n = named.ok_or("Give the spell's `name`.")?;
                 let mut s = match at {
                     Some(i) => list[i].clone(),
-                    None => Spell { id: crate::model::new_id(), name: n.clone(), prompt: String::new(), action: None, hidden: false },
+                    None => Spell { id: crate::model::new_id(), name: n.clone(), prompt: String::new(), desc: String::new(), action: None, hidden: false },
                 };
                 if let Some(p) = arg("prompt") {
                     if s.action.is_some() {
