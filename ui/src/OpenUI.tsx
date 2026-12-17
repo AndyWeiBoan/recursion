@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { createStreamingParser } from "@openuidev/lang-core";
 import { send, useWorkspace } from "./client";
 import { t } from "./i18n";
+import { Icon } from "./icons";
 
 // The components an agent may use, as the parser's JSON schema: args map to props in this order.
 const str = { type: "string" };
@@ -29,13 +30,21 @@ const SCHEMA = {
     Question: { type: "object", properties: { header: str, text: str, options: list(str), multi: { type: "boolean" } }, required: ["text", "options"] },
     Checks: { type: "object", properties: { title: str, items: list() }, required: ["items"] },
     Check: { type: "object", properties: { name: str, status: str, detail: str }, required: ["name"] },
+    Diff: { type: "object", properties: { title: str, files: list() }, required: ["files"] },
+    File: { type: "object", properties: { path: str, added: { type: "number" }, removed: { type: "number" }, note: str }, required: ["path"] },
+    Tabs: { type: "object", properties: { tabs: list() }, required: ["tabs"] },
+    Tab: { type: "object", properties: { name: str, children: list() }, required: ["name"] },
+    Approve: { type: "object", properties: { title: str, text: str, approve: str, reject: str }, required: ["title"] },
   },
 };
 
 type Node = { type: "element"; typeName: string; props: Record<string, unknown>; partial?: boolean };
 const isNode = (x: unknown): x is Node => !!x && typeof x === "object" && (x as Node).type === "element";
 
-export default function OpenUIBlock({ src, done, panel, msg, alias }: { src: string; done: boolean; panel: string; msg: string; alias?: string }) {
+type Log = NonNullable<ReturnType<typeof useWorkspace>>["messages"];
+
+/** `readonly` (a recap): drawn as it was, nothing to click but the fold; `log`, the messages to read its answer from. */
+export default function OpenUIBlock({ src, done, panel, msg, alias, readonly, log }: { src: string; done: boolean; panel: string; msg: string; alias?: string; readonly?: boolean; log?: Log }) {
   const parsed = useMemo(() => {
     try {
       return createStreamingParser(SCHEMA, "Card").set(src, done);
@@ -44,23 +53,57 @@ export default function OpenUIBlock({ src, done, panel, msg, alias }: { src: str
     }
   }, [src, done]);
   // Picked already: the human's reply to this message (it outlives a reload, a scroll away).
-  const messages = useWorkspace(panel)?.messages;
-  const answered = useMemo(() => {
-    // The latest, should it have been answered more than once.
-    const r = messages?.findLast((x) => x.from === "you" && x.reply_to?.msg === msg);
-    return r && "text" in r ? r.text.replace(/^\s*@\S+\s*/, "").trim() : null;
+  const ws = useWorkspace(panel)?.messages;
+  const messages = log ?? ws;
+  const live = done && !readonly;
+  // The human's replies to this message: steps they claimed (`✋ Claim: name`), and the answer, the
+  // latest other one, should it have been answered more than once.
+  const { answered, claims } = useMemo(() => {
+    const said = (messages ?? []).filter((x) => x.from === "you" && x.reply_to?.msg === msg).map((r) => ("text" in r ? r.text.replace(/^\s*@\S+\s*/, "").trim() : ""));
+    return { answered: said.filter((x) => !CLAIM.test(x)).at(-1) ?? null, claims: said.flatMap((x) => CLAIM.exec(x)?.[1]?.trim() ?? []) };
   }, [messages, msg]);
   const [clicked, setClicked] = useState<string | null>(null);
+  const [claimedNow, setClaimedNow] = useState<string[]>([]);
+  const claimed = [...claims, ...claimedNow];
   const picked = answered ?? clicked;
   // The card's name, quoted in the reply (rather than its OpenUI source).
   const root = parsed?.root as Node | undefined;
   const title = root && (typeof root.props.title === "string" ? root.props.title : typeof root.props.question === "string" ? root.props.question : "");
   const pick = (what: string) => {
-    if (picked) return;
+    if (picked || !live) return;
     setClicked(what);
     send({ t: "ws_send", panel, text: `${alias ? `@${alias} ` : ""}${what}`, reply_to: msg, reply_quote: title || what });
   };
+  const claim = (name: string) => {
+    if (!live || claimed.includes(name)) return;
+    setClaimedNow((x) => [...x, name]);
+    send({ t: "ws_send", panel, text: `${alias ? `@${alias} ` : ""}✋ ${t("oui.claims")}：${name}`, reply_to: msg, reply_quote: name });
+  };
+  // Folded or not: open while it still wants something of the human (a pick, a send) or while it is
+  // the last word; folded to its title and a summary line once they have said something after it. A click on the title decides for good (kept per card).
+  // Keyed by the card's own text, not only its title: two untitled (or same-titled) cards in one
+  // message fold apart.
+  const foldKey = `${msg}:${hashSrc(src)}`;
+  const [own, setOwn] = useState<boolean | null>(() => foldMemo()[foldKey] ?? null);
+  const humanAfter = useMemo(() => {
+    const i = messages?.findIndex((x) => x.id === msg) ?? -1;
+    return i >= 0 && !!messages?.slice(i + 1).some((x) => x.from === "you");
+  }, [messages, msg]);
   if (!parsed?.root) return <pre className="oui-raw">{src}</pre>;
+  const r = parsed.root as Node;
+  const wants = !done || (!picked && hasPick(r));
+  // Only a card that takes room folds (a long table, steps, a form...); a choice or a line stays as it is.
+  // In a recap every one starts folded.
+  const big = weight(r) >= 4;
+  const open = own ?? (readonly ? false : wants || !humanAfter);
+  const toggle = () => {
+    const m = foldMemo();
+    m[foldKey] = !open;
+    try {
+      localStorage.setItem(FOLD_KEY, JSON.stringify(m));
+    } catch {}
+    setOwn(!open);
+  };
   const draw = (x: unknown, key?: number): React.ReactNode => {
     if (Array.isArray(x)) return x.map((y, i) => draw(y, i));
     if (!isNode(x)) return typeof x === "string" ? x : null;
@@ -82,7 +125,7 @@ export default function OpenUIBlock({ src, done, panel, msg, alias }: { src: str
             {typeof p.question === "string" && <div className="oui-q">{p.question}</div>}
             <div className="oui-btns">
               {strs(p.options).map((o) => (
-                <button key={o} type="button" className={picked === o ? "on" : undefined} disabled={!done || (!!picked && picked !== o)} onClick={() => pick(o)}>
+                <button key={o} type="button" className={picked === o ? "on" : undefined} disabled={!live || (!!picked && picked !== o)} onClick={() => pick(o)}>
                   {o}
                 </button>
               ))}
@@ -106,7 +149,7 @@ export default function OpenUIBlock({ src, done, panel, msg, alias }: { src: str
               {strs(p.pros).map((s) => <li key={`+${s}`} className="pro">{s}</li>)}
               {strs(p.cons).map((s) => <li key={`-${s}`} className="con">{s}</li>)}
             </ul>
-            <button type="button" disabled={!done || (!!picked && picked !== name)} onClick={() => pick(name)}>
+            <button type="button" disabled={!live || (!!picked && picked !== name)} onClick={() => pick(name)}>
               {picked === name ? `✓ ${t("oui.picked")}` : t("oui.pick")}
             </button>
           </div>
@@ -140,11 +183,20 @@ export default function OpenUIBlock({ src, done, panel, msg, alias }: { src: str
       }
       case "Step": {
         const st = ["done", "doing", "blocked"].includes(String(p.status)) ? String(p.status) : "todo";
+        const name = String(p.name ?? "");
+        // A step nobody has yet: the human may take it, which goes back as their reply. Its status class
+        // is `st-todo`, not `todo`: a bare `todo` took the chat's to-do row style.
+        const owner = claimed.includes(name) ? t("oui.you") : typeof p.owner === "string" ? p.owner : "";
         return (
-          <div key={key} className={`oui-step ${st}`}>
+          <div key={key} className={`oui-step st-${st}`}>
             <div className="oui-step-row">
-              <span className="oui-step-name">{String(p.name ?? "")}</span>
-              {typeof p.owner === "string" && p.owner && <span className="oui-owner">{p.owner}</span>}
+              <span className="oui-step-name">{name}</span>
+              {owner && <span className="oui-owner">{owner}</span>}
+              {!owner && st === "todo" && live && (
+                <button type="button" className="oui-claim" onClick={() => claim(name)}>
+                  ✋ {t("oui.claim")}
+                </button>
+              )}
             </div>
             {typeof p.note === "string" && p.note && <small>{p.note}</small>}
           </div>
@@ -190,7 +242,7 @@ export default function OpenUIBlock({ src, done, panel, msg, alias }: { src: str
         );
       }
       case "Ask":
-        return <OuiAsk key={key} title={typeof p.title === "string" ? p.title : ""} questions={(Array.isArray(p.questions) ? p.questions : []).filter(isNode)} done={done} answered={picked} onSubmit={pick} />;
+        return <OuiAsk key={key} title={typeof p.title === "string" ? p.title : ""} questions={(Array.isArray(p.questions) ? p.questions : []).filter(isNode)} done={live} answered={picked} onSubmit={pick} />;
       case "Checks": {
         const items = (Array.isArray(p.items) ? p.items : []).filter(isNode);
         const count = (st: string) => items.filter((x) => x.props.status === st).length;
@@ -215,13 +267,165 @@ export default function OpenUIBlock({ src, done, panel, msg, alias }: { src: str
           </div>
         );
       }
+      case "Diff": {
+        const files = kids(x, "files");
+        const { n, add, del } = diffSum(x);
+        return (
+          <div key={key} className="oui-card">
+            <div className="oui-head">
+              {typeof p.title === "string" && <span className="oui-title">{p.title}</span>}
+              <span className="oui-pill">{t("oui.nFiles", { n })} · <span className="oui-add">+{add}</span> <span className="oui-del">−{del}</span></span>
+            </div>
+            <div className="oui-diff">
+              {files.map((f, i) => {
+                const a = num(f.props.added);
+                const d = num(f.props.removed);
+                const path = String(f.props.path ?? "");
+                // Five blocks, as a code review shows them: how much of the change was added, how much taken out.
+                const g = a + d ? Math.round((5 * a) / (a + d)) : 0;
+                const r = a + d ? 5 - g : 0;
+                return (
+                  <div key={i} className="oui-diff-row">
+                    <span className="oui-diff-path" title={path}>{path}</span>
+                    <span className="oui-add">+{a}</span>
+                    <span className="oui-del">−{d}</span>
+                    <span className="oui-diff-blocks">{[...Array(5)].map((_, j) => <i key={j} className={j < g ? "add" : j < g + r ? "del" : ""} />)}</span>
+                    {typeof f.props.note === "string" && f.props.note && <small>{f.props.note}</small>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      }
+      case "Tabs":
+        return <OuiTabs key={key} tabs={kids(x, "tabs")} draw={(y) => draw(y)} />;
+      case "Approve":
+        return <OuiApprove key={key} title={String(p.title ?? "")} text={typeof p.text === "string" ? p.text : ""} yes={(typeof p.approve === "string" && p.approve) || t("oui.approve")} no={(typeof p.reject === "string" && p.reject) || t("oui.reject")} live={live} answered={picked} onSubmit={pick} />;
       case "Form":
-        return <OuiForm key={key} title={typeof p.title === "string" ? p.title : ""} fields={(Array.isArray(p.fields) ? p.fields : []).filter(isNode)} submitLabel={typeof p.submit === "string" ? p.submit : ""} done={done} answered={picked} onSubmit={pick} />;
+        return <OuiForm key={key} title={typeof p.title === "string" ? p.title : ""} fields={(Array.isArray(p.fields) ? p.fields : []).filter(isNode)} submitLabel={typeof p.submit === "string" ? p.submit : ""} done={live} answered={picked} onSubmit={pick} />;
       default:
         return null;
     }
   };
-  return <div className="oui">{draw(parsed.root)}</div>;
+  if (!big) return <div className="oui">{draw(r)}</div>;
+  const head = title || kindName(r);
+  const sum = summary(r, picked);
+  return (
+    <div className={`oui oui-fold${open ? " open" : ""}`}>
+      {/* Long titles and answers are cut with an ellipsis; the whole text is in the tooltip, one answer a line.
+          Open, the summary goes, as the card says it, except the counts of Checks and Steps, whose own count line gives way to it. */}
+      <button type="button" className="oui-fold-head" aria-expanded={open} onClick={toggle} title={sum ? `${head}\n${sum.replace(/ · /g, "\n")}` : head}>
+        <Icon name="expand" size={13} className="oui-chev" />
+        <span className="oui-fold-title">{head}</span>
+        {(!open || COUNTED.includes(r.typeName)) && <span className="oui-fold-sum">{sum}</span>}
+      </button>
+      {/* Folded, the body stays mounted (just hidden), so a half-filled Form or Ask keeps its text. */}
+      <div className="oui-fold-body" hidden={!open}>{draw(r)}</div>
+    </div>
+  );
+}
+
+const FOLD_KEY = "recursion.oui.fold";
+function foldMemo(): Record<string, boolean> {
+  try {
+    return JSON.parse(localStorage.getItem(FOLD_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
+const kids = (x: Node, k: string) => (Array.isArray(x.props[k]) ? (x.props[k] as unknown[]).filter(isNode) : []);
+const PICKS = ["Choices", "Compare", "Ask", "Form", "Approve"];
+/** Whether there is something to pick or send in it (a card, a tab may hold one among its children). */
+function hasPick(x: Node): boolean {
+  return PICKS.includes(x.typeName) || kids(x, "children").some(hasPick) || kids(x, "tabs").some(hasPick);
+}
+/** A step claimed by the human, as their reply says it: `✋ Claim: name`. */
+const CLAIM = /^✋\s*[^:：]*[:：]\s*(.+)$/;
+const num = (v: unknown) => (typeof v === "number" && v > 0 ? v : 0);
+function diffSum(x: Node) {
+  const f = kids(x, "files");
+  return { n: f.length, add: f.reduce((s, y) => s + num(y.props.added), 0), del: f.reduce((s, y) => s + num(y.props.removed), 0) };
+}
+/** About how many lines a card takes: one that takes four or more folds. */
+function weight(x: Node): number {
+  const n = (k: string) => (Array.isArray(x.props[k]) ? (x.props[k] as unknown[]).length : 0);
+  switch (x.typeName) {
+    case "Card":
+      return kids(x, "children").reduce((s, c) => s + weight(c), 0);
+    case "Table":
+    case "Form":
+      return n(x.typeName === "Table" ? "rows" : "fields") + 1;
+    case "Steps":
+      return n("steps");
+    case "Checks":
+      return n("items");
+    case "Bars":
+      return n("labels");
+    case "Diff":
+      return n("files");
+    case "Compare":
+    case "Ask":
+    case "Tabs":
+      return 4;
+    default:
+      return 1;
+  }
+}
+/** A card without a title of its own, named by what it is. */
+function kindName(x: Node) {
+  if (x.typeName === "Progress" && typeof x.props.label === "string") return x.props.label;
+  if (x.typeName === "Callout" && typeof x.props.text === "string") return x.props.text;
+  return t(`oui.kind.${x.typeName}`);
+}
+/** The line a folded card keeps: what was sent, or how far it has got, or how much is in it. */
+const COUNTED = ["Checks", "Steps", "Diff"];
+
+/** A short stable hash of a card's source, to tell the cards of one message apart. */
+function hashSrc(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+
+function summary(x: Node, picked: string | null): string {
+  if (picked && hasPick(x)) return `✓ ${t("oui.sent")}：${picked.split("\n").map((l) => l.trim()).filter(Boolean).join(" · ")}`;
+  switch (x.typeName) {
+    case "Checks": {
+      const it = kids(x, "items");
+      const n = (st: string) => it.filter((c) => c.props.status === st).length;
+      return [n("fail") ? `${n("fail")} ✗` : "", `${n("pass")} ✓ / ${it.length}`, n("running") ? t("oui.nRunning", { n: n("running") }) : ""].filter(Boolean).join(" · ");
+    }
+    case "Steps": {
+      const st = kids(x, "steps");
+      return `${st.filter((s) => s.props.status === "done").length} / ${st.length}`;
+    }
+    case "Progress": {
+      const max = typeof x.props.max === "number" && x.props.max > 0 ? x.props.max : 100;
+      const v = typeof x.props.value === "number" ? x.props.value : 0;
+      return max === 100 ? `${Math.round(v)}%` : `${v} / ${max}`;
+    }
+    case "Table":
+      return t("oui.nRows", { n: Array.isArray(x.props.rows) ? x.props.rows.length : 0 });
+    case "Compare":
+      return t("oui.nOptions", { n: kids(x, "options").length });
+    case "Choices":
+      return t("oui.nOptions", { n: Array.isArray(x.props.options) ? x.props.options.length : 0 });
+    case "Bars":
+      return t("oui.nItems", { n: Array.isArray(x.props.labels) ? x.props.labels.length : 0 });
+    case "Ask":
+      return t("oui.nQuestions", { n: kids(x, "questions").length });
+    case "Form":
+      return t("oui.nFields", { n: kids(x, "fields").length });
+    case "Diff": {
+      const d = diffSum(x);
+      return `${t("oui.nFiles", { n: d.n })} · +${d.add} −${d.del}`;
+    }
+    case "Tabs":
+      return kids(x, "tabs").map((y) => String(y.props.name ?? "")).join(" · ");
+    default:
+      return "";
+  }
 }
 
 /** A few fields and a send button: what was filled in goes back as the human's reply, a line each. */
@@ -237,7 +441,9 @@ function OuiForm({ title, fields, submitLabel, done, answered, onSubmit }: { tit
       onSubmit={(e) => {
         e.preventDefault();
         if (locked) return;
-        onSubmit(fields.map((f) => `${String(f.props.label)}: ${vals[String(f.props.label)] ?? ""}`).join("\n"));
+        // An unticked lone checkbox says no, rather than nothing.
+        const lone = (f: Node) => f.props.kind === "checkbox" && !(Array.isArray(f.props.options) && f.props.options.length);
+        onSubmit(fields.map((f) => `${String(f.props.label)}: ${vals[String(f.props.label)] ?? (lone(f) ? t("oui.no") : "")}`).join("\n"));
       }}
     >
       {title && <div className="oui-title">{title}</div>}
@@ -247,6 +453,30 @@ function OuiForm({ title, fields, submitLabel, done, answered, onSubmit }: { tit
         const opts = Array.isArray(f.props.options) ? f.props.options.filter((o): o is string => typeof o === "string") : [];
         const v = answered ? (sent[label] ?? "") : (vals[label] ?? "");
         const ph = typeof f.props.placeholder === "string" ? f.props.placeholder : "";
+        if (kind === "checkbox" && opts.length) {
+          // Several to tick: they go back as one line, `label: a, b`.
+          const cur = v ? v.split(/,\s*/) : [];
+          return (
+            <div key={i} className="oui-field">
+              <span>{label}</span>
+              <div className="oui-cbs">
+                {opts.map((o) => (
+                  <label key={o} className="oui-cb">
+                    <input type="checkbox" checked={cur.includes(o)} disabled={locked} onChange={(e) => set(label, (e.target.checked ? [...cur, o] : cur.filter((y) => y !== o)).join(", "))} />
+                    {o}
+                  </label>
+                ))}
+              </div>
+            </div>
+          );
+        }
+        if (kind === "checkbox")
+          return (
+            <label key={i} className="oui-cb">
+              <input type="checkbox" checked={v === t("oui.yes")} disabled={locked} onChange={(e) => set(label, e.target.checked ? t("oui.yes") : t("oui.no"))} />
+              {label}
+            </label>
+          );
         return (
           <label key={i} className="oui-field">
             <span>{label}</span>
@@ -258,7 +488,7 @@ function OuiForm({ title, fields, submitLabel, done, answered, onSubmit }: { tit
             ) : kind === "textarea" ? (
               <textarea value={v} disabled={locked} placeholder={ph} rows={3} onChange={(e) => set(label, e.target.value)} />
             ) : (
-              <input type={kind === "number" ? "number" : "text"} value={v} disabled={locked} placeholder={ph} onChange={(e) => set(label, e.target.value)} />
+              <input type={kind === "number" ? "number" : kind === "date" ? "date" : "text"} value={v} disabled={locked} placeholder={ph} onChange={(e) => set(label, e.target.value)} />
             )}
           </label>
         );
@@ -334,4 +564,56 @@ function readBack(answered: string | null): Record<string, string> {
     if (i > 0) out[l.slice(0, i).trim()] = l.slice(i + 1).trim();
   }
   return out;
+}
+
+/** Pages of a card, a tab each; every page stays drawn (only hidden), so a form on one keeps its text. */
+function OuiTabs({ tabs, draw }: { tabs: Node[]; draw: (x: unknown) => React.ReactNode }) {
+  const [at, setAt] = useState(0);
+  return (
+    <div className="oui-tabs">
+      <div className="oui-tab-strip" role="tablist">
+        {tabs.map((x, i) => (
+          <button key={i} type="button" role="tab" aria-selected={i === at} className={i === at ? "on" : undefined} onClick={() => setAt(i)}>
+            {String(x.props.name ?? "")}
+          </button>
+        ))}
+      </div>
+      {tabs.map((x, i) => (
+        <div key={i} className="oui-tab-body" role="tabpanel" hidden={i !== at}>
+          {draw(x.props.children)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Go ahead or not: approve in a click; turning it down may say why. Back as `✓ Approve` or `✗ Reject：why`. */
+function OuiApprove({ title, text, yes, no, live, answered, onSubmit }: { title: string; text: string; yes: string; no: string; live: boolean; answered: string | null; onSubmit: (text: string) => void }) {
+  const [why, setWhy] = useState<string | null>(null);
+  const was = answered?.startsWith("✓") ? "yes" : answered?.startsWith("✗") ? "no" : null;
+  const locked = !!answered || !live;
+  const reject = () => onSubmit(`✗ ${no}${why?.trim() ? `：${why.trim()}` : ""}`);
+  return (
+    <div className="oui-card oui-approve">
+      {title && <div className="oui-title">{title}</div>}
+      {text && <p className="oui-text">{text}</p>}
+      {why !== null && !answered ? (
+        <div className="oui-approve-why">
+          <input className="oui-other" autoFocus value={why} placeholder={t("oui.reason")} onChange={(e) => setWhy(e.target.value)} onKeyDown={(e) => (e.key === "Enter" ? reject() : e.key === "Escape" ? setWhy(null) : undefined)} />
+          <button type="button" onClick={reject}>✗ {no}</button>
+          <button type="button" onClick={() => setWhy(null)}>{t("common.cancel")}</button>
+        </div>
+      ) : (
+        <div className="oui-btns">
+          <button type="button" className={was === "yes" ? "on" : undefined} disabled={locked && was !== "yes"} onClick={() => !locked && onSubmit(`✓ ${yes}`)}>
+            ✓ {yes}
+          </button>
+          <button type="button" className={was === "no" ? "on" : undefined} disabled={locked && was !== "no"} onClick={() => !locked && setWhy("")}>
+            ✗ {no}
+          </button>
+        </div>
+      )}
+      {was === "no" && answered && answered.includes("：") && <small className="oui-dim">{answered.slice(answered.indexOf("：") + 1)}</small>}
+    </div>
+  );
 }

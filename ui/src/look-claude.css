@@ -1038,12 +1038,12 @@ button.welcome-to { color: inherit; font: inherit; }
 .oui-steps::before { content: ""; position: absolute; left: 6px; top: 7px; bottom: 7px; width: 1px; background: var(--line-mid); }
 .oui-step { position: relative; }
 .oui-step::before { content: ""; position: absolute; left: -20px; top: 5px; width: 11px; height: 11px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--dim); background: var(--bg); }
-.oui-step.done::before { background: var(--fg); border-color: var(--fg); }
-.oui-step.doing::before { border-color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 16%, transparent); }
-.oui-step.blocked::before { border-color: var(--warn); }
+.oui-step.st-done::before { background: var(--fg); border-color: var(--fg); }
+.oui-step.st-doing::before { border-color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 16%, transparent); }
+.oui-step.st-blocked::before { border-color: var(--warn); }
 .oui-step-row { display: flex; gap: 8px; align-items: baseline; }
 .oui-step-name { flex: 1; }
-.oui-step.todo .oui-step-name { color: var(--dim); }
+.oui-step.st-todo .oui-step-name { color: var(--dim); }
 .oui-owner { font-size: 12px; color: var(--dim); }
 .oui-step small { display: block; color: var(--dim); font-size: 12px; margin-top: 1px; }
 .oui-progress-l { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; }
@@ -1079,3 +1079,51 @@ button.welcome-to { color: inherit; font: inherit; }
 .oui-q-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .oui-other { padding: 6px 10px; border: 1px solid var(--line-mid); border-radius: 8px; background: none; color: var(--fg); font: inherit; font-size: 13px; outline: none; }
 .oui-other:focus { border-color: color-mix(in srgb, var(--fg) 40%, transparent); }
+
+/* A card folds to one line: its title and a summary (sent, n ✓ / total, n rows), the chevron at the
+   left. One frame for every kind; the card's own frame, title and count give way to it. */
+.oui-fold { display: block; gap: 0; border: 1px solid var(--line-mid); border-radius: 12px; overflow: hidden; }
+.oui .oui-fold-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 14px; border: 0; border-radius: 0; text-align: left; font-size: 13.5px; }
+.oui .oui-fold-head:hover { background: color-mix(in srgb, var(--fg) 4%, transparent); }
+.oui-chev { flex: none; color: var(--dim); transition: transform .15s; }
+.oui-fold.open .oui-chev { transform: rotate(90deg); }
+.oui-fold-title { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.oui-fold.open .oui-fold-title { flex: 1; min-width: 0; max-width: none; }
+.oui-fold-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: 12.5px; text-align: right; }
+.oui-fold-body { padding: 2px 14px 12px; display: grid; gap: 8px; }
+.oui-fold-body > .oui-card { border: 0; border-radius: 0; padding: 0; }
+.oui-fold-body > .oui-card > .oui-title, .oui-fold-body > .oui-card > .oui-head, .oui-fold-body > .oui-bars > .oui-title, .oui-fold-body > .oui-choices > .oui-q { display: none; }
+.oui-fold-body > .oui-table { width: 100%; }
+.oui-fold-body[hidden] { display: none; }
+
+/* A folding row keeps its name on one line; a long value (a chat's name) gives way with an ellipsis,
+   the whole of it on hover. */
+.sw-card .sw-go .sw-k { flex: 1 0 auto; white-space: nowrap; }
+.sw-card .sw-go .sw-v { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* Claiming a step, a code change in numbers, pages, approving. */
+.oui .oui-claim { padding: 0 8px; line-height: 18px; font-size: 12px; color: var(--dim); }
+.oui-step:not(:hover) .oui-claim { opacity: 0; }
+.oui-step:focus-within .oui-claim { opacity: 1; }
+.oui-add { color: var(--ok); }
+.oui-del { color: var(--err); }
+.oui-diff { display: grid; gap: 2px; }
+.oui-diff-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 4px 10px; align-items: center; font-size: 13px; padding: 3px 0; }
+.oui-diff-row small { grid-column: 1 / -1; color: var(--dim); }
+.oui-diff-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; }
+.oui-diff-row > .oui-add, .oui-diff-row > .oui-del { font-variant-numeric: tabular-nums; font-size: 12.5px; text-align: right; }
+.oui-diff-blocks { display: flex; gap: 2px; }
+.oui-diff-blocks i { width: 8px; height: 8px; border-radius: 2px; background: var(--line-mid); }
+.oui-diff-blocks i.add { background: var(--ok); }
+.oui-diff-blocks i.del { background: var(--err); }
+.oui-tabs { display: grid; gap: 8px; }
+.oui-tab-strip { display: flex; gap: 2px; border-bottom: 1px solid var(--line-mid); overflow-x: auto; }
+.oui .oui-tab-strip button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 10px; color: var(--dim); }
+.oui .oui-tab-strip button.on { color: var(--fg); border-bottom-color: var(--fg); }
+.oui-tab-body { display: grid; gap: 8px; }
+.oui-tab-body[hidden] { display: none; }
+.oui-cbs { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.oui-cb { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; cursor: pointer; }
+.oui-cb input { accent-color: var(--fg); }
+.oui-approve-why { display: flex; gap: 6px; }
+.oui-approve-why .oui-other { flex: 1; min-width: 0; }

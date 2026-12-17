@@ -123,7 +123,7 @@ function Fold({ id, icon, k, value, dim, children }: { id: string; icon: IconNam
       <button type="button" className={`sw-row sw-go${on ? " sw-open sw-folded" : ""}`} aria-expanded={on} onClick={() => f.toggle(id)}>
         {typeof icon === "string" ? <Icon name={icon as IconName} size={17} /> : icon}
         <span className={`sw-k${dim ? " dim" : ""}`}>{k}</span>
-        {value !== undefined && <span className="sw-v">{value}</span>}
+        {value !== undefined && <span className="sw-v" title={typeof value === "string" ? value : undefined}>{value}</span>}
         <Icon name="expand" size={14} className="sw-chev" />
       </button>
       {on && <div className="sw-fold sw-folded">{children}</div>}
@@ -374,7 +374,8 @@ function AddAgentBody({ chat }: { chat: string }) {
       <Drop icon="skill" k={t("agent.model")} value={f.kind === "acp" ? f.servedModel : f.model} onChange={f.setModel} options={modelOptions} />
       <Drop icon={f.mode} k={t("perm.title")} value={f.mode} onChange={(v) => f.setMode(v as PermMode)} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} notes warn={f.mode === "auto" ? hint : undefined} />
       <div className="sw-row sw-foot">
-        <span className="sw-k dim">{f.chats.length > 1 ? f.chats.find((c) => c.panel === f.target)?.label : ""}</span>
+        {/* The chat is named in its own row above; repeated here a long name ran into the buttons. */}
+        <span className="sw-k" />
         <button type="button" className="sw-quiet" onClick={() => setPage(chat, "agents")}>
           {t("common.cancel")}
         </button>

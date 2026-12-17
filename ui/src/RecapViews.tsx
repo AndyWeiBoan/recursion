@@ -1,7 +1,7 @@
 // Recaps (#55) on screen: the dialog where a recap is made (the agent's draft, which the human
 // can change before the messages are put away), the read-only view of a recap (its chapters on the
 // left, the messages of the one picked on the right), and the list in the 產出 drawer.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
@@ -12,6 +12,9 @@ import { openThreads } from "./threadsUI";
 import { renderMarkdown, toolName } from "./WorkspaceView";
 import { WikiCard } from "./WikiViews";
 import { useDecisions } from "./decisions";
+import { splitOpenUI } from "./openuiSplit";
+
+const OpenUIBlock = lazy(() => import("./OpenUI"));
 
 const day = (ts: number) => new Date(ts).toLocaleDateString([], { month: "numeric", day: "numeric" });
 const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -294,14 +297,25 @@ function withCites(desc: string, show: (seq: number) => void) {
 export const uncited = (desc: string) => desc.replace(/\s*\[\d+\]/g, "");
 
 /** One message of a recap, read-only: who, when, and its words (a tool call or a card in a line); `more`, tool calls after it. */
-function RecapMsg({ m, more, byId, lit }: { m: Msg; more: Msg[]; byId: Map<string, Member>; lit: number[] }) {
+function RecapMsg({ m, more, byId, lit, panel, log }: { m: Msg; more: Msg[]; byId: Map<string, Member>; lit: number[]; panel: string; log: Msg[] }) {
   const head = (
     <div className="rv-head">
       <b>#{m.seq}</b> {who(m.from, byId)} <span className="dim">{clock(m.ts)}</span>
     </div>
   );
   let body: React.ReactNode = null;
-  if (m.kind === "text") body = <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, {}, m.from === "you") }} />;
+  if (m.kind === "text" && m.text.includes("```openui"))
+    // Its cards as they were, folded, read-only: what the human answered is read from the recap's messages.
+    body = splitOpenUI(m.text).map((x, i) =>
+      x.ui !== undefined ? (
+        <Suspense key={i} fallback={<pre className="oui-raw">{x.ui}</pre>}>
+          <OpenUIBlock src={x.ui} done panel={panel} msg={m.id} readonly log={log} />
+        </Suspense>
+      ) : (
+        <div key={i} className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(x.md ?? "", {}, false) }} />
+      ),
+    );
+  else if (m.kind === "text") body = <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, {}, m.from === "you") }} />;
   else if (m.kind === "tool")
     body = [m, ...more].map((t) => (
       <div key={t.id} id={t === m ? undefined : `rv-${t.seq}`} className="rv-tool dim">
@@ -446,7 +460,7 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
                 )}
               </div>
               <div className="rv-list" ref={right}>
-                {!msgs ? <p className="dim">{tr("common.loading")}</p> : shown.length ? grouped(shown).map(({ m, more }) => <RecapMsg key={m.id} m={m} more={more} byId={byId} lit={lit} />) : <p className="dim">{tr("recap.none")}</p>}
+                {!msgs ? <p className="dim">{tr("common.loading")}</p> : shown.length ? grouped(shown).map(({ m, more }) => <RecapMsg key={m.id} m={m} more={more} byId={byId} lit={lit} panel={panel} log={msgs} />) : <p className="dim">{tr("recap.none")}</p>}
               </div>
             </section>
           </div>

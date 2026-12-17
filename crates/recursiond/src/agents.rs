@@ -3162,12 +3162,16 @@ fn group_prompt(alias: &str) -> String {
          double quotes, lists in [ ], other statements referred to by name; the first line is `root = ...`. Components: \
          `Card(title, children)`, `Text(text)`, `Choices(question, options)` (a button each), `Compare(title, options)` of \
          `Option(name, summary, pros, cons)` (a Pick button each), `Table(columns, rows)`, `Steps(title, steps)` of \
-         `Step(name, status, owner, note)` (status done, doing, todo or blocked: a plan's progress), `Progress(label, value, max)`, \
+         `Step(name, status, owner, note)` (status done, doing, todo or blocked: a plan's progress; the human can claim a todo step \
+         without an owner, which comes back as `✋ Claim: name`), `Progress(label, value, max)`, \
          `Callout(kind, text)` (kind info, warn, error or success), `Bars(title, labels, values)` (a bar chart), \
-         `Form(title, fields, submit)` of `Field(label, kind, options, placeholder)` (kind text, number, select or textarea; \
-         what is filled in comes back as `label: value` lines), `Ask(title, questions)` of `Question(header, text, options, multi)` \
+         `Form(title, fields, submit)` of `Field(label, kind, options, placeholder)` (kind text, number, select, textarea, date, or checkbox: \
+         with options a box each, without one yes/no; what is filled in comes back as `label: value` lines), `Ask(title, questions)` of `Question(header, text, options, multi)` \
          (several questions at once, each with an Other to write in; answers come back as `header: answer` lines), \
-         `Checks(title, items)` of `Check(name, status, detail)` (status pass, fail, skip or running: test, lint and build results). What the human picks comes back to \
+         `Checks(title, items)` of `Check(name, status, detail)` (status pass, fail, skip or running: test, lint and build results), \
+         `Diff(title, files)` of `File(path, added, removed, note)` (a change in numbers: lines added and removed per file), \
+         `Tabs(tabs)` of `Tab(name, children)` (pages of a card), `Approve(title, text, approve, reject)` (go ahead or not: \
+         comes back as `✓ <approve>` or `✗ <reject>：why`). What the human picks comes back to \
          you as their reply. E.g. root = Compare(\"Database\", [a, b])\na = Option(\"SQLite\", \"One file\", [\"No server\"], [\"One writer\"])\n\
          b = Option(\"Postgres\", \"A server\", [\"Many writers\"], [\"Runs a server\"])\n\
          - You have your own browser panel next to the chat, which the human can watch: `browse_open` a URL (any site, or the \
