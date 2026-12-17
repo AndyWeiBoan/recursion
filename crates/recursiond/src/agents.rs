@@ -1664,7 +1664,7 @@ impl Hub {
         m.to = if all { vec![] } else { targeted.clone() };
         m.files = files;
         m.refs = refs;
-        m.asks = asks.into_iter().filter(|a| ["doc", "todo", "workflow", "nvim", "vscode", "redo"].contains(&a.as_str())).collect();
+        m.asks = asks.into_iter().filter(|a| ASKS.contains(&a.as_str())).collect();
         // Only a Skill one of its agents has.
         m.skill = skill.filter(|s| members.iter().any(|x| self.member_skills(panel, &x.id).contains(s)));
         m.via = via;
@@ -3203,6 +3203,10 @@ fn spawn_trigger(hub: Arc<Hub>, panel: String, member: String, cwd: String) {
     tokio::spawn(async move { hub.trigger(&panel, &member, &cwd).await });
 }
 
+/// What the composer's menu can ask of the agents: anything else sent is dropped. The one list,
+/// kept with the words for each (a missing one silently lost Let me pick and Show me, 1.2.13–1.2.16).
+const ASKS: &[&str] = &["doc", "todo", "workflow", "nvim", "vscode", "pick", "show", "redo"];
+
 /// What a pick from the composer's menu asks of the agents, said plainly after the message.
 fn ask_brief(a: &str) -> &'static str {
     match a {
@@ -3586,7 +3590,23 @@ mod subagent_fold {
 
 #[cfg(test)]
 mod ask_brief_tests {
-    use super::ask_brief;
+    use super::{ask_brief, ASKS};
+
+    /// Every ask the UI can send is kept and has its words: the UI's `Ask` type, read from its source.
+    #[test]
+    fn every_ask_the_ui_sends_is_kept_and_said() {
+        let types = include_str!("../../../ui/src/types.ts");
+        let line = types.lines().find(|l| l.starts_with("export type Ask =")).expect("the UI's Ask type");
+        let ui: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        assert!(ui.len() >= 8, "read the UI's asks: {ui:?}");
+        for a in &ui {
+            assert!(ASKS.contains(a), "the UI sends \"{a}\" but the daemon drops it");
+            assert!(!ask_brief(a).is_empty(), "\"{a}\" is kept but tells the agents nothing");
+        }
+        for a in ASKS {
+            assert!(ui.contains(a), "\"{a}\" is kept but the UI can't send it");
+        }
+    }
 
     #[test]
     fn as_a_workflow_designs_a_draft_and_does_none_of_it() {
