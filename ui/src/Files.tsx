@@ -71,7 +71,7 @@ export function FilePicker({ panel, onPick, onClose }: { panel: string; onPick: 
         onChange={(e) => setQ(e.target.value)}
         onBlur={() => !choosing.current && onClose()}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
+          if ((e.nativeEvent.isComposing || e.keyCode === 229)) return;
           if (e.key === "ArrowDown") return e.preventDefault(), setSel((s) => Math.min(s + 1, shown.length - 1));
           if (e.key === "ArrowUp") return e.preventDefault(), setSel((s) => Math.max(s - 1, 0));
           if (e.key === "Enter" && shown[sel]) return e.preventDefault(), onPick(shown[sel]);

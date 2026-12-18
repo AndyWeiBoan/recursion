@@ -472,8 +472,8 @@ Rules:
             let start = fork.as_deref().map_or(Start::Fresh, Start::Resume);
             let turn = async {
                 match w.m.kind {
-                    AgentKind::Claude => super::threads::claude_turn(&w.env, &self.accounts, &w.m, start, &w.dir, &ask, Some(&streamed)).await,
-                    AgentKind::Codex => super::threads::codex_turn(&w.env, &self.accounts, &w.m, start, &w.dir, &ask).await,
+                    AgentKind::Claude => super::threads::claude_turn(&w.env, &self.accounts, &w.m, start, &w.dir, &ask, Some(super::threads::Watch::Chars(&streamed))).await,
+                    AgentKind::Codex => super::threads::codex_turn(&w.env, &self.accounts, &w.m, start, &w.dir, &ask, None).await,
                     AgentKind::Acp => Err(tr!("recap.err.noWriter")),
                 }
             };

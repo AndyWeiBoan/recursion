@@ -96,7 +96,7 @@ export function PollForm({ panel, onDone }: { panel: string; onDone: () => void 
               onChange={(e) => setOptions(options.map((x, k) => (k === i ? e.target.value : x)))}
               onKeyDown={(e) => {
                 // Enter on the last option adds another instead of sending.
-                if (e.key === "Enter" && i === options.length - 1 && o.trim() && options.length < MAX && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter" && i === options.length - 1 && o.trim() && options.length < MAX && !(e.nativeEvent.isComposing || e.keyCode === 229)) {
                   e.preventDefault();
                   setOptions([...options, ""]);
                   setFocusAt(options.length);

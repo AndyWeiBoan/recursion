@@ -2,7 +2,7 @@
 // given up, and scrolled up nothing pulls the view away. Usage: node --test scripts/follow-test.mjs
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { Follow, SLIDE_MS, INPUT_MS, atBottom } from "../ui/src/follow.ts";
+import { Follow, SLIDE_MS, atBottom } from "../ui/src/follow.ts";
 
 // A log 1000px tall in a 400px view: the end is at 600.
 const geo = (scrollTop, scrollHeight = 1000, clientHeight = 400) => ({ scrollTop, scrollHeight, clientHeight });
@@ -87,7 +87,7 @@ test("the human's wheel during a slide takes over: their scroll counts at once",
   const { f, calls } = follower({ g: geo(600) });
   f.layout(geo(600));
   f.toLatest();
-  f.input();
+  f.input(true);
   assert.equal(f.scrolled(geo(300)), true, "a scroll by the human: settle");
   mock.timers.tick(SLIDE_MS);
   assert.equal(calls.settle, 0, "the timer has nothing left to give up");
@@ -113,39 +113,90 @@ test("scrolled up, content growing or the box resizing doesn't move the view", (
 // back, a height gone and back in one change): measured in WebKit, about 1 send in 12 showed "Jump
 // to latest" mid-reply and stopped following. Only the human's own input leaves the bottom.
 test("following the end, a scroll the human didn't make doesn't leave the bottom: the end is taken back", () => {
-  let t = 0;
-  const f = new Follow(() => {}, SLIDE_MS, () => t);
+  const f = new Follow(() => {});
   f.layout(geo(600));
-  t = 5000;
   assert.equal(f.scrolled(geo(243)), false, "not theirs");
   assert.equal(f.stick, true, "still following");
   assert.deepEqual(f.layout(geo(243)), { top: 600, smooth: false }, "the end is put back");
 });
 
-test("the human's wheel, a key or touch leaves the bottom; long after it, a scroll is no longer theirs", () => {
-  let t = 0;
-  const f = new Follow(() => {}, SLIDE_MS, () => t);
+test("the wheel going up stops following at once: a reply growing before the scroll event doesn't pull it back", () => {
+  const f = new Follow(() => {});
   f.layout(geo(600));
-  f.input();
-  t = 200;
-  assert.equal(f.scrolled(geo(300)), true, "theirs: take where it is");
-  f.stick = false;
-  // Back at the bottom by their own hand, then much later the browser moves it.
-  f.stick = true;
+  f.input(true);
+  assert.equal(f.stick, false);
+  assert.equal(f.layout(geo(590, 1100)), null, "the reply grew: the view stays");
+  assert.equal(f.scrolled(geo(500, 1100)), true, "theirs: take where it is");
+});
+
+test("the wheel going down at the bottom keeps following", () => {
+  const f = new Follow(() => {});
   f.layout(geo(600));
-  t = 200 + INPUT_MS + 1;
-  assert.equal(f.scrolled(geo(300)), false);
+  f.input(false);
+  assert.equal(f.stick, true);
+  assert.deepEqual(f.layout(geo(600, 1100)), { top: 700, smooth: false });
 });
 
 test("a press held in the log (dragging the scrollbar) is the human however long it lasts", () => {
-  let t = 0;
-  const f = new Follow(() => {}, SLIDE_MS, () => t);
+  const f = new Follow(() => {});
   f.layout(geo(600));
   f.hold(true);
-  t = 10 * INPUT_MS;
   assert.equal(f.scrolled(geo(100)), true);
   f.hold(false);
   f.stick = true;
-  t = 20 * INPUT_MS;
-  assert.equal(f.scrolled(geo(100)), false, "let go long ago");
+  assert.equal(f.scrolled(geo(100)), false, "let go: a scroll now isn't theirs");
+});
+
+test("where the log puts the view itself is not the human scrolling", () => {
+  const f = new Follow(() => {});
+  f.stick = false;
+  f.mark(320);
+  assert.equal(f.scrolled(geo(320)), false, "its own");
+  assert.equal(f.scrolled(geo(300)), true, "the next one is the human's");
+});
+
+test("going to a message from the bottom stops following, and its scroll counts where it lands", () => {
+  const f = new Follow(() => {});
+  f.layout(geo(600));
+  f.goTo();
+  assert.equal(f.stick, false);
+  assert.equal(f.scrolled(geo(250)), true);
+  assert.equal(f.layout(geo(250, 1200)), null, "a reply growing doesn't pull it back");
+});
+
+test("going to a message: its first scroll events, still near the bottom, don't take following back", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const view = { g: geo(600) };
+  const { f, calls } = follower(view);
+  f.layout(view.g);
+  f.goTo();
+  assert.equal(f.scrolled(geo(590)), false, "on the way");
+  assert.equal(f.stick, false);
+  assert.equal(f.scrolled(geo(200)), true, "landed: taken");
+  mock.timers.tick(SLIDE_MS);
+  assert.equal(calls.settle, 0, "nothing left to settle");
+  mock.timers.reset();
+});
+
+test("going to a message already in view at the bottom: after a while it follows again", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const view = { g: geo(600) };
+  const { f, calls } = follower(view);
+  f.layout(view.g);
+  f.goTo();
+  mock.timers.tick(SLIDE_MS);
+  assert.equal(calls.settle, 1);
+  assert.equal(f.stick, true);
+  mock.timers.reset();
+});
+
+test("a small wheel up at the end leaves it (Chrome slides a notch over several scroll events)", () => {
+  const f = new Follow(() => {});
+  f.layout(geo(600));
+  f.input(true);
+  assert.equal(f.reached(geo(590)), false, "10px up, still near the end: left");
+  assert.equal(f.scrolled(geo(560)), true, "the rest of the notch is the human's");
+  assert.equal(f.layout(geo(560, 1100)), null, "a reply growing doesn't pull it");
+  assert.equal(f.reached(geo(540, 1100)), false);
+  assert.equal(f.reached(geo(690, 1100)), true, "back down to the end: following again");
 });

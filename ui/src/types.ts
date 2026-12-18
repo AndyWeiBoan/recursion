@@ -641,11 +641,26 @@ export interface Poll {
 
 export type ThreadStatus = "replying" | "waiting" | "brought";
 
+/** A tool an agent used in a thread reply (a main-chat tool message, in short). */
+export interface ThreadTool {
+  id: string;
+  name: string;
+  summary: string;
+  detail: string;
+  /** null while it runs. */
+  result?: string | null;
+  is_error: boolean;
+  ts: number;
+  ended?: number;
+}
+
 export interface ThreadMsg {
   /** "you", a member id, or "system". */
   from: string;
   text: string;
   ts: number;
+  /** The tools the agent used for this reply. */
+  tools?: ThreadTool[];
 }
 
 /** A side discussion about one main-chat message, in a fork of its author's conversation. */
@@ -663,6 +678,8 @@ export interface Thread {
   updated: number;
   /** Taken off the 產出 list (the chat still shows it). */
   removed?: boolean;
+  /** The reply being written: its words so far and its tools, as they come. */
+  live?: { text: string; tools: ThreadTool[] } | null;
 }
 
 /** Who is answering, and the human's messages waiting for busy agents (`on`: the agents each waits for). */

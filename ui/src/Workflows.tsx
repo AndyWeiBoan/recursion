@@ -330,7 +330,7 @@ function DebateDialog({ a, close }: { a: Debating; close: () => void }) {
         <h3>{tr("debate.runTitle", { name: w?.name ?? tr("wf.kind.debate") })}</h3>
         <label>
           <span>{tr("debate.topic")}</span>
-          <textarea className="in" rows={2} autoFocus value={topic} placeholder={tr("debate.topicPh")} onChange={(e) => setTopic(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && (e.preventDefault(), go())} />
+          <textarea className="in" rows={2} autoFocus value={topic} placeholder={tr("debate.topicPh")} onChange={(e) => setTopic(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && !(e.nativeEvent.isComposing || e.keyCode === 229) && (e.preventDefault(), go())} />
         </label>
         <div className="wf-debaters">
           <span>{tr("debate.debaters")}</span>

@@ -4,6 +4,7 @@
 # only (built into the page: it never falls back to another daemon). Ctrl+C stops both.
 #
 #   pnpm dev:isolated
+#   pnpm dev:isolated --from issue     # first a copy of that chat (name or id), its logins too
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,8 +14,11 @@ case "$RECURSION_HOME" in
 esac
 PORT="${DEV_PORT:-1421}"
 mkdir -p "$RECURSION_HOME/projects/demo"
+from=""
+[ "${1:-}" = "--from" ] && from="${2:?--from needs a chat name or id}"
 
 cargo build -q -p recursiond
+[ -n "$from" ] && python3 -I scripts/dev-from-chat.py "$from"
 rm -f "$RECURSION_HOME/daemon.json"
 target/debug/recursiond >"$RECURSION_HOME/daemon.log" 2>&1 &
 daemon=$!

@@ -45,8 +45,10 @@ export function KnowledgePane({ panel, ws, query, byId }: { panel: string; ws: W
   const auto = pick(seen.auto);
   const manual = pick(seen.manual);
   const n = (k: Chip) => [...seen.auto, ...seen.manual].filter((r) => k === "all" || r.kind === k).length;
+  // A recap of this chat (recap numbers are the project's: another chat of it has its own ones).
+  const here = (r: KRow) => !!r.recap && own(r) && (ws?.recaps ?? []).some((x) => x.id === r.recap!.recap.id);
   const open = (r: KRow) => {
-    if (r.recap && own(r)) return openRecap(panel, r.recap.recap.id);
+    if (here(r)) return openRecap(panel, r.recap!.recap.id);
     if (r.recap)
       return openForeignRecap(
         `${panel}#k`,
@@ -58,7 +60,7 @@ export function KnowledgePane({ panel, ws, query, byId }: { panel: string; ws: W
   };
   const refOf = (r: KRow) => seen.refs.find((x) => x.id === r.key);
   // Into the box (dragged, or its ↳ button): this chat's own recaps as recaps (chat_read reads them), the rest as Knowledge.
-  const payload = (r: KRow): Payload => ({ ref: r.recap && own(r) ? { kind: "recap", id: String(r.recap.recap.id), title: r.name } : { kind: "knowledge", id: r.key, title: r.name } });
+  const payload = (r: KRow): Payload => ({ ref: r.recap && here(r) ? { kind: "recap", id: String(r.recap.recap.id), title: r.name } : { kind: "knowledge", id: r.key, title: r.name } });
   const groupPayload = (id: string): Payload => ({ ref: { kind: "knowledge", id, title: id.slice(2) } });
   const row = (r: KRow, manualRow: boolean, depth = 0) => {
     const ref = refOf(r);

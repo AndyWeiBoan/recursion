@@ -1,14 +1,14 @@
 // Following the end of a chat log: at the bottom it keeps the newest message in view; scrolled up
-// it stays put. Sending from history and "jump to latest" slide down. While
-// it slides, its own scroll events aren't the human leaving the bottom. Kept apart from the
-// component, with no DOM, so it can be tested (scripts/follow-test.mjs).
+// it stays put. Sending from history and "jump to latest" slide down. Who moved the view is told,
+// not guessed from timing: the human's wheel, key or touch going up stops following at once, a
+// jump to a message (`goTo`) does too, and where the log puts the view itself is marked (`mark`),
+// so its scroll event isn't taken for the human. Kept apart from the component, with no DOM, so it
+// can be tested (scripts/follow-test.mjs).
 
 /** Closer than this to the bottom counts as at it. */
 export const NEAR = 40;
 /** A slide not at the bottom by then has been cut short (the trackpad took over, say). */
 export const SLIDE_MS = 1200;
-/** A scroll this long after the human's last wheel, touch, key or press in the log isn't theirs. */
-export const INPUT_MS = 1000;
 
 export type Geo = { scrollTop: number; scrollHeight: number; clientHeight: number };
 export const atBottom = (g: Geo) => g.scrollHeight - g.scrollTop - g.clientHeight < NEAR;
@@ -23,21 +23,20 @@ export class Follow {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private settle: () => void;
   private wait: number;
-  /** When the human last touched the log (wheel, touch, key), and whether a press is held in it
-   *  (dragging the scrollbar, or a selection past the edge). */
-  private touched = -Infinity;
+  /** A press or touch held in the log (dragging the scrollbar, a selection past the edge, a finger). */
   private holding = false;
-  private now: () => number;
+  /** Where the log last put the view itself: the scroll event that lands there is its own. */
+  private marked: number | null = null;
 
   /** `settle` takes where the view really is, as a scroll by the human would: called when a slide is given up. */
-  constructor(settle: () => void, wait = SLIDE_MS, now: () => number = () => Date.now()) {
+  constructor(settle: () => void, wait = SLIDE_MS) {
     this.settle = settle;
     this.wait = wait;
-    this.now = now;
   }
 
   /** Sending from the bottom keeps the new message at the bottom in the same frame. */
   sent() {
+    this.up = false;
     this.slide = !this.stick;
     this.stick = true;
     this.followed = null;
@@ -61,23 +60,64 @@ export class Follow {
 
   /** "Jump to latest". */
   toLatest() {
+    this.up = false;
     this.stick = true;
+    this.aiming = false;
     this.jump();
   }
 
-  /** The human's own wheel, touch or key: whatever slide was going on is theirs now. */
-  input() {
+  /** Going to a message (from Materials, a thread, a hint): no longer following. Its first scroll
+   *  events, still near the bottom, are on the way (not the human back at the end); where it lands
+   *  is taken, or, with no scroll at all, after a while where it is. */
+  goTo() {
+    this.stick = false;
+    this.marked = null;
     this.jumping = false;
-    this.touched = this.now();
+    this.aiming = true;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      if (!this.aiming) return;
+      this.aiming = false;
+      this.settle();
+    }, this.wait);
+  }
+  private aiming = false;
+  /** Gone up by the human's hand: near the end is no longer at it, until they come down to it.
+   *  (Chrome's wheel slides a notch over several scroll events: the first ones, still near the end,
+   *  took following back, and the rest were then taken for the browser's own and put back at the
+   *  end. A small wheel up snapped back.) */
+  private up = false;
+  private lastTop = 0;
+
+  /** Whether the view is at the end, to follow it again: near it, unless the human went up and
+   *  hasn't come back down. */
+  reached(g: Geo): boolean {
+    if (this.up && g.scrollTop > this.lastTop + 0.5 && atBottom(g)) this.up = false;
+    this.lastTop = g.scrollTop;
+    return !this.up && atBottom(g);
   }
 
-  /** A press held in the log, or let go. */
+  /** The log puts the view at `top` itself (keeping what is read in place, going to a message). */
+  mark(top: number) {
+    this.marked = top;
+  }
+
+  /** The human's own wheel, key or touch; `up`: towards older messages, which stops following at
+   *  once (waiting for the scroll event let a reply growing in between pull the view back down). */
+  input(up = false) {
+    this.end();
+    this.aiming = false;
+    this.marked = null;
+    if (up) (this.stick = false), (this.up = true), (this.lastTop = Infinity);
+  }
+
+  /** A press or touch held in the log, or let go. */
   hold(on: boolean) {
     this.holding = on;
     if (on) this.input();
   }
 
-  /** A scroll event. True: the human moved it, take where it is (settle). False: it was ours (a
+  /** A scroll event. False when the log put it there itself (`mark`). True: the human moved it, take where it is (settle). False: it was ours (a
    *  slide), or the browser's own while following the end: a node above put back, a height that
    *  went and came back in one change, which left the view short of the end it hadn't moved from.
    *  Taken for the human leaving the bottom, that showed "Jump to latest" mid-reply and stopped
@@ -87,7 +127,16 @@ export class Follow {
       if (atBottom(g)) this.end();
       return false;
     }
-    if (this.stick && !atBottom(g) && !this.holding && this.now() - this.touched > INPUT_MS) {
+    if (this.aiming) {
+      if (atBottom(g)) return false;
+      this.aiming = false;
+      clearTimeout(this.timer);
+    }
+    if (this.marked !== null && Math.abs(g.scrollTop - this.marked) < 1) {
+      this.marked = null;
+      return false;
+    }
+    if (this.stick && !atBottom(g) && !this.holding) {
       this.followed = null;
       return false;
     }
@@ -113,3 +162,6 @@ export class Follow {
     clearTimeout(this.timer);
   }
 }
+
+/** Each chat's follower, by panel: its composer says when it sends (`sent`), before the message comes back. */
+export const following = new Map<string, Follow>();

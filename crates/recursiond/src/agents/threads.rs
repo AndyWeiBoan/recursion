@@ -7,7 +7,7 @@
 
 use crate::i18n::tr;
 use super::{msg, AgentEnv, Hub};
-use crate::workspace::{now_ms, AgentKind, Body, Member, Thread, ThreadMsg, ThreadRef, ThreadStatus};
+use crate::workspace::{display_tool_name, now_ms, summarize_tool, tool_result_text, AgentKind, Body, Member, Thread, ThreadLive, ThreadMsg, ThreadRef, ThreadStatus, ThreadTool};
 use serde_json::{json, Value};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -74,6 +74,7 @@ impl Hub {
                 status: ThreadStatus::Waiting,
                 updated: now_ms(),
                 removed: false,
+                live: None,
             };
             ws.threads.push(t.clone());
             t
@@ -94,7 +95,7 @@ impl Hub {
             return Err(tr!("thread.err.busy"));
         }
         self.update_thread(panel, thread, |t| {
-            t.messages.push(ThreadMsg { from: "you".into(), text: text.clone(), ts: now_ms() });
+            t.messages.push(ThreadMsg { from: "you".into(), text: text.clone(), ts: now_ms(), ..Default::default() });
             t.status = ThreadStatus::Replying;
             // Talking in it again puts it back on the list.
             t.removed = false;
@@ -102,7 +103,7 @@ impl Hub {
         // Everything the agent has not answered yet: a turn that died (daemon restart, error)
         // must not swallow what the human said before it.
         let mut all = t.messages.clone();
-        all.push(ThreadMsg { from: "you".into(), text: text.clone(), ts: 0 });
+        all.push(ThreadMsg { from: "you".into(), text: text.clone(), ts: 0, ..Default::default() });
         let text = unanswered(&all, &t.agent);
         // No fork yet means the agent has never seen this thread: introduce it. After a rewind the
         // fork is new too, so it also gets what was said in the thread before the rewound message.
@@ -167,6 +168,41 @@ impl Hub {
         let t = self.with_ws(panel, |ws| ws.threads.iter().find(|t| t.id == thread).cloned());
         let Some(t) = t else { return };
         let member = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == t.agent).cloned());
+        // The reply as it is written, shown in the thread: tools at once, words a few times a second.
+        let live = std::sync::Mutex::new((ThreadLive::default(), std::time::Instant::now()));
+        let on = |e: TurnEvent| {
+            let mut l = live.lock().unwrap();
+            let now_too = match e {
+                TurnEvent::Text(d) => {
+                    l.0.text.push_str(&d);
+                    false
+                }
+                TurnEvent::Break => {
+                    if !l.0.text.is_empty() && !l.0.text.ends_with("\n\n") {
+                        l.0.text.push_str("\n\n");
+                    }
+                    false
+                }
+                TurnEvent::ToolStart(tool) => {
+                    l.0.tools.push(tool);
+                    true
+                }
+                TurnEvent::ToolEnd { id, result, is_error } => {
+                    if let Some(x) = l.0.tools.iter_mut().find(|x| x.id == id) {
+                        x.result = Some(result);
+                        x.is_error = is_error;
+                        x.ended = Some(now_ms());
+                    }
+                    true
+                }
+            };
+            if now_too || l.1.elapsed() >= Duration::from_millis(150) {
+                l.1 = std::time::Instant::now();
+                let shown = l.0.clone();
+                drop(l);
+                self.update_thread(panel, thread, |t| t.live = Some(shown));
+            }
+        };
         let result = match member {
             None => Err(tr!("thread.err.agentLeft")),
             Some(m) => {
@@ -174,14 +210,15 @@ impl Hub {
                 let dir = if std::path::Path::new(&cwd).is_dir() { cwd.clone() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
                 let run = async {
                     match m.kind {
-                        AgentKind::Claude => claude_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt, None).await,
-                        AgentKind::Codex => codex_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt).await,
+                        AgentKind::Claude => claude_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt, Some(Watch::Events(&on))).await,
+                        AgentKind::Codex => codex_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt, Some(&on)).await,
                         AgentKind::Acp => Err("Threads are not supported for ACP agents yet".to_string()),
                     }
                 };
                 tokio::time::timeout(TURN_TIMEOUT, run).await.unwrap_or_else(|_| Err(tr!("err.timeout"))).map(|r| (r, m))
             }
         };
+        let tools = std::mem::take(&mut live.lock().unwrap().0.tools);
         match result {
             Ok(((text, fork), m)) => {
                 if bring {
@@ -191,19 +228,21 @@ impl Hub {
                     self.push_msg(panel, out);
                 }
                 self.update_thread(panel, thread, |t| {
+                    t.live = None;
                     t.fork = Some(fork);
                     if bring {
-                        t.messages.push(ThreadMsg { from: "system".into(), text: format!("↩ {}", tr!("thread.broughtBack")), ts: now_ms() });
+                        t.messages.push(ThreadMsg { from: "system".into(), text: format!("↩ {}", tr!("thread.broughtBack")), ts: now_ms(), ..Default::default() });
                         t.status = ThreadStatus::Brought;
                     } else {
-                        t.messages.push(ThreadMsg { from: m.id.clone(), text, ts: now_ms() });
+                        t.messages.push(ThreadMsg { from: m.id.clone(), text, ts: now_ms(), tools });
                         t.status = ThreadStatus::Waiting;
                     }
                 });
             }
             Err(e) => {
                 self.update_thread(panel, thread, |t| {
-                    t.messages.push(ThreadMsg { from: "system".into(), text: tr!("err.failed", error = e), ts: now_ms() });
+                    t.live = None;
+                    t.messages.push(ThreadMsg { from: "system".into(), text: tr!("err.failed", error = e), ts: now_ms(), ..Default::default() });
                     t.status = ThreadStatus::Waiting;
                 });
             }
@@ -245,8 +284,30 @@ impl<'a> Start<'a> {
     }
 }
 
-/// `progress`, if given, is told how much of the answer has come in so far (in characters), as it streams.
-pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, start: Start<'_>, dir: &str, prompt: &str, progress: Option<&(dyn Fn(usize) + Send + Sync)>) -> Result<(String, String), String> {
+/// What a side turn does as it goes: words written, a tool started or done.
+pub(super) enum TurnEvent {
+    Text(String),
+    /// A new message of the reply begins (its words after a tool): a paragraph break.
+    Break,
+    ToolStart(ThreadTool),
+    ToolEnd { id: String, result: String, is_error: bool },
+}
+
+/// How a side turn is watched as it streams: how much of the answer has come in (in characters),
+/// or all it does.
+#[derive(Clone, Copy)]
+pub(super) enum Watch<'a> {
+    Chars(&'a (dyn Fn(usize) + Send + Sync)),
+    Events(&'a (dyn Fn(TurnEvent) + Send + Sync)),
+}
+
+fn tool_of(id: &str, name: &str, input: &Value, dir: &str) -> ThreadTool {
+    let (summary, detail) = summarize_tool(name, input, dir);
+    ThreadTool { id: id.into(), name: display_tool_name(name), summary, detail, ts: now_ms(), ..Default::default() }
+}
+
+/// `progress`, if given, watches the answer as it streams (`Watch`).
+pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, start: Start<'_>, dir: &str, prompt: &str, progress: Option<Watch<'_>>) -> Result<(String, String), String> {
     let bin = env.claude.clone().ok_or_else(|| tr!("err.noCli", cli = "claude"))?;
     let mut cmd = Command::new(bin);
     cmd.env(crate::guides::CLAUDE_DISABLE.0, crate::guides::CLAUDE_DISABLE.1);
@@ -290,12 +351,31 @@ pub(super) async fn claude_turn(env: &AgentEnv, accounts: &crate::accounts::Acco
         let (mut got, mut result) = (0usize, None);
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(e) = serde_json::from_str::<Value>(&line) else { continue };
-            match e["type"].as_str() {
-                Some("stream_event") if e["event"]["delta"]["type"] == "text_delta" => {
+            // A subagent's own steps are its card's business, not this reply's.
+            let own = e["parent_tool_use_id"].is_null();
+            match (e["type"].as_str(), progress) {
+                (Some("stream_event"), Watch::Chars(f)) if e["event"]["delta"]["type"] == "text_delta" => {
                     got += e["event"]["delta"]["text"].as_str().map_or(0, |t| t.chars().count());
-                    progress(got);
+                    f(got);
                 }
-                Some("result") => result = Some(e),
+                (Some("stream_event"), Watch::Events(f)) if own => match e["event"]["type"].as_str() {
+                    Some("content_block_delta") if e["event"]["delta"]["type"] == "text_delta" => f(TurnEvent::Text(e["event"]["delta"]["text"].as_str().unwrap_or("").to_string())),
+                    Some("message_start") => f(TurnEvent::Break),
+                    _ => {}
+                },
+                (Some("assistant"), Watch::Events(f)) if own => {
+                    for b in e["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
+                        f(TurnEvent::ToolStart(tool_of(b["id"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or("tool"), &b["input"], dir)));
+                    }
+                }
+                (Some("user"), Watch::Events(f)) if own => {
+                    for b in e["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
+                        let c = &b["content"];
+                        let text = if c.is_array() { tool_result_text(c) } else { c.as_str().unwrap_or("").to_string() };
+                        f(TurnEvent::ToolEnd { id: b["tool_use_id"].as_str().unwrap_or("").to_string(), result: text.chars().take(4000).collect(), is_error: b["is_error"].as_bool().unwrap_or(false) });
+                    }
+                }
+                (Some("result"), _) => result = Some(e),
                 _ => {}
             }
         }
@@ -342,7 +422,7 @@ fn no_result(stderr: &[u8]) -> String {
 }
 
 /// One Codex reply in the fork, through a short-lived app-server. Returns (text, thread id).
-pub(super) async fn codex_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, start: Start<'_>, dir: &str, prompt: &str) -> Result<(String, String), String> {
+pub(super) async fn codex_turn(env: &AgentEnv, accounts: &crate::accounts::Accounts, m: &Member, start: Start<'_>, dir: &str, prompt: &str, watch: Option<&(dyn Fn(TurnEvent) + Send + Sync)>) -> Result<(String, String), String> {
     let bin = env.codex.clone().ok_or_else(|| tr!("err.noCli", cli = "codex"))?;
     let mut cmd = Command::new(bin);
     cmd.args(["-c", crate::guides::CODEX_NO_DOCS, "app-server"]).current_dir(dir).env("PATH", &env.path);
@@ -408,6 +488,9 @@ pub(super) async fn codex_turn(env: &AgentEnv, accounts: &crate::accounts::Accou
             stdin.write_all(format!("{reply}\n").as_bytes()).await.map_err(|e| e.to_string())?;
             continue;
         }
+        if let Some(f) = watch {
+            codex_event(f, method, &v["params"], dir);
+        }
         match method {
             "item/completed" if v["params"]["item"]["type"] == "agentMessage" => {
                 let t = v["params"]["item"]["text"].as_str().unwrap_or("");
@@ -437,12 +520,63 @@ pub(super) async fn codex_turn(env: &AgentEnv, accounts: &crate::accounts::Accou
     Ok((text, tid))
 }
 
+/// What a Codex side turn did, as the main chat shows it (codex.rs), told to `f`.
+fn codex_event(f: &(dyn Fn(TurnEvent) + Send + Sync), method: &str, p: &Value, dir: &str) {
+    let item = &p["item"];
+    let id = item["id"].as_str().unwrap_or("");
+    let tool = |name: &str, summary: String, detail: String| ThreadTool { id: id.into(), name: name.into(), summary, detail, ts: now_ms(), ..Default::default() };
+    match (method, item["type"].as_str().unwrap_or("")) {
+        ("item/agentMessage/delta", _) => f(TurnEvent::Text(p["delta"].as_str().unwrap_or("").to_string())),
+        ("item/started", "agentMessage") => f(TurnEvent::Break),
+        ("item/started", "commandExecution") => f(TurnEvent::ToolStart(tool("Shell", super::codex::display_command(item), item["command"].as_str().unwrap_or("").to_string()))),
+        ("item/started", "fileChange") => {
+            let (s, d) = super::codex::file_changes(item, dir);
+            f(TurnEvent::ToolStart(tool("Edit", s, d)))
+        }
+        ("item/started", "mcpToolCall") => {
+            let name = format!("{}.{}", item["server"].as_str().unwrap_or("mcp"), item["tool"].as_str().unwrap_or("tool"));
+            f(TurnEvent::ToolStart(tool_of(id, &name, &item["arguments"], dir)))
+        }
+        ("item/started", "webSearch") => f(TurnEvent::ToolStart(tool("WebSearch", item["query"].as_str().unwrap_or("").to_string(), String::new()))),
+        ("item/completed", "commandExecution") => {
+            let failed = item["exitCode"].as_i64().is_some_and(|c| c != 0) || matches!(item["status"].as_str(), Some("failed" | "declined"));
+            f(TurnEvent::ToolEnd { id: id.into(), result: item["aggregatedOutput"].as_str().unwrap_or("").chars().take(4000).collect(), is_error: failed })
+        }
+        ("item/completed", "fileChange" | "mcpToolCall" | "webSearch") => {
+            let r = &item["result"];
+            let text = if r["content"].is_array() { tool_result_text(&r["content"]) } else if r.is_null() { item["error"]["message"].as_str().or(item["status"].as_str()).unwrap_or("").to_string() } else { r.to_string() };
+            let failed = matches!(item["status"].as_str(), Some("failed" | "declined")) || !item["error"].is_null() || r["isError"].as_bool().unwrap_or(false);
+            f(TurnEvent::ToolEnd { id: id.into(), result: text.chars().take(4000).collect(), is_error: failed })
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_codex_side_turn_tells_its_tools_and_words_as_they_come() {
+        let seen = std::sync::Mutex::new(Vec::<String>::new());
+        let f = |e: TurnEvent| {
+            seen.lock().unwrap().push(match e {
+                TurnEvent::Text(t) => format!("text {t}"),
+                TurnEvent::Break => "break".into(),
+                TurnEvent::ToolStart(t) => format!("start {} {} {}", t.id, t.name, t.summary),
+                TurnEvent::ToolEnd { id, result, is_error } => format!("end {id} {result:?} {is_error}"),
+            })
+        };
+        codex_event(&f, "item/started", &json!({"item":{"type":"commandExecution","id":"c1","command":"/bin/zsh -lc 'rg lock'"}}), "/p");
+        codex_event(&f, "item/completed", &json!({"item":{"type":"commandExecution","id":"c1","exitCode":0,"aggregatedOutput":"a.rs\n"}}), "/p");
+        codex_event(&f, "item/started", &json!({"item":{"type":"agentMessage","id":"a1","text":""}}), "/p");
+        codex_event(&f, "item/agentMessage/delta", &json!({"itemId":"a1","delta":"Found"}), "/p");
+        codex_event(&f, "item/completed", &json!({"item":{"type":"commandExecution","id":"c2","exitCode":2,"aggregatedOutput":""}}), "/p");
+        assert_eq!(*seen.lock().unwrap(), vec!["start c1 Shell rg lock", "end c1 \"a.rs\\n\" false", "break", "text Found", "end c2 \"\" true"]);
+    }
+
     fn m(from: &str, text: &str) -> ThreadMsg {
-        ThreadMsg { from: from.into(), text: text.into(), ts: 0 }
+        ThreadMsg { from: from.into(), text: text.into(), ts: 0, ..Default::default() }
     }
 
     #[test]

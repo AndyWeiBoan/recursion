@@ -13,3 +13,16 @@ export function revealInChat(msg: string) {
   for (const f of revealers) if (f(msg)) return true;
   return false;
 }
+
+// Going to a message on screen (showInChat): the chat holding it stops following its end first.
+const goers = new Set<(el: Element) => void>();
+
+/** A chat on screen: told before the view goes to `el` (one of its messages, or not). */
+export function onGoTo(f: (el: Element) => void) {
+  goers.add(f);
+  return () => void goers.delete(f);
+}
+
+export function goingTo(el: Element) {
+  for (const f of goers) f(el);
+}

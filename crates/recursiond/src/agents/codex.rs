@@ -94,7 +94,7 @@ impl Rpc {
 }
 
 /// `/bin/zsh -lc 'node -e …'` → `node -e …`
-fn display_command(item: &Value) -> String {
+pub(super) fn display_command(item: &Value) -> String {
     if let Some(c) = item["commandActions"].as_array().and_then(|a| a.first()).and_then(|a| a["command"].as_str()) {
         return c.to_string();
     }
@@ -118,7 +118,7 @@ fn codex_before(change: &Value, now: Option<String>) -> Option<String> {
     }
 }
 
-fn file_changes(item: &Value, cwd: &str) -> (String, String) {
+pub(super) fn file_changes(item: &Value, cwd: &str) -> (String, String) {
     let prefix = format!("{}/", cwd.trim_end_matches('/'));
     let changes = item["changes"].as_array().cloned().unwrap_or_default();
     let paths: Vec<String> = changes

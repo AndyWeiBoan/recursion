@@ -1509,14 +1509,44 @@ pub struct Thread {
     /// Taken off the 產出 list by the human (the chat still shows it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    /// The reply being written: its words so far and the tools it used, as they come.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<ThreadLive>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThreadLive {
+    pub text: String,
+    pub tools: Vec<ThreadTool>,
+}
+
+/// A tool an agent used in a thread reply (the main chat's tool message, in short).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThreadTool {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    #[serde(default)]
+    pub detail: String,
+    /// None while it runs.
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub is_error: bool,
+    pub ts: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ThreadMsg {
     /// "you", a member id, or "system" for errors.
     pub from: String,
     pub text: String,
     pub ts: u64,
+    /// The tools the agent used for this reply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ThreadTool>,
 }
 
 pub fn now_ms() -> u64 {
@@ -1613,6 +1643,7 @@ impl Workspace {
                 }
                 // A thread reply in flight died with the daemon.
                 w.threads.iter_mut().filter(|t| t.status == ThreadStatus::Replying).for_each(|t| t.status = ThreadStatus::Waiting);
+                w.threads.iter_mut().for_each(|t| t.live = None);
                 // Threads saved before `whole` existed: a quote equal to its message meant the whole message.
                 for t in w.threads.iter_mut().filter(|t| !t.whole) {
                     let text = w.messages.iter().find(|m| m.id == t.msg).and_then(|m| if let Body::Text { text } = &m.body { Some(text) } else { None });

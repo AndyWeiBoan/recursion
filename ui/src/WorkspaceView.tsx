@@ -31,7 +31,7 @@ import { KnowledgeChangeView } from "./KnowledgeChange";
 import { openThreadsFor, openWholeThread, previewInDrawer, showInChat, ThreadDrawer } from "./ThreadDrawer";
 import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openRun, openThreads, useThreadsUI } from "./threadsUI";
-import { onReveal } from "./reveal";
+import { onGoTo, onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, requestChatSettings, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
 import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
@@ -43,13 +43,15 @@ import { addToChat, RefChip, takeRefs } from "./refs";
 import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type Bilingual, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating, type SpellUse } from "./types";
 import { TurnActions } from "./TurnActions";
 import { markSeen } from "./seen";
-import { atBottom, Follow } from "./follow";
+import { Follow, following } from "./follow";
 import { piecesOf, useShownTranslation } from "./bilingual";
 import { splitOpenUI } from "./openuiSplit";
 const OpenUIBlock = lazy(() => import("./OpenUI"));
-/** Under the line being written, the least room kept (px); and above the human's message sent, at the top. */
-const ROOM_MIN = 72;
-const ROOM_TOP = 64;
+
+/** What of a message changes what is drawn as it comes in (the chat sent again whole comes as new
+ *  objects with the same words: not a change). */
+const drawnAs = (m: Msg) =>
+  `${m.streaming}|${"text" in m ? m.text.length : ""}|${m.kind === "tool" ? `${m.result?.length ?? -1}|${m.sub?.tools ?? ""}` : ""}|${"state" in m ? m.state : ""}`;
 
 // Code blocks get colours: the fence's language when it names one, otherwise a confident guess.
 // Its own instance: the shared `marked` would stack the extension on every hot reload.
@@ -1814,48 +1816,38 @@ const Transcript = memo(function Transcript({
   // A slide given up (cut short) takes where the view really is, as a scroll would (`settle`, below).
   const settle = useRef<(el: HTMLElement) => void>(() => {});
   const [follow] = useState(() => new Follow(() => box.current && settle.current(box.current)));
-  useEffect(() => () => follow.dispose(), [follow]);
-  // A press in the log let go anywhere (the scrollbar dragged out of it, say).
+  useEffect(() => {
+    following.set(panel, follow);
+    return () => (following.get(panel) === follow && following.delete(panel), follow.dispose());
+  }, [follow, panel]);
+  // A press or touch in the log let go anywhere (the scrollbar dragged out of it, say).
   useEffect(() => {
     const up = () => follow.hold(false);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
-    return () => (window.removeEventListener("pointerup", up), window.removeEventListener("pointercancel", up));
+    const ev = ["pointerup", "pointercancel", "touchend", "touchcancel"];
+    for (const e of ev) window.addEventListener(e, up);
+    return () => ev.forEach((e) => window.removeEventListener(e, up));
   }, [follow]);
   // @names in messages, in the colour of each agent's name.
   const aliases = useMemo(() => Object.fromEntries([...byId.values()].map((m) => [m.alias.toLowerCase(), colorFor(m.id)])), [byId]);
   const last = messages[messages.length - 1];
 
-  // Sending brings you back to the latest message, even after reading history.
+  // Sending brings you back to the latest message, even after reading history. The composer says
+  // so as it sends (`following`); this catches what is sent from elsewhere (a form, a choice).
   const sent = useRef(messages.length);
   if (messages.length !== sent.current) {
     if (messages.length > sent.current && last?.from === "you") follow.sent();
     sent.current = messages.length;
   }
-  // Room under the last message: ROOM_MIN, the log kept at the bottom, a new message coming in
-  // under the others (the human's sent one too: it no longer goes to the top of the view with the
-  // space under it left for the reply). `roomFor` could still make room under one message, as
-  // before; nothing sets it now. Only while following: scrolled up, it is left as it is.
+  // Room under the last message (.log-room, a fixed height), a new message coming in under the others.
   const room = useRef<HTMLDivElement>(null);
-  // Which message the room is made under, if any (set once turns are known, below).
-  const roomFor = useRef<string | undefined>(undefined);
   // Agents' turns begun after the log opened fade in as they come (not the ones there already).
   const [openedAt] = useState(() => Date.now());
-  const fitRoom = () => {
-    const el = box.current, r = room.current;
-    if (!el || !r || !follow.stick) return;
-    const id = roomFor.current;
-    const row = id ? el.querySelector(`[data-msg="${CSS.escape(id)}"]`)?.closest(".row") : null;
-    let want = ROOM_MIN;
-    if (row) {
-      const at = row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
-      const below = el.scrollHeight - r.offsetHeight - at;
-      want = Math.max(ROOM_MIN, el.clientHeight - below - ROOM_TOP);
-    }
-    if (Math.abs(r.offsetHeight - want) >= 1) r.style.height = `${want}px`;
+  // Where the log puts the view itself, marked so its scroll event isn't taken for the human's.
+  const scrollTo = (el: HTMLElement, top: number) => {
+    el.scrollTop = top;
+    follow.mark(el.scrollTop);
   };
   const followBottom = () => {
-    fitRoom();
     const el = box.current;
     const to = el && follow.layout(el);
     if (el && to) {
@@ -1864,61 +1856,168 @@ const Transcript = memo(function Transcript({
     }
   };
   // Scrolled up, what the human reads stays where it is on screen while things above it change
-  // size: a message growing or shrinking, a card folding, an action row coming and going, an image
-  // loading. Browsers' own scroll anchoring doesn't do it here (WebKit has none, and Chrome's
-  // doesn't hold in this flex column), so the log does it: it remembers the first row in view and
-  // how far down the view it was, and puts it back there after every change.
-  const pin = useRef<{ row: Element; y: number } | null>(null);
+  // size: a message growing or shrinking, a card folding, an image loading. Browsers' own scroll
+  // anchoring doesn't do it here (WebKit has none, and Chrome's doesn't hold in this flex column),
+  // so the log does it: it remembers what is on the reading line and how far down the view it was,
+  // and puts it back there after every change.
+  // (`top`: the scroll then, for when that row is gone, drawn anew.)
+  // (`text`: its words, to find it again when the message is drawn anew around it: React keeps the
+  // elements by place, so words put in above leave another paragraph in the one held.)
+  const pin = useRef<{ row: Element; y: number; top: number; text: string } | null>(null);
+  // The message whose row is on the reading line (a third down the view: about where the eyes
+  // are), as an index in `messages`; -1 when none. Turns that start above it are held (below).
+  const readAt = useRef(-1);
   const takePin = () => {
     const el = box.current;
     if (!el) return;
     const top = el.getBoundingClientRect().top;
-    // The first row that starts in view: one cut by the top edge may be the one changing (a reply
-    // above growing), and holding its top would let what is under it move. A row taller than the
-    // view, none starting in it: the one across the top.
+    readAt.current = -1;
     pin.current = null;
-    let across: Element | null = null;
     // The log's rows as laid out: a turn's wrapper has no box of its own (display: contents), its rows do.
     const rows: Element[] = [];
     const walk = (p: Element) => {
       for (const c of p.children) (c.classList.contains("turn") ? walk(c) : rows.push(c));
     };
     walk(el);
-    for (const row of rows) {
-      const r = row.getBoundingClientRect();
-      if (r.height === 0 || r.bottom <= top || row === room.current) continue;
-      if (r.top >= top) {
-        pin.current = { row, y: r.top - top };
-        return;
-      }
-      across ??= row;
+    // The reading line's row (the lower one when it falls between two), and in it the paragraph,
+    // list or block on the line: held where it is. Not the first row starting in view: the answer
+    // being read growing at its end moved that one down, and holding it threw the view up (by what
+    // the answer grew), measured. Found by halving (rows go down the log in order): measuring every
+    // row on every render and scroll was most of a long chat's time.
+    const line = top + el.clientHeight / 3;
+    let lo = 0, hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid].getBoundingClientRect().bottom <= line) lo = mid + 1;
+      else hi = mid;
     }
-    if (across) pin.current = { row: across, y: across.getBoundingClientRect().top - top };
+    for (const row of rows.slice(lo)) {
+      const r = row.getBoundingClientRect();
+      if (r.height === 0 || r.bottom <= line || row === room.current) continue;
+      const id = (row as HTMLElement).dataset?.msg ?? row.querySelector("[data-msg]")?.getAttribute("data-msg");
+      if (id) readAt.current = indexOfRef.current.get(headOfRef.current.get(id) ?? id) ?? -1;
+      const block = [...row.querySelectorAll(".md > *")].find((b) => b.getBoundingClientRect().bottom > line);
+      const at = block ?? row;
+      pin.current = { row: at, y: at.getBoundingClientRect().top - top, top: el.scrollTop, text: at.textContent?.slice(0, 120) ?? "" };
+      return;
+    }
+  };
+  // A message to bring into view once drawn (after "↑ updates" lets held turns go).
+  const goto = useRef<string | null>(null);
+  const gotoNow = () => {
+    const el = box.current, id = goto.current;
+    if (!el || !id) return false;
+    goto.current = null;
+    // A tool call folded into its turn's line has no element of its own: its turn, then.
+    const row = el.querySelector(`[data-msg="${CSS.escape(id)}"]`) ?? el.querySelector(`[data-msg="${CSS.escape(headOfRef.current.get(id) ?? id)}"]`);
+    if (!row) return false;
+    follow.goTo();
+    scrollTo(el, el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - 16);
+    return true;
   };
   const keepPin = () => {
     const el = box.current, p = pin.current;
     // At the bottom the end is followed instead; sliding down or drawing earlier messages, those
     // place the view themselves.
-    if (!el || !p || follow.stick || follow.jumping || anchor.current || !p.row.isConnected) return;
+    if (!el || !p || follow.stick || follow.jumping || anchor.current) return;
+    if (!p.row.isConnected || (p.text && p.row.textContent?.slice(0, 120) !== p.text)) {
+      const again = p.text && [...el.querySelectorAll(".md > *")].find((b) => b.textContent?.slice(0, 120) === p.text);
+      if (again) p.row = again;
+      else if (!p.row.isConnected) return void (Math.abs(el.scrollTop - p.top) >= 1 && scrollTo(el, p.top));
+    }
     const d = p.row.getBoundingClientRect().top - el.getBoundingClientRect().top - p.y;
-    if (Math.abs(d) >= 1) el.scrollTop += d;
+    if (Math.abs(d) >= 1) scrollTo(el, el.scrollTop + d);
   };
   // Watch the viewport as well: the composer can change its height without rendering Transcript.
-  // (Not every row too, to keep the pin through an image loading: in WebKit its callbacks raced the
-  // following of the end and threw the view up, measured.)
+  // And what changes height with no render: an image, a chart, a font loading. (Not a
+  // ResizeObserver on every row: in WebKit its callbacks raced the following of the end and threw
+  // the view up, measured. A load is told once, after its layout.)
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     const observer = new ResizeObserver(followBottom);
     observer.observe(el);
-    return () => observer.disconnect();
+    const loaded = () => requestAnimationFrame(() => (keepPin(), followBottom(), takePin()));
+    el.addEventListener("load", loaded, true);
+    document.fonts?.addEventListener("loadingdone", loaded);
+    return () => (observer.disconnect(), el.removeEventListener("load", loaded, true), document.fonts?.removeEventListener("loadingdone", loaded));
   }, [follow]);
   useLayoutEffect(() => {
-    keepPin();
+    if (!gotoNow()) keepPin();
     followBottom();
     if (follow.stick && away !== null) setAway(null);
     takePin();
+    released.current.clear();
+    look(true);
   });
+  // What the human has seen and what not, by where messages are on screen: new messages under the
+  // view (counted on "↓"), and at the bottom, what an agent wrote above it (its turn begun before
+  // others' messages: "↑", problem G). Only what came after the log opened.
+  const seen = useRef(new Set<string>());
+  const wasMsg = useRef<Map<string, string> | null>(null);
+  const [above, setAbove] = useState<Map<string, string[]>>(() => new Map());
+  const [unseen, setUnseen] = useState(0);
+  const look = (changed: boolean) => {
+    const el = box.current;
+    if (!el) return;
+    const v = el.getBoundingClientRect();
+    const where = (id: string) => el.querySelector(`[data-msg="${CSS.escape(id)}"]`) ?? el.querySelector(`[data-msg="${CSS.escape(headOfRef.current.get(id) ?? id)}"]`);
+    const counts = (m: Msg) => m.from !== "you" && m.from !== "system" && m.kind !== "permission";
+    const shown = messages.slice(from);
+    let next = above;
+    // Changed: a message written on, or one added into a turn (a new turn starts at the end, in
+    // view). Not the chat's messages coming in all at once (opening it).
+    if (changed && wasMsg.current?.size && messages.length - wasMsg.current.size < 20) {
+      const was = wasMsg.current;
+      for (const m of shown) {
+        if (was.get(m.id) === drawnAs(m) || (!was.has(m.id) && !inTurn.has(m.id)) || !counts(m) || !follow.stick) continue;
+        const r = where(m.id)?.getBoundingClientRect();
+        if (r && r.bottom < v.top) {
+          if (next === above) next = new Map(above);
+          const ids = next.get(m.from) ?? [];
+          if (!ids.includes(m.id)) next.set(m.from, [...ids, m.id]);
+        }
+      }
+    }
+    if (changed) wasMsg.current = new Map(messages.map((m) => [m.id, drawnAs(m)]));
+    // Off the list once on screen (or gone).
+    for (const [agent, ids] of next) {
+      const still = ids.filter((id) => {
+        const r = where(id)?.getBoundingClientRect();
+        return r && r.bottom < v.top;
+      });
+      if (still.length !== ids.length) {
+        if (next === above) next = new Map(above);
+        if (still.length) next.set(agent, still);
+        else next.delete(agent);
+      }
+    }
+    if (next !== above) setAbove(next);
+    let n = 0;
+    if (away !== null)
+      for (const m of messages.slice(away)) {
+        if (!counts(m) || seen.current.has(m.id)) continue;
+        const r = where(m.id)?.getBoundingClientRect();
+        if (r && r.top < v.bottom) seen.current.add(m.id);
+        else n++;
+      }
+    if (n !== unseen) setUnseen(n);
+  };
+  // Going to a message on screen (Materials, a thread, a hint): no longer following, so the end
+  // growing doesn't pull the view back down.
+  const goTo = (id: string) => {
+    goto.current = id;
+    release((n) => n + 1);
+  };
+  useEffect(
+    () =>
+      onGoTo((target) => {
+        const el = box.current;
+        if (!el?.contains(target)) return;
+        follow.goTo();
+      }),
+    [follow],
+  );
   const toLatest = () => {
     const el = box.current;
     if (!el) return;
@@ -1928,6 +2027,7 @@ const Transcript = memo(function Transcript({
   };
 
   const [menu, setMenu] = useState<CtxMenu | null>(null);
+  const [permAt, setPermAt] = useState(0);
   // One block per agent turn, even when other agents' messages land in between: its words in
   // one bubble, its tool calls as one line under it, then cards (documents, approvals, errors).
   const { turns, inTurn } = useMemo(() => {
@@ -1971,6 +2071,62 @@ const Transcript = memo(function Transcript({
       }
     return { latestOf, redone };
   }, [turns, messages]);
+  // Where each message is, and the turn each folded one is in (read when the reading line is found).
+  const headOfRef = useRef(new Map<string, string>());
+  const indexOfRef = useRef(new Map<string, number>());
+  useMemo(() => {
+    const h = new Map<string, string>();
+    for (const [head, list] of turns) for (const x of list) h.set(x.id, head);
+    headOfRef.current = h;
+    indexOfRef.current = new Map(messages.map((m, i) => [m.id, i]));
+  }, [turns, messages]);
+  // Reading scrolled up, an agent's turn that starts above the turn being read is drawn as it was
+  // (a snapshot): what its agent adds meanwhile (a turn others' messages have since landed under)
+  // would grow it above what is read. It is held until the reader is back at the bottom, clicks
+  // "↑ updates", or the turn comes down to the reading line. The data is all kept: only the drawing
+  // waits. Its permissions and questions don't: they show over the composer (`asks`).
+  const held = useRef(new Map<string, Msg[]>());
+  const [, release] = useState(0);
+  const releaseAll = () => (held.current.clear(), (readAt.current = -1), release((n) => n + 1));
+  // One agent's held turns let go, drawn as they are now, and the view at the first thing added:
+  // the others stay held. Taken again from there (a new snapshot) if they are still above.
+  const released = useRef(new Set<string>());
+  const releaseOf = (agent: string, first: string) => {
+    for (const [head, f] of freeze) if (f.agent === agent) (held.current.delete(head), released.current.add(head));
+    goto.current = first;
+    release((n) => n + 1);
+  };
+  if (follow.stick || readAt.current < 0) held.current.clear();
+  const freeze = useMemo(() => {
+    const frozen = new Map<string, { agent: string; snapshotIds: string[]; pending: string[]; asks: string[] }>();
+    return frozen;
+  }, []);
+  freeze.clear();
+  const turnOf = (head: string, i: number) => {
+    const t = turns.get(head);
+    if (!t) return t;
+    if (follow.stick || readAt.current < 0 || i >= readAt.current || released.current.has(head)) {
+      held.current.delete(head);
+      return t;
+    }
+    let snap = held.current.get(head);
+    if (!snap) held.current.set(head, (snap = t));
+    if (snap === t) return t;
+    // What the human did to it shows at once (a translation asked for): the pin keeps the place.
+    const now = new Map(t.map((x) => [x.id, x]));
+    const shown = snap.map((x) => {
+      const c = now.get(x.id);
+      return c && c.translations !== x.translations ? { ...x, translations: c.translations } : x;
+    });
+    const was = new Map(snap.map((x) => [x.id, x]));
+    freeze.set(head, {
+      agent: t[0].from,
+      snapshotIds: snap.map((x) => x.id),
+      pending: t.filter((x) => !was.has(x.id) || drawnAs(was.get(x.id)!) !== drawnAs(x)).map((x) => x.id),
+      asks: t.filter((x) => x.kind === "permission" && x.state === "pending").map((x) => x.id),
+    });
+    return shown;
+  };
   const ratingOf = useMemo(() => new Map(ratings.map((r) => [r.msg, r])), [ratings]);
   const [shownEarlier, setShownEarlier] = useState<Set<string>>(() => new Set());
   // Only the latest messages are drawn (a long chat drew them all: switching to it, every bit of a
@@ -2004,11 +2160,11 @@ const Transcript = memo(function Transcript({
   useLayoutEffect(() => {
     const el = box.current, a = anchor.current;
     if (!el || !a) return;
-    el.scrollTop = a.top + el.scrollHeight - a.height;
+    scrollTo(el, a.top + el.scrollHeight - a.height);
     anchor.current = null;
   }, [from]);
   settle.current = (el) => {
-    const bottom = atBottom(el);
+    const bottom = follow.reached(el);
     follow.stick = bottom;
     if (bottom) setAway(null);
     else if (away === null) setAway(messages.length);
@@ -2035,8 +2191,6 @@ const Transcript = memo(function Transcript({
       }),
     [inTurn],
   );
-  // New messages since leaving the bottom, as the log shows them (an agent's turn is one).
-  const unseen = away === null ? 0 : messages.slice(away).filter((m) => m.from !== "you" && !inTurn.has(m.id)).length;
   // Text selected inside one agent reply → a "discuss this" button next to it.
   const [pick, setPick] = useState<{ x: number; y: number; msg: string; quote: string } | null>(null);
   const readSelection = (at?: { x: number; y: number }) => {
@@ -2110,7 +2264,7 @@ const Transcript = memo(function Transcript({
         </div>
       );
     }
-    const turn = turns.get(m.id);
+    const turn = turnOf(m.id, i);
     if (turn) {
       const texts = turn.filter((x) => x.kind === "text");
       // A subagent's card stands on its own, its report one click away, not inside the tool calls' line.
@@ -2146,14 +2300,15 @@ const Transcript = memo(function Transcript({
       // Its actions once it is done: not while it writes, works or waits for a permission.
       const latest = latestOf.get(m.from) === m.id;
       const working = turn.some((x) => x.streaming || (x.kind === "permission" && x.state === "pending")) || (latest && !!who && who.status !== "idle");
-      const showActions = !!who && !working && turn.some((x) => x.kind === "text" || x.kind === "tool" || x.kind === "changes" || x.kind === "doc" || x.kind === "error");
+      // Kept while it works, only hidden: its coming and going changed the height of all above it.
+      const showActions = !!who && turn.some((x) => x.kind === "text" || x.kind === "tool" || x.kind === "changes" || x.kind === "doc" || x.kind === "error");
       return (
         <div key={m.id} className={`turn${m.ts > openedAt ? " fresh" : ""}${latest ? " latest" : ""}`}>
           {blocks.map((b, k) => (
             <MessageView key={b.m.id} panel={panel} m={b.m} who={who} byId={byId} first={k === 0} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} changes={b.changes} />
           ))}
           {showActions && (
-            <div className="row agent turn-actions-row">
+            <div className="row agent turn-actions-row" style={working ? { visibility: "hidden" } : undefined} aria-hidden={working || undefined}>
               <span className="avatar-space" />
               <TurnActions panel={panel} turn={turn} who={who} rating={ratingOf.get(m.id)} latest={latest && !redone.has(m.id)} />
             </div>
@@ -2197,15 +2352,16 @@ const Transcript = memo(function Transcript({
         setPick(null);
         setMenu({ x: e.clientX, y: e.clientY, msg, threadable: el.dataset.threadable !== undefined, quote });
       }}
-      onWheel={() => follow.input()}
-      onTouchStart={() => follow.input()}
-      onKeyDown={() => follow.input()}
+      onWheel={(e) => follow.input(e.deltaY < 0)}
+      onTouchStart={() => follow.hold(true)}
+      onKeyDown={(e) => follow.input(["ArrowUp", "PageUp", "Home"].includes(e.key) || (e.key === " " && e.shiftKey))}
       onPointerDown={() => follow.hold(true)}
       onScroll={(e) => {
         const el = e.currentTarget;
         if (follow.scrolled(el)) settle.current(el);
         else followBottom();
         takePin();
+        look(false);
         setPick(null);
         setMenu(null);
       }}
@@ -2295,8 +2451,51 @@ const Transcript = memo(function Transcript({
         )}
       {menu && <MessageMenu panel={panel} menu={menu} threads={threads} onClose={() => setMenu(null)} />}
     </div>
+      {(() => {
+        // "↑ @codex: 3 updates above", one per agent: its held turns with more than they show, or
+        // (at the bottom) what it wrote above the view. A click shows that agent's alone and goes
+        // to the first of it, the others still held.
+        const ups = new Map<string, { n: number; first: string; held: boolean }>();
+        for (const f of freeze.values()) {
+          if (!f.pending.length) continue;
+          const u = ups.get(f.agent) ?? { n: 0, first: f.pending[0], held: true };
+          ups.set(f.agent, { ...u, n: u.n + f.pending.length });
+        }
+        for (const [agent, ids] of above) if (!ups.has(agent)) ups.set(agent, { n: ids.length, first: ids[0], held: false });
+        if (!ups.size) return null;
+        return (
+          <div className="to-updates-list">
+            {[...ups].map(([agent, u]) => (
+              <button key={agent} className="to-updates" onClick={() => (u.held ? releaseOf(agent, u.first) : goTo(u.first))}>
+                <Icon name="up" size={14} /> {tr("chat.updates", { who: "@" + (byId.get(agent)?.alias ?? "agent"), n: u.n })}
+              </button>
+            ))}
+          </div>
+        );
+      })()}
+      {(() => {
+        // Permissions and questions in held turns: over the composer at once, one at a time.
+        const asks = [...freeze.values()].flatMap((f) => f.asks).map((id) => messages.find((x) => x.id === id)).filter((x): x is Msg => !!x);
+        if (!asks.length) return null;
+        const at = asks[Math.min(permAt, asks.length - 1)];
+        return (
+          <div className="perm-bar">
+            <MessageView panel={panel} m={at} who={byId.get(at.from)} byId={byId} first aliases={aliases} threads={0} />
+            <div className="perm-bar-acts">
+              {asks.length > 1 && (
+                <button className="link-btn" onClick={() => setPermAt((k) => (k + 1) % asks.length)}>
+                  {tr("chat.permMore", { n: asks.length - 1 })}
+                </button>
+              )}
+              <button className="link-btn" onClick={() => (releaseAll(), showInChat(at.id, panel))}>
+                {tr("chat.permGo")}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
       {away !== null && (
-        <button className="to-latest" onClick={toLatest}>
+        <button className="to-latest" onClick={() => (releaseAll(), toLatest())}>
           <Icon name="down" size={14} /> {unseen ? tr("chat.newMessages", { n: unseen }) : tr("chat.toLatest")}
         </button>
       )}
@@ -2968,7 +3167,7 @@ function TurnTools({ panel, tools, changes, threads }: { panel: string; tools: T
   );
 }
 
-function ToolGroup({ tools }: { tools: Msg[] }) {
+export function ToolGroup({ tools }: { tools: Msg[] }) {
   // Shut (one line), open (the latest TOOLS_SHOWN), or all of them.
   const [view, setView] = useState<"shut" | "some" | "all">("shut");
   const open = view !== "shut";
@@ -3056,7 +3255,7 @@ function SkillPicker({ panel, to, picked, onPick, onClose }: { panel: string; to
         onChange={(e) => setQ(e.target.value)}
         onBlur={() => onClose()}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
+          if ((e.nativeEvent.isComposing || e.keyCode === 229)) return;
           if (e.key === "ArrowDown") return e.preventDefault(), setSel((s) => Math.min(s + 1, shown.length - 1));
           if (e.key === "ArrowUp") return e.preventDefault(), setSel((s) => Math.max(s - 1, 0));
           if (e.key === "Enter" && shown[sel]) return e.preventDefault(), onPick(shown[sel].name);
@@ -3120,7 +3319,7 @@ function AskPicker({ cast, onPick, onClose }: { cast: SpellUse[]; onPick: (id: s
         onChange={(e) => setQ(e.target.value)}
         onBlur={() => onClose()}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
+          if ((e.nativeEvent.isComposing || e.keyCode === 229)) return;
           if (e.key === "ArrowDown") return e.preventDefault(), setSel((s) => Math.min(s + 1, shown.length - 1));
           if (e.key === "ArrowUp") return e.preventDefault(), setSel((s) => Math.max(s - 1, 0));
           if (e.key === "Enter" && shown[sel]) return e.preventDefault(), onPick(shown[sel].id);
@@ -3450,6 +3649,7 @@ function Composer({
       // Only the doubts still quoted in what is sent.
       const quoted = quotedSeqs(text_);
       const still = doubts.filter((n) => quoted.includes(n));
+      following.get(panel)?.sent();
       send({ t: "ws_send", panel, text: text_, files, refs, asks, skill: skill ?? undefined, spells, sel: edSel.length ? toCodeSel(edSel[0]) : undefined, sels: edSel.slice(1).map(toCodeSel), doubts: still.length ? still : undefined });
     }
     setDoubts([]);

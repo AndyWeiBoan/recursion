@@ -505,8 +505,8 @@ impl Hub {
             let start = fork.as_deref().map_or(Start::Fresh, Start::Resume);
             let turn = async {
                 match m.kind {
-                    AgentKind::Claude => super::threads::claude_turn(env, &self.accounts, m, start, dir, &ask, Some(progress)).await,
-                    AgentKind::Codex => super::threads::codex_turn(env, &self.accounts, m, start, dir, &ask).await,
+                    AgentKind::Claude => super::threads::claude_turn(env, &self.accounts, m, start, dir, &ask, Some(super::threads::Watch::Chars(progress))).await,
+                    AgentKind::Codex => super::threads::codex_turn(env, &self.accounts, m, start, dir, &ask, None).await,
                     AgentKind::Acp => Err(tr!("recap.err.noWriter")),
                 }
             };
@@ -571,7 +571,7 @@ talked about first:\n{terms}",
             let start = fork.as_deref().map_or(Start::Fresh, Start::Resume);
             let (text, sid) = match m.kind {
                 AgentKind::Claude => super::threads::claude_turn(env, &self.accounts, m, start, dir, &ask, None).await?,
-                AgentKind::Codex => super::threads::codex_turn(env, &self.accounts, m, start, dir, &ask).await?,
+                AgentKind::Codex => super::threads::codex_turn(env, &self.accounts, m, start, dir, &ask, None).await?,
                 AgentKind::Acp => return Err(tr!("recap.err.noWriter")),
             };
             fork = Some(sid);

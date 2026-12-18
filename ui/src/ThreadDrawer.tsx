@@ -12,7 +12,7 @@ import { send, useSelect, useSnapshot } from "./client";
 import { copyText } from "./clipboard";
 import { overlay } from "./browsers";
 import { closeThreads, drawerOpen, openThreads, setThreadSearch, setThreadView, toggleZoom, unzoom, useZoomed, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
-import { Avatar, colorFor, needsYou, RunCard, renderMarkdown } from "./WorkspaceView";
+import { Avatar, colorFor, needsYou, RunCard, renderMarkdown, ToolGroup } from "./WorkspaceView";
 import { PollRow, PollView } from "./Polls";
 import { ImageThumb, isImagePath } from "./Files";
 import { TodoPane } from "./Todos";
@@ -20,10 +20,10 @@ import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
 import { copyPreview, Preview, savePreview, type PreviewItem } from "./Preview";
 import { FloatMenu } from "./SessionTree";
 import { Collapse } from "./Collapse";
-import { chatsOf, leaves, type Artifact, type Member, type Plan, type Poll, type Thread, type Workspace } from "./types";
+import { chatsOf, leaves, type Artifact, type Member, type Plan, type Poll, type Msg, type Thread, type ThreadTool, type Workspace } from "./types";
 import { Icon } from "./icons";
 import { findInRecaps } from "./recaps";
-import { revealInChat } from "./reveal";
+import { goingTo, revealInChat } from "./reveal";
 
 const STATUS: Record<Thread["status"], string> = {
   get replying() { return tr("thread.replying"); },
@@ -73,6 +73,7 @@ export function showInChat(msg: string, panel?: string, reveal = true): boolean 
   // A message alone in its bubble: the bubble rings, not its text edge to edge.
   const bubble = found.classList.contains("bubble-part") ? found.closest<HTMLElement>(".bubble") : null;
   const el = bubble && bubble.querySelectorAll(".bubble-part").length === 1 ? bubble : found;
+  goingTo(el);
   el.scrollIntoView({ block: "center", behavior: "smooth" });
   el.classList.remove("flash");
   void el.offsetWidth;
@@ -526,6 +527,24 @@ function ThreadRow({ panel, t, byId }: { panel: string; t: Thread; byId: Map<str
   const ref: Payload = { ref: { kind: "thread", id: t.id, title: t.quote } };
   // Opens under its row, as a doc does: its messages and a box to answer in.
   const pv = usePreviewOpen(panel, t.id);
+  // Down to the bottom of the list it is in, its reply box at the bottom (as the thread opened on
+  // its own is): a fixed height left the rest of the list empty under it. Not shorter than 320px.
+  const inline = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = inline.current;
+    if (!pv.open || !el) return;
+    let list: HTMLElement | null = el.parentElement;
+    while (list && !/(auto|scroll)/.test(getComputedStyle(list).overflowY)) list = list.parentElement;
+    if (!list) return;
+    const fit = () => {
+      const room = list.getBoundingClientRect().bottom - el.getBoundingClientRect().top - 8;
+      el.style.height = `${Math.max(320, Math.round(room))}px`;
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(list);
+    return () => ro.disconnect();
+  }, [pv.open]);
   return (
     <div className={`td-item${pv.open ? " open" : ""}`} data-preview-id={t.id}>
     <div className={`td-row st-${t.status}`} onPointerDown={(e) => startRefDrag(e, panel, ref, `#${t.num}「${t.quote.slice(0, 30)}」`)}>
@@ -556,7 +575,7 @@ function ThreadRow({ panel, t, byId }: { panel: string; t: Thread; byId: Map<str
       <RemoveButton panel={panel} id={t.id} name={tr("thread.name", { num: t.num })} />
     </div>
     <Collapse open={pv.open}>
-      <div className="td-thread-inline">
+      <div className="td-thread-inline" ref={inline}>
         <ThreadView panel={panel} t={t} byId={byId} inline />
       </div>
     </Collapse>
@@ -968,7 +987,7 @@ function Composer({ placeholder, onSend, disabled, value, onChange, onEscape, fo
         placeholder={placeholder}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+          if (e.key === "Enter" && !e.shiftKey && !(e.nativeEvent.isComposing || e.keyCode === 229)) {
             e.preventDefault();
             submit();
           } else if (e.key === "Escape" && onEscape) {
@@ -1014,13 +1033,20 @@ export function NewThread({ panel, msg, quote, who, onBack, onOpen }: { panel: s
   );
 }
 
+/** A thread reply's tools as the main chat draws them: one line, opened to each call. */
+function ThreadTools({ tools, from }: { tools?: ThreadTool[]; from: string }) {
+  if (!tools?.length) return null;
+  const ms = tools.map((x, i) => ({ id: x.id || `t${i}`, ts: x.ts, from, seq: 0, streaming: x.result == null, kind: "tool", tool_use_id: x.id, name: x.name, summary: x.summary, detail: x.detail, result: x.result ?? null, is_error: x.is_error, ended: x.ended }) as Msg);
+  return <ToolGroup tools={ms} />;
+}
+
 /** One thread: its quote, talk and reply box. Elsewhere than the drawer, `onBack` / `onClose` replace its own. */
 export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel: string; t: Thread; byId: Map<string, Member>; onBack?: () => void; onClose?: () => void; /** Under its row in the list: no header of its own. */ inline?: boolean }) {
   const who = byId.get(t.agent);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (box.current) box.current.scrollTop = box.current.scrollHeight;
-  }, [t.messages.length, t.status]);
+  }, [t.messages.length, t.status, t.live?.text.length, t.live?.tools.length]);
   const busy = t.status === "replying";
   const [text, setText] = useState("");
   const [menu, setMenu] = useState<{ x: number; y: number; i: number; quote: string } | null>(null);
@@ -1099,15 +1125,25 @@ export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel:
                   <Avatar m={byId.get(m.from)} size={16} /> @{byId.get(m.from)?.alias ?? "agent"} · {time(m.ts)}
                 </span>
                 <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, {}) }} />
+                <ThreadTools tools={m.tools} from={m.from} />
               </div>
             );
           return cut ? [cut, el] : el;
         })}
-        {busy && (
+        {busy && (t.live?.text || t.live?.tools.length) ? (
+          // The reply as it is written: its words so far, the tools it is using under them.
+          <div className="td-msg agent live">
+            <span className="td-who">
+              <Avatar m={who} size={16} /> @{who?.alias ?? "agent"} <Icon name="busy" size={12} />
+            </span>
+            {t.live.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(t.live.text, {}) }} />}
+            <ThreadTools tools={t.live.tools} from={t.agent} />
+          </div>
+        ) : busy ? (
           <div className="td-sys">
             <Icon name="busy" size={13} /> {tr("thread.agentReplying", { alias: who?.alias ?? "agent" })}
           </div>
-        )}
+        ) : null}
       </div>
       {rewindAt !== null && (
         <div className="reply-bar rewind-bar td-rewind">

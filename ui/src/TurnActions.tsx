@@ -136,7 +136,7 @@ export function TurnActions({ panel, turn, who, rating, latest }: { panel: strin
               placeholder={t("act.downAsk")}
               onChange={(e) => setNote(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) sendDown();
+                if (e.key === "Enter" && !(e.nativeEvent.isComposing || e.keyCode === 229)) sendDown();
                 if (e.key === "Escape") setAsking(false);
               }}
             />
