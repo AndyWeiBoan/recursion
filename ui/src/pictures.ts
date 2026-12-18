@@ -6,15 +6,27 @@ export type Picture = { id: string; path: string; title?: string; prompt?: strin
 
 /** A file shown as a picture by its name. */
 export const PICTURE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
+/** A file played in the chat by its name (MP4 plays everywhere; WebM where the webview can). */
+export const VIDEO = /\.(mp4|m4v|webm|mov|ogv)$/i;
 
 type ToolLike = { id: string; kind: string; name?: string; detail?: string; summary?: string; result?: string | null; is_error?: boolean };
 
 /** In the turn's order; one still being made, one that failed, a file that isn't a picture, are left out. */
 export function picturesOf(turn: ToolLike[]): Picture[] {
+  return sharedOf(turn, PICTURE, true);
+}
+
+/** The videos it shared in the turn, the same way (file_share of an .mp4 and the like). */
+export function videosOf(turn: ToolLike[]): Picture[] {
+  return sharedOf(turn, VIDEO, false);
+}
+
+function sharedOf(turn: ToolLike[], kind: RegExp, made: boolean): Picture[] {
   const out: Picture[] = [];
   for (const m of turn) {
     if (m.kind !== "tool" || m.is_error || m.result == null) continue;
     if (m.name === "ImageGeneration") {
+      if (!made) continue;
       if (m.detail) out.push({ id: m.id, path: m.detail, prompt: m.summary || undefined });
     } else if (m.name && /(^|__|\.)file_share$/.test(m.name)) {
       let a: { path?: unknown; title?: unknown } = {};
@@ -23,7 +35,7 @@ export function picturesOf(turn: ToolLike[]): Picture[] {
       } catch {
         continue;
       }
-      if (typeof a.path === "string" && PICTURE.test(a.path)) out.push({ id: m.id, path: a.path, title: typeof a.title === "string" && a.title.trim() ? a.title : undefined });
+      if (typeof a.path === "string" && kind.test(a.path)) out.push({ id: m.id, path: a.path, title: typeof a.title === "string" && a.title.trim() ? a.title : undefined });
     }
   }
   // The same file shared twice in a turn shows once, where it first came.

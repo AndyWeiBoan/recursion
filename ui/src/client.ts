@@ -126,11 +126,21 @@ export function onMessage(f: (m: any) => void) {
   return () => void msgSubs.delete(f);
 }
 
+/** The daemon this page is joined to, for a URL a `<video>` can play from (`fileUrl`). */
+let joined: { base: string; token: string } | null = null;
+
+/** A file a chat may use as a URL for a player: read a piece at a time (Range), never whole. */
+export function fileUrl(panel: string, path: string): string | null {
+  if (!joined) return null;
+  return `${joined.base}/file?token=${encodeURIComponent(joined.token)}&panel=${encodeURIComponent(panel)}&path=${encodeURIComponent(path)}`;
+}
+
 export async function connect() {
   set({ status: "connecting" });
   try {
     const { host, token } = await daemonAddress();
     const scheme = location.protocol === "https:" && host === location.host ? "wss" : "ws";
+    joined = { base: `${scheme === "wss" ? "https" : "http"}://${host}`, token };
     const sock = new WebSocket(`${scheme}://${host}/ws?token=${encodeURIComponent(token)}`);
     ws = sock;
     sock.onopen = () => {

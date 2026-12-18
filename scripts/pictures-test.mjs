@@ -23,3 +23,10 @@ test("one still being made, one that failed, a file that isn't a picture: left o
 test("the same file shared twice in a turn shows once", () => {
   assert.equal(picturesOf([shared("a", { path: "p.png" }), shared("b", { path: "p.png" })]).length, 1);
 });
+
+test("videos shared in a turn are played, not put on the picture wall", async () => {
+  const { videosOf } = await import("../ui/src/pictures.ts");
+  const turn = [shared("a", { path: "rec/demo.mp4", title: "示範" }), shared("b", { path: "shot.png" }), made("c", "/x.png"), shared("d", { path: "clip.webm" })];
+  assert.deepEqual(videosOf(turn).map((v) => v.id), ["a", "d"]);
+  assert.deepEqual(picturesOf(turn).map((v) => v.id), ["b", "c"]);
+});

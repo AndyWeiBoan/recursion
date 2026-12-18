@@ -2532,6 +2532,64 @@ async fn health(AxState(app): AxState<Arc<App>>, Query(q): Query<Auth>) -> impl 
     }
 }
 
+/// A fetch with a Range from another origin asks first.
+async fn file_preflight() -> impl IntoResponse {
+    use axum::http::header;
+    ([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"), (header::ACCESS_CONTROL_ALLOW_HEADERS, "Range"), (header::ACCESS_CONTROL_ALLOW_METHODS, "GET")], "")
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    token: String,
+    panel: String,
+    path: String,
+}
+
+/// The most of a file one request answers: a video is played a piece at a time (Range), never
+/// read whole into memory.
+const FILE_PIECE: u64 = 4 * 1024 * 1024;
+
+/// A file a chat may use, for a `<video>` or `<audio>` in the page: by Range, as players ask.
+async fn file(AxState(app): AxState<Arc<App>>, Query(q): Query<FileQuery>, headers: axum::http::HeaderMap) -> axum::response::Response {
+    use axum::http::header;
+    if !webui::same(&q.token, &app.token) {
+        return (StatusCode::UNAUTHORIZED, "bad token").into_response();
+    }
+    let Some(full) = app.usable_file(&q.panel, &q.path) else { return (StatusCode::NOT_FOUND, "not a file of this chat").into_response() };
+    let Ok(meta) = std::fs::metadata(&full) else { return (StatusCode::NOT_FOUND, "gone").into_response() };
+    let len = meta.len();
+    let wanted = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| files::byte_range(r, len));
+    if headers.contains_key(header::RANGE) && wanted.is_none() {
+        return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{len}"))]).into_response();
+    }
+    let (start, end) = wanted.unwrap_or((0, len.saturating_sub(1)));
+    let end = end.min(start + FILE_PIECE - 1);
+    let partial = wanted.is_some() || end + 1 < len;
+    let path = full.clone();
+    let body = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+        use std::io::{Read, Seek};
+        let mut f = std::fs::File::open(path)?;
+        f.seek(std::io::SeekFrom::Start(start))?;
+        let mut buf = vec![0; if len == 0 { 0 } else { (end - start + 1) as usize }];
+        f.read_exact(&mut buf)?;
+        Ok(buf)
+    })
+    .await;
+    let Ok(Ok(body)) = body else { return (StatusCode::INTERNAL_SERVER_ERROR, "unreadable").into_response() };
+    let mut r = axum::response::Response::builder()
+        .status(if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
+        .header(header::CONTENT_TYPE, files::media_type(&full))
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "private, max-age=60")
+        // The app's own page (tauri://, another origin) saves it piece by piece with fetch.
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Range, Content-Length");
+    if partial {
+        r = r.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
+    }
+    r.body(axum::body::Body::from(body)).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 async fn ws(ws: WebSocketUpgrade, AxState(app): AxState<Arc<App>>, Query(q): Query<Auth>) -> impl IntoResponse {
     if !webui::same(&q.token, &app.token) {
         return (StatusCode::UNAUTHORIZED, "bad token").into_response();
@@ -2825,7 +2883,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let router = Router::new().route("/health", get(health)).route("/ws", get(ws))
-        .route("/mcp/{key}", post(docs::mcp).get(docs::mcp_get)).fallback(webui::serve).with_state(app.clone());
+        .route("/mcp/{key}", post(docs::mcp).get(docs::mcp_get)).route("/file", get(file).options(file_preflight)).fallback(webui::serve).with_state(app.clone());
     let shutdown = {
         let app = app.clone();
         async move {

@@ -80,6 +80,40 @@ pub fn is_image(path: &str) -> bool {
     matches!(image_type(Path::new(path)), Some("image/png" | "image/jpeg" | "image/gif" | "image/webp"))
 }
 
+/// What a file is, for a page that plays or shows it (`/file`).
+pub fn media_type(path: &Path) -> &'static str {
+    if let Some(t) = image_type(path) {
+        return t;
+    }
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        Some("ogv") => "video/ogg",
+        Some("mp3") => "audio/mpeg",
+        Some("m4a") => "audio/mp4",
+        Some("wav") => "audio/wav",
+        Some("ogg" | "oga" | "opus") => "audio/ogg",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A Range header (`bytes=a-b`, `bytes=a-`, `bytes=-n`) as the first and last byte of a file of
+/// `len` bytes; None when it asks for nothing in it. Only one range: players ask for one.
+pub fn byte_range(header: &str, len: u64) -> Option<(u64, u64)> {
+    let spec = header.trim().strip_prefix("bytes=")?.split(',').next()?.trim();
+    let (a, b) = spec.split_once('-')?;
+    let (start, end) = match (a.trim(), b.trim()) {
+        ("", n) => {
+            let n: u64 = n.parse().ok()?;
+            (len.checked_sub(n.min(len))?, len.checked_sub(1)?)
+        }
+        (a, "") => (a.parse().ok()?, len.checked_sub(1)?),
+        (a, b) => (a.parse().ok()?, b.parse::<u64>().ok()?.min(len.checked_sub(1)?)),
+    };
+    (start <= end && start < len).then_some((start, end))
+}
+
 pub fn image_type(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
@@ -192,5 +226,20 @@ mod tests {
         assert_eq!(read(resolve(&cwd, "src/a.rs")).text.as_deref(), Some("fn a() {}"));
         assert!(read(resolve(&cwd, "../x")).error.is_some());
         std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod range_tests {
+    #[test]
+    fn ranges_as_players_ask() {
+        assert_eq!(super::byte_range("bytes=0-", 1000), Some((0, 999)));
+        assert_eq!(super::byte_range("bytes=100-199", 1000), Some((100, 199)));
+        assert_eq!(super::byte_range("bytes=900-5000", 1000), Some((900, 999)));
+        assert_eq!(super::byte_range("bytes=-100", 1000), Some((900, 999)));
+        assert_eq!(super::byte_range("bytes=1000-", 1000), None, "past the end");
+        assert_eq!(super::byte_range("bytes=5-2", 1000), None);
+        assert_eq!(super::byte_range("items=0-1", 1000), None);
+        assert_eq!(super::media_type(std::path::Path::new("a/demo.MP4")), "video/mp4");
     }
 }

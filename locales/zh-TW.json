@@ -2815,5 +2815,9 @@
   "iw.close": "關閉（Esc）",
   "iw.cantShow": "無法顯示這張圖片",
   "iw.prev": "上一張（←）",
-  "iw.next": "下一張（→）"
+  "iw.next": "下一張（→）",
+  "vc.cantPlay": "這裡無法播放這個影片格式",
+  "vc.open": "在瀏覽器開啟",
+  "vc.speed": "播放速度",
+  "vc.replay": "從頭播放"
 }

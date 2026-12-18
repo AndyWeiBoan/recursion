@@ -162,7 +162,11 @@ For architecture, workflow or sequence diagrams use diagram_write instead.",
             "description": "Give the human a file of the project (a CSV, a spreadsheet, a PDF, a picture, any file you made or found): \
 it goes into the chat's materials as a card, and opens in the app's own viewer (a CSV as a table they can sort, with its raw text a click away). \
 Save the file in the project first, then share its path. Use this rather than writing a document that only shows or wraps a file's contents. \
-A picture (png, jpg, gif, webp, svg) you share also shows in the chat under your reply, several side by side; share each one you want seen.",
+A picture (png, jpg, gif, webp, svg) you share also shows in the chat under your reply, several side by side; share each one you want seen. \
+A video (mp4, webm) plays in the chat the same way: when showing how something is used or how an idea works says it better than text, \
+record it (screenshots of a page taken in a loop, or frames of an animation) and put the frames together with ffmpeg as H.264 MP4 \
+(`-c:v libx264` or, where that is missing, `libopenh264`; `-pix_fmt yuv420p -movflags +faststart`, `-framerate` the frames you took a second). \
+Keep logins, keys and private windows out of what you record.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

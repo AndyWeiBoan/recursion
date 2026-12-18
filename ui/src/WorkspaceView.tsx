@@ -11,7 +11,7 @@ import { castOf, SpellChip, useSpells } from "./Spells";
 import { AgentMenuItems, AgentsPop, agentState, FloatMenu } from "./SessionTree";
 import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
-import { picturesOf } from "./pictures";
+import { picturesOf, videosOf } from "./pictures";
 import { fadeIn } from "./fade";
 import { useDragWidth } from "./Layout";
 import { useTheme } from "./theme";
@@ -51,6 +51,7 @@ import { splitOpenUI } from "./openuiSplit";
 import { takeVoice, useVoice, WAVE_BARS, voiceAvailable, voiceCancel, voiceDownload, voiceStop, voiceToggle } from "./voice";
 const OpenUIBlock = lazy(() => import("./OpenUI"));
 const ImageWall = lazy(() => import("./ImageWall"));
+const Videos = lazy(() => import("./VideoCard"));
 
 /** What of a message changes what is drawn as it comes in (the chat sent again whole comes as new
  *  objects with the same words: not a change). */
@@ -2289,6 +2290,7 @@ const Transcript = memo(function Transcript({
         ...rest.map((x) => ({ m: x })),
       ];
       const pictures = picturesOf(tools);
+      const videos = videosOf(tools);
       const who = byId.get(m.from);
       // Answered again: the earlier answer folds to a line, opened with a click.
       if (redone.has(m.id) && !shownEarlier.has(m.id))
@@ -2318,6 +2320,14 @@ const Transcript = memo(function Transcript({
                   <span className="avatar-space" />
                   <Suspense fallback={null}>
                     <ImageWall panel={panel} pictures={pictures} />
+                  </Suspense>
+                </div>
+              )}
+              {k === 0 && videos.length > 0 && (
+                <div className="row agent iw-row">
+                  <span className="avatar-space" />
+                  <Suspense fallback={null}>
+                    <Videos panel={panel} videos={videos} />
                   </Suspense>
                 </div>
               )}
