@@ -2784,5 +2784,12 @@
   "voice.starting": "正在開啟麥克風…",
   "voice.hint": "Enter 或「停止」寫入 · Esc 取消",
   "voice.transcribing": "正在轉成文字…",
-  "voice.error": "語音輸入失敗：{error}"
+  "voice.error": "語音輸入失敗：{error}",
+  "voice.recording": "錄音中",
+  "voice.model": "語音輸入模型",
+  "voice.modelReady": "已下載：↑ 旁邊的 🎙 會在這台電腦上離線把語音轉成文字。",
+  "voice.modelMissing": "給 ↑ 旁邊的 🎙 用：在這台電腦上離線把語音轉成文字。約 {mb} MB，只需下載一次。",
+  "voice.modelFetching": "下載中…",
+  "voice.downloadingShort": "下載中…",
+  "voice.delete": "刪除"
 }

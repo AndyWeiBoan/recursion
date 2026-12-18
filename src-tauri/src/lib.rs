@@ -466,6 +466,7 @@ pub fn run() {
             browser::browser_zoom,
             voice::voice_state,
             voice::voice_download,
+            voice::voice_delete,
             voice::voice_start,
             voice::voice_stop,
             voice::voice_cancel

@@ -46,7 +46,7 @@ import { markSeen } from "./seen";
 import { Follow, following } from "./follow";
 import { piecesOf, useShownTranslation } from "./bilingual";
 import { splitOpenUI } from "./openuiSplit";
-import { takeVoice, useVoice, voiceAvailable, voiceCancel, voiceDownload, voiceStop, voiceToggle } from "./voice";
+import { takeVoice, useVoice, WAVE_BARS, voiceAvailable, voiceCancel, voiceDownload, voiceStop, voiceToggle } from "./voice";
 const OpenUIBlock = lazy(() => import("./OpenUI"));
 
 /** What of a message changes what is drawn as it comes in (the chat sent again whole comes as new
@@ -3349,8 +3349,8 @@ function AskPicker({ cast, onPick, onClose }: { cast: SpellUse[]; onPick: (id: s
   );
 }
 
-/** Under way in this chat's box: fetching the model, recording (its loudness, time, stop and ✕),
- *  turning it into text, or what went wrong. */
+/** Under way in this chat's box, above its toolbar: fetching the model, turning speech into text,
+ *  or what went wrong. Recording itself fills the box with its wave (VoiceWave). */
 function VoiceStrip() {
   const v = useVoice();
   if (v.s === "idle") return null;
@@ -3371,16 +3371,6 @@ function VoiceStrip() {
         </>
       )}
       {v.s === "starting" && <span>{tr("voice.starting")}</span>}
-      {v.s === "recording" && (
-        <>
-          <span className="cmp-voice-dot" />
-          <span className="cmp-voice-level"><i style={{ width: `${Math.round(Math.min(1, v.level) * 100)}%` }} /></span>
-          <span className="cmp-voice-time">{fmtSecs(Math.floor((Date.now() - v.since) / 1000))}</span>
-          <span className="dim">{tr("voice.hint")}</span>
-          <button className="cmp-voice-btn primary" onClick={() => void voiceStop()}>{tr("voice.stop")}</button>
-          <button className="cmp-voice-btn" onClick={voiceCancel} aria-label={tr("voice.cancel")}>✕</button>
-        </>
-      )}
       {v.s === "transcribing" && <span>{tr("voice.transcribing")}</span>}
       {v.s === "error" && (
         <>
@@ -3388,6 +3378,28 @@ function VoiceStrip() {
           <button className="cmp-voice-btn" onClick={voiceCancel}>✕</button>
         </>
       )}
+    </div>
+  );
+}
+/** While recording, in the toolbar's row like the Claude app (the text and the box stay just as
+ *  they are; the tools fade out, the border breathes): the time, a dotted line that rises with the
+ *  voice, the 🎙 beside ↑ turned into ■ to stop and write it in (Enter does too, Esc throws it away). */
+function VoiceWave({ since, levels, busy }: { since: number; levels: number[]; busy?: boolean }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => tick((n) => n + 1), 500);
+    return () => window.clearInterval(t);
+  }, []);
+  const bars = [...Array(Math.max(0, WAVE_BARS - levels.length)).fill(0), ...levels].slice(-WAVE_BARS);
+  return (
+    <div className="cmp-wave" role="status" aria-label={tr("voice.recording")}>
+      <span className="cmp-wave-time">{since ? fmtSecs(Math.floor((Date.now() - since) / 1000)) : "0:00"}</span>
+      {busy && <span className="cmp-wave-busy">{tr("voice.transcribing")}</span>}
+      <span className={`cmp-wave-bars${busy ? " busy" : ""}`} aria-hidden>
+        {bars.map((l, i) => (
+          <i key={i} style={{ height: `${Math.max(2, Math.round(Math.sqrt(Math.min(1, l * 3)) * 24))}px` }} />
+        ))}
+      </span>
     </div>
   );
 }
@@ -3527,6 +3539,9 @@ function Composer({
   // Dictation (🎙): what was said goes in at the caret, a space apart from English words around it.
   const voice = useVoice();
   const voiceHere = voice.s !== "idle" && voice.panel === panel;
+  // From the press until the text is in, one state on screen (a line coming and going above the
+  // toolbar for "starting" and "transcribing" made the box jump).
+  const voiceLive = voiceHere && (voice.s === "starting" || voice.s === "recording" || voice.s === "transcribing");
   useEffect(
     () =>
       takeVoice(panel, (said) => {
@@ -3823,7 +3838,7 @@ function Composer({
           <PollForm panel={panel} onDone={() => setPolling(false)} />
         </Modal>
       )}
-      <div className={`cmp-box${disabled ? " off" : ""}${tall.dragging ? " resizing" : ""}`}>
+      <div className={`cmp-box${disabled ? " off" : ""}${tall.dragging ? " resizing" : ""}${voiceLive ? " recording" : ""}`}>
         <div className="cmp-resize" onPointerDown={tall.onPointerDown} onDoubleClick={tall.reset} title={tr("composer.resize")} role="separator" aria-orientation="horizontal" />
       {/* The formatting tools, over the text, while the A below is on. */}
       {fmtOn && (
@@ -3844,7 +3859,7 @@ function Composer({
         ))}
       </div>
       )}
-      {voiceHere && <VoiceStrip />}
+      {voiceHere && (voice.s === "ask" || voice.s === "downloading" || voice.s === "error") && <VoiceStrip />}
       <div className="cmp-bar">
         <span className="cmp-sep" />
         <button className={`cmp-tool${fmtOn ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => setFmtOn((v) => !v)} disabled={disabled} title={tr("fmt.toolbar")} aria-label={tr("fmt.toolbar")} aria-pressed={fmtOn}>
@@ -3855,7 +3870,7 @@ function Composer({
         </button>
         {voiceAvailable && (
           <button
-            className={`cmp-tool${voiceHere && voice.s === "recording" ? " on rec" : ""}`}
+            className={`cmp-tool cmp-mic${voiceLive ? " on rec" : ""}`}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => void voiceToggle(panel)}
             disabled={disabled || (voice.s === "recording" && !voiceHere)}
@@ -3863,7 +3878,8 @@ function Composer({
             aria-label={tr(voiceHere && voice.s === "recording" ? "voice.stop" : "voice.start")}
             aria-pressed={voiceHere && voice.s === "recording"}
           >
-            <Icon name="mic" />
+            {/* Beside ↑, like the Claude app: the same place starts and stops it. */}
+            {voiceLive ? <Icon name="stop" size={13} /> : <Icon name="mic" />}
           </button>
         )}
         <button className="cmp-tool" onClick={() => setPolling(true)} disabled={disabled} title={tr("poll.buttonHint")} aria-label={tr("poll.start")}>
@@ -3960,6 +3976,7 @@ function Composer({
           ))}
         </div>
       ) : null}
+      {voiceLive && <VoiceWave since={voice.s === "recording" ? voice.since : 0} levels={voice.s === "recording" ? voice.levels : []} busy={voice.s === "transcribing"} />}
       <div className="cmp-row">
       <textarea
         ref={ref}

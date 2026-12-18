@@ -60,6 +60,18 @@ pub fn voice_state() -> VoiceState {
     }
 }
 
+/// Takes the model off this computer (Settings > Voice input); it can be fetched again.
+#[tauri::command]
+pub fn voice_delete() -> Result<(), String> {
+    if DOWNLOADING.load(Ordering::SeqCst) || RECORDING.lock().unwrap().is_some() {
+        return Err("busy: the model is being fetched or used".into());
+    }
+    match std::fs::remove_dir_all(model_dir()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct Progress {
     got: u64,
@@ -170,6 +182,32 @@ pub fn voice_start(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Dev builds: the last recording as heard (at 16 kHz, what the model gets) in the temp folder,
+/// and its device rate and loudness in the log, to tell a deaf microphone from a confused model.
+#[cfg(debug_assertions)]
+fn dump(raw: &[f32], rate: u32, pcm: &[f32]) {
+    let peak = raw.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let rms = (raw.iter().map(|x| x * x).sum::<f32>() / raw.len().max(1) as f32).sqrt();
+    let path = std::env::temp_dir().join("recursion-voice-last.wav");
+    eprintln!("[voice] {} samples at {rate} Hz ({:.1} s), peak {peak:.4}, rms {rms:.5} -> {}", raw.len(), raw.len() as f32 / rate as f32, path.display());
+    let data: Vec<u8> = pcm.iter().flat_map(|x| ((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+    let mut wav = Vec::with_capacity(44 + data.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&data);
+    let _ = std::fs::write(path, wav);
+}
+
 fn open_input(buf: Arc<Mutex<Vec<f32>>>) -> Result<(cpal::Stream, u32), String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::SampleFormat as F;
@@ -179,6 +217,7 @@ fn open_input(buf: Arc<Mutex<Vec<f32>>>) -> Result<(cpal::Stream, u32), String> 
     let rate = config.sample_rate();
     let channels = config.channels() as usize;
     let format = config.sample_format();
+    eprintln!("[voice] input: {:?}, {channels} ch, {rate} Hz, {format:?}", device.description().map(|d| d.name().to_string()).unwrap_or_default());
     let config: cpal::StreamConfig = config.into();
     let err = |e: cpal::Error| eprintln!("[voice] input stream: {e}");
     // Each block: every channel mixed into one, at the device's own rate (resampled at the end).
@@ -241,7 +280,48 @@ pub async fn voice_stop() -> Result<String, String> {
     if samples.len() < rate as usize / 4 {
         return Ok(String::new()); // under a quarter of a second
     }
-    tauri::async_runtime::spawn_blocking(move || transcribe(&resample(&samples, rate, RATE))).await.map_err(|e| e.to_string())?
+    // Digital silence: the microphone is muted (or isn't the one picked). Said so, rather than the
+    // model making words out of nothing (it heard "그." in a muted one).
+    if samples.iter().all(|x| x.abs() < 1e-4) {
+        return Err("The microphone heard nothing: it may be muted in the system's sound settings".into());
+    }
+    // Quiet room, nobody speaking: the model makes something up out of the hiss ("그."). Only
+    // speech is sent: enough 30 ms frames clearly over the room's own noise; else nothing comes of it.
+    if !has_speech(&samples, rate) {
+        return Ok(String::new()); // nothing said: nothing written, no error either
+    }
+    let pcm = normalize(resample(&samples, rate, RATE));
+    #[cfg(debug_assertions)]
+    dump(&samples, rate, &pcm);
+    tauri::async_runtime::spawn_blocking(move || transcribe(&pcm)).await.map_err(|e| e.to_string())?
+}
+
+/// Whether there is speech in it: at least a quarter of a second of 30 ms frames louder than both
+/// a floor (-54 dBFS) and four times the room's noise (its quietest fifth).
+fn has_speech(x: &[f32], rate: u32) -> bool {
+    let n = (rate as usize * 30 / 1000).max(1);
+    let mut rms: Vec<f32> = x.chunks(n).map(|f| (f.iter().map(|s| s * s).sum::<f32>() / f.len() as f32).sqrt()).collect();
+    if rms.is_empty() {
+        return false;
+    }
+    let loud = |r: &f32, gate: f32| *r > gate;
+    let mut sorted = rms.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let noise = sorted[sorted.len() / 5];
+    let gate = (noise * 4.0).max(0.002);
+    rms.retain(|r| loud(r, gate));
+    rms.len() * 30 >= 250
+}
+
+/// Quiet speech (a microphone turned low) brought up to a steady level for the model: the loudest
+/// peak to about half of full scale, at most 20 times louder.
+fn normalize(mut x: Vec<f32>) -> Vec<f32> {
+    let peak = x.iter().fold(0f32, |m, s| m.max(s.abs()));
+    if peak > 0.0 {
+        let gain = (0.5 / peak).clamp(1.0, 20.0);
+        x.iter_mut().for_each(|s| *s *= gain);
+    }
+    x
 }
 
 /// To 16 kHz: a windowed-sinc low-pass under the new Nyquist (no aliasing from 44.1/48 kHz),
@@ -345,6 +425,19 @@ fn transcribe(samples: &[f32]) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_quiet_room_is_not_speech_and_a_voice_is() {
+        let rate = 16_000;
+        let hiss: Vec<f32> = (0..rate * 3).map(|i| ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.0006).collect();
+        assert!(!super::has_speech(&hiss, rate as u32));
+        let mut talk = hiss.clone();
+        for (i, s) in talk.iter_mut().enumerate().skip(rate).take(rate) {
+            *s += (i as f32 * 0.05).sin() * 0.02;
+        }
+        assert!(super::has_speech(&talk, rate as u32));
+        assert!((super::normalize(vec![0.01, -0.02]).iter().fold(0f32, |m, s| m.max(s.abs())) - 0.4).abs() < 1e-6, "at most 20x");
+    }
+
     use super::resample;
 
     #[test]

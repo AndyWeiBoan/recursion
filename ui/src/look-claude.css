@@ -340,9 +340,9 @@ button.welcome-to { color: inherit; font: inherit; }
 .cmp-members { display: none; }
 :root[data-look="claude"] .ws > .chat-bar { display: none; }
 :root[data-look="claude"] .cmp-box { position: relative; }
-:root[data-look="claude"] .cmp-bar { min-height: 40px; padding-right: 210px; }
+:root[data-look="claude"] .cmp-bar { min-height: 40px; padding-right: 250px; }
 :root[data-look="claude"] .cmp-row .send-btn { position: absolute; right: 8px; bottom: 6px; width: 32px; height: 32px; border-radius: 50%; }
-:root[data-look="claude"] .cmp-members { position: absolute; right: 46px; bottom: 8px; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 4px; border-radius: 999px; font: 12.5px var(--sans); color: var(--dim); }
+:root[data-look="claude"] .cmp-members { position: absolute; right: 80px; bottom: 8px; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 4px; border-radius: 999px; font: 12.5px var(--sans); color: var(--dim); }
 :root[data-look="claude"] .cmp-members .welcome-faces > .brand { box-shadow: 0 0 0 2px var(--box); }
 :root[data-look="claude"] .cmp-members:hover, :root[data-look="claude"] .cmp-members.on { background: var(--hover); color: var(--fg); }
 .members-menu { min-width: 260px; }
@@ -1151,3 +1151,46 @@ button.welcome-to { color: inherit; font: inherit; }
 .md-bi .m-bi p { margin: 0; }
 .md-bi .m-bi.making { height: .9em; width: 55%; margin-top: 5px; border-left: 0; padding: 0; border-radius: 4px; background: color-mix(in srgb, var(--fg) 8%, transparent); animation: ta-tr-pulse 1s ease-in-out infinite alternate; }
 .md-bi .m-bi-err { margin-top: 6px; font-size: 12.5px; color: var(--err); }
+/* Dictation, like the Claude app: nothing in the box moves. The text stays; the toolbar's tools and
+   who-it-goes-to fade out, and in their row fade in the time, a dotted line rising with the voice
+   and ■; the border breathes slowly. */
+:root[data-look="claude"] .cmp-box.recording { animation: cmp-breathe 2.4s ease-in-out infinite; }
+@keyframes cmp-breathe {
+  0%, 100% { border-color: color-mix(in srgb, var(--fg) 14%, transparent); }
+  50% { border-color: color-mix(in srgb, var(--fg) 45%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) { :root[data-look="claude"] .cmp-box.recording { animation: none; border-color: color-mix(in srgb, var(--fg) 40%, transparent); } }
+.cmp-bar .cmp-tool, .cmp-bar .cmp-sep, .cmp-box .cmp-members { transition: opacity .22s ease, visibility 0s linear 0s; }
+.cmp-box.recording .cmp-bar .cmp-tool:not(.cmp-mic), .cmp-box.recording .cmp-bar .cmp-sep, .cmp-box.recording .cmp-members { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .22s ease, visibility 0s linear .22s; }
+.cmp-wave { position: absolute; left: 14px; right: 84px; bottom: 6px; height: 32px; z-index: 1; display: flex; align-items: center; gap: 12px; animation: cmp-wave-in .22s ease both; }
+@keyframes cmp-wave-in { from { opacity: 0; } }
+.cmp-wave-time { flex: none; font: 12.5px var(--sans); font-variant-numeric: tabular-nums; color: var(--dim); min-width: 30px; }
+.cmp-wave-bars { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; justify-content: flex-end; gap: 3px; overflow: hidden; }
+.cmp-wave-bars > i { flex: none; width: 2px; border-radius: 1px; background: color-mix(in srgb, var(--fg) 70%, transparent); transition: height .12s ease-out; }
+.cmp-wave-stop { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; color: var(--fg); background: color-mix(in srgb, var(--fg) 12%, transparent); }
+.cmp-wave-stop:hover { background: color-mix(in srgb, var(--fg) 20%, transparent); }
+.cmp-wave-stop svg { fill: currentColor; }
+:root[data-look="claude"] .cmp-tool.rec { color: var(--fg); }
+
+.cmp-wave-busy { flex: none; font: 12.5px var(--sans); color: var(--dim); }
+.cmp-wave-bars.busy > i { animation: ta-tr-pulse .8s ease-in-out infinite alternate; }
+.cmp-wave-stop:disabled { opacity: .4; }
+
+/* 🎙 sits beside ↑ (like the Claude app), so the pointer doesn't travel; recording, it is ■ there. */
+:root[data-look="claude"] .cmp-bar .cmp-mic { position: absolute; right: 46px; bottom: 8px; width: 28px; height: 28px; border-radius: 50%; z-index: 2; }
+:root[data-look="claude"] .cmp-bar .cmp-mic.rec { color: var(--fg); background: color-mix(in srgb, var(--fg) 12%, transparent); }
+:root[data-look="claude"] .cmp-bar .cmp-mic.rec svg { fill: currentColor; }
+/* Settings > About: the voice model's row when the 🎙 brought the human here, breathing like the
+   chat box while recording. */
+.set-restart.set-voice.lit { animation: cmp-breathe 2.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .set-restart.set-voice.lit { animation: none; border-color: color-mix(in srgb, var(--fg) 40%, transparent); } }
+/* Progress bars in Settings (Software update, the voice model): one look, and they don't change
+   length. The row's text column takes the room it has (the bar no longer grows and shrinks with the
+   line above it), the numbers keep a fixed width, the fill is plain white; a size not known yet
+   pulses softly instead of the stripes; placing the update is the full bar. */
+:root[data-look="claude"] .set-restart > div:first-child { flex: 1; min-width: 0; }
+:root[data-look="claude"] .update-prog { width: 100%; max-width: 420px; }
+:root[data-look="claude"] .update-track { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--fg) 12%, transparent); }
+:root[data-look="claude"] .update-track span { background: var(--fg); transition: width .3s ease; }
+:root[data-look="claude"] .update-track.unknown span { background: var(--fg); animation: ta-tr-pulse 1s ease-in-out infinite alternate; }
+:root[data-look="claude"] .update-num { min-width: 11.5em; text-align: right; }

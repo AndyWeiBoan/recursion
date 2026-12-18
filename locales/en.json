@@ -2802,5 +2802,12 @@
   "voice.starting": "Opening the microphone…",
   "voice.hint": "Enter or Stop writes it in · Esc cancels",
   "voice.transcribing": "Turning speech into text…",
-  "voice.error": "Dictation failed: {error}"
+  "voice.error": "Dictation failed: {error}",
+  "voice.recording": "Recording",
+  "voice.model": "Voice input model",
+  "voice.modelReady": "Downloaded: 🎙 beside ↑ turns speech into text on this computer, offline.",
+  "voice.modelMissing": "For 🎙 beside ↑: speech into text on this computer, offline. About {mb} MB, downloaded once.",
+  "voice.modelFetching": "Downloading…",
+  "voice.downloadingShort": "Downloading…",
+  "voice.delete": "Delete"
 }

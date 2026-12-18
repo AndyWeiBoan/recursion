@@ -9,7 +9,7 @@ export type VoicePhase =
   | { s: "ask"; panel: string; size: number } // the model isn't here yet: fetch it?
   | { s: "downloading"; panel: string; got: number; total: number }
   | { s: "starting"; panel: string }
-  | { s: "recording"; panel: string; since: number; level: number }
+  | { s: "recording"; panel: string; since: number; level: number; levels: number[] } // levels: the latest, oldest first, for the wave
   | { s: "transcribing"; panel: string }
   | { s: "error"; panel: string; error: string };
 
@@ -50,12 +50,19 @@ function deliver(panel: string, text: string) {
   else waiting.set(panel, [...(waiting.get(panel) ?? []), text]);
 }
 
+/** How many of the latest levels the wave keeps (one each 100 ms). */
+export const WAVE_BARS = 96;
+
 let unlisten: (() => void)[] = [];
 async function listenAll() {
   if (unlisten.length) return;
   const { listen } = await import("@tauri-apps/api/event");
   unlisten = [
-    await listen<number>("voice-level", (e) => phase.s === "recording" && set({ ...phase, level: e.payload / 1000 })),
+    await listen<number>("voice-level", (e) => {
+      if (phase.s !== "recording") return;
+      const level = e.payload / 1000;
+      set({ ...phase, level, levels: [...phase.levels.slice(-(WAVE_BARS - 1)), level] });
+    }),
     await listen<{ got: number; total: number }>("voice-download", (e) => phase.s === "downloading" && set({ ...phase, ...e.payload })),
   ];
 }
@@ -67,10 +74,15 @@ export async function voiceToggle(panel: string) {
   await listenAll();
   try {
     const st = await call<{ model: boolean; size: number; downloading: boolean }>("voice_state");
-    if (!st.model) return set(st.downloading ? { s: "downloading", panel, got: 0, total: st.size } : { s: "ask", panel, size: st.size });
+    // No model yet: fetching it is the human's choice, in Settings > About (~240 MB).
+    if (!st.model) {
+      set({ s: "idle" });
+      (await import("./VoicePane")).pointAtVoiceModel();
+      return (await import("./Settings")).openSettings("about");
+    }
     set({ s: "starting", panel });
     await call("voice_start");
-    set({ s: "recording", panel, since: Date.now(), level: 0 });
+    set({ s: "recording", panel, since: Date.now(), level: 0, levels: [] });
   } catch (e) {
     set({ s: "error", panel, error: String(e) });
   }

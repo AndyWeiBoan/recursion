@@ -17,6 +17,7 @@ import { PickTabs } from "./PickList";
 import { Icon, type IconName } from "./icons";
 import { RemotePane } from "./Remote";
 import { SpellsPane } from "./Spells";
+import { VoiceModelSection } from "./VoicePane";
 
 export type SettingsPage = "general" | "agents" | "accounts" | "mcp" | "spells" | "remote" | "keys" | "about";
 const PAGES: { id: SettingsPage; label: string; icon: IconName }[] = [
@@ -343,6 +344,7 @@ function About() {
         </tbody>
       </table>
       <UpdateSection />
+      {desktop && <VoiceModelSection />}
       {desktop && (
         <div className="set-restart">
           <div>
