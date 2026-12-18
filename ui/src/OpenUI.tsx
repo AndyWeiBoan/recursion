@@ -1,11 +1,16 @@
 // An agent's ```openui block (OpenUI Lang, github.com/thesysdev/openui) drawn as our own
 // components inside its reply: a choice, a comparison, a table. Only @openuidev/lang-core's parser
 // is used (its React renderer needs React 19); what the human picks goes back as their reply.
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
+import type { ChartIn, SeriesIn } from "./OuiCharts";
+import { listClosed, reserveOwn } from "./chartData";
 import { createStreamingParser } from "@openuidev/lang-core";
 import { send, useWorkspace } from "./client";
 import { t } from "./i18n";
 import { Icon } from "./icons";
+
+// ECharts loads only when a chart first shows.
+const OuiChart = lazy(() => import("./OuiCharts"));
 
 // The components an agent may use, as the parser's JSON schema: args map to props in this order.
 const str = { type: "string" };
@@ -35,6 +40,11 @@ const SCHEMA = {
     Tabs: { type: "object", properties: { tabs: list() }, required: ["tabs"] },
     Tab: { type: "object", properties: { name: str, children: list() }, required: ["name"] },
     Approve: { type: "object", properties: { title: str, text: str, approve: str, reject: str }, required: ["title"] },
+    // Charts (plan #9): values that aren't numbers are missing, not 0; drawn by OuiCharts.tsx.
+    Columns: { type: "object", properties: { title: str, labels: list(str), series: list(), stacked: { type: "boolean" } }, required: ["labels", "series"] },
+    Line: { type: "object", properties: { title: str, labels: list(str), series: list(), smooth: { type: "boolean" } }, required: ["labels", "series"] },
+    Series: { type: "object", properties: { name: str, values: list(), color: str }, required: ["name", "values"] },
+    Pie: { type: "object", properties: { title: str, labels: list(str), values: list() }, required: ["labels", "values"] },
   },
 };
 
@@ -44,7 +54,9 @@ const isNode = (x: unknown): x is Node => !!x && typeof x === "object" && (x as 
 type Log = NonNullable<ReturnType<typeof useWorkspace>>["messages"];
 
 /** `readonly` (a recap): drawn as it was, nothing to click but the fold; `log`, the messages to read its answer from. */
-export default function OpenUIBlock({ src, done, panel, msg, alias, readonly, log }: { src: string; done: boolean; panel: string; msg: string; alias?: string; readonly?: boolean; log?: Log }) {
+export default function OpenUIBlock({ src, done, panel, msg, alias, readonly, log, whole }: { src: string; done: boolean; panel: string; msg: string; alias?: string; readonly?: boolean; log?: Log; whole?: string }) {
+  // Charts' own palette colours, read from the whole message before any chart is coloured.
+  useMemo(() => reserveOwn(msg, whole ?? src), [msg, whole, src]);
   const parsed = useMemo(() => {
     try {
       return createStreamingParser(SCHEMA, "Card").set(src, done);
@@ -241,6 +253,27 @@ export default function OpenUIBlock({ src, done, panel, msg, alias, readonly, lo
           </div>
         );
       }
+      case "Columns":
+      case "Line":
+      case "Pie": {
+        const series: SeriesIn[] =
+          x.typeName === "Pie"
+            ? [{ name: typeof p.title === "string" ? p.title : "", values: Array.isArray(p.values) ? p.values : [] }]
+            : kids(x, "series").map((y) => {
+                const v = Array.isArray(y.props.values) ? y.props.values : [];
+                // Cut off mid-list, its last number may be only half written (160 as 16): left out.
+                // Only when the list itself wasn't closed (a cut in the colour after it leaves it whole).
+                return { name: String(y.props.name ?? ""), values: y.partial && !listClosed(src, (y as { statementId?: string }).statementId, String(y.props.name ?? "")) ? v.slice(0, -1) : v, color: typeof y.props.color === "string" ? y.props.color : undefined };
+              });
+        // Its title shows in the card's head when it is the card itself; inside a card, above it.
+        const chart: ChartIn = { kind: x.typeName, title: typeof p.title === "string" && x !== r ? p.title : undefined, labels: strs(p.labels), series, stacked: p.stacked === true, smooth: p.smooth === true };
+        return (
+          <Suspense key={key} fallback={<div className="oui-chart"><div className="oui-chart-box waiting" /></div>}>
+            {/* The reply over but the block cut short: what came is drawn, and it says so. */}
+            <OuiChart chart={chart} msg={msg} done={done} cut={done && (!!x.partial || kids(x, "series").some((y) => y.partial))} />
+          </Suspense>
+        );
+      }
       case "Ask":
         return <OuiAsk key={key} title={typeof p.title === "string" ? p.title : ""} questions={(Array.isArray(p.questions) ? p.questions : []).filter(isNode)} done={live} answered={picked} onSubmit={pick} />;
       case "Checks": {
@@ -362,6 +395,10 @@ function weight(x: Node): number {
       return n("items");
     case "Bars":
       return n("labels");
+    case "Columns":
+    case "Line":
+    case "Pie":
+      return 6;
     case "Diff":
       return n("files");
     case "Compare":
@@ -412,6 +449,13 @@ function summary(x: Node, picked: string | null): string {
     case "Choices":
       return t("oui.nOptions", { n: Array.isArray(x.props.options) ? x.props.options.length : 0 });
     case "Bars":
+      return t("oui.nItems", { n: Array.isArray(x.props.labels) ? x.props.labels.length : 0 });
+    case "Columns":
+    case "Line": {
+      const k = kids(x, "series");
+      return [k.length > 1 ? t("oui.nSeries", { n: k.length }) : "", t("oui.nItems", { n: Array.isArray(x.props.labels) ? x.props.labels.length : 0 })].filter(Boolean).join(" · ");
+    }
+    case "Pie":
       return t("oui.nItems", { n: Array.isArray(x.props.labels) ? x.props.labels.length : 0 });
     case "Ask":
       return t("oui.nQuestions", { n: kids(x, "questions").length });

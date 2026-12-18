@@ -2791,5 +2791,17 @@
   "voice.modelMissing": "給 ↑ 旁邊的 🎙 用：在這台電腦上離線把語音轉成文字。約 {mb} MB，只需下載一次。",
   "voice.modelFetching": "下載中…",
   "voice.downloadingShort": "下載中…",
-  "voice.delete": "刪除"
+  "voice.delete": "刪除",
+  "chart.missing": "有 {n} 個值無法讀取：不畫出來，也不當成 0",
+  "chart.uneven": "標籤和數值數量不一致：只畫對得上的部分",
+  "chart.pieNegative": "圓餅圖不能有負值，請改用直條圖",
+  "chart.pieIncomplete": "資料不完整，無法算出正確比例，所以不畫",
+  "chart.empty": "沒有可畫的資料",
+  "chart.other": "其他",
+  "oui.nSeries": "{n} 組",
+  "oui.kind.Columns": "直條圖",
+  "oui.kind.Line": "曲線圖",
+  "oui.kind.Pie": "圓餅圖",
+  "chart.clash": "「{names}」指定了相同的顏色，只能靠圖例和數值區分",
+  "chart.cut": "回覆在圖表寫完前就中斷了：只畫出已收到的部分"
 }

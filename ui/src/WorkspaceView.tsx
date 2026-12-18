@@ -2936,7 +2936,7 @@ function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel
         splitOpenUI(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text).map((x, i) =>
           x.ui !== undefined ? (
             <Suspense key={i} fallback={<pre className="oui-raw">{x.ui}</pre>}>
-              <OpenUIBlock src={x.ui} done={!!x.done || !m.streaming} panel={panel} msg={m.id} alias={who?.alias} />
+              <OpenUIBlock src={x.ui} done={!!x.done || !m.streaming} panel={panel} msg={m.id} alias={who?.alias} whole={m.text} />
             </Suspense>
           ) : (
             <div key={i} className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(x.md ?? "", aliases, false, true) }} />

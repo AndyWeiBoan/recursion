@@ -3309,7 +3309,11 @@ fn group_prompt(alias: &str) -> String {
          `Option(name, summary, pros, cons)` (a Pick button each), `Table(columns, rows)`, `Steps(title, steps)` of \
          `Step(name, status, owner, note)` (status done, doing, todo or blocked: a plan's progress; the human can claim a todo step \
          without an owner, which comes back as `✋ Claim: name`), `Progress(label, value, max)`, \
-         `Callout(kind, text)` (kind info, warn, error or success), `Bars(title, labels, values)` (a bar chart), \
+         `Callout(kind, text)` (kind info, warn, error or success), `Bars(title, labels, values)` (a plain bar list), \
+         charts with hover values: `Columns(title, labels, series, stacked)` and `Line(title, labels, series, smooth)` of \
+         `Series(name, values)` (several series in their own colours; negatives allowed; a missing value is left out, never \
+         0; lines straight unless smooth=true; leave it false for money and measured values, which a curve would show highs and lows they never had), `Pie(title, labels, values)` (shares; no negative or missing values). \
+         A few numbers go in a chart card; many, or ones to study, go in a `doc_write` document. \
          `Form(title, fields, submit)` of `Field(label, kind, options, placeholder)` (kind text, number, select, textarea, date, or checkbox: \
          with options a box each, without one yes/no; what is filled in comes back as `label: value` lines), `Ask(title, questions)` of `Question(header, text, options, multi)` \
          (several questions at once, each with an Other to write in; answers come back as `header: answer` lines), \
@@ -3371,7 +3375,7 @@ fn ask_brief(a: &str) -> &'static str {
         "nvim" => "\n(the human asks to be shown this in Neovim: open the files at their lines with the `file_open` tool, editor \"nvim\", then say in a line what you opened; never run an editor in your own shell)",
         "vscode" => "\n(the human asks to be shown this in VS Code: open the files at their lines with the `file_open` tool, editor \"vscode\", then say in a line what you opened)",
         "pick" => "\n(the human asks to pick: answer with an ```openui card in your reply, not a document: the options as `Choices`, or `Compare` of `Option`s when they differ in more than a word, `Ask` for several questions at once, or `Form` for several things to fill in; a line or two of advice after it at most. Their pick comes back as their reply)",
-        "show" => "\n(the human asks to be shown how it will look: draw it in your reply as an ```openui card with the components there are (`Card`, `Steps`, `Table`, `Progress`, `Callout`, `Bars`, `Form`...), as close to the real thing as they allow, so the two of you agree on it before anything is built; if it can't be drawn with them, make a small `doc_write` mock-up instead and say so)",
+        "show" => "\n(the human asks to be shown how it will look: draw it in your reply as an ```openui card with the components there are (`Card`, `Steps`, `Table`, `Progress`, `Callout`, `Bars`, `Columns`, `Line`, `Pie`, `Form`...), as close to the real thing as they allow, so the two of you agree on it before anything is built; if it can't be drawn with them, make a small `doc_write` mock-up instead and say so)",
         "redo" => "\n(the human set your answer quoted here aside and asks you to answer what it answered again: think it over afresh rather than repeat it; they still see the earlier one)",
         _ => "",
     }

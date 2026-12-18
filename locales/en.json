@@ -2809,5 +2809,17 @@
   "voice.modelMissing": "For 🎙 beside ↑: speech into text on this computer, offline. About {mb} MB, downloaded once.",
   "voice.modelFetching": "Downloading…",
   "voice.downloadingShort": "Downloading…",
-  "voice.delete": "Delete"
+  "voice.delete": "Delete",
+  "chart.missing": "{n} values couldn't be read: left out, not counted as 0",
+  "chart.uneven": "The labels and the values aren't the same length: only what lines up is drawn",
+  "chart.pieNegative": "A pie can't have negative values: a column chart shows them",
+  "chart.pieIncomplete": "Some values are missing, so the shares wouldn't be true: not drawn",
+  "chart.empty": "Nothing to draw",
+  "chart.other": "Other",
+  "oui.nSeries": "{n} series",
+  "oui.kind.Columns": "Column chart",
+  "oui.kind.Line": "Line chart",
+  "oui.kind.Pie": "Pie chart",
+  "chart.clash": "“{names}” were given the same colour: tell them apart by the legend and values",
+  "chart.cut": "The reply stopped before the chart was written out: only what came is drawn"
 }

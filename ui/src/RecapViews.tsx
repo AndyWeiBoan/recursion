@@ -309,7 +309,7 @@ function RecapMsg({ m, more, byId, lit, panel, log }: { m: Msg; more: Msg[]; byI
     body = splitOpenUI(m.text).map((x, i) =>
       x.ui !== undefined ? (
         <Suspense key={i} fallback={<pre className="oui-raw">{x.ui}</pre>}>
-          <OpenUIBlock src={x.ui} done panel={panel} msg={m.id} readonly log={log} />
+          <OpenUIBlock src={x.ui} done panel={panel} msg={m.id} readonly log={log} whole={"text" in m ? m.text : undefined} />
         </Suspense>
       ) : (
         <div key={i} className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(x.md ?? "", {}, false) }} />
