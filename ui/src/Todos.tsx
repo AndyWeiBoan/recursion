@@ -17,6 +17,7 @@ import type { Member, PlanKind, Task, Plan } from "./types";
 import { Icon, type IconName } from "./icons";
 import { Avatar } from "./WorkspaceView";
 import { actor, labels, openStep, steps, stopper, through } from "./tasks";
+import { WORKFLOWS } from "./retired";
 
 // Which plan is open, per chat; outside React so it survives the drawer re-mounting.
 const openList = new Map<string, string>();
@@ -283,7 +284,7 @@ export function Peek({ panel, list, members, fresh, query }: { panel: string; li
         )}
         <span className="todo-peek-text">{t.text}</span>
         <Waiting panel={panel} list={list} t={t} />
-        {!list.from && t.state === "todo" && !t.archived && <CardRun panel={panel} list={list.id} item={t.id} />}
+        {WORKFLOWS && !list.from && t.state === "todo" && !t.archived && <CardRun panel={panel} list={list.id} item={t.id} />}
         {by && <Who id={by} members={members} />}
         <span className="todo-peek-acts" onClick={(e) => e.stopPropagation()}>
           {!flow && (t.archived ? (
@@ -384,7 +385,8 @@ export function AutoRun({ panel, list, compact }: { panel: string; list: Plan; c
       {running && <span className={`auto-tag${a?.why ? " held" : ""}`} title={a?.why || tr("auto.running")}><Icon name="auto" size={11} />{!compact && ` ${tr("auto.running")}`}</span>}
       {running && a?.why && !a.held && !compact && <span className="auto-why" title={a.why}>{a.why}</span>}
       {a?.paused && <span className="auto-tag off" title={a.why || undefined}>{tr("auto.pausedTag")}{a.why && !compact ? ` · ${a.why}` : ""}</span>}
-      {left && (
+      {/* A workflow's or debate's run, while they are hidden: paused, it stays so. */}
+      {left && (WORKFLOWS || running || !list.from) && (
         <button className="auto-btn" onClick={() => send({ t: "plan_auto", panel, list: list.id, on: !running })} title={tr(running ? "auto.pauseHint" : "auto.startHint")}>
           <Icon name={running ? "stop" : "auto"} size={12} /> {tr(running ? "auto.pause" : "auto.start")}
         </button>
@@ -595,7 +597,7 @@ function PlanView({ panel, list, members, back }: { panel: string; list: Plan; m
           ({p.done}/{p.total})
         </span>
         <AutoRun panel={panel} list={list} />
-        {!list.from && items.length > 0 && (
+        {WORKFLOWS && !list.from && items.length > 0 && (
           <button className="task-select" onClick={() => openTasks({ seed: { panel, name: list.name, steps: stepsOf(items, st) } })} title={tr("wf.fromPlanHint")}>
             {tr("wf.fromPlan")}
           </button>

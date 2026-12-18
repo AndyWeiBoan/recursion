@@ -2,6 +2,7 @@
 // who does a kind of step and what an agent holding it may do; the human writes it and, here or in
 // an agent's settings, puts it on agents. Only the human: no agent widens what it or another may do.
 // Its card: what the role is on the left (brief, tools, files), who uses it and where on the right.
+import { WORKFLOWS } from "./retired";
 import { useState } from "react";
 import { send, useLibrary } from "./client";
 import { useDismiss } from "./dismiss";
@@ -233,7 +234,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                 <span className="rl-hint"><Icon name="lock" size={12} /> {tr("role.onlyYou")}</span>
               </div>
               <div className="rl-plist">
-                {GROUPS.filter((g) => !g.later).map((g) => {
+                {GROUPS.filter((g) => !g.later && (WORKFLOWS || g.k !== "workflows")).map((g) => {
                   const on = !!r.perms[g.k];
                   const n = g.tools.filter((t) => !off.includes(t)).length;
                   return (
@@ -269,7 +270,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                 ))}
               </span>
               <p className="rl-fdesc">{tr(`role.fd.${r.perms.files}`)}</p>
-              {r.perms.files === "read_only" && used.length > 0 && <p className="rl-fwarn"><Icon name="warn" size={12} /> {tr("role.fwarn", { steps: used.join("、") })}</p>}
+              {WORKFLOWS && r.perms.files === "read_only" && used.length > 0 && <p className="rl-fwarn"><Icon name="warn" size={12} /> {tr("role.fwarn", { steps: used.join("、") })}</p>}
             </div>
             <div className="rl-sec">
               <div className="rl-lab">{tr("role.handOut")}</div>
@@ -341,6 +342,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                   )}
                   </div>
                 </div>
+                {WORKFLOWS && (
                 <div className="rl-sec">
                   <div className="rl-lab">{tr("role.usedIn")}</div>
                   {(x.usedIn ?? []).map((u) => (
@@ -351,6 +353,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                   ))}
                   {!x.usedIn?.length && <p className="dim rl-small">{tr("role.usedNone")}</p>}
                 </div>
+                )}
                 <div className="rl-sec">
                   <div className="rl-lab">{tr("role.log")}</div>
                   <div className="rl-log">

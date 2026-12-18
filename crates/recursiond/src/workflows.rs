@@ -8,6 +8,10 @@
 //! versions; an agent's (`workflow_write`) are a draft the human publishes, and a draft never runs.
 //! `{卡片}` in a task's text is the title of the card a run is for.
 
+/// Workflow (and Debate) are hidden while agents messaging each other takes their place: the
+/// agents aren't offered the `workflow_*` tools (a call still works, for what was made with them).
+pub const SHOWN: bool = false;
+
 use crate::workspace::{Assign, Rel};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

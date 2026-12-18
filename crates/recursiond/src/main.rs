@@ -690,6 +690,10 @@ impl App {
                 continue;
             }
             looked = now;
+            // Workflow is hidden (to be made again): none of its triggers fire meanwhile.
+            if !crate::workflows::SHOWN {
+                continue;
+            }
             let (cwds, off): (Vec<(String, bool)>, bool) = {
                 let st = self.state.lock().unwrap();
                 let mut seen = HashSet::new();

@@ -1,5 +1,6 @@
 // 產出 drawer on the right of a chat panel: one searchable list of its threads, documents and pages
 // → one thread (its quote, talk, reply box), or the document / page opened in its panel.
+import { WORKFLOWS } from "./retired";
 import { FileTree } from "./FileTree";
 import { useKept } from "./kept";
 import { useDragWidth } from "./Layout";
@@ -252,7 +253,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
   const attached = useMemo(() => attachedOf(false), [ws.messages, gone]);
   const anchor = ui.msg ? ws.messages.find((m) => m.id === ui.msg) : undefined;
   // A message's 💬 badge asks for its threads only. Pictures are among the Docs now.
-  const filter = anchor ? "thread" : ui.filter === "image" ? "doc" : ui.filter;
+  const filter = anchor ? "thread" : ui.filter === "image" ? "doc" : ui.filter === "debate" && !WORKFLOWS ? "all" : ui.filter;
   const [docsOf, setDocsOf] = useKept<DocsOf>(`docs.of.${panel}`, "all");
   // In the Docs tab, whether this kind is shown (its chip, or all of them).
   const inDocs = (k: string) => filter === "doc" && (k === "image" ? docsOf !== "file" : (k === "doc" || k === "diagram" || k === "file") && docsOf !== "image");
@@ -632,7 +633,7 @@ function Tabs({ filter, count, badge, pick }: { filter: ArtifactFilter; count: (
   return (
     <div className="td-tabs-wrap">
       <div className="td-tabs" role="tablist" ref={row}>
-        {KINDS.map((k) => (
+        {KINDS.filter((k) => WORKFLOWS || k.id !== "debate").map((k) => (
           <button key={k.id} data-tab={k.id} role="tab" aria-selected={filter === k.id} className={filter === k.id ? "on" : ""} style={hidden.includes(k.id) ? { visibility: "hidden" } : undefined} tabIndex={hidden.includes(k.id) ? -1 : 0} onClick={() => pick(k.id)}>
             {label(k)}
           </button>

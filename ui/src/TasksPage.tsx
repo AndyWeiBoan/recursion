@@ -19,6 +19,7 @@ import { addToChat, QuoteButton, startRefDrag, type Payload } from "./refs";
 import { copyText } from "./clipboard";
 import { fillVars, openWorkflow, stepsOf, useRoles, useWorkflows, type Role, type Spec, type Trigger, type When, type Workflow } from "./workflowStore";
 import { whoWords } from "./Workflows";
+import { WORKFLOWS } from "./retired";
 import { RoleCard, TEMPLATES, blankRole, type RoleAt } from "./Roles";
 import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph, Who as WhoMark, type RunFocus } from "./Todos";
 import { labels, steps as stepsIn } from "./tasks";
@@ -91,7 +92,7 @@ export function TasksPage() {
   const everyRole: Role[] = o.projects.flatMap((p) => (p.roles ?? []).map((r) => (p.home ? r : { ...r, where: p.name })));
   const plans: PlanAt[] = o.projects.flatMap((p) => p.plans.map((x) => ({ ...x, project: p.home ? "Home" : p.name, members: p.named.find((c) => c.id === x.panel)?.members ?? [] })));
   const wfs: WfAt[] = o.projects.flatMap((p) =>
-    p.workflows.map((w) => ({
+    p.workflows.filter((w) => WORKFLOWS || w.kind !== "debate").map((w) => ({
       w,
       project: p.home ? tr("wf.shared") : p.name,
       // Written from a chat of its project (the one it belongs to), else the project itself.
@@ -142,7 +143,7 @@ export function ChatTasks({ panel, query = "", run }: { panel: string; query?: s
   const roles = useRoles(panel);
   const lists = ws.todo_lists ?? [];
   const at = (plan: Plan): PlanAt => ({ panel, chat: "", project: "", plan, members });
-  const mine = (all ?? []).filter((w) => w.chats.includes(panel) || w.draft?.chat === panel || lists.some((l) => l.from?.workflow === w.id));
+  const mine = (all ?? []).filter((w) => (WORKFLOWS || w.kind !== "debate") && (w.chats.includes(panel) || w.draft?.chat === panel || lists.some((l) => l.from?.workflow === w.id)));
   const wfs: WfAt[] = mine.map((w) => ({ w, project: "", edit: panel, runIn: [{ id: panel, name: "", project: "" }], runs: lists.filter((l) => l.from?.workflow === w.id).map(at), members, roles }));
   return <Tasks wfs={wfs} todos={lists.filter((l) => !l.from).map(at)} newPanel={panel} chat={panel} query={query} others={(all ?? []).filter((w) => !mine.includes(w) && w.version > 0)} runFocus={run} />;
 }
@@ -150,6 +151,8 @@ export function ChatTasks({ panel, query = "", run }: { panel: string; query?: s
 function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat, others, query, roles, runFocus }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; limits?: AutoLimits; projects?: string[]; chat?: string; others?: Workflow[]; query?: string; roles?: RoleAt[]; runFocus?: RunFocus }) {
   // Its sub-tab and open/done, as left: coming back from another tab of Materials keeps them.
   const [tab, setTab] = useKept<"wf" | "todo" | "role">(`tasks.tab.${chat ?? "home"}`, "wf");
+  // No Workflow tab while it is hidden (to be made again): its lists instead.
+  useEffect(() => void (!WORKFLOWS && tab === "wf" && setTab("todo")), [tab]);
   const [freshRole, setFreshRole] = useState<Role | null>(null);
   const [roleMenu, setRoleMenu] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -163,7 +166,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
   const f = useFocus();
   // Sent here to write a workflow, or to make one from a plan.
   useEffect(() => {
-    if (!home || !f) return;
+    if (!home || !f || (!WORKFLOWS && !f.role)) return;
     focus = null;
     if (f.role) return (close(), setTab("role"), setOpen(f.role));
     setTab("wf");
@@ -173,7 +176,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
   const close = () => (setOpen(null), setEditing(false), setFresh(null), setFreshRole(null));
   // A workflow's run asked for from the chat: its workflow, open, the run under it.
   useEffect(() => {
-    if (!runFocus?.workflow) return;
+    if (!WORKFLOWS || !runFocus?.workflow) return;
     setTab("wf");
     setFresh(null);
     setEditing(false);
@@ -232,11 +235,16 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
             <Icon name="todoList" size={18} /> {tr("kind.automation")}
           </h2>
         )}
+        {/* One tab alone (no Workflow, no roles here) needs no row of tabs. */}
+        {(WORKFLOWS || !!roles) && (
         <div className="tk-tabs" role="tablist">
-          <button className={tab === "wf" ? "on" : ""} onClick={() => pick("wf")} role="tab" aria-selected={tab === "wf"}>
-            <Icon name="workflow" size={13} /> Workflow <span className="tk-n">{wfs.length}</span>
-            {waitWf > 0 && <span className="tk-badge">{waitWf}</span>}
-          </button>
+          {/* Workflow is hidden (to be made again), its tab too. */}
+          {WORKFLOWS && (
+            <button className={tab === "wf" ? "on" : ""} onClick={() => pick("wf")} role="tab" aria-selected={tab === "wf"}>
+              <Icon name="workflow" size={13} /> Workflow <span className="tk-n">{wfs.length}</span>
+              {waitWf > 0 && <span className="tk-badge">{waitWf}</span>}
+            </button>
+          )}
           <button className={tab === "todo" ? "on" : ""} onClick={() => pick("todo")} role="tab" aria-selected={tab === "todo"}>
             <Icon name="todoList" size={13} /> {tr("todo.partPlans")} <span className="tk-n">{openTodos.length}</span>
             {waitTodo > 0 && <span className="tk-badge">{waitTodo}</span>}
@@ -247,6 +255,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
             </button>
           )}
         </div>
+        )}
         <span className="tk-sp" />
         {home && (
           <label className={`tk-switch${off ? "" : " on"}`} title={tr(off ? "au.switchOffHint" : "au.switchOnHint")}>
@@ -280,7 +289,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
             </span>
           )}
           <span className="tk-sp" />
-          {home && tab === "wf" && (
+          {WORKFLOWS && home && tab === "wf" && (
             <button className="tk-btn pri" onClick={fresher}>
               <Icon name="add" size={12} /> {tr("tk.newWf")}
             </button>
@@ -444,20 +453,20 @@ function WorkflowCard({ x, home, editing, setEditing, onClose, focus }: { x: WfA
         {home && <span className="tk-cell mono">{latest ? when(latest.plan.created) : "—"}</span>}
         <span className="tk-acts" data-stop>
           <QuoteButton panel={x.edit} p={wfRef(w)} />
-          {w.version > 0 && !editing && (now.some((r) => outcome(r.plan) === "going") ? <StopRuns runs={now.filter((r) => outcome(r.plan) === "going")} compact={!home} /> : <RunButton x={x} compact={!home} />)}
-          {!editing && (
+          {w.version > 0 && !editing && (now.some((r) => outcome(r.plan) === "going") ? <StopRuns runs={now.filter((r) => outcome(r.plan) === "going")} compact={!home} /> : WORKFLOWS ? <RunButton x={x} compact={!home} /> : null)}
+          {WORKFLOWS && !editing && (
             <button className="icon-btn" onClick={edit} title={tr(w.draft ? "wf.openDraft" : "wf.edit")} aria-label={tr(w.draft ? "wf.openDraft" : "wf.edit")}>
               <Icon name="edit" size={13} />
             </button>
           )}
-          {/* Delete: beside 編輯, on its row. */}
-          {!editing && (
+          {/* Delete: beside 編輯, on its row (not while hidden: its runs are looked up by it). */}
+          {WORKFLOWS && !editing && (
             <button className="icon-btn tk-del" onClick={() => void ask(tr("tk.deleteConfirm", { name: w.name })).then((ok) => ok && (send({ t: w.version === 0 ? "workflow_discard" : "workflow_delete", panel: x.edit, id: w.id }), onClose()))} title={tr("tk.deleteWf")} aria-label={tr("tk.deleteWf")}>
               <Icon name="trash" size={13} />
             </button>
           )}
           {/* Copy: in its card's menu, once it is open. */}
-          {!editing && (
+          {WORKFLOWS && !editing && (
             <span className="tk-only-open tk-menuwrap">
               <button className="icon-btn" onClick={() => setMenu((m) => !m)} aria-label={tr("tk.more")}>
                 <Icon name="more" size={14} />
@@ -668,7 +677,7 @@ function StepsView({ steps, members, roles, run, children, w, panel }: { steps: 
                       {by ? <WhoMark id={by} members={run?.members ?? members} /> : specWho(t, members, roles)}
                     </span>
                     <span className="tk-cell">
-                      {ran && run && (ran.state === "done" || ran.state === "failed") && (
+                      {WORKFLOWS && ran && run && (ran.state === "done" || ran.state === "failed") && (
                         <button className={`tk-redo${ran.state === "failed" ? " failed" : ""}`} data-stop onClick={() => send({ t: "plan_task_redo", panel: run.panel, list: run.plan.id, id: ran.id })} title={tr("tk.redoHint")}>
                           <Icon name="rewind" size={12} /> {tr("tk.redo")}
                         </button>
@@ -835,7 +844,7 @@ function RunRow({ r, home, defaultOpen, roles }: { r: PlanAt; home: boolean; def
               </span>
               <span className="tk-cell tk-runwho">
                 {!t.script && (t.done_by ?? t.worker) && <WhoMark id={(t.done_by ?? t.worker)!} members={r.members} />}
-                {(t.state === "done" || t.state === "failed") && (
+                {WORKFLOWS && (t.state === "done" || t.state === "failed") && (
                   <button className={`tk-redo${t.state === "failed" ? " failed" : ""}`} data-stop onClick={() => send({ t: "plan_task_redo", panel: r.panel, list: l.id, id: t.id })} title={tr("tk.redoHint")}>
                     <Icon name="rewind" size={12} />
                   </button>
@@ -1169,8 +1178,9 @@ function Triggers({ x }: { x: WfAt }) {
             const f = t.fired?.[t.fired.length - 1];
             return (
               <div key={t.id} className={`tk-trg-r${t.on ? "" : " off"}`}>
+                {/* While Workflow is hidden a trigger can only be turned off. */}
                 <label className={`tk-switch${t.on ? " on" : ""}`} title={tr(t.on ? "trig.turnOff" : "trig.turnOn")}>
-                  <input type="checkbox" checked={t.on} onChange={() => save({ ...t, on: !t.on })} />
+                  <input type="checkbox" checked={t.on} disabled={!WORKFLOWS && !t.on} onChange={() => (WORKFLOWS || t.on) && save({ ...t, on: !t.on })} />
                   <span className="tk-sw" />
                 </label>
                 <span className="tk-trg-what">
@@ -1189,12 +1199,16 @@ function Triggers({ x }: { x: WfAt }) {
                 </span>
                 <span className="tk-cell mono">{t.on ? (t.next ? stamp(t.next) : "—") : <span className="dim">{tr("trig.offNow")}</span>}</span>
                 <span className="tk-acts">
-                  <button className="tk-btn" onClick={() => send({ t: "trigger_run_now", panel: x.edit, id: w.id, trigger: t.id })} title={tr("trig.nowHint")}>
-                    <Icon name="play" size={11} /> {tr("trig.now")}
-                  </button>
-                  <button className="icon-btn" onClick={() => setForm(t)} aria-label={tr("wf.edit")}>
-                    <Icon name="edit" size={13} />
-                  </button>
+                  {WORKFLOWS && (
+                    <>
+                      <button className="tk-btn" onClick={() => send({ t: "trigger_run_now", panel: x.edit, id: w.id, trigger: t.id })} title={tr("trig.nowHint")}>
+                        <Icon name="play" size={11} /> {tr("trig.now")}
+                      </button>
+                      <button className="icon-btn" onClick={() => setForm(t)} aria-label={tr("wf.edit")}>
+                        <Icon name="edit" size={13} />
+                      </button>
+                    </>
+                  )}
                 </span>
               </div>
             );
@@ -1204,7 +1218,7 @@ function Triggers({ x }: { x: WfAt }) {
       {!list.length && !form && <p className="tk-empty">{tr("trig.none")}</p>}
       {form ? (
         <TriggerForm t={form} chats={x.runIn} onSave={(t) => (save(t), setForm(null))} onDelete={form.id ? () => (send({ t: "trigger_delete", panel: x.edit, id: w.id, trigger: form.id }), setForm(null)) : undefined} onClose={() => setForm(null)} />
-      ) : (
+      ) : WORKFLOWS && (
         <button className="link-btn tk-trg-add" onClick={() => setForm({ id: "", on: true, when: { kind: "weekly", days: [1, 2, 3, 4, 5], at: "09:00" }, chat: x.runIn[0]?.id ?? "", next: 0, created: 0 })}>
           <Icon name="add" size={12} /> {tr("trig.add")}
         </button>
@@ -1400,7 +1414,7 @@ function TodoCard({ x, home, onClose }: { x: PlanAt; home: boolean; onClose: () 
           <div className="tk-ract">
             <AutoRun panel={x.panel} list={l} />
             <span className="tk-sp" />
-            {l.items.length > 0 && (
+            {WORKFLOWS && l.items.length > 0 && (
               <button className="tk-btn" onClick={() => (home ? openTasks({ seed: { panel: x.panel, name: l.name, steps: stepsOf(l.items, stepsIn(l.items)) } }) : openWorkflow({ panel: x.panel, seed: { name: l.name, steps: stepsOf(l.items, stepsIn(l.items)) } }))}>
                 <Icon name="workflow" size={12} /> {tr("wf.fromPlan")}
               </button>
@@ -1449,12 +1463,16 @@ function NewMenu({ chat, others, onNewWorkflow, onNewPlan }: { chat: string; oth
           <button onClick={() => (setOpen(null), onNewPlan())}>
             <Icon name="todoList" size={12} /> {tr("todo.addPlan")}
           </button>
-          <button onClick={() => setOpen("run")} disabled={!others.length}>
-            <Icon name="play" size={12} /> {tr("wf.startOther")}
-          </button>
-          <button onClick={() => (setOpen(null), onNewWorkflow())}>
-            <Icon name="workflow" size={12} /> {tr("tk.newWf")}
-          </button>
+          {WORKFLOWS && (
+            <>
+              <button onClick={() => setOpen("run")} disabled={!others.length}>
+                <Icon name="play" size={12} /> {tr("wf.startOther")}
+              </button>
+              <button onClick={() => (setOpen(null), onNewWorkflow())}>
+                <Icon name="workflow" size={12} /> {tr("tk.newWf")}
+              </button>
+            </>
+          )}
         </Pop>
       )}
       {open === "run" && (

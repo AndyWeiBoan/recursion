@@ -5,6 +5,7 @@ import { send, useSnapshot } from "./client";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import type { Spell, SpellUse } from "./types";
+import { retiredSpell } from "./retired";
 
 const NONE: Spell[] = [];
 export function useSpells(): Spell[] {
@@ -57,7 +58,7 @@ export function SpellsPane() {
       {spells.length > 0 && (
         <div className="spell-list">
           {spells.map((s, i) =>
-            editing === s.id ? (
+            retiredSpell(s) ? null : editing === s.id ? (
               <SpellEdit
                 key={s.id}
                 s={s}

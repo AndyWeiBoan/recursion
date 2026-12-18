@@ -4,6 +4,7 @@ import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksP
 import { leftUndone } from "./Todos";
 import { runWorkflow, startDebate } from "./Workflows";
 import { useWorkflows } from "./workflowStore";
+import { retiredSpell, WORKFLOWS } from "./retired";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { castOf, SpellChip, useSpells } from "./Spells";
@@ -1530,7 +1531,7 @@ export function RunCard({ panel, plan, byId, aliases, result, focus, defaultFold
   };
   // Again: a debate with its topic and models; a workflow as it is now.
   const w = !d ? wfs?.find((x) => x.id === plan.from?.workflow) : undefined;
-  const again = d ? () => startDebate(panel, { topic: d.topic, models: d.picks?.length ? d.picks : undefined, modPick: d.mod_pick }) : w ? () => runWorkflow(panel, w) : undefined;
+  const again = !WORKFLOWS ? undefined : d ? () => startDebate(panel, { topic: d.topic, models: d.picks?.length ? d.picks : undefined, modPick: d.mod_pick }) : w ? () => runWorkflow(panel, w) : undefined;
   // While it runs, the steps done long ago fold behind a line; what is on now always shows.
   const now = items.findIndex((t) => t.state !== "done" && t.state !== "failed");
   const shown = all || !running || now < 0 ? items : items.filter((_, i) => i >= now - 2);
@@ -1573,7 +1574,8 @@ export function RunCard({ panel, plan, byId, aliases, result, focus, defaultFold
         <span className={`debate-st${running && !paused ? " on" : ""}`}>{status}</span>
         <span className="debate-sp" />
         <span className="dim">{done}/{items.length}</span>
-        {running && (
+        {/* Paused, it can't be started again while Workflow and Debate are hidden (only stopped). */}
+        {running && (WORKFLOWS || !paused) && (
           <button className="debate-again" onClick={() => send({ t: "plan_auto", panel, list: plan.id, on: paused })} title={tr(paused ? "auto.startHint" : "auto.pauseHint")} aria-label={tr(paused ? "auto.start" : "auto.pause")}>
             <Icon name={paused ? "play" : "pause"} size={13} />
           </button>
@@ -1730,9 +1732,12 @@ function RunLine({ panel, plan, what, result, words }: { panel: string; plan: Pl
           <Icon name="doc" size={12} /> {r.title}
         </button>
       ))}
-      <button className="run-line-open" onClick={() => openRun(panel, plan.id, what === "need" ? stuck?.id : undefined, wfOf(plan))}>
-        {tr("run.line.open")}
-      </button>
+      {/* Its card is in Workflow or 辯論, hidden for now: nowhere to open it in. */}
+      {WORKFLOWS && (
+        <button className="run-line-open" onClick={() => openRun(panel, plan.id, what === "need" ? stuck?.id : undefined, wfOf(plan))}>
+          {tr("run.line.open")}
+        </button>
+      )}
     </div>
   );
 }
@@ -2092,9 +2097,16 @@ const Transcript = memo(function Transcript({
       return (
         <div key={m.id} className="run-ask">
           <MessageView panel={panel} m={m} who={byId.get(m.from)} byId={byId} first aliases={aliases} threads={threadCounts.get(m.id) ?? 0} />
-          <button className="run-ask-from" onClick={() => openRun(panel, p.id, m.run!.task, wfOf(p))} title={tr("run.line.open")}>
-            <Icon name="workflow" size={11} /> {p.name}{task ? ` › ${task.text}` : ""}
-          </button>
+          {/* Where it was asked: a link while Workflow shows, else only said. */}
+          {WORKFLOWS ? (
+            <button className="run-ask-from" onClick={() => openRun(panel, p.id, m.run!.task, wfOf(p))} title={tr("run.line.open")}>
+              <Icon name="workflow" size={11} /> {p.name}{task ? ` › ${task.text}` : ""}
+            </button>
+          ) : (
+            <span className="run-ask-from">
+              <Icon name="workflow" size={11} /> {p.name}{task ? ` › ${task.text}` : ""}
+            </span>
+          )}
         </div>
       );
     }
@@ -2540,7 +2552,7 @@ const MessageView = memo(function MessageView({
     return (
       <div className={`m-sys m-run${m.woke ? " woke" : ""}`} title={m.brief || undefined}>
         {m.text}
-        {wf && (
+        {wf && WORKFLOWS && (
           <button className="link-btn" onClick={() => openTasks({ workflow: wf, edit: true })}>
             {" "}{tr("wf.openDraft")}
           </button>
@@ -3092,7 +3104,7 @@ function AskPicker({ cast, onPick, onClose }: { cast: SpellUse[]; onPick: (id: s
   // Everything in the menu is a spell, the human's to change (Settings › Spells); the asks of
   // older messages still show on them.
   const all: { id: string; label: string; hint: string; full?: string; cmd: string; on?: boolean }[] = [
-    ...spells.filter((x) => !x.hidden).map((x) => ({ id: "spell:" + x.id, label: x.name, hint: x.action === "debate" ? tr("spell.debateNote") : firstSentence(x.prompt), full: x.prompt, cmd: "/" + x.name, on: cast.some((c) => c.name === x.name) })),
+    ...spells.filter((x) => !x.hidden && !retiredSpell(x)).map((x) => ({ id: "spell:" + x.id, label: x.name, hint: x.action === "debate" ? tr("spell.debateNote") : firstSentence(x.prompt), full: x.prompt, cmd: "/" + x.name, on: cast.some((c) => c.name === x.name) })),
     { id: "spells:manage", label: tr("spell.manage"), hint: "", cmd: "" },
   ];
   const words = q.trim().toLowerCase().replace(/^\//, "").split(/\s+/).filter(Boolean);
@@ -3417,12 +3429,12 @@ function Composer({
     if ((!text.trim() && !files.length && !refs.length && !edSel.length) || disabled) return;
     // `/辯論 題目`: a debate on it, the @named debating (asked to confirm, then it starts).
     const deb = /^\/(?:辯論|debate)(?:\s+([\s\S]*))?$/i.exec(text.trim());
-    if (deb && !rewindId) return debateOn(deb[1] ?? "");
+    if (deb && WORKFLOWS && !rewindId) return debateOn(deb[1] ?? "");
     // `/name` at the start casts that spell (each one there, before the words).
     let said = text;
     const spells = [...cast];
     for (let m; (m = /^\s*\/(\S+)(?:\s+|$)/.exec(said)); ) {
-      const sp = spellList.find((x) => x.name.toLowerCase() === m![1].toLowerCase());
+      const sp = spellList.find((x) => !retiredSpell(x) && x.name.toLowerCase() === m![1].toLowerCase());
       if (!sp) break;
       // The Debate spell, under whatever name: a debate on the rest.
       if (sp.action === "debate") return rewindId ? undefined : debateOn(said.slice(m[0].length));

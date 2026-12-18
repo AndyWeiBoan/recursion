@@ -67,7 +67,9 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::agents::recap_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::decide::wiki_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::knowledge::tools().as_array().unwrap().clone());
-    all.as_array_mut().unwrap().extend(crate::workflows::tools().as_array().unwrap().clone());
+    if crate::workflows::SHOWN {
+        all.as_array_mut().unwrap().extend(crate::workflows::tools().as_array().unwrap().clone());
+    }
     all.as_array_mut().unwrap().extend(spell_tools().as_array().unwrap().clone());
     all
 }
