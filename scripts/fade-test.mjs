@@ -32,8 +32,9 @@ test("the message written: what is held shows", () => {
   assert.equal(step(a.runs, a.held, 3, 3, "abc", 10, true).runs.length, 1);
 });
 
-test("shorter than before (redrawn otherwise): nothing fades or waits", () => {
-  assert.deepEqual(step([{ from: 0, to: 30, at: 0 }], { from: 30, since: 0 }, 35, 20, "", 10), { runs: [], held: null });
+test("shorter than before (a mark closed): what fades or is held stays so, cut to the new length", () => {
+  assert.deepEqual(step([{ from: 0, to: 30, at: 0 }], { from: 30, since: 0 }, 35, 33, "", 10), { runs: [{ from: 0, to: 30, at: 0 }], held: { from: 30, since: 0 } });
+  assert.deepEqual(step([{ from: 0, to: 30, at: 0 }], null, 30, 28, "", 10).runs, [{ from: 0, to: 28, at: 0 }]);
 });
 
 test("a big chunk at once is shown as it is", () => {

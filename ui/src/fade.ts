@@ -25,13 +25,14 @@ const END = /[。！？；.!?;:：\n]\s*$/;
 
 /** After `len` characters are drawn at `now` (`added`: the characters past what was shown, or
  *  held, before): the pieces still fading and what is held. `seen`: how many were drawn before.
- *  `last`: the message is written, everything shows. Shorter than before (redrawn otherwise, a
- *  quote taken out): nothing fades or waits, the count starts again. */
+ *  `last`: the message is written, everything shows. */
 export function step(runs: Run[], held: Held, seen: number, len: number, added: string, now: number, last = false): { runs: Run[]; held: Held } {
-  const live = runs.filter((r) => now - r.at < FADE_MS && r.to <= len);
-  if (len < seen) return { runs: [], held: null };
-  const from = held?.from ?? seen;
-  if (len <= from) return { runs: live, held: held && len > held.from ? held : null };
+  // Shorter than before (a mark closed: `**word` drawn bold, two stars gone): what is fading or
+  // held stays so, cut to the new length; it was a reset, and what was held showed all at once.
+  const live = runs.filter((r) => now - r.at < FADE_MS).map((r) => ({ ...r, to: Math.min(r.to, len) })).filter((r) => r.from < r.to);
+  const from = Math.min(held?.from ?? seen, len);
+  if (held && held.from >= len) held = null;
+  if (len <= from) return { runs: live, held };
   if (len - from > CATCH_UP) return { runs: live, held: null };
   const since = held?.since ?? now;
   const show = last || END.test(added) || len - from >= PIECE || now - since >= HOLD_MS;
@@ -48,23 +49,24 @@ const still = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-re
  *  the words being said in the chat box), not in a card drawn in it. */
 function words(root: HTMLElement): Text[] {
   const out: Text[] = [];
-  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => {
-      const p = n.parentElement;
-      if (!p || !p.closest(".md, [data-fade]") || p.closest(".oui, .oui-raw, .caret")) return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
-  for (let n = walk.nextNode(); n; n = walk.nextNode()) out.push(n as Text);
+  // Each markdown block walked on its own (cards are never inside one): no ancestor looked up per
+  // word, which on a long reply was most of the cost.
+  for (const box of root.querySelectorAll<HTMLElement>(".md, [data-fade]")) {
+    if (box.parentElement?.closest(".md, [data-fade]")) continue;
+    const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (!n.parentElement?.classList.contains("caret")) out.push(n as Text);
+  }
   return out;
 }
 
 /** Wraps `[from, to)` of the words in spans of `cls` (a piece fading for `delay` ms already, or held). */
 function wrap(nodes: Text[], ranges: { from: number; to: number; cls: string; delay: number }[]) {
+  const first = Math.min(...ranges.map((r) => r.from));
   let at = 0;
   for (const n of nodes) {
     const start = at;
     at += n.data.length;
+    if (at <= first) continue;
     // Back to front within a node, so the offsets before stay right as it is split.
     for (const r of [...ranges].reverse()) {
       // Never between the halves of a character outside the basic plane (an emoji).
@@ -73,8 +75,10 @@ function wrap(nodes: Text[], ranges: { from: number; to: number; cls: string; de
       // The part after a later range is split off already: what is left of the node is as long as it is.
       const b = Math.min(whole(Math.min(r.to, at) - start), n.data.length);
       if (a >= b) continue;
-      const mid = n.splitText(a);
-      mid.splitText(b - a);
+      // From the node's start: the node itself (splitting at 0 left an empty node before it). It is
+      // the last range of the node to be done, so nothing after uses it.
+      const mid = a > 0 ? n.splitText(a) : n;
+      if (b - a < mid.data.length) mid.splitText(b - a);
       const s = document.createElement("span");
       s.className = r.cls;
       if (r.delay) s.style.animationDelay = `${-r.delay}ms`;
