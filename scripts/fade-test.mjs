@@ -1,29 +1,41 @@
-// New words fading in (ui/src/fade.ts): only what is new fades, nothing plays twice.
+// New words fading in a piece at a time (ui/src/fade.ts): held until a sentence ends, a piece is
+// long enough or a moment has gone by; nothing plays twice.
 // Usage: node --test scripts/fade-test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { step, FADE_MS, CATCH_UP } from "../ui/src/fade.ts";
+import { step, FADE_MS, HOLD_MS, PIECE, CATCH_UP } from "../ui/src/fade.ts";
 
-test("what came since the last render is a run of its own; older runs keep their start", () => {
-  let r = step([], 0, 10, 0);
-  assert.deepEqual(r, [{ from: 0, to: 10, at: 0 }]);
-  r = step(r, 10, 25, 50);
-  assert.deepEqual(r, [{ from: 0, to: 10, at: 0 }, { from: 10, to: 25, at: 50 }], "the first run isn't started again");
+test("a few characters mid-sentence are held, not shown", () => {
+  assert.deepEqual(step([], null, 0, 3, "你好今", 0), { runs: [], held: { from: 0, since: 0 } });
 });
 
-test("a run done fading is dropped", () => {
-  const r = step([{ from: 0, to: 10, at: 0 }], 10, 12, FADE_MS + 1);
-  assert.deepEqual(r, [{ from: 10, to: 12, at: FADE_MS + 1 }]);
+test("the end of a sentence shows the held piece whole, from where it was held", () => {
+  const a = step([], null, 0, 3, "你好今", 0);
+  const b = step(a.runs, a.held, 3, 6, "你好今天好。", 50);
+  assert.deepEqual(b, { runs: [{ from: 0, to: 6, at: 50 }], held: null });
 });
 
-test("nothing new: nothing added, what is still fading stays", () => {
-  assert.deepEqual(step([{ from: 0, to: 5, at: 0 }], 5, 5, 10), [{ from: 0, to: 5, at: 0 }]);
+test("a long piece shows without its sentence ending; a held one shows after a moment", () => {
+  assert.equal(step([], null, 0, PIECE, "x".repeat(PIECE), 0).runs.length, 1);
+  const a = step([], null, 0, 4, "abcd", 0);
+  assert.equal(step(a.runs, a.held, 4, 5, "abcde", HOLD_MS).runs.length, 1);
 });
 
-test("shorter than before (redrawn otherwise): nothing fades", () => {
-  assert.deepEqual(step([{ from: 0, to: 30, at: 0 }], 30, 20, 10), []);
+test("a piece fading keeps its start; one done fading is dropped", () => {
+  const r = [{ from: 0, to: 6, at: 0 }];
+  assert.deepEqual(step(r, null, 6, 8, "ab", 100).runs, r, "still fading, not started again");
+  assert.deepEqual(step(r, null, 6, 8, "ab", FADE_MS + 1).runs, []);
+});
+
+test("the message written: what is held shows", () => {
+  const a = step([], null, 0, 3, "abc", 0);
+  assert.equal(step(a.runs, a.held, 3, 3, "abc", 10, true).runs.length, 1);
+});
+
+test("shorter than before (redrawn otherwise): nothing fades or waits", () => {
+  assert.deepEqual(step([{ from: 0, to: 30, at: 0 }], { from: 30, since: 0 }, 35, 20, "", 10), { runs: [], held: null });
 });
 
 test("a big chunk at once is shown as it is", () => {
-  assert.deepEqual(step([], 100, 100 + CATCH_UP + 1, 0), []);
+  assert.deepEqual(step([], null, 100, 100 + CATCH_UP + 1, "x", 0), { runs: [], held: null });
 });

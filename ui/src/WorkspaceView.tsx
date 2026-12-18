@@ -3048,6 +3048,16 @@ function showEdit(el: HTMLElement, m: ToolMsg) {
  *  tools (💬 Read the chat); the app's icons are Lucide's now, so it goes. */
 export const toolName = (name: string) => name.replace(/^(?:📐|💬|📚|🌐|⌨|📄|📊|☑)\uFE0F?\s+/u, "");
 
+/** The line for the tool call under way, while the calls are folded: no command, path or content
+ *  flashing by (each call replaces the last in a moment). What a command is for, when the agent
+ *  said (Claude's Bash description, the detail's first paragraph); else the tool's name alone.
+ *  Opened, every call shows all of it. */
+function calmOf(m: ToolMsg): string {
+  if (m.name !== "Bash") return "";
+  const [said, rest] = m.detail.split(/\n\n/, 2);
+  return rest !== undefined ? said.trim().split("\n")[0] : "";
+}
+
 function ToolView({ m, timed }: { m: Msg; timed?: boolean }) {
   const [open, setOpen] = useState(false);
   if (m.kind !== "tool") return null;
@@ -3150,7 +3160,7 @@ function TurnTools({ panel, tools, changes, threads }: { panel: string; tools: T
             <>
               <Icon name="busy" size={12} />
               <b>{toolName(running.name)}</b>
-              {running.summary && <span className="m-tool-sum">{running.summary}</span>}
+              {calmOf(running) && <span className="m-tool-sum">{calmOf(running)}</span>}
               <span className="m-tools-n">{tr("tool.nth", { n: tools.indexOf(running) + 1 })}</span>
             </>
           ) : tools.length > 0 ? (
@@ -3214,7 +3224,7 @@ export function ToolGroup({ tools }: { tools: Msg[] }) {
           <>
             <Icon name="busy" size={12} />
             <b>{toolName(running.name)}</b>
-            {running.summary && <span className="m-tool-sum">{running.summary}</span>}
+            {calmOf(running) && <span className="m-tool-sum">{calmOf(running)}</span>}
             <span className="m-tools-n">{tr("tool.nth", { n: ts.indexOf(running) + 1 })}</span>
           </>
         ) : (
