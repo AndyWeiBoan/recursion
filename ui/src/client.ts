@@ -135,6 +135,22 @@ export function fileUrl(panel: string, path: string): string | null {
   return `${joined.base}/file?token=${encodeURIComponent(joined.token)}&panel=${encodeURIComponent(panel)}&path=${encodeURIComponent(path)}`;
 }
 
+/** A link to one file for the computer's browser: a ticket for that file (ten minutes), never the
+ *  daemon's token, which its history would keep. Null when the file isn't this chat's. */
+export function fileLink(panel: string, path: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (!joined) return resolve(null);
+    const base = joined.base;
+    const off = onMessage((m) => {
+      if (m.t !== "file_ticket" || m.panel !== panel || m.path !== path) return;
+      off();
+      resolve(m.ticket ? `${base}/file?ticket=${encodeURIComponent(m.ticket)}` : null);
+    });
+    send({ t: "file_ticket", panel, path });
+    setTimeout(() => (off(), resolve(null)), 5000);
+  });
+}
+
 export async function connect() {
   set({ status: "connecting" });
   try {

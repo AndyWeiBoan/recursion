@@ -256,6 +256,7 @@ export type Cmd =
   | { t: "ws_unqueue"; panel: string; msg: string }
   | { t: "file_get"; panel: string; path: string }
   | { t: "file_thumb"; panel: string; path: string; px: number }
+  | { t: "file_ticket"; panel: string; path: string }
   | { t: "file_open"; panel: string; path: string }
   | { t: "file_open_window"; panel: string; path: string }
   | { t: "files_grant"; panel: string; paths: string[] }

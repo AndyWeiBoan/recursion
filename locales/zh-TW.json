@@ -2819,5 +2819,6 @@
   "vc.cantPlay": "這裡無法播放這個影片格式",
   "vc.open": "在瀏覽器開啟",
   "vc.speed": "播放速度",
-  "vc.replay": "從頭播放"
+  "vc.replay": "從頭播放",
+  "vc.noPlayer": "這個版本的 app 無法在聊天裡播放影片"
 }

@@ -373,6 +373,8 @@ enum In {
     FileGet { panel: String, path: String },
     /// A picture made small for a list's thumbnail (`px` on its longer side): answers `file_thumb`.
     FileThumb { panel: String, path: String, px: u32 },
+    /// A link to one file for the computer's browser, without the daemon's token in it: answers `file_ticket`.
+    FileTicket { panel: String, path: String },
     /// Show a project file next to a panel.
     FileOpen { panel: String, path: String },
     /// A file in a new window (tab) of its own.
@@ -1660,7 +1662,7 @@ impl App {
                 self.doc_action(&session, &doc, &action, &data).await?;
                 changed = false;
             }
-            BrowserHost | ModelsList { .. } | FileThumb { .. } => changed = false, // handled per connection in `client`
+            BrowserHost | ModelsList { .. } | FileThumb { .. } | FileTicket { .. } => changed = false, // handled per connection in `client`
             BrowseResult { id, ok, result, error } => {
                 let r = if ok { Ok(result.unwrap_or_default()) } else { Err(error.unwrap_or_else(|| "browser error".into())) };
                 self.browser.resolve(id, r);
@@ -2540,9 +2542,32 @@ async fn file_preflight() -> impl IntoResponse {
 
 #[derive(Deserialize)]
 struct FileQuery {
+    #[serde(default)]
     token: String,
+    #[serde(default)]
     panel: String,
+    #[serde(default)]
     path: String,
+    /// Instead of the token, panel and path: a ticket for one file (`file_ticket`).
+    ticket: Option<String>,
+}
+
+/// Tickets for one file each, for a link opened in the computer's browser: the daemon's token
+/// would be kept in its history and grant everything; a ticket opens that file for ten minutes.
+static TICKETS: std::sync::Mutex<Vec<(String, std::path::PathBuf, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+const TICKET_LIFE: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn new_ticket(file: std::path::PathBuf) -> String {
+    let id = format!("{}{}", model::new_id(), model::new_id());
+    let mut t = TICKETS.lock().unwrap();
+    t.retain(|(_, _, at)| at.elapsed() < TICKET_LIFE);
+    t.push((id.clone(), file, std::time::Instant::now()));
+    id
+}
+
+fn ticket_file(id: &str) -> Option<std::path::PathBuf> {
+    let t = TICKETS.lock().unwrap();
+    t.iter().find(|(i, _, at)| webui::same(i, id) && at.elapsed() < TICKET_LIFE).map(|(_, f, _)| f.clone())
 }
 
 /// The most of a file one request answers: a video is played a piece at a time (Range), never
@@ -2552,10 +2577,12 @@ const FILE_PIECE: u64 = 4 * 1024 * 1024;
 /// A file a chat may use, for a `<video>` or `<audio>` in the page: by Range, as players ask.
 async fn file(AxState(app): AxState<Arc<App>>, Query(q): Query<FileQuery>, headers: axum::http::HeaderMap) -> axum::response::Response {
     use axum::http::header;
-    if !webui::same(&q.token, &app.token) {
-        return (StatusCode::UNAUTHORIZED, "bad token").into_response();
-    }
-    let Some(full) = app.usable_file(&q.panel, &q.path) else { return (StatusCode::NOT_FOUND, "not a file of this chat").into_response() };
+    let full = match &q.ticket {
+        Some(t) => ticket_file(t),
+        None if webui::same(&q.token, &app.token) => app.usable_file(&q.panel, &q.path),
+        None => return (StatusCode::UNAUTHORIZED, "bad token").into_response(),
+    };
+    let Some(full) = full else { return (StatusCode::NOT_FOUND, "not a file of this chat").into_response() };
     let Ok(meta) = std::fs::metadata(&full) else { return (StatusCode::NOT_FOUND, "gone").into_response() };
     let len = meta.len();
     let wanted = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| files::byte_range(r, len));
@@ -2669,6 +2696,10 @@ async fn client(socket: WebSocket, app: Arc<App>) {
                 });
                 None
             }
+            Ok(In::FileTicket { panel, path }) => {
+                let ticket = app.usable_file(&panel, &path).map(|f| new_ticket(f));
+                Some(serde_json::json!({ "t": "file_ticket", "panel": panel, "path": path, "ticket": ticket }).to_string())
+            }
             Ok(In::FileThumb { panel, path, px }) => {
                 // Decoding a big picture takes a while: the socket goes on meanwhile. A few at a
                 // time, so scrolling past many pictures doesn't hold them all decoded at once.
@@ -2739,8 +2770,34 @@ async fn existing_daemon() -> bool {
     String::from_utf8_lossy(&buf[..n]).contains(" 200 ")
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// Folders of an AppImage that is gone (or isn't us) left in a list of paths: an older Recursion
+/// AppImage started this daemon, and its PATH-like variables (GST_PLUGIN_SYSTEM_PATH, …) still name
+/// where it was mounted. Every agent and terminal inherited them, and a WebKit started from one
+/// found no GStreamer plugin at all and crashed on the first video. Taken out before anything runs.
+fn drop_appimage_mounts() {
+    for (key, value) in std::env::vars_os() {
+        let value = value.to_string_lossy().to_string();
+        if !value.contains("/.mount_") {
+            continue;
+        }
+        let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !p.contains("/.mount_")).collect();
+        // SAFETY: first thing in main, before any thread of ours reads the environment.
+        unsafe {
+            if kept.is_empty() {
+                std::env::remove_var(&key);
+            } else {
+                std::env::set_var(&key, kept.join(":"));
+            }
+        }
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    drop_appimage_mounts();
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
     std::fs::create_dir_all(home())?;
     let parent = parent_arg();

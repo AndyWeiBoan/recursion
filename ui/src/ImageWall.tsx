@@ -23,9 +23,13 @@ function useSeen<T extends Element>(): [React.RefObject<T>, boolean] {
   return [ref, seen];
 }
 
-function Tile({ panel, p, big, onOpen }: { panel: string; p: Picture; big: boolean; onOpen: () => void }) {
+function Tile({ panel, p, big, onOpen, onThumb, hidden }: { panel: string; p: Picture; big: boolean; onOpen: () => void; onThumb: (id: string, thumb: string) => void; hidden: boolean }) {
   const [ref, seen] = useSeen<HTMLButtonElement>();
   const thumb = useThumb(panel, p.path, seen, big ? 512 : 256);
+  useEffect(() => {
+    if (thumb) onThumb(p.id, thumb);
+  }, [thumb]);
+  if (hidden) return null;
   const name = nameOf(p);
   return (
     <button ref={ref} type="button" className={`iw-tile${big ? " big" : ""}${thumb === undefined ? " loading" : ""}`} onClick={onOpen} title={p.prompt ? `${name}\n${p.prompt}` : name}>
@@ -42,22 +46,33 @@ function Tile({ panel, p, big, onOpen }: { panel: string; p: Picture; big: boole
   );
 }
 
-export default function ImageWall({ panel, pictures }: { panel: string; pictures: Picture[] }) {
+export default function ImageWall({ panel, pictures: all }: { panel: string; pictures: Picture[] }) {
   const [open, setOpen] = useState<number | null>(null);
   const back = useRef<HTMLElement | null>(null);
+  // The same picture twice (Codex makes one, copies it into the project and shares the copy): two
+  // paths, one picture. Known by their thumbnails being the same; the first one is kept.
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const onThumb = (id: string, t: string) => setThumbs((m) => (m[id] === t ? m : { ...m, [id]: t }));
+  const twice = new Set(all.filter((p, i) => thumbs[p.id] && all.slice(0, i).some((q) => thumbs[q.id] === thumbs[p.id])).map((p) => p.id));
+  const pictures = all.filter((p) => !twice.has(p.id));
   if (!pictures.length) return null;
-  const one = pictures.length === 1;
+  // Sized by how many came, not how many are left: going from small to large tiles once a twin is
+  // found asked for other thumbnails, and the twin had to be found again (a flicker, #9 review).
+  const one = all.length === 1;
   return (
     <div className={`iw${one ? " one" : ""}`}>
-      {pictures.map((p, i) => (
+      {/* Every tile stays mounted (a hidden one still says its thumbnail): the order is the turn's. */}
+      {all.map((p) => (
         <Tile
           key={p.id}
           panel={panel}
           p={p}
           big={one}
+          hidden={twice.has(p.id)}
+          onThumb={onThumb}
           onOpen={() => {
             back.current = document.activeElement as HTMLElement | null;
-            setOpen(i);
+            setOpen(pictures.indexOf(p));
           }}
         />
       ))}

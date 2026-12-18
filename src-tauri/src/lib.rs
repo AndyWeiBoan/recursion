@@ -174,6 +174,53 @@ fn spawn_daemon() -> std::io::Result<()> {
     cmd.spawn().map(|_| ())
 }
 
+/// Folders of an AppImage that isn't this one, in PATH-like variables we were started with (a dev
+/// build started from a terminal of the AppImage, or an AppImage after an update, inheriting the
+/// last one's): this WebKit would look for its GStreamer plugins there, find none, and crash on the
+/// first video (MediaPlayerPrivateGStreamer::createAudioSink). Our own AppImage's are kept.
+#[cfg(target_os = "linux")]
+fn drop_stale_mounts() {
+    let own = std::env::var("APPDIR").ok();
+    for (key, value) in std::env::vars_os() {
+        let value = value.to_string_lossy().to_string();
+        if !value.contains("/.mount_") {
+            continue;
+        }
+        let stale = |p: &str| p.contains("/.mount_") && !own.as_deref().is_some_and(|d| p.starts_with(d));
+        let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !stale(p)).collect();
+        // SAFETY: first thing in run, before Tauri or GTK start any thread.
+        unsafe {
+            if kept.is_empty() {
+                std::env::remove_var(&key);
+            } else {
+                std::env::set_var(&key, kept.join(":"));
+            }
+        }
+    }
+}
+
+/// Whether this webview can play a video without its web process aborting: WebKitGTK asserts it
+/// finds an audio sink (GStreamer's autoaudiosink) the moment a `<video>` loads. Our AppImage
+/// carries libgstreamer but no plugins, and points GStreamer at a folder of its own that doesn't
+/// exist: there a video crashed the whole page. Then the chat offers the browser instead.
+#[tauri::command]
+fn media_ok() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let named = std::env::var("GST_PLUGIN_SYSTEM_PATH_1_0").or_else(|_| std::env::var("GST_PLUGIN_SYSTEM_PATH")).ok();
+        let dirs: Vec<String> = match named {
+            Some(v) => v.split(':').filter(|d| !d.is_empty()).map(str::to_string).collect(),
+            // GStreamer's own default, where distributions put it.
+            None => ["/usr/lib64/gstreamer-1.0", "/usr/lib/gstreamer-1.0", "/usr/lib/x86_64-linux-gnu/gstreamer-1.0", "/usr/lib/aarch64-linux-gnu/gstreamer-1.0"].map(String::from).to_vec(),
+        };
+        let has = |lib: &str| dirs.iter().any(|d| std::path::Path::new(d).join(lib).exists());
+        // An AppImage's own libgstreamer with the system's plugins (another version) isn't trusted either.
+        has("libgstautodetect.so") && has("libgstplayback.so") && std::env::var_os("APPIMAGE").is_none()
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
 /// An AppImage starts us with its own PATH, LD_LIBRARY_PATH, PYTHONHOME… pointing inside it,
 /// and in a folder inside it. The daemon's terminals and agents must get the person's own
 /// environment (and not keep the AppImage mounted): drop what points inside, start from home.
@@ -183,10 +230,11 @@ fn undo_appimage_env(cmd: &mut std::process::Command, appdir: &str) {
     }
     for (key, value) in std::env::vars_os() {
         let value = value.to_string_lossy();
-        if !value.contains(appdir) {
+        if !value.contains(appdir) && !value.contains("/.mount_") {
             continue;
         }
-        let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !p.contains(appdir)).collect();
+        // Ours, and any other AppImage's mount (an older Recursion's, inherited).
+        let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !p.contains(appdir) && !p.contains("/.mount_")).collect();
         if kept.is_empty() {
             cmd.env_remove(&key);
         } else {
@@ -436,6 +484,8 @@ fn zoom_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> 
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    drop_stale_mounts();
     hold_key_repeats();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -469,7 +519,8 @@ pub fn run() {
             voice::voice_delete,
             voice::voice_start,
             voice::voice_stop,
-            voice::voice_cancel
+            voice::voice_cancel,
+            media_ok
         ])
         .setup(|app| {
             #[cfg(target_os = "linux")]

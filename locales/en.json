@@ -2837,5 +2837,6 @@
   "vc.cantPlay": "This video's format can't be played here",
   "vc.open": "Open in the browser",
   "vc.speed": "Playback speed",
-  "vc.replay": "Play from the start"
+  "vc.replay": "Play from the start",
+  "vc.noPlayer": "This build of the app can't play videos in the chat"
 }
