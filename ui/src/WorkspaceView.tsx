@@ -3574,20 +3574,6 @@ function Composer({
   const said = voiceHere && (voice.s === "recording" || voice.s === "transcribing") ? { said: voice.said, guess: voice.guess } : null;
   const live = said && (said.said || said.guess) ? livePiece(text, Math.min(caretAt.current, text.length), said.said, said.guess) : null;
   const shown = live ? live.before + live.lead + live.said + live.guess + live.trail + live.after : text;
-  const mirror = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const box = ref.current, m = mirror.current;
-    if (!live || !box || !m) return;
-    // Laid out as the box is, over it: the same font, padding and size, scrolled with it.
-    const cs = getComputedStyle(box);
-    for (const k of ["font", "lineHeight", "letterSpacing", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "boxSizing", "textIndent", "wordSpacing", "tabSize"] as const) m.style[k] = cs[k];
-    m.style.left = `${box.offsetLeft}px`;
-    m.style.top = `${box.offsetTop}px`;
-    m.style.width = `${box.offsetWidth}px`;
-    m.style.height = `${box.offsetHeight}px`;
-    m.scrollTop = box.scrollTop = box.scrollHeight;
-    fadeIn(m, `voice:${panel}`, true);
-  });
   useEffect(
     () =>
       takeVoice(panel, (said) => {
@@ -3704,6 +3690,21 @@ function Composer({
     el.style.height = h + "px";
     el.style.overflowY = el.scrollHeight > h ? "auto" : "hidden";
   }, [shown, tall.width, fixed, big]);
+  const mirror = useRef<HTMLDivElement>(null);
+  // After the box took its height (just above).
+  useLayoutEffect(() => {
+    const box = ref.current, m = mirror.current;
+    if (!live || !box || !m) return;
+    // Laid out as the box is, over it: the same font, padding and size, scrolled with it.
+    const cs = getComputedStyle(box);
+    for (const k of ["font", "lineHeight", "letterSpacing", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "boxSizing", "textIndent", "wordSpacing", "tabSize"] as const) m.style[k] = cs[k];
+    m.style.left = `${box.offsetLeft}px`;
+    m.style.top = `${box.offsetTop}px`;
+    m.style.width = `${box.offsetWidth}px`;
+    m.style.height = `${box.offsetHeight}px`;
+    m.scrollTop = box.scrollTop = box.scrollHeight;
+    fadeIn(m, `voice:${panel}`, true);
+  });
 
   // @mention autocomplete for the word under the caret. A run's temporary agents only answer
   // their run, never the chat, so they aren't offered here.
