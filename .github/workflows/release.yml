@@ -116,12 +116,16 @@ jobs:
           cd target/release/bundle
           if [ -d macos ]; then
             cp macos/Recursion.app.tar.gz macos/Recursion.app.tar.gz.sig dmg/*.dmg ../../../out/
-            tar tzf macos/Recursion.app.tar.gz | grep -q 'MacOS/recursion-rules$' || { echo "recursion-rules is missing from the app"; exit 1; }
-            tar tzf macos/Recursion.app.tar.gz | grep -q 'MacOS/recursion-stt$' || { echo "recursion-stt is missing from the app"; exit 1; }
+            # Listed to a file first: `grep -q` leaves at the first match, and under pipefail the
+            # lister's broken pipe then failed the step (1.2.28's arm64 build).
+            tar tzf macos/Recursion.app.tar.gz > /tmp/app-files
+            grep -q 'MacOS/recursion-rules$' /tmp/app-files || { echo "recursion-rules is missing from the app"; exit 1; }
+            grep -q 'MacOS/recursion-stt$' /tmp/app-files || { echo "recursion-stt is missing from the app"; exit 1; }
           else
             cp appimage/*.AppImage appimage/*.AppImage.sig rpm/*.rpm rpm/*.rpm.sig deb/*.deb deb/*.deb.sig ../../../out/
-            rpm -qlp rpm/*.rpm 2>/dev/null | grep -q '/usr/bin/recursion-rules$' || dpkg -c deb/*.deb | grep -q 'usr/bin/recursion-rules$' || { echo "recursion-rules is missing from the packages"; exit 1; }
-            dpkg -c deb/*.deb | grep -q 'usr/bin/recursion-stt$' || { echo "recursion-stt is missing from the packages"; exit 1; }
+            dpkg -c deb/*.deb > /tmp/deb-files
+            grep -q 'usr/bin/recursion-rules$' /tmp/deb-files || { echo "recursion-rules is missing from the packages"; exit 1; }
+            grep -q 'usr/bin/recursion-stt$' /tmp/deb-files || { echo "recursion-stt is missing from the packages"; exit 1; }
           fi
           ls -l ../../../out
       - uses: actions/upload-artifact@v4
