@@ -373,12 +373,13 @@ export async function connect() {
           tell(fileWatch, `${m.panel}/${m.path}`);
           fileSubs.forEach((f) => f());
           break;
-        case "file_thumb":
-          // None made (unreadable just now): asked again the next time it is shown.
-          if (m.thumb) thumbs.set(`${m.panel}/${m.path}`, m.thumb);
-          else thumbs.delete(`${m.panel}/${m.path}`);
-          tell(thumbWatch, `${m.panel}/${m.path}`);
+        case "file_thumb": {
+          // None made (gone, unreadable just now): null, said as such, and asked again the next time it is shown.
+          const key = thumbKey(m.panel, m.path, m.px);
+          thumbs.set(key, m.thumb || null);
+          tell(thumbWatch, key);
           break;
+        }
         case "guides":
           guideLists.set(m.session, { found: m.found, picks: m.picks });
           guideSubs.forEach((f) => f());
@@ -896,12 +897,15 @@ export function useProjectFile(panel: string, path: string, rev: number): FileCo
   return useSyncExternalStore(subscribe, () => fileContent.get(key));
 }
 
-/** A picture made small enough for any chip or list row on a 2× screen, asked for once `visible`;
- * undefined while loading, null when there is none. */
-export function useThumb(panel: string, path: string, visible: boolean): string | null | undefined {
-  const key = `${panel}/${path}`;
+/** The default size (a chip, a list row) keeps its old key; a bigger one (the chat's picture wall) has its own. */
+const thumbKey = (panel: string, path: string, px?: number) => (px && px !== 160 ? `${panel}/${path}@${px}` : `${panel}/${path}`);
+
+/** A picture made small enough for any chip or list row on a 2× screen (or `px` on its longer
+ * side), asked for once `visible`; undefined while loading, null when there is none. */
+export function useThumb(panel: string, path: string, visible: boolean, px = 160): string | null | undefined {
+  const key = thumbKey(panel, path, px);
   useEffect(() => {
-    if (visible && !thumbs.has(key)) send({ t: "file_thumb", panel, path, px: 160 });
+    if (visible && !thumbs.get(key)) send({ t: "file_thumb", panel, path, px });
   }, [key, visible]);
   const subscribe = useMemo(() => watch(thumbWatch, key), [key]);
   return useSyncExternalStore(subscribe, () => thumbs.get(key));

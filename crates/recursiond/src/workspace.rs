@@ -1760,6 +1760,7 @@ pub fn summarize_tool(name: &str, input: &serde_json::Value, cwd: &str) -> (Stri
         _ if recursion_tool(name) == Some("diagram_write") => format!("「{}」{}", s("title"), if s("id").is_empty() { String::new() } else { tr!("tool.updatedSuffix") }),
         _ if recursion_tool(name) == Some("doc_write") => format!("「{}」{}", s("title"), if s("id").is_empty() { String::new() } else { tr!("tool.updatedSuffix") }),
         _ if recursion_tool(name) == Some("doc_read") => s("id"),
+        _ if recursion_tool(name) == Some("file_share") => rel(s("path")),
         _ if recursion_tool(name) == Some("doc_list") => String::new(),
         _ if recursion_tool(name) == Some("browse_open") => s("url"),
         _ if recursion_tool(name) == Some("file_open") => input["files"].as_array().map(|a| a.iter().map(|f| format!("{}:{}", f["path"].as_str().unwrap_or(""), f["line"].as_u64().unwrap_or(1))).collect::<Vec<_>>().join(" ")).unwrap_or_default(),

@@ -1,0 +1,25 @@
+// The pictures of an agent turn for the chat's picture wall (ui/src/pictures.ts).
+// Usage: node --test scripts/pictures-test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { picturesOf, nameOf } from "../ui/src/pictures.ts";
+
+const made = (id, path, extra = {}) => ({ id, kind: "tool", name: "ImageGeneration", detail: path, summary: "a red circle", result: path, is_error: false, ...extra });
+const shared = (id, args, extra = {}) => ({ id, kind: "tool", name: "mcp__recursion__file_share", detail: JSON.stringify(args, null, 2), result: "Shared", is_error: false, ...extra });
+
+test("pictures Codex made and pictures shared, in the turn's order", () => {
+  const ps = picturesOf([made("a", "/h/.codex/generated_images/t/1.png"), shared("b", { path: "shots/home.PNG", title: "首頁" }), { id: "c", kind: "text" }, shared("d", { path: "x.jpg" }, { name: "recursion.file_share" })]);
+  assert.deepEqual(ps.map((p) => p.id), ["a", "b", "d"]);
+  assert.equal(ps[0].prompt, "a red circle");
+  assert.equal(nameOf(ps[1]), "首頁");
+  assert.equal(nameOf(ps[2]), "x.jpg");
+});
+
+test("one still being made, one that failed, a file that isn't a picture: left out", () => {
+  const ps = picturesOf([made("a", "", { result: null }), made("b", "/p.png", { is_error: true }), shared("c", { path: "data.csv" }), shared("d", { path: "p.png" }, { is_error: true }), shared("e", { path: "p.png" }, { result: null })]);
+  assert.deepEqual(ps, []);
+});
+
+test("the same file shared twice in a turn shows once", () => {
+  assert.equal(picturesOf([shared("a", { path: "p.png" }), shared("b", { path: "p.png" })]).length, 1);
+});

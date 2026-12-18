@@ -161,7 +161,8 @@ For architecture, workflow or sequence diagrams use diagram_write instead.",
             "name": "file_share",
             "description": "Give the human a file of the project (a CSV, a spreadsheet, a PDF, a picture, any file you made or found): \
 it goes into the chat's materials as a card, and opens in the app's own viewer (a CSV as a table they can sort, with its raw text a click away). \
-Save the file in the project first, then share its path. Use this rather than writing a document that only shows or wraps a file's contents.",
+Save the file in the project first, then share its path. Use this rather than writing a document that only shows or wraps a file's contents. \
+A picture (png, jpg, gif, webp, svg) you share also shows in the chat under your reply, several side by side; share each one you want seen.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -2619,7 +2619,7 @@ async fn client(socket: WebSocket, app: Arc<App>) {
                 tokio::spawn(async move {
                     let Ok(_turn) = DECODING.acquire().await else { return };
                     let thumb = tokio::task::spawn_blocking(move || files::thumb(file, px.clamp(16, 512))).await.ok().flatten();
-                    let _ = out_tx.send(serde_json::json!({ "t": "file_thumb", "panel": panel, "path": path, "thumb": thumb }).to_string());
+                    let _ = out_tx.send(serde_json::json!({ "t": "file_thumb", "panel": panel, "path": path, "px": px, "thumb": thumb }).to_string());
                 });
                 None
             }

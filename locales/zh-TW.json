@@ -2803,5 +2803,17 @@
   "oui.kind.Line": "曲線圖",
   "oui.kind.Pie": "圓餅圖",
   "chart.clash": "「{names}」指定了相同的顏色，只能靠圖例和數值區分",
-  "chart.cut": "回覆在圖表寫完前就中斷了：只畫出已收到的部分"
+  "chart.cut": "回覆在圖表寫完前就中斷了：只畫出已收到的部分",
+  "iw.copied": "已複製圖片",
+  "iw.copiedPath": "無法複製圖片本身，已改為複製路徑",
+  "iw.zoomIn": "放大（+）",
+  "iw.zoomOut": "縮小（−）",
+  "iw.fit": "符合視窗（0）",
+  "iw.copy": "複製圖片",
+  "iw.save": "另存新檔",
+  "iw.window": "在新視窗開啟",
+  "iw.close": "關閉（Esc）",
+  "iw.cantShow": "無法顯示這張圖片",
+  "iw.prev": "上一張（←）",
+  "iw.next": "下一張（→）"
 }

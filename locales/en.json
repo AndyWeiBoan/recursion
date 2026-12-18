@@ -2821,5 +2821,17 @@
   "oui.kind.Line": "Line chart",
   "oui.kind.Pie": "Pie chart",
   "chart.clash": "“{names}” were given the same colour: tell them apart by the legend and values",
-  "chart.cut": "The reply stopped before the chart was written out: only what came is drawn"
+  "chart.cut": "The reply stopped before the chart was written out: only what came is drawn",
+  "iw.copied": "Picture copied",
+  "iw.copiedPath": "The picture itself couldn't be copied: its path was copied instead",
+  "iw.zoomIn": "Zoom in (+)",
+  "iw.zoomOut": "Zoom out (−)",
+  "iw.fit": "Fit (0)",
+  "iw.copy": "Copy picture",
+  "iw.save": "Save as…",
+  "iw.window": "Open in a window",
+  "iw.close": "Close (Esc)",
+  "iw.cantShow": "This picture can't be shown",
+  "iw.prev": "Previous (←)",
+  "iw.next": "Next (→)"
 }

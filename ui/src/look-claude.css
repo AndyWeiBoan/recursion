@@ -1210,3 +1210,36 @@ button.welcome-to { color: inherit; font: inherit; }
 .oui-chart-box.waiting { border-radius: 10px; background: color-mix(in srgb, var(--fg) 5%, transparent); animation: ta-tr-pulse 1s ease-in-out infinite alternate; }
 .oui-chart-note { font-size: 12px; color: var(--dim); }
 .oui-chart-refuse { padding: 14px; border: 1px dashed var(--line-mid); border-radius: 10px; font-size: 13px; color: var(--dim); }
+
+/* The pictures of an agent's turn (ImageWall.tsx): sized before they load, so nothing below moves. */
+.iw-row { margin-top: 6px; }
+.iw { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
+.iw-tile { position: relative; width: 128px; height: 128px; padding: 0; border: 1px solid var(--line-mid); border-radius: 10px; overflow: hidden; background: var(--box); cursor: zoom-in; }
+.iw-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.iw-tile.big { width: min(360px, 100%); height: 270px; }
+.iw-tile.big img { object-fit: contain; }
+.iw-tile:hover { border-color: var(--dim); }
+.iw-tile:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+.iw-tile.loading { animation: ta-tr-pulse 1s ease-in-out infinite alternate; }
+.iw-missing { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; height: 100%; padding: 8px; color: var(--dim); font-size: 11.5px; word-break: break-all; text-align: center; }
+.iw-viewer { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: rgba(0, 0, 0, 0.82); color: #f2f2f2; }
+.iw-bar { display: flex; align-items: center; gap: 2px; padding: 8px 12px; }
+.iw-bar button { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 30px; padding: 0 6px; border: 0; border-radius: 7px; background: none; color: inherit; cursor: pointer; font: 12px var(--sans); }
+.iw-bar button:hover { background: rgba(255, 255, 255, 0.12); }
+.iw-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 13px var(--sans); }
+.iw-count { margin-left: 10px; opacity: 0.6; }
+.iw-zoom { min-width: 48px !important; }
+.iw-stage { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.iw-stage img { max-width: calc(100% - 96px); max-height: 100%; object-fit: contain; user-select: none; transition: transform 0.08s ease-out; }
+.iw-stage.zoomed { cursor: grab; }
+.iw-stage.zoomed:active { cursor: grabbing; }
+.iw-stage.zoomed img { transition: none; }
+.iw-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 38px; height: 38px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.12); color: inherit; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.iw-nav:hover { background: rgba(255, 255, 255, 0.22); }
+.iw-nav.prev { left: 12px; }
+.iw-nav.next { right: 12px; }
+.iw-error { font: 13px var(--sans); opacity: 0.75; }
+.iw-wait { width: 48px; height: 48px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.25); border-top-color: #fff; animation: oui-spin 0.9s linear infinite; }
+
+.iw-prompt { max-height: 4.5em; overflow: auto; padding: 8px 16px 14px; font: 12.5px/1.5 var(--sans); opacity: 0.7; text-align: center; }
+@media (prefers-reduced-motion: reduce) { .iw-tile.loading, .iw-wait { animation: none; } }

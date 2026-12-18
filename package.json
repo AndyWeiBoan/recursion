@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "app": "tauri build",
     "smoke": "cargo build -p recursiond && node scripts/smoke.mjs",
-    "test": "cargo test -p recursiond && pnpm typecheck && node --test scripts/follow-test.mjs scripts/bilingual-test.mjs scripts/chart-test.mjs && pnpm smoke",
+    "test": "cargo test -p recursiond && pnpm typecheck && node --test scripts/follow-test.mjs scripts/bilingual-test.mjs scripts/chart-test.mjs scripts/pictures-test.mjs && pnpm smoke",
     "test:agent": "cargo build -p recursiond && node scripts/agent-smoke.mjs",
     "test:group": "cargo build -p recursiond && node scripts/group-smoke.mjs",
     "test:codex": "cargo build -p recursiond && node scripts/codex-smoke.mjs",

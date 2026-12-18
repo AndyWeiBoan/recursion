@@ -542,6 +542,10 @@ impl Reader {
                     "webSearch" => {
                         self.push(&id, Body::Tool { ended: None, tool_use_id: id.clone(), name: "WebSearch".into(), summary: item["query"].as_str().unwrap_or("").to_string(), detail: String::new(), result: None, is_error: false, size: None, sub: None }, true);
                     }
+                    // A picture being made (its built-in image tool): shown in the chat's picture wall once saved.
+                    "imageGeneration" => {
+                        self.push(&id, Body::Tool { ended: None, tool_use_id: id.clone(), name: "ImageGeneration".into(), summary: String::new(), detail: String::new(), result: None, is_error: false, size: None, sub: None }, true);
+                    }
                     _ => {}
                 }
             }
@@ -594,6 +598,26 @@ impl Reader {
                                 *size = Some(out.chars().count() as u64);
                                 *result = Some(if out.is_empty() && status == "declined" { tr!("perm.denied") } else { out.chars().take(4000).collect() });
                                 *is_error = code.map(|c| c != 0).unwrap_or(false) || status == "failed" || status == "declined";
+                            }
+                        });
+                    }
+                    // Its `result` is the picture itself in base64 (hundreds of kB): only where it was saved
+                    // is kept, and that file is granted to the chat so its thumbnail and viewer can read it.
+                    "imageGeneration" => {
+                        let saved = item["savedPath"].as_str().unwrap_or("").to_string();
+                        let failed = saved.is_empty() || item["status"] == "failed" || !item["failure"].is_null();
+                        let prompt: String = item["revisedPrompt"].as_str().unwrap_or("").chars().take(300).collect();
+                        if !failed {
+                            hub.grant(&panel, &self.cwd, &[saved.clone()]);
+                        }
+                        let said = if failed { item["failure"].as_str().map(str::to_string).unwrap_or_else(|| item["failure"]["message"].as_str().unwrap_or("failed").to_string()) } else { saved.clone() };
+                        hub.update_msg(&panel, &id, |m| {
+                            m.streaming = false;
+                            if let Body::Tool { result, is_error, summary, detail, .. } = &mut m.body {
+                                *summary = prompt;
+                                *detail = saved;
+                                *result = Some(said);
+                                *is_error = failed;
                             }
                         });
                     }
@@ -874,6 +898,32 @@ mod issue_regressions {
         reader.handle(json!({"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}})).await;
         reader.handle(plan("pending", "pending")).await;
         assert_eq!(todos(&hub).len(), 2, "the next turn's plan is a card of its own");
+    }
+
+    // A picture Codex made: one tool line with where it was saved (never the base64 it comes with),
+    // and the file granted to the chat so its thumbnail can be read.
+    #[tokio::test]
+    async fn a_made_picture_keeps_its_path_and_is_granted() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let dir = std::env::temp_dir().join(crate::model::new_id());
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        std::fs::write(&png, b"png").unwrap();
+        let saved = std::fs::canonicalize(&png).unwrap().to_string_lossy().to_string();
+        let mut reader = Reader::new(hub.clone(), panel.clone(), "audit".into(), "/nonexistent".into(), Arc::new(Rpc::new()));
+        reader.handle(json!({"method":"item/started","params":{"item":{"type":"imageGeneration","id":"g1","status":"in_progress","result":""}}})).await;
+        reader.handle(json!({"method":"item/completed","params":{"item":{"type":"imageGeneration","id":"g1","status":"completed","revisedPrompt":"a red circle","result":"iVBORw0KGgo".repeat(1000),"failure":null,"savedPath":saved}}})).await;
+        let snap = hub.snapshot(&panel);
+        let tools: Vec<_> = snap["ws"]["messages"].as_array().unwrap().iter().filter(|m| m["kind"] == "tool").cloned().collect();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "ImageGeneration");
+        assert_eq!(tools[0]["detail"], saved);
+        assert_eq!(tools[0]["summary"], "a red circle");
+        assert_eq!(tools[0]["is_error"], false);
+        assert!(!tools[0].to_string().contains("iVBORw0KGgo"), "the base64 isn't kept");
+        assert!(hub.usable_file(&panel, "/nonexistent", &saved).is_some(), "granted to the chat");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     async fn check_mcp_failure(result: Value, error: Value) {

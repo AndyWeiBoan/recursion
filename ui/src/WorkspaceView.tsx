@@ -11,6 +11,7 @@ import { castOf, SpellChip, useSpells } from "./Spells";
 import { AgentMenuItems, AgentsPop, agentState, FloatMenu } from "./SessionTree";
 import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
+import { picturesOf } from "./pictures";
 import { useDragWidth } from "./Layout";
 import { useTheme } from "./theme";
 import { openAgentSettings } from "./AgentSettings";
@@ -48,6 +49,7 @@ import { piecesOf, useShownTranslation } from "./bilingual";
 import { splitOpenUI } from "./openuiSplit";
 import { takeVoice, useVoice, WAVE_BARS, voiceAvailable, voiceCancel, voiceDownload, voiceStop, voiceToggle } from "./voice";
 const OpenUIBlock = lazy(() => import("./OpenUI"));
+const ImageWall = lazy(() => import("./ImageWall"));
 
 /** What of a message changes what is drawn as it comes in (the chat sent again whole comes as new
  *  objects with the same words: not a change). */
@@ -2285,6 +2287,7 @@ const Transcript = memo(function Transcript({
         ...agents.map((x) => ({ m: x })),
         ...rest.map((x) => ({ m: x })),
       ];
+      const pictures = picturesOf(tools);
       const who = byId.get(m.from);
       // Answered again: the earlier answer folds to a line, opened with a click.
       if (redone.has(m.id) && !shownEarlier.has(m.id))
@@ -2306,7 +2309,18 @@ const Transcript = memo(function Transcript({
       return (
         <div key={m.id} className={`turn${m.ts > openedAt ? " fresh" : ""}${latest ? " latest" : ""}`}>
           {blocks.map((b, k) => (
-            <MessageView key={b.m.id} panel={panel} m={b.m} who={who} byId={byId} first={k === 0} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} changes={b.changes} />
+            <Fragment key={b.m.id}>
+              <MessageView panel={panel} m={b.m} who={who} byId={byId} first={k === 0} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} changes={b.changes} />
+              {/* The pictures it made or shared: right under its words (or first, with no words). */}
+              {k === 0 && pictures.length > 0 && (
+                <div className="row agent iw-row">
+                  <span className="avatar-space" />
+                  <Suspense fallback={null}>
+                    <ImageWall panel={panel} pictures={pictures} />
+                  </Suspense>
+                </div>
+              )}
+            </Fragment>
           ))}
           {showActions && (
             <div className="row agent turn-actions-row" style={working ? { visibility: "hidden" } : undefined} aria-hidden={working || undefined}>
