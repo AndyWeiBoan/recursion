@@ -12,6 +12,7 @@ import { AgentMenuItems, AgentsPop, agentState, FloatMenu } from "./SessionTree"
 import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
 import { picturesOf } from "./pictures";
+import { fadeIn } from "./fade";
 import { useDragWidth } from "./Layout";
 import { useTheme } from "./theme";
 import { openAgentSettings } from "./AgentSettings";
@@ -2928,8 +2929,11 @@ function bilingualHtml(text: string, bi: Bilingual | undefined, aliases: Record<
 
 function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel: string; m: Extract<Msg, { kind: "text" }>; who?: Member; byId: Map<string, Member>; aliases: Record<string, string>; showNumber: boolean; threads: number }) {
   const lang = useShownTranslation(m.id);
+  const part = useRef<HTMLDivElement>(null);
+  // Its new words fade in as they come; after every render, as the HTML is drawn anew.
+  useLayoutEffect(() => fadeIn(part.current, m.id, m.streaming));
   return (
-    <div className="bubble-part" data-msg={m.id} data-threadable={!m.streaming && who ? "" : undefined}>
+    <div ref={part} className="bubble-part" data-msg={m.id} data-threadable={!m.streaming && who ? "" : undefined}>
       {showNumber && (
         <div className="message-number part-number" title={time(m.ts)}>
           #{m.seq}

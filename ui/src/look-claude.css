@@ -1243,3 +1243,8 @@ button.welcome-to { color: inherit; font: inherit; }
 
 .iw-prompt { max-height: 4.5em; overflow: auto; padding: 8px 16px 14px; font: 12.5px/1.5 var(--sans); opacity: 0.7; text-align: center; }
 @media (prefers-reduced-motion: reduce) { .iw-tile.loading, .iw-wait { animation: none; } }
+
+/* An agent's new words, dim to full as they come (fade.ts). */
+.fresh { animation: word-in 200ms ease-out both; }
+@keyframes word-in { from { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .fresh { animation: none; } }
