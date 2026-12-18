@@ -58,14 +58,35 @@ function b64(data: string): Uint8Array {
 const TOKEN_KEY = "recursion.webToken";
 /** Connected to the daemon at this page's own address: not the app's window, whatever bridge it has. */
 let atDaemon = false;
+/** Joined to a daemon named in its address (?port=&token=, or a dev page's own): a page in the
+ *  app's browser panel, say, not one of the app's own windows. It carries Tauri's bridge but not the
+ *  app's rights, so it must not take the agents' browser steps (the daemon gives them to the last
+ *  window that offered, and every one then failed "not allowed by ACL"). */
+let notTheApp = false;
+
+/** `pnpm dev:isolated`: the test daemon this page was started with, and no other (never the
+ *  Recursion in use, whatever the address says). */
+const devDaemon = (import.meta.env.VITE_DEV_DAEMON as string | undefined) || "";
+if (devDaemon) {
+  const mark = () => !document.title.startsWith("[DEV]") && (document.title = `[DEV] ${document.title}`);
+  mark();
+  new MutationObserver(mark).observe(document.querySelector("title") ?? document.head, { childList: true, subtree: true, characterData: true });
+}
 
 async function daemonAddress(): Promise<{ host: string; token: string }> {
+  if (devDaemon) {
+    const [port, token] = devDaemon.split(":");
+    notTheApp = true;
+    return { host: `127.0.0.1:${port}`, token };
+  }
   // Given in the address (http://localhost:1420/?port=…&token=…): a browser, or the app's own
   // browser panel, which carries Tauri's bridge too but may not ask the app for its daemon.
   const q = new URLSearchParams(location.search);
   const port = Number(q.get("port"));
   const token = q.get("token") ?? "";
-  if (port && token) return { host: `127.0.0.1:${port}`, token };
+  // The app's own windows given one (a remote host's, over its tunnel) are the app: they keep it.
+  const appPage = location.protocol === "tauri:" || location.hostname === "tauri.localhost";
+  if (port && token) return (notTheApp = !appPage), { host: `127.0.0.1:${port}`, token };
   // Opened at a daemon's own address (another computer's browser, or the app's browser panel, which
   // carries Tauri's bridge too): the token from ?token= once, remembered after that and taken out of
   // the address.
@@ -83,7 +104,6 @@ async function daemonAddress(): Promise<{ host: string; token: string }> {
     atDaemon = true;
     return { host: location.host, token };
   }
-  const appPage = location.protocol === "tauri:" || location.hostname === "tauri.localhost";
   if (isTauri && (appPage || !saved)) {
     const { invoke } = await import("@tauri-apps/api/core");
     const d = await invoke<{ port: number; token: string }>("daemon_info");
@@ -117,7 +137,7 @@ export async function connect() {
       retry = 0;
       set({ status: "open", error: null });
       // The desktop app runs agents' browser steps in its native webviews.
-      if (isTauri && !atDaemon) send({ t: "browser_host" });
+      if (isTauri && !atDaemon && !notTheApp) send({ t: "browser_host" });
       send({ t: "accounts_list" });
       reconnectHooks.forEach((f) => f());
     };

@@ -809,8 +809,9 @@ button.welcome-to { color: inherit; font: inherit; }
 /* A lower composer at rest: one line of text over the tool row, less padding between them. */
 :root[data-look="claude"] .ws-input textarea { padding: 10px 14px 2px; min-height: 0; }
 :root[data-look="claude"] .cmp-bar { min-height: 36px; }
-/* A chat row's dot sits where the project's ⋯ is (same column, centred on it); the row's own ⋯ takes room only on hover. */
-:root[data-look="claude"] .sessions .tree-row:not(:hover) .tree-menu-wrap:not(:has(.on, :focus-visible)) { display: none; }
+/* A chat row's ⋯ shows on hover only, but keeps its room at rest: the dot before it then stays in
+   one column, row to row, hovered or not (it moved left when the ⋯ took room on hover). */
+:root[data-look="claude"] .sessions .tree-row:not(:hover) .tree-menu-wrap:not(:has(.on, :focus-visible)) { visibility: hidden; }
 :root[data-look="claude"] .sessions .tree-row .agent-count { margin-right: 2px; margin-left: auto; }
 /* At rest the icons that stay (stop, a muted mark) all sit in the row's last slot, so they line up row to row. */
 .members-menu .members-row:not(:hover):not(.on) .members-act:is(.members-stop, .on) { order: 10; }

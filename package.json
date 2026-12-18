@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
+    "dev:isolated": "bash scripts/dev-isolated.sh",
     "vite": "vite",
     "build:ui": "vite build",
     "tauri": "tauri",
