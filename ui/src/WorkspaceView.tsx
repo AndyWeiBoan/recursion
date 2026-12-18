@@ -3423,6 +3423,15 @@ function VoiceWave({ since, levels, busy }: { since: number; levels: number[]; b
 }
 const fmtSecs = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
+/** The words being said put into the draft at `at`, with a space before or after them only
+ *  between Latin words (as the finished text goes in, takeVoice). */
+function livePiece(text: string, at: number, said: string, guess: string) {
+  const before = text.slice(0, at), after = text.slice(at);
+  const all = said + guess;
+  const gap = (a?: string, b?: string) => (a && b && /[\w.,!?]/.test(a) && /\w/.test(b) ? " " : "");
+  return { before, after, said, guess, lead: gap(before.slice(-1), all[0]), trail: gap(all.slice(-1), after[0]) };
+}
+
 function Composer({
   panel,
   members,
@@ -3560,6 +3569,25 @@ function Composer({
   // From the press until the text is in, one state on screen (a line coming and going above the
   // toolbar for "starting" and "transcribing" made the box jump).
   const voiceLive = voiceHere && (voice.s === "starting" || voice.s === "recording" || voice.s === "transcribing");
+  // The words being said, in the box where they will go (at the caret), before the recording stops:
+  // what a pause settled as it is, the rest dim until it is. The box can't be typed in meanwhile.
+  const said = voiceHere && (voice.s === "recording" || voice.s === "transcribing") ? { said: voice.said, guess: voice.guess } : null;
+  const live = said && (said.said || said.guess) ? livePiece(text, Math.min(caretAt.current, text.length), said.said, said.guess) : null;
+  const shown = live ? live.before + live.lead + live.said + live.guess + live.trail + live.after : text;
+  const mirror = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = ref.current, m = mirror.current;
+    if (!live || !box || !m) return;
+    // Laid out as the box is, over it: the same font, padding and size, scrolled with it.
+    const cs = getComputedStyle(box);
+    for (const k of ["font", "lineHeight", "letterSpacing", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "boxSizing", "textIndent", "wordSpacing", "tabSize"] as const) m.style[k] = cs[k];
+    m.style.left = `${box.offsetLeft}px`;
+    m.style.top = `${box.offsetTop}px`;
+    m.style.width = `${box.offsetWidth}px`;
+    m.style.height = `${box.offsetHeight}px`;
+    m.scrollTop = box.scrollTop = box.scrollHeight;
+    fadeIn(m, `voice:${panel}`, true);
+  });
   useEffect(
     () =>
       takeVoice(panel, (said) => {
@@ -3675,7 +3703,7 @@ function Composer({
     }
     el.style.height = h + "px";
     el.style.overflowY = el.scrollHeight > h ? "auto" : "hidden";
-  }, [text, tall.width, fixed, big]);
+  }, [shown, tall.width, fixed, big]);
 
   // @mention autocomplete for the word under the caret. A run's temporary agents only answer
   // their run, never the chat, so they aren't offered here.
@@ -3996,10 +4024,20 @@ function Composer({
       ) : null}
       {voiceLive && <VoiceWave since={voice.s === "recording" ? voice.since : 0} levels={voice.s === "recording" ? voice.levels : []} busy={voice.s === "transcribing"} />}
       <div className="cmp-row">
+      {live && (
+        <div ref={mirror} className="cmp-mirror" aria-hidden>
+          {live.before + live.lead}
+          <span data-fade className="said">{live.said}</span>
+          <span data-fade className="guess">{live.guess}</span>
+          {live.trail + live.after}
+        </div>
+      )}
       <textarea
         ref={ref}
         rows={1}
-        value={text}
+        value={shown}
+        readOnly={!!live}
+        aria-busy={!!live || undefined}
         disabled={disabled}
         placeholder={disabled ? tr("composer.addAgentFirst") : tr("composer.placeholder")}
         onChange={(e) => {
@@ -4011,7 +4049,8 @@ function Composer({
           setSel(0);
           setMenuOff(false);
         }}
-        onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+        // While words are being said into it, where they go stays put (a click in the box doesn't move them).
+        onSelect={(e) => !live && setCaret(e.currentTarget.selectionStart ?? 0)}
         onPaste={(e) => {
           // Pictures on the clipboard (a screenshot, an image copied from a page) are attached.
           if (disabled) return;

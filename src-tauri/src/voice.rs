@@ -3,7 +3,8 @@
 //! offline, with a model fetched the first time someone dictates.
 //!
 //! The UI calls `voice_state`, `voice_download` (events `voice-download`), `voice_start`
-//! (events `voice-level`), then `voice_stop` → the text, or `voice_cancel`.
+//! (events `voice-level`, and `voice-text` as it goes: what is settled and a guess at the rest),
+//! then `voice_stop` → the text, or `voice_cancel`.
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -138,22 +139,58 @@ struct Recording {
     rate: u32,
     stop: mpsc::Sender<()>,
     done: std::thread::JoinHandle<()>,
+    live: Live,
 }
+
+/// Text while recording: every so often what came since the last pause is read for a guess, and a
+/// pause settles what came before it (read once more, whole, and kept). Only the part after the
+/// last pause is ever read again, so a long recording costs no more than a short one.
+struct Live {
+    stop: mpsc::Sender<()>,
+    done: std::thread::JoinHandle<()>,
+    said: Arc<Mutex<Said>>,
+}
+
+#[derive(Default)]
+struct Said {
+    /// Where what is settled ends, in the device's samples.
+    cut: usize,
+    /// The settled text.
+    text: String,
+}
+
+#[derive(Clone, Serialize)]
+struct LiveText {
+    /// Which recording it is of: a late one from the last is told apart.
+    rec: u32,
+    said: String,
+    guess: String,
+}
+
+/// How often the part after the last pause is read while recording.
+const LIVE_MS: u64 = 700;
+/// A pause this long settles what came before it.
+const PAUSE_MS: usize = 450;
+/// Talking on without a pause: settled anyway at this length, so a guess never takes long.
+const LONGEST_S: usize = 20;
+static REC: AtomicU32 = AtomicU32::new(0);
 
 static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
 /// The last block's loudness, 0–1000, for the level shown while recording.
 static LEVEL: AtomicU32 = AtomicU32::new(0);
 
 #[tauri::command]
-pub fn voice_start(app: AppHandle) -> Result<(), String> {
+/// Starts recording; its number, which its `voice-text` events carry.
+pub fn voice_start(app: AppHandle) -> Result<u32, String> {
     let mut rec = RECORDING.lock().unwrap();
     if rec.is_some() {
-        return Ok(());
+        return Ok(REC.load(Ordering::Relaxed));
     }
     let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
     let (stop, stopped) = mpsc::channel::<()>();
     let (ready, started) = mpsc::channel::<Result<u32, String>>();
     let buf = samples.clone();
+    let app_for_live = app.clone();
     // A stream can't move between threads (CoreAudio's): it lives on one of its own until told to stop.
     let done = std::thread::spawn(move || {
         let stream = match open_input(buf) {
@@ -178,8 +215,9 @@ pub fn voice_start(app: AppHandle) -> Result<(), String> {
     });
     let rate = started.recv().map_err(|_| "the recording didn't start".to_string())??;
     LEVEL.store(0, Ordering::Relaxed);
-    *rec = Some(Recording { samples, rate, stop, done });
-    Ok(())
+    let live = start_live(app_for_live, samples.clone(), rate);
+    *rec = Some(Recording { samples, rate, stop, done, live });
+    Ok(REC.load(Ordering::Relaxed))
 }
 
 /// Dev builds: the last recording as heard (at 16 kHz, what the model gets) in the temp folder,
@@ -260,12 +298,99 @@ fn open_input(buf: Arc<Mutex<Vec<f32>>>) -> Result<(cpal::Stream, u32), String> 
     Ok((stream, rate))
 }
 
-fn finish() -> Option<(Vec<f32>, u32)> {
+/// Stops recording: the samples, their rate, and what was settled while recording (and where).
+fn finish() -> Option<(Vec<f32>, u32, Said)> {
     let rec = RECORDING.lock().unwrap().take()?;
     let _ = rec.stop.send(());
     let _ = rec.done.join();
+    // A read under way is let finish: what it settles is kept.
+    let _ = rec.live.stop.send(());
+    let _ = rec.live.done.join();
     let samples = std::mem::take(&mut *rec.samples.lock().unwrap());
-    Some((samples, rec.rate))
+    let said = std::mem::take(&mut *rec.live.said.lock().unwrap());
+    Some((samples, rec.rate, said))
+}
+
+fn start_live(app: AppHandle, samples: Arc<Mutex<Vec<f32>>>, rate: u32) -> Live {
+    let rec = REC.fetch_add(1, Ordering::Relaxed) + 1;
+    let said = Arc::new(Mutex::new(Said::default()));
+    let (stop, stopped) = mpsc::channel::<()>();
+    let mine = said.clone();
+    let done = std::thread::spawn(move || {
+        let mut last = (String::new(), String::new());
+        while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(std::time::Duration::from_millis(LIVE_MS)) {
+            let cut = mine.lock().unwrap().cut;
+            let seg: Vec<f32> = samples.lock().unwrap().get(cut..).map(<[f32]>::to_vec).unwrap_or_default();
+            let mut guess = String::new();
+            // Settled up to a pause (or a long stretch without one); the rest is a guess.
+            let settle = pause_at(&seg, rate).or_else(|| (seg.len() > rate as usize * LONGEST_S).then_some(seg.len()));
+            let rest = match settle {
+                Some(p) => {
+                    let text = if has_speech(&seg[..p], rate) { read(&seg[..p], rate).unwrap_or_default() } else { String::new() };
+                    let mut m = mine.lock().unwrap();
+                    m.text = join(&m.text, &text);
+                    m.cut = cut + p;
+                    &seg[p..]
+                }
+                None => &seg[..],
+            };
+            if rest.len() > rate as usize * 2 / 5 && has_speech(rest, rate) {
+                guess = read(rest, rate).unwrap_or_default();
+            }
+            let text = mine.lock().unwrap().text.clone();
+            if (text.as_str(), guess.as_str()) != (last.0.as_str(), last.1.as_str()) {
+                let _ = app.emit("voice-text", LiveText { rec, said: text.clone(), guess: guess.clone() });
+                last = (text, guess);
+            }
+        }
+    });
+    Live { stop, done, said }
+}
+
+/// Speech at the device's rate made text: to 16 kHz, brought to a steady level, read.
+fn read(x: &[f32], rate: u32) -> Result<String, String> {
+    let text = transcribe(&normalize(resample(x, rate, RATE)))?;
+    // Only marks (a breath read as "."): nothing.
+    Ok(if text.chars().any(char::is_alphanumeric) { text } else { String::new() })
+}
+
+/// Two pieces of text one after the other: a space between words of Latin letters, none in Chinese.
+fn join(a: &str, b: &str) -> String {
+    let b = b.trim();
+    match (a.chars().next_back(), b.chars().next()) {
+        (_, None) => a.to_string(),
+        (None, _) => b.to_string(),
+        (Some(x), Some(y)) if (x.is_ascii_alphanumeric() || ".,!?;:".contains(x)) && y.is_ascii_alphanumeric() => format!("{a} {b}"),
+        _ => format!("{a}{b}"),
+    }
+}
+
+/// Where to settle `x` (samples at `rate`): the middle of the last pause of at least PAUSE_MS
+/// after some speech, a pause being 30 ms frames under the gate `has_speech` uses. None without one.
+fn pause_at(x: &[f32], rate: u32) -> Option<usize> {
+    let n = (rate as usize * 30 / 1000).max(1);
+    let rms: Vec<f32> = x.chunks_exact(n).map(|f| (f.iter().map(|s| s * s).sum::<f32>() / n as f32).sqrt()).collect();
+    if rms.len() < 10 {
+        return None;
+    }
+    let mut sorted = rms.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let gate = (sorted[sorted.len() / 5] * 4.0).max(0.002);
+    let need = PAUSE_MS / 30;
+    let (mut quiet, mut spoke, mut found) = (0usize, 0usize, None);
+    for (i, r) in rms.iter().enumerate() {
+        if *r > gate {
+            spoke += 1;
+            quiet = 0;
+        } else {
+            quiet += 1;
+            // Some speech before it (a quarter of a second), and quiet long enough.
+            if spoke * 30 >= 250 && quiet >= need {
+                found = Some((i + 1 - quiet / 2) * n);
+            }
+        }
+    }
+    found
 }
 
 #[tauri::command]
@@ -276,7 +401,7 @@ pub fn voice_cancel() {
 /// Stops recording and returns what was said ("" for nothing).
 #[tauri::command]
 pub async fn voice_stop() -> Result<String, String> {
-    let Some((samples, rate)) = finish() else { return Ok(String::new()) };
+    let Some((samples, rate, said)) = finish() else { return Ok(String::new()) };
     if samples.len() < rate as usize / 4 {
         return Ok(String::new()); // under a quarter of a second
     }
@@ -287,13 +412,19 @@ pub async fn voice_stop() -> Result<String, String> {
     }
     // Quiet room, nobody speaking: the model makes something up out of the hiss ("그."). Only
     // speech is sent: enough 30 ms frames clearly over the room's own noise; else nothing comes of it.
-    if !has_speech(&samples, rate) {
+    if !has_speech(&samples, rate) && said.text.is_empty() {
         return Ok(String::new()); // nothing said: nothing written, no error either
     }
-    let pcm = normalize(resample(&samples, rate, RATE));
     #[cfg(debug_assertions)]
-    dump(&samples, rate, &pcm);
-    tauri::async_runtime::spawn_blocking(move || transcribe(&pcm)).await.map_err(|e| e.to_string())?
+    dump(&samples, rate, &normalize(resample(&samples, rate, RATE)));
+    // What was settled while recording, and the rest read now.
+    let tail = samples.get(said.cut..).map(<[f32]>::to_vec).unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let rest = if tail.len() > rate as usize / 4 && has_speech(&tail, rate) { read(&tail, rate)? } else { String::new() };
+        Ok(join(&said.text, &rest))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Whether there is speech in it: at least a quarter of a second of 30 ms frames louder than both
@@ -436,6 +567,32 @@ mod tests {
         }
         assert!(super::has_speech(&talk, rate as u32));
         assert!((super::normalize(vec![0.01, -0.02]).iter().fold(0f32, |m, s| m.max(s.abs())) - 0.4).abs() < 1e-6, "at most 20x");
+    }
+
+    #[test]
+    fn a_pause_after_speech_is_where_it_settles() {
+        let rate = 16_000u32;
+        let r = rate as usize;
+        let voice = |len: usize| (0..len).map(|i| (i as f32 * 0.05).sin() * 0.05).collect::<Vec<f32>>();
+        let hush = |len: usize| (0..len).map(|i| ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.0006).collect::<Vec<f32>>();
+        // Talk, then a short breath: not yet.
+        let mut x = [voice(r), hush(r / 5), voice(r / 2)].concat();
+        assert_eq!(super::pause_at(&x, rate), None);
+        // Talk, a pause of 0.6 s, more talk: settled inside the pause.
+        x = [voice(r), hush(r * 6 / 10), voice(r / 2)].concat();
+        let at = super::pause_at(&x, rate).expect("a pause");
+        assert!(at > r && at < r + r * 6 / 10, "{at}");
+        // Silence before anyone spoke settles nothing.
+        assert_eq!(super::pause_at(&[hush(r), voice(r / 2)].concat(), rate), None);
+    }
+
+    #[test]
+    fn pieces_join_with_a_space_only_between_latin_words() {
+        assert_eq!(super::join("你好，", "世界。"), "你好，世界。");
+        assert_eq!(super::join("Hello,", "world"), "Hello, world");
+        assert_eq!(super::join("測試 React", "元件"), "測試 React元件");
+        assert_eq!(super::join("", " 開始"), "開始");
+        assert_eq!(super::join("前面", ""), "前面");
     }
 
     use super::resample;

@@ -3,14 +3,16 @@
 // the chat it was started in: the text goes into that chat's draft, even if another is open by
 // then, and is never sent by itself.
 import { useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 
 export type VoicePhase =
   | { s: "idle" }
   | { s: "ask"; panel: string; size: number } // the model isn't here yet: fetch it?
   | { s: "downloading"; panel: string; got: number; total: number }
   | { s: "starting"; panel: string }
-  | { s: "recording"; panel: string; since: number; level: number; levels: number[] } // levels: the latest, oldest first, for the wave
-  | { s: "transcribing"; panel: string }
+  // levels: the latest, oldest first, for the wave; said: settled at a pause, guess: the rest so far
+  | { s: "recording"; panel: string; since: number; level: number; levels: number[]; rec: number; said: string; guess: string }
+  | { s: "transcribing"; panel: string; said: string; guess: string }
   | { s: "error"; panel: string; error: string };
 
 export const voiceAvailable = "__TAURI_INTERNALS__" in window;
@@ -63,6 +65,11 @@ async function listenAll() {
       const level = e.payload / 1000;
       set({ ...phase, level, levels: [...phase.levels.slice(-(WAVE_BARS - 1)), level] });
     }),
+    // The words as they are said: the box shows them before the recording stops.
+    await listen<{ rec: number; said: string; guess: string }>("voice-text", (e) => {
+      if (phase.s !== "recording" || e.payload.rec !== phase.rec) return;
+      set({ ...phase, said: e.payload.said, guess: e.payload.guess });
+    }),
     await listen<{ got: number; total: number }>("voice-download", (e) => phase.s === "downloading" && set({ ...phase, ...e.payload })),
   ];
 }
@@ -81,8 +88,8 @@ export async function voiceToggle(panel: string) {
       return (await import("./Settings")).openSettings("about");
     }
     set({ s: "starting", panel });
-    await call("voice_start");
-    set({ s: "recording", panel, since: Date.now(), level: 0, levels: [] });
+    const rec = await call<number>("voice_start");
+    set({ s: "recording", panel, since: Date.now(), level: 0, levels: [], rec, said: "", guess: "" });
   } catch (e) {
     set({ s: "error", panel, error: String(e) });
   }
@@ -105,12 +112,17 @@ export async function voiceDownload() {
 export async function voiceStop() {
   if (phase.s !== "recording") return;
   const panel = phase.panel;
-  set({ s: "transcribing", panel });
+  // What it showed stays until the whole text comes in its place.
+  const shown = phase.said + phase.guess;
+  set({ s: "transcribing", panel, said: phase.said, guess: phase.guess });
   try {
     const text = (await call<string>("voice_stop")).trim();
+    // In the same render as the words shown go: the box never shows the draft without them between.
+    if (text) flushSync(() => deliver(panel, text));
     set({ s: "idle" });
-    if (text) deliver(panel, text);
   } catch (e) {
+    // Reading the end failed: what was shown while recording is kept in the draft, not lost with it.
+    if (shown.trim()) flushSync(() => deliver(panel, shown.trim()));
     set({ s: "error", panel, error: String(e) });
   }
 }

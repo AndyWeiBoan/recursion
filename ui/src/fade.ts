@@ -28,13 +28,14 @@ const states = new Map<string, State>();
 /** Whether this computer wants things to move. */
 const still = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** The text nodes of `root` that are the message's words: in its markdown, not in a card drawn in it. */
+/** The text nodes of `root` that are the message's words: in its markdown (or marked `data-fade`,
+ *  the words being said in the chat box), not in a card drawn in it. */
 function words(root: HTMLElement): Text[] {
   const out: Text[] = [];
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: (n) => {
       const p = n.parentElement;
-      if (!p || !p.closest(".md") || p.closest(".oui, .oui-raw, .caret")) return NodeFilter.FILTER_REJECT;
+      if (!p || !p.closest(".md, [data-fade]") || p.closest(".oui, .oui-raw, .caret")) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     },
   });

@@ -1248,3 +1248,10 @@ button.welcome-to { color: inherit; font: inherit; }
 .fresh { animation: word-in 200ms ease-out both; }
 @keyframes word-in { from { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .fresh { animation: none; } }
+
+/* The words being said, over the chat box laid out as it is (the box's own text hidden meanwhile). */
+.cmp-row { position: relative; }
+.cmp-mirror { position: absolute; z-index: 1; overflow: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; color: var(--fg); border-style: solid; border-color: transparent; }
+.cmp-mirror .guess { color: var(--dim); }
+.cmp-mirror .said { transition: color .2s ease; }
+.cmp-row textarea[aria-busy="true"] { color: transparent; caret-color: transparent; }
