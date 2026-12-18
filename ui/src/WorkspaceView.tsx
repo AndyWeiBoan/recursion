@@ -46,6 +46,7 @@ import { markSeen } from "./seen";
 import { Follow, following } from "./follow";
 import { piecesOf, useShownTranslation } from "./bilingual";
 import { splitOpenUI } from "./openuiSplit";
+import { takeVoice, useVoice, voiceAvailable, voiceCancel, voiceDownload, voiceStop, voiceToggle } from "./voice";
 const OpenUIBlock = lazy(() => import("./OpenUI"));
 
 /** What of a message changes what is drawn as it comes in (the chat sent again whole comes as new
@@ -3348,6 +3349,50 @@ function AskPicker({ cast, onPick, onClose }: { cast: SpellUse[]; onPick: (id: s
   );
 }
 
+/** Under way in this chat's box: fetching the model, recording (its loudness, time, stop and ✕),
+ *  turning it into text, or what went wrong. */
+function VoiceStrip() {
+  const v = useVoice();
+  if (v.s === "idle") return null;
+  const mb = (n: number) => Math.round(n / 1e6);
+  return (
+    <div className={`cmp-voice ${v.s}`} role="status">
+      {v.s === "ask" && (
+        <>
+          <span>{tr("voice.ask", { mb: mb(v.size) })}</span>
+          <button className="cmp-voice-btn primary" onClick={() => void voiceDownload()}>{tr("voice.download")}</button>
+          <button className="cmp-voice-btn" onClick={voiceCancel}>{tr("voice.cancel")}</button>
+        </>
+      )}
+      {v.s === "downloading" && (
+        <>
+          <span>{tr("voice.downloading", { got: mb(v.got), total: mb(v.total) })}</span>
+          <progress max={v.total || 1} value={v.got} />
+        </>
+      )}
+      {v.s === "starting" && <span>{tr("voice.starting")}</span>}
+      {v.s === "recording" && (
+        <>
+          <span className="cmp-voice-dot" />
+          <span className="cmp-voice-level"><i style={{ width: `${Math.round(Math.min(1, v.level) * 100)}%` }} /></span>
+          <span className="cmp-voice-time">{fmtSecs(Math.floor((Date.now() - v.since) / 1000))}</span>
+          <span className="dim">{tr("voice.hint")}</span>
+          <button className="cmp-voice-btn primary" onClick={() => void voiceStop()}>{tr("voice.stop")}</button>
+          <button className="cmp-voice-btn" onClick={voiceCancel} aria-label={tr("voice.cancel")}>✕</button>
+        </>
+      )}
+      {v.s === "transcribing" && <span>{tr("voice.transcribing")}</span>}
+      {v.s === "error" && (
+        <>
+          <span className="err">{tr("voice.error", { error: v.error })}</span>
+          <button className="cmp-voice-btn" onClick={voiceCancel}>✕</button>
+        </>
+      )}
+    </div>
+  );
+}
+const fmtSecs = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
 function Composer({
   panel,
   members,
@@ -3475,6 +3520,31 @@ function Composer({
             setCaret(pos);
           });
           return before + block + after;
+        });
+      }),
+    [panel],
+  );
+  // Dictation (🎙): what was said goes in at the caret, a space apart from English words around it.
+  const voice = useVoice();
+  const voiceHere = voice.s !== "idle" && voice.panel === panel;
+  useEffect(
+    () =>
+      takeVoice(panel, (said) => {
+        setText((t) => {
+          const at = Math.min(caretAt.current, t.length);
+          const before = t.slice(0, at), after = t.slice(at);
+          const gap = (a?: string, b?: string) => (a && b && /[\w.,!?]/.test(a) && /\w/.test(b) ? " " : "");
+          const piece = gap(before.slice(-1), said[0]) + said + gap(said.slice(-1), after[0]);
+          const pos = before.length + piece.length;
+          caretAt.current = pos;
+          requestAnimationFrame(() => {
+            const box = ref.current;
+            if (!box) return;
+            box.focus();
+            box.setSelectionRange(pos, pos);
+            setCaret(pos);
+          });
+          return before + piece + after;
         });
       }),
     [panel],
@@ -3774,6 +3844,7 @@ function Composer({
         ))}
       </div>
       )}
+      {voiceHere && <VoiceStrip />}
       <div className="cmp-bar">
         <span className="cmp-sep" />
         <button className={`cmp-tool${fmtOn ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => setFmtOn((v) => !v)} disabled={disabled} title={tr("fmt.toolbar")} aria-label={tr("fmt.toolbar")} aria-pressed={fmtOn}>
@@ -3782,6 +3853,19 @@ function Composer({
         <button className={`cmp-tool${picking ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setPicking((v) => !v), setSkillPicking(false), setAsking(false))} disabled={disabled} title={tr("file.attach")} aria-label={tr("file.attach")}>
           <Icon name="attach" />
         </button>
+        {voiceAvailable && (
+          <button
+            className={`cmp-tool${voiceHere && voice.s === "recording" ? " on rec" : ""}`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void voiceToggle(panel)}
+            disabled={disabled || (voice.s === "recording" && !voiceHere)}
+            title={tr(voiceHere && voice.s === "recording" ? "voice.stop" : "voice.start")}
+            aria-label={tr(voiceHere && voice.s === "recording" ? "voice.stop" : "voice.start")}
+            aria-pressed={voiceHere && voice.s === "recording"}
+          >
+            <Icon name="mic" />
+          </button>
+        )}
         <button className="cmp-tool" onClick={() => setPolling(true)} disabled={disabled} title={tr("poll.buttonHint")} aria-label={tr("poll.start")}>
           <Icon name="poll" />
         </button>
@@ -3911,6 +3995,8 @@ function Composer({
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return; // IME (注音、拼音) still composing
+          if (e.key === "Escape" && voiceHere && (voice.s === "recording" || voice.s === "ask" || voice.s === "error")) return e.preventDefault(), voiceCancel();
+          if (e.key === "Enter" && voiceHere && voice.s === "recording" && !e.shiftKey) return e.preventDefault(), void voiceStop();
           if (showMenu) {
             if (e.key === "ArrowDown") return e.preventDefault(), setSel((s) => (s + 1) % options.length);
             if (e.key === "ArrowUp") return e.preventDefault(), setSel((s) => (s + options.length - 1) % options.length);

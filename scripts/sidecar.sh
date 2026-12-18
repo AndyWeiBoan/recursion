@@ -13,3 +13,8 @@ cp "target/$PROFILE/recursion-agent" "src-tauri/binaries/recursion-agent-$TRIPLE
 # starlark crate would change how the daemon reads JSON). Beside recursiond, which runs it.
 if [ "$PROFILE" = "release" ]; then cargo build --manifest-path tools/recursion-rules/Cargo.toml --target-dir target --release; else cargo build --manifest-path tools/recursion-rules/Cargo.toml --target-dir target; fi
 cp "target/$PROFILE/recursion-rules" "src-tauri/binaries/recursion-rules-$TRIPLE"
+# Speech to text for dictation: a program of its own too (its own workspace and lockfile), as
+# sherpa-onnx links a native library the others have no need of. Its build fetches that library
+# from sherpa-onnx's GitHub releases, unless SHERPA_ONNX_ARCHIVE_DIR names a folder holding it.
+if [ "$PROFILE" = "release" ]; then cargo build --manifest-path tools/recursion-stt/Cargo.toml --target-dir target --release; else cargo build --manifest-path tools/recursion-stt/Cargo.toml --target-dir target; fi
+cp "target/$PROFILE/recursion-stt" "src-tauri/binaries/recursion-stt-$TRIPLE"

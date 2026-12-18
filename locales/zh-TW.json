@@ -2774,5 +2774,15 @@
   "act.translateHide": "收起翻譯",
   "act.translateZh": "翻成中文",
   "act.translateEn": "翻成英文",
-  "translate.retryAll": "重試"
+  "translate.retryAll": "重試",
+  "voice.start": "語音輸入（在這台電腦上轉文字）",
+  "voice.stop": "停止並寫入",
+  "voice.cancel": "取消",
+  "voice.ask": "語音輸入要先下載語音模型（約 {mb} MB，只需一次），之後語音都在這台電腦上處理。",
+  "voice.download": "下載",
+  "voice.downloading": "正在下載語音模型… {got} / {total} MB",
+  "voice.starting": "正在開啟麥克風…",
+  "voice.hint": "Enter 或「停止」寫入 · Esc 取消",
+  "voice.transcribing": "正在轉成文字…",
+  "voice.error": "語音輸入失敗：{error}"
 }

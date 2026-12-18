@@ -68,7 +68,7 @@ jobs:
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf file
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libasound2-dev patchelf file
       # pnpm's installer runs on Node: GitHub's runners come with it, the Mac mini doesn't.
       - uses: actions/setup-node@v4
         if: matrix.os == 'macos'
@@ -117,9 +117,11 @@ jobs:
           if [ -d macos ]; then
             cp macos/Recursion.app.tar.gz macos/Recursion.app.tar.gz.sig dmg/*.dmg ../../../out/
             tar tzf macos/Recursion.app.tar.gz | grep -q 'MacOS/recursion-rules$' || { echo "recursion-rules is missing from the app"; exit 1; }
+            tar tzf macos/Recursion.app.tar.gz | grep -q 'MacOS/recursion-stt$' || { echo "recursion-stt is missing from the app"; exit 1; }
           else
             cp appimage/*.AppImage appimage/*.AppImage.sig rpm/*.rpm rpm/*.rpm.sig deb/*.deb deb/*.deb.sig ../../../out/
             rpm -qlp rpm/*.rpm 2>/dev/null | grep -q '/usr/bin/recursion-rules$' || dpkg -c deb/*.deb | grep -q 'usr/bin/recursion-rules$' || { echo "recursion-rules is missing from the packages"; exit 1; }
+            dpkg -c deb/*.deb | grep -q 'usr/bin/recursion-stt$' || { echo "recursion-stt is missing from the packages"; exit 1; }
           fi
           ls -l ../../../out
       - uses: actions/upload-artifact@v4

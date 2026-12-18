@@ -2792,5 +2792,15 @@
   "act.translateHide": "Hide the translation",
   "act.translateZh": "Into Chinese",
   "act.translateEn": "Into English",
-  "translate.retryAll": "Try again"
+  "translate.retryAll": "Try again",
+  "voice.start": "Dictate (speech to text, on this computer)",
+  "voice.stop": "Stop and write it in",
+  "voice.cancel": "Cancel",
+  "voice.ask": "Dictation needs its speech model, about {mb} MB, downloaded once. Speech then stays on this computer.",
+  "voice.download": "Download",
+  "voice.downloading": "Downloading the speech model… {got} / {total} MB",
+  "voice.starting": "Opening the microphone…",
+  "voice.hint": "Enter or Stop writes it in · Esc cancels",
+  "voice.transcribing": "Turning speech into text…",
+  "voice.error": "Dictation failed: {error}"
 }

@@ -45,11 +45,19 @@
     "externalBin": [
       "binaries/recursiond",
       "binaries/recursion-rules",
-      "binaries/recursion-agent"
+      "binaries/recursion-agent",
+      "binaries/recursion-stt"
     ],
+    "macOS": {
+      "entitlements": "Entitlements.plist"
+    },
     "linux": {
+      "deb": {
+        "depends": ["libasound2"]
+      },
       "rpm": {
-        "compression": { "type": "xz", "level": 6 }
+        "compression": { "type": "xz", "level": 6 },
+        "depends": ["alsa-lib"]
       }
     },
     "createUpdaterArtifacts": true

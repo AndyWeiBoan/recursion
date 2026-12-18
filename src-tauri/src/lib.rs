@@ -3,6 +3,7 @@
 
 mod browser;
 mod remote;
+mod voice;
 
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -462,7 +463,12 @@ pub fn run() {
             browser::browser_go,
             browser::browser_ensure,
             browser::browser_agent,
-            browser::browser_zoom
+            browser::browser_zoom,
+            voice::voice_state,
+            voice::voice_download,
+            voice::voice_start,
+            voice::voice_stop,
+            voice::voice_cancel
         ])
         .setup(|app| {
             #[cfg(target_os = "linux")]

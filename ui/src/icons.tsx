@@ -97,6 +97,7 @@ import {
   ListTodo,
   SquareSlash,
   Maximize2,
+  Mic,
   Minimize2,
   WandSparkles,
   SquareCode,
@@ -132,6 +133,7 @@ const ICONS = {
   numbers: ListOrdered,
   poll: ChartColumn,
   attach: Paperclip,
+  mic: Mic,
   // things
   folder: Folder,
   folderAdd: FolderPlus,
