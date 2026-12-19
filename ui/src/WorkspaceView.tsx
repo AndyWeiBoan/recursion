@@ -204,6 +204,17 @@ export function renderMarkdown(text: string, mentions: Record<string, string>, b
   return html;
 }
 
+/** A paragraph of nothing but pictures (each maybe a link), and runs of them, as one row of tiles
+ *  (`md-pics`) when there are two or more. */
+const PIC = String.raw`(?:<a [^>]*>)?<img [^>]*>(?:</a>)?`;
+const PIC_P = new RegExp(String.raw`<p>\s*(?:${PIC}\s*(?:<br>\s*)?)+</p>`, "g");
+function picRows(html: string): string {
+  return html.replace(new RegExp(String.raw`(?:${PIC_P.source}\s*)+`, "g"), (run) => {
+    const pics = run.match(new RegExp(PIC, "g")) ?? [];
+    return pics.length < 2 ? run : `<p class="md-pics">${pics.join("")}</p>\n`;
+  });
+}
+
 function renderUncached(text: string, mentions: Record<string, string>, breaks: boolean, quotes: boolean): string {
   // A quote's `> ↩#12 @who` line, outside code: a link to message 12 (the log's click handler goes there).
   // And a quote ends at the first line that isn't one: the answer typed right under it is not
@@ -214,6 +225,9 @@ function renderUncached(text: string, mentions: Record<string, string>, breaks: 
     );
   let html = DOMPurify.sanitize(marked.parse(text, { async: false, breaks }) as string);
   if (quotes) html = html.replace(/<a href="#msg-(\d+)">/g, '<a class="quote-src" href="#msg-$1">');
+  // Pictures written in the text (`![](https://…)`, one under another or a line each): side by side
+  // in tiles, as shared ones are (ImageWall), not a column of full-width pictures.
+  html = picRows(html);
   // A place in the code (`ui/src/App.tsx:206`, `lib.rs:40-58`): a tag to open in an editor (LocMenu).
   html = html.replace(/(?<!<pre>)<code>([\w@.\/-]+\.[A-Za-z0-9]{1,10}):(\d+)(?:[-–](\d+))?<\/code>/g, (_, path: string, a: string, b?: string) =>
     `<code class="loc-tag" data-path="${path}" data-line="${a}" title="${tr("loc.hint")}">${path}:${a}${b ? `–${b}` : ""}</code>`,

@@ -1213,6 +1213,11 @@ button.welcome-to { color: inherit; font: inherit; }
 
 /* The pictures of an agent's turn (ImageWall.tsx): sized before they load, so nothing below moves. */
 .iw-row { margin-top: 6px; }
+/* Pictures written in a reply's text: one keeps its shape, smaller; several are tiles like shared ones. */
+.md img { max-width: min(360px, 100%); max-height: 360px; border-radius: 10px; }
+.md .md-pics { display: flex; flex-wrap: wrap; gap: 6px; }
+.md .md-pics a { display: contents; }
+.md .md-pics img { width: 128px; height: 128px; object-fit: cover; border: 1px solid var(--line-mid); }
 .iw { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
 .iw-tile { position: relative; width: 128px; height: 128px; padding: 0; border: 1px solid var(--line-mid); border-radius: 10px; overflow: hidden; background: var(--box); cursor: zoom-in; }
 .iw-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
