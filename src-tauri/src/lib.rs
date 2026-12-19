@@ -200,9 +200,9 @@ fn drop_stale_mounts() {
 }
 
 /// Whether this webview can play a video without its web process aborting: WebKitGTK asserts it
-/// finds an audio sink (GStreamer's autoaudiosink) the moment a `<video>` loads. Our AppImage
-/// carries libgstreamer but no plugins, and points GStreamer at a folder of its own that doesn't
-/// exist: there a video crashed the whole page. Then the chat offers the browser instead.
+/// finds an audio sink (GStreamer's autoaudiosink) the moment a `<video>` loads. An AppImage
+/// built without its GStreamer plugins points GStreamer at a folder of its own that doesn't exist:
+/// there a video crashed the whole page. Then the chat offers the browser instead.
 #[tauri::command]
 fn media_ok() -> bool {
     #[cfg(target_os = "linux")]
@@ -214,8 +214,9 @@ fn media_ok() -> bool {
             None => ["/usr/lib64/gstreamer-1.0", "/usr/lib/gstreamer-1.0", "/usr/lib/x86_64-linux-gnu/gstreamer-1.0", "/usr/lib/aarch64-linux-gnu/gstreamer-1.0"].map(String::from).to_vec(),
         };
         let has = |lib: &str| dirs.iter().any(|d| std::path::Path::new(d).join(lib).exists());
-        // An AppImage's own libgstreamer with the system's plugins (another version) isn't trusted either.
-        has("libgstautodetect.so") && has("libgstplayback.so") && std::env::var_os("APPIMAGE").is_none()
+        // An AppImage plays with the GStreamer it carries (bundleMediaFramework): its plugin path
+        // is its own, so the same check holds; an older one without plugins still says no.
+        has("libgstautodetect.so") && has("libgstplayback.so")
     }
     #[cfg(not(target_os = "linux"))]
     true

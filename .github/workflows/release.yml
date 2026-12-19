@@ -69,6 +69,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libasound2-dev patchelf file
+          # The AppImage carries GStreamer (bundleMediaFramework): what it plays is what is installed
+          # here. Without plugins a <video> crashed WebKit; libav for AAC, what agents' MP4s carry.
+          sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-pulseaudio
       # pnpm's installer runs on Node: GitHub's runners come with it, the Mac mini doesn't.
       - uses: actions/setup-node@v4
         if: matrix.os == 'macos'
