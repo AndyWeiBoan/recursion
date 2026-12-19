@@ -1100,8 +1100,9 @@ impl Hub {
             "task_run" => {
                 let on = args["on"].as_bool().ok_or("Say `on`: true to set the plan running by itself, false to pause it.")?;
                 let alias = self.alias_of(panel, member).unwrap_or_else(|| "agent".into());
-                self.plan_auto_by(panel, &list, on, Some((member, &alias)))?;
-                if on && self.auto_off.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Some(same) = self.plan_auto_said(panel, &list, on, Some((member, &alias)))? {
+                    same
+                } else if on && self.auto_off.load(std::sync::atomic::Ordering::Relaxed) {
                     "Set to run by itself, but the human has paused all running by itself (Home's switch): nobody is woken for it until they turn that back on. Say so in the chat if it matters; don't wait on it.".to_string()
                 } else if on {
                     "It runs by itself now: Recursion hands each open task to the agent it is for (or whoever fits) and wakes them, step by step. Nothing more to do here.".to_string()
