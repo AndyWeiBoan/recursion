@@ -19,7 +19,7 @@ export interface ThreadsUI {
   run?: { plan: string; task?: string; workflow?: string; at: number };
 }
 
-export type ArtifactFilter = "all" | "thread" | "doc" | "debate" | "todo" | "poll" | "image" | "recap";
+export type ArtifactFilter = "all" | "thread" | "doc" | "debate" | "todo" | "poll" | "image" | "recap" | "task";
 
 const CLOSED: ThreadsUI = { open: false, view: { kind: "list" }, query: "", msg: null, filter: "all" };
 let state: Record<string, ThreadsUI> = {};

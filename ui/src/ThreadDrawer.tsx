@@ -1,6 +1,7 @@
 // 產出 drawer on the right of a chat panel: one searchable list of its threads, documents and pages
 // → one thread (its quote, talk, reply box), or the document / page opened in its panel.
 import { WORKFLOWS } from "./retired";
+import { openChannel } from "./Project";
 import { FileTree } from "./FileTree";
 import { useKept } from "./kept";
 import { useDragWidth } from "./Layout";
@@ -165,6 +166,8 @@ const KINDS: { id: ArtifactFilter; label: string }[] = [
   { id: "todo", get label() { return tr("todo.title"); } },
   { id: "poll", get label() { return tr("outputs.polls"); } },
   { id: "recap", get label() { return tr("know.tab"); } },
+  // Project mode: what each task's workers made, a group per task (only where there are tasks).
+  { id: "task", get label() { return tr("pm.matTasks"); } },
 ];
 /** Within Docs: files (the agents' pages among them) and pictures, or one of the two. */
 type DocsOf = "all" | "file" | "image";
@@ -270,6 +273,20 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
   const aliases = useMemo(() => Object.fromEntries([...byId.values()].map((m) => [m.alias.toLowerCase(), colorFor(m.id)])), [byId]);
   const files = artifacts.filter((a) => a.kind === "file");
   const nFiles = files.length + attached.length;
+  // Each task's workers' artifacts, by the task they were on; the rest are the agent chat's own.
+  const byTask = useMemo(() => {
+    const tasks = (ws.todo_lists ?? []).flatMap((l) => l.items.map((task) => ({ l, task, by: new Set([task.worker, task.done_by, ...(task.log ?? []).filter((e) => e.what === "claim").map((e) => e.by)].filter(Boolean)) })));
+    if (!tasks.some((x) => x.task.ver)) return [];
+    const groups: { key: string; title: string; list?: string; task?: string; items: typeof artifacts }[] = [];
+    for (const a of artifacts) {
+      const t = tasks.find((x) => x.task.ver && x.by.has(a.by));
+      const key = t ? t.task.id : "_agent";
+      let g = groups.find((x) => x.key === key);
+      if (!g) groups.push((g = { key, title: t ? t.task.text : tr("pm.matAgent"), list: t?.l.id, task: t?.task.id, items: [] }));
+      g.items.push(a);
+    }
+    return groups;
+  }, [ws.todo_lists, artifacts]);
   const count = (k: ArtifactFilter) =>
     k === "all"
       ? threads.length + artifacts.length + polls.length + images.length + attached.length
@@ -285,6 +302,8 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
                 ? debates.length
               : k === "recap"
                 ? (ws.recaps ?? []).length
+              : k === "task"
+                ? byTask.reduce((n, g) => n + g.items.length, 0)
               : k === "doc"
                 ? docs.length + nFiles + images.length
                 : artifacts.filter((a) => a.kind === k).length;
@@ -400,6 +419,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
     poll: tr("outputs.emptyPolls"),
     image: tr("outputs.emptyImages"),
     recap: tr("recap.empty"),
+    task: tr("pm.matNone"),
   }[filter];
   return (
     <>
@@ -414,7 +434,21 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
       {!anchor && (
         <Tabs filter={filter} count={count} badge={(k) => (k === "debate" ? needing : k === "todo" ? runsNeeding : 0)} pick={(id) => (unpin(), setThreadSearch(panel, { filter: id }))} />
       )}
-      {filter === "recap" ? (
+      {filter === "task" ? (
+        <div className="td-list">
+          {byTask.map((g) => (
+            <div key={g.key}>
+              {g.list && g.task ? (
+                <button className="pmx-mg" onClick={() => openChannel(panel, { list: g.list!, task: g.task! })} title={tr("pm.toChannel")}>{g.title}<Icon name="expand" size={12} /></button>
+              ) : (
+                <div className="pmx-mg">{g.title}</div>
+              )}
+              {g.items.map((a) => <ArtifactRow key={a.id} panel={panel} a={a} who={byId.get(a.by)} selected={selectedPreview === a.id} />)}
+            </div>
+          ))}
+          {!byTask.length && <div className="td-empty">{tr("pm.matNone")}</div>}
+        </div>
+      ) : filter === "recap" ? (
         <>
           <div className="td-search">
             <input autoFocus value={ui.query} onChange={(e) => setThreadSearch(panel, { query: e.target.value })} placeholder={tr("know.searchHere")} spellCheck={false} />
@@ -652,7 +686,7 @@ function Tabs({ filter, count, badge, pick }: { filter: ArtifactFilter; count: (
   return (
     <div className="td-tabs-wrap">
       <div className="td-tabs" role="tablist" ref={row}>
-        {KINDS.filter((k) => WORKFLOWS || k.id !== "debate").map((k) => (
+        {KINDS.filter((k) => (WORKFLOWS || k.id !== "debate") && (k.id !== "task" || count("task") > 0)).map((k) => (
           <button key={k.id} data-tab={k.id} role="tab" aria-selected={filter === k.id} className={filter === k.id ? "on" : ""} style={hidden.includes(k.id) ? { visibility: "hidden" } : undefined} tabIndex={hidden.includes(k.id) ? -1 : 0} onClick={() => pick(k.id)}>
             {label(k)}
           </button>

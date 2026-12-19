@@ -251,6 +251,10 @@ export async function connect() {
         case "ws_todos":
           wsUpdate(m.panel, (w) => ({ ...w, todo_lists: m.lists }));
           break;
+        case "sys_mem":
+          sysMem = { pct: m.pct ?? null, memMax: m.mem_max ?? 80, workersMax: m.workers_max ?? 8 };
+          sysMemSubs.forEach((f) => f());
+          break;
         case "ws_frozen":
           wsUpdate(m.panel, (w) => ({ ...w, frozen: m.frozen }));
           break;
@@ -1325,4 +1329,19 @@ export function useDaemonInfo(): DaemonInfo | null {
     (f) => (accountSubs.add(f), () => accountSubs.delete(f)),
     () => daemonInfo,
   );
+}
+
+/** This machine's memory use and the app's worker limits (the summary's Worker tab asks for it). */
+let sysMem: { pct: number | null; memMax: number; workersMax: number } = { pct: null, memMax: 80, workersMax: 8 };
+const sysMemSubs = new Set<() => void>();
+export function useSysMem() {
+  return useSyncExternalStore(
+    (f) => (sysMemSubs.add(f), () => sysMemSubs.delete(f)),
+    () => sysMem,
+  );
+}
+
+/** The members of a chat as last heard (its roster, or its state when it is open). */
+export function rosterNow(chat: string): Member[] {
+  return roster[chat] ?? workspaces.get(chat)?.members ?? [];
 }
