@@ -308,6 +308,7 @@ export type Cmd =
   | { t: "project_agent_clear"; session: string }
   | { t: "project_limits_set"; session: string; limits: ProjectLimits }
   | { t: "task_answer"; panel: string; list: string; id: string; choice: number }
+  | { t: "sys_mem" }
   | { t: "check_try"; panel: string; cmd: string }
   | { t: "rule_try"; panel: string; code: string; workflow?: string; script?: boolean }
   | { t: "plan_check_allow"; panel: string; list: string; id: string }

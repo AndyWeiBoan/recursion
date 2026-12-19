@@ -168,7 +168,7 @@ impl ProjectLimits {
         self.workers = self.workers.clamp(1, 20);
         self.per_goal = self.per_goal.clamp(1, 10);
         self.quota_left = self.quota_left.clamp(0, 90);
-        self.kinds.retain(|k| k == "claude" || k == "codex");
+        self.kinds.retain(|k| k == "claude" || k == "codex" || k == "script");
         self
     }
 }

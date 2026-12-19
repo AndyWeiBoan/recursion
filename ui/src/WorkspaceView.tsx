@@ -1,6 +1,6 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { WikiViewer } from "./WikiViews";
-import { ProjectChannel, ProjectHead, ProjectSummary, TaskCardButton, useProjectOf, useProjectView } from "./Project";
+import { FrozenNotice, FrozenRo, ProjectBody, ProjectSplit, ProjectTop, useProjectOf, useProjectView } from "./Project";
 import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksPage";
 import { leftUndone } from "./Todos";
 import { runWorkflow, startDebate } from "./Workflows";
@@ -492,35 +492,30 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
   return (
     <div className="ws-shell">
       <div className={`ws${agentChat ? " pm-ws" : ""}`}>
-        {agentChat && (
-          <div className="pm-topbar">
-            <ProjectHead panel={panel} ws={ws} />
-            <TaskCardButton panel={panel} ws={ws} />
-          </div>
-        )}
+        {agentChat && proj.session && <ProjectTop panel={panel} ws={ws} session={proj.session} />}
         <ChatBar panel={panel} />
         {!proj.frozen && ((members.length === 0 && ws.messages.length === 0) || (claudeLook && fresh)) ? (
           <div className="ws-log ws-center">
             <AddAgent panel={panel} big />
             <NewChatCard panel={panel} />
           </div>
-        ) : agentChat && proj.session && pview.view === "summary" ? (
-          <div className="ws-main pm-main">
-            <ProjectSummary panel={panel} ws={ws} session={proj.session} />
-          </div>
-        ) : agentChat && pview.view === "channel" ? (
-          <div className="ws-main pm-main">
-            <ProjectChannel panel={panel} ws={ws} list={pview.list} task={pview.task} />
+        ) : agentChat && proj.session && pview.tab === "summary" ? (
+          <div className="ws-main pmx-main">
+            <ProjectBody panel={panel} ws={ws} session={proj.session} />
           </div>
         ) : (
           <div className="ws-main">
+            {proj.frozen && proj.session && <FrozenNotice session={proj.session} />}
             <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} runLines={runLines} ratings={ws.ratings ?? NO_RATINGS} />
           </div>
         )}
-        {proj.frozen ? null : agentChat && pview.view !== "chat" ? null : (
+        {proj.frozen ? (
+          <FrozenRo />
+        ) : agentChat && pview.tab !== "talk" ? null : (
           <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
         )}
       </div>
+      {agentChat && <ProjectSplit panel={panel} ws={ws} />}
       {slide.mounted && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} away={slide.away} onSlid={slide.onEnd} />}
       <RecapDialog panel={panel} />
       <WikiViewer panel={panel} />

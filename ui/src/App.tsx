@@ -35,6 +35,8 @@ import { openProject } from "./openProject";
 import { kindGroups, windowGroups } from "./windowGroups";
 import { useNews } from "./whatsNew";
 import { WindowLights } from "./WindowLights";
+import { openAssign, openRevoke, ProjectDialogs, setProjectLookups, switchSidebarMode, useSidebarMode } from "./Project";
+import { getWorkspace, rosterNow, useHome } from "./client";
 
 const VIM_LIKE = new Set(["nvim", "vim", "vi", "view", "nvim-qt"]);
 
@@ -217,12 +219,14 @@ export default function App() {
       style={{ "--side-w": `${side.width}px` } as React.CSSProperties}
     >
       <LocMenu />
+      <ProjectDialogs />
       <DiffView />
       <div className="corner" data-tauri-drag-region>
         <WindowLights />
         <button className="icon-btn" title={`${t("side.title")}（${isMac ? "⌘B" : "Ctrl+Shift+B"}）`} onClick={toggleSidebar} aria-label={t("side.toggle")}>
           <Icon name="sidebar" size={18} />
         </button>
+        <ModeButton />
         {/* ‹ › beside the toggle, as Claude's app has them. */}
         <span className="corner-nav">
           <NavArrows session={state?.sessions.find((x) => x.id === state.active_session)} state={state} />
@@ -282,8 +286,6 @@ function loadCollapsed(): Set<string> {
   }
 }
 
-const MODE_KEY = "recursion.sidebarMode";
-
 function Sidebar({ state, terms }: { state: State | null; terms: Record<string, TermInfo> }) {
   // A project is a folder: one flat list, no groups.
   const groups: [string, Session[]][] = [["", state?.sessions ?? []]];
@@ -293,21 +295,8 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
   const [menu, setMenu] = useState<string | null>(null);
   const [menuAt, setMenuAt] = useState<HTMLElement | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
-  // Chat mode: only chats, no projects (Home's chats, newest first); project mode: the projects.
-  const [mode, setMode] = useState<"chat" | "project">(() => {
-    try {
-      return localStorage.getItem(MODE_KEY) === "chat" ? "chat" : "project";
-    } catch {
-      return "project";
-    }
-  });
-  const switchMode = () => {
-    const next = mode === "chat" ? "project" : "chat";
-    setMode(next);
-    try {
-      localStorage.setItem(MODE_KEY, next);
-    } catch {}
-  };
+  // Chat mode: only chats, no projects (Home's chats by day); project mode: the projects.
+  const mode = useSidebarMode();
   const toggle = (id: string) =>
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -351,9 +340,6 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
     <aside className="sidebar">
       {/* Its top: the recently closed at the right (‹ › sit by the toggle, as in Claude's app). */}
       <div className="side-top" data-tauri-drag-region>
-        <button className="side-mode" onClick={switchMode} title={t(mode === "chat" ? "mode.toProject" : "mode.toChat")} aria-label={t(mode === "chat" ? "mode.chat" : "mode.project")}>
-          <Icon name={mode === "chat" ? "chat" : "folder"} size={15} />
-        </button>
         <ClosedButton />
       </div>
       {/* The Claude look's top of the sidebar: where to go, as Claude's app lists it (Home's tree is hidden there). */}
@@ -390,8 +376,8 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
             <Icon name="welcome" size={15} /> {t("kind.welcome")}
           </button>
         )}
-        {home && state && homeChats > 0 && (
-          <Collapse open={mode === "chat" || !collapsed.has(home.id)}>
+        {home && state && homeChats > 0 && mode === "project" && (
+          <Collapse open={!collapsed.has(home.id)}>
             <SessionTree session={home} state={state} terms={terms} roster={roster} />
           </Collapse>
         )}
@@ -410,7 +396,8 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
           <Icon name="folderAdd" size={15} /> {t("side.newProject")}
         </button>
       </div>
-      <nav className="sessions">
+      {mode === "chat" && home && state && <ChatModeList home={home} state={state} />}
+      <nav className="sessions" hidden={mode === "chat"}>
         {groups.map(([group, list]) => (
           <div key={group} className="group">
             {(mode === "chat" ? list.filter((s) => s.home) : list).map((s) => {
@@ -521,6 +508,14 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                           </>
                         ) : (
                           <>
+                            {s.agent ? (
+                              <>
+                                <button onClick={() => (setMenu(null), send({ t: "panel_focus", panel: s.agent!.chat }))}>{t("pm.openAgent")}</button>
+                                <button onClick={() => (setMenu(null), openRevoke(s.id))}>{t("pm.set.clear")}</button>
+                              </>
+                            ) : (
+                              <button onClick={() => (setMenu(null), openAssign(s.id))}>{t("pm.assignMenu")}</button>
+                            )}
                             <button onClick={() => (setMenu(null), setEditing(s.id))}>{t("common.rename")}</button>
                             <button onClick={() => (setMenu(null), openSessionSettings(s.id))}>{t("scope.sessionMenu")}</button>
                             <button onClick={() => (setMenu(null), openSessionExtensions(s.id))}>{t("ext.open")}</button>
@@ -947,5 +942,47 @@ function newWindow(session: Session, state: State, anchor: DOMRect | null) {
     anchor,
     (kind) => send({ t: "window_create", session: session.id, kind }),
     chat ? (kind) => send({ t: "window_create", session: session.id, kind, from: chat }) : undefined,
+  );
+}
+
+// What the project dialogs read of other chats: who has been in them, what the agent's plans still have.
+setProjectLookups(rosterNow, (s) => (getWorkspace(s.agent?.chat ?? "")?.todo_lists ?? []).flatMap((l) => l.items).filter((x) => !x.archived && x.state !== "done" && !(x.state === "failed" && x.ignored)).length);
+
+/** Beside the sidebar's toggle: chat mode (only chats) or project mode (the projects). */
+function ModeButton() {
+  const mode = useSidebarMode();
+  return (
+    <button className="icon-btn side-mode" onClick={switchSidebarMode} title={t(mode === "chat" ? "mode.toProject" : "mode.toChat")} aria-label={t(mode === "chat" ? "mode.chat" : "mode.project")}>
+      <Icon name={mode === "chat" ? "chat" : "folder"} size={17} />
+    </button>
+  );
+}
+
+/** Chat mode's list: Home's chats, the latest first, under 今天 / 昨天 / 過去 7 天 / 更早. */
+function ChatModeList({ home, state }: { home: Session; state: State }) {
+  const recent = useHome().recent;
+  useEffect(() => send({ t: "recent_chats" }), []);
+  const ts = new Map((recent ?? []).map((r) => [r.panel, r.ts]));
+  const chats = chatsOf(home, state).sort((a, b) => (ts.get(b.panel) ?? 0) - (ts.get(a.panel) ?? 0));
+  const day0 = new Date();
+  day0.setHours(0, 0, 0, 0);
+  const bucket = (x?: number) => (!x ? "older" : x >= day0.getTime() ? "today" : x >= day0.getTime() - 86_400_000 ? "yesterday" : x >= day0.getTime() - 7 * 86_400_000 ? "week" : "older");
+  const shown = home.id === state.active_session ? home.windows.find((w) => w.id === home.active_window)?.focus : undefined;
+  let last = "";
+  return (
+    <nav className="sessions chat-mode">
+      {chats.map((c) => {
+        const b = bucket(ts.get(c.panel));
+        const head = b !== last ? <div key={`h-${b}`} className="chat-mode-h">{t(`mode.day.${b}`)}</div> : null;
+        last = b;
+        const win = home.windows.find((w) => leaves(w.root).includes(c.panel));
+        return [
+          head,
+          <button key={c.panel} className={`chat-mode-it${shown === c.panel ? " on" : ""}`} onClick={() => (send({ t: "session_select", session: home.id }), win && send({ t: "window_select", session: home.id, window: win.id }), send({ t: "panel_focus", panel: c.panel }))}>
+            {state.panels[c.panel]?.title || c.label}
+          </button>,
+        ];
+      })}
+    </nav>
   );
 }
