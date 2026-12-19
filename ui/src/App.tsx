@@ -282,6 +282,8 @@ function loadCollapsed(): Set<string> {
   }
 }
 
+const MODE_KEY = "recursion.sidebarMode";
+
 function Sidebar({ state, terms }: { state: State | null; terms: Record<string, TermInfo> }) {
   // A project is a folder: one flat list, no groups.
   const groups: [string, Session[]][] = [["", state?.sessions ?? []]];
@@ -291,6 +293,21 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
   const [menu, setMenu] = useState<string | null>(null);
   const [menuAt, setMenuAt] = useState<HTMLElement | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
+  // Chat mode: only chats, no projects (Home's chats, newest first); project mode: the projects.
+  const [mode, setMode] = useState<"chat" | "project">(() => {
+    try {
+      return localStorage.getItem(MODE_KEY) === "chat" ? "chat" : "project";
+    } catch {
+      return "project";
+    }
+  });
+  const switchMode = () => {
+    const next = mode === "chat" ? "project" : "chat";
+    setMode(next);
+    try {
+      localStorage.setItem(MODE_KEY, next);
+    } catch {}
+  };
   const toggle = (id: string) =>
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -334,6 +351,9 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
     <aside className="sidebar">
       {/* Its top: the recently closed at the right (‹ › sit by the toggle, as in Claude's app). */}
       <div className="side-top" data-tauri-drag-region>
+        <button className="side-mode" onClick={switchMode} title={t(mode === "chat" ? "mode.toProject" : "mode.toChat")} aria-label={t(mode === "chat" ? "mode.chat" : "mode.project")}>
+          <Icon name={mode === "chat" ? "chat" : "folder"} size={15} />
+        </button>
         <ClosedButton />
       </div>
       {/* The Claude look's top of the sidebar: where to go, as Claude's app lists it (Home's tree is hidden there). */}
@@ -371,7 +391,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
           </button>
         )}
         {home && state && homeChats > 0 && (
-          <Collapse open={!collapsed.has(home.id)}>
+          <Collapse open={mode === "chat" || !collapsed.has(home.id)}>
             <SessionTree session={home} state={state} terms={terms} roster={roster} />
           </Collapse>
         )}
@@ -386,14 +406,14 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
         </button>
         {/* Under a line: open (or start) a project. */}
         <div className="side-nav-sep" role="separator" />
-        <button onClick={newSession} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
+        <button hidden={mode === "chat"} onClick={newSession} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
           <Icon name="folderAdd" size={15} /> {t("side.newProject")}
         </button>
       </div>
       <nav className="sessions">
         {groups.map(([group, list]) => (
           <div key={group} className="group">
-            {list.map((s) => {
+            {(mode === "chat" ? list.filter((s) => s.home) : list).map((s) => {
               const on = s.id === state?.active_session;
               const edit = editing === s.id;
               const hasChildren = s.home || s.windows.length > 0;
@@ -525,7 +545,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                   )}
                 </div>
               );
-              if (!s.home) return block;
+              if (!s.home || mode === "chat") return block;
               // Right under Home, at its level: open a folder as a project.
               return [
                 block,
