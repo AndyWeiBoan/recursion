@@ -982,6 +982,8 @@
   "acct.err.mkdir": "無法建立帳號資料夾：{error}",
   "acct.err.deleteDefault": "預設帳號不能刪除",
   "agent.crashed": "{cli} 意外結束（exit {code}）。下一則訊息會自動接續對話。",
+  "agent.stalled": "訊息交出去 {secs} 秒都沒有任何回應，已重開它的程式，同樣的訊息再送一次。",
+  "agent.stalledAgain": "重開後再送一次，{secs} 秒內還是沒有回應，先停下來了。再傳一則訊息給它就會重試。",
   "tool.editFiles": "修改檔案",
   "tool.applied": "已套用",
   "agent.err.noClaude": "找不到 claude 指令。請先安裝 Claude Code 並執行 claude auth login",
