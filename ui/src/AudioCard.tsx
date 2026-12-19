@@ -10,12 +10,14 @@ import { fetchWhole, mediaOk } from "./media";
 import { nameOf, type Picture } from "./pictures";
 import { FloatMenu } from "./SessionTree";
 
-/** How many dots the wave has, and the tallest one (as the recording wave's). */
-const DOTS = 70;
+/** The tallest line; each line is 2px with a 2px gap, as many as fit the width. */
 const TALL = 24;
+const PITCH = 4;
 const SPEEDS = [1, 1.5, 2, 0.5];
+/** How finely a sound's loudness is read before it is drawn at the width it has. */
+const FINE = 600;
 
-// Each file's wave, worked out once (decoding is the costly part) and kept while the app runs.
+// Each file's loudness, worked out once (decoding is the costly part) and kept while the app runs.
 const waves = new Map<string, Promise<number[] | null>>();
 function waveOf(panel: string, path: string): Promise<number[] | null> {
   const key = `${panel}/${path}`;
@@ -28,20 +30,31 @@ function waveOf(panel: string, path: string): Promise<number[] | null> {
       const buf = await ctx.decodeAudioData(bytes).catch(() => null);
       if (!buf) return null;
       const x = buf.getChannelData(0);
-      const step = Math.max(1, Math.floor(x.length / DOTS));
-      // Each dot: the loudness (RMS) of its stretch, scaled so the loudest is the tallest.
-      const rms = Array.from({ length: DOTS }, (_, i) => {
+      const step = Math.max(1, Math.floor(x.length / FINE));
+      // Each stretch: its loudness (RMS). Its peak made every word of speech as tall as the next.
+      return Array.from({ length: Math.min(FINE, x.length) }, (_, i) => {
         let sum = 0;
-        const from = i * step, to = Math.min(x.length, from + step);
-        for (let k = from; k < to; k++) sum += x[k] * x[k];
-        return Math.sqrt(sum / Math.max(1, to - from));
+        const from = i * step, end = Math.min(x.length, from + step);
+        for (let k = from; k < end; k++) sum += x[k] * x[k];
+        return Math.sqrt(sum / Math.max(1, end - from));
       });
-      const top = Math.max(...rms) || 1;
-      return rms.map((r) => Math.sqrt(r / top));
     })();
     waves.set(key, w);
   }
   return w;
+}
+
+/** The loudness drawn as `n` lines: each the loudest of its share, smoothed with its neighbours (no
+ *  comb of equal teeth), scaled to the loudest and lifted a little so a quiet stretch still shows. */
+function linesOf(fine: number[], n: number): number[] {
+  if (!fine.length || n < 1) return [];
+  const raw = Array.from({ length: n }, (_, i) => {
+    const from = Math.floor((i * fine.length) / n), to = Math.max(from + 1, Math.floor(((i + 1) * fine.length) / n));
+    return Math.max(...fine.slice(from, to));
+  });
+  const smooth = raw.map((v, i) => 0.25 * (raw[i - 1] ?? v) + 0.5 * v + 0.25 * (raw[i + 1] ?? v));
+  const top = Math.max(...smooth) || 1;
+  return smooth.map((v) => Math.min(1, 0.08 + 0.92 * (v / top) ** 1.1));
 }
 
 /** The one playing now: another one starting pauses it. */
@@ -53,6 +66,8 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
   const [seen, setSeen] = useState(false);
   const [ok, setOk] = useState<boolean | null>(null);
   const [wave, setWave] = useState<number[] | null>(null);
+  // As many lines as the width holds, redrawn as it changes.
+  const [n, setN] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [at, setAt] = useState(0);
   const [dur, setDur] = useState(0);
@@ -75,6 +90,13 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
   useEffect(() => {
     if (seen && ok) void waveOf(panel, a.path).then(setWave);
   }, [seen, ok, panel, a.path]);
+  useEffect(() => {
+    const el = row.current?.querySelector<HTMLElement>(".ac-wave");
+    if (!el) return;
+    const ro = new ResizeObserver(() => setN(Math.max(8, Math.floor((el.clientWidth + 2) / PITCH))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   useEffect(() => {
     if (audio.current) audio.current.playbackRate = speed;
   }, [speed]);
@@ -103,8 +125,8 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
     line.onpointerup = () => (line.onpointermove = null);
   };
   // Until its wave is worked out, a level line of the smallest dots: the row's height is already set.
-  const levels = useMemo(() => wave ?? Array(DOTS).fill(0), [wave]);
-  const lit = dur ? (at / dur) * DOTS : 0;
+  const levels = useMemo(() => (wave ? linesOf(wave, n) : Array<number>(n).fill(0)), [wave, n]);
+  const lit = dur ? (at / dur) * n : 0;
   const elsewhere = () => void fileLink(panel, a.path).then((url) => {
     if (url) void openExternal(url);
   });
@@ -123,7 +145,7 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
         <div
           className="ac-wave"
           onPointerDown={cantPlay ? undefined : scrub}
-          onMouseMove={(e) => setHover(Math.round(fraction(e.clientX) * DOTS))}
+          onMouseMove={(e) => setHover(Math.round(fraction(e.clientX) * n))}
           onMouseLeave={() => setHover(-1)}
           role="slider"
           aria-label={t("vc.seek")}
