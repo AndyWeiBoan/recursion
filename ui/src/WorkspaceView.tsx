@@ -423,6 +423,16 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
   // when it waits for the human or has ended; and what its agents said to the human (tagged).
   const debates = useMemo(() => new Map((ws?.todo_lists ?? []).filter((p) => p.from).map((p) => [p.id, p])), [ws?.todo_lists]);
   const agentChat = proj.agentChat;
+  // The project's workers, there now or gone: whoever was handed one of its tasks (the agent aside).
+  const workerIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!agentChat) return ids;
+    for (const m of ws?.members ?? []) if (m.temp_task) ids.add(m.id);
+    for (const t of (ws?.todo_lists ?? []).flatMap((l) => l.items)) for (const e of t.log ?? []) if (e.what === "claim") ids.add(e.by);
+    const agent = proj.session?.agent?.member;
+    if (agent) ids.delete(agent);
+    return ids;
+  }, [agentChat, ws?.members, ws?.todo_lists, proj.session?.agent?.member]);
   const { chat, results, runLines } = useMemo(() => {
     const first = new Map<string, string>();
     const latest = new Map<string, string>();
@@ -466,6 +476,8 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
       // The project agent's chat: only it and the human speak there; what its workers said and
       // the engine's lines are on each task's channel.
       if (agentChat && (m.run || m.kind === "run")) return false;
+      // Its workers' words and tool calls too (tagged or not); a permission one asks stays: it waits for you.
+      if (agentChat && workerIds.has(m.from) && m.kind !== "permission") return false;
       // Said to the human on a run's task (not a debater's speech): in the chat too.
       if (m.run) return !debates.has(m.run.plan) || (!!m.run.ask && m.kind === "text" && !debates.get(m.run.plan)!.from?.debate);
       if (m.kind === "run" && debates.has(m.plan)) return runLines.has(m.id);
@@ -473,7 +485,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
       return true;
     });
     return { chat, results, runLines };
-  }, [ws?.messages, ws?.polls, ws?.round?.waiting, debates, agentChat]);
+  }, [ws?.messages, ws?.polls, ws?.round?.waiting, debates, agentChat, workerIds]);
 
   if (!ws) return <div className="ws"><div className="ws-log" /></div>;
 

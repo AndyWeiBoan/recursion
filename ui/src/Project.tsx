@@ -421,8 +421,11 @@ export function ProjectChannel({ panel, ws, list, task: id }: { panel: string; w
   const entries = useMemo(() => {
     if (!task) return [];
     const said: { at: number; by: string; kind: string; text: string; msg?: Msg }[] = (task.channel ?? []).map((x) => ({ ...x }));
+    // What its workers said, tagged with the task or not: whoever was handed it (the agent aside).
+    const agent = Object.values(ws.members).find((m) => !m.temp_task && !m.temp_run)?.id;
+    const mine = new Set((task.log ?? []).filter((e) => e.what === "claim" && e.by !== agent).map((e) => e.by));
     for (const m of ws.messages) {
-      if (m.run?.task === task.id && m.kind === "text" && m.text.trim()) said.push({ at: m.ts, by: m.from, kind: "said", text: m.text, msg: m });
+      if (m.kind === "text" && m.text.trim() && (m.run?.task === task.id || (!m.run && mine.has(m.from)))) said.push({ at: m.ts, by: m.from, kind: "said", text: m.text, msg: m });
     }
     return said.sort((a, b) => a.at - b.at);
   }, [task, ws.messages]);
