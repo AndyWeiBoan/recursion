@@ -115,6 +115,62 @@ pub struct Session {
     pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
+    /// The project agent (agents/project.rs): the human talks only to it, in its chat; the
+    /// project's other chats are frozen meanwhile. Kept after it is taken back (`agent_was`), so
+    /// appointing it again carries on in the same chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<ProjectAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_was: Option<ProjectAgent>,
+    /// How many workers the project agent's tasks may have at once, and when no more start.
+    #[serde(default)]
+    pub limits: ProjectLimits,
+}
+
+/// Who the project agent is: a member of one chat of the project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectAgent {
+    pub chat: String,
+    pub member: String,
+    pub since: u64,
+}
+
+/// A project's own limits on workers; the app's (`AutoLimits`) hold too, the lower one counts.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectLimits {
+    #[serde(default = "d_pworkers")]
+    pub workers: u32,
+    #[serde(default = "d_pgoal")]
+    pub per_goal: u32,
+    /// An account with less than this left (% of its 5-hour quota) gets no new workers.
+    #[serde(default = "d_pquota")]
+    pub quota_left: u32,
+    /// Who may be a worker: "claude", "codex" (empty: anyone).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
+}
+fn d_pworkers() -> u32 {
+    5
+}
+fn d_pgoal() -> u32 {
+    2
+}
+fn d_pquota() -> u32 {
+    10
+}
+impl Default for ProjectLimits {
+    fn default() -> Self {
+        ProjectLimits { workers: d_pworkers(), per_goal: d_pgoal(), quota_left: d_pquota(), kinds: vec![] }
+    }
+}
+impl ProjectLimits {
+    pub fn clamped(mut self) -> Self {
+        self.workers = self.workers.clamp(1, 20);
+        self.per_goal = self.per_goal.clamp(1, 10);
+        self.quota_left = self.quota_left.clamp(0, 90);
+        self.kinds.retain(|k| k == "claude" || k == "codex");
+        self
+    }
 }
 
 /// Starting values for agents added in a session; empty fields keep the form's own defaults.
@@ -180,6 +236,18 @@ pub struct AutoLimits {
     /// Agents added for workflow runs, all chats together, at once.
     #[serde(default = "d_agents")]
     pub max_agents: u32,
+    /// Project workers, every project together, at once; and memory used (%) past which no new
+    /// one starts (this machine once froze when memory ran out).
+    #[serde(default = "d_workers")]
+    pub max_workers: u32,
+    #[serde(default = "d_mem")]
+    pub mem_pct: u32,
+}
+fn d_workers() -> u32 {
+    8
+}
+fn d_mem() -> u32 {
+    80
 }
 fn d_agents() -> u32 {
     6
@@ -198,13 +266,13 @@ fn d_stale() -> u32 {
 }
 impl Default for AutoLimits {
     fn default() -> Self {
-        AutoLimits { five_hour: d_five(), week: d_week(), context: d_ctx(), stale_min: d_stale(), max_agents: d_agents() }
+        AutoLimits { five_hour: d_five(), week: d_week(), context: d_ctx(), stale_min: d_stale(), max_agents: d_agents(), max_workers: d_workers(), mem_pct: d_mem() }
     }
 }
 impl AutoLimits {
     /// Within sense: a share is 10–100%, staleness 1–240 minutes.
     pub fn clamped(self) -> Self {
-        AutoLimits { five_hour: self.five_hour.clamp(10, 100), week: self.week.clamp(10, 100), context: self.context.clamp(10, 100), stale_min: self.stale_min.clamp(1, 240), max_agents: self.max_agents.clamp(1, 20) }
+        AutoLimits { five_hour: self.five_hour.clamp(10, 100), week: self.week.clamp(10, 100), context: self.context.clamp(10, 100), stale_min: self.stale_min.clamp(1, 240), max_agents: self.max_agents.clamp(1, 20), max_workers: self.max_workers.clamp(1, 32), mem_pct: self.mem_pct.clamp(30, 98) }
     }
 }
 
@@ -615,7 +683,7 @@ impl State {
                 let welcome = self.new_window(PanelKind::Welcome, String::new());
                 let dashboard = self.new_window(PanelKind::Dashboard, String::new());
                 let id = new_id();
-                let session = Session { id: id.clone(), name, group: String::new(), home: true, active_window: Some(welcome.id.clone()), windows: vec![welcome, dashboard], cwd, docs: vec![], defaults: AgentDefaults { mode: Some(crate::workspace::PermMode::Ask), ..Default::default() }, mcp: vec![], prompt: String::new(), guides: None, skills: vec![], rules: vec![] };
+                let session = Session { id: id.clone(), name, group: String::new(), home: true, active_window: Some(welcome.id.clone()), windows: vec![welcome, dashboard], cwd, docs: vec![], defaults: AgentDefaults { mode: Some(crate::workspace::PermMode::Ask), ..Default::default() }, mcp: vec![], prompt: String::new(), guides: None, skills: vec![], rules: vec![], agent: None, agent_was: None, limits: Default::default() };
                 self.sessions.insert(0, session);
                 true
             }
@@ -677,6 +745,9 @@ impl State {
             guides: None,
             skills: vec![],
             rules: vec![],
+            agent: None,
+            agent_was: None,
+            limits: Default::default(),
         };
         self.sessions.push(session);
         self.active_session = Some(id.clone());
@@ -743,7 +814,7 @@ impl State {
                     Some(s) => s.id.clone(),
                     None => {
                         let id = new_id();
-                        self.sessions.push(Session { id: id.clone(), group: group_from_cwd(&cwd), home: false, name: session_name, cwd, windows: vec![], active_window: None, docs: vec![], defaults: AgentDefaults::default(), mcp: vec![], prompt: String::new(), guides: None, skills: vec![], rules: vec![] });
+                        self.sessions.push(Session { id: id.clone(), group: group_from_cwd(&cwd), home: false, name: session_name, cwd, windows: vec![], active_window: None, docs: vec![], defaults: AgentDefaults::default(), mcp: vec![], prompt: String::new(), guides: None, skills: vec![], rules: vec![], agent: None, agent_was: None, limits: Default::default() });
                         id
                     }
                 };

@@ -25,7 +25,7 @@ use std::sync::Arc;
 const IDLE_WAKES: u32 = 3;
 
 /// A member woken for a task.
-struct Wake {
+pub(super) struct Wake {
     member: String,
     task: String,
     brief: String,
@@ -35,6 +35,12 @@ struct Wake {
 /// work now (None) or why not, and the ones to add (each for a task waiting on it).
 pub(super) struct Pool<'a> {
     pub room: usize,
+    /// Project mode (agents/project.rs): every task gets a worker of its own, added for it; tasks
+    /// touching the same paths don't run at once (`running`: what is being done now, and its
+    /// label); why there is no room, when it is a limit of the project or the machine.
+    pub project: bool,
+    pub running: Vec<(Vec<String>, String)>,
+    pub full_why: Option<String>,
     /// Agents on their way for this run already (a model and role each).
     pub coming: Vec<(String, Option<String>)>,
     pub ok: &'a dyn Fn(&str) -> Option<String>,
@@ -45,6 +51,8 @@ pub(super) struct Pool<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Add {
     pub task: String,
+    /// The task's id, in project mode: the worker added is for it alone.
+    pub task_id: Option<String>,
     pub pick: String,
     pub role: Option<String>,
 }
@@ -259,7 +267,12 @@ impl Hub {
             }
             return;
         }
-        let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return };
+        let Some(project) = self.project_lookup.get().and_then(|f| f(panel)) else { return };
+        let cwd = project.cwd.clone();
+        if self.frozen(panel) {
+            return;
+        }
+        let proj = project.agent.as_ref().is_some_and(|(chat, _)| chat == panel);
         self.moderators_leave(panel, &cwd);
         let plans: Vec<String> = self.with_ws(panel, |ws| ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).map(|l| l.id.clone()).collect());
         for plan in plans {
@@ -283,9 +296,62 @@ impl Hub {
                 let max = ws.todo_lists.iter().find(|l| l.id == plan).and_then(|l| l.from.as_ref()).map(|f| f.max_agents.unwrap_or(RUN_AGENTS) as usize).unwrap_or(0);
                 (ws.members.iter().filter(|m| m.temp_run.as_deref() == Some(plan.as_str()) && busy.contains(&m.id)).count(), max)
             });
-            let ok = |pick: &str| self.can_add(pick);
+            let limits = project.limits.clone();
+            let ok = |pick: &str| {
+                if proj {
+                    let (kind, _) = pick_parts(pick);
+                    if !limits.kinds.is_empty() && !limits.kinds.iter().any(|k| k == kind_key(kind)) {
+                        return Some(tr!("project.skip.kind", kind = model_words(pick)));
+                    }
+                    if let Some(left) = self.quota_left(kind).filter(|l| *l < limits.quota_left as f64) {
+                        return Some(tr!("project.skip.quota", kind = model_words(pick), left = left.round() as u64, floor = limits.quota_left));
+                    }
+                }
+                self.can_add(pick)
+            };
             let coming = adding(&plan);
-            let mut pool = Pool { room: max.saturating_sub(mine + coming.len()).min(lim.saturating_sub(all)), coming, ok: &ok, adds: vec![] };
+            let mut pool = Pool { room: max.saturating_sub(mine + coming.len()).min(lim.saturating_sub(all)), project: false, running: vec![], full_why: None, coming, ok: &ok, adds: vec![] };
+            if proj {
+                // Workers of every project, of this one, of this goal: each holding a task being
+                // done or to be reviewed (one waiting for the human takes no room).
+                let wlim = self.auto_limits.lock().unwrap().max_workers as usize;
+                let mem = (*self.auto_limits.lock().unwrap()).mem_pct;
+                let counting = |ws: &crate::workspace::Workspace, plan: Option<&str>| {
+                    ws.members.iter().filter(|m| m.temp_task.is_some() && plan.is_none_or(|p| m.temp_run.as_deref() == Some(p))).filter(|m| ws.todo_lists.iter().flat_map(|l| &l.items).any(|t| t.worker.as_deref() == Some(m.id.as_str()) && matches!(t.state, TaskState::Doing | TaskState::Review))).count()
+                };
+                let everywhere: usize = self.workspaces.lock().unwrap().values().map(|ws| counting(ws, None)).sum::<usize>() + adding_total();
+                let on_way: std::collections::HashSet<(String, String)> = ADDING_FOR.lock().unwrap().clone();
+                let (here, goal, running) = self.with_ws(panel, |ws| {
+                    let mut lb_all: Vec<(Vec<String>, String)> = vec![];
+                    for l in &ws.todo_lists {
+                        let lb = labels(&l.items);
+                        for (i, t) in l.items.iter().enumerate() {
+                            let label = format!("{}「{}」", lb[i], t.text);
+                            if matches!(t.state, TaskState::Doing | TaskState::Review) || (t.state == TaskState::Todo && on_way.contains(&(l.id.clone(), label.clone()))) {
+                                lb_all.push((t.touches.clone(), label));
+                            }
+                        }
+                    }
+                    (counting(ws, None), counting(ws, Some(plan.as_str())), lb_all)
+                });
+                let coming_here = coming_len(&plan);
+                let room = (limits.workers as usize).saturating_sub(here + coming_here).min(wlim.saturating_sub(everywhere)).min((limits.per_goal as usize).saturating_sub(goal + coming_here));
+                let used = super::project::mem_used_pct();
+                pool.full_why = if used.is_some_and(|u| u >= mem) {
+                    Some(tr!("project.full.mem", pct = used.unwrap_or(0), max = mem))
+                } else if goal + coming_here >= limits.per_goal as usize {
+                    Some(tr!("project.full.goal", n = limits.per_goal))
+                } else if here + coming_here >= limits.workers as usize {
+                    Some(tr!("project.full.project", n = limits.workers))
+                } else if everywhere >= wlim {
+                    Some(tr!("project.full.all", n = wlim))
+                } else {
+                    None
+                };
+                pool.room = if used.is_some_and(|u| u >= mem) { 0 } else { room };
+                pool.project = true;
+                pool.running = running;
+            }
             // Told only when something changed: telling triggers another look (`kick`).
             let Some((wakes, lines, scripts, changed)) = self.with_ws(panel, |ws| {
                 let l = ws.todo_lists.iter_mut().find(|l| l.id == plan)?;
@@ -374,7 +440,8 @@ impl Hub {
         let held = self.with_ws(panel, |ws| {
             ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).find_map(|l| {
                 // Said done and being checked: it did say how it went; the check answers next.
-                let i = l.items.iter().position(|t| t.state == TaskState::Doing && t.worker.as_deref() == Some(member) && !being_checked(t))?;
+                // A project worker that asked on its channel waits for the answer: no reminder.
+                let i = l.items.iter().position(|t| t.state == TaskState::Doing && t.worker.as_deref() == Some(member) && !being_checked(t) && !t.channel.last().is_some_and(|c| c.kind == "question" && c.by == member))?;
                 let reminded = l.items[i].log.last().is_some_and(|e| e.what == "remind");
                 Some((l.id.clone(), l.name.clone(), labels(&l.items)[i].clone(), l.items[i].id.clone(), l.items[i].text.clone(), reminded))
             })
@@ -646,7 +713,9 @@ impl Hub {
         let active = self.active.lock().unwrap().clone();
         let mut lines = vec![];
         let mut wakes = vec![];
+        let mut stalls: Vec<(String, String, String)> = vec![];
         let changed = self.with_ws(panel, |ws| {
+            let workers: Vec<String> = ws.members.iter().filter(|m| m.temp_task.is_some()).map(|m| m.id.clone()).collect();
             let status_at: std::collections::HashMap<String, u64> = ws.members.iter().map(|m| (m.id.clone(), m.status_at)).collect();
             let mut changed = false;
             for l in ws.todo_lists.iter_mut().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)) {
@@ -661,6 +730,10 @@ impl Hub {
                         continue;
                     }
                     let task = format!("{}「{}」", lb[i], t.text);
+                    if workers.contains(&w) {
+                        stalls.push((l.id.clone(), t.id.clone(), w.clone()));
+                        continue;
+                    }
                     if t.log.last().is_some_and(|e| e.what == "timeout") {
                         t.state = TaskState::Waiting;
                         t.wait = tr!("auto.wait.timeout", n = limit * 2);
@@ -678,6 +751,9 @@ impl Hub {
         });
         if changed {
             self.emit_todos(panel);
+        }
+        for (plan, task, worker) in stalls {
+            self.project_stalled(panel, &plan, &task, &worker);
         }
         for (plan, task, text) in lines {
             self.run_line(panel, &plan, Some(task), text);
@@ -1136,7 +1212,7 @@ impl Hub {
                     .map(|t| {
                         let mut checks = t.checks.clone();
                         checks.extend(t.outputs.iter().map(|o| Check::File { path: out_path(&dir, o) }));
-                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.iter().cloned().chain(Some(t.file.clone()).filter(|f| !f.is_empty() && !t.outputs.contains(f))).collect(), script: t.script.clone(), var: t.var.clone(), file: t.file.clone(), branches: t.branches.clone(), detach: t.detach, assign: assign(&t.assign), rel: t.rel, rel_to: t.rel_to, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) }
+                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.iter().cloned().chain(Some(t.file.clone()).filter(|f| !f.is_empty() && !t.outputs.contains(f))).collect(), script: t.script.clone(), var: t.var.clone(), file: t.file.clone(), branches: t.branches.clone(), detach: t.detach, assign: assign(&t.assign), rel: t.rel, rel_to: t.rel_to, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) , accept: String::new(), forbid: String::new(), touches: vec![], ver: 0 }
                     })
                     .collect()
             })
@@ -1228,6 +1304,9 @@ impl Hub {
 
     /// The chats an agent of a workflow run may read besides its own (None: it is no run's).
     pub fn run_sources(&self, panel: &str, member: &str) -> Option<crate::workspace::Sources> {
+        if let Some(s) = self.project_sources(panel, member) {
+            return Some(s);
+        }
         self.with_ws(panel, |ws| {
             let plan = ws.members.iter().find(|m| m.id == member)?.temp_run.clone()?;
             ws.todo_lists.iter().find(|l| l.id == plan)?.from.as_ref().map(|f| f.sources.clone())
@@ -1257,7 +1336,7 @@ impl Hub {
             AgentKind::Codex => "Codex",
             _ => "Claude",
         };
-        let probe = Member { id: String::new(), kind, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: Default::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None };
+        let probe = Member { id: String::new(), kind, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: Default::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None };
         self.health(&probe).0
     }
 
@@ -1305,8 +1384,15 @@ impl Hub {
     async fn add_run_agent_now(self: &Arc<Self>, panel: &str, plan: &str, a: &Add) -> Result<String, String> {
         let (kind, model) = pick_parts(&a.pick);
         let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
-        let base = a.role.as_ref().and_then(|r| crate::roles::list(&cwd).into_iter().find(|x| &x.id == r)).map(|r| r.name).unwrap_or_else(|| tr!("run.agentAlias"));
-        self.add_temp_agent(panel, plan, &base, kind, model, a.role.clone().into_iter().collect()).await
+        let base = a.role.as_ref().and_then(|r| crate::roles::list(&cwd).into_iter().find(|x| &x.id == r)).map(|r| r.name).unwrap_or_else(|| if a.task_id.is_some() { "worker".into() } else { tr!("run.agentAlias") });
+        let id = self.add_temp_agent(panel, plan, &base, kind, model, a.role.clone().into_iter().collect()).await?;
+        if let Some(t) = &a.task_id {
+            self.update_member(panel, &id, |m| m.temp_task = Some(t.clone()));
+            if let Some(m) = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == id).cloned()) {
+                self.emit(serde_json::json!({ "t": "ws_member", "panel": panel, "member": m }));
+            }
+        }
+        Ok(id)
     }
 
     /// An agent added for a run (a debate's moderator and debaters too): named after `base` (with a
@@ -1667,13 +1753,20 @@ fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy
     hand_out_to(l, members, roles, busy, health, None)
 }
 
+#[cfg(test)]
+pub(super) fn hand_out_for_test(l: &mut Plan, members: &[Member], pool: &mut Pool) -> (Vec<Wake>, Vec<(Option<String>, String)>, Vec<String>) {
+    let healthy = |_: &Member| (None, 0.0, 0.0);
+    hand_out_to(l, members, &[], &mut vec![], &healthy, Some(pool))
+}
+
 /// As `hand_out`; a workflow run's steps (given its pool) go to agents of its own, added as they
 /// are needed (up to the pool's room) and fit to the step: its role's, its model's, or plain ones.
 fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64), mut pool: Option<&mut Pool>) -> (Vec<Wake>, Vec<(Option<String>, String)>, Vec<String>) {
     let (mut wakes, mut lines, mut scripts) = (vec![], vec![], vec![]);
-    if l.from.is_none() {
+    if l.from.is_none() && !pool.as_ref().is_some_and(|p| p.project) {
         pool = None;
     }
+    let project = pool.as_ref().is_some_and(|p| p.project);
     let Some(mut auto) = l.auto.clone() else { return (wakes, lines, scripts) };
     // Said once: a reason said at the last look stays quiet, even with two tasks each waiting
     // for its own (which, one after the other, said both again at every look).
@@ -1776,10 +1869,19 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
             Assign::Member(id) => members.iter().filter(|m| &m.id == id).collect(),
             Assign::Role(id) => agents.iter().filter(|m| m.roles.contains(id)).copied().collect(),
             // A run's: a plain agent on the model it asks for (anyone: the usual one).
+            // Project mode: only the worker added for this very task.
+            Assign::Agent(_) | Assign::Anyone if project => agents.iter().filter(|m| m.temp_task.as_deref() == Some(l.items[i].id.as_str())).copied().collect(),
             Assign::Agent(p) if pool.is_some() => agents.iter().filter(|m| m.roles.is_empty() && fits_pick(m, p)).copied().collect(),
             Assign::Anyone if pool.is_some() => agents.iter().filter(|m| m.roles.is_empty() && fits_pick(m, "")).copied().collect(),
             Assign::Anyone | Assign::Agent(_) => agents.clone(),
         };
+        if project {
+            let p = pool.as_deref().unwrap();
+            if let Some((_, who)) = p.running.iter().find(|(t, _)| super::project::touches_overlap(t, &l.items[i].touches)) {
+                say(&mut auto, &mut lines, Some(task.clone()), tr!("project.wait.touches", task = task, other = who.clone()));
+                continue;
+            }
+        }
         if let (Some(r), true, None) = (role, cands.is_empty(), &pool) {
             say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.nobody", plan = l.name, task = task, why = tr!("auto.skip.noHolder", role = r.name)));
             continue;
@@ -1822,7 +1924,7 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
                 let role_id = role.map(|r| r.id.clone());
                 // One already on its way for a step like it: it takes this when it is there.
                 let like = |x: &(String, Option<String>)| x.0 == want && x.1 == role_id;
-                if p.adds.iter().any(|a| like(&(a.pick.clone(), a.role.clone()))) || p.coming.iter().any(like) {
+                if !p.project && (p.adds.iter().any(|a| like(&(a.pick.clone(), a.role.clone()))) || p.coming.iter().any(like)) {
                     continue;
                 }
                 if let Some(why) = (p.ok)(&want) {
@@ -1830,11 +1932,18 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
                     continue;
                 }
                 if p.room == 0 {
-                    say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.full", plan = l.name, task = task));
+                    let why = match &p.full_why {
+                        Some(w) => tr!("project.full", task = task, why = w.clone()),
+                        None => tr!("auto.full", plan = l.name, task = task),
+                    };
+                    say(&mut auto, &mut lines, Some(task.clone()), why);
                     continue;
                 }
                 p.room -= 1;
-                p.adds.push(Add { task: task.clone(), pick: want.clone(), role: role_id });
+                if p.project {
+                    p.running.push((l.items[i].touches.clone(), task.clone()));
+                }
+                p.adds.push(Add { task: task.clone(), task_id: p.project.then(|| l.items[i].id.clone()), pick: want.clone(), role: role_id });
                 auto.why.clear();
                 continue;
             }
@@ -1846,7 +1955,15 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         if !skipped.is_empty() && !preferred {
             lines.push((Some(task.clone()), tr!("auto.skipped", plan = l.name, task = task, why = skipped.join("；"))));
         }
-        let brief = brief(l, i, &lb, &st, role);
+        let mut brief = brief(l, i, &lb, &st, role);
+        if project {
+            brief.push_str(&project_brief(&l.items[i], m.id == l.items[i].assign_member().unwrap_or_default()));
+            if let Some(p) = pool.as_deref_mut() {
+                p.running.push((l.items[i].touches.clone(), task.clone()));
+            }
+            let alias = m.alias.clone();
+            l.items[i].say("auto", "dispatch", tr!("project.dispatched", alias = alias));
+        }
         let t = &mut l.items[i];
         t.state = TaskState::Doing;
         t.worker = Some(m.id.clone());
@@ -1879,12 +1996,13 @@ pub(super) fn being_checked(t: &crate::workspace::Task) -> bool {
 }
 
 pub(super) fn leavers(ws: &crate::workspace::Workspace) -> Vec<String> {
-    let holding: Vec<&str> = ws.todo_lists.iter().flat_map(|l| &l.items).filter(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting)).filter_map(|t| t.worker.as_deref()).collect();
+    let holding: Vec<&str> = ws.todo_lists.iter().flat_map(|l| &l.items).filter(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting | TaskState::Review)).filter_map(|t| t.worker.as_deref()).collect();
     ws.members
         .iter()
         .filter(|m| m.status == MemberStatus::Idle && !holding.contains(&m.id.as_str()))
         .filter(|m| {
-            m.temp_run.as_ref().is_some_and(|p| match ws.todo_lists.iter().find(|l| &l.id == p) {
+            // A project's worker: its one task is through (or went to another).
+            m.temp_task.is_some() || m.temp_run.as_ref().is_some_and(|p| match ws.todo_lists.iter().find(|l| &l.id == p) {
                 None => true,
                 Some(l) => match &l.auto {
                     None => true,
@@ -1894,6 +2012,35 @@ pub(super) fn leavers(ws: &crate::workspace::Workspace) -> Vec<String> {
         })
         .map(|m| m.id.clone())
         .collect()
+}
+
+/// Agents on their way for this plan (project mode counts them against its room).
+fn coming_len(plan: &str) -> usize {
+    adding(plan).len()
+}
+
+/// What a project's worker is told besides the card: its acceptance, what not to do, the paths,
+/// and how project mode goes (it asks on the channel, hands in to be reviewed).
+fn project_brief(t: &crate::workspace::Task, own: bool) -> String {
+    let mut out = String::new();
+    if !t.accept.is_empty() {
+        out.push_str(&format!("\nAccepted when: {}", t.accept));
+    }
+    if !t.forbid.is_empty() {
+        out.push_str(&format!("\nMust not: {}", t.forbid));
+    }
+    if !t.touches.is_empty() {
+        out.push_str(&format!("\nIt changes only: {}", t.touches.join(", ")));
+    }
+    if t.ver > 0 {
+        out.push_str(&format!("\nCard version {}.", t.ver));
+    }
+    if own {
+        out.push_str("\n\nYou set this task for yourself: do it, then task_done.");
+    } else {
+        out.push_str("\n\nYou are a worker of this project, here for this one task only: the project agent laid it out, and only it changes the card. Ask it on the task's channel when something is unclear (channel_post with question: true); you are woken with the answer. When it is finished and checked against the acceptance, hand it in with task_done (what you made, where, how you checked it): the project agent reviews it, and may send it back saying what is missing. Don't talk to the human; they read the channel.");
+    }
+    out
 }
 
 /// What a woken member is told: the task (taken for it), its card, what came of the step before.
@@ -2075,7 +2222,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), file: String::new(), branches: vec![], hits: vec![], skipped: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, rel_to: None, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), file: String::new(), branches: vec![], hits: vec![], skipped: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, rel_to: None, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None, ver: 0, result_ver: None, accept: String::new(), forbid: String::new(), touches: vec![], ask: None, channel: vec![] }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None, vars: Default::default(), ended: None }
@@ -2134,7 +2281,7 @@ mod tests {
         let mut a = task("a", 1, TaskState::Todo);
         a.assign = Assign::Agent("opus".into());
         let mut l = run_plan(vec![a, task("b", 1, TaskState::Todo)]);
-        let mut pool = Pool { room: 3, coming: vec![], ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 3, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, _, _) = hand_out_to(&mut l, &[member("chat1")], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(wakes.is_empty());
         assert_eq!(pool.adds.iter().map(|x| x.pick.as_str()).collect::<Vec<_>>(), ["opus", ""]);
@@ -2142,7 +2289,7 @@ mod tests {
 
         // Once they are there, each goes to the one that fits: the model asked for, a plain one.
         let members = [member("chat1"), ours("r1", Some("opus")), ours("r2", Some("sonnet"))];
-        let mut pool = Pool { room: 1, coming: vec![], ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 1, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, _, _) = hand_out_to(&mut l, &members, &[], &mut vec![], &healthy, Some(&mut pool));
         let mut got: Vec<(String, String)> = wakes.iter().map(|w| (w.task.clone(), w.member.clone())).collect();
         got.sort();
@@ -2156,7 +2303,7 @@ mod tests {
         // more are added for the other two; three would work at once.
         let ok = |_: &str| None;
         let mut l = run_plan((0..4).map(|n| task(&format!("t{n}"), 1, TaskState::Todo)).collect());
-        let mut pool = Pool { room: 2, coming: vec![], ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 2, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, _, _) = hand_out_to(&mut l, &[ours("r1", Some("sonnet")), ours("r2", Some("sonnet"))], &[], &mut vec![], &healthy, Some(&mut pool));
         assert_eq!(wakes.len(), 2);
         assert!(pool.adds.is_empty(), "no more are added: {:?}", pool.adds);
@@ -2167,11 +2314,11 @@ mod tests {
     fn two_tasks_waiting_for_room_are_said_once_not_at_every_look() {
         let ok = |_: &str| None;
         let mut l = run_plan(vec![task("a", 1, TaskState::Todo), task("b", 1, TaskState::Todo)]);
-        let mut pool = Pool { room: 0, coming: vec![], ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 0, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
         let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
         assert_eq!(lines.len(), 2, "each said once: {lines:?}");
         for _ in 0..3 {
-            let mut pool = Pool { room: 0, coming: vec![], ok: &ok, adds: vec![] };
+            let mut pool = Pool { room: 0, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
             let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
             assert!(lines.is_empty(), "said again: {lines:?}");
         }
@@ -2200,7 +2347,7 @@ mod tests {
     fn a_run_with_no_room_waits_and_a_review_gets_an_agent_of_its_own() {
         let ok = |_: &str| None;
         let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
-        let mut pool = Pool { room: 0, coming: vec![], ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 0, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(wakes.is_empty() && pool.adds.is_empty());
         assert!(lines[0].1.contains("flow"), "it says it waits in line: {lines:?}");
@@ -2211,21 +2358,21 @@ mod tests {
         let mut review = task("b", 0, TaskState::Todo);
         review.rel = Rel::Other;
         let mut l = run_plan(vec![done, review]);
-        let mut pool = Pool { room: 2, coming: vec![], ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 2, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, _, _) = hand_out_to(&mut l, &[ours("r1", None)], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(wakes.is_empty());
         assert_eq!(pool.adds.len(), 1);
 
         // One on its way for it already: it waits for that one quietly, nothing more added.
         let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
-        let mut pool = Pool { room: 0, coming: vec![(String::new(), None)], ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 0, project: false, running: vec![], full_why: None, coming: vec![(String::new(), None)], ok: &ok, adds: vec![] };
         let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(pool.adds.is_empty() && lines.is_empty(), "{lines:?}");
 
         // An account that can't work now: said, nobody added.
         let no = |_: &str| Some("logged out".to_string());
         let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
-        let mut pool = Pool { room: 2, coming: vec![], ok: &no, adds: vec![] };
+        let mut pool = Pool { room: 2, project: false, running: vec![], full_why: None, coming: vec![], ok: &no, adds: vec![] };
         let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(pool.adds.is_empty() && lines[0].1.contains("logged out"));
     }
@@ -2291,7 +2438,7 @@ mod tests {
         hub.with_ws(&panel, |ws| ws.members.extend([member("lead"), member("rev")]));
         (hub, panel)
     }
-    fn run_tool(hub: &Hub, panel: &str, who: &str, plan: &str, on: bool) -> Result<String, String> {
+    fn run_tool(hub: &Arc<Hub>, panel: &str, who: &str, plan: &str, on: bool) -> Result<String, String> {
         hub.todo_tool(panel, who, "task_run", &serde_json::json!({ "plan": plan, "on": on }))
     }
     fn lines(hub: &Hub, panel: &str) -> Vec<String> {
@@ -2486,7 +2633,7 @@ mod tests {
         l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES + 5;
         l.items[0].attempts = IDLE_WAKES;
         let m = ours("m1", Some("sonnet"));
-        let mut pool = Pool { room: 2, coming: vec![], ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 2, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, _, _) = hand_out_to(&mut l, &[m], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(!l.auto.as_ref().unwrap().paused, "a run isn't paused by idle wakes");
         assert_eq!(l.items[0].state, TaskState::Waiting, "given out three times, it waits for the human");
@@ -2537,7 +2684,7 @@ mod tests {
         assert_eq!(items[1].state, TaskState::Doing, "a script step has no worker to lose");
         // Then handed out like any other.
         let ok = |_: &str| None;
-        let mut pool = Pool { room: 1, coming: vec![], ok: &ok, adds: vec![] };
+        let mut pool = Pool { room: 1, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
         let (wakes, _, _) = hand_out_to(&mut ws.todo_lists[0], &[ours("r1", Some("sonnet"))], &[], &mut vec![], &healthy, Some(&mut pool));
         assert_eq!(wakes.len(), 1);
     }

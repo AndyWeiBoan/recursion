@@ -24,6 +24,7 @@ mod mcp;
 mod model;
 mod nvimsel;
 mod pty;
+mod project;
 mod recaps;
 mod decisions;
 mod gitstats;
@@ -440,6 +441,14 @@ enum In {
     PlanGate { panel: String, list: String, id: String, pass: bool, #[serde(default)] note: String },
     /// A task of a running plan given to someone else.
     PlanTaskAssign { panel: String, list: String, id: String, assign: workspace::Assign },
+    /// Project mode (agents/project.rs): the human appoints the project's agent (an agent of this
+    /// kind and model in a chat of its own, or the one taken back before), or takes it back.
+    ProjectAgentSet { session: String, kind: AgentKind, #[serde(default)] model: Option<String>, #[serde(default)] account: Option<String> },
+    ProjectAgentClear { session: String },
+    /// A project's limits on workers.
+    ProjectLimitsSet { session: String, limits: model::ProjectLimits },
+    /// The human picks one of the choices of a project task's question.
+    TaskAnswer { panel: String, list: String, id: String, choice: usize },
     /// The human publishes a draft, as it is or as they edited it.
     WorkflowPublish { panel: String, id: String, #[serde(default)] edited: Option<WorkflowEdit> },
     WorkflowDiscard { panel: String, id: String },
@@ -2463,6 +2472,22 @@ impl App {
                 self.hub.plan_task_assign(&panel, &list, &id, assign)?;
                 changed = false;
             }
+            ProjectAgentSet { session, kind, model, account } => self.project_agent_set(&session, kind, model, account).await?,
+            ProjectAgentClear { session } => self.project_agent_clear(&session).await?,
+            ProjectLimitsSet { session, limits } => {
+                let mut st = self.state.lock().unwrap();
+                let s = st.sessions.iter_mut().find(|s| s.id == session).ok_or_else(|| tr!("err.noSession"))?;
+                s.limits = limits.clamped();
+                let chat = s.agent.as_ref().map(|a| a.chat.clone());
+                drop(st);
+                if let Some(c) = chat {
+                    self.hub.kick(&c);
+                }
+            }
+            TaskAnswer { panel, list, id, choice } => {
+                self.hub.task_answer(&panel, &list, &id, choice)?;
+                changed = false;
+            }
             TodoMove { panel, list, id, index } => {
                 self.hub.todo_move(&panel, &list, &id, index)?;
                 changed = false;
@@ -2933,9 +2958,14 @@ async fn run() -> anyhow::Result<()> {
         });
         // What a chat's agents are told about its project: its prompt and ticked guidance files.
         a2.upgrade().unwrap().hub.set_project_lookup(move |panel| {
-            let s = a2.upgrade().and_then(|a| a.state.lock().unwrap().session_of_panel(panel).cloned())?;
+            let (s, chats) = a2.upgrade().and_then(|a| {
+                let st = a.state.lock().unwrap();
+                let s = st.session_of_panel(panel).cloned()?;
+                let chats = st.chats_of(&s.id);
+                Some((s, chats))
+            })?;
             let picks = s.guides.clone().unwrap_or_else(|| guides::default_picks(&guides::scan(&s.cwd)));
-            Some(agents::Project { id: s.id, cwd: s.cwd, prompt: s.prompt, picks, skills: s.skills, rules: s.rules })
+            Some(agents::Project { id: s.id, cwd: s.cwd, prompt: s.prompt, picks, skills: s.skills, rules: s.rules, agent: s.agent.map(|a| (a.chat, a.member)), limits: s.limits, chats })
         });
     }
 
