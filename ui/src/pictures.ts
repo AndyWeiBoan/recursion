@@ -8,6 +8,8 @@ export type Picture = { id: string; path: string; title?: string; prompt?: strin
 export const PICTURE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
 /** A file played in the chat by its name (MP4 plays everywhere; WebM where the webview can). */
 export const VIDEO = /\.(mp4|m4v|webm|mov|ogv)$/i;
+/** A sound played in the chat by its name. */
+export const AUDIO = /\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)$/i;
 
 type ToolLike = { id: string; kind: string; name?: string; detail?: string; summary?: string; result?: string | null; is_error?: boolean };
 
@@ -19,6 +21,11 @@ export function picturesOf(turn: ToolLike[]): Picture[] {
 /** The videos it shared in the turn, the same way (file_share of an .mp4 and the like). */
 export function videosOf(turn: ToolLike[]): Picture[] {
   return sharedOf(turn, VIDEO, false);
+}
+
+/** The sounds it shared in the turn (file_share of an .mp3 and the like). */
+export function audiosOf(turn: ToolLike[]): Picture[] {
+  return sharedOf(turn, AUDIO, false);
 }
 
 function sharedOf(turn: ToolLike[], kind: RegExp, made: boolean): Picture[] {

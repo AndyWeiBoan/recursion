@@ -1288,3 +1288,17 @@ button.welcome-to { color: inherit; font: inherit; }
 .vc-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; aspect-ratio: 16 / 9; border-radius: 14px; border: 1px solid var(--line-mid); background: var(--box); color: var(--dim); font: 12.5px var(--sans); }
 .vc-failed button { border: 1px solid var(--line-mid); border-radius: 7px; background: none; color: var(--fg); padding: 4px 10px; cursor: pointer; font: inherit; }
 .pv-video { display: block; max-width: 100%; max-height: 100%; margin: auto; background: #000; }
+
+/* A sound an agent shared (AudioCard.tsx): the recording wave's dots, played back; no card. */
+.acs { display: flex; flex-direction: column; gap: 6px; width: min(460px, 100%); }
+.ac-row { display: flex; align-items: center; gap: 12px; height: 40px; }
+.ac-play { flex: none; width: 30px; height: 30px; border: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: var(--fg); background: color-mix(in srgb, var(--fg) 12%, transparent); transition: background 0.15s; }
+.ac-play:hover { background: color-mix(in srgb, var(--fg) 20%, transparent); }
+.ac-play svg { width: 12px; height: 12px; fill: currentColor; }
+.ac-play svg.pl { margin-left: 2px; }
+.ac-time { flex: none; min-width: 30px; font: 12.5px var(--sans); font-variant-numeric: tabular-nums; color: var(--dim); }
+.ac-wave { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 3px; overflow: hidden; cursor: pointer; touch-action: none; }
+.ac-wave > i { flex: none; width: 2px; border-radius: 1px; background: color-mix(in srgb, var(--fg) 22%, transparent); transition: background 0.15s, height 0.25s ease; }
+.ac-wave > i.ahead { background: color-mix(in srgb, var(--fg) 45%, transparent); }
+.ac-wave > i.on { background: color-mix(in srgb, var(--fg) 85%, transparent); }
+.ac-cap { margin: -2px 0 0 42px; font: 12.5px var(--sans); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

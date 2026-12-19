@@ -8,17 +8,10 @@ import { saveDownload } from "./clipboard";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { nameOf, type Picture } from "./pictures";
+import { fetchWhole, mediaOk } from "./media";
 import { FloatMenu } from "./SessionTree";
 
 const SPEEDS = [1, 1.5, 2, 0.5];
-
-/** Whether the webview can play here at all (the desktop app asks once; a browser can). */
-let canPlay: Promise<boolean> | null = null;
-function mediaOk(): Promise<boolean> {
-  if (!("__TAURI_INTERNALS__" in window)) return Promise.resolve(true);
-  canPlay ??= import("@tauri-apps/api/core").then(({ invoke }) => invoke<boolean>("media_ok")).catch(() => false);
-  return canPlay;
-}
 
 function VideoCard({ panel, v }: { panel: string; v: Picture }) {
   const box = useRef<HTMLDivElement>(null);
@@ -52,24 +45,8 @@ function VideoCard({ panel, v }: { panel: string; v: Picture }) {
     if (url) void openExternal(url);
   });
   const save = async () => {
-    const url = fileUrl(panel, v.path);
-    if (!url) return;
-    // Pieces of up to 4 MB, as the player reads it, put together.
-    const parts: ArrayBuffer[] = [];
-    let at = 0;
-    for (;;) {
-      const r = await fetch(url, { headers: { Range: `bytes=${at}-` } });
-      if (!r.ok) return;
-      const b = await r.arrayBuffer();
-      parts.push(b);
-      at += b.byteLength;
-      const total = Number(r.headers.get("content-range")?.split("/")[1] ?? at);
-      if (!b.byteLength || at >= total) break;
-    }
-    const all = new Uint8Array(at);
-    let o = 0;
-    for (const p of parts) all.set(new Uint8Array(p), o), (o += p.byteLength);
-    await saveDownload(v.path.split("/").pop() || "video.mp4", all.buffer);
+    const b = await fetchWhole(panel, v.path);
+    if (b) await saveDownload(v.path.split("/").pop() || "video.mp4", b);
   };
   const [playing, setPlaying] = useState(false);
   const [at, setAt] = useState(0);

@@ -1,0 +1,188 @@
+// A sound an agent shared, played in the chat under its words: no card, the dotted wave of the
+// chat box's recording (the same dots, gaps and inks) played back. The dots it has played are lit,
+// the rest faint; the pointer over the wave half-lights where a click would go. Speed, save and the
+// rest are in its right-click menu. One plays at a time; scrolled away or the chat left, it stops.
+import { useEffect, useMemo, useRef, useState } from "react";
+import { fileLink, fileUrl, openExternal, send } from "./client";
+import { saveDownload } from "./clipboard";
+import { t } from "./i18n";
+import { fetchWhole, mediaOk } from "./media";
+import { nameOf, type Picture } from "./pictures";
+import { FloatMenu } from "./SessionTree";
+
+/** How many dots the wave has, and the tallest one (as the recording wave's). */
+const DOTS = 70;
+const TALL = 24;
+const SPEEDS = [1, 1.5, 2, 0.5];
+
+// Each file's wave, worked out once (decoding is the costly part) and kept while the app runs.
+const waves = new Map<string, Promise<number[] | null>>();
+function waveOf(panel: string, path: string): Promise<number[] | null> {
+  const key = `${panel}/${path}`;
+  let w = waves.get(key);
+  if (!w) {
+    w = (async () => {
+      const bytes = await fetchWhole(panel, path);
+      if (!bytes) return null;
+      const ctx = new OfflineAudioContext(1, 1, 44100);
+      const buf = await ctx.decodeAudioData(bytes).catch(() => null);
+      if (!buf) return null;
+      const x = buf.getChannelData(0);
+      const step = Math.max(1, Math.floor(x.length / DOTS));
+      // Each dot: the loudness (RMS) of its stretch, scaled so the loudest is the tallest.
+      const rms = Array.from({ length: DOTS }, (_, i) => {
+        let sum = 0;
+        const from = i * step, to = Math.min(x.length, from + step);
+        for (let k = from; k < to; k++) sum += x[k] * x[k];
+        return Math.sqrt(sum / Math.max(1, to - from));
+      });
+      const top = Math.max(...rms) || 1;
+      return rms.map((r) => Math.sqrt(r / top));
+    })();
+    waves.set(key, w);
+  }
+  return w;
+}
+
+/** The one playing now: another one starting pauses it. */
+let current: HTMLAudioElement | null = null;
+
+function AudioCard({ panel, a }: { panel: string; a: Picture }) {
+  const row = useRef<HTMLDivElement>(null);
+  const audio = useRef<HTMLAudioElement>(null);
+  const [seen, setSeen] = useState(false);
+  const [ok, setOk] = useState<boolean | null>(null);
+  const [wave, setWave] = useState<number[] | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [at, setAt] = useState(0);
+  const [dur, setDur] = useState(0);
+  const [hover, setHover] = useState(-1);
+  const [speed, setSpeed] = useState(1);
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const [failed, setFailed] = useState(false);
+  const name = nameOf(a);
+  useEffect(() => void mediaOk().then(setOk), []);
+  useEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => {
+      if (e.isIntersecting) setSeen(true);
+      else audio.current?.pause();
+    }, { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  useEffect(() => {
+    if (seen && ok) void waveOf(panel, a.path).then(setWave);
+  }, [seen, ok, panel, a.path]);
+  useEffect(() => {
+    if (audio.current) audio.current.playbackRate = speed;
+  }, [speed]);
+  const src = seen && ok ? fileUrl(panel, a.path) : null;
+  const toggle = () => {
+    const el = audio.current;
+    if (!el) return;
+    if (!el.paused) return el.pause();
+    if (current && current !== el) current.pause();
+    current = el;
+    void el.play();
+  };
+  const fraction = (x: number) => {
+    const r = row.current?.querySelector(".ac-wave")?.getBoundingClientRect();
+    return r ? Math.max(0, Math.min(1, (x - r.left) / r.width)) : 0;
+  };
+  const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    const line = e.currentTarget;
+    const go = (x: number) => {
+      const el = audio.current;
+      if (el && dur) el.currentTime = fraction(x) * dur;
+    };
+    go(e.clientX);
+    line.setPointerCapture(e.pointerId);
+    line.onpointermove = (m) => go(m.clientX);
+    line.onpointerup = () => (line.onpointermove = null);
+  };
+  // Until its wave is worked out, a level line of the smallest dots: the row's height is already set.
+  const levels = useMemo(() => wave ?? Array(DOTS).fill(0), [wave]);
+  const lit = dur ? (at / dur) * DOTS : 0;
+  const elsewhere = () => void fileLink(panel, a.path).then((url) => {
+    if (url) void openExternal(url);
+  });
+  const save = async () => {
+    const b = await fetchWhole(panel, a.path);
+    if (b) await saveDownload(a.path.split("/").pop() || "audio", b);
+  };
+  const cantPlay = ok === false || failed;
+  return (
+    <div className="ac">
+      <div ref={row} className="ac-row" onContextMenu={(e) => (e.preventDefault(), setMenu(anchorAt({ x: e.clientX, y: e.clientY })))}>
+        <button type="button" className="ac-play" onClick={cantPlay ? elsewhere : toggle} aria-label={t(cantPlay ? "vc.open" : playing ? "vc.pause" : "vc.play")} title={cantPlay ? t(ok === false ? "vc.noPlayer" : "vc.cantPlay") : undefined}>
+          {playing ? <svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg> : <svg viewBox="0 0 24 24" className="pl"><path d="M7 4.5v15l12-7.5z" /></svg>}
+        </button>
+        <span className="ac-time">{clock(at)}</span>
+        <div
+          className="ac-wave"
+          onPointerDown={cantPlay ? undefined : scrub}
+          onMouseMove={(e) => setHover(Math.round(fraction(e.clientX) * DOTS))}
+          onMouseLeave={() => setHover(-1)}
+          role="slider"
+          aria-label={t("vc.seek")}
+          aria-valuemin={0}
+          aria-valuemax={Math.round(dur)}
+          aria-valuenow={Math.round(at)}
+        >
+          {levels.map((l, i) => (
+            <i key={i} className={i < lit ? "on" : hover >= 0 && i < hover ? "ahead" : undefined} style={{ height: `${Math.max(2, Math.round(l * TALL))}px` }} />
+          ))}
+        </div>
+        <span className="ac-time">{clock(dur)}</span>
+        {src && (
+          <audio
+            ref={audio}
+            src={src}
+            preload="metadata"
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onEnded={(e) => (e.currentTarget.currentTime = 0)}
+            onTimeUpdate={(e) => setAt(e.currentTarget.currentTime)}
+            onLoadedMetadata={(e) => setDur(e.currentTarget.duration || 0)}
+            onDurationChange={(e) => setDur(e.currentTarget.duration || 0)}
+            onError={() => setFailed(true)}
+          />
+        )}
+      </div>
+      <div className="ac-cap" title={a.path}>
+        {name}
+        {speed !== 1 && ` · ${speed}×`}
+      </div>
+      {menu && (
+        <FloatMenu anchor={menu} onClose={() => setMenu(null)}>
+          {!cantPlay && <button onClick={() => (setMenu(null), setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]))}>{`${t("vc.speed")}：${SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]}×`}</button>}
+          <button onClick={() => (setMenu(null), void save())}>{t("iw.save")}</button>
+          <button onClick={() => (setMenu(null), send({ t: "file_open_window", panel, path: a.path }))}>{t("iw.window")}</button>
+          <button onClick={() => (setMenu(null), elsewhere())}>{t("vc.open")}</button>
+        </FloatMenu>
+      )}
+    </div>
+  );
+}
+
+/** Where a right-click was, as an element the menu can sit by. */
+function anchorAt(p: { x: number; y: number }): HTMLElement {
+  const el = document.createElement("span");
+  el.getBoundingClientRect = () => new DOMRect(p.x, p.y, 0, 0);
+  el.contains = () => false;
+  return el;
+}
+
+const clock = (s: number) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "0:00");
+
+export default function Audios({ panel, audios }: { panel: string; audios: Picture[] }) {
+  return (
+    <div className="acs">
+      {audios.map((a) => (
+        <AudioCard key={a.id} panel={panel} a={a} />
+      ))}
+    </div>
+  );
+}

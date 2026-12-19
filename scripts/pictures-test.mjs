@@ -30,3 +30,9 @@ test("videos shared in a turn are played, not put on the picture wall", async ()
   assert.deepEqual(videosOf(turn).map((v) => v.id), ["a", "d"]);
   assert.deepEqual(picturesOf(turn).map((v) => v.id), ["b", "c"]);
 });
+
+test("sounds shared in a turn get the sound player", async () => {
+  const { audiosOf } = await import("../ui/src/pictures.ts");
+  const turn = [shared("a", { path: "narration.mp3" }), shared("b", { path: "demo.mp4" }), shared("c", { path: "voice.WAV" }), shared("d", { path: "notes.txt" })];
+  assert.deepEqual(audiosOf(turn).map((v) => v.id), ["a", "c"]);
+});
