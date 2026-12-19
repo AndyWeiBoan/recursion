@@ -715,6 +715,7 @@ impl Hub {
         let lb = labels(&l.items);
         let open = open_step(&l.items, &st);
         let todo = l.kind == PlanKind::Todo;
+        let here: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).collect());
         let mut out = format!(
             "Plan #{} \"{}\", {} ({} done). ",
             l.num,
@@ -754,7 +755,17 @@ impl Hub {
                 };
                 out.push_str(&format!("\n  {} {mark} {}", lb[i], t.text));
                 if let Assign::Member(m) = &t.assign {
-                    out.push_str(&format!(" → {}", self.who(panel, m)));
+                    if here.contains(m) {
+                        out.push_str(&format!(" → {}", self.who(panel, m)));
+                    } else {
+                        out.push_str(&format!(" — was for {}, who left: anyone may take it", self.who(panel, m)));
+                    }
+                }
+                // A step that may send the run back: to where, how often so far.
+                for (k, b) in t.branches.iter().enumerate() {
+                    if let (crate::workflows::Cond::Outcome { .. }, crate::workflows::Goto::Step { n }) = (&b.when, &b.to) {
+                        out.push_str(&format!(" — may send back to {} ({} of {} times used)", n + 1, t.hits.get(k).copied().unwrap_or(0), b.max.unwrap_or(crate::workflows::BACK_MAX)));
+                    }
                 }
                 if t.rel == Rel::Other {
                     out.push_str(" — not by whoever did the step before");
@@ -772,10 +783,12 @@ impl Hub {
                         }
                     }
                     TaskState::Waiting => out.push_str(&format!(" — {} is on it, waiting for the human: {}", self.who(panel, t.worker.as_deref().unwrap_or("")), t.wait)),
+                    TaskState::Todo if !t.error.is_empty() => out.push_str(&format!(" — {}", t.error.lines().next().unwrap_or(""))),
                     TaskState::Todo => {}
                 }
                 // The cards go with task_read only: every turn would otherwise carry them all.
-                let parts = [("goal", &t.goal), ("how", &t.note), ("references", &t.refs), ("result", &t.result)];
+                let again = if t.state == TaskState::Todo { t.error.clone() } else { String::new() };
+                let parts = [("goal", &t.goal), ("how", &t.note), ("references", &t.refs), ("result", &t.result), ("sent back", &again)];
                 if all {
                     for (name, v) in parts.iter().filter(|(_, v)| !v.is_empty()) {
                         out.push_str(&format!("\n      {name}:\n{}", v.lines().map(|l| format!("      | {l}")).collect::<Vec<_>>().join("\n")));
@@ -819,7 +832,18 @@ impl Hub {
                 }
                 // Who a task goes to, by alias: an agent of this chat, or an error naming them.
                 let agents: Vec<(String, String)> = self.with_ws(panel, |ws| ws.members.iter().map(|m| (m.alias.clone(), m.id.clone())).collect());
-                let task = |v: &Value| -> Result<NewTask, String> {
+                // Steps the plan has before these: a task may send the run back to one of those or
+                // to an earlier one of these, by the number task_read shows.
+                let had = self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, &list).map(|l| steps(&l.items).len())).unwrap_or(0);
+                let back = |v: &Value, at: usize| -> Result<Vec<crate::workflows::Branch>, String> {
+                    let Some(to) = v.get("back_to").filter(|x| !x.is_null()) else { return Ok(vec![]) };
+                    let to = to.as_u64().filter(|&n| n >= 1 && (n as usize) <= at).ok_or_else(|| {
+                        format!("\"{}\": back_to must be the number of an earlier step (1–{at}), as task_read shows it.", v["title"].as_str().unwrap_or(""))
+                    })?;
+                    let max = v["back_max"].as_u64().map(|m| m as u32).unwrap_or(PLAN_BACK_MAX);
+                    Ok(vec![crate::workflows::Branch { when: crate::workflows::Cond::Outcome { name: crate::tr!("wf.backOutcome") }, to: crate::workflows::Goto::Step { n: to as usize - 1 }, max: Some(max) }])
+                };
+                let task = |v: &Value, at: usize| -> Result<NewTask, String> {
                     let assign = match v["assign"].as_str().map(|a| a.trim().trim_start_matches('@')).filter(|a| !a.is_empty()) {
                         None => Assign::Anyone,
                         Some(a) => match agents.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(a)) {
@@ -835,6 +859,7 @@ impl Hub {
                         detach: v["dont_wait"].as_bool().unwrap_or(false),
                         assign,
                         rel: if v["not_by_previous"].as_bool().unwrap_or(false) { Rel::Other } else { Rel::Any },
+                        branches: back(v, at)?,
                         ..Default::default()
                     })
                 };
@@ -842,9 +867,10 @@ impl Hub {
                     .as_array()
                     .ok_or("Give `steps`: each a task, or a list of tasks to run alongside.")?
                     .iter()
-                    .map(|s| match s.as_array() {
-                        Some(a) => a.iter().map(task).collect::<Result<Vec<_>, _>>(),
-                        None => task(s).map(|t| vec![t]),
+                    .enumerate()
+                    .map(|(k, s)| match s.as_array() {
+                        Some(a) => a.iter().map(|v| task(v, had + k)).collect::<Result<Vec<_>, _>>(),
+                        None => task(s, had + k).map(|t| vec![t]),
                     })
                     .collect::<Result<_, _>>()?;
                 // Two agents laying out the same plan at once: the second finds the first's tasks there.
@@ -906,7 +932,7 @@ impl Hub {
                         });
                     }
                     run_claim_ok(l, i, member, own.as_deref())?;
-                    plain_claim_ok(l, i, at, &st, member, |id| aliases.iter().find(|(m, _)| m == id).map(|(_, a)| format!("@{a}")).unwrap_or_else(|| id.to_string()))?;
+                    plain_claim_ok(l, i, at, &st, member, |id| aliases.iter().find(|(m, _)| m == id).map(|(_, a)| format!("@{a}")))?;
                     let t = &mut l.items[i];
                     t.state = TaskState::Doing;
                     t.worker = Some(member.to_string());
@@ -1088,7 +1114,9 @@ pub fn tools() -> Value {
             "references": { "type": "string", "description": "Optional, Markdown: files, links, documents to look at" },
             "dont_wait": { "type": "boolean", "description": "Fire-and-forget: the next step starts without waiting for it (it still runs, and its failure still stops the plan)" },
             "assign": { "type": "string", "description": "Optional: the agent of this chat it is for, by alias (\"claude\" or \"@claude\"). Only that one may take it, and a plan running by itself hands it to that one only" },
-            "not_by_previous": { "type": "boolean", "description": "Optional: not to be done by whoever did the step before (a review of that work)" }
+            "not_by_previous": { "type": "boolean", "description": "Optional: not to be done by whoever did the step before (a review of that work). Ignored on a first step" },
+            "back_to": { "type": "integer", "description": "Optional: an earlier step's number (as task_read shows it) this one may send the run back to, e.g. a review sends it back to the change: task_done with back: true and why, and those steps are done again, by whoever they are for, told why" },
+            "back_max": { "type": "integer", "description": "Optional, with back_to: at most how many times it may send back (default 2); after that it waits for the human" }
         },
         "required": ["title"]
     });
@@ -1172,16 +1200,21 @@ pub(super) fn run_claim_ok(l: &Plan, i: usize, member: &str, own: Option<&str>) 
     Ok(())
 }
 
+/// How many times a task an agent lays out may send the run back, unless it says (`back_max`).
+const PLAN_BACK_MAX: u32 = 2;
+
 /// A plain plan's task named for one agent goes to that one only, and a review (not by whoever
 /// did the step before) not to them. A workflow run's are `run_claim_ok`'s.
-pub(super) fn plain_claim_ok(l: &Plan, i: usize, at: usize, st: &[Vec<usize>], member: &str, name: impl Fn(&str) -> String) -> Result<(), String> {
+/// `name` gives an agent of the chat as @alias, None for one no longer in it: a task for one
+/// who left is anyone's.
+pub(super) fn plain_claim_ok(l: &Plan, i: usize, at: usize, st: &[Vec<usize>], member: &str, name: impl Fn(&str) -> Option<String>) -> Result<(), String> {
     if l.from.is_some() {
         return Ok(());
     }
     let t = &l.items[i];
     if let Assign::Member(m) = &t.assign {
-        if m != member {
-            return Err(format!("This task is for {}, not you: leave it to them.", name(m)));
+        if let (true, Some(who)) = (m != member, name(m)) {
+            return Err(format!("This task is for {who}, not you: leave it to them."));
         }
     }
     if t.rel == Rel::Other {
@@ -1472,5 +1505,95 @@ mod tests {
         claim(&hub, &panel, "id-other", "1").unwrap();
         hub.todo_tool(&panel, "id-other", "task_done", &json!({ "plan": "p", "task": "1", "result": "changed" })).unwrap();
         claim(&hub, &panel, "id-other", "2").unwrap();
+    }
+
+    fn done(hub: &Hub, panel: &str, who: &str, task: &str, result: &str, back: bool) -> Result<String, String> {
+        hub.todo_tool(panel, who, "task_done", &json!({ "plan": "p", "task": task, "result": result, "back": back }))
+    }
+    fn review_plan(hub: &Hub, panel: &str, max: Option<u32>) {
+        let mut review = json!({ "title": "review", "assign": "rev", "not_by_previous": true, "back_to": 1 });
+        if let Some(m) = max {
+            review["back_max"] = json!(m);
+        }
+        add(hub, panel, json!([{ "title": "change", "assign": "lead" }, review])).unwrap();
+    }
+
+    #[test]
+    fn task_add_keeps_where_a_review_may_send_back_and_how_often() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        review_plan(&hub, &panel, None);
+        add(&hub, &panel, json!([{ "title": "again", "back_to": 2, "back_max": 5 }])).unwrap();
+        let items = hub.with_ws(&panel, |ws| ws.todo_lists[0].items.clone());
+        let to = |t: &Task| t.branches.iter().map(|b| (b.to.clone(), b.max)).collect::<Vec<_>>();
+        assert_eq!(to(&items[0]), vec![], "the change sends nothing back");
+        assert_eq!(to(&items[1]), vec![(crate::workflows::Goto::Step { n: 0 }, Some(2))], "back to step 1, at most 2 times by default");
+        assert_eq!(to(&items[2]), vec![(crate::workflows::Goto::Step { n: 1 }, Some(5))], "a later batch counts the steps already there");
+        let text = hub.todo_tool(&panel, "id-lead", "task_read", &json!({ "plan": "p" })).unwrap();
+        assert!(text.contains("may send back to 1 (0 of 2 times used)"), "{text}");
+    }
+
+    #[test]
+    fn task_add_refuses_a_back_to_that_is_not_an_earlier_step() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        // The review is step 2: 1 is the only earlier step; 2 is itself.
+        for to in [0, 2, 9] {
+            let err = add(&hub, &panel, json!([{ "title": "change" }, { "title": "review", "back_to": to }])).map(|_| String::new()).unwrap_or_else(|e| e);
+            assert!(err.contains("back_to must be the number of an earlier step"), "back_to {to}: {err}");
+        }
+        assert!(hub.with_ws(&panel, |ws| ws.todo_lists.is_empty()), "nothing added");
+    }
+
+    #[test]
+    fn a_review_sends_the_change_back_to_its_author_told_why() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        review_plan(&hub, &panel, None);
+        claim(&hub, &panel, "id-lead", "1").unwrap();
+        done(&hub, &panel, "id-lead", "1", "added the test", false).unwrap();
+        claim(&hub, &panel, "id-rev", "2").unwrap();
+        done(&hub, &panel, "id-rev", "2", "the zero case is missing", true).unwrap();
+        let items = hub.with_ws(&panel, |ws| ws.todo_lists[0].items.clone());
+        assert_eq!((items[0].state, items[0].assign.clone()), (TaskState::Todo, Assign::Member("id-lead".into())), "back to its author");
+        assert_eq!(items[1].state, TaskState::Todo, "the review waits for the next round");
+        assert!(claim(&hub, &panel, "id-rev", "1").unwrap_err().contains("for @lead"));
+        // The author, redoing it, reads why.
+        let text = hub.todo_tool(&panel, "id-lead", "task_read", &json!({ "plan": "p" })).unwrap();
+        assert!(text.contains("the zero case is missing"), "{text}");
+        assert!(text.contains("may send back to 1 (1 of 2 times used)"), "{text}");
+        claim(&hub, &panel, "id-lead", "1").unwrap();
+    }
+
+    #[test]
+    fn sent_back_as_often_as_it_may_it_waits_for_the_human() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        review_plan(&hub, &panel, Some(1));
+        for round in 0..2 {
+            claim(&hub, &panel, "id-lead", "1").unwrap();
+            done(&hub, &panel, "id-lead", "1", "changed", false).unwrap();
+            claim(&hub, &panel, "id-rev", "2").unwrap();
+            done(&hub, &panel, "id-rev", "2", "still wrong", true).unwrap();
+            let items = hub.with_ws(&panel, |ws| ws.todo_lists[0].items.clone());
+            if round == 0 {
+                assert_eq!(items[0].state, TaskState::Todo, "the one go back it may have");
+            } else {
+                assert_eq!(items[0].state, TaskState::Done, "not done again");
+                assert_eq!(items[1].state, TaskState::Waiting, "the human decides");
+                assert!(!items[1].wait.is_empty(), "and is told why");
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_for_an_agent_who_left_is_anyones() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        add(&hub, &panel, json!([{ "title": "change", "assign": "lead" }])).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.retain(|m| m.id != "id-lead"));
+        let text = hub.todo_tool(&panel, "id-rev", "task_read", &json!({ "plan": "p" })).unwrap();
+        assert!(text.contains("was for @"), "{text}");
+        claim(&hub, &panel, "id-rev", "1").unwrap();
     }
 }
