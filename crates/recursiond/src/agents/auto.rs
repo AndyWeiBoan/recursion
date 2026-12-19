@@ -124,7 +124,13 @@ impl Hub {
     /// As `plan_auto`, by the human (None) or an agent of the chat (its id and @alias): an agent
     /// sets only a plain plan going, and the chat says which agent did.
     pub fn plan_auto_by(&self, panel: &str, list: &str, on: bool, agent: Option<(&str, &str)>) -> Result<(), String> {
-        let (id, name) = self.with_list(panel, list, |l| {
+        self.plan_auto_said(panel, list, on, agent).map(|_| ())
+    }
+
+    /// As `plan_auto_by`; Some(why) when an agent's call changed nothing (pausing what is already
+    /// paused, or not running): why, for the agent.
+    pub(super) fn plan_auto_said(&self, panel: &str, list: &str, on: bool, agent: Option<(&str, &str)>) -> Result<Option<String>, String> {
+        let (id, name, same) = self.with_list(panel, list, |l| {
             if agent.is_some() && l.from.is_some() {
                 return Err("This plan is a workflow run or a debate: Recursion runs it, and only the human starts or pauses it.".into());
             }
@@ -135,28 +141,45 @@ impl Hub {
                 Some((_, alias)) => tr!("auto.why.byAgent", alias = alias),
                 None => tr!("auto.why.byYou"),
             };
-            // An agent doesn't undo the human's pause, nor Recursion's (it stopped getting
-            // anywhere): set going again, that brake would be none.
-            if let (Some(_), true, Some(a)) = (agent, on, &l.auto) {
-                if a.paused && a.paused_by.is_empty() {
-                    return Err(format!("This plan was paused by the human or by Recursion ({}): only the human sets it going again. Say so in the chat and leave it.", if a.why.is_empty() { "no reason given" } else { &a.why }));
+            if agent.is_some() {
+                match (&l.auto, on) {
+                    // An agent doesn't undo the human's pause, nor Recursion's (it stopped getting
+                    // anywhere): set going again, that brake would be none.
+                    (Some(a), true) if a.paused && a.paused_by.is_empty() => {
+                        return Err(format!("This plan was paused by the human or by Recursion ({}): only the human sets it going again. Say so in the chat and leave it.", if a.why.is_empty() { "no reason given" } else { &a.why }));
+                    }
+                    // Nor makes such a pause its own by pausing it again: it stays as it was.
+                    (Some(a), false) if a.paused => {
+                        let who = if a.paused_by.is_empty() { "the human or Recursion".to_string() } else { format!("@{}", self.alias_of(panel, &a.paused_by).unwrap_or_else(|| "an agent".into())) };
+                        return Ok((l.id.clone(), l.name.clone(), Some(format!("It is paused already, by {who} ({}): nothing changed.", if a.why.is_empty() { "no reason given" } else { &a.why }))));
+                    }
+                    (None, false) => return Ok((l.id.clone(), l.name.clone(), Some("It isn't running by itself: nothing to pause.".to_string()))),
+                    _ => {}
                 }
             }
             match (&mut l.auto, on) {
-                (Some(a), true) => (a.paused, a.why, a.idle_wakes, a.paused_by) = (false, String::new(), 0, String::new()),
+                // Rounds that got nowhere start over only for the human: an agent pausing and
+                // setting it going again would otherwise wipe the count, and the plan never stop.
+                (Some(a), true) => {
+                    let idle = if agent.is_some() { a.idle_wakes } else { 0 };
+                    (a.paused, a.why, a.idle_wakes, a.paused_by) = (false, String::new(), idle, String::new());
+                }
                 (None, true) => l.auto = Some(Auto { started: now_ms(), done_seen: done_count(l), ..Default::default() }),
                 (Some(a), false) => (a.paused, a.why, a.paused_by) = (true, why, agent.map(|(id, _)| id.to_string()).unwrap_or_default()),
                 (None, false) => {}
             }
-            Ok((l.id.clone(), l.name.clone()))
+            Ok((l.id.clone(), l.name.clone(), None))
         })?;
+        if same.is_some() {
+            return Ok(same);
+        }
         let line = match agent {
             Some((_, alias)) => tr!(if on { "auto.startedBy" } else { "auto.pausedBy" }, plan = name, alias = alias),
             None => tr!(if on { "auto.started" } else { "auto.paused" }, plan = name),
         };
         self.run_line(panel, &id, None, line);
         self.kick(panel);
-        Ok(())
+        Ok(None)
     }
 
     /// Something about the plans changed: look at the chat's running ones soon.
@@ -2343,6 +2366,52 @@ mod tests {
         run_tool(&hub, &panel, "rev", "fix", true).unwrap();
         assert!(!auto(&hub).paused);
         assert!(auto(&hub).paused_by.is_empty());
+    }
+
+    // Pausing again doesn't make the human's pause (or Recursion's) an agent's, to set going after.
+    #[test]
+    fn an_agent_cannot_make_a_pause_its_own_by_pausing_again() {
+        let (hub, panel) = agents_chat();
+        hub.todo_tool(&panel, "lead", "task_add", &serde_json::json!({ "plan": "fix", "kind": "todo", "steps": [{ "title": "change" }] })).unwrap();
+        let auto = |hub: &Hub| hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.clone()).unwrap();
+        hub.plan_auto(&panel, "fix", true).unwrap();
+        hub.plan_auto(&panel, "fix", false).unwrap();
+        let lines_before = lines(&hub, &panel).len();
+        let said = run_tool(&hub, &panel, "lead", "fix", false).unwrap();
+        assert!(said.contains("paused already, by the human or Recursion"), "{said}");
+        assert_eq!((auto(&hub).paused_by.as_str(), auto(&hub).why), ("", tr!("auto.why.byYou")), "untouched");
+        assert_eq!(lines(&hub, &panel).len(), lines_before, "nothing said in the chat");
+        assert!(run_tool(&hub, &panel, "lead", "fix", true).unwrap_err().contains("only the human"));
+        assert!(auto(&hub).paused);
+        // Recursion's own pause, the same.
+        hub.plan_auto(&panel, "fix", true).unwrap();
+        hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.as_mut().unwrap().idle_wakes = IDLE_WAKES);
+        let mut l = hub.with_ws(&panel, |ws| ws.todo_lists[0].clone());
+        let members = hub.with_ws(&panel, |ws| ws.members.clone());
+        hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let why = l.auto.as_ref().unwrap().why.clone();
+        hub.with_ws(&panel, |ws| ws.todo_lists[0] = l);
+        run_tool(&hub, &panel, "rev", "fix", false).unwrap();
+        assert_eq!((auto(&hub).paused_by.as_str(), auto(&hub).why), ("", why));
+        assert!(run_tool(&hub, &panel, "rev", "fix", true).is_err());
+        assert!(auto(&hub).paused);
+    }
+
+    // Rounds that got nowhere aren't wiped by an agent pausing and setting it going again.
+    #[test]
+    fn an_agent_setting_its_plan_going_again_keeps_its_count_of_rounds_that_got_nowhere() {
+        let (hub, panel) = agents_chat();
+        hub.todo_tool(&panel, "lead", "task_add", &serde_json::json!({ "plan": "fix", "kind": "todo", "steps": [{ "title": "change" }] })).unwrap();
+        run_tool(&hub, &panel, "lead", "fix", true).unwrap();
+        hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.as_mut().unwrap().idle_wakes = 2);
+        run_tool(&hub, &panel, "lead", "fix", true).unwrap();
+        run_tool(&hub, &panel, "lead", "fix", false).unwrap();
+        run_tool(&hub, &panel, "rev", "fix", true).unwrap();
+        assert_eq!(hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.clone()).unwrap().idle_wakes, 2);
+        // The human's go starts it over, as before.
+        hub.plan_auto(&panel, "fix", false).unwrap();
+        hub.plan_auto(&panel, "fix", true).unwrap();
+        assert_eq!(hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.clone()).unwrap().idle_wakes, 0);
     }
 
     // A plan kept paused before agents could pause one reads as the human's (or Recursion's).
