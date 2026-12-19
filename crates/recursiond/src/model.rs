@@ -228,8 +228,13 @@ pub struct Spell {
     pub hidden: bool,
 }
 
+const DOC: &str = "Write this as a document with the `doc_write` tool, then keep your chat reply short. A `doc_write` document is kept on this computer, in Recursion, not published online, so a project rule against online docs or artifacts doesn't bar it.";
+const TODO: &str = "Make this a todo list: unless another agent has already laid it out (check the plans first), add its tasks in order with `task_add`, kind \"todo\" (each step one task: they're done one at a time; give each a goal, and how and references where useful), then take them in turn with `task_claim` and finish each with `task_done`.";
+const WORKFLOW: &str = "Make this a workflow to keep: design it, don't do it. Lay the work out in steps (a step's tasks run alongside; give each a goal, and how, checks and references where useful) and save it with the `workflow_write` tool, which makes a draft in this chat's Tasks › Workflow. Don't carry out any of it: no `task_add`, `task_claim`, or doing a step's work yourself. Then say in a few lines what you made; I read it, edit it if needed, publish it and run it with ▶.";
+const IMAGE: &str = "Make me a picture of what I describe and show it in this chat. If you have an image generator, use it; if not, draw it yourself (an SVG, Python with Pillow or matplotlib, or ffmpeg's filters). Save it as a PNG (or JPG, WebP, SVG) inside the project folder, for example `.recursion/media/`, then share it with the `file_share` tool so it shows under your reply; share each picture you want me to see (several show side by side). Don't just give me a path or a link. Afterwards say in a line or two what you made and how.";
+const VIDEO: &str = "Make me a short video of what I describe and show it in this chat. Make the frames yourself (a script drawing each frame, screenshots of a page taken in a loop, or ffmpeg's filters), then put them together with ffmpeg as an H.264 MP4: `-c:v libx264` (or `libopenh264` if libx264 is missing), `-pix_fmt yuv420p -movflags +faststart`, with `-framerate` set to the frames you made per second; add a sound track only if it helps. Keep it short (under a minute, a few MB), and keep logins, keys and private windows out of it. Save it inside the project folder, for example `.recursion/media/`, then share it with the `file_share` tool so it plays under your reply. Don't just give me a path or a link. Afterwards say in a line or two what's in it and how you made it.";
 /// How far the menu's own picks have been made spells (`State::spells_seed`).
-const SEEDED: u32 = 2;
+const SEEDED: u32 = 3;
 
 impl Spell {
     fn new(id: &str, name: String, prompt: &str) -> Spell {
@@ -237,7 +242,7 @@ impl Spell {
     }
 
     /// The composer menu's picks as spells: Pick and Show first (stage 1), then Doc, Todo,
-    /// Workflow and Debate (stage 2). Each stage once: one the human deleted stays deleted.
+    /// Workflow and Debate (stage 2), Image and Video (stage 3). Each stage once: one the human deleted stays deleted.
     pub fn seed(st: &mut State) {
         use crate::i18n::tr;
         if st.spells_seed >= SEEDED {
@@ -250,10 +255,14 @@ impl Spell {
             add.push(Spell::new("pick", tr!("spell.seed.pick"), "Answer with an ```openui card in your reply, not a document: the options as `Choices`, or `Compare` of `Option`s when they differ in more than a word, `Ask` for several questions at once, or `Form` for several things to fill in; a line or two of advice after it at most. My pick comes back as my reply."));
             add.push(Spell::new("show", tr!("spell.seed.show"), "Show me how it will look: draw it in your reply as an ```openui card with the components there are (`Card`, `Steps`, `Table`, `Progress`, `Callout`, `Bars`, `Form`...), as close to the real thing as they allow, so we agree on it before anything is built; if it can't be drawn with them, make a small `doc_write` mock-up instead and say so."));
         }
-        add.push(Spell::new("doc", tr!("spell.seed.doc"), "Write this as a document with the `doc_write` tool, then keep your chat reply short. A `doc_write` document is kept on this computer, in Recursion, not published online, so a project rule against online docs or artifacts doesn't bar it."));
-        add.push(Spell::new("todo", tr!("spell.seed.todo"), "Make this a todo list: unless another agent has already laid it out (check the plans first), add its tasks in order with `task_add`, kind \"todo\" (each step one task: they're done one at a time; give each a goal, and how and references where useful), then take them in turn with `task_claim` and finish each with `task_done`."));
-        add.push(Spell::new("workflow", tr!("spell.seed.workflow"), "Make this a workflow to keep: design it, don't do it. Lay the work out in steps (a step's tasks run alongside; give each a goal, and how, checks and references where useful) and save it with the `workflow_write` tool, which makes a draft in this chat's Tasks › Workflow. Don't carry out any of it: no `task_add`, `task_claim`, or doing a step's work yourself. Then say in a few lines what you made; I read it, edit it if needed, publish it and run it with ▶."));
-        add.push(Spell { action: Some("debate".into()), ..Spell::new("debate", tr!("spell.seed.debate"), "") });
+        if st.spells_seed < 2 {
+            add.push(Spell::new("doc", tr!("spell.seed.doc"), DOC));
+            add.push(Spell::new("todo", tr!("spell.seed.todo"), TODO));
+            add.push(Spell::new("workflow", tr!("spell.seed.workflow"), WORKFLOW));
+            add.push(Spell { action: Some("debate".into()), ..Spell::new("debate", tr!("spell.seed.debate"), "") });
+        }
+        add.push(Spell::new("image", tr!("spell.seed.image"), IMAGE));
+        add.push(Spell::new("video", tr!("spell.seed.video"), VIDEO));
         for s in add {
             if !list.iter().any(|x| x.id == s.id || x.name.eq_ignore_ascii_case(&s.name)) {
                 list.push(s);

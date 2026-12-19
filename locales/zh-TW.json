@@ -880,6 +880,8 @@
   "spell.debateNote": "開始一場辯論：你打的字是題目，@ 到的 agent 參加辯論。",
   "spell.seed.pick": "讓我選",
   "spell.seed.show": "畫給我看",
+  "spell.seed.image": "產圖片",
+  "spell.seed.video": "產影片",
   "spell.group": "咒語",
   "spell.manage": "管理咒語…",
   "spell.chip": "咒語：{name}",

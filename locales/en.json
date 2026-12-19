@@ -896,6 +896,8 @@
   "spell.debateNote": "Starts a debate: what you typed is the topic, the @named debate.",
   "spell.seed.pick": "Pick",
   "spell.seed.show": "Show",
+  "spell.seed.image": "Image",
+  "spell.seed.video": "Video",
   "spell.group": "Spells",
   "spell.manage": "Manage spells…",
   "spell.chip": "Spell: {name}",

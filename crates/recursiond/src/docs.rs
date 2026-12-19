@@ -54,6 +54,9 @@ pub fn move_session(from: &str, to: &str) {
     let _ = std::fs::remove_dir(dir(from));
 }
 
+/// Tools sent whole, never deferred behind Claude's tool search.
+const ALWAYS_LOADED: &[&str] = &["chat_read", "file_share", "doc_write", "todo_update"];
+
 fn tools() -> Value {
     let mut all = doc_tools();
     all.as_array_mut().unwrap().extend(crate::browse::tools());
@@ -481,6 +484,9 @@ To revise it, call doc_write again with id \"{}\".",
             "tools/list" => {
                 let all = tools();
                 let shown: Vec<&Value> = all.as_array().map(|a| a.iter().filter(|t| self.hub.tool_allowed(panel, member, t["name"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
+                // The few used in most turns come with their schemas: behind Claude's tool search an
+                // agent knew only their names, and gave a picture as a link instead of sharing it.
+                let shown: Vec<Value> = shown.into_iter().map(|t| if ALWAYS_LOADED.contains(&t["name"].as_str().unwrap_or("")) { let mut t = t.clone(); t["_meta"] = json!({ "anthropic/alwaysLoad": true }); t } else { t.clone() }).collect();
                 json!({ "tools": shown })
             }
             "tools/call" => {
