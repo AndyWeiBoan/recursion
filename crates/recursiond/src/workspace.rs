@@ -1738,6 +1738,7 @@ pub fn display_tool_name(name: &str) -> String {
         Some("task_fail") => tr!("tool.taskFail"),
         Some("task_release") => tr!("tool.taskRelease"),
         Some("task_ignore") => tr!("tool.taskIgnore"),
+        Some("task_run") => tr!("tool.taskRun"),
         _ => name.to_string(),
     }
 }
