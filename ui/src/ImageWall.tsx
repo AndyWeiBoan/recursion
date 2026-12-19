@@ -8,7 +8,7 @@ import { send, toast, useProjectFile, useThumb } from "./client";
 import { copyPath, saveDownload } from "./clipboard";
 import { t } from "./i18n";
 import { Icon } from "./icons";
-import { nameOf, type Picture } from "./pictures";
+import { nameOf, openAt, type Picture } from "./pictures";
 
 /** Whether `el` is in view (a little before, so it is there by the time it is). */
 function useSeen<T extends Element>(): [React.RefObject<T>, boolean] {
@@ -57,14 +57,6 @@ export default function ImageWall({ panel, pictures: all }: { panel: string; pic
   const onThumb = (id: string, t: string) => setThumbs((m) => (m[id] === t ? m : { ...m, [id]: t }));
   const twice = new Set(all.filter((p, i) => thumbs[p.id] && all.slice(0, i).some((q) => thumbs[q.id] === thumbs[p.id])).map((p) => p.id));
   const pictures = all.filter((p) => !twice.has(p.id));
-  // A twin open: the one kept in its place.
-  const openAt = (id: string) => {
-    const i = pictures.findIndex((p) => p.id === id);
-    if (i >= 0) return i;
-    const twin = all.find((p) => p.id === id);
-    const kept = twin ? pictures.findIndex((p) => thumbs[p.id] && thumbs[p.id] === thumbs[twin.id]) : -1;
-    return Math.max(0, kept);
-  };
   if (!pictures.length) return null;
   // Sized by how many came, not how many are left: going from small to large tiles once a twin is
   // found asked for other thumbnails, and the twin had to be found again (a flicker, #9 review).
@@ -90,7 +82,7 @@ export default function ImageWall({ panel, pictures: all }: { panel: string; pic
         <Viewer
           panel={panel}
           pictures={pictures}
-          at={openAt(openId)}
+          at={openAt(openId, pictures, all, thumbs)}
           go={(i) => setOpenId(pictures[i]?.id ?? null)}
           close={() => {
             setOpenId(null);

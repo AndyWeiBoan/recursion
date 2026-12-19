@@ -144,3 +144,11 @@ export function listClosed(src: string, id?: string, name?: string): boolean {
   return false;
 }
 
+
+/** A series' colour from what slotsFor gave it: its own (a palette name or #rrggbb), else its slot
+ *  with its look. One way for every kind of chart: a pie read the slot alone, -1 for an own colour,
+ *  and drew none (#9 review). */
+export function paint(g: { slot: number; look: number; own?: string }, slots: string[]): { color: string; look: number } {
+  if (g.own) return { color: g.own.startsWith("chart-") ? slots[Number(g.own.slice(6)) - 1] : g.own, look: 0 };
+  return { color: slots[g.slot], look: g.look };
+}

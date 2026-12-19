@@ -36,3 +36,14 @@ test("sounds shared in a turn get the sound player", async () => {
   const turn = [shared("a", { path: "narration.mp3" }), shared("b", { path: "demo.mp4" }), shared("c", { path: "voice.WAV" }), shared("d", { path: "notes.txt" })];
   assert.deepEqual(audiosOf(turn).map((v) => v.id), ["a", "c"]);
 });
+
+test("the open picture stays the same one when a twin is found later (#9 review)", async () => {
+  const { openAt } = await import("../ui/src/pictures.ts");
+  const P = (id) => ({ id, path: `${id}.png` });
+  const all = [P("A"), P("A2"), P("B"), P("C")];
+  // B opened when all four showed (index 2); then A2 turns out to be A's twin.
+  const thumbs = { A: "x", A2: "x", B: "y", C: "z" };
+  const shown = [P("A"), P("B"), P("C")];
+  assert.equal(shown[openAt("B", shown, all, thumbs)].id, "B", "still B, not C");
+  assert.equal(shown[openAt("A2", shown, all, thumbs)].id, "A", "a twin opens the one kept");
+});

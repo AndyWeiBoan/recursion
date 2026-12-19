@@ -51,3 +51,14 @@ function sharedOf(turn: ToolLike[], kind: RegExp, made: boolean): Picture[] {
 
 /** The name under a picture: its title, or its file name. */
 export const nameOf = (p: Picture) => p.title ?? p.path.split("/").pop() ?? p.path;
+
+/** Where the picture `id` is among those shown (`shown`, twins taken out of `all`); a twin, where
+ *  the one kept in its place is. Kept by id, not index: a twin found later moves the others along
+ *  (#9 review). */
+export function openAt(id: string, shown: Picture[], all: Picture[], thumbs: Record<string, string>): number {
+  const i = shown.findIndex((p) => p.id === id);
+  if (i >= 0) return i;
+  const twin = all.find((p) => p.id === id);
+  const kept = twin ? shown.findIndex((p) => thumbs[p.id] && thumbs[p.id] === thumbs[twin.id]) : -1;
+  return Math.max(0, kept);
+}

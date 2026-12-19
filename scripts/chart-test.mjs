@@ -115,3 +115,13 @@ test("two names given the same own colour are said to clash; distinct ones aren'
   assert.deepEqual(clashes("m9", ["A"]), []);
   assert.deepEqual(clashes("m9", ["C"]), [["B", "C"]]);
 });
+
+test("a pie keeps the colour a name was given, as the other charts do (#9 review)", async () => {
+  const { paint } = await import("../ui/src/chartData.ts");
+  const slots = ["#s1", "#s2", "#s3", "#s4", "#s5", "#s6", "#s7", "#s8"];
+  slotsFor("m10", ["A"], ["#00ff00"]);
+  const pie = slotsFor("m10", ["A", "B"]);
+  assert.equal(paint(pie[0], slots).color, "#00ff00", "own hex kept in the pie");
+  assert.equal(paint({ slot: -1, look: 0, own: "chart-3" }, slots).color, "#s3");
+  assert.equal(paint(pie[1], slots).color, slots[pie[1].slot]);
+});

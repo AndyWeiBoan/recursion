@@ -7,7 +7,7 @@ import { BarChart, LineChart, PieChart } from "echarts/charts";
 import { GridComponent, LegendComponent, TooltipComponent, AriaComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 import { t } from "./i18n";
-import { OWN, clashes, prepare, slotsFor, watchColours, type ChartIn, type Note } from "./chartData";
+import { OWN, clashes, paint, prepare, slotsFor, watchColours, type ChartIn, type Note } from "./chartData";
 export type { ChartIn, SeriesIn } from "./chartData";
 
 echarts.use([BarChart, LineChart, PieChart, GridComponent, LegendComponent, TooltipComponent, AriaComponent, SVGRenderer]);
@@ -39,9 +39,7 @@ function option(c: ChartIn, msg: string): { opt: echarts.EChartsCoreOption | nul
   const given = slotsFor(msg, names, owns);
   // A slot, or the colour a name was given (in this chart or another of the message): one way for
   // every kind of chart. A pie read the slot alone, -1 for a given colour: none (#9 review).
-  const paint = (g: { slot: number; look: number; own?: string }) =>
-    g.own ? { color: g.own.startsWith("chart-") ? p.slots[Number(g.own.slice(6)) - 1] : g.own, look: 0 } : { color: p.slots[g.slot], look: g.look };
-  const colourAt = (i: number) => paint(given[i]);
+  const colourAt = (i: number) => paint(given[i], p.slots);
   const text = { color: p.dim, fontFamily: "inherit", fontSize: 12 };
   const tooltip = { backgroundColor: p.surface, borderColor: p.line, textStyle: { color: p.fg, fontSize: 12 }, confine: true };
   const legend = { type: "scroll" as const, bottom: 0, textStyle: text, icon: "roundRect", itemWidth: 10, itemHeight: 10, pageTextStyle: text };
@@ -71,7 +69,7 @@ function option(c: ChartIn, msg: string): { opt: echarts.EChartsCoreOption | nul
             data: (() => {
               // Coloured once the slices are final (the smallest put together as Other).
               const g = slotsFor(msg, rows.map((x) => x.name));
-              return rows.map((r, i) => ({ ...r, itemStyle: { color: paint(g[i]).color } }));
+              return rows.map((r, i) => ({ ...r, itemStyle: { color: paint(g[i], p.slots).color } }));
             })(),
           },
         ],
