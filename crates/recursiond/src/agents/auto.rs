@@ -1721,7 +1721,9 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
             }).unwrap_or_default(),
         };
         let mut cands: Vec<&Member> = match &l.items[i].assign {
-            // Named: that one, a run's or not (a debate's debaters).
+            // Named: that one, a run's or not (a debate's debaters). In a plain plan, one who
+            // left the chat leaves the task to anyone.
+            Assign::Member(id) if l.from.is_none() && !members.iter().any(|m| &m.id == id) => agents.clone(),
             Assign::Member(id) => members.iter().filter(|m| &m.id == id).collect(),
             Assign::Role(id) => agents.iter().filter(|m| m.roles.contains(id)).copied().collect(),
             // A run's: a plain agent on the model it asks for (anyone: the usual one).
@@ -2221,6 +2223,15 @@ mod tests {
         let members = [member("rev"), member("lead")];
         let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["lead"], "the change goes to lead only, though rev is free and first");
+    }
+
+    #[test]
+    fn a_plain_plans_task_for_an_agent_who_left_goes_to_whoever_is_free() {
+        let mut t = task("a", 0, TaskState::Todo);
+        t.assign = Assign::Member("gone".into());
+        let mut l = plan(vec![t]);
+        let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["m1"]);
     }
 
     #[tokio::test]
