@@ -22,8 +22,11 @@ use crate::workspace::{now_ms, Ask, Assign, Body, Frozen, MemberStatus, TaskStat
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-/// Minutes a worker may show no sign of life before Recursion restarts it (then asks the human).
-pub const STALL_MIN: u32 = 5;
+/// Minutes a worker may show no sign of life before Recursion restarts it (then asks the human);
+/// RECURSION_stall_min() changes it (a drill).
+pub fn stall_min() -> u32 {
+    std::env::var("RECURSION_stall_min()").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(5)
+}
 /// Times the agent may send a task back before the human decides.
 pub const REVIEW_BACKS: u32 = 3;
 
@@ -879,13 +882,13 @@ impl Hub {
             if restarted_before {
                 t.state = TaskState::Waiting;
                 t.wait = tr!("project.wait.stall");
-                t.say("auto", "stall", tr!("project.stallAsk", n = STALL_MIN));
-                t.ask = Some(Ask { q: tr!("project.stallQ"), why: tr!("project.stallWhy", n = STALL_MIN), options: vec![tr!("project.restart"), tr!("project.reassign")], main: 0, kind: "stall".into(), answer: None, at: now_ms(), answered: None, by: "auto".into() });
+                t.say("auto", "stall", tr!("project.stallAsk", n = stall_min()));
+                t.ask = Some(Ask { q: tr!("project.stallQ"), why: tr!("project.stallWhy", n = stall_min()), options: vec![tr!("project.restart"), tr!("project.reassign")], main: 0, kind: "stall".into(), answer: None, at: now_ms(), answered: None, by: "auto".into() });
                 event(t, "auto", "ask", None);
             } else {
                 t.state = TaskState::Todo;
                 t.worker = None;
-                t.say("auto", "restart", tr!("project.restarted", n = STALL_MIN));
+                t.say("auto", "restart", tr!("project.restarted", n = stall_min()));
                 event(t, "auto", "release", None);
             }
             Some(())
@@ -954,7 +957,7 @@ mod tests {
         assert!(r.contains("queued"), "{r}");
         let l = hub.with_ws(&p, |ws| ws.todo_lists[0].clone());
         assert!(l.auto.is_some());
-        assert_eq!((l.items[0].ver, l.items[0].timeout_m, l.items[0].accept.as_str()), (1, Some(STALL_MIN), "tests pass"));
+        assert_eq!((l.items[0].ver, l.items[0].timeout_m, l.items[0].accept.as_str()), (1, Some(stall_min()), "tests pass"));
         assert!(matches!(&l.items[0].assign, Assign::Agent(_)));
         assert_eq!(l.items[1].assign, Assign::Member("lead".into()));
         assert!(!hub.tool_allowed(&p, "lead", "task_claim"));

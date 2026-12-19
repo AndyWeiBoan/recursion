@@ -911,7 +911,7 @@ impl Hub {
                         forbid: v["forbid"].as_str().unwrap_or("").to_string(),
                         touches: v["touches"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default(),
                         ver: if proj { 1 } else { 0 },
-                        timeout_m: proj.then_some(super::project::STALL_MIN),
+                        timeout_m: proj.then_some(super::project::stall_min()),
                         ..Default::default()
                     })
                 };
