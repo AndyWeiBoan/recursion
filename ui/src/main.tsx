@@ -9,6 +9,8 @@ import "./look-claude.css";
 // Before the first paint: the fonts chosen on this computer.
 import "./appearance";
 
+// Linux: a mark for look-claude.css, which turns off the hover fades there (being tried against a shake, see there).
+if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) document.documentElement.dataset.os = "linux";
 connect();
 installClipboardKeys();
 startBeat();

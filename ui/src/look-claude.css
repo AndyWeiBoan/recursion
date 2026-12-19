@@ -17,6 +17,9 @@
 /* Your message: "#12 · → All · 21:52" under it on a hover only. */
 :root[data-look="claude"] .row.you .meta { opacity: 0; transition: opacity .15s; }
 :root[data-look="claude"] .row.you:hover .meta, :root[data-look="claude"] .row.you .meta:has(.queued) { opacity: 1; }
+/* On Linux what a hover shows comes and goes at once. Being tried: on WebKitGTK 2.54 the message under
+   the pointer was drawn 11px to the left for one frame now and then; the fades are the suspect, not proven. */
+:root[data-os="linux"] :is(.row .name > *, .row .meta, .message-number.part-number, .thread-btn, .code-copy, .turn-actions .ta-bar) { transition: none !important; }
 
 /* A quoted message: a thin quiet bar, no tinted block. */
 :root[data-look="claude"] .reply-quote { background: none; border-left-width: 2px; border-left-color: var(--line-bright); border-radius: 0; padding: 1px 10px; }
