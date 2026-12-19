@@ -2372,6 +2372,10 @@ const Transcript = memo(function Transcript({
     <div
       className="ws-log"
       ref={box}
+      // What a hover shows (a reply's model, time, number) follows the pointer moving, not the log
+      // scrolling under a still pointer: new messages coming made those fade in and out (a flicker).
+      onMouseMove={(e) => hovered(e.target as HTMLElement)}
+      onMouseLeave={() => hovered(null)}
       onMouseUp={(e) => {
         const at = { x: e.clientX, y: e.clientY };
         setTimeout(() => readSelection(at));
@@ -3063,6 +3067,16 @@ function showEdit(el: HTMLElement, m: ToolMsg) {
 /** A tool's name as shown. Chats saved before 0.1.77 have an emoji in front of Recursion's own
  *  tools (💬 Read the chat); the app's icons are Lucide's now, so it goes. */
 export const toolName = (name: string) => name.replace(/^(?:📐|💬|📚|🌐|⌨|📄|📊|☑)\uFE0F?\s+/u, "");
+
+/** The row and the part the pointer is over, marked `.hov` (shown as a hover would be): set as
+ *  the pointer moves, left as they are while the log scrolls under it. */
+const hov: { row: Element | null; part: Element | null } = { row: null, part: null };
+function hovered(el: HTMLElement | null) {
+  const row = el?.closest(".row.agent") ?? null;
+  const part = el?.closest(".bubble-part") ?? null;
+  if (row !== hov.row) (hov.row?.classList.remove("hov"), row?.classList.add("hov"), (hov.row = row));
+  if (part !== hov.part) (hov.part?.classList.remove("hov"), part?.classList.add("hov"), (hov.part = part));
+}
 
 /** The line for the tool call under way, while the calls are folded: no command, path or content
  *  flashing by (each call replaces the last in a moment). What a command is for, when the agent

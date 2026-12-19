@@ -3750,7 +3750,10 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 @media (prefers-reduced-motion: reduce) { .turn.fresh > .row { animation: none; } }
 
 /* Each agent's latest turn: a small dot in its colour by its name. */
-.turn.latest .name > b::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 7px; border-radius: 50%; vertical-align: 2px; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 16%, transparent); }
+/* Its room kept on every turn (unseen when not the latest): a new reply moving the dot shifted the
+   model, account and time beside the name by its width. */
+.turn .name > b::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 7px; border-radius: 50%; vertical-align: 2px; background: transparent; }
+.turn.latest .name > b::after { background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 16%, transparent); }
 
 /* A part of a message translated for the human: under it, quiet, not a message of its own. */
 .m-trans-list { display: grid; gap: 6px; margin-top: 8px; }

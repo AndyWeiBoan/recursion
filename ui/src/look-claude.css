@@ -10,7 +10,7 @@
 :root[data-look="claude"] .row.agent .avatar { transform: scale(.82); transform-origin: top center; }
 :root[data-look="claude"] .row.agent .name { gap: 6px; font-size: 12px; }
 :root[data-look="claude"] .row.agent .name > :not(b) { opacity: 0; transition: opacity .15s; }
-:root[data-look="claude"] .row.agent:hover .name > :not(b) { opacity: 1; }
+:root[data-look="claude"] .row.agent.hov .name > :not(b) { opacity: 1; }
 /* The parts of one turn read as one reply: no dashed line between them. */
 :root[data-look="claude"] .bubble-part + .bubble-part { border-top: 0; padding-top: 0; margin-top: 12px; }
 
@@ -33,7 +33,7 @@
 :root[data-look="claude"] .bubble-part { position: relative; }
 :root[data-look="claude"] .message-number.part-number { position: absolute; top: -16px; right: 0; margin: 0; font-size: 11px; color: var(--dim); }
 :root[data-look="claude"] .agent-col:hover .message-number.part-number { opacity: 0; }
-:root[data-look="claude"] .bubble-part:hover .message-number.part-number { opacity: 1; }
+:root[data-look="claude"] .bubble-part.hov .message-number.part-number { opacity: 1; }
 
 /* ---------- The sidebar as Claude's: where to go, then the chats, then you ----------
    Home's tree gives way to a short list at the top; each project is a small grey heading
