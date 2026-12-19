@@ -2323,9 +2323,24 @@ impl Hub {
         let stdin = stdin.ok_or("agent is not running")?;
         let mut line = v.to_string();
         line.push('\n');
+        // One log line per write, what kind and how long (never the text): a turn that hangs after
+        // a write can then be traced to what it was sent.
+        let kind = match (v["type"].as_str(), v["request"]["subtype"].as_str()) {
+            (Some("control_request"), Some(sub)) => format!("control_request:{sub}"),
+            (Some(t), _) => t.to_string(),
+            (None, _) if v.get("jsonrpc").is_some() => "rpc_result".into(),
+            _ => "other".into(),
+        };
         let mut w = stdin.lock().await;
-        w.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
-        w.flush().await.map_err(|e| e.to_string())
+        let done = match w.write_all(line.as_bytes()).await {
+            Ok(()) => w.flush().await,
+            Err(e) => Err(e),
+        };
+        match &done {
+            Ok(()) => tracing::info!(panel, member, kind, bytes = line.len(), "wrote to the agent"),
+            Err(e) => tracing::warn!(panel, member, kind, bytes = line.len(), error = %e, "could not write to the agent"),
+        }
+        done.map_err(|e| e.to_string())
     }
 
     fn entry_guide(&self, panel: &str, member: &str, latest: Option<u64>) -> String {
