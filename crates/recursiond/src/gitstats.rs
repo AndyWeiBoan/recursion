@@ -76,6 +76,7 @@ struct Commit {
     files: Vec<(String, u64, u64)>,
 }
 
+/// `--max-age`, not `--since=@N`: git reads `@0` as no date and falls back to "now", so a `since` of 0 listed only commits made this very second.
 /// The commits since `since` (ms) on the trunk and on branches not in it yet, each once.
 fn commits(main: &Path, trunk: &str, since: u64) -> Vec<Commit> {
     let mut revs = vec![trunk.to_string()];
@@ -85,7 +86,7 @@ fn commits(main: &Path, trunk: &str, since: u64) -> Vec<Commit> {
             revs.push(b.to_string());
         }
     }
-    let mut args = vec!["log".to_string(), "--no-merges".into(), format!("--since=@{}", since / 1000), "--numstat".into(), "--format=%x1e%H%x1f%ct%x1f%an%x1f%s%x1f%b%x1f".into()];
+    let mut args = vec!["log".to_string(), "--no-merges".into(), format!("--max-age={}", since / 1000), "--numstat".into(), "--format=%x1e%H%x1f%ct%x1f%an%x1f%s%x1f%b%x1f".into()];
     args.extend(revs);
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = git(main, &a).unwrap_or_default();
