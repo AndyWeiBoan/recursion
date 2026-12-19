@@ -216,7 +216,9 @@ fn media_ok() -> bool {
         let has = |lib: &str| dirs.iter().any(|d| std::path::Path::new(d).join(lib).exists());
         // An AppImage plays with the GStreamer it carries (bundleMediaFramework): its plugin path
         // is its own, so the same check holds; an older one without plugins still says no.
-        has("libgstautodetect.so") && has("libgstplayback.so")
+        // And something to play sound out of: WebKit's assert is about an audio sink, and
+        // autoaudiosink alone finds none without one of these (an AppImage packed short of it).
+        has("libgstautodetect.so") && has("libgstplayback.so") && ["libgstpulseaudio.so", "libgstpipewire.so", "libgstalsa.so"].iter().any(|l| has(l))
     }
     #[cfg(not(target_os = "linux"))]
     true

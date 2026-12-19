@@ -59,8 +59,8 @@ async function waveOf(panel: string, path: string): Promise<number[] | null> {
       // Decoded at 8 kHz: plenty for a wave, a sixth of the memory of 48 kHz.
       const ctx = new OfflineAudioContext(1, 1, 8000);
       const buf = await ctx.decodeAudioData(bytes).catch(() => null);
-      if (!buf) return null;
-      if (buf.duration > WAVE_MAX_SECONDS) return null;
+      if (!buf) return [];
+      if (buf.duration > WAVE_MAX_SECONDS) return [];
       // Each stretch: its loudness (RMS), each channel's energy added up, not the samples (a sound
       // on one side, or the two out of phase, isn't a flat line; no mixed copy is made either).
       const len = buf.length;
@@ -74,7 +74,8 @@ async function waveOf(panel: string, path: string): Promise<number[] | null> {
       });
     }
     waves.set(key, w);
-    // A read that failed (the daemon away a moment) isn't kept: asked again next time.
+    // A read that failed (the daemon away a moment) isn't kept: asked again next time. A sound
+    // that is too long or can't be decoded is kept as no wave ([]): not fetched again each scroll.
     void w.then((r) => r === null && waves.delete(key));
   }
   return w;
@@ -165,7 +166,7 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
     line.onpointerup = line.onpointercancel = line.onlostpointercapture = () => (line.onpointermove = null);
   };
   // Until its wave is worked out, a level line of the smallest dots: the row's height is already set.
-  const levels = useMemo(() => (wave ? linesOf(wave, n) : Array<number>(n).fill(0)), [wave, n]);
+  const levels = useMemo(() => (wave?.length ? linesOf(wave, n) : Array<number>(n).fill(0)), [wave, n]);
   const lit = seekable(dur) ? (at / dur) * n : 0;
   const elsewhere = () => void fileLink(panel, a.path).then((url) => {
     if (url) void openExternal(url);

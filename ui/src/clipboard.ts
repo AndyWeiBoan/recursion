@@ -177,6 +177,8 @@ export async function savePieces(name: string, pieces: AsyncIterable<ArrayBuffer
       await invoke("save_bytes", new Uint8Array(p), { headers: { path: encodeURIComponent(path), ...(first ? {} : { append: "1" }) } });
       first = false;
     }
+    // Nothing came (not joined to the daemon yet, the file gone): said, not taken for saved.
+    if (first) throw new Error("nothing to save");
   } catch (e) {
     // Half a file isn't left behind as if it were the whole: taken away, and said.
     console.warn("save failed", e);
