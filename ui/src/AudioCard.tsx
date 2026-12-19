@@ -141,7 +141,10 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
         <button type="button" className="ac-play" onClick={cantPlay ? elsewhere : toggle} aria-label={t(cantPlay ? "vc.open" : playing ? "vc.pause" : "vc.play")} title={cantPlay ? t(ok === false ? "vc.noPlayer" : "vc.cantPlay") : undefined}>
           {playing ? <svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg> : <svg viewBox="0 0 24 24" className="pl"><path d="M7 4.5v15l12-7.5z" /></svg>}
         </button>
-        <span className="ac-time">{clock(at)}</span>
+        <span className="ac-name" title={a.path}>
+          {name}
+          {speed !== 1 && <span className="ac-speed">{` ${speed}×`}</span>}
+        </span>
         <div
           className="ac-wave"
           onPointerDown={cantPlay ? undefined : scrub}
@@ -157,7 +160,7 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
             <i key={i} className={i < lit ? "on" : hover >= 0 && i < hover ? "ahead" : undefined} style={{ height: `${Math.max(2, Math.round(l * TALL))}px` }} />
           ))}
         </div>
-        <span className="ac-time">{clock(dur)}</span>
+        <span className="ac-time">{`${clock(at)} / ${clock(dur)}`}</span>
         {src && (
           <audio
             ref={audio}
@@ -172,10 +175,6 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
             onError={() => setFailed(true)}
           />
         )}
-      </div>
-      <div className="ac-cap" title={a.path}>
-        {name}
-        {speed !== 1 && ` · ${speed}×`}
       </div>
       {menu && (
         <FloatMenu anchor={menu} onClose={() => setMenu(null)}>

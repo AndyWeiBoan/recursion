@@ -1290,7 +1290,7 @@ button.welcome-to { color: inherit; font: inherit; }
 .pv-video { display: block; max-width: 100%; max-height: 100%; margin: auto; background: #000; }
 
 /* A sound an agent shared (AudioCard.tsx): the recording wave's dots, played back; no card. */
-.acs { display: flex; flex-direction: column; gap: 6px; width: min(460px, 100%); }
+.acs { display: flex; flex-direction: column; gap: 4px; width: min(520px, 100%); }
 .ac-row { display: flex; align-items: center; gap: 12px; height: 40px; }
 .ac-play { flex: none; width: 30px; height: 30px; border: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: var(--fg); background: color-mix(in srgb, var(--fg) 12%, transparent); transition: background 0.15s; }
 .ac-play:hover { background: color-mix(in srgb, var(--fg) 20%, transparent); }
@@ -1298,11 +1298,13 @@ button.welcome-to { color: inherit; font: inherit; }
 .ac-play:focus-visible { box-shadow: 0 0 0 2px var(--fg); }
 .ac-play svg { width: 12px; height: 12px; fill: currentColor; }
 .ac-play svg.pl { margin-left: 2px; }
-.ac-time { flex: none; min-width: 30px; font: 12.5px var(--sans); font-variant-numeric: tabular-nums; color: var(--dim); }
+.ac-time { flex: none; font: 12.5px var(--sans); font-variant-numeric: tabular-nums; color: var(--dim); }
+/* Its name beside the button, cut short when long: one line, the wave takes the rest. */
+.ac-name { flex: 0 1 auto; max-width: 40%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 13px var(--sans); color: var(--fg); }
+.ac-speed { color: var(--dim); font-size: 12px; }
 .ac-wave { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 2px; overflow: hidden; cursor: pointer; touch-action: none; }
 .ac-wave > i { flex: none; width: 2px; border-radius: 1px; background: color-mix(in srgb, var(--fg) 24%, transparent); transition: background 0.15s, height 0.3s ease; }
 .ac-wave > i.ahead { background: color-mix(in srgb, var(--fg) 45%, transparent); }
 .ac-wave > i.on { background: color-mix(in srgb, var(--fg) 85%, transparent); }
-.ac-cap { margin: -2px 0 0 42px; font: 12.5px var(--sans); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vc-big:focus, .vc-more:focus, .vc-row button:focus { outline: none; }
 .vc-big:focus-visible, .vc-more:focus-visible, .vc-row button:focus-visible { box-shadow: 0 0 0 2px #fff; }
