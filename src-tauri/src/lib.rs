@@ -199,6 +199,45 @@ fn drop_stale_mounts() {
     }
 }
 
+/// Where `steady_gst_plugins` points GStreamer: a link of ours that always has the same path.
+#[cfg(target_os = "linux")]
+fn gst_link() -> Option<PathBuf> {
+    dirs::cache_dir().map(|d| d.join("recursion").join("gst-plugins"))
+}
+
+/// GStreamer keeps what it found in its plugins in a registry, by each plugin's path. An AppImage
+/// is mounted somewhere new on every start (/tmp/.mount_XXXX), so every start it loaded all of its
+/// hundred plugins again, each in a process of its own: the first video or sound waited some 30 s
+/// (and the computer's own registry was rewritten each time). Its plugins are reached through a
+/// link that keeps its path, with a registry of our own: after the first start, nothing to load.
+#[cfg(target_os = "linux")]
+fn steady_gst_plugins() {
+    let Ok(appdir) = std::env::var("APPDIR") else { return };
+    let plugins = format!("{appdir}/usr/lib/gstreamer-1.0");
+    let Some(link) = gst_link() else { return };
+    let Some(cache) = link.parent() else { return };
+    if !std::path::Path::new(&plugins).is_dir() || std::fs::create_dir_all(cache).is_err() {
+        return;
+    }
+    // Made aside and moved over: an old link is replaced in one step.
+    let tmp = cache.join(format!("gst-plugins.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    if std::os::unix::fs::symlink(&plugins, &tmp).and_then(|_| std::fs::rename(&tmp, &link)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    let link = link.to_string_lossy().to_string();
+    // SAFETY: first thing in run, before Tauri or GTK start any thread.
+    unsafe {
+        for key in ["GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_PATH_1_0"] {
+            if let Ok(v) = std::env::var(key) {
+                std::env::set_var(key, v.split(':').map(|d| if d.trim_end_matches('/') == plugins { link.as_str() } else { d }).collect::<Vec<_>>().join(":"));
+            }
+        }
+        std::env::set_var("GST_REGISTRY_1_0", cache.join("gst-registry.bin"));
+    }
+}
+
 /// Whether this webview can play a video without its web process aborting: WebKitGTK asserts it
 /// finds an audio sink (GStreamer's autoaudiosink) the moment a `<video>` loads. An AppImage
 /// built without its GStreamer plugins points GStreamer at a folder of its own that doesn't exist:
@@ -228,16 +267,21 @@ fn media_ok() -> bool {
 /// and in a folder inside it. The daemon's terminals and agents must get the person's own
 /// environment (and not keep the AppImage mounted): drop what points inside, start from home.
 fn undo_appimage_env(cmd: &mut std::process::Command, appdir: &str) {
-    for key in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GTK_THEME", "QT_QUICK_FLICKABLE_WHEEL_DECELERATION", "PYTHONDONTWRITEBYTECODE"] {
+    for key in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GTK_THEME", "QT_QUICK_FLICKABLE_WHEEL_DECELERATION", "PYTHONDONTWRITEBYTECODE", "GST_REGISTRY_1_0"] {
         cmd.env_remove(key);
     }
+    // The link to its GStreamer plugins (steady_gst_plugins) is the AppImage's as much as its folder.
+    #[cfg(target_os = "linux")]
+    let link = gst_link().map(|l| l.to_string_lossy().to_string()).unwrap_or_else(|| appdir.to_string());
+    #[cfg(not(target_os = "linux"))]
+    let link = appdir.to_string();
     for (key, value) in std::env::vars_os() {
         let value = value.to_string_lossy();
-        if !value.contains(appdir) && !value.contains("/.mount_") {
+        if !value.contains(appdir) && !value.contains("/.mount_") && !value.contains(&link) {
             continue;
         }
         // Ours, and any other AppImage's mount (an older Recursion's, inherited).
-        let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !p.contains(appdir) && !p.contains("/.mount_")).collect();
+        let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !p.contains(appdir) && !p.contains("/.mount_") && !p.contains(&link)).collect();
         if kept.is_empty() {
             cmd.env_remove(&key);
         } else {
@@ -505,6 +549,8 @@ fn zoom_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> 
 pub fn run() {
     #[cfg(target_os = "linux")]
     drop_stale_mounts();
+    #[cfg(target_os = "linux")]
+    steady_gst_plugins();
     hold_key_repeats();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
