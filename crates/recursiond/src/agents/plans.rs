@@ -13,7 +13,7 @@
 //! they changed. Saved with the chat.
 
 use super::Hub;
-use crate::workspace::{now_ms, Ignored, PlanKind, TaskEvent, Task, Plan, TaskState};
+use crate::workspace::{now_ms, Assign, Ignored, PlanKind, Rel, TaskEvent, Task, Plan, TaskState};
 use serde_json::{json, Value};
 
 /// The plan's steps: runs of tasks (by index) next to each other with the same non-zero group.
@@ -753,6 +753,12 @@ impl Hub {
                     (TaskState::Waiting, _) => "[?]",
                 };
                 out.push_str(&format!("\n  {} {mark} {}", lb[i], t.text));
+                if let Assign::Member(m) = &t.assign {
+                    out.push_str(&format!(" → {}", self.who(panel, m)));
+                }
+                if t.rel == Rel::Other {
+                    out.push_str(" — not by whoever did the step before");
+                }
                 if t.detach {
                     out.push_str(" — don't wait for it");
                 }
@@ -811,23 +817,36 @@ impl Hub {
                 if list.is_empty() {
                     return Err("Say which plan (its name, or a new name to start one).".into());
                 }
-                let task = |v: &Value| NewTask {
-                    text: v["title"].as_str().unwrap_or("").to_string(),
-                    goal: v["goal"].as_str().unwrap_or("").to_string(),
-                    note: v["how"].as_str().unwrap_or("").to_string(),
-                    refs: v["references"].as_str().unwrap_or("").to_string(),
-                    detach: v["dont_wait"].as_bool().unwrap_or(false),
-                    ..Default::default()
+                // Who a task goes to, by alias: an agent of this chat, or an error naming them.
+                let agents: Vec<(String, String)> = self.with_ws(panel, |ws| ws.members.iter().map(|m| (m.alias.clone(), m.id.clone())).collect());
+                let task = |v: &Value| -> Result<NewTask, String> {
+                    let assign = match v["assign"].as_str().map(|a| a.trim().trim_start_matches('@')).filter(|a| !a.is_empty()) {
+                        None => Assign::Anyone,
+                        Some(a) => match agents.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(a)) {
+                            Some((_, id)) => Assign::Member(id.clone()),
+                            None => return Err(format!("No agent `@{a}` in this chat. Its agents: {}.", agents.iter().map(|(alias, _)| format!("@{alias}")).collect::<Vec<_>>().join(", "))),
+                        },
+                    };
+                    Ok(NewTask {
+                        text: v["title"].as_str().unwrap_or("").to_string(),
+                        goal: v["goal"].as_str().unwrap_or("").to_string(),
+                        note: v["how"].as_str().unwrap_or("").to_string(),
+                        refs: v["references"].as_str().unwrap_or("").to_string(),
+                        detach: v["dont_wait"].as_bool().unwrap_or(false),
+                        assign,
+                        rel: if v["not_by_previous"].as_bool().unwrap_or(false) { Rel::Other } else { Rel::Any },
+                        ..Default::default()
+                    })
                 };
                 let steps: Vec<Vec<NewTask>> = args["steps"]
                     .as_array()
                     .ok_or("Give `steps`: each a task, or a list of tasks to run alongside.")?
                     .iter()
                     .map(|s| match s.as_array() {
-                        Some(a) => a.iter().map(task).collect(),
-                        None => vec![task(s)],
+                        Some(a) => a.iter().map(task).collect::<Result<Vec<_>, _>>(),
+                        None => task(s).map(|t| vec![t]),
                     })
-                    .collect();
+                    .collect::<Result<_, _>>()?;
                 // Two agents laying out the same plan at once: the second finds the first's tasks there.
                 let dup = self.with_ws(panel, |ws| {
                     let l = find_list(&mut ws.todo_lists, &list)?;
@@ -852,6 +871,7 @@ impl Hub {
             }
             "task_claim" => {
                 let msg = self.msg_now(panel, member);
+                let aliases: Vec<(String, String)> = self.with_ws(panel, |ws| ws.members.iter().map(|m| (m.id.clone(), m.alias.clone())).collect());
                 let own = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).and_then(|m| m.temp_run.clone()));
                 let r = self.with_list(panel, &list, |l| {
                     let i = find_task(l, &item).ok_or_else(|| format!("No task `{item}` in that plan."))?;
@@ -886,6 +906,7 @@ impl Hub {
                         });
                     }
                     run_claim_ok(l, i, member, own.as_deref())?;
+                    plain_claim_ok(l, i, at, &st, member, |id| aliases.iter().find(|(m, _)| m == id).map(|(_, a)| format!("@{a}")).unwrap_or_else(|| id.to_string()))?;
                     let t = &mut l.items[i];
                     t.state = TaskState::Doing;
                     t.worker = Some(member.to_string());
@@ -1065,7 +1086,9 @@ pub fn tools() -> Value {
             "goal": { "type": "string", "description": "Optional, Markdown: what it is for, what done looks like" },
             "how": { "type": "string", "description": "Optional, Markdown: how to do it, steps, things to mind" },
             "references": { "type": "string", "description": "Optional, Markdown: files, links, documents to look at" },
-            "dont_wait": { "type": "boolean", "description": "Fire-and-forget: the next step starts without waiting for it (it still runs, and its failure still stops the plan)" }
+            "dont_wait": { "type": "boolean", "description": "Fire-and-forget: the next step starts without waiting for it (it still runs, and its failure still stops the plan)" },
+            "assign": { "type": "string", "description": "Optional: the agent of this chat it is for, by alias (\"claude\" or \"@claude\"). Only that one may take it, and a plan running by itself hands it to that one only" },
+            "not_by_previous": { "type": "boolean", "description": "Optional: not to be done by whoever did the step before (a review of that work)" }
         },
         "required": ["title"]
     });
@@ -1145,6 +1168,28 @@ pub(super) fn run_claim_ok(l: &Plan, i: usize, member: &str, own: Option<&str>) 
     on.dedup();
     if !named && on.len() >= max {
         return Err(format!("{max} agents are already on this run's tasks, its limit: wait until one is done."));
+    }
+    Ok(())
+}
+
+/// A plain plan's task named for one agent goes to that one only, and a review (not by whoever
+/// did the step before) not to them. A workflow run's are `run_claim_ok`'s.
+pub(super) fn plain_claim_ok(l: &Plan, i: usize, at: usize, st: &[Vec<usize>], member: &str, name: impl Fn(&str) -> String) -> Result<(), String> {
+    if l.from.is_some() {
+        return Ok(());
+    }
+    let t = &l.items[i];
+    if let Assign::Member(m) = &t.assign {
+        if m != member {
+            return Err(format!("This task is for {}, not you: leave it to them.", name(m)));
+        }
+    }
+    if t.rel == Rel::Other {
+        let tied = t.rel_to.filter(|&n| n < at).or(at.checked_sub(1));
+        let did = tied.is_some_and(|p| st[p].iter().any(|&j| l.items[j].done_by.as_deref().or(l.items[j].worker.as_deref()) == Some(member)));
+        if did {
+            return Err("This task is not to be done by whoever did the step before it (it reviews that work), and that was you: leave it to another agent.".into());
+        }
     }
     Ok(())
 }
@@ -1354,5 +1399,78 @@ mod tests {
         // A don't-wait task failing stops it too.
         items[2].state = Failed;
         assert_eq!(stopper(&items), Some(2));
+    }
+
+    fn chat(hub: &Hub) -> String {
+        let panel = crate::model::new_id();
+        hub.with_ws(&panel, |ws| {
+            for a in ["lead", "rev", "other"] {
+                ws.members.push(serde_json::from_value(json!({ "id": format!("id-{a}"), "kind": "claude", "alias": a })).unwrap());
+            }
+        });
+        panel
+    }
+    fn add(hub: &Hub, panel: &str, steps: Value) -> Result<String, String> {
+        hub.todo_tool(panel, "id-lead", "task_add", &json!({ "plan": "p", "kind": "todo", "steps": steps }))
+    }
+    fn claim(hub: &Hub, panel: &str, who: &str, task: &str) -> Result<String, String> {
+        hub.todo_tool(panel, who, "task_claim", &json!({ "plan": "p", "task": task }))
+    }
+
+    #[test]
+    fn task_add_names_who_a_task_is_for_by_alias() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        add(&hub, &panel, json!([{ "title": "change", "assign": "@Lead" }, { "title": "review", "not_by_previous": true }, { "title": "free" }])).unwrap();
+        let items = hub.with_ws(&panel, |ws| ws.todo_lists[0].items.clone());
+        assert_eq!((items[0].assign.clone(), items[0].rel), (Assign::Member("id-lead".into()), Rel::Any));
+        assert_eq!((items[1].assign.clone(), items[1].rel), (Assign::Anyone, Rel::Other));
+        assert_eq!((items[2].assign.clone(), items[2].rel), (Assign::Anyone, Rel::Any), "neither given: as before");
+        let text = hub.todo_tool(&panel, "id-lead", "task_read", &json!({ "plan": "p" })).unwrap();
+        assert!(text.contains("change → @lead"), "{text}");
+        assert!(text.contains("review — not by whoever did the step before"), "{text}");
+    }
+
+    #[test]
+    fn task_add_for_an_agent_not_in_the_chat_says_who_is() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        let err = add(&hub, &panel, json!([{ "title": "change", "assign": "codex" }])).unwrap_err();
+        assert!(err.contains("@codex") && err.contains("@lead, @rev, @other"), "{err}");
+        assert!(hub.with_ws(&panel, |ws| ws.todo_lists.is_empty()), "nothing added");
+    }
+
+    #[test]
+    fn a_task_for_one_agent_is_taken_by_that_one_only() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        add(&hub, &panel, json!([{ "title": "change", "assign": "lead" }])).unwrap();
+        let err = claim(&hub, &panel, "id-rev", "1").unwrap_err();
+        assert!(err.contains("for @lead"), "{err}");
+        assert_eq!(hub.with_ws(&panel, |ws| ws.todo_lists[0].items[0].state), TaskState::Todo, "refused: unchanged");
+        claim(&hub, &panel, "id-lead", "1").unwrap();
+    }
+
+    #[test]
+    fn a_review_is_not_taken_by_whoever_did_the_step_before() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        add(&hub, &panel, json!([{ "title": "change" }, { "title": "review", "not_by_previous": true }])).unwrap();
+        claim(&hub, &panel, "id-lead", "1").unwrap();
+        hub.todo_tool(&panel, "id-lead", "task_done", &json!({ "plan": "p", "task": "1", "result": "changed" })).unwrap();
+        let err = claim(&hub, &panel, "id-lead", "2").unwrap_err();
+        assert!(err.contains("whoever did the step before"), "{err}");
+        assert_eq!(hub.with_ws(&panel, |ws| ws.todo_lists[0].items[1].state), TaskState::Todo);
+        claim(&hub, &panel, "id-rev", "2").unwrap();
+    }
+
+    #[test]
+    fn a_task_for_no_one_in_particular_is_anyones_as_before() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        add(&hub, &panel, json!([{ "title": "change" }, { "title": "review" }])).unwrap();
+        claim(&hub, &panel, "id-other", "1").unwrap();
+        hub.todo_tool(&panel, "id-other", "task_done", &json!({ "plan": "p", "task": "1", "result": "changed" })).unwrap();
+        claim(&hub, &panel, "id-other", "2").unwrap();
     }
 }
