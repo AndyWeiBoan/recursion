@@ -135,10 +135,17 @@ impl Hub {
                 Some((_, alias)) => tr!("auto.why.byAgent", alias = alias),
                 None => tr!("auto.why.byYou"),
             };
+            // An agent doesn't undo the human's pause, nor Recursion's (it stopped getting
+            // anywhere): set going again, that brake would be none.
+            if let (Some(_), true, Some(a)) = (agent, on, &l.auto) {
+                if a.paused && a.paused_by.is_empty() {
+                    return Err(format!("This plan was paused by the human or by Recursion ({}): only the human sets it going again. Say so in the chat and leave it.", if a.why.is_empty() { "no reason given" } else { &a.why }));
+                }
+            }
             match (&mut l.auto, on) {
-                (Some(a), true) => (a.paused, a.why, a.idle_wakes) = (false, String::new(), 0),
+                (Some(a), true) => (a.paused, a.why, a.idle_wakes, a.paused_by) = (false, String::new(), 0, String::new()),
                 (None, true) => l.auto = Some(Auto { started: now_ms(), done_seen: done_count(l), ..Default::default() }),
-                (Some(a), false) => (a.paused, a.why) = (true, why),
+                (Some(a), false) => (a.paused, a.why, a.paused_by) = (true, why, agent.map(|(id, _)| id.to_string()).unwrap_or_default()),
                 (None, false) => {}
             }
             Ok((l.id.clone(), l.name.clone()))
@@ -1259,6 +1266,7 @@ impl Hub {
                     let l = ws.todo_lists.iter_mut().find(|l| l.id == plan)?;
                     let auto = l.auto.as_mut()?;
                     auto.paused = true;
+                    auto.paused_by.clear();
                     auto.why = tr!("auto.addFailed", task = a.task, why = e.clone());
                     Some(l.name.clone())
                 });
@@ -1688,6 +1696,7 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
     let working = l.items.iter().any(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting));
     if pool.is_none() && !ready.is_empty() && auto.idle_wakes >= IDLE_WAKES && !working {
         auto.paused = true;
+        auto.paused_by.clear();
         say(&mut auto, &mut lines, None, tr!("auto.stalled", plan = l.name, n = IDLE_WAKES));
         l.auto = Some(auto);
         return (wakes, lines, scripts);
@@ -2296,6 +2305,61 @@ mod tests {
         hub.todo_tool(&panel, "lead", "task_claim", &serde_json::json!({ "plan": "empty", "task": "1" })).unwrap();
         hub.todo_tool(&panel, "lead", "task_done", &serde_json::json!({ "plan": "empty", "task": "1", "result": "done" })).unwrap();
         assert_eq!(run_tool(&hub, &panel, "lead", "empty", true).unwrap_err(), tr!("auto.err.nothing"));
+    }
+
+    // The human's pause and Recursion's own (no progress) are brakes an agent doesn't let off;
+    // one agent's pause another agent may.
+    #[test]
+    fn an_agent_sets_going_only_what_an_agent_paused() {
+        let (hub, panel) = agents_chat();
+        hub.todo_tool(&panel, "lead", "task_add", &serde_json::json!({ "plan": "fix", "kind": "todo", "steps": [{ "title": "change" }] })).unwrap();
+        let auto = |hub: &Hub| hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.clone()).unwrap();
+        // (a) The human paused it.
+        hub.plan_auto(&panel, "fix", true).unwrap();
+        hub.plan_auto(&panel, "fix", false).unwrap();
+        let err = run_tool(&hub, &panel, "lead", "fix", true).unwrap_err();
+        assert!(err.contains("only the human"), "{err}");
+        assert!(auto(&hub).paused);
+        // (b) Recursion paused it, getting nowhere: still paused, its count kept.
+        hub.plan_auto(&panel, "fix", true).unwrap();
+        hub.with_ws(&panel, |ws| {
+            let a = ws.todo_lists[0].auto.as_mut().unwrap();
+            a.idle_wakes = IDLE_WAKES;
+        });
+        let mut l = hub.with_ws(&panel, |ws| ws.todo_lists[0].clone());
+        let members = hub.with_ws(&panel, |ws| ws.members.clone());
+        hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        assert!(l.auto.as_ref().unwrap().paused, "it paused itself");
+        hub.with_ws(&panel, |ws| ws.todo_lists[0] = l);
+        assert!(run_tool(&hub, &panel, "rev", "fix", true).is_err());
+        assert!(auto(&hub).paused);
+        assert!(auto(&hub).idle_wakes >= IDLE_WAKES, "its count isn't wiped");
+        // (d) The human sets going any pause, as before.
+        hub.plan_auto(&panel, "fix", true).unwrap();
+        assert!(!auto(&hub).paused);
+        // (c) One agent paused it: another sets it going.
+        run_tool(&hub, &panel, "lead", "fix", false).unwrap();
+        assert_eq!(auto(&hub).paused_by, "lead");
+        run_tool(&hub, &panel, "rev", "fix", true).unwrap();
+        assert!(!auto(&hub).paused);
+        assert!(auto(&hub).paused_by.is_empty());
+    }
+
+    // A plan kept paused before agents could pause one reads as the human's (or Recursion's).
+    #[test]
+    fn a_pause_kept_before_reads_as_the_humans() {
+        let a: Auto = serde_json::from_str(r#"{"paused":true,"why":"You paused it","started":1}"#).unwrap();
+        assert!(a.paused && a.paused_by.is_empty());
+    }
+
+    #[test]
+    fn set_going_while_the_human_holds_everything_an_agent_is_told_so() {
+        let (hub, panel) = agents_chat();
+        hub.todo_tool(&panel, "lead", "task_add", &serde_json::json!({ "plan": "fix", "kind": "todo", "steps": [{ "title": "change" }] })).unwrap();
+        hub.auto_off.store(true, std::sync::atomic::Ordering::Relaxed);
+        let said = run_tool(&hub, &panel, "lead", "fix", true).unwrap();
+        assert!(said.contains("paused all running by itself"), "{said}");
+        assert!(!hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.clone()).unwrap().paused, "set all the same");
     }
 
     // The whole way, as an agent lays it out: the change goes to its author first, never the

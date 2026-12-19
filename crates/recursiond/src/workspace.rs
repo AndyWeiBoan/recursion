@@ -1147,6 +1147,10 @@ pub struct Auto {
     /// How many tasks were through when it last looked: more now is progress.
     #[serde(default)]
     pub done_seen: usize,
+    /// The agent (its id) that paused it. Empty: the human or Recursion did (or a plan kept before
+    /// this was kept, read so), and then only the human sets it going again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub paused_by: String,
     /// Held by the human's switch for everything (Home's 自動化), not by anything of its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
