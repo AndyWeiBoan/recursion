@@ -254,6 +254,8 @@ struct Runtime {
     /// member → how many turns it has been handed: an interrupt's watchdog kills only the turn
     /// it interrupted, not the next one that may already be under way.
     turns_started: HashMap<String, u64>,
+    /// Members whose stuck turn was sent again once: stuck again, it is left to the human.
+    stall_retried: HashSet<String>,
 }
 
 impl Runtime {
@@ -377,6 +379,9 @@ pub struct Hub {
     /// Model lists per CLI, cached for a while (asking spawns the CLI).
     models: tokio::sync::Mutex<HashMap<&'static str, (std::time::Instant, Vec<ModelOption>)>>,
     generation: std::sync::atomic::AtomicU64,
+    /// (panel, member) → when its Claude last said anything (ms), any line: a turn handed over
+    /// that hears nothing back is stuck (`watch_stall`).
+    heard: Mutex<HashMap<(String, String), u64>>,
     /// Daemon port, for the MCP URL handed to agents.
     port: std::sync::atomic::AtomicU16,
     /// MCP key → (panel, member): each agent gets its own URL, so tool calls know who is calling.
@@ -436,6 +441,7 @@ impl Hub {
             env: tokio::sync::RwLock::new(None),
             models: Default::default(),
             generation: Default::default(),
+            heard: Default::default(),
             port: Default::default(),
             mcp: Default::default(),
             accounts: crate::accounts::Accounts::load(),
@@ -2701,9 +2707,11 @@ impl Hub {
             x.status = MemberStatus::Thinking;
             x.seen = upto.max(m.seen);
         });
+        let recap_before = self.with_ws(panel, |ws| ws.recaps_told.get(&m.id).copied());
         if let Some(last) = recap_told {
             self.with_ws(panel, |ws| ws.recaps_told.insert(m.id.clone(), last));
         }
+        let sent_at = crate::workspace::now_ms();
         let sent = if m.kind == AgentKind::Acp {
             let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.acp.clone());
             match rpc {
@@ -2747,8 +2755,75 @@ impl Hub {
             });
             let turn = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone()).and_then(|rpc| rpc.turn_id.lock().unwrap().clone());
             self.turn_started(panel, &m.id, m.kind, upto.max(m.seen), turn);
+            if m.kind == AgentKind::Claude {
+                self.watch_stall(panel, &m.id, m.seen, recap_before, sent_at, cwd);
+            }
         }
         sent.map(|_| true)
+    }
+
+    /// A turn handed to Claude that hears nothing back at all: Claude answers a message within a
+    /// moment (its `init` comes before the model is even asked), so silence for this long is a
+    /// process that took the message and hung (seen once, right after a stop). Its process goes
+    /// and the same messages go again, once, said in the chat; stuck again, the human is told.
+    fn watch_stall(self: &Arc<Self>, panel: &str, member: &str, before: u64, recap_before: Option<u64>, sent_at: u64, cwd: &str) {
+        let turn = self.rt(panel, |r| r.turns_started.get(member).copied().unwrap_or(0));
+        let (hub, panel, member, cwd) = (self.clone(), panel.to_string(), member.to_string(), cwd.to_string());
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(stall_secs())).await;
+            match hub.on_stall(&panel, &member, turn, before, recap_before, sent_at).await {
+                Some(true) => spawn_trigger(hub.clone(), panel, member, cwd),
+                Some(false) => spawn_member_done(hub.clone(), panel, member, cwd),
+                None => {}
+            }
+        });
+    }
+
+    /// `watch_stall`'s look once the time is up: None if the turn heard back or is no longer the
+    /// one handed over; else its process is gone and Some(true) if what it was handed is to go
+    /// again, Some(false) if it already went again and this was the last try.
+    async fn on_stall(&self, panel: &str, member: &str, turn: u64, before: u64, recap_before: Option<u64>, sent_at: u64) -> Option<bool> {
+        let heard = self.heard.lock().unwrap().get(&(panel.to_string(), member.to_string())).copied().unwrap_or(0);
+        if heard >= sent_at {
+            self.rt(panel, |r| r.stall_retried.remove(member));
+            return None;
+        }
+        // Its turn already ended (stopped, its process gone) or another began: not this one's to judge.
+        let same = self.rt(panel, |r| r.turns_started.get(member).copied().unwrap_or(0) == turn);
+        let busy = self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && m.status != MemberStatus::Idle));
+        if !same || !busy {
+            return None;
+        }
+        let secs = stall_secs();
+        tracing::warn!(panel, member, secs, "the agent took a message and said nothing: restarting it");
+        self.kill(panel, member).await;
+        self.todo_release_all(panel, member);
+        let again = self.rt(panel, |r| r.stall_retried.insert(member.to_string()));
+        if again {
+            // What it was handed goes again, whole: the messages, and the roster, rules and
+            // lists that went with them (its new process knows nothing of the lost turn).
+            self.update_member(panel, member, |m| {
+                m.seen = before.min(m.seen);
+                m.status = MemberStatus::Idle;
+            });
+            self.rt(panel, |r| {
+                r.roster_seen.remove(member);
+                r.rules_seen.remove(member);
+                r.todos_seen.remove(member);
+                r.agent_seen.remove(member);
+                r.roles_seen.remove(member);
+            });
+            self.with_ws(panel, |ws| match recap_before {
+                Some(v) => ws.recaps_told.insert(member.to_string(), v),
+                None => ws.recaps_told.remove(member),
+            });
+            self.system(panel, member, tr!("agent.stalled", secs = secs.to_string()), false);
+        } else {
+            self.rt(panel, |r| r.stall_retried.remove(member));
+            self.update_member(panel, member, |m| m.status = MemberStatus::Idle);
+            self.system(panel, member, tr!("agent.stalledAgain", secs = secs.to_string()), true);
+        }
+        Some(again)
     }
 
     async fn spawn(self: &Arc<Self>, panel: &str, m: &Member, cwd: &str) -> Result<(), String> {
@@ -2836,6 +2911,7 @@ impl Hub {
             let mut reader = ClaudeReader::new(hub.clone(), panel_s.clone(), member_s.clone(), generation, cwd_s);
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
+                hub.heard.lock().unwrap().insert((panel_s.clone(), member_s.clone()), crate::workspace::now_ms());
                 if let Ok(v) = serde_json::from_str::<Value>(&line) {
                     reader.handle(v);
                 }
@@ -3393,6 +3469,12 @@ fn spawn_compact_done(hub: Arc<Hub>, panel: String, member: String, tokens: Opti
 }
 
 /// Plain fn so callers' future types don't recurse into the round machinery.
+/// How long a turn handed to Claude may hear nothing back before it counts as stuck
+/// (`RECURSION_STALL_SECS`, 30 by default).
+fn stall_secs() -> u64 {
+    std::env::var("RECURSION_STALL_SECS").ok().and_then(|v| v.parse().ok()).filter(|&s| s > 0).unwrap_or(30)
+}
+
 fn spawn_member_done(hub: Arc<Hub>, panel: String, member: String, cwd: String) {
     tokio::spawn(async move { hub.member_done(&panel, &member, &cwd).await });
 }
@@ -3916,5 +3998,80 @@ mod ask_brief_tests {
         // A todo list is still laid out and done at once.
         assert!(ask_brief("todo").contains("task_claim"));
         assert_eq!(ask_brief("nope"), "");
+    }
+}
+
+// A turn handed to Claude that hears nothing back (seen once: a message taken right after a stop,
+// then silence until the human compacted): no CLI or account needed, `cat` takes the message and
+// says nothing, as the hung process did.
+#[cfg(test)]
+mod stall_tests {
+    use super::*;
+
+    async fn handed(hub: &Arc<Hub>) -> (String, Member, Arc<tokio::sync::Mutex<tokio::process::Child>>) {
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"quiet","alias":"quiet","kind":"claude"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member.clone()));
+        hub.push_msg(&panel, msg("you", Body::Text { text: "Are you there?".into() }, false));
+        let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let child = Arc::new(tokio::sync::Mutex::new(child));
+        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation: 1, codex: None, acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false });
+        assert!(hub.deliver(&panel, &member, "/tmp").await.unwrap());
+        (panel, member, child)
+    }
+
+    #[tokio::test]
+    async fn silent_turn_is_restarted_and_its_message_goes_again_once() {
+        let hub = Hub::new();
+        let (panel, member, _child) = handed(&hub).await;
+        let turn = hub.rt(&panel, |r| r.turns_started.get(&member.id).copied().unwrap_or(0));
+        assert!(hub.with_ws(&panel, |ws| ws.members[0].seen) > 0, "the message was handed over");
+
+        assert_eq!(hub.on_stall(&panel, &member.id, turn, 0, None, 1).await, Some(true), "silent: sent again");
+        assert!(!hub.procs.lock().unwrap().contains_key(&(panel.clone(), member.id.clone())), "its process is gone");
+        let (seen, status) = hub.with_ws(&panel, |ws| (ws.members[0].seen, ws.members[0].status));
+        assert_eq!(seen, 0, "the message is to be delivered again");
+        assert_eq!(status, MemberStatus::Idle);
+        assert!(hub.with_ws(&panel, |ws| ws.messages.iter().any(|m| m.from == member.id && matches!(m.body, Body::System { .. }))), "the chat is told");
+
+        // Handed again, silent again: the last try, the human is told.
+        let member2 = member.clone();
+        let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        hub.procs.lock().unwrap().insert((panel.clone(), member2.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 2, codex: None, acp: None, mcp: vec![], spec: crate::agents::spec(&member2), skills: vec![], ro: false });
+        let fresh = hub.with_ws(&panel, |ws| ws.members[0].clone());
+        assert!(hub.deliver(&panel, &fresh, "/tmp").await.unwrap());
+        let turn = hub.rt(&panel, |r| r.turns_started.get(&member.id).copied().unwrap_or(0));
+        assert_eq!(hub.on_stall(&panel, &member.id, turn, 0, None, 1).await, Some(false), "stuck again: stop");
+        assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].status), MemberStatus::Idle);
+        assert!(!hub.rt(&panel, |r| r.stall_retried.contains(&member.id)), "the next message starts afresh");
+    }
+
+    // A long build, a slow first token: the turn is busy but its Claude has said something since
+    // the message went out. Left alone.
+    #[tokio::test]
+    async fn turn_that_heard_back_is_left_alone() {
+        let hub = Hub::new();
+        let (panel, member, child) = handed(&hub).await;
+        let turn = hub.rt(&panel, |r| r.turns_started.get(&member.id).copied().unwrap_or(0));
+        hub.heard.lock().unwrap().insert((panel.clone(), member.id.clone()), crate::workspace::now_ms());
+        assert_eq!(hub.on_stall(&panel, &member.id, turn, 0, None, 1).await, None);
+        assert!(hub.procs.lock().unwrap().contains_key(&(panel.clone(), member.id.clone())), "still running");
+        assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].status), MemberStatus::Thinking);
+        child.lock().await.kill().await.unwrap();
+    }
+
+    // Stopped by the human (or another turn begun) before the time was up: not the watchdog's.
+    #[tokio::test]
+    async fn turn_already_over_is_left_alone() {
+        let hub = Hub::new();
+        let (panel, member, child) = handed(&hub).await;
+        let turn = hub.rt(&panel, |r| r.turns_started.get(&member.id).copied().unwrap_or(0));
+        hub.update_member(&panel, &member.id, |m| m.status = MemberStatus::Idle);
+        assert_eq!(hub.on_stall(&panel, &member.id, turn, 0, None, 1).await, None);
+        hub.update_member(&panel, &member.id, |m| m.status = MemberStatus::Thinking);
+        assert_eq!(hub.on_stall(&panel, &member.id, turn + 1, 0, None, 1).await, None, "a later turn");
+        child.lock().await.kill().await.unwrap();
     }
 }

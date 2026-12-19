@@ -998,6 +998,8 @@
   "acct.err.mkdir": "Couldn't create the account folder: {error}",
   "acct.err.deleteDefault": "The default account can't be deleted",
   "agent.crashed": "{cli} exited unexpectedly (exit {code}). The next message picks the conversation up again.",
+  "agent.stalled": "Heard nothing back {secs} s after the message went out: its process was restarted and the same messages sent again.",
+  "agent.stalledAgain": "Still nothing {secs} s after sending them again: stopped there. Send it another message to try again.",
   "tool.editFiles": "Edit files",
   "tool.applied": "Applied",
   "agent.err.noClaude": "Can't find the claude command. Install Claude Code and run claude auth login first",
