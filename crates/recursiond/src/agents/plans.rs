@@ -1097,6 +1097,16 @@ impl Hub {
                     format!("{lb} {}.", if done { "done" } else { "released" })
                 }
             }
+            "task_run" => {
+                let on = args["on"].as_bool().ok_or("Say `on`: true to set the plan running by itself, false to pause it.")?;
+                let alias = self.alias_of(panel, member).unwrap_or_else(|| "agent".into());
+                self.plan_auto_by(panel, &list, on, Some((member, &alias)))?;
+                if on {
+                    "It runs by itself now: Recursion hands each open task to the agent it is for (or whoever fits) and wakes them, step by step. Nothing more to do here.".to_string()
+                } else {
+                    "Paused: nobody new is woken for it until it is set running again.".to_string()
+                }
+            }
             "task_ignore" => {
                 let why = s("why");
                 if why.is_empty() {
@@ -1184,6 +1194,11 @@ or if the plan is stopped at a failed task (claiming that failed task is how you
             "name": "task_release",
             "description": "Let go of a task you took without finishing it, so someone else can take it.",
             "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task }, "required": ["plan", "task"] }
+        },
+        {
+            "name": "task_run",
+            "description": "Set a plan you laid out running by itself (on: true), or pause it (on: false). Running, Recursion hands each open task to the agent it is for (assign), never a review to whoever did the step before (not_by_previous), and wakes them in turn: no one needs to pass the work on. So give those fields in task_add first. Not for a workflow run or a debate.",
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "on": { "type": "boolean" } }, "required": ["plan", "on"] }
         },
         {
             "name": "task_ignore",

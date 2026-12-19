@@ -118,19 +118,36 @@ fn fits_pick(m: &Member, pick: &str) -> bool {
 impl Hub {
     /// Sets a plan running by itself, or pauses it.
     pub fn plan_auto(&self, panel: &str, list: &str, on: bool) -> Result<(), String> {
+        self.plan_auto_by(panel, list, on, None)
+    }
+
+    /// As `plan_auto`, by the human (None) or an agent of the chat (its id and @alias): an agent
+    /// sets only a plain plan going, and the chat says which agent did.
+    pub fn plan_auto_by(&self, panel: &str, list: &str, on: bool, agent: Option<(&str, &str)>) -> Result<(), String> {
         let (id, name) = self.with_list(panel, list, |l| {
+            if agent.is_some() && l.from.is_some() {
+                return Err("This plan is a workflow run or a debate: Recursion runs it, and only the human starts or pauses it.".into());
+            }
             if on && l.items.iter().all(|t| through(t) || t.archived) {
                 return Err(tr!("auto.err.nothing"));
             }
+            let why = match agent {
+                Some((_, alias)) => tr!("auto.why.byAgent", alias = alias),
+                None => tr!("auto.why.byYou"),
+            };
             match (&mut l.auto, on) {
                 (Some(a), true) => (a.paused, a.why, a.idle_wakes) = (false, String::new(), 0),
                 (None, true) => l.auto = Some(Auto { started: now_ms(), done_seen: done_count(l), ..Default::default() }),
-                (Some(a), false) => (a.paused, a.why) = (true, tr!("auto.why.byYou")),
+                (Some(a), false) => (a.paused, a.why) = (true, why),
                 (None, false) => {}
             }
             Ok((l.id.clone(), l.name.clone()))
         })?;
-        self.run_line(panel, &id, None, tr!(if on { "auto.started" } else { "auto.paused" }, plan = name));
+        let line = match agent {
+            Some((_, alias)) => tr!(if on { "auto.startedBy" } else { "auto.pausedBy" }, plan = name, alias = alias),
+            None => tr!(if on { "auto.started" } else { "auto.paused" }, plan = name),
+        };
+        self.run_line(panel, &id, None, line);
         self.kick(panel);
         Ok(())
     }
@@ -2232,6 +2249,69 @@ mod tests {
         let mut l = plan(vec![t]);
         let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["m1"]);
+    }
+
+    // An agent sets the plan it laid out going, and pauses it (演練 #14-5, gap A: only the
+    // human's button could), the chat saying which agent did.
+    fn agents_chat() -> (Arc<Hub>, String) {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        hub.with_ws(&panel, |ws| ws.members.extend([member("lead"), member("rev")]));
+        (hub, panel)
+    }
+    fn run_tool(hub: &Hub, panel: &str, who: &str, plan: &str, on: bool) -> Result<String, String> {
+        hub.todo_tool(panel, who, "task_run", &serde_json::json!({ "plan": plan, "on": on }))
+    }
+    fn lines(hub: &Hub, panel: &str) -> Vec<String> {
+        hub.with_ws(panel, |ws| ws.messages.iter().filter_map(|m| match &m.body { Body::Run { text, .. } => Some(text.clone()), _ => None }).collect())
+    }
+
+    #[test]
+    fn an_agent_starts_and_pauses_its_plan_and_the_chat_says_who() {
+        let (hub, panel) = agents_chat();
+        hub.todo_tool(&panel, "lead", "task_add", &serde_json::json!({ "plan": "fix", "kind": "todo", "steps": [{ "title": "change" }] })).unwrap();
+        run_tool(&hub, &panel, "lead", "fix", true).unwrap();
+        let auto = hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.clone()).expect("running");
+        assert!(!auto.paused);
+        assert!(lines(&hub, &panel).last().unwrap().contains("@lead"), "{:?}", lines(&hub, &panel));
+        run_tool(&hub, &panel, "rev", "fix", false).unwrap();
+        let auto = hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.clone()).unwrap();
+        assert!(auto.paused);
+        assert!(auto.why.contains("@rev"), "paused by whom: {}", auto.why);
+        assert!(lines(&hub, &panel).last().unwrap().contains("@rev"));
+        // The human's button says it as before.
+        hub.plan_auto(&panel, "fix", false).unwrap();
+        assert_eq!(hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.clone()).unwrap().why, tr!("auto.why.byYou"));
+    }
+
+    #[test]
+    fn an_agent_cannot_start_a_workflow_run_or_a_plan_with_nothing_left() {
+        let (hub, panel) = agents_chat();
+        let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
+        l.auto = None;
+        hub.with_ws(&panel, |ws| ws.todo_lists.push(l));
+        assert!(run_tool(&hub, &panel, "lead", "#1", true).unwrap_err().contains("workflow run"));
+        assert!(hub.with_ws(&panel, |ws| ws.todo_lists[0].auto.is_none()), "unchanged");
+        hub.todo_tool(&panel, "lead", "task_add", &serde_json::json!({ "plan": "empty", "kind": "todo", "steps": [{ "title": "only" }] })).unwrap();
+        hub.todo_tool(&panel, "lead", "task_claim", &serde_json::json!({ "plan": "empty", "task": "1" })).unwrap();
+        hub.todo_tool(&panel, "lead", "task_done", &serde_json::json!({ "plan": "empty", "task": "1", "result": "done" })).unwrap();
+        assert_eq!(run_tool(&hub, &panel, "lead", "empty", true).unwrap_err(), tr!("auto.err.nothing"));
+    }
+
+    // The whole way, as an agent lays it out: the change goes to its author first, never the
+    // reviewer, though the reviewer is free and first in the chat.
+    #[test]
+    fn a_plan_an_agent_lays_out_and_starts_hands_the_change_to_its_author() {
+        let (hub, panel) = agents_chat();
+        hub.with_ws(&panel, |ws| ws.members.reverse());
+        let steps = serde_json::json!([{ "title": "change", "assign": "lead" }, { "title": "review", "assign": "rev", "not_by_previous": true, "back_to": 1 }]);
+        hub.todo_tool(&panel, "lead", "task_add", &serde_json::json!({ "plan": "fix", "kind": "todo", "steps": steps })).unwrap();
+        run_tool(&hub, &panel, "lead", "fix", true).unwrap();
+        let mut l = hub.with_ws(&panel, |ws| ws.todo_lists[0].clone());
+        let members = hub.with_ws(&panel, |ws| ws.members.clone());
+        assert_eq!(members[0].id, "rev");
+        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["lead"]);
     }
 
     #[tokio::test]
