@@ -7,12 +7,13 @@ import { createPortal } from "react-dom";
 import { accountName, requestAddAgent, requestChatSettings, send, useAllAccounts, useModels, useRoster, useSnapshot } from "./client";
 import { Avatar, bgList, inBackground, isRunning, modelLabel, shownStatus, STATUS_LABEL } from "./WorkspaceView";
 import { isHomePage, leaves, PERM_MODES, type Window as Win, type Doc, type Member, type Panel, type PanelKind, type Session, type State, type TermInfo } from "./types";
-import { Icon, type IconName } from "./icons";
+import { BrandMark, Icon, type IconName } from "./icons";
 import { openAgentInfo } from "./AgentInfo";
 import { effortsFor, openAgentSettings, saveAgent } from "./AgentSettings";
 import { startSort } from "./sortDrag";
 import { closeChecked } from "./closing";
 import { kindGroups, windowGroups } from "./windowGroups";
+import { setProjectView } from "./Project";
 
 function k(n: number) {
   if (n >= 1e6) return `${+(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M`;
@@ -630,6 +631,29 @@ const OPEN_KINDS_KEY = "recursion.openKinds";
 /** A project's windows of one kind, once there are several: one row "Terminal" that folds them,
  * moved by dragging it, its ⋯ closing them all. Folded until opened; folded, it is lit while the
  * window on screen is in it. `id` is session:kind. */
+/** The chats frozen while the project has a project agent: one group, folded at first. */
+function FrozenGroup({ id, n, children }: { id: string; n: number; children: React.ReactNode }) {
+  const key = `frozen:${id}`;
+  const [open, setOpen] = useState(() => loadSet(OPEN_KINDS_KEY).has(key));
+  const toggle = () => {
+    saveToggled(OPEN_KINDS_KEY, key, !open);
+    setOpen(!open);
+  };
+  return (
+    <div className="tree-kind tree-top pm-frozen-group">
+      <div className="tree-row tree-kind-head" role="button" aria-expanded={open} onClick={toggle}>
+        <span className={`sess-fold tree-fold${open ? "" : " closed"}`}>
+          <Icon name="expand" size={12} />
+        </span>
+        <span className="tree-ic"><Icon name="lock" size={14} /></span>
+        <span className="tree-label">{t("pm.frozenGroup")}</span>
+        <span className="tree-count">{n}</span>
+      </div>
+      {open && <div className="tree-kind-list">{children}</div>}
+    </div>
+  );
+}
+
 function KindGroup({ id, kind, wins, here, onDrag, children }: { id: string; kind: PanelKind; wins: Win[]; here: boolean; onDrag: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
   const [open, setOpen] = useState(() => loadSet(OPEN_KINDS_KEY).has(id));
   const toggle = () => {
@@ -718,6 +742,20 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
     } else tops.push([w, ...(under.get(w.id) ?? [])]);
   }
   const topOf = (id: string) => tops.findIndex((ws) => ws.some((x) => x.id === id));
+  // Project mode: which window is the project agent's chat, which chats are frozen, its workers.
+  const agentChat = session.agent?.chat;
+  const isChat = (w: Win) => leaves(w.root).some((id) => state.panels[id]?.kind === "workspace");
+  const agentWin = agentChat ? rest.find((w) => leaves(w.root).includes(agentChat)) : undefined;
+  const frozenWins = agentChat ? rest.filter((w) => w !== agentWin && isChat(w)) : [];
+  const workers = agentChat ? (roster[agentChat] ?? []).filter((m) => m.temp_task) : [];
+  const openWorker = (m: Member) => {
+    if (!agentWin || !agentChat) return;
+    send({ t: "session_select", session: session.id });
+    send({ t: "window_select", session: session.id, window: agentWin.id });
+    send({ t: "panel_focus", panel: agentChat });
+    // Its plan is the one it was added for; the channel opens on its task.
+    if (m.temp_run && m.temp_task) setProjectView(agentChat, { view: "channel", list: m.temp_run, task: m.temp_task });
+  };
   const dragTop = (from: number) => (e: React.PointerEvent, item: HTMLElement) =>
     startSort(e, {
       item,
@@ -755,7 +793,25 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
           <Icon name="add" size={14} /> {t("side.newChat")}
         </button>
       )}
-      {rest.map((w) => {
+      {/* Project mode: the project agent's chat first, its workers under it; the frozen chats folded into one group. */}
+      {agentWin && windowRow(agentWin)}
+      {agentWin && workers.length > 0 && (
+        <div className="pm-side-workers">
+          {workers.map((m) => (
+            <button key={m.id} className="tree-row pm-side-worker" onClick={() => openWorker(m)}>
+              <span className={`pm-dot ${m.status === "idle" ? "" : "ok"}`} />
+              <span className="tree-label">{m.alias}</span>
+              <BrandMark kind={m.kind} size={12} />
+            </button>
+          ))}
+        </div>
+      )}
+      {frozenWins.length > 0 && (
+        <FrozenGroup id={session.id} n={frozenWins.length}>
+          {frozenWins.map((w) => windowRow(w, true))}
+        </FrozenGroup>
+      )}
+      {rest.filter((w) => w !== agentWin && !frozenWins.includes(w)).map((w) => {
         const kind = kindOf(w);
         if (!kind || !crowded.has(kind)) return windowRow(w);
         if (rest.find((x) => kindOf(x) === kind) !== w) return null;

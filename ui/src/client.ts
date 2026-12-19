@@ -251,6 +251,9 @@ export async function connect() {
         case "ws_todos":
           wsUpdate(m.panel, (w) => ({ ...w, todo_lists: m.lists }));
           break;
+        case "ws_frozen":
+          wsUpdate(m.panel, (w) => ({ ...w, frozen: m.frozen }));
+          break;
         case "ws_artifact":
           wsUpdate(m.panel, (w) => {
             const list = w.artifacts ?? [];

@@ -1,5 +1,6 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { WikiViewer } from "./WikiViews";
+import { FrozenBar, ProjectChannel, ProjectHead, ProjectSummary, TaskCardButton, useProjectOf, useProjectView } from "./Project";
 import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksPage";
 import { leftUndone } from "./Todos";
 import { runWorkflow, startDebate } from "./Workflows";
@@ -388,6 +389,8 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
   }, [panel]);
 
   const members = ws?.members ?? [];
+  const proj = useProjectOf(panel);
+  const pview = useProjectView(panel);
   // The Claude look keeps a new chat's card up until the first word is said, so several agents can be picked.
   const claudeLook = useTheme().shown.look === "claude";
   // A chat whose messages were all archived is not new: it shows where they went.
@@ -419,6 +422,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
   // agents said on each task. The chat keeps a line where it started, and one where it last moved
   // when it waits for the human or has ended; and what its agents said to the human (tagged).
   const debates = useMemo(() => new Map((ws?.todo_lists ?? []).filter((p) => p.from).map((p) => [p.id, p])), [ws?.todo_lists]);
+  const agentChat = proj.agentChat;
   const { chat, results, runLines } = useMemo(() => {
     const first = new Map<string, string>();
     const latest = new Map<string, string>();
@@ -459,6 +463,9 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
       return [m];
     }).filter((m) => {
       if (queued.has(m.id)) return false;
+      // The project agent's chat: only it and the human speak there; what its workers said and
+      // the engine's lines are on each task's channel.
+      if (agentChat && (m.run || m.kind === "run")) return false;
       // Said to the human on a run's task (not a debater's speech): in the chat too.
       if (m.run) return !debates.has(m.run.plan) || (!!m.run.ask && m.kind === "text" && !debates.get(m.run.plan)!.from?.debate);
       if (m.kind === "run" && debates.has(m.plan)) return runLines.has(m.id);
@@ -466,7 +473,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
       return true;
     });
     return { chat, results, runLines };
-  }, [ws?.messages, ws?.polls, ws?.round?.waiting, debates]);
+  }, [ws?.messages, ws?.polls, ws?.round?.waiting, debates, agentChat]);
 
   if (!ws) return <div className="ws"><div className="ws-log" /></div>;
 
@@ -479,12 +486,24 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
             <AddAgent panel={panel} big />
             <NewChatCard panel={panel} />
           </div>
+        ) : agentChat && proj.session && pview.view === "summary" ? (
+          <div className="ws-main pm-main">
+            <ProjectSummary panel={panel} ws={ws} session={proj.session} />
+          </div>
+        ) : agentChat && pview.view === "channel" ? (
+          <div className="ws-main pm-main">
+            <ProjectChannel panel={panel} ws={ws} list={pview.list} task={pview.task} />
+          </div>
         ) : (
           <div className="ws-main">
             <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} runLines={runLines} ratings={ws.ratings ?? NO_RATINGS} />
           </div>
         )}
-        <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
+        {proj.frozen && proj.session ? (
+          <FrozenBar session={proj.session} />
+        ) : agentChat && pview.view !== "chat" ? null : (
+          <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
+        )}
       </div>
       {slide.mounted && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} away={slide.away} onSlid={slide.onEnd} />}
       <RecapDialog panel={panel} />
@@ -577,9 +596,11 @@ function expiredAccount(m: Member, accounts: Account[]) {
 /** The chat's line in its panel's header: 素材 (with how many, and whether there's news), beside the panel's own buttons. */
 export function ChatHead({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
+  const proj = useProjectOf(panel);
   if (!ws) return <span className="title" />;
   return (
     <span className="title chat-head">
+      {proj.agentChat && <ProjectHead panel={panel} ws={ws} />}
       <RecapStatus panel={panel} />
     </span>
   );
@@ -589,7 +610,12 @@ export function ChatHead({ panel }: { panel: string }) {
 export function ChatHeadButtons({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
   if (!ws) return null;
-  return <MaterialsButton panel={panel} ws={ws} />;
+  return (
+    <>
+      <TaskCardButton panel={panel} ws={ws} />
+      <MaterialsButton panel={panel} ws={ws} />
+    </>
+  );
 }
 
 /** Materials (素材): opens the drawer of what the chat made; a dot when some are new or a run waits. */

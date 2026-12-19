@@ -69,6 +69,23 @@ export interface Session {
   /** Skills and rules of Recursion's library its agents get. */
   skills?: string[];
   rules?: string[];
+  /** Project mode: the project agent (its chat and member); the one taken back, kept to carry on. */
+  agent?: ProjectAgent | null;
+  agent_was?: ProjectAgent | null;
+  limits?: ProjectLimits;
+}
+
+export interface ProjectAgent {
+  chat: string;
+  member: string;
+  since: number;
+}
+
+export interface ProjectLimits {
+  workers: number;
+  per_goal: number;
+  quota_left: number;
+  kinds?: string[];
 }
 
 /** An HTML document an agent wrote for the session; browser panels show it at `doc:<id>`. */
@@ -287,6 +304,10 @@ export type Cmd =
   | { t: "role_delete"; panel: string; id: string }
   | { t: "run_files"; panel: string; plan: string }
   | { t: "auto_limits"; limits: AutoLimits }
+  | { t: "project_agent_set"; session: string; kind: AgentKind; model?: string | null; account?: string | null }
+  | { t: "project_agent_clear"; session: string }
+  | { t: "project_limits_set"; session: string; limits: ProjectLimits }
+  | { t: "task_answer"; panel: string; list: string; id: string; choice: number }
   | { t: "check_try"; panel: string; cmd: string }
   | { t: "rule_try"; panel: string; code: string; workflow?: string; script?: boolean }
   | { t: "plan_check_allow"; panel: string; list: string; id: string }
@@ -387,6 +408,8 @@ export interface Member {
   muted?: boolean;
   /** Added for one workflow run (its plan id): it knows nothing of the chat and leaves when the run is over. */
   temp_run?: string;
+  /** A project's worker: added for this one task (its id). */
+  temp_task?: string;
 }
 
 export interface BgTask {
@@ -507,7 +530,7 @@ export interface Vote {
   ts: number;
 }
 
-export type TaskState = "todo" | "doing" | "done" | "failed" | "waiting";
+export type TaskState = "todo" | "doing" | "review" | "done" | "failed" | "waiting";
 
 /** What happened to a task, logged by Recursion as it happened. */
 export interface TaskEvent {
@@ -522,7 +545,7 @@ export interface TaskEvent {
 /** A task of a plan (a todo list). Next to each other with the same non-zero `group`, tasks are
  *  one step, run alongside; `detach`: the next step doesn't wait for it. */
 /** When running plans stop waking an agent (%, and minutes for stale usage). */
-export type AutoLimits = { five_hour: number; week: number; context: number; stale_min: number; max_agents?: number };
+export type AutoLimits = { five_hour: number; week: number; context: number; stale_min: number; max_agents?: number; max_workers?: number; mem_pct?: number };
 
 export interface Task {
   id: string;
@@ -583,6 +606,35 @@ export interface Task {
   hits?: number[];
   /** Not done: a branch went past it, or the run ended before it (why). */
   skipped?: string;
+  /** Project mode: the card's version, the one its result was made from; acceptance, what not to
+   *  do, the paths it changes; a question for the human; what happened on it (its channel). */
+  ver?: number;
+  result_ver?: number;
+  accept?: string;
+  forbid?: string;
+  touches?: string[];
+  ask?: TaskAsk | null;
+  channel?: ChanMsg[];
+}
+
+export interface TaskAsk {
+  q: string;
+  why?: string;
+  options: string[];
+  main?: number;
+  kind?: string;
+  answer?: string | null;
+  at: number;
+  answered?: number | null;
+  by: string;
+}
+
+export interface ChanMsg {
+  at: number;
+  by: string;
+  kind: string;
+  text: string;
+  ver?: number;
 }
 
 /** A script step's: a command run in the project's folder, or Starlark. */
@@ -690,6 +742,8 @@ export interface Round {
 }
 
 export interface Workspace {
+  /** Read only while its project has a project agent. */
+  frozen?: { at: number; paused?: string[] } | null;
   members: Member[];
   messages: Msg[];
   threads?: Thread[];

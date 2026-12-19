@@ -4,7 +4,7 @@
 // rather than opening a page; a change is saved as it is made (no Save).
 import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { onReconnect, send, useModels, useSnapshot, useWorkspace } from "./client";
-import { Avatar, KIND_NAME, modelLabel, useAddAgent } from "./WorkspaceView";
+import { Avatar, KIND_NAME, Modal, modelLabel, useAddAgent } from "./WorkspaceView";
 import { BrandMark } from "./icons";
 import { accountLabel } from "./Setup";
 import type { AgentKind } from "./types";
@@ -16,7 +16,7 @@ import { openSettings } from "./Settings";
 import { FloatMenu } from "./SessionTree";
 import { t } from "./i18n";
 import { Icon, type IconName } from "./icons";
-import { chatsOf, PERM_MODES, type ChatSettings, type Member, type PermMode } from "./types";
+import { chatsOf, PERM_MODES, type ChatSettings, type Member, type PermMode, type ProjectLimits, type Session } from "./types";
 
 /** What the window shows: the chat, its agents, one of them (by id), adding one, its project, or the extensions. */
 export type SettingsPage = "chat" | "agents" | "add" | "project" | "ext" | { member: string };
@@ -461,7 +461,82 @@ function ProjectPage({ id }: { id: string }) {
         <textarea className="sw-text" rows={6} {...prompt} placeholder={t("scope.promptPlaceholder")} />
       </div>
       </div>
+      {!s.home && <ProjectAgentCard s={s} />}
     </>
+  );
+}
+
+/** Project mode: who the project agent is (appoint, go to its chat, take it back), and how many
+ *  workers its tasks may have at once. A row each, folding out in place; a change is saved at once. */
+function ProjectAgentCard({ s }: { s: Session }) {
+  const agentWs = useWorkspace(s.agent?.chat ?? s.agent_was?.chat ?? "");
+  const [confirm, setConfirm] = useState(false);
+  const lim: ProjectLimits = { workers: 5, per_goal: 2, quota_left: 10, kinds: [], ...(s.limits ?? {}) };
+  const setLim = (patch: Partial<ProjectLimits>) => send({ t: "project_limits_set", session: s.id, limits: { ...lim, ...patch } });
+  const agent = s.agent ? agentWs?.members.find((m) => m.id === s.agent!.member) : undefined;
+  const was = s.agent_was ? agentWs?.members.find((m) => m.id === s.agent_was!.member) : undefined;
+  const open = (agentWs?.todo_lists ?? []).flatMap((l) => l.items).filter((x) => !x.archived && x.state !== "done" && !(x.state === "failed" && x.ignored)).length;
+  const nums = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ value: String(from + i), label: String(from + i) }));
+  const kinds = lim.kinds?.length === 1 ? lim.kinds[0] : "all";
+  return (
+    <div className="sw-card">
+      <div className="sw-sec">{t("pm.set.title")}</div>
+      <FoldScope>
+        {s.agent ? (
+          <Fold id="pm-agent" icon="user" k={t("pm.set.agent")} value={agent ? <><BrandMark kind={agent.kind} size={14} /> {agent.alias}</> : "…"}>
+            <div className="sw-fold-actions">
+              <button type="button" className="sw-btn" onClick={() => send({ t: "panel_focus", panel: s.agent!.chat })}>{t("pm.set.goTo")}</button>
+              <button type="button" className="sw-btn danger" onClick={() => setConfirm(true)}>{t("pm.set.clear")}</button>
+            </div>
+          </Fold>
+        ) : (
+          <Choose
+            id="pm-agent"
+            icon="user"
+            k={t("pm.set.agent")}
+            value=""
+            options={
+              was
+                ? [{ value: was.kind, label: t("pm.set.again", { alias: was.alias }), title: t("pm.set.againHint") }]
+                : [
+                    { value: "claude", label: "Claude", title: t("pm.set.newHint") },
+                    { value: "codex", label: "Codex", title: t("pm.set.newHint") },
+                  ]
+            }
+            onChange={(v) => send({ t: "project_agent_set", session: s.id, kind: v === "codex" ? "codex" : "claude" })}
+            hint={t("pm.set.freezeHint")}
+          />
+        )}
+        <Choose id="pm-workers" icon="agents" k={t("pm.set.workers")} value={String(lim.workers)} options={nums(1, 10)} onChange={(v) => setLim({ workers: Number(v) })} hint={t("pm.set.workersHint")} />
+        <Choose id="pm-goal" icon="todoList" k={t("pm.set.perGoal")} value={String(lim.per_goal)} options={nums(1, 5)} onChange={(v) => setLim({ per_goal: Number(v) })} />
+        <Choose id="pm-quota" icon="usage" k={t("pm.set.quota")} value={String(lim.quota_left)} options={[0, 5, 10, 20, 30].map((n) => ({ value: String(n), label: `${n}%` }))} onChange={(v) => setLim({ quota_left: Number(v) })} />
+        <Choose
+          id="pm-kinds"
+          icon="agents"
+          k={t("pm.set.kinds")}
+          value={kinds}
+          options={[
+            { value: "all", label: t("pm.set.kindsAll") },
+            { value: "claude", label: "Claude" },
+            { value: "codex", label: "Codex" },
+          ]}
+          onChange={(v) => setLim({ kinds: v === "all" ? [] : [v] })}
+        />
+      </FoldScope>
+      {confirm && (
+        <Modal title={t("pm.set.clear")} onClose={() => setConfirm(false)}>
+          <div className="pm-confirm">
+            <h3>{t("pm.set.clearQ")}</h3>
+            <p>{open > 0 ? t("pm.set.clearOpen", { n: open }) : t("pm.set.clearNone")}</p>
+            <p className="dim">{t("pm.set.clearWhat")}</p>
+            <div className="pm-confirm-btns">
+              <button type="button" className="sw-btn" onClick={() => setConfirm(false)}>{t("common.cancel")}</button>
+              <button type="button" className="sw-btn danger" onClick={() => (setConfirm(false), send({ t: "project_agent_clear", session: s.id }))}>{t("pm.set.clear")}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
   );
 }
 
