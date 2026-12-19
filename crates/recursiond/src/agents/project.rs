@@ -842,8 +842,15 @@ mod tests {
         hub.todo_tool(&p, "lead", "task_review", &json!({ "plan": "goal", "task": "1", "pass": true, "reason": "ran it" })).unwrap();
         let t = hub.with_ws(&p, |ws| ws.todo_lists[0].items[0].clone());
         assert_eq!((t.state, t.done_by.as_deref(), t.worker.as_deref()), (TaskState::Done, Some("w1"), None));
-        // Its task through, the worker leaves.
+        // Its task through, the worker leaves; one added for a task not handed to it yet stays.
         assert_eq!(hub.with_ws(&p, |ws| super::super::auto::leavers(ws)), vec!["w1".to_string()]);
+        hub.todo_tool(&p, "lead", "task_add", &json!({ "plan": "goal", "steps": [{ "title": "b" }] })).unwrap();
+        let (plan, b) = hub.with_ws(&p, |ws| (ws.todo_lists[0].id.clone(), ws.todo_lists[0].items[1].id.clone()));
+        let mut w2 = member("w2");
+        w2.temp_run = Some(plan);
+        w2.temp_task = Some(b);
+        hub.with_ws(&p, |ws| ws.members.push(w2));
+        assert!(!hub.with_ws(&p, |ws| super::super::auto::leavers(ws)).contains(&"w2".to_string()));
     }
 
     #[tokio::test]

@@ -706,7 +706,7 @@ impl Hub {
             let mut best: Option<(u64, usize, usize)> = None;
             for (a, l) in ws.todo_lists.iter().enumerate() {
                 for (b, t) in l.items.iter().enumerate() {
-                    let holds = t.worker.as_deref() == Some(member) && matches!(t.state, crate::workspace::TaskState::Doing | crate::workspace::TaskState::Waiting);
+                    let holds = t.worker.as_deref() == Some(member) && matches!(t.state, crate::workspace::TaskState::Doing | crate::workspace::TaskState::Waiting | crate::workspace::TaskState::Review);
                     let finished = t.done_by.as_deref() == Some(member) && t.log.last().is_some_and(|e| e.at >= since);
                     if holds || finished {
                         let at = t.log.last().map(|e| e.at).unwrap_or(0);
