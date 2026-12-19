@@ -853,7 +853,7 @@ impl Hub {
                     })?;
                     let max = match v.get("back_max").filter(|x| !x.is_null()) {
                         None => PLAN_BACK_MAX,
-                        Some(m) => m.as_u64().and_then(|m| u32::try_from(m).ok()).ok_or_else(|| format!("\"{}\": back_max must be a whole number, 0 or more.", v["title"].as_str().unwrap_or("")))?,
+                        Some(m) => m.as_u64().and_then(|m| u32::try_from(m).ok()).filter(|&m| m <= PLAN_BACK_MOST).ok_or_else(|| format!("\"{}\": back_max must be a whole number from 0 to {PLAN_BACK_MOST}.", v["title"].as_str().unwrap_or("")))?,
                     };
                     Ok(vec![crate::workflows::Branch { when: crate::workflows::Cond::Outcome { name: crate::tr!("wf.backOutcome") }, to: crate::workflows::Goto::Step { n: to as usize - 1 }, max: Some(max) }])
                 };
@@ -1143,7 +1143,7 @@ pub fn tools() -> Value {
             "assign": { "type": "string", "description": "Optional: the agent of this chat it is for, by alias (\"claude\" or \"@claude\"). Only that one may take it, and a plan running by itself hands it to that one only" },
             "not_by_previous": { "type": "boolean", "description": "Optional: not to be done by whoever did the step before (a review of that work). Ignored on a first step" },
             "back_to": { "type": "integer", "description": "Optional: an earlier step's number (as task_read shows it) this one may send the run back to, e.g. a review sends it back to the change: task_done with back: true and why, and those steps are done again, by whoever they are for, told why" },
-            "back_max": { "type": "integer", "description": "Optional, with back_to: at most how many times it may send back (default 2); after that it waits for the human" }
+            "back_max": { "type": "integer", "description": "Optional, with back_to: at most how many times it may send back (default 2, at most 5); after that it waits for the human" }
         },
         "required": ["title"]
     });
@@ -1234,6 +1234,8 @@ pub(super) fn run_claim_ok(l: &Plan, i: usize, member: &str, own: Option<&str>) 
 
 /// How many times a task an agent lays out may send the run back, unless it says (`back_max`).
 const PLAN_BACK_MAX: u32 = 2;
+/// The most it may say: each go back starts its count of rounds that got nowhere over.
+const PLAN_BACK_MOST: u32 = 5;
 
 /// A plain plan's task named for one agent goes to that one only, and a review (not by whoever
 /// did the step before) not to them. A workflow run's are `run_claim_ok`'s.
@@ -1575,10 +1577,17 @@ mod tests {
             assert!(err.contains("back_to must be the number of an earlier step"), "back_to {to}: {err}");
         }
         assert!(hub.with_ws(&panel, |ws| ws.todo_lists.is_empty()), "nothing added");
-        for max in [json!(-1), json!(1.5), json!("2")] {
+        for max in [json!(-1), json!(1.5), json!("2"), json!(6), json!(1000)] {
             let err = add(&hub, &panel, json!([{ "title": "change" }, { "title": "review", "back_to": 1, "back_max": max }])).unwrap_err();
-            assert!(err.contains("back_max must be a whole number"), "back_max {max}: {err}");
+            assert!(err.contains("back_max must be a whole number from 0 to 5"), "back_max {max}: {err}");
         }
+        assert!(hub.with_ws(&panel, |ws| ws.todo_lists.is_empty()), "nothing added");
+        add(&hub, &panel, json!([{ "title": "change" }, { "title": "review", "back_to": 1, "back_max": 5 }])).unwrap();
+        // A later batch is held to it too, step by step.
+        assert!(add(&hub, &panel, json!([{ "title": "again", "back_to": 2, "back_max": 6 }])).is_err());
+        let maxes: Vec<Option<u32>> = hub.with_ws(&panel, |ws| ws.todo_lists[0].items.iter().flat_map(|t| t.branches.iter().map(|b| b.max)).collect());
+        assert_eq!(maxes, vec![Some(5)]);
+        hub.with_ws(&panel, |ws| ws.todo_lists.clear());
         assert!(hub.with_ws(&panel, |ws| ws.todo_lists.is_empty()), "nothing added");
     }
 
