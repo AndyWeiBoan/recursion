@@ -401,9 +401,13 @@ export async function connect() {
           break;
         case "file_thumb": {
           // None made (gone, unreadable just now): null, said as such, and asked again the next time it is shown.
-          const key = thumbKey(m.panel, m.path, m.px);
-          thumbs.set(key, m.thumb || null);
-          tell(thumbWatch, key);
+          // An older daemon doesn't say which size it made (a remote one not updated): it is the
+          // answer for every size asked of that file, or the wall waited for ever.
+          const keys = m.px ? [thumbKey(m.panel, m.path, m.px)] : [160, 256, 512].map((px) => thumbKey(m.panel, m.path, px));
+          for (const key of keys) {
+            thumbs.set(key, m.thumb || null);
+            tell(thumbWatch, key);
+          }
           break;
         }
         case "guides":

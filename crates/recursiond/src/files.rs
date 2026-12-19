@@ -92,6 +92,8 @@ pub fn media_type(path: &Path) -> &'static str {
         Some("ogv") => "video/ogg",
         Some("mp3") => "audio/mpeg",
         Some("m4a") => "audio/mp4",
+        Some("aac") => "audio/aac",
+        Some("flac") => "audio/flac",
         Some("wav") => "audio/wav",
         Some("ogg" | "oga" | "opus") => "audio/ogg",
         _ => "application/octet-stream",

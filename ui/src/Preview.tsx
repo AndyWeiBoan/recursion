@@ -4,7 +4,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { fetchDocHtml, fetchFile, getWorkspace, send, toast, useDocHtml, useProjectFile } from "./client";
-import { VIDEO } from "./pictures";
+import { AUDIO, VIDEO } from "./pictures";
+import Audios from "./AudioCard";
 import { VideoPreview } from "./VideoCard";
 import { copyText, saveDownload } from "./clipboard";
 import { isTablePath } from "./csv";
@@ -226,6 +227,8 @@ export function DocPickMenu({ frame, chat, doc }: { frame: React.RefObject<HTMLI
 function FilePreview({ panel, path, raw }: { panel: string; path: string; raw: boolean }) {
   // A video is played from the daemon a piece at a time, never read whole as text.
   if (VIDEO.test(path)) return <VideoPreview panel={panel} path={path} />;
+  // A sound: the chat's player (its wave, the same check that it can play), not its bytes as text.
+  if (AUDIO.test(path)) return <div className="pv-audio"><Audios panel={panel} audios={[{ id: path, path }]} /></div>;
   return <FileContentPreview panel={panel} path={path} raw={raw} />;
 }
 

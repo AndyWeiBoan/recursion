@@ -1,6 +1,7 @@
 // The system clipboard. In the app it goes through Tauri: WebKitGTK's own clipboard reads
 // are unreliable. In a plain browser (tests) it falls back to navigator.clipboard.
 import { t } from "./i18n";
+import { toast } from "./client";
 import { readImage, readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -177,6 +178,9 @@ export async function savePieces(name: string, pieces: AsyncIterable<ArrayBuffer
       first = false;
     }
   } catch (e) {
+    // Half a file isn't left behind as if it were the whole: taken away, and said.
     console.warn("save failed", e);
+    if (!first) await invoke("save_bytes", new Uint8Array(), { headers: { path: encodeURIComponent(path), remove: "1" } }).catch(() => {});
+    toast(t("save.failed"));
   }
 }

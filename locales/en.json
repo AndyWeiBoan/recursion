@@ -2845,5 +2845,6 @@
   "vc.seek": "Position",
   "vc.mute": "Mute",
   "vc.unmute": "Unmute",
-  "vc.full": "Full screen (double-click)"
+  "vc.full": "Full screen (double-click)",
+  "save.failed": "Saving failed; no partial file was left"
 }

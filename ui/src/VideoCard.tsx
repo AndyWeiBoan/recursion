@@ -8,7 +8,7 @@ import { savePieces } from "./clipboard";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { nameOf, type Picture } from "./pictures";
-import { mediaOk, piecesOf } from "./media";
+import { mediaOk, piecesOf, seekable } from "./media";
 import { FloatMenu } from "./SessionTree";
 
 const SPEEDS = [1, 1.5, 2, 0.5];
@@ -60,11 +60,11 @@ function VideoCard({ panel, v }: { panel: string; v: Picture }) {
   };
   const seek = (to: number) => {
     const el = video.current;
-    if (el && dur) el.currentTime = Math.max(0, Math.min(dur, to));
+    if (el && seekable(dur)) el.currentTime = Math.max(0, Math.min(dur, to));
   };
   // Pressed on the line, dragged along it: where it is let go.
   const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !seekable(dur)) return;
     const line = e.currentTarget;
     const go = (x: number) => {
       const r = line.getBoundingClientRect();
@@ -73,7 +73,7 @@ function VideoCard({ panel, v }: { panel: string; v: Picture }) {
     go(e.clientX);
     line.setPointerCapture(e.pointerId);
     line.onpointermove = (m) => go(m.clientX);
-    line.onpointerup = () => (line.onpointermove = null);
+    line.onpointerup = line.onpointercancel = line.onlostpointercapture = () => (line.onpointermove = null);
   };
   const full = () => {
     const el = box.current?.querySelector<HTMLElement>(".vc-stage");
@@ -130,13 +130,13 @@ function VideoCard({ panel, v }: { panel: string; v: Picture }) {
         </button>
         <div className="vc-ctl">
           <div className="vc-line" onPointerDown={scrub} role="slider" aria-valuemin={0} aria-valuemax={Math.round(dur)} aria-valuenow={Math.round(at)} aria-label={t("vc.seek")}>
-            <i style={{ width: `${dur ? (at / dur) * 100 : 0}%` }} />
+            <i style={{ width: `${seekable(dur) ? (at / dur) * 100 : 0}%` }} />
           </div>
           <div className="vc-row">
             <button type="button" onClick={toggle} aria-label={t(playing ? "vc.pause" : "vc.play")}>
               {playing ? <svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg> : <svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" /></svg>}
             </button>
-            <span className="vc-time">{`${clock(at)} / ${clock(dur)}`}</span>
+            <span className="vc-time">{seekable(dur) ? `${clock(at)} / ${clock(dur)}` : clock(at)}</span>
             <span className="vc-gap" />
             <button type="button" className="vc-speed" onClick={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length])} title={t("vc.speed")}>{`${speed}×`}</button>
             <button type="button" onClick={() => video.current && (video.current.muted = !video.current.muted)} aria-label={t(muted ? "vc.unmute" : "vc.mute")}>

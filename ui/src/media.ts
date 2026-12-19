@@ -48,3 +48,6 @@ export async function fetchWhole(panel: string, path: string): Promise<ArrayBuff
   for (const p of parts) all.set(new Uint8Array(p), o), (o += p.byteLength);
   return all.buffer;
 }
+
+/** A length one can seek in: known and finite (a webm recorded in a browser often says neither). */
+export const seekable = (d: number) => Number.isFinite(d) && d > 0;

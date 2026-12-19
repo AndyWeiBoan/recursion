@@ -1310,3 +1310,4 @@ button.welcome-to { color: inherit; font: inherit; }
 .vc-big:focus-visible, .vc-more:focus-visible, .vc-row button:focus-visible { box-shadow: 0 0 0 2px #fff; }
 .vc-failed-acts { display: flex; gap: 8px; }
 .pv-video-off { width: min(480px, 100%); margin: 24px auto; }
+.pv-audio { padding: 24px; display: flex; justify-content: center; }

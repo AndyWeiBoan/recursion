@@ -318,6 +318,9 @@ fn start_live(app: AppHandle, samples: Arc<Mutex<Vec<f32>>>, rate: u32) -> Live 
     let mine = said.clone();
     let done = std::thread::spawn(move || {
         let mut last = (String::new(), String::new());
+        // Reads that failed in a row: past a few the recognizer is broken, and each round would read
+        // a longer stretch again. Then nothing more is shown while recording; the stop reads the rest.
+        let mut failed = 0;
         while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(std::time::Duration::from_millis(LIVE_MS)) {
             let cut = mine.lock().unwrap().cut;
             let seg: Vec<f32> = samples.lock().unwrap().get(cut..).map(<[f32]>::to_vec).unwrap_or_default();
@@ -327,8 +330,16 @@ fn start_live(app: AppHandle, samples: Arc<Mutex<Vec<f32>>>, rate: u32) -> Live 
             // Settled only once it is read: a read that failed leaves the cut where it was, so the
             // next round (or the stop) reads that speech again rather than skipping it (#9 review).
             let read_ok = |x: &[f32]| if has_speech(x, rate) { read(x, rate).ok() } else { Some(String::new()) };
-            let rest = match settle.and_then(|p| read_ok(&seg[..p]).map(|text| (p, text))) {
+            let settled = settle.map(|p| read_ok(&seg[..p]).map(|text| (p, text)));
+            if matches!(settled, Some(None)) {
+                failed += 1;
+                if failed >= 3 {
+                    break;
+                }
+            }
+            let rest = match settled.flatten() {
                 Some((p, text)) => {
+                    failed = 0;
                     let mut m = mine.lock().unwrap();
                     m.text = join(&m.text, &text);
                     m.cut = cut + p;

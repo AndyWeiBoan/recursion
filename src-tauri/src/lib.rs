@@ -337,6 +337,10 @@ async fn save_bytes(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let path = percent_decode(request.headers().get("path").and_then(|v| v.to_str().ok()).ok_or("missing path")?)?;
     // `append`: a piece after the ones before (a big file saved as it is read, never held whole).
     let append = request.headers().get("append").is_some();
+    // `remove`: what was written of a file whose saving failed, taken away.
+    if request.headers().get("remove").is_some() {
+        return std::fs::remove_file(path).map_err(|e| e.to_string());
+    }
     // Off the main thread: a big export must not freeze the window.
     let bytes = bytes.clone();
     tauri::async_runtime::spawn_blocking(move || {

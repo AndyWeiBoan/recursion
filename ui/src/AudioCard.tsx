@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fileLink, fileUrl, openExternal, send } from "./client";
 import { saveDownload } from "./clipboard";
 import { t } from "./i18n";
-import { fetchWhole, mediaOk } from "./media";
+import { fetchWhole, mediaOk, seekable } from "./media";
 import { nameOf, type Picture } from "./pictures";
 import { FloatMenu } from "./SessionTree";
 
@@ -30,11 +30,15 @@ async function sizeOf(panel: string, path: string): Promise<number | null> {
   return r?.ok && Number.isFinite(total) ? total : null;
 }
 
-// Each file's loudness, worked out once (decoding is the costly part) and kept while the app runs.
+// Each file's loudness (a long recording isn't read whole to draw it: past WAVE_MAX_BYTES the wave
+// stays a level line), worked out once (decoding is the costly part) and kept while the app runs.
 const waves = new Map<string, Promise<number[] | null>>();
 let decoding: Promise<void> = Promise.resolve();
-function waveOf(panel: string, path: string): Promise<number[] | null> {
-  const key = `${panel}/${path}`;
+async function waveOf(panel: string, path: string): Promise<number[] | null> {
+  // Known by its size too: the same name made again (another out.mp3) is drawn again.
+  const size = await sizeOf(panel, path);
+  if (size === null || size > WAVE_MAX_BYTES) return null;
+  const key = `${panel}/${path}/${size}`;
   let w = waves.get(key);
   if (!w) {
     w = (async () => {
@@ -50,10 +54,6 @@ function waveOf(panel: string, path: string): Promise<number[] | null> {
       }
     })();
     async function read(): Promise<number[] | null> {
-      // A long recording isn't read whole to draw it (its file and its decoded samples both held
-      // at once): past this, the wave stays a level line.
-      const size = await sizeOf(panel, path);
-      if (size === null || size > WAVE_MAX_BYTES) return null;
       const bytes = await fetchWhole(panel, path);
       if (!bytes) return null;
       // Decoded at 8 kHz: plenty for a wave, a sixth of the memory of 48 kHz.
@@ -74,6 +74,8 @@ function waveOf(panel: string, path: string): Promise<number[] | null> {
       });
     }
     waves.set(key, w);
+    // A read that failed (the daemon away a moment) isn't kept: asked again next time.
+    void w.then((r) => r === null && waves.delete(key));
   }
   return w;
 }
@@ -149,20 +151,22 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
   };
   const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
     // Only the main button: a right-click opens the menu, it doesn't move where it plays (#9 review).
-    if (e.button !== 0) return;
+    // A length not known (a webm recorded in a browser): nowhere to go.
+    if (e.button !== 0 || !seekable(dur)) return;
     const line = e.currentTarget;
     const go = (x: number) => {
       const el = audio.current;
-      if (el && dur) el.currentTime = fraction(x) * dur;
+      if (el) el.currentTime = fraction(x) * dur;
     };
     go(e.clientX);
     line.setPointerCapture(e.pointerId);
     line.onpointermove = (m) => go(m.clientX);
-    line.onpointerup = () => (line.onpointermove = null);
+    // Let go, or taken away (another window, a touch scroll): it no longer follows the pointer.
+    line.onpointerup = line.onpointercancel = line.onlostpointercapture = () => (line.onpointermove = null);
   };
   // Until its wave is worked out, a level line of the smallest dots: the row's height is already set.
   const levels = useMemo(() => (wave ? linesOf(wave, n) : Array<number>(n).fill(0)), [wave, n]);
-  const lit = dur ? (at / dur) * n : 0;
+  const lit = seekable(dur) ? (at / dur) * n : 0;
   const elsewhere = () => void fileLink(panel, a.path).then((url) => {
     if (url) void openExternal(url);
   });
@@ -196,7 +200,7 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
             <i key={i} className={i < lit ? "on" : hover >= 0 && i < hover ? "ahead" : undefined} style={{ height: `${Math.max(2, Math.round(l * TALL))}px` }} />
           ))}
         </div>
-        <span className="ac-time">{`${clock(at)} / ${clock(dur)}`}</span>
+        <span className="ac-time">{seekable(dur) ? `${clock(at)} / ${clock(dur)}` : clock(at)}</span>
         {src && (
           <audio
             ref={audio}
