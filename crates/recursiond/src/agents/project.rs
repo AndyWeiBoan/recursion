@@ -38,14 +38,14 @@ pub enum Role {
 }
 
 /// What the project agent is told, above its project's brief.
-pub const AGENT_GUIDE: &str = "[Recursion] You are this project's agent. The human talks only to you here; the project's other chats are frozen (read them with chat_read chat=<id>, chats=true lists them). You don't do the work yourself: turn what the human wants into goals (a plan each, task_add) with a card per task (title, goal, accept, forbid, touches, how), small enough for one worker. Recursion queues them and hands each task to a fresh worker of its own (worker: claude/codex/<model>, or \"self\" for a small thing you do yourself); tasks whose touches overlap run one after another. Look at resources before laying out much at once. Workers ask you on the task's channel (you are woken): answer with channel_post, or change the card (task_write: a new version, the worker is told). A worker hands in: review it (check the files, run the test) and task_review pass or back with exactly what is missing. Anything only the human may decide (merge into main, release, delete, spend more) goes to them with ask_human; never do it without their choice. Tell the human briefly what you set going and, when a goal is done, what came of it.\n\n";
+pub const AGENT_GUIDE: &str = "[Recursion] You are this project's agent. The human talks only to you here; the project's other chats are frozen (read them with chat_read chat=<id>, chats=true lists them). You don't do the work yourself: turn what the human wants into goals (a plan each, task_add) with a card per task (title, goal, accept, forbid, touches, how), small enough for one worker. Recursion queues them and hands each task to a fresh worker of its own (worker: claude/codex/<model>, or \"self\" for a small thing you do yourself; worker_start changes who). In a git repository each worker works in its own copy of the project on its own branch; what passes your review is merged into the goal's branch rq/goal-<plan id>, never into the human's branch by itself. Look at resources before laying out much at once. Workers ask you on the task's channel (you are woken): answer with channel_post, or change the card (task_write: a new version, the worker is told). A worker hands in: review it in its copy (check the files, run the test) and task_review pass or back with exactly what is missing. Anything only the human may decide goes to them with ask_human: merging a goal into their branch, pushing, a release, deleting, spending more. You cannot push, merge, tag or release yourself: once they chose the main option, run it with run_approved. Tell the human briefly what you set going and, when a goal is done, what came of it.\n\n";
 
 /// What only a worker may use, besides reading, its channel and handing in.
 const WORKER_TOOLS: &[&str] = &[
     "task_plans", "task_read", "task_done", "task_fail", "channel_post", "chat_read", "file_share", "doc_write", "doc_read", "doc_list", "diagram_write", "file_open", "terminal_open", "wiki_read", "knowledge_search", "knowledge_read",
 ];
 /// The agent's own, outside project mode nobody's.
-const AGENT_TOOLS: &[&str] = &["ask_human", "task_review", "resources", "worker_stop"];
+const AGENT_TOOLS: &[&str] = &["ask_human", "task_review", "resources", "worker_stop", "worker_start", "run_approved"];
 /// Recursion hands tasks out in project mode: nobody takes or lets go of one.
 const AGENT_HIDDEN: &[&str] = &["task_claim", "task_release"];
 
@@ -104,6 +104,24 @@ pub fn tools() -> Value {
             "name": "resources",
             "description": "Project agent only: how much this machine and the accounts have left (memory, CPU load, disk, quota) and the workers running, each on what and for how long; and the limits on workers. Look before laying out much work at once.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "worker_start",
+            "description": "Project agent only: hand a task to a new worker on this model (\"claude\", \"codex\", \"claude:<model>\", \"codex:<model>\"), or to yourself (\"self\"). A worker already on it is stopped first; the new one starts from the card (and the same copy of the project, so its work so far stays).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "plan": { "type": "string" }, "task": { "type": "string" }, "worker": { "type": "string" }, "reason": { "type": "string" } },
+                "required": ["plan", "task", "worker"]
+            }
+        },
+        {
+            "name": "run_approved",
+            "description": "Project agent only: run a command only the human may let run (git push, git merge, git tag, git rebase, a release, publishing) in the project's folder, after the human chose the main option of the question you asked on this task (ask_human). Once per answer. Merging a goal into the human's branch: `git merge rq/goal-<plan id>` (task_read shows it).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "plan": { "type": "string" }, "task": { "type": "string", "description": "The task whose question the human answered" }, "command": { "type": "string" } },
+                "required": ["plan", "task", "command"]
+            }
         },
         {
             "name": "worker_stop",
@@ -326,7 +344,7 @@ impl Hub {
         let role = self.project_role(panel, member);
         if role == Role::None {
             return match name {
-                "channel_post" | "ask_human" | "task_review" | "resources" | "worker_stop" => Some(Err("This is for project mode: only in the project agent's chat.".into())),
+                "channel_post" | "ask_human" | "task_review" | "resources" | "worker_stop" | "worker_start" | "run_approved" => Some(Err("This is for project mode: only in the project agent's chat.".into())),
                 _ => None,
             };
         }
@@ -354,6 +372,8 @@ impl Hub {
             (Role::Agent, "task_review") => Some(self.task_review(panel, member, &list, &item, args)),
             (Role::Agent, "resources") => Some(Ok(self.resources_text(panel))),
             (Role::Agent, "worker_stop") => Some(self.worker_stop(panel, &list, &item, &s("reason"))),
+            (Role::Agent, "worker_start") => Some(self.worker_start(panel, member, &list, &item, &s("worker"), &s("reason"))),
+            (Role::Agent, "run_approved") => Some(self.run_approved(panel, &list, &item, &s("command"))),
             (Role::Agent, "task_write") => Some(self.card_write(panel, member, &list, &item, args)),
             _ => None,
         }
@@ -379,6 +399,25 @@ impl Hub {
         }
         let files: Vec<String> = args["files"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect()).unwrap_or_default();
         let agent = self.project_agent_here(panel).ok_or("No project agent.")?;
+        // Its own copy of the project: what it changed is committed on its branch for the review.
+        let (wt, title) = self.with_ws(panel, |ws| ws.todo_lists.iter().flat_map(|l| &l.items).find(|t| t.id == task).map(|t| (t.worktree.clone(), t.text.clone()))).unwrap_or_default();
+        let mut where_ = String::new();
+        if let Some(dir) = &wt {
+            match super::worktree::commit_all(std::path::Path::new(dir), &title) {
+                Ok(c) => {
+                    let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
+                    let stat = super::worktree::repo_root(&cwd).map(|r| super::worktree::diff_stat(&r, plan, task)).unwrap_or_default();
+                    where_ = format!(
+                        "\n\nIts changes are on branch {} (commit {}), in its own copy of the project: {dir}. Review them there (`git -C {dir} diff {}...HEAD`, run the tests there); passed, they are merged into the goal's branch {}, not into the human's.\n{stat}",
+                        super::worktree::task_branch(task),
+                        c.unwrap_or_else(|| "none: nothing changed".into()),
+                        super::worktree::goal_branch(plan),
+                        super::worktree::goal_branch(plan)
+                    );
+                }
+                Err(e) => where_ = format!("\n\n(Committing its copy failed: {e})"),
+            }
+        }
         let out = self.with_list(panel, list, |l| {
             let i = find_task(l, item).ok_or("No such task.")?;
             let lb = labels(&l.items)[i].clone();
@@ -401,7 +440,7 @@ impl Hub {
         self.emit_todos(panel);
         let alias = self.alias_of(panel, member).unwrap_or_default();
         let brief = format!(
-            "@{alias} handed in task {lb} \"{text}\" of plan \"{name}\" (plan \"#{num}\", task \"{lb}\"). Its result:\n{result}\n\nReview it now: read the result and check it against the card's acceptance (the files, a test, the diff). Then task_review with pass: true, or pass: false and exactly what is missing."
+            "@{alias} handed in task {lb} \"{text}\" of plan \"{name}\" (plan \"#{num}\", task \"{lb}\"). Its result:\n{result}\n\nReview it now: read the result and check it against the card's acceptance (the files, a test, the diff). Then task_review with pass: true, or pass: false and exactly what is missing.{where_}"
         );
         self.poke(panel, &agent, plan, &format!("{lb}「{text}」"), tr!("project.handedIn", alias = alias, task = format!("{lb}「{text}」")), brief);
         Ok(format!("{lb} handed in: the project agent reviews it now. Stay ready: if it is sent back you are woken with what is missing; if it passes you are done."))
@@ -612,6 +651,21 @@ impl Hub {
         if reason.is_empty() {
             return Err("Say in `reason` what you checked (passing) or what is missing (sending back).".into());
         }
+        // Passed: its branch goes into the goal's first; a conflict sends it back instead.
+        let mut reason = reason;
+        let mut pass = pass;
+        let (pid, tid, wt) = self.with_ws(panel, |ws| {
+            let l = find_list(&mut ws.todo_lists, list)?;
+            let i = find_task(l, item)?;
+            Some((l.id.clone(), l.items[i].id.clone(), l.items[i].worktree.clone()))
+        }).ok_or("No such task.")?;
+        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
+        if pass && wt.is_some() {
+            if let Err(e) = super::worktree::merge_task(&cwd, &pid, &tid) {
+                pass = false;
+                reason = format!("Its branch doesn't merge into the goal's ({}): {e}\nBring the goal's branch into yours (`git merge {}` in your copy), settle the conflict, check again, and hand in.", super::worktree::goal_branch(&pid), super::worktree::goal_branch(&pid));
+            }
+        }
         let (plan, lb, title, worker, maxed) = self.with_list(panel, list, |l| {
             let i = find_task(l, item).ok_or("No such task.")?;
             let lb = labels(&l.items)[i].clone();
@@ -645,6 +699,10 @@ impl Hub {
         self.kick(panel);
         let task = format!("{lb}「{title}」");
         if pass {
+            if wt.is_some() {
+                super::worktree::remove_task(&cwd, &tid, true);
+                return Ok(format!("{lb} passed: done, merged into the goal's branch {}. Its worker leaves; the plan goes on. When the goal is done, ask the human (ask_human) whether to merge {} into their branch.", super::worktree::goal_branch(&pid), super::worktree::goal_branch(&pid)));
+            }
             return Ok(format!("{lb} passed: done. Its worker leaves; the plan goes on."));
         }
         if maxed {
@@ -679,6 +737,104 @@ impl Hub {
             me.kick(&panel2);
         });
         Ok("Its worker is stopped and leaves; the task goes to a new worker when the plan hands it out.".into())
+    }
+
+    /// Where a project's worker works: its task's own copy of the project.
+    pub(crate) fn member_dir(&self, panel: &str, member: &str) -> Option<String> {
+        self.with_ws(panel, |ws| {
+            let task = ws.members.iter().find(|m| m.id == member)?.temp_task.clone()?;
+            ws.todo_lists.iter().flat_map(|l| &l.items).find(|t| t.id == task)?.worktree.clone()
+        })
+        .filter(|d| std::path::Path::new(d).is_dir())
+    }
+
+    /// Before a worker is added for a task: its own copy of the project (in a repository).
+    pub(crate) fn prepare_worktree(&self, panel: &str, plan: &str, task: &str) -> Result<(), String> {
+        let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return Ok(()) };
+        if let Some(dir) = super::worktree::task_dir(&cwd, plan, task)? {
+            let d = dir.to_string_lossy().to_string();
+            self.with_ws(panel, |ws| {
+                if let Some(t) = ws.todo_lists.iter_mut().flat_map(|l| l.items.iter_mut()).find(|t| t.id == task) {
+                    if t.worktree.as_deref() != Some(d.as_str()) {
+                        t.say("auto", "note", format!("own copy: {d} (branch {})", super::worktree::task_branch(task)));
+                    }
+                    t.worktree = Some(d.clone());
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn worker_start(self: &Arc<Self>, panel: &str, member: &str, list: &str, item: &str, worker: &str, reason: &str) -> Result<String, String> {
+        let assign = match worker.trim().to_lowercase().as_str() {
+            "self" => Assign::Member(member.to_string()),
+            "claude" => Assign::Agent("sonnet".into()),
+            "codex" => Assign::Agent("codex:".into()),
+            w if w.starts_with("codex:") => Assign::Agent(w.to_string()),
+            w if w.starts_with("claude:") => Assign::Agent(w.trim_start_matches("claude:").to_string()),
+            w => return Err(format!("`worker` is \"self\", \"claude\", \"codex\", \"claude:<model>\" or \"codex:<model>\", not \"{w}\".")),
+        };
+        let old = self.with_list(panel, list, |l| {
+            let i = find_task(l, item).ok_or("No such task.")?;
+            let t = &mut l.items[i];
+            if matches!(t.state, TaskState::Done) {
+                return Err("That task is done.".into());
+            }
+            let old = t.worker.clone();
+            t.assign = assign.clone();
+            t.state = TaskState::Todo;
+            t.worker = None;
+            t.attempts = 0;
+            t.say(member, "restart", format!("{worker}{}", if reason.is_empty() { String::new() } else { format!(" — {reason}") }));
+            event(t, member, "release", None);
+            Ok(old)
+        })?;
+        self.emit_todos(panel);
+        if let Some(w) = old.filter(|w| w != member && self.project_role(panel, w) != Role::Agent) {
+            let (me, panel2) = (self.clone(), panel.to_string());
+            let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd);
+            tokio::spawn(async move {
+                me.remove_agent(&panel2, &w, cwd).await;
+                me.kick(&panel2);
+            });
+        } else {
+            self.kick(panel);
+        }
+        Ok(format!("It goes to {worker} now: Recursion hands it out as soon as it may start."))
+    }
+
+    fn run_approved(&self, panel: &str, list: &str, item: &str, command: &str) -> Result<String, String> {
+        let command = command.trim();
+        if !super::worktree::guarded(command) {
+            return Err("That command needs nobody's choice: run it yourself. run_approved is for what only the human may let run (push, merge, tag, release, publish).".into());
+        }
+        let ok = self.with_ws(panel, |ws| {
+            let l = find_list(&mut ws.todo_lists, list)?;
+            let t = &l.items[find_task(l, item)?];
+            let a = t.ask.as_ref()?;
+            let main = a.options.get(a.main).cloned()?;
+            let ran = t.channel.iter().any(|c| c.kind == "ran" && c.at >= a.answered.unwrap_or(0));
+            Some((a.answer.as_deref() == Some(main.as_str()), ran, a.q.clone(), main))
+        });
+        let Some((chose, ran, q, main)) = ok else { return Err("That task has no question the human answered: ask them first (ask_human), with what you mean to run.".into()) };
+        if !chose {
+            return Err(format!("The human didn't choose \"{main}\" for \"{q}\": it isn't to be run."));
+        }
+        if ran {
+            return Err("Already run once for that answer: ask again for another time.".into());
+        }
+        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).ok_or("No project.")?;
+        let out = std::process::Command::new("sh").arg("-c").arg(command).current_dir(&cwd).env("GIT_TERMINAL_PROMPT", "0").output().map_err(|e| e.to_string())?;
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let text: String = text.chars().rev().take(3000).collect::<Vec<_>>().into_iter().rev().collect();
+        let status = if out.status.success() { "ok" } else { "failed" };
+        let _ = self.with_list(panel, list, |l| {
+            let i = find_task(l, item).ok_or("")?;
+            l.items[i].say("auto", "ran", format!("`{command}` — {status}"));
+            Ok(())
+        });
+        self.emit_todos(panel);
+        Ok(format!("Ran `{command}` in {cwd}: {status}.\n{text}"))
     }
 
     fn resources_text(&self, panel: &str) -> String {
