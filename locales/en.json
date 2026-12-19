@@ -2838,5 +2838,12 @@
   "vc.open": "Open in the browser",
   "vc.speed": "Playback speed",
   "vc.replay": "Play from the start",
-  "vc.noPlayer": "This build of the app can't play videos in the chat"
+  "vc.noPlayer": "This build of the app can't play videos in the chat",
+  "vc.play": "Play",
+  "vc.pause": "Pause",
+  "vc.more": "More",
+  "vc.seek": "Position",
+  "vc.mute": "Mute",
+  "vc.unmute": "Unmute",
+  "vc.full": "Full screen (double-click)"
 }

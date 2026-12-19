@@ -8,6 +8,7 @@ import { saveDownload } from "./clipboard";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { nameOf, type Picture } from "./pictures";
+import { FloatMenu } from "./SessionTree";
 
 const SPEEDS = [1, 1.5, 2, 0.5];
 
@@ -70,41 +71,120 @@ function VideoCard({ panel, v }: { panel: string; v: Picture }) {
     for (const p of parts) all.set(new Uint8Array(p), o), (o += p.byteLength);
     await saveDownload(v.path.split("/").pop() || "video.mp4", all.buffer);
   };
-  return (
-    <div ref={box} className="vc">
-      {failed || ok === false ? (
-        // The webview can't play it (a format it has no decoder for): it still opens elsewhere.
+  const [playing, setPlaying] = useState(false);
+  const [at, setAt] = useState(0);
+  const [dur, setDur] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const moreBtn = useRef<HTMLButtonElement>(null);
+  const toggle = () => {
+    const el = video.current;
+    if (!el) return;
+    if (el.paused) void el.play();
+    else el.pause();
+  };
+  const seek = (to: number) => {
+    const el = video.current;
+    if (el && dur) el.currentTime = Math.max(0, Math.min(dur, to));
+  };
+  // Pressed on the line, dragged along it: where it is let go.
+  const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    const line = e.currentTarget;
+    const go = (x: number) => {
+      const r = line.getBoundingClientRect();
+      seek(((x - r.left) / r.width) * dur);
+    };
+    go(e.clientX);
+    line.setPointerCapture(e.pointerId);
+    line.onpointermove = (m) => go(m.clientX);
+    line.onpointerup = () => (line.onpointermove = null);
+  };
+  const full = () => {
+    const el = box.current?.querySelector<HTMLElement>(".vc-stage");
+    if (!el) return;
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void el.requestFullscreen?.();
+  };
+  if (failed || ok === false)
+    return (
+      <div ref={box} className="vc">
+        {/* The webview can't play it (no decoder, or no GStreamer at all): it still opens elsewhere. */}
         <div className="vc-failed">
           <Icon name="play" size={18} />
           <span>{t(ok === false ? "vc.noPlayer" : "vc.cantPlay")}</span>
           <button type="button" onClick={elsewhere}>{t("vc.open")}</button>
         </div>
-      ) : (
-        <video ref={video} className="vc-video" src={src ?? undefined} controls preload="metadata" playsInline onError={() => src && setFailed(true)} />
-      )}
-      <div className="vc-bar">
-        <span className="vc-name" title={v.path}>{name}</span>
-        {!failed && ok !== false && (
-          <>
-            <button type="button" onClick={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length])} title={t("vc.speed")}>{`${speed}×`}</button>
-            <button
-              type="button"
-              onClick={() => {
-                const el = video.current;
-                if (el) (el.currentTime = 0), void el.play();
-              }}
-              title={t("vc.replay")}
-            >
-              <Icon name="reload" size={13} />
-            </button>
-          </>
-        )}
-        <button type="button" onClick={() => void save()} title={t("iw.save")}><Icon name="download" size={13} /></button>
-        <button type="button" onClick={open} title={t("iw.window")}><Icon name="open" size={13} /></button>
+        <div className="vc-cap" title={v.path}>{name}</div>
       </div>
+    );
+  return (
+    <div ref={box} className="vc">
+      <div
+        className={`vc-stage${playing ? " playing" : ""}${menu ? " held" : ""}`}
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === " " || e.key === "k") e.preventDefault(), toggle();
+          else if (e.key === "ArrowLeft") e.preventDefault(), seek(at - 5);
+          else if (e.key === "ArrowRight") e.preventDefault(), seek(at + 5);
+          else if (e.key === "f") full();
+        }}
+      >
+        <video
+          ref={video}
+          src={src ?? undefined}
+          preload="metadata"
+          playsInline
+          onClick={toggle}
+          onDoubleClick={full}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onTimeUpdate={(e) => setAt(e.currentTarget.currentTime)}
+          onLoadedMetadata={(e) => setDur(e.currentTarget.duration || 0)}
+          onDurationChange={(e) => setDur(e.currentTarget.duration || 0)}
+          onVolumeChange={(e) => setMuted(e.currentTarget.muted)}
+          onError={() => src && setFailed(true)}
+        />
+        {!playing && (
+          <button type="button" className="vc-big" onClick={toggle} aria-label={t("vc.play")}>
+            <svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" /></svg>
+          </button>
+        )}
+        <button ref={moreBtn} type="button" className="vc-more" onClick={() => setMenu((m) => !m)} aria-label={t("vc.more")}>
+          <Icon name="more" size={15} />
+        </button>
+        <div className="vc-ctl">
+          <div className="vc-line" onPointerDown={scrub} role="slider" aria-valuemin={0} aria-valuemax={Math.round(dur)} aria-valuenow={Math.round(at)} aria-label={t("vc.seek")}>
+            <i style={{ width: `${dur ? (at / dur) * 100 : 0}%` }} />
+          </div>
+          <div className="vc-row">
+            <button type="button" onClick={toggle} aria-label={t(playing ? "vc.pause" : "vc.play")}>
+              {playing ? <svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg> : <svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" /></svg>}
+            </button>
+            <span className="vc-time">{`${clock(at)} / ${clock(dur)}`}</span>
+            <span className="vc-gap" />
+            <button type="button" className="vc-speed" onClick={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length])} title={t("vc.speed")}>{`${speed}×`}</button>
+            <button type="button" onClick={() => video.current && (video.current.muted = !video.current.muted)} aria-label={t(muted ? "vc.unmute" : "vc.mute")}>
+              <Icon name={muted ? "muted" : "unmuted"} size={16} />
+            </button>
+            <button type="button" onClick={full} aria-label={t("vc.full")}>
+              <svg viewBox="0 0 24 24" className="line"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div className="vc-cap" title={v.path}>{name}</div>
+      {menu && (
+        <FloatMenu anchor={moreBtn.current} onClose={() => setMenu(false)}>
+          <button onClick={() => (setMenu(false), void save())}>{t("iw.save")}</button>
+          <button onClick={() => (setMenu(false), open())}>{t("iw.window")}</button>
+          <button onClick={() => (setMenu(false), elsewhere())}>{t("vc.open")}</button>
+        </FloatMenu>
+      )}
     </div>
   );
 }
+
+const clock = (s: number) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "0:00");
 
 export default function Videos({ panel, videos }: { panel: string; videos: Picture[] }) {
   return (
