@@ -29,6 +29,7 @@ mod threads;
 mod plans;
 mod auto;
 pub(crate) mod project;
+mod worktree;
 mod translate;
 pub use auto::{allow_workflow_checks, pick_parts, run_dir, run_rule, try_check, try_star_script};
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
@@ -1368,6 +1369,7 @@ impl Hub {
         }
         let running = self.procs.lock().unwrap().contains_key(&(panel.to_string(), m.id.clone()));
         if !running {
+            let cwd = self.member_dir(panel, &m.id).unwrap_or_else(|| cwd.clone());
             match m.kind {
                 AgentKind::Claude => self.spawn(panel, &m, &cwd).await?,
                 AgentKind::Codex => self.spawn_codex(panel, &m, &cwd).await?,
@@ -2704,6 +2706,9 @@ impl Hub {
             })
         };
         if !running {
+            // A project's worker works in its own copy of the project (agents/worktree.rs).
+            let own = self.member_dir(panel, &m.id);
+            let cwd = own.as_deref().unwrap_or(cwd);
             let started = match m.kind {
                 AgentKind::Claude => self.spawn(panel, m, cwd).await,
                 AgentKind::Codex => self.spawn_codex(panel, m, cwd).await,
@@ -2863,8 +2868,16 @@ impl Hub {
         cmd.args(servers.keys().map(|n| format!("mcp__{n}")));
         // Its roles only read: none of Claude's own tools that change files or run commands.
         let ro = self.files_ro(panel, &m.id);
-        if ro {
-            cmd.args(["--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit"]);
+        // Project mode: pushing, merging, tagging, releasing only with the human's choice (run_approved).
+        let guarded = self.project_role(panel, &m.id) != project::Role::None;
+        match (ro, guarded) {
+            (true, _) => {
+                cmd.args(["--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit"]);
+            }
+            (false, true) => {
+                cmd.args(["--disallowedTools", &worktree::disallowed()]);
+            }
+            _ => {}
         }
         match (&m.model, &m.cli_session_id) {
             (Some(model), _) => {

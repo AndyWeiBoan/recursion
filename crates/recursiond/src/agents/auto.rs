@@ -274,7 +274,15 @@ impl Hub {
         }
         let proj = project.agent.as_ref().is_some_and(|(chat, _)| chat == panel);
         self.moderators_leave(panel, &cwd);
-        let plans: Vec<String> = self.with_ws(panel, |ws| ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).map(|l| l.id.clone()).collect());
+        let plans: Vec<String> = self.with_ws(panel, |ws| {
+            let mut ls: Vec<&crate::workspace::Plan> = ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).collect();
+            // Project mode's order when room frees up: goals already going (their next step) before
+            // new goals, each the oldest first; reviews come first within a goal (hand_out_to).
+            if proj {
+                ls.sort_by_key(|l| (!l.items.iter().any(|t| t.state != TaskState::Todo), l.created));
+            }
+            ls.into_iter().map(|l| l.id.clone()).collect()
+        });
         for plan in plans {
             let members: Vec<Member> = self.with_ws(panel, |ws| ws.members.clone());
             // Busy: answering now, or holding a task of any plan.
@@ -1385,6 +1393,10 @@ impl Hub {
         let (kind, model) = pick_parts(&a.pick);
         let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
         let base = a.role.as_ref().and_then(|r| crate::roles::list(&cwd).into_iter().find(|x| &x.id == r)).map(|r| r.name).unwrap_or_else(|| if a.task_id.is_some() { "worker".into() } else { tr!("run.agentAlias") });
+        // A project's worker: its own copy of the project first, where it will work.
+        if let Some(t) = &a.task_id {
+            self.prepare_worktree(panel, plan, t)?;
+        }
         let id = self.add_temp_agent(panel, plan, &base, kind, model, a.role.clone().into_iter().collect()).await?;
         if let Some(t) = &a.task_id {
             self.update_member(panel, &id, |m| m.temp_task = Some(t.clone()));
@@ -1799,7 +1811,11 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
     }
     let open = open_step(&l.items, &st);
     // What may start: the open step's tasks, and earlier ones nobody waits for that never started.
-    let ready: Vec<usize> = st.iter().take(open + 1).flatten().copied().filter(|&i| l.items[i].state == TaskState::Todo && !l.items[i].archived).collect();
+    let mut ready: Vec<usize> = st.iter().take(open + 1).flatten().copied().filter(|&i| l.items[i].state == TaskState::Todo && !l.items[i].archived).collect();
+    // Project mode: reviews and checks first, then the rest in order.
+    if pool.as_ref().is_some_and(|p| p.project) {
+        ready.sort_by_key(|&i| !(l.items[i].rel == Rel::Other || l.items[i].script.is_some()));
+    }
     // A run's own agents; any other plan's, the chat's (those added for runs are theirs only).
     let agents: Vec<&Member> = match &pool {
         Some(_) => members.iter().filter(|m| m.temp_run.as_deref() == Some(l.id.as_str())).collect(),
@@ -2229,7 +2245,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), file: String::new(), branches: vec![], hits: vec![], skipped: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, rel_to: None, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None, ver: 0, result_ver: None, accept: String::new(), forbid: String::new(), touches: vec![], ask: None, channel: vec![] }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), file: String::new(), branches: vec![], hits: vec![], skipped: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, rel_to: None, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None, ver: 0, result_ver: None, accept: String::new(), forbid: String::new(), touches: vec![], ask: None, channel: vec![], worktree: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None, vars: Default::default(), ended: None }

@@ -449,6 +449,8 @@ enum In {
     ProjectLimitsSet { session: String, limits: model::ProjectLimits },
     /// The human picks one of the choices of a project task's question.
     TaskAnswer { panel: String, list: String, id: String, choice: usize },
+    /// How much memory this machine uses, for the summary's Worker tab (answered as `sys_mem`).
+    SysMem,
     /// The human publishes a draft, as it is or as they edited it.
     WorkflowPublish { panel: String, id: String, #[serde(default)] edited: Option<WorkflowEdit> },
     WorkflowDiscard { panel: String, id: String },
@@ -2483,6 +2485,11 @@ impl App {
                 if let Some(c) = chat {
                     self.hub.kick(&c);
                 }
+            }
+            SysMem => {
+                let lim = *self.hub.auto_limits.lock().unwrap();
+                self.hub.broadcast(serde_json::json!({ "t": "sys_mem", "pct": agents::project::mem_used_pct(), "mem_max": lim.mem_pct, "workers_max": lim.max_workers }));
+                changed = false;
             }
             TaskAnswer { panel, list, id, choice } => {
                 self.hub.task_answer(&panel, &list, &id, choice)?;

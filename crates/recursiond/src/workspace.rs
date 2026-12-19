@@ -990,6 +990,9 @@ pub struct Task {
     /// changed, handed in, reviewed). The human reads it; nobody types into it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channel: Vec<ChanMsg>,
+    /// Its worker's own copy of the project (agents/worktree.rs), when the project is a repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
 }
 
 /// A question for the human on a project's task, answered by one of its choices.

@@ -413,6 +413,7 @@ impl Hub {
                         touches: n.touches.clone(),
                         ask: None,
                         channel: vec![],
+                        worktree: None,
                     };
                     ids.push(t.id.clone());
                     // Above the 完成區, which stays at the end.
@@ -1366,6 +1367,7 @@ mod tests {
             touches: vec![],
             ask: None,
             channel: vec![],
+            worktree: None,
         }
     }
 
