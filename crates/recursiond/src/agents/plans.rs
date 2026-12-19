@@ -761,9 +761,14 @@ impl Hub {
                         out.push_str(&format!(" — was for {}, who left: anyone may take it", self.who(panel, m)));
                     }
                 }
-                // A step that may send the run back: to where, how often so far.
+                // A step that may send the run back: to where, how often so far. (An outcome that
+                // jumps ahead isn't one: `go` takes only a step not after this one as going back.)
+                let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
                 for (k, b) in t.branches.iter().enumerate() {
                     if let (crate::workflows::Cond::Outcome { .. }, crate::workflows::Goto::Step { n }) = (&b.when, &b.to) {
+                        if *n > at {
+                            continue;
+                        }
                         out.push_str(&format!(" — may send back to {} ({} of {} times used)", n + 1, t.hits.get(k).copied().unwrap_or(0), b.max.unwrap_or(crate::workflows::BACK_MAX)));
                     }
                 }
@@ -774,7 +779,12 @@ impl Hub {
                     out.push_str(" — don't wait for it");
                 }
                 match t.state {
-                    TaskState::Doing => out.push_str(&format!(" — {} is on it", self.who(panel, t.worker.as_deref().unwrap_or("")))),
+                    TaskState::Doing => {
+                        out.push_str(&format!(" — {} is on it", self.who(panel, t.worker.as_deref().unwrap_or(""))));
+                        if !t.error.is_empty() {
+                            out.push_str(&format!(" — {}", t.error.lines().next().unwrap_or("")));
+                        }
+                    }
                     TaskState::Done => out.push_str(&format!(" — done by {}", self.who(panel, t.done_by.as_deref().unwrap_or("")))),
                     TaskState::Failed => {
                         out.push_str(&format!(" — failed: {}", t.error));
@@ -787,7 +797,8 @@ impl Hub {
                     TaskState::Todo => {}
                 }
                 // The cards go with task_read only: every turn would otherwise carry them all.
-                let again = if t.state == TaskState::Todo { t.error.clone() } else { String::new() };
+                // Why it is done again, also once taken: its author reads the card after task_claim.
+                let again = if matches!(t.state, TaskState::Todo | TaskState::Doing) { t.error.clone() } else { String::new() };
                 let parts = [("goal", &t.goal), ("how", &t.note), ("references", &t.refs), ("result", &t.result), ("sent back", &again)];
                 if all {
                     for (name, v) in parts.iter().filter(|(_, v)| !v.is_empty()) {
@@ -840,7 +851,10 @@ impl Hub {
                     let to = to.as_u64().filter(|&n| n >= 1 && (n as usize) <= at).ok_or_else(|| {
                         format!("\"{}\": back_to must be the number of an earlier step (1–{at}), as task_read shows it.", v["title"].as_str().unwrap_or(""))
                     })?;
-                    let max = v["back_max"].as_u64().map(|m| m as u32).unwrap_or(PLAN_BACK_MAX);
+                    let max = match v.get("back_max").filter(|x| !x.is_null()) {
+                        None => PLAN_BACK_MAX,
+                        Some(m) => m.as_u64().and_then(|m| u32::try_from(m).ok()).ok_or_else(|| format!("\"{}\": back_max must be a whole number, 0 or more.", v["title"].as_str().unwrap_or("")))?,
+                    };
                     Ok(vec![crate::workflows::Branch { when: crate::workflows::Cond::Outcome { name: crate::tr!("wf.backOutcome") }, to: crate::workflows::Goto::Step { n: to as usize - 1 }, max: Some(max) }])
                 };
                 let task = |v: &Value, at: usize| -> Result<NewTask, String> {
@@ -1543,6 +1557,11 @@ mod tests {
             assert!(err.contains("back_to must be the number of an earlier step"), "back_to {to}: {err}");
         }
         assert!(hub.with_ws(&panel, |ws| ws.todo_lists.is_empty()), "nothing added");
+        for max in [json!(-1), json!(1.5), json!("2")] {
+            let err = add(&hub, &panel, json!([{ "title": "change" }, { "title": "review", "back_to": 1, "back_max": max }])).unwrap_err();
+            assert!(err.contains("back_max must be a whole number"), "back_max {max}: {err}");
+        }
+        assert!(hub.with_ws(&panel, |ws| ws.todo_lists.is_empty()), "nothing added");
     }
 
     #[test]
@@ -1558,11 +1577,28 @@ mod tests {
         assert_eq!((items[0].state, items[0].assign.clone()), (TaskState::Todo, Assign::Member("id-lead".into())), "back to its author");
         assert_eq!(items[1].state, TaskState::Todo, "the review waits for the next round");
         assert!(claim(&hub, &panel, "id-rev", "1").unwrap_err().contains("for @lead"));
-        // The author, redoing it, reads why.
         let text = hub.todo_tool(&panel, "id-lead", "task_read", &json!({ "plan": "p" })).unwrap();
-        assert!(text.contains("the zero case is missing"), "{text}");
         assert!(text.contains("may send back to 1 (1 of 2 times used)"), "{text}");
+        // The author takes it, then reads its card: why is there still.
         claim(&hub, &panel, "id-lead", "1").unwrap();
+        let text = hub.todo_tool(&panel, "id-lead", "task_read", &json!({ "plan": "p" })).unwrap();
+        let card = text.split("sent back:").nth(1).unwrap_or_else(|| panic!("no sent back part once taken: {text}"));
+        assert!(card.contains("the zero case is missing"), "{text}");
+        assert!(text.lines().any(|l| l.contains("[~] change") && l.contains("the zero case is missing")), "{text}");
+    }
+
+    // A workflow's outcome that jumps ahead is no going back: task_read doesn't call it one.
+    #[test]
+    fn an_outcome_that_jumps_ahead_is_not_shown_as_sending_back() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        add(&hub, &panel, json!([{ "title": "change" }, { "title": "check" }, { "title": "ship" }])).unwrap();
+        hub.with_ws(&panel, |ws| {
+            let to = |n| crate::workflows::Branch { when: crate::workflows::Cond::Outcome { name: "x".into() }, to: crate::workflows::Goto::Step { n }, max: None };
+            ws.todo_lists[0].items[1].branches = vec![to(2)];
+        });
+        let text = hub.todo_tool(&panel, "id-lead", "task_read", &json!({ "plan": "p" })).unwrap();
+        assert!(!text.contains("may send back"), "{text}");
     }
 
     #[test]
