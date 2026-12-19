@@ -3900,3 +3900,8 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .pm-confirm .dim { color: var(--dim); }
 .pm-confirm-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 @media (max-width: 1100px) { .pm-body { grid-template-columns: minmax(0, 1fr); } .pm-board { grid-template-columns: repeat(2, minmax(150px, 1fr)); } }
+
+.pm-topbar { display: flex; align-items: center; gap: 10px; padding: 8px 20px; background: var(--bg); border-bottom: 1px solid var(--line); min-height: 44px; box-sizing: border-box; order: -1; }
+.pm-topbar .pm-head { flex: 1; }
+:root[data-look="claude"] .ws > .pm-topbar { order: -1; grid-row: auto; }
+:root[data-look="claude"] .ws.pm-ws { grid-template-rows: auto minmax(0, 1fr) auto auto; }

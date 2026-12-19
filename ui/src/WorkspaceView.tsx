@@ -479,7 +479,13 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
 
   return (
     <div className="ws-shell">
-      <div className="ws">
+      <div className={`ws${agentChat ? " pm-ws" : ""}`}>
+        {agentChat && (
+          <div className="pm-topbar">
+            <ProjectHead panel={panel} ws={ws} />
+            <TaskCardButton panel={panel} ws={ws} />
+          </div>
+        )}
         <ChatBar panel={panel} />
         {(members.length === 0 && ws.messages.length === 0) || (claudeLook && fresh) ? (
           <div className="ws-log ws-center">
@@ -596,11 +602,9 @@ function expiredAccount(m: Member, accounts: Account[]) {
 /** The chat's line in its panel's header: 素材 (with how many, and whether there's news), beside the panel's own buttons. */
 export function ChatHead({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
-  const proj = useProjectOf(panel);
   if (!ws) return <span className="title" />;
   return (
     <span className="title chat-head">
-      {proj.agentChat && <ProjectHead panel={panel} ws={ws} />}
       <RecapStatus panel={panel} />
     </span>
   );
@@ -611,10 +615,7 @@ export function ChatHeadButtons({ panel }: { panel: string }) {
   const ws = useWorkspace(panel);
   if (!ws) return null;
   return (
-    <>
-      <TaskCardButton panel={panel} ws={ws} />
-      <MaterialsButton panel={panel} ws={ws} />
-    </>
+    <MaterialsButton panel={panel} ws={ws} />
   );
 }
 

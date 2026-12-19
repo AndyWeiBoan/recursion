@@ -2001,8 +2001,15 @@ pub(super) fn leavers(ws: &crate::workspace::Workspace) -> Vec<String> {
         .iter()
         .filter(|m| m.status == MemberStatus::Idle && !holding.contains(&m.id.as_str()))
         .filter(|m| {
-            // A project's worker: its one task is through (or went to another).
-            m.temp_task.is_some() || m.temp_run.as_ref().is_some_and(|p| match ws.todo_lists.iter().find(|l| &l.id == p) {
+            // A project's worker: its one task is through, gone, or went to another (one still
+            // waiting to be handed to it keeps it: it was added for that).
+            if let Some(task) = &m.temp_task {
+                return match ws.todo_lists.iter().flat_map(|l| &l.items).find(|t| &t.id == task) {
+                    None => true,
+                    Some(t) => matches!(t.state, TaskState::Done | TaskState::Failed) || t.archived || t.worker.as_deref().is_some_and(|w| w != m.id),
+                };
+            }
+            m.temp_run.as_ref().is_some_and(|p| match ws.todo_lists.iter().find(|l| &l.id == p) {
                 None => true,
                 Some(l) => match &l.auto {
                     None => true,
