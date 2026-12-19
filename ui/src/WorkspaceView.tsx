@@ -1,6 +1,6 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { WikiViewer } from "./WikiViews";
-import { FrozenBar, ProjectChannel, ProjectHead, ProjectSummary, TaskCardButton, useProjectOf, useProjectView } from "./Project";
+import { ProjectChannel, ProjectHead, ProjectSummary, TaskCardButton, useProjectOf, useProjectView } from "./Project";
 import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksPage";
 import { leftUndone } from "./Todos";
 import { runWorkflow, startDebate } from "./Workflows";
@@ -499,7 +499,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
           </div>
         )}
         <ChatBar panel={panel} />
-        {(members.length === 0 && ws.messages.length === 0) || (claudeLook && fresh) ? (
+        {!proj.frozen && ((members.length === 0 && ws.messages.length === 0) || (claudeLook && fresh)) ? (
           <div className="ws-log ws-center">
             <AddAgent panel={panel} big />
             <NewChatCard panel={panel} />
@@ -517,9 +517,7 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
             <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} runLines={runLines} ratings={ws.ratings ?? NO_RATINGS} />
           </div>
         )}
-        {proj.frozen && proj.session ? (
-          <FrozenBar session={proj.session} />
-        ) : agentChat && pview.view !== "chat" ? null : (
+        {proj.frozen ? null : agentChat && pview.view !== "chat" ? null : (
           <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
         )}
       </div>
