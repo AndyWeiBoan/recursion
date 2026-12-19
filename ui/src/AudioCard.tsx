@@ -16,6 +16,17 @@ const PITCH = 4;
 const SPEEDS = [1, 1.5, 2, 0.5];
 /** How finely a sound's loudness is read before it is drawn at the width it has. */
 const FINE = 600;
+/** The largest file whose wave is drawn. */
+const WAVE_MAX_BYTES = 25 * 1024 * 1024;
+
+/** A file's size, from a one-byte Range answer, without reading it. */
+async function sizeOf(panel: string, path: string): Promise<number | null> {
+  const url = fileUrl(panel, path);
+  if (!url) return null;
+  const r = await fetch(url, { headers: { Range: "bytes=0-0" } }).catch(() => null);
+  const total = Number(r?.headers.get("content-range")?.split("/")[1]);
+  return r?.ok && Number.isFinite(total) ? total : null;
+}
 
 // Each file's loudness, worked out once (decoding is the costly part) and kept while the app runs.
 const waves = new Map<string, Promise<number[] | null>>();
@@ -24,12 +35,22 @@ function waveOf(panel: string, path: string): Promise<number[] | null> {
   let w = waves.get(key);
   if (!w) {
     w = (async () => {
+      // A long recording isn't read whole to draw it (its file and its decoded samples both held
+      // at once): past this, the wave stays a level line.
+      const size = await sizeOf(panel, path);
+      if (size === null || size > WAVE_MAX_BYTES) return null;
       const bytes = await fetchWhole(panel, path);
       if (!bytes) return null;
-      const ctx = new OfflineAudioContext(1, 1, 44100);
+      // Decoded at 8 kHz: plenty for a wave, a sixth of the memory of 48 kHz.
+      const ctx = new OfflineAudioContext(1, 1, 8000);
       const buf = await ctx.decodeAudioData(bytes).catch(() => null);
       if (!buf) return null;
-      const x = buf.getChannelData(0);
+      // Every channel: a sound on the right only was a flat line read from the left (#9 review).
+      const x = new Float32Array(buf.length);
+      for (let c = 0; c < buf.numberOfChannels; c++) {
+        const ch = buf.getChannelData(c);
+        for (let k = 0; k < ch.length; k++) x[k] += ch[k] / buf.numberOfChannels;
+      }
       const step = Math.max(1, Math.floor(x.length / FINE));
       // Each stretch: its loudness (RMS). Its peak made every word of speech as tall as the next.
       return Array.from({ length: Math.min(FINE, x.length) }, (_, i) => {
@@ -114,6 +135,8 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
     return r ? Math.max(0, Math.min(1, (x - r.left) / r.width)) : 0;
   };
   const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Only the main button: a right-click opens the menu, it doesn't move where it plays (#9 review).
+    if (e.button !== 0) return;
     const line = e.currentTarget;
     const go = (x: number) => {
       const el = audio.current;

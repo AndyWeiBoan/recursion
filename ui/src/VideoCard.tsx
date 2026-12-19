@@ -66,6 +66,7 @@ function VideoCard({ panel, v }: { panel: string; v: Picture }) {
   };
   // Pressed on the line, dragged along it: where it is let go.
   const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     const line = e.currentTarget;
     const go = (x: number) => {
       const r = line.getBoundingClientRect();
