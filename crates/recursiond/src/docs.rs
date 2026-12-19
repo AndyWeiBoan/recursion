@@ -63,6 +63,7 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::termtool::tools());
     all.as_array_mut().unwrap().extend(crate::agents::poll_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::todo_tools().as_array().unwrap().clone());
+    all.as_array_mut().unwrap().extend(crate::agents::project::tools().as_array().unwrap().clone());
     if crate::agenttools::on("recursion.todo_update") {
         all.as_array_mut().unwrap().extend(crate::agents::progress_tools().as_array().unwrap().clone());
     }
@@ -203,7 +204,7 @@ impl App {
                 Err(e) => text(e, true),
             };
         }
-        if name.starts_with("task_") {
+        if name.starts_with("task_") || matches!(name, "channel_post" | "ask_human" | "resources" | "worker_stop") {
             return match self.hub.todo_tool(panel, member, name, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),

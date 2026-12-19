@@ -156,6 +156,10 @@ pub struct Member {
     /// its run, and leaves when the run is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp_run: Option<String>,
+    /// A project's worker: added for this one task (its id), with nothing of the chat; it leaves
+    /// once the task is through (agents/project.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_task: Option<String>,
 }
 
 impl Member {
@@ -620,6 +624,10 @@ pub struct Spent {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Workspace {
+    /// Frozen while its project has a project agent: read only, its agents stopped (still
+    /// members), its plans paused, nothing wakes anyone (agents/project.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<Frozen>,
     pub members: Vec<Member>,
     pub messages: Vec<Message>,
     #[serde(default)]
@@ -687,6 +695,14 @@ pub struct Workspace {
     /// conversation's, a resumed one's too: a turn costs what it adds to it.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub cli_costs: std::collections::HashMap<String, f64>,
+}
+
+/// When a chat was frozen, and its plans that were running then (they stay paused after).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Frozen {
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paused: Vec<String>,
 }
 
 /// One turn of an agent.
@@ -801,6 +817,9 @@ pub enum TaskState {
     #[default]
     Todo,
     Doing,
+    /// A project's worker handed in what came of it: the project agent looks it over (passes it,
+    /// or sends it back saying why) before it is done.
+    Review,
     Done,
     /// Its agent gave up on it, saying why (`error`). The plan stops until it is done after all
     /// or someone ignores it.
@@ -949,6 +968,86 @@ pub struct Task {
     /// waits for the human (agents/auto.rs). None: no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_m: Option<u32>,
+    /// A project's task card (agents/project.rs): its version, raised each time the project agent
+    /// changes it; and the version a worker's result was made from (older: "done on an old card").
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ver: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_ver: Option<u32>,
+    /// How to tell it is done, and what not to do: the card's, apart from the goal.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accept: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub forbid: String,
+    /// The paths it changes: two tasks touching the same never run at once. Empty: the whole
+    /// project (it runs alone).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub touches: Vec<String>,
+    /// What the human is asked to decide, with its choices and, once chosen, the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
+    /// The task's channel: what happened on it, in order (handed out, asked, answered, card
+    /// changed, handed in, reviewed). The human reads it; nobody types into it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel: Vec<ChanMsg>,
+}
+
+/// A question for the human on a project's task, answered by one of its choices.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Ask {
+    pub q: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    pub options: Vec<String>,
+    /// The main choice (shown filled), by its place in `options`.
+    #[serde(default)]
+    pub main: usize,
+    /// "stall": Recursion asked (its worker stopped answering), and Recursion acts on the answer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    #[serde(default)]
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered: Option<u64>,
+    /// Who asked: the project agent (a member id), or "auto".
+    #[serde(default)]
+    pub by: String,
+}
+
+/// One entry of a task's channel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChanMsg {
+    pub at: u64,
+    /// "auto", "you", or a member id.
+    pub by: String,
+    /// dispatch, post, edit, result, pass, back, ask, answer, restart, stall, note.
+    pub kind: String,
+    pub text: String,
+    /// The card's version then.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ver: u32,
+}
+
+impl Task {
+    /// The member it is assigned to by name, if any.
+    pub fn assign_member(&self) -> Option<String> {
+        match &self.assign {
+            Assign::Member(m) => Some(m.clone()),
+            _ => None,
+        }
+    }
+
+    /// Says something on its channel.
+    pub fn say(&mut self, by: &str, kind: &str, text: impl Into<String>) {
+        let ver = self.ver;
+        self.channel.push(ChanMsg { at: now_ms(), by: by.to_string(), kind: kind.to_string(), text: text.into(), ver });
+        // A long-running task keeps its last entries: the start, and the latest.
+        if self.channel.len() > 400 {
+            self.channel.drain(20..120);
+        }
+    }
 }
 
 /// Who a task goes to when a plan runs by itself.
@@ -1958,7 +2057,7 @@ mod mention_tests {
     use super::*;
 
     fn m(id: &str, alias: &str) -> Member {
-        Member { id: id.into(), kind: AgentKind::Claude, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None }
+        Member { id: id.into(), kind: AgentKind::Claude, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None }
     }
 
     #[test]
@@ -2035,7 +2134,7 @@ mod former_tests {
     #[test]
     fn departed_members_keep_their_names() {
         let mut ws = Workspace::default();
-        ws.members.push(Member { id: "a".into(), kind: AgentKind::Codex, alias: "codex".into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None });
+        ws.members.push(Member { id: "a".into(), kind: AgentKind::Codex, alias: "codex".into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None });
         ws.former.insert("b".into(), FormerMember { alias: "claude".into(), kind: AgentKind::Claude });
         let n = ws.names();
         assert_eq!(n.get("a").map(String::as_str), Some("codex"));

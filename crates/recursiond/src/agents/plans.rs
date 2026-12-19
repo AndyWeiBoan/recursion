@@ -67,14 +67,14 @@ pub(super) fn stopper(items: &[Task]) -> Option<usize> {
 }
 
 /// Lists by id, #number or name.
-fn find_list<'a>(lists: &'a mut [Plan], key: &str) -> Option<&'a mut Plan> {
+pub(super) fn find_list<'a>(lists: &'a mut [Plan], key: &str) -> Option<&'a mut Plan> {
     let key = key.trim();
     let n = key.trim_start_matches('#');
     lists.iter_mut().find(|l| l.id == key || l.num.to_string() == n || l.name.eq_ignore_ascii_case(key))
 }
 
 /// Tasks by place (2.1), id, or #number (kept from before plans).
-fn find_task(l: &Plan, key: &str) -> Option<usize> {
+pub(super) fn find_task(l: &Plan, key: &str) -> Option<usize> {
     let k = key.trim();
     if let Some(n) = k.strip_prefix('#') {
         return l.items.iter().position(|t| t.num.to_string() == n);
@@ -262,6 +262,12 @@ pub struct NewTask {
     pub retries: Option<u32>,
     pub gate: bool,
     pub timeout_m: Option<u32>,
+    /// A project's task card (agents/project.rs): how it's accepted, what not to do, the paths it
+    /// changes; `ver` 1 for a card that keeps versions.
+    pub accept: String,
+    pub forbid: String,
+    pub touches: Vec<String>,
+    pub ver: u32,
 }
 
 /// The human's change to a task: only what's given changes. The wording and fire-and-forget are
@@ -400,6 +406,13 @@ impl Hub {
                         checks: n.checks.clone(),
                         gate: n.gate,
                         timeout_m: n.timeout_m,
+                        ver: n.ver,
+                        result_ver: None,
+                        accept: n.accept.trim().to_string(),
+                        forbid: n.forbid.trim().to_string(),
+                        touches: n.touches.clone(),
+                        ask: None,
+                        channel: vec![],
                     };
                     ids.push(t.id.clone());
                     // Above the 完成區, which stays at the end.
@@ -752,6 +765,7 @@ impl Hub {
                     (TaskState::Failed, false) => "[!]",
                     (TaskState::Failed, true) => "[-]",
                     (TaskState::Waiting, _) => "[?]",
+                    (TaskState::Review, _) => "[r]",
                 };
                 out.push_str(&format!("\n  {} {mark} {}", lb[i], t.text));
                 if let Assign::Member(m) = &t.assign {
@@ -793,13 +807,16 @@ impl Hub {
                         }
                     }
                     TaskState::Waiting => out.push_str(&format!(" — {} is on it, waiting for the human: {}", self.who(panel, t.worker.as_deref().unwrap_or("")), t.wait)),
+                    TaskState::Review => out.push_str(&format!(" — handed in by {}, to be reviewed (task_review)", self.who(panel, t.worker.as_deref().unwrap_or("")))),
                     TaskState::Todo if !t.error.is_empty() => out.push_str(&format!(" — {}", t.error.lines().next().unwrap_or(""))),
                     TaskState::Todo => {}
                 }
                 // The cards go with task_read only: every turn would otherwise carry them all.
                 // Why it is done again, also once taken: its author reads the card after task_claim.
                 let again = if matches!(t.state, TaskState::Todo | TaskState::Doing) { t.error.clone() } else { String::new() };
-                let parts = [("goal", &t.goal), ("how", &t.note), ("references", &t.refs), ("result", &t.result), ("sent back", &again)];
+                let ver = if t.ver > 0 { format!("{}", t.ver) } else { String::new() };
+                let touches = t.touches.join(", ");
+                let parts = [("card version", &ver), ("goal", &t.goal), ("accepted when", &t.accept), ("must not", &t.forbid), ("touches", &touches), ("how", &t.note), ("references", &t.refs), ("result", &t.result), ("sent back", &again)];
                 if all {
                     for (name, v) in parts.iter().filter(|(_, v)| !v.is_empty()) {
                         out.push_str(&format!("\n      {name}:\n{}", v.lines().map(|l| format!("      | {l}")).collect::<Vec<_>>().join("\n")));
@@ -820,7 +837,10 @@ impl Hub {
     }
 
     /// The `task_*` MCP tools.
-    pub fn todo_tool(&self, panel: &str, member: &str, name: &str, args: &Value) -> Result<String, String> {
+    pub fn todo_tool(self: &std::sync::Arc<Self>, panel: &str, member: &str, name: &str, args: &Value) -> Result<String, String> {
+        if let Some(r) = self.project_tool(panel, member, name, args) {
+            return r;
+        }
         let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
         let list = s("plan");
         let item = s("task");
@@ -843,6 +863,10 @@ impl Hub {
                 }
                 // Who a task goes to, by alias: an agent of this chat, or an error naming them.
                 let agents: Vec<(String, String)> = self.with_ws(panel, |ws| ws.members.iter().map(|m| (m.alias.clone(), m.id.clone())).collect());
+                // Project mode: the project agent's cards go to workers of their own (its own model
+                // unless `worker` says), keep versions, and are restarted when they stall.
+                let proj = self.project_role(panel, member) == super::project::Role::Agent;
+                let own_pick = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(super::auto::pick_of)).unwrap_or_default();
                 // Steps the plan has before these: a task may send the run back to one of those or
                 // to an earlier one of these, by the number task_read shows.
                 let had = self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, &list).map(|l| steps(&l.items).len())).unwrap_or(0);
@@ -859,6 +883,14 @@ impl Hub {
                 };
                 let task = |v: &Value, at: usize| -> Result<NewTask, String> {
                     let assign = match v["assign"].as_str().map(|a| a.trim().trim_start_matches('@')).filter(|a| !a.is_empty()) {
+                        None if proj => match v["worker"].as_str().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).as_deref() {
+                            None => Assign::Agent(own_pick.clone()),
+                            Some("self") => Assign::Member(member.to_string()),
+                            Some("claude") => Assign::Agent("sonnet".into()),
+                            Some("codex") => Assign::Agent("codex:".into()),
+                            Some(w) if w.starts_with("codex:") || w.starts_with("claude:") => Assign::Agent(w.trim_start_matches("claude:").to_string()),
+                            Some(w) => return Err(format!("`worker` is \"self\", \"claude\", \"codex\", \"claude:<model>\" or \"codex:<model>\", not \"{w}\".")),
+                        },
                         None => Assign::Anyone,
                         Some(a) => match agents.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(a)) {
                             Some((_, id)) => Assign::Member(id.clone()),
@@ -874,6 +906,11 @@ impl Hub {
                         assign,
                         rel: if v["not_by_previous"].as_bool().unwrap_or(false) { Rel::Other } else { Rel::Any },
                         branches: back(v, at)?,
+                        accept: v["accept"].as_str().unwrap_or("").to_string(),
+                        forbid: v["forbid"].as_str().unwrap_or("").to_string(),
+                        touches: v["touches"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default(),
+                        ver: if proj { 1 } else { 0 },
+                        timeout_m: proj.then_some(super::project::STALL_MIN),
                         ..Default::default()
                     })
                 };
@@ -907,6 +944,15 @@ impl Hub {
                     self.todo_list_create(panel, &list, kind)?;
                 }
                 let added = self.todo_add(panel, &list, member, steps)?;
+                // Project mode: laid out is queued; Recursion hands it out (unless the human paused it).
+                if proj && args["run"].as_bool() != Some(false) {
+                    let running = self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, &list).map(|l| l.auto.is_some()));
+                    if running == Some(false) {
+                        let alias = self.alias_of(panel, member).unwrap_or_default();
+                        let _ = self.plan_auto_said(panel, &list, true, Some((member, &alias)));
+                    }
+                    return Ok(format!("Added {} to \"{list}\": queued, Recursion hands each task to a worker of its own as it may start (one at a time where their paths overlap). You are woken when a worker asks something or hands a task in.", added.join(", ")));
+                }
                 format!("Added {} to \"{list}\".", added.join(", "))
             }
             "task_claim" => {
@@ -1143,7 +1189,11 @@ pub fn tools() -> Value {
             "assign": { "type": "string", "description": "Optional: the agent of this chat it is for, by alias (\"claude\" or \"@claude\"). Only that one may take it, and a plan running by itself hands it to that one only" },
             "not_by_previous": { "type": "boolean", "description": "Optional: not to be done by whoever did the step before (a review of that work). Ignored on a first step" },
             "back_to": { "type": "integer", "description": "Optional: an earlier step's number (as task_read shows it) this one may send the run back to, e.g. a review sends it back to the change: task_done with back: true and why, and those steps are done again, by whoever they are for, told why" },
-            "back_max": { "type": "integer", "description": "Optional, with back_to: at most how many times it may send back (default 2, at most 5); after that it waits for the human" }
+            "back_max": { "type": "integer", "description": "Optional, with back_to: at most how many times it may send back (default 2, at most 5); after that it waits for the human" },
+            "accept": { "type": "string", "description": "Project mode: how to tell it is done (what the reviewer checks)" },
+            "forbid": { "type": "string", "description": "Project mode: what the worker must not do" },
+            "touches": { "type": "array", "items": { "type": "string" }, "description": "Project mode: the paths it changes (files or folders). Tasks whose paths overlap never run at once; none given: the whole project (it runs alone)" },
+            "worker": { "type": "string", "description": "Project mode: who does it — a new worker on \"claude\", \"codex\", \"claude:<model>\" or \"codex:<model>\" (default: your own model), or \"self\" for a small thing you do yourself" }
         },
         "required": ["title"]
     });
@@ -1181,7 +1231,7 @@ or if the plan is stopped at a failed task (claiming that failed task is how you
         {
             "name": "task_write",
             "description": "Write a task's card, in Markdown: its goal, how, references (only what you give changes; an empty one clears it).",
-            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "goal": { "type": "string" }, "how": { "type": "string" }, "references": { "type": "string" } }, "required": ["plan", "task"] }
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "goal": { "type": "string" }, "how": { "type": "string" }, "references": { "type": "string" }, "accept": { "type": "string", "description": "Project mode" }, "forbid": { "type": "string", "description": "Project mode" }, "touches": { "type": "array", "items": { "type": "string" }, "description": "Project mode" }, "why": { "type": "string", "description": "Project mode: why it changed (said on the channel)" } }, "required": ["plan", "task"] }
         },
         {
             "name": "task_done",
@@ -1309,6 +1359,13 @@ mod tests {
             checks: vec![],
             gate: false,
             timeout_m: None,
+            ver: 0,
+            result_ver: None,
+            accept: String::new(),
+            forbid: String::new(),
+            touches: vec![],
+            ask: None,
+            channel: vec![],
         }
     }
 
@@ -1477,10 +1534,10 @@ mod tests {
         });
         panel
     }
-    fn add(hub: &Hub, panel: &str, steps: Value) -> Result<String, String> {
+    fn add(hub: &std::sync::Arc<Hub>, panel: &str, steps: Value) -> Result<String, String> {
         hub.todo_tool(panel, "id-lead", "task_add", &json!({ "plan": "p", "kind": "todo", "steps": steps }))
     }
-    fn claim(hub: &Hub, panel: &str, who: &str, task: &str) -> Result<String, String> {
+    fn claim(hub: &std::sync::Arc<Hub>, panel: &str, who: &str, task: &str) -> Result<String, String> {
         hub.todo_tool(panel, who, "task_claim", &json!({ "plan": "p", "task": task }))
     }
 
@@ -1541,10 +1598,10 @@ mod tests {
         claim(&hub, &panel, "id-other", "2").unwrap();
     }
 
-    fn done(hub: &Hub, panel: &str, who: &str, task: &str, result: &str, back: bool) -> Result<String, String> {
+    fn done(hub: &std::sync::Arc<Hub>, panel: &str, who: &str, task: &str, result: &str, back: bool) -> Result<String, String> {
         hub.todo_tool(panel, who, "task_done", &json!({ "plan": "p", "task": task, "result": result, "back": back }))
     }
-    fn review_plan(hub: &Hub, panel: &str, max: Option<u32>) {
+    fn review_plan(hub: &std::sync::Arc<Hub>, panel: &str, max: Option<u32>) {
         let mut review = json!({ "title": "review", "assign": "rev", "not_by_previous": true, "back_to": 1 });
         if let Some(m) = max {
             review["back_max"] = json!(m);

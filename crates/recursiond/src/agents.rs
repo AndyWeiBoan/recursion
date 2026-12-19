@@ -28,6 +28,7 @@ mod rewind;
 mod threads;
 mod plans;
 mod auto;
+pub(crate) mod project;
 mod translate;
 pub use auto::{allow_workflow_checks, pick_parts, run_dir, run_rule, try_check, try_star_script};
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
@@ -140,6 +141,11 @@ pub struct Project {
     pub picks: Vec<String>,
     pub skills: Vec<String>,
     pub rules: Vec<String>,
+    /// The project agent: its chat and member id (agents/project.rs).
+    pub agent: Option<(String, String)>,
+    pub limits: crate::model::ProjectLimits,
+    /// The project's chats (panel ids), the project agent's among them.
+    pub chats: Vec<String>,
 }
 fn spec(m: &Member) -> Spec {
     (m.model.clone(), m.effort.clone(), m.mode)
@@ -959,7 +965,8 @@ impl Hub {
         });
         // Rules first, as instructions files are: the prompt, told after, goes above them.
         let rules = crate::library::rules_brief(&rules);
-        format!("{rules}{}", crate::guides::brief(&p.cwd, &p.prompt, &picks))
+        let role = if p.agent.as_ref().is_some_and(|(c, m)| c == panel && m == member) { project::AGENT_GUIDE } else { "" };
+        format!("{role}{rules}{}", crate::guides::brief(&p.cwd, &p.prompt, &picks))
     }
 
     /// The Skills (of Recursion's library) one agent gets: its project's, as its chat and then
@@ -1034,7 +1041,7 @@ impl Hub {
         // stays in the chat.
         if speaking && msg.run.is_none() && matches!(msg.body, Body::Text { .. } | Body::Tool { .. } | Body::Todo { .. }) {
             msg.run = self.with_ws(panel, |ws| {
-                ws.todo_lists.iter().filter(|l| l.auto.is_some() && l.from.is_some()).find_map(|l| l.items.iter().find(|t| t.state == crate::workspace::TaskState::Doing && t.worker.as_deref() == Some(msg.from.as_str())).map(|t| crate::workspace::RunTag::new(l.id.clone(), t.id.clone())))
+                ws.todo_lists.iter().filter(|l| l.auto.is_some() && (l.from.is_some() || ws.members.iter().any(|m| m.id == msg.from && m.temp_task.is_some()))).find_map(|l| l.items.iter().find(|t| t.state == crate::workspace::TaskState::Doing && t.worker.as_deref() == Some(msg.from.as_str())).map(|t| crate::workspace::RunTag::new(l.id.clone(), t.id.clone())))
             });
             // What it says after its task_done, in the same turn (how it went): still that task's.
             match &msg.run {
@@ -1247,7 +1254,7 @@ impl Hub {
         }
         let alias = self.check_alias(panel, &alias, None)?;
         let account = (account != crate::accounts::default_id(kind)).then_some(account);
-        let mut member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None };
+        let mut member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None };
         // Checked again as it goes in: another add may have taken the name while this one waited.
         let member = self.with_ws(panel, |ws| {
             if ws.members.iter().any(|m| m.alias.eq_ignore_ascii_case(&alias)) {
@@ -1428,6 +1435,9 @@ impl Hub {
 
     /// Whether a member's roles let it use one of Recursion's tools.
     pub fn tool_allowed(&self, panel: &str, member: &str, tool: &str) -> bool {
+        if let Some(ok) = self.project_tool_ok(panel, member, tool) {
+            return ok && (tool == "channel_post" || project::is_own(tool) || crate::roles::allows(&self.member_roles(panel, member), tool));
+        }
         crate::roles::allows(&self.member_roles(panel, member), tool)
     }
 
@@ -1757,6 +1767,9 @@ impl Hub {
     /// the next (then once they stop, see `typing`), when the agents it is for are free.
     #[allow(clippy::too_many_arguments)]
     pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, spells: Vec<crate::workspace::SpellUse>, sel: Vec<crate::workspace::CodeSel>, doubts: &[u64]) -> Result<(), String> {
+        if self.frozen(panel) {
+            return Err(tr!("project.err.frozen"));
+        }
         let text = text.trim().to_string();
         // Only files in the project, or picked from the computer (granted).
         let files: Vec<String> = files.into_iter().filter(|f| self.usable_file(panel, &cwd, f).is_some()).collect();
@@ -1854,6 +1867,10 @@ impl Hub {
     /// Something for the agents arrived (`targets` None = everyone): it joins the batch still in
     /// its merge window, or starts one; once the window passes the batch goes out when it can.
     fn queue_round(self: &Arc<Self>, panel: &str, targets: Option<Vec<String>>, cwd: String, msg: Option<(String, u64)>) {
+        // A frozen chat (its project has a project agent): nothing wakes anyone in it.
+        if self.frozen(panel) {
+            return;
+        }
         let to = targets.map(|t| t.into_iter().collect::<HashSet<_>>());
         let gen = self.rt(panel, |r| {
             r.cwd = cwd.clone();
