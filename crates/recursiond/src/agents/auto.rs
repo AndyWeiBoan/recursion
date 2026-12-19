@@ -2207,6 +2207,22 @@ mod tests {
         assert_eq!(wakes[0].member, "m2");
     }
 
+    // An agent laying out a plan names who does each task (演練 #14-5: the change went to the
+    // reviewer twice): run by itself, the plan hands it to that one, and a review to the other.
+    #[test]
+    fn a_plan_an_agent_lays_out_goes_to_who_it_names() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        hub.with_ws(&panel, |ws| ws.members.extend([member("lead"), member("rev")]));
+        let args = serde_json::json!({ "plan": "drill", "kind": "todo", "steps": [{ "title": "change", "assign": "@lead" }, { "title": "review", "assign": "rev", "not_by_previous": true }] });
+        hub.todo_tool(&panel, "lead", "task_add", &args).unwrap();
+        let mut l = hub.with_ws(&panel, |ws| ws.todo_lists[0].clone());
+        l.auto = Some(Auto::default());
+        let members = [member("rev"), member("lead")];
+        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["lead"], "the change goes to lead only, though rev is free and first");
+    }
+
     #[tokio::test]
     async fn checks_pass_or_say_why() {
         let dir = std::env::temp_dir().join(format!("recursiond-test-checkdir-{}", std::process::id()));
