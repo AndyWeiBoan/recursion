@@ -37,11 +37,11 @@ function option(c: ChartIn, msg: string): { opt: echarts.EChartsCoreOption | nul
   const owns = d.series.map((s) => (s.color && OWN.test(s.color) ? s.color : undefined));
   const names = c.kind === "Pie" ? [] : d.series.map((s) => s.name);
   const given = slotsFor(msg, names, owns);
-  const colourAt = (i: number) => {
-    const own = given[i].own;
-    if (own) return { color: own.startsWith("chart-") ? p.slots[Number(own.slice(6)) - 1] : own, look: 0 };
-    return { color: p.slots[given[i].slot], look: given[i].look };
-  };
+  // A slot, or the colour a name was given (in this chart or another of the message): one way for
+  // every kind of chart. A pie read the slot alone, -1 for a given colour: none (#9 review).
+  const paint = (g: { slot: number; look: number; own?: string }) =>
+    g.own ? { color: g.own.startsWith("chart-") ? p.slots[Number(g.own.slice(6)) - 1] : g.own, look: 0 } : { color: p.slots[g.slot], look: g.look };
+  const colourAt = (i: number) => paint(given[i]);
   const text = { color: p.dim, fontFamily: "inherit", fontSize: 12 };
   const tooltip = { backgroundColor: p.surface, borderColor: p.line, textStyle: { color: p.fg, fontSize: 12 }, confine: true };
   const legend = { type: "scroll" as const, bottom: 0, textStyle: text, icon: "roundRect", itemWidth: 10, itemHeight: 10, pageTextStyle: text };
@@ -68,7 +68,11 @@ function option(c: ChartIn, msg: string): { opt: echarts.EChartsCoreOption | nul
             label: { show: true, position: "center", formatter: () => fmt(total), color: p.fg, fontSize: 18, fontWeight: 600 },
             emphasis: { label: { show: true, formatter: (x: { name: string; percent: number }) => `${x.name}\n${x.percent}%`, fontSize: 14 } },
             itemStyle: { borderColor: p.surface, borderWidth: 2, borderRadius: 4 },
-            data: rows.map((r, i) => ({ ...r, itemStyle: { color: p.slots[slotsFor(msg, rows.map((x) => x.name))[i].slot] } })),
+            data: (() => {
+              // Coloured once the slices are final (the smallest put together as Other).
+              const g = slotsFor(msg, rows.map((x) => x.name));
+              return rows.map((r, i) => ({ ...r, itemStyle: { color: paint(g[i]).color } }));
+            })(),
           },
         ],
       },

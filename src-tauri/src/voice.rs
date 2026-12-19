@@ -324,9 +324,11 @@ fn start_live(app: AppHandle, samples: Arc<Mutex<Vec<f32>>>, rate: u32) -> Live 
             let mut guess = String::new();
             // Settled up to a pause (or a long stretch without one); the rest is a guess.
             let settle = pause_at(&seg, rate).or_else(|| (seg.len() > rate as usize * LONGEST_S).then_some(seg.len()));
-            let rest = match settle {
-                Some(p) => {
-                    let text = if has_speech(&seg[..p], rate) { read(&seg[..p], rate).unwrap_or_default() } else { String::new() };
+            // Settled only once it is read: a read that failed leaves the cut where it was, so the
+            // next round (or the stop) reads that speech again rather than skipping it (#9 review).
+            let read_ok = |x: &[f32]| if has_speech(x, rate) { read(x, rate).ok() } else { Some(String::new()) };
+            let rest = match settle.and_then(|p| read_ok(&seg[..p]).map(|text| (p, text))) {
+                Some((p, text)) => {
                     let mut m = mine.lock().unwrap();
                     m.text = join(&m.text, &text);
                     m.cut = cut + p;

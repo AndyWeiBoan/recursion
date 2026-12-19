@@ -3,8 +3,9 @@
 // from its bar. Nothing opens beside the chat: the widths stay as they are.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { fetchDocHtml, fetchFile, fileUrl, getWorkspace, send, toast, useDocHtml, useProjectFile } from "./client";
+import { fetchDocHtml, fetchFile, getWorkspace, send, toast, useDocHtml, useProjectFile } from "./client";
 import { VIDEO } from "./pictures";
+import { VideoPreview } from "./VideoCard";
 import { copyText, saveDownload } from "./clipboard";
 import { isTablePath } from "./csv";
 import { CsvTable } from "./Files";
@@ -224,7 +225,7 @@ export function DocPickMenu({ frame, chat, doc }: { frame: React.RefObject<HTMLI
 /** A project file: a video played, a table (CSV), Markdown laid out, a picture, or its text. */
 function FilePreview({ panel, path, raw }: { panel: string; path: string; raw: boolean }) {
   // A video is played from the daemon a piece at a time, never read whole as text.
-  if (VIDEO.test(path)) return <video className="pv-video" src={fileUrl(panel, path) ?? undefined} controls preload="metadata" playsInline />;
+  if (VIDEO.test(path)) return <VideoPreview panel={panel} path={path} />;
   return <FileContentPreview panel={panel} path={path} raw={raw} />;
 }
 

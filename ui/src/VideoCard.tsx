@@ -4,11 +4,11 @@
 // (the element goes). Read a piece at a time from the daemon (`/file`, Range), never whole.
 import { useEffect, useRef, useState } from "react";
 import { fileLink, fileUrl, openExternal, send } from "./client";
-import { saveDownload } from "./clipboard";
+import { savePieces } from "./clipboard";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { nameOf, type Picture } from "./pictures";
-import { fetchWhole, mediaOk } from "./media";
+import { mediaOk, piecesOf } from "./media";
 import { FloatMenu } from "./SessionTree";
 
 const SPEEDS = [1, 1.5, 2, 0.5];
@@ -44,10 +44,8 @@ function VideoCard({ panel, v }: { panel: string; v: Picture }) {
   const elsewhere = () => void fileLink(panel, v.path).then((url) => {
     if (url) void openExternal(url);
   });
-  const save = async () => {
-    const b = await fetchWhole(panel, v.path);
-    if (b) await saveDownload(v.path.split("/").pop() || "video.mp4", b);
-  };
+  // Written as it is read: a big video is never held whole (#9 review).
+  const save = () => savePieces(v.path.split("/").pop() || "video.mp4", piecesOf(panel, v.path));
   const [playing, setPlaying] = useState(false);
   const [at, setAt] = useState(0);
   const [dur, setDur] = useState(0);
@@ -163,6 +161,26 @@ function VideoCard({ panel, v }: { panel: string; v: Picture }) {
 }
 
 const clock = (s: number) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "0:00");
+
+/** A video on its own (a file previewed in Materials or its own window): the webview's player,
+ *  but only where it can play; elsewhere what the chat offers too (the browser, save). Loading a
+ *  <video> where GStreamer can't play crashed the page, from here as much as from the chat. */
+export function VideoPreview({ panel, path }: { panel: string; path: string }) {
+  const [ok, setOk] = useState<boolean | null>(null);
+  useEffect(() => void mediaOk().then(setOk), []);
+  if (ok === null) return null;
+  if (!ok)
+    return (
+      <div className="vc-failed pv-video-off">
+        <span>{t("vc.noPlayer")}</span>
+        <span className="vc-failed-acts">
+          <button type="button" onClick={() => void fileLink(panel, path).then((u) => { if (u) void openExternal(u); })}>{t("vc.open")}</button>
+          <button type="button" onClick={() => void savePieces(path.split("/").pop() || "video.mp4", piecesOf(panel, path))}>{t("iw.save")}</button>
+        </span>
+      </div>
+    );
+  return <video className="pv-video" src={fileUrl(panel, path) ?? undefined} controls preload="metadata" playsInline />;
+}
 
 export default function Videos({ panel, videos }: { panel: string; videos: Picture[] }) {
   return (

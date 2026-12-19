@@ -16,8 +16,10 @@ const PITCH = 4;
 const SPEEDS = [1, 1.5, 2, 0.5];
 /** How finely a sound's loudness is read before it is drawn at the width it has. */
 const FINE = 600;
-/** The largest file whose wave is drawn. */
-const WAVE_MAX_BYTES = 25 * 1024 * 1024;
+/** The largest file whose wave is drawn, and the longest sound: 25 MB of a compressed file can be
+ *  an hour, some 300 MB decoded (#9 review). */
+const WAVE_MAX_BYTES = 12 * 1024 * 1024;
+const WAVE_MAX_SECONDS = 15 * 60;
 
 /** A file's size, from a one-byte Range answer, without reading it. */
 async function sizeOf(panel: string, path: string): Promise<number | null> {
@@ -30,11 +32,24 @@ async function sizeOf(panel: string, path: string): Promise<number | null> {
 
 // Each file's loudness, worked out once (decoding is the costly part) and kept while the app runs.
 const waves = new Map<string, Promise<number[] | null>>();
+let decoding: Promise<void> = Promise.resolve();
 function waveOf(panel: string, path: string): Promise<number[] | null> {
   const key = `${panel}/${path}`;
   let w = waves.get(key);
   if (!w) {
     w = (async () => {
+      // One at a time: a chat of many sounds doesn't decode them all at once.
+      const turn = decoding;
+      let done = () => {};
+      decoding = new Promise<void>((r) => (done = r));
+      await turn;
+      try {
+        return await read();
+      } finally {
+        done();
+      }
+    })();
+    async function read(): Promise<number[] | null> {
       // A long recording isn't read whole to draw it (its file and its decoded samples both held
       // at once): past this, the wave stays a level line.
       const size = await sizeOf(panel, path);
@@ -45,21 +60,19 @@ function waveOf(panel: string, path: string): Promise<number[] | null> {
       const ctx = new OfflineAudioContext(1, 1, 8000);
       const buf = await ctx.decodeAudioData(bytes).catch(() => null);
       if (!buf) return null;
-      // Every channel: a sound on the right only was a flat line read from the left (#9 review).
-      const x = new Float32Array(buf.length);
-      for (let c = 0; c < buf.numberOfChannels; c++) {
-        const ch = buf.getChannelData(c);
-        for (let k = 0; k < ch.length; k++) x[k] += ch[k] / buf.numberOfChannels;
-      }
-      const step = Math.max(1, Math.floor(x.length / FINE));
-      // Each stretch: its loudness (RMS). Its peak made every word of speech as tall as the next.
-      return Array.from({ length: Math.min(FINE, x.length) }, (_, i) => {
+      if (buf.duration > WAVE_MAX_SECONDS) return null;
+      // Each stretch: its loudness (RMS), each channel's energy added up, not the samples (a sound
+      // on one side, or the two out of phase, isn't a flat line; no mixed copy is made either).
+      const len = buf.length;
+      const step = Math.max(1, Math.floor(len / FINE));
+      const chans = Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c));
+      return Array.from({ length: Math.min(FINE, len) }, (_, i) => {
         let sum = 0;
-        const from = i * step, end = Math.min(x.length, from + step);
-        for (let k = from; k < end; k++) sum += x[k] * x[k];
-        return Math.sqrt(sum / Math.max(1, end - from));
+        const from = i * step, end = Math.min(len, from + step);
+        for (const ch of chans) for (let k = from; k < end; k++) sum += ch[k] * ch[k];
+        return Math.sqrt(sum / Math.max(1, (end - from) * chans.length));
       });
-    })();
+    }
     waves.set(key, w);
   }
   return w;

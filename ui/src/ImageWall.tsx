@@ -47,7 +47,9 @@ function Tile({ panel, p, big, onOpen, onThumb, hidden }: { panel: string; p: Pi
 }
 
 export default function ImageWall({ panel, pictures: all }: { panel: string; pictures: Picture[] }) {
-  const [open, setOpen] = useState<number | null>(null);
+  // The picture open, by its id: a twin found later moves the others along, and an index then
+  // pointed at another picture (#9 review).
+  const [openId, setOpenId] = useState<string | null>(null);
   const back = useRef<HTMLElement | null>(null);
   // The same picture twice (Codex makes one, copies it into the project and shares the copy): two
   // paths, one picture. Known by their thumbnails being the same; the first one is kept.
@@ -55,6 +57,14 @@ export default function ImageWall({ panel, pictures: all }: { panel: string; pic
   const onThumb = (id: string, t: string) => setThumbs((m) => (m[id] === t ? m : { ...m, [id]: t }));
   const twice = new Set(all.filter((p, i) => thumbs[p.id] && all.slice(0, i).some((q) => thumbs[q.id] === thumbs[p.id])).map((p) => p.id));
   const pictures = all.filter((p) => !twice.has(p.id));
+  // A twin open: the one kept in its place.
+  const openAt = (id: string) => {
+    const i = pictures.findIndex((p) => p.id === id);
+    if (i >= 0) return i;
+    const twin = all.find((p) => p.id === id);
+    const kept = twin ? pictures.findIndex((p) => thumbs[p.id] && thumbs[p.id] === thumbs[twin.id]) : -1;
+    return Math.max(0, kept);
+  };
   if (!pictures.length) return null;
   // Sized by how many came, not how many are left: going from small to large tiles once a twin is
   // found asked for other thumbnails, and the twin had to be found again (a flicker, #9 review).
@@ -72,18 +82,18 @@ export default function ImageWall({ panel, pictures: all }: { panel: string; pic
           onThumb={onThumb}
           onOpen={() => {
             back.current = document.activeElement as HTMLElement | null;
-            setOpen(pictures.indexOf(p));
+            setOpenId(p.id);
           }}
         />
       ))}
-      {open !== null && (
+      {openId !== null && (
         <Viewer
           panel={panel}
           pictures={pictures}
-          at={Math.min(open, pictures.length - 1)}
-          go={setOpen}
+          at={openAt(openId)}
+          go={(i) => setOpenId(pictures[i]?.id ?? null)}
           close={() => {
-            setOpen(null);
+            setOpenId(null);
             // Back where it was: the tile it was opened from (the chat isn't scrolled by it).
             back.current?.focus({ preventScroll: true });
           }}

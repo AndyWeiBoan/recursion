@@ -94,7 +94,7 @@ function release(id: string) {
   if (!st?.held) return;
   st.runs = [...st.runs, { from: st.held.from, to: st.seen, at: performance.now() }];
   st.held = null;
-  st.root.querySelectorAll(".held").forEach((s) => (s.className = "fresh"));
+  st.root.querySelectorAll(".fade-held").forEach((s) => (s.className = "fade-in"));
 }
 
 /** After a render of message `id` in `root`: what came since the last one is held or shown as a
@@ -128,14 +128,25 @@ export function fadeIn(root: HTMLElement | null, id: string, live: boolean) {
   if (st.held) st.timer = setTimeout(() => release(id), Math.max(0, HOLD_MS - (now - st.held.since)));
   // Written: forgotten once the last piece is in (a later render of it never fades).
   if (!live) setTimeout(() => states.get(id) === st && states.delete(id), FADE_MS);
+  // Already wrapped (a render that didn't redraw the HTML): the spans are kept, but what was held
+  // and isn't now (the reply ended with the same HTML) shows. Left held, its last words stayed
+  // unseen for good (#9 review).
+  if (root.querySelector(".fade-in, .fade-held")) {
+    if (!st.held) root.querySelectorAll(".fade-held").forEach((s) => (s.className = "fade-in"));
+    return;
+  }
   if (!st.runs.length && !st.held) return;
-  // Already wrapped (a render that didn't redraw the HTML): left as it is.
-  if (root.querySelector(".fresh, .held")) return;
   wrap(nodes, [
-    ...st.runs.map((r) => ({ from: r.from, to: r.to, cls: "fresh", delay: now - r.at })),
-    ...(st.held ? [{ from: st.held.from, to: len, cls: "held", delay: 0 }] : []),
+    ...st.runs.map((r) => ({ from: r.from, to: r.to, cls: "fade-in", delay: now - r.at })),
+    ...(st.held ? [{ from: st.held.from, to: len, cls: "fade-held", delay: 0 }] : []),
   ]);
 }
 
-/** A message gone from the log: forget it. */
-export const forget = (id: string) => states.delete(id);
+/** A message gone from the view (the chat left mid-reply, a recording over): its timer stopped and
+ *  its drawing let go. Only if it is still that drawing's: a newer one of the same id stays. */
+export function forget(id: string, root?: HTMLElement | null) {
+  const st = states.get(id);
+  if (!st || (root && st.root !== root)) return;
+  clearTimeout(st.timer);
+  states.delete(id);
+}

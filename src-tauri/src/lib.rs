@@ -335,9 +335,21 @@ async fn save_bytes(request: tauri::ipc::Request<'_>) -> Result<(), String> {
         return Err("expected raw bytes".into());
     };
     let path = percent_decode(request.headers().get("path").and_then(|v| v.to_str().ok()).ok_or("missing path")?)?;
+    // `append`: a piece after the ones before (a big file saved as it is read, never held whole).
+    let append = request.headers().get("append").is_some();
     // Off the main thread: a big export must not freeze the window.
     let bytes = bytes.clone();
-    tauri::async_runtime::spawn_blocking(move || std::fs::write(path, bytes)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        if append {
+            use std::io::Write;
+            std::fs::OpenOptions::new().append(true).open(path)?.write_all(&bytes)
+        } else {
+            std::fs::write(path, bytes)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 /// Undoes `encodeURIComponent`.

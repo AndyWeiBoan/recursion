@@ -1245,11 +1245,11 @@ button.welcome-to { color: inherit; font: inherit; }
 @media (prefers-reduced-motion: reduce) { .iw-tile.loading, .iw-wait { animation: none; } }
 
 /* An agent's new words, a piece at a time, unseen to full (fade.ts). */
-.fresh { animation: word-in 320ms cubic-bezier(.2, .6, .3, 1) both; }
+.fade-in { animation: word-in 320ms cubic-bezier(.2, .6, .3, 1) both; }
 /* Come but not shown yet: its room kept, so nothing moves when it fades in. */
-.held { opacity: 0; }
+.fade-held { opacity: 0; }
 @keyframes word-in { from { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .fresh { animation: none; } .held { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .fade-in { animation: none; } .fade-held { opacity: 1; } }
 
 /* The words being said, over the chat box laid out as it is (the box's own text hidden meanwhile). */
 .cmp-mirror { position: absolute; z-index: 1; overflow: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; color: var(--fg); border-style: solid; border-color: transparent; }
@@ -1308,3 +1308,5 @@ button.welcome-to { color: inherit; font: inherit; }
 .ac-wave > i.on { background: color-mix(in srgb, var(--fg) 85%, transparent); }
 .vc-big:focus, .vc-more:focus, .vc-row button:focus { outline: none; }
 .vc-big:focus-visible, .vc-more:focus-visible, .vc-row button:focus-visible { box-shadow: 0 0 0 2px #fff; }
+.vc-failed-acts { display: flex; gap: 8px; }
+.pv-video-off { width: min(480px, 100%); margin: 24px auto; }

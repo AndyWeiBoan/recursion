@@ -12,7 +12,7 @@ import { AgentMenuItems, AgentsPop, agentState, FloatMenu } from "./SessionTree"
 import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
 import { audiosOf, picturesOf, videosOf } from "./pictures";
-import { fadeIn } from "./fade";
+import { fadeIn, forget } from "./fade";
 import { useDragWidth } from "./Layout";
 import { useTheme } from "./theme";
 import { openAgentSettings } from "./AgentSettings";
@@ -2952,6 +2952,12 @@ function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel
   const part = useRef<HTMLDivElement>(null);
   // Its new words fade in as they come; after every render, as the HTML is drawn anew.
   useLayoutEffect(() => fadeIn(part.current, m.id, m.streaming));
+  // Gone from the view (the chat left mid-reply): its fade let go. A moment later, and only if it
+  // is still this drawing's: drawn again elsewhere (a remount) it goes on, nothing played twice.
+  useEffect(() => {
+    const el = part.current;
+    return () => void setTimeout(() => forget(m.id, el));
+  }, [m.id]);
   return (
     <div ref={part} className="bubble-part" data-msg={m.id} data-threadable={!m.streaming && who ? "" : undefined}>
       {showNumber && (
@@ -3735,6 +3741,10 @@ function Composer({
     m.scrollTop = box.scrollTop = box.scrollHeight;
     fadeIn(m, `voice:${panel}`, true);
   });
+  // The recording over: its words' fade let go.
+  useEffect(() => {
+    if (!live) forget(`voice:${panel}`);
+  }, [!live, panel]);
 
   // @mention autocomplete for the word under the caret. A run's temporary agents only answer
   // their run, never the chat, so they aren't offered here.

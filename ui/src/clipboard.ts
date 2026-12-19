@@ -153,3 +153,30 @@ export async function saveDownload(name: string, data: ArrayBuffer) {
     console.warn("save failed", e);
   }
 }
+
+/** Saves a file that comes a piece at a time (a video from the daemon): written as each piece
+ *  comes, so a big one is never held whole. In a browser, put together and downloaded. */
+export async function savePieces(name: string, pieces: AsyncIterable<ArrayBuffer>) {
+  if (!isTauri) {
+    const parts: ArrayBuffer[] = [];
+    for await (const p of pieces) parts.push(p);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(parts));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    return;
+  }
+  const [{ save }, { invoke }] = await Promise.all([import("@tauri-apps/plugin-dialog"), import("@tauri-apps/api/core")]);
+  const path = await save({ defaultPath: name, title: t("common.saveAs") });
+  if (!path) return;
+  let first = true;
+  try {
+    for await (const p of pieces) {
+      await invoke("save_bytes", new Uint8Array(p), { headers: { path: encodeURIComponent(path), ...(first ? {} : { append: "1" }) } });
+      first = false;
+    }
+  } catch (e) {
+    console.warn("save failed", e);
+  }
+}

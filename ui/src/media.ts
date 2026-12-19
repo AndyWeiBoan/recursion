@@ -11,6 +11,22 @@ export function mediaOk(): Promise<boolean> {
   return canPlay;
 }
 
+/** A chat's file a piece at a time (up to 4 MB each, as the daemon answers). */
+export async function* piecesOf(panel: string, path: string): AsyncGenerator<ArrayBuffer> {
+  const url = fileUrl(panel, path);
+  if (!url) return;
+  let at = 0;
+  for (;;) {
+    const r = await fetch(url, { headers: { Range: `bytes=${at}-` } });
+    if (!r.ok) throw new Error(`${r.status}`);
+    const b = await r.arrayBuffer();
+    at += b.byteLength;
+    if (b.byteLength) yield b;
+    const total = Number(r.headers.get("content-range")?.split("/")[1] ?? at);
+    if (!b.byteLength || at >= total) return;
+  }
+}
+
 /** A chat's file whole, in the pieces of up to 4 MB the daemon answers with (to save it, or to
  *  draw a sound's wave). Null when it can't be read. */
 export async function fetchWhole(panel: string, path: string): Promise<ArrayBuffer | null> {
