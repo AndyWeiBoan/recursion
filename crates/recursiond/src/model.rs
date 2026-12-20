@@ -319,7 +319,9 @@ const EXPLAIN: &str = "Explain how this works with a picture: boxes and arrows w
 const SOUND: &str = "Make me a short sound or spoken clip of what I describe and play it in this chat. For speech use a text-to-speech on this computer (espeak-ng, piper, `say` on macOS); for music or effects make it with ffmpeg, sox or a script. Save it as MP3 (or M4A, WAV, OGG) inside the project folder, for example `.recursion/media/`, then share it with the `file_share` tool so its player shows under your reply. Keep it short. Don't just give me a path or a link. Afterwards say in a line or two what it is and how you made it.";
 /// How far the menu's own picks have been made spells (`State::spells_seed`).
 /// Swarm: the one @named leads (agents/project.rs gives it a leader's tools and guide); what it is told on the message.
-const SWARM: &str = "Lead this as a swarm: lay it out as a plan of tasks for workers (task_add), the ones that may run alongside in one step, a worker of the kind that suits each; don't do the work yourself. Review each hand-in yourself before passing it. What only I decide, ask me with ask_human. Keep your replies short: the plan's card in the chat shows the progress.";
+const SWARM: &str = "Lead this as a swarm: lay it out as a plan of tasks for workers (task_add), the ones that may run alongside in one step, a worker of the kind that suits each; don't do the work yourself. Review each hand-in yourself before passing it. When something goes wrong, clear it yourself or decide (another worker or kind, try again, split the task, change the plan) and tell me in a line; ask me with ask_human only what only I decide. Keep your replies short: the plan's card in the chat shows the progress.";
+/// Swarm's words before it said to clear problems itself: a spell still saying them gets the new ones.
+const SWARM_V1: &str = "Lead this as a swarm: lay it out as a plan of tasks for workers (task_add), the ones that may run alongside in one step, a worker of the kind that suits each; don't do the work yourself. Review each hand-in yourself before passing it. What only I decide, ask me with ask_human. Keep your replies short: the plan's card in the chat shows the progress.";
 const SEEDED: u32 = 4;
 
 impl Spell {
@@ -331,6 +333,10 @@ impl Spell {
     /// Workflow and Debate (stage 2), Image, Video, Sound, Review and Explain (stage 3), Swarm (stage 4). Each stage once: one the human deleted stays deleted.
     pub fn seed(st: &mut State) {
         use crate::i18n::tr;
+        // Swarm as first seeded, untouched by the human: its words now.
+        for x in st.spells.iter_mut().flatten().filter(|x| x.id == "swarm" && x.prompt == SWARM_V1) {
+            x.prompt = SWARM.into();
+        }
         if st.spells_seed >= SEEDED {
             return;
         }

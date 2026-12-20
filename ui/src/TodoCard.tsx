@@ -14,6 +14,7 @@ import { Icon } from "./icons";
 import { actor, labels, steps } from "./tasks";
 import { showInChat } from "./ThreadDrawer";
 import { who, Who } from "./Todos";
+import { AskBox, Mark, openSwarm, swarmPlans, whoOf } from "./Swarm";
 
 type Open = { panel: string; list: string; item: string };
 let open: Open | null = null;
@@ -151,6 +152,8 @@ function TodoCard({ panel, list, item }: Open) {
     ? tr("task.isAway")
     : l.kind === "workflow" ? tr(si > 0 ? "task.after" : "task.first", { n: si }) + tr(todo.detach ? "task.notWaited" : "task.waited") : tr(si > 0 ? "task.afterItem" : "task.first", { n: si });
   const process = ws.messages.filter((m) => m.run?.task === item);
+  // A swarm's task: what its workers said is in the plan's window, not here.
+  const swarm = swarmPlans(ws).some((x) => x.id === list);
   // A branch ended its run here as failed: it reads failed; a step skipped reads skipped.
   const endedHere = !!l.ended && !l.ended.ok && l.ended.at_step === label;
   const stateKey = endedHere ? "failed" : todo.state === "done" && todo.skipped ? "ignored" : todo.state === "failed" && todo.ignored ? "ignored" : todo.state;
@@ -194,6 +197,11 @@ function TodoCard({ panel, list, item }: Open) {
                 </button>
               );
             })()}
+            {swarm && (
+              <button onClick={() => (close(), openSwarm(panel, list, item))} title={tr("swarm.talk")}>
+                {tr("swarm.talk")}
+              </button>
+            )}
             <button onClick={() => setEditing(parts)} title={tr("todoCard.edit")}>
               {tr("todoCard.edit")}
             </button>
@@ -217,7 +225,7 @@ function TodoCard({ panel, list, item }: Open) {
         <span className={`tc-pill s-${stateKey}`}>{stateWords}</span>
         {todo.detach && <span className="task-ff">{tr("task.ff")}</span>}
         {(st[si]?.length ?? 0) > 1 && <span className="task-tag">{tr("task.parallel")}</span>}
-        {todo.script ? <span>{tr("wf.script")}</span> : by ? <Who id={by} members={ws.members} /> : <span>{tr("task.nobody")}</span>}
+        {swarm && !todo.script ? (() => { const w = whoOf(todo, ws); return <span className="task-who"><Mark k={w.k} size={14} />{w.name}</span>; })() : todo.script ? <span>{tr("wf.script")}</span> : by ? <Who id={by} members={ws.members} /> : <span>{tr("task.nobody")}</span>}
         <span>· {order}</span>
       </div>
       {/* Who it goes to when the plan runs by itself: settled before it starts. */}
@@ -267,6 +275,7 @@ function TodoCard({ panel, list, item }: Open) {
         </div>
       ) : (
         <div className="tc-body">
+          {swarm && <AskBox panel={panel} ws={ws} plan={l} x={todo} />}
           {/* A script step: what it runs, and where what it prints goes. */}
           {todo.script ? (
             <section className="tc-sec">
@@ -321,7 +330,7 @@ function TodoCard({ panel, list, item }: Open) {
             </section>
           )}
           {/* What its agent said and did on it (a run's step): kept here, not in the chat. */}
-          {process.length > 0 && (
+          {!swarm && process.length > 0 && (
             <details className="tc-sec tc-process">
               <summary>
                 {tr("task.process")} <span className="dim">{process.length}</span>

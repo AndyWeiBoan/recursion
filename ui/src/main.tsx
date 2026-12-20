@@ -1,3 +1,4 @@
+import { RenderBoundary } from "./RenderBoundary";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { useLang } from "./i18n";
@@ -19,7 +20,7 @@ function Root() {
   return <App key={useLang()} />;
 }
 
-createRoot(document.getElementById("root")!).render(<Root />);
+createRoot(document.getElementById("root")!).render(<RenderBoundary><Root /></RenderBoundary>);
 
 // Dev only: the scripted walkthrough for the how-to video (`RECURSION_TOUR=1` on a debug app).
 if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV && "__TAURI_INTERNALS__" in window) {

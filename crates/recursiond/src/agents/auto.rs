@@ -69,6 +69,10 @@ fn adding(plan: &str) -> Vec<(String, Option<String>)> {
 fn adding_total() -> usize {
     ADDING.lock().unwrap().values().map(Vec::len).sum()
 }
+/// The tasks of these plans a worker is being added for now (on its way, not there yet).
+pub(super) fn on_way(plans: &[String]) -> Vec<String> {
+    ADDING_FOR.lock().unwrap().iter().filter(|(p, _)| plans.contains(p)).map(|(_, t)| t.clone()).collect()
+}
 
 /// The model an agent runs on, as a step picks one ("" none said, "codex:<m>" a Codex one).
 pub(super) fn pick_of(m: &Member) -> String {
@@ -361,12 +365,15 @@ impl Hub {
                 pool.running = running;
             }
             // Told only when something changed: telling triggers another look (`kick`).
-            let Some((wakes, lines, scripts, changed)) = self.with_ws(panel, |ws| {
+            let Some((wakes, lines, scripts, changed, held, lead)) = self.with_ws(panel, |ws| {
+                let lead = ws.swarm.clone();
                 let l = ws.todo_lists.iter_mut().find(|l| l.id == plan)?;
                 let before = serde_json::to_string(&l.auto).ok();
                 let (wakes, lines, scripts) = hand_out_to(l, &members, &roles, &mut busy, &health, Some(&mut pool));
                 let changed = !wakes.is_empty() || !scripts.is_empty() || serde_json::to_string(&l.auto).ok() != before;
-                Some((wakes, lines, scripts, changed))
+                // What holds the plan now (a task nobody can start, no room), said for the first time.
+                let held = l.auto.as_ref().map(|a| a.why.clone()).filter(|w| !w.is_empty() && lines.iter().any(|(_, t)| t == w));
+                Some((wakes, lines, scripts, changed, held, lead.filter(|_| proj && l.from.is_none())))
             }) else { continue };
             for a in std::mem::take(&mut pool.adds) {
                 self.add_run_agent(panel, &plan, a);
@@ -406,6 +413,14 @@ impl Hub {
                 self.queue_round(panel, Some(vec![member]), cwd.clone(), Some((m.id, m.seq)));
             }
             for (task, text) in lines {
+                // A swarm held for a reason: its leader is woken with it (once a reason), to hand the
+                // task to another worker, split it, or ask the human; the plan no longer just waits.
+                if let (Some(lead), true) = (&lead, held.as_deref() == Some(text.as_str())) {
+                    let brief = format!("Recursion can't go on with plan \"{}\": {}. Decide now: hand the task to another kind of worker (worker_start), change or split it (task_write), or, if only the human can decide, ask them with ask_human. Say in a line what you did.", self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == plan).map(|l| l.name.clone())).unwrap_or_default(), text.trim_start_matches("⚙ "));
+                    let m = self.push_msg(panel, msg("system", Body::Run { plan: plan.clone(), task, text, woke: Some(lead.clone()), brief }, false));
+                    self.queue_round(panel, Some(vec![lead.clone()]), cwd.clone(), Some((m.id, m.seq)));
+                    continue;
+                }
                 self.run_line(panel, &plan, task, text);
             }
             for w in wakes {
@@ -1338,6 +1353,20 @@ impl Hub {
 
     /// Whether an agent on this model could work now (None), or why not: its account logged in
     /// and within the limits.
+    /// Why a swarm's worker of this pick can't be started now (the project's kinds, the quota left,
+    /// no account…), None: it can. What the engine checks before adding one.
+    pub(super) fn start_block(&self, panel: &str, pick: &str) -> Option<String> {
+        let limits = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.limits).unwrap_or_default();
+        let (kind, _) = pick_parts(pick);
+        if !limits.kinds.is_empty() && !limits.kinds.iter().any(|k| k == kind_key(kind)) {
+            return Some(tr!("project.skip.kind", kind = model_words(pick)));
+        }
+        if let Some(left) = self.quota_left(kind).filter(|l| *l < limits.quota_left as f64) {
+            return Some(tr!("project.skip.quota", kind = model_words(pick), left = left.round() as u64, floor = limits.quota_left));
+        }
+        self.can_add(pick)
+    }
+
     fn can_add(&self, pick: &str) -> Option<String> {
         let (kind, _) = pick_parts(pick);
         let alias = match kind {
@@ -1449,7 +1478,9 @@ impl Hub {
         // second tries the next.
         let mut last = String::new();
         for _ in 0..5 {
-            let taken: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.alias.to_lowercase()).collect());
+            // Nor a name one that left had: a new worker named as an earlier one reads, to everyone, as that one
+            // (a review's worker took itself for the tests' and stood down).
+            let taken: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.alias.to_lowercase()).chain(ws.former.values().map(|f| f.alias.to_lowercase())).collect());
             let alias = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}{n}") }).find(|a| !taken.contains(&a.to_lowercase())).unwrap();
             match self.add_agent_as(panel, kind, alias.clone(), model.clone(), account.clone(), mode, Some((plan.to_string(), roles.clone()))).await {
                 Ok(id) => return Ok(id),
@@ -1858,6 +1889,11 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         return (wakes, lines, scripts);
     }
     for i in ready {
+        // What a task waited for at the last look is said again below if it still holds (the files of
+        // one since done, a full room since freed: no longer).
+        if project && l.items[i].state == TaskState::Todo {
+            l.items[i].queue.clear();
+        }
         // A run's task handed out this often that came back undone: it waits for the human.
         if pool.is_some() && l.items[i].script.is_none() && l.items[i].attempts >= IDLE_WAKES {
             let t = &mut l.items[i];
@@ -1969,10 +2005,26 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
                 if !p.project && (p.adds.iter().any(|a| like(&(a.pick.clone(), a.role.clone()))) || p.coming.iter().any(like)) {
                     continue;
                 }
-                if let Some(why) = (p.ok)(&want) {
-                    say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.nobody", plan = l.name, task = task, why = why));
-                    continue;
-                }
+                let want = match (p.ok)(&want) {
+                    None => want.clone(),
+                    Some(why) => {
+                        // A swarm's task waits for no one when a worker of its kind can't start (its
+                        // quota low, no account): one of the other kind takes it, its card says so.
+                        let other = if pick_parts(&want).0 == crate::workspace::AgentKind::Codex { "sonnet" } else { "codex:" };
+                        if !p.project || (p.ok)(other).is_some() {
+                            if p.project {
+                                l.items[i].queue = why.clone();
+                            }
+                            say(&mut auto, &mut lines, Some(task.clone()), tr!("auto.nobody", plan = l.name, task = task, why = why));
+                            continue;
+                        }
+                        let text = tr!("project.otherKind", kind = model_words(other), why = why);
+                        l.items[i].assign = Assign::Agent(other.into());
+                        l.items[i].say("auto", "note", text.clone());
+                        lines.push((Some(task.clone()), format!("⚙ {task} {text}")));
+                        other.to_string()
+                    }
+                };
                 if p.room == 0 {
                     if let Some(w) = p.full_why.as_ref().filter(|_| p.project) {
                         l.items[i].queue = tr!("project.q.full", why = w.clone());
