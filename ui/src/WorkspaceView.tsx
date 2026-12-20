@@ -99,6 +99,38 @@ if (!w.__codeCopy) {
   });
 }
 
+/** HTML that grows as an agent writes it: each new version changes only the nodes that differ,
+ *  so what was already drawn stays the same elements. Set whole (innerHTML), every code block was
+ *  a new scroll box on every few words, and the WebView flashed it. */
+function morph(to: Node, from: Node) {
+  const have = Array.from(to.childNodes);
+  const want = Array.from(from.childNodes);
+  want.forEach((y, i) => {
+    const x = have[i];
+    if (!x) return to.appendChild(y);
+    if (x.isEqualNode(y)) return;
+    if (x.nodeType === Node.TEXT_NODE && y.nodeType === Node.TEXT_NODE) return void (x.nodeValue = y.nodeValue);
+    if (x instanceof Element && y instanceof Element && x.nodeName === y.nodeName) {
+      for (const { name } of Array.from(x.attributes)) if (!y.hasAttribute(name)) x.removeAttribute(name);
+      for (const { name, value } of Array.from(y.attributes)) if (x.getAttribute(name) !== value) x.setAttribute(name, value);
+      return morph(x, y);
+    }
+    to.replaceChild(y, x);
+  });
+  for (const x of have.slice(want.length)) to.removeChild(x);
+}
+
+const LiveHtml = memo(function LiveHtml({ html, className }: { html: string; className: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!ref.current) return;
+    const t = document.createElement("template");
+    t.innerHTML = html;
+    morph(ref.current, t.content);
+  }, [html]);
+  return <div ref={ref} className={className} />;
+});
+
 /** What of the selection is in `el` (a message): all of it, or the part inside when it starts or
  *  ends beyond (a line selected to its end ends in what follows). */
 function quoteIn(el: HTMLElement): string {
@@ -3001,11 +3033,11 @@ function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel
               <OpenUIBlock src={x.ui} done={!!x.done || !m.streaming} panel={panel} msg={m.id} alias={who?.alias} whole={m.text} />
             </Suspense>
           ) : (
-            <div key={i} className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(x.md ?? "", aliases, false, true) }} />
+            <LiveHtml key={i} className="md" html={renderMarkdown(x.md ?? "", aliases, false, true)} />
           ),
         )
       ) : (
-        <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text, aliases, false, true) + (m.streaming ? '<span class="caret"></span>' : "") }} />
+        <LiveHtml className="md" html={renderMarkdown(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text, aliases, false, true) + (m.streaming ? '<span class="caret"></span>' : "")} />
       )}
       {!m.streaming && who && threads > 0 && (
         <button
@@ -3379,19 +3411,42 @@ const firstSentence = (p: string) => {
   return (m ? m[0] : p).replace(/\s+/g, " ").slice(0, 90);
 };
 
+/** How many times each spell (by id) was sent from this device, for the menu's most used. */
+const SPELL_USES = "recursion.spellUses";
+const spellUses = (): Record<string, number> => {
+  try { return JSON.parse(localStorage.getItem(SPELL_USES) ?? "{}") ?? {}; } catch { return {}; }
+};
+const spellUsed = (ids: string[]) => {
+  if (!ids.length) return;
+  const n = spellUses();
+  for (const id of ids) n[id] = (n[id] ?? 0) + 1;
+  try { localStorage.setItem(SPELL_USES, JSON.stringify(n)); } catch { /* private window */ }
+};
+/** Unsearched, the menu shows this many: the most used, then the rest behind "more". */
+const SPELL_TOP = 5;
+
 function AskPicker({ cast, onPick, onClose }: { cast: SpellUse[]; onPick: (id: string) => void; onClose: (escaped?: boolean) => void }) {
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
+  const [more, setMore] = useState(false);
   const spells = useSpells();
+  const uses = useMemo(spellUses, []);
   // Everything in the menu is a spell, the human's to change (Settings › Spells); the asks of
-  // older messages still show on them.
-  const all: { id: string; label: string; hint: string; full?: string; cmd: string; on?: boolean }[] = [
-    ...spells.filter((x) => !x.hidden && !retiredSpell(x)).map((x) => ({ id: "spell:" + x.id, label: x.name, hint: x.action === "debate" ? tr("spell.debateNote") : firstSentence(x.prompt), full: x.prompt, cmd: "/" + x.name, on: cast.some((c) => c.name === x.name) })),
-    { id: "spells:manage", label: tr("spell.manage"), hint: "", cmd: "" },
-  ];
+  // older messages still show on them. The most used first (a stable sort: ties keep their order).
+  const listed = spells.filter((x) => !x.hidden && !retiredSpell(x)).map((x, i) => ({ x, i, n: uses[x.id] ?? 0 }));
+  listed.sort((a, b) => b.n - a.n || a.i - b.i);
+  type Row = { id: string; label: string; hint: string; full?: string; cmd: string; on?: boolean };
+  const all: Row[] = listed.map(({ x }) => ({ id: "spell:" + x.id, label: x.name, hint: x.action === "debate" ? tr("spell.debateNote") : firstSentence(x.prompt), full: x.prompt, cmd: "/" + x.name, on: cast.some((c) => c.name === x.name) }));
+  const manage: Row = { id: "spells:manage", label: tr("spell.manage"), hint: "", cmd: "" };
   const words = q.trim().toLowerCase().replace(/^\//, "").split(/\s+/).filter(Boolean);
-  const shown = all.filter((x) => words.every((w) => `${x.cmd} ${x.id} ${x.label} ${x.hint}`.toLowerCase().includes(w)));
+  const rest = all.length - SPELL_TOP;
+  const shown: Row[] = words.length
+    ? [...all, manage].filter((x) => words.every((w) => `${x.cmd} ${x.id} ${x.label} ${x.hint}`.toLowerCase().includes(w)))
+    : more || rest <= 0
+      ? [...all, manage]
+      : [...all.slice(0, SPELL_TOP), { id: "spells:more", label: tr("spell.more", { n: rest }), hint: "", cmd: "" }, manage];
   useEffect(() => setSel(0), [q]);
+  const pick = (id: string) => (id === "spells:more" ? setMore(true) : onPick(id));
   return (
     <div className="fp" onMouseDown={(e) => e.stopPropagation()}>
       <input
@@ -3405,7 +3460,7 @@ function AskPicker({ cast, onPick, onClose }: { cast: SpellUse[]; onPick: (id: s
           if ((e.nativeEvent.isComposing || e.keyCode === 229)) return;
           if (e.key === "ArrowDown") return e.preventDefault(), setSel((s) => Math.min(s + 1, shown.length - 1));
           if (e.key === "ArrowUp") return e.preventDefault(), setSel((s) => Math.max(s - 1, 0));
-          if (e.key === "Enter" && shown[sel]) return e.preventDefault(), onPick(shown[sel].id);
+          if (e.key === "Enter" && shown[sel]) return e.preventDefault(), pick(shown[sel].id);
           if (e.key === "Escape") return e.preventDefault(), e.stopPropagation(), onClose(true);
         }}
       />
@@ -3416,9 +3471,9 @@ function AskPicker({ cast, onPick, onClose }: { cast: SpellUse[]; onPick: (id: s
             key={x.id}
             role="option"
             aria-selected={i === sel}
-            className={`sp-row${i === sel ? " on" : ""}${x.on ? " picked" : ""}${x.id === "spells:manage" ? " sp-manage" : ""}`}
+            className={`sp-row${i === sel ? " on" : ""}${x.on ? " picked" : ""}${x.id === "spells:manage" || x.id === "spells:more" ? " sp-manage" : ""}`}
             title={x.full || x.hint}
-            onMouseDown={(e) => (e.preventDefault(), onPick(x.id))}
+            onMouseDown={(e) => (e.preventDefault(), pick(x.id))}
             onMouseEnter={() => setSel(i)}
           >
             <b>{x.label}</b>
@@ -3836,11 +3891,12 @@ function Composer({
       const sp = spellList.find((x) => !retiredSpell(x) && x.name.toLowerCase() === m![1].toLowerCase());
       if (!sp) break;
       // The Debate spell, under whatever name: a debate on the rest.
-      if (sp.action === "debate") return rewindId ? undefined : debateOn(said.slice(m[0].length));
+      if (sp.action === "debate") return rewindId ? undefined : (spellUsed([sp.id]), debateOn(said.slice(m[0].length)));
       if (!spells.some((x) => x.name === sp.name)) spells.push(castOf(sp));
       said = said.slice(m[0].length);
     }
     if (!said.trim() && !files.length && !refs.length && !edSel.length) return;
+    spellUsed(spells.map((c) => spellList.find((x) => x.name === c.name)?.id).filter((id): id is string => !!id));
     const text_ = said;
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text: text_, files, refs, asks, skill: skill ?? undefined, spells });
@@ -4019,7 +4075,7 @@ function Composer({
             if (pick === "spells:manage") return openSettings("spells");
             if (pick.startsWith("spell:")) {
               const sp = spellList.find((x) => "spell:" + x.id === pick);
-              if (sp?.action === "debate") return debateOn(text.replace(/^\/\S+\s*/, ""));
+              if (sp?.action === "debate") return spellUsed([sp.id]), debateOn(text.replace(/^\/\S+\s*/, ""));
               if (sp) setCast((c) => (c.some((x) => x.name === sp.name) ? c.filter((x) => x.name !== sp.name) : [...c, castOf(sp)]));
               return ref.current?.focus();
             }

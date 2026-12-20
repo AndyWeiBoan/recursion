@@ -887,6 +887,7 @@
   "spell.seed.explain": "畫圖解釋",
   "spell.group": "咒語",
   "spell.manage": "管理咒語…",
+  "spell.more": "更多咒語（{n}）…",
   "spell.chip": "咒語：{name}",
   "spell.remove": "移除咒語 {name}",
   "settings.spells": "咒語",
