@@ -482,10 +482,12 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
       else if (!p.auto) lines.push([latest.get(id), "end"]);
       for (const [at, what] of lines) if (at) runLines.set(at, [...(runLines.get(at) ?? []), { plan: p, what, words: words.get(id) ?? 0 }]);
     }
-    const lastOf = new Map<string, string>();
-    for (const [id, plan] of swarmAt) lastOf.set(plan, id);
     // The human's messages waiting for busy agents: by the box, not in the chat, till they go out.
     const queued = new Set((ws?.round?.waiting ?? []).flatMap((w) => w.msgs));
+    // A plan's card stays on its latest line that is in the chat: one still waiting for a busy
+    // worker is out of it till it goes, and the card would go with it.
+    const lastOf = new Map<string, string>();
+    for (const [id, plan] of swarmAt) if (!queued.has(id)) lastOf.set(plan, id);
     // A to-do tool's call that began a turn is left out: the turn begins with what comes next of
     // its agent's (else it would run on in the turn before).
     const carry = new Set<string>();
