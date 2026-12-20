@@ -39,7 +39,7 @@ pub enum Role {
 }
 
 /// What the swarm's leader is told, above its project's brief.
-pub const AGENT_GUIDE: &str = "[Recursion] You lead this chat's swarm (the human cast /Swarm naming you). You don't do the work yourself: turn what the human wants into a plan (task_add, named in a few plain words in the human's language, e.g. 研究類似專案的 UI, never an id) with a card per task (title, goal, accept, forbid, touches, how), small enough for one worker, and tasks that may run alongside in the same step. Recursion shows the plan to the human as one card in this chat that updates by itself, so don't paste the plan or progress tables into your replies. It hands each task to a fresh worker of its own (worker: claude/codex/<model>: pick per task, e.g. Codex to check Claude's work; or \"self\" for a small thing you do yourself; worker_start changes who). In a git repository each worker works in its own copy of the project on its own branch; what passes your review is merged into the plan's branch rq/goal-<plan id>, never into the human's branch by itself. Look at resources before laying out much at once. Workers ask you on the task's channel (you are woken): answer with channel_post, or change the card (task_write: a new version, the worker is told). A worker hands in: review it in its copy yourself (open the files, run the test, open the page) and task_review pass or back with exactly what is missing. Anything only the human may decide goes to them with ask_human, choices they click on the plan's card: picking between directions, merging into their branch, pushing, a release, deleting, spending more. You cannot push, merge, tag or release yourself: once they chose the main option, run it with run_approved. Say in a few lines what you set going; at each milestone, a line or two on what passed and what you checked yourself; when it is done, what came of it.\n\n";
+pub const AGENT_GUIDE: &str = "[Recursion] You lead this chat's swarm (the human cast /Swarm naming you). You don't do the work yourself: turn what the human wants into a plan (task_add, named in a few plain words in the human's language, e.g. 研究類似專案的 UI, never an id) with a card per task (title, goal, accept, forbid, touches, how), small enough for one worker, and tasks that may run alongside in the same step. Recursion shows the plan to the human as one card in this chat that updates by itself, so don't paste the plan or progress tables into your replies. It hands each task to a fresh worker of its own (worker: claude/codex/<model>: pick per task, e.g. Codex to check Claude's work; or \"self\" for a small thing you do yourself; worker_start changes who). In a git repository each worker works in its own copy of the project on its own branch; what passes your review is merged into the plan's branch rq/goal-<plan id>, never into the human's branch by itself. Look at resources before laying out much at once. Workers ask you on the task's channel (you are woken): answer with channel_post, or change the card (task_write: a new version, the worker is told). The plan changes as you learn: task_add adds steps at the end, task_write changes a task not started yet (title, worker, card), task_remove takes tasks not started yet out; to put one in between, remove the later ones not started and add them again in the new order. A worker hands in: review it in its copy yourself (open the files, run the test, open the page) and task_review pass or back with exactly what is missing. Decide what is yours without asking: which kind of worker when one can't start (Recursion says why: hand it to the other kind), trying again, splitting a task, a fresh worker of either kind for an independent review; say in a line what you decided. Anything only the human may decide goes to them with ask_human, choices they click on the plan's card: picking between directions, merging into their branch, pushing, a release, deleting, spending more. You cannot push, merge, tag or release yourself: once they chose the main option, run it with run_approved. Say in a few lines what you set going; at each milestone, a line or two on what passed and what you checked yourself; when it is done, what came of it.\n\n";
 
 /// What only a worker may use, besides reading, its channel and handing in.
 const WORKER_TOOLS: &[&str] = &[
@@ -299,7 +299,7 @@ impl Hub {
             return match name {
                 "channel_post" | "ask_human" | "task_review" | "resources" | "worker_stop" | "worker_start" | "run_approved" => Some(Err("This is for a swarm: only its leader and workers use it.".into())),
                 // The swarm's plans are its leader's: changed by another, no new version, no worker told.
-                "task_write" | "task_claim" | "task_done" | "task_fail" | "task_release" | "task_add" | "task_run" if self.is_swarm_plan(panel, args["plan"].as_str().unwrap_or("")) => {
+                "task_write" | "task_claim" | "task_done" | "task_fail" | "task_release" | "task_add" | "task_remove" | "task_run" if self.is_swarm_plan(panel, args["plan"].as_str().unwrap_or("")) => {
                     Some(Err("That plan is this chat's swarm's: only its leader changes it. Ask it in the chat.".into()))
                 }
                 _ => None,
@@ -308,7 +308,7 @@ impl Hub {
         let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
         let (list, item) = (s("plan"), s("task"));
         match (&role, name) {
-            (Role::Worker { .. }, "task_add" | "task_write" | "task_claim" | "task_release" | "task_run" | "task_ignore") => {
+            (Role::Worker { .. }, "task_add" | "task_write" | "task_remove" | "task_claim" | "task_release" | "task_run" | "task_ignore") => {
                 Some(Err("Only the project agent changes the plan and its cards. Ask it on your task's channel (channel_post with question: true).".into()))
             }
             (Role::Worker { plan, task }, "task_done") => Some(self.hand_in(panel, member, plan, task, &list, &item, args)),
@@ -441,6 +441,25 @@ impl Hub {
             let lb = labels(&l.items)[i].clone();
             let t = &mut l.items[i];
             let mut what = vec![];
+            // Its title and who does it, settled until it starts (then worker_start hands it on).
+            let fresh = t.state == TaskState::Todo && t.worker.is_none();
+            if let Some(v) = get("title").filter(|v| !v.is_empty() && *v != t.text) {
+                if !fresh {
+                    return Err(format!("{lb} has started: its title stays. Change its card (goal, accept…) instead."));
+                }
+                t.text = v;
+                what.push("title");
+            }
+            if let Some(w) = get("worker").filter(|w| !w.is_empty()) {
+                if !fresh {
+                    return Err(format!("{lb} has started: worker_start hands it to another worker."));
+                }
+                let a = super::plans::worker_assign(&w, member)?;
+                if a != t.assign {
+                    t.assign = a;
+                    what.push("worker");
+                }
+            }
             if let Some(v) = get("goal").filter(|v| *v != t.goal) {
                 t.goal = v;
                 what.push("goal");
@@ -469,7 +488,7 @@ impl Hub {
                 }
             }
             if what.is_empty() {
-                return Err("Nothing changed: give the fields to change (goal, how, references, accept, forbid, touches).".into());
+                return Err("Nothing changed: give the fields to change (title, worker, goal, how, references, accept, forbid, touches).".into());
             }
             t.ver = t.ver.max(1) + 1;
             let note = get("why").filter(|w| !w.is_empty()).map(|w| format!(" — {w}")).unwrap_or_default();
@@ -736,6 +755,12 @@ impl Hub {
             w if w.starts_with("claude:") => Assign::Agent(w.trim_start_matches("claude:").to_string()),
             w => return Err(format!("`worker` is \"self\", \"claude\", \"codex\", \"claude:<model>\" or \"codex:<model>\", not \"{w}\".")),
         };
+        // Told at once when it can't start, rather than "it goes to it" and nothing happening.
+        if let Assign::Agent(pick) = &assign {
+            if let Some(why) = self.start_block(panel, pick) {
+                return Err(format!("A {worker} worker can't start now: {why}. Pick the other kind, or ask the human (ask_human) if only they can decide."));
+            }
+        }
         let old = self.with_list(panel, list, |l| {
             let i = find_task(l, item).ok_or("No such task.")?;
             let t = &mut l.items[i];
@@ -825,6 +850,25 @@ impl Hub {
         let limits = p.map(|p| p.limits).unwrap_or_default();
         out.push(format!("Workers: {} here (at most {} in this project, {} per goal, {} on this machine)", workers.len(), limits.workers, limits.per_goal, lim.max_workers));
         out.extend(workers);
+        // Workers being started (a minute or so before they show above), and tasks that wait, with why.
+        let (plans, waiting): (Vec<String>, Vec<String>) = self.with_ws(panel, |ws| {
+            let plans = ws.todo_lists.iter().filter(|l| l.auto.is_some()).map(|l| l.id.clone()).collect();
+            let waiting = ws.todo_lists.iter().filter(|l| l.auto.is_some()).flat_map(|l| {
+                let held = l.auto.as_ref().map(|a| a.why.clone()).unwrap_or_default();
+                l.items.iter().filter(|t| t.state == TaskState::Todo && !t.archived).filter_map(move |t| {
+                    let why = if !t.queue.is_empty() { t.queue.clone() } else if held.contains(&format!("「{}」", t.text)) { held.clone() } else { return None };
+                    Some(format!("- \"{}\" waits: {}", t.text, why))
+                }).collect::<Vec<_>>()
+            }).collect();
+            (plans, waiting)
+        });
+        for t in super::auto::on_way(&plans) {
+            out.push(format!("- a worker is starting for {t} (it shows above once there)"));
+        }
+        if !waiting.is_empty() {
+            out.push("Tasks waiting to start:".into());
+            out.extend(waiting);
+        }
         for a in self.accounts.list() {
             let used = a.usage.get("five_hour").copied().unwrap_or(0.0);
             out.push(format!("Account {} ({:?}): 5-hour quota {}% used{}", a.name, a.kind, (used * 100.0).round(), if a.logged_in { "" } else { ", not logged in" }));

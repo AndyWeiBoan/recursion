@@ -13,21 +13,14 @@ import { ChatTasks, openTasks } from "./TasksPage";
 import { stepsOf } from "./workflowStore";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
 import { t as tr } from "./i18n";
-import type { Member, PlanKind, Task, Plan } from "./types";
+import type { Member, PlanKind, Task, Plan, Workspace } from "./types";
 import { Icon, type IconName } from "./icons";
-import { Avatar } from "./WorkspaceView";
+import { Avatar, modelLabel } from "./WorkspaceView";
+import { SwarmLead, swarmPlans, SwarmRow } from "./Swarm";
 import { actor, labels, openStep, steps, stopper, through } from "./tasks";
 import { WORKFLOWS } from "./retired";
-
-// Which plan is open, per chat; outside React so it survives the drawer re-mounting.
-const openList = new Map<string, string>();
-const openSubs = new Set<() => void>();
-
-/** Show one plan (a reference to it was clicked); the Tasks tab follows. */
-export function showTodoList(panel: string, id: string) {
-  openList.set(panel, id);
-  openSubs.forEach((f) => f());
-}
+import { openList, openSubs } from "./todoOpen";
+export { showTodoList } from "./todoOpen";
 
 /** Steps the human wrote, not running by themselves: ticked off by hand like a todo list's. */
 const handTicked = (l: Plan) => !l.from && !(l.auto && !l.auto.paused);
@@ -53,13 +46,18 @@ export function who(id: string, members: Member[]) {
   return id === "you" ? tr("todo.you") : "@" + (members.find((m) => m.id === id)?.alias ?? "?");
 }
 
-/** Who has a task (or did it): the agent's badge and @name, or 你. */
+/** A chat's agents and the ones that left (workers a run added, gone when done): a task names
+ *  whoever did it, not "@?". One that left knows only its name and kind. */
+export const withFormer = (ws: Workspace): Member[] => [...ws.members, ...Object.entries(ws.former ?? {}).map(([id, f]) => ({ id, alias: f.alias, kind: f.kind }) as Member)];
+
+/** Who has a task (or did it): the agent's badge and @name, or 你; a worker added for it, its model too. */
 export function Who({ id, members }: { id: string; members: Member[] }) {
   const m = id === "you" ? undefined : members.find((x) => x.id === id);
   return (
     <span className="task-who">
       {m && <Avatar m={m} size={14} />}
       {who(id, members)}
+      {m && (m.temp_task || m.temp_run) && (m.running_model || m.model) && <span className="task-model">{modelLabel(m)}</span>}
     </span>
   );
 }
@@ -251,7 +249,10 @@ function DeleteButton({ onDelete }: { onDelete: () => void }) {
  *  opening its card, and a box to add more at the end. The everyday acts are here too: a todo
  *  list's state mark ticks it, a row deletes on hover, and a todo list has its 完成區 at the end.
  *  Ordering, selecting and the graph are in its own view (完整畫面). */
-export function Peek({ panel, list, members, fresh, query }: { panel: string; list: Plan; members: Member[]; fresh?: boolean; query: string }) {
+export function Peek({ panel, list, members: here, fresh, query }: { panel: string; list: Plan; members: Member[]; fresh?: boolean; query: string }) {
+  // Whoever did a task, though gone since.
+  const ws = useWorkspace(panel);
+  const members = ws ? withFormer(ws) : here;
   const items = list.items.filter((t) => !t.archived && hit(t.text, query));
   const away = list.items.filter((t) => t.archived && hit(t.text, query));
   const [awayOpen, setAwayOpen] = useState(false);
@@ -361,7 +362,7 @@ export function tally(runs: Plan[]) {
   return (["ok", "failed", "going"] as const).filter((k) => n[k] > 0).map((k) => tr(`wf.run.${k}`, { n: n[k] })).join(" · ");
 }
 
-const STATE_ICON: Record<string, IconName> = { todo: "taskTodo", doing: "busy", done: "taskDone", failed: "taskFailed", ignored: "taskIgnored", waiting: "ask" };
+const STATE_ICON: Record<string, IconName> = { todo: "taskTodo", doing: "busy", done: "taskDone", failed: "taskFailed", ignored: "taskIgnored", waiting: "ask", review: "busy" };
 
 /** Running by itself: Recursion hands the plan's tasks out and wakes the agents. Start, pause,
  *  and why it is paused or waiting. */
@@ -423,6 +424,9 @@ export function StateMark({ t, endedRun }: { t: Task; endedRun?: boolean }) {
 }
 
 function PlanView({ panel, list, members, back }: { panel: string; list: Plan; members: Member[]; back: () => void }) {
+  const ws = useWorkspace(panel);
+  // A swarm's plan: its rows say what each worker does now, and whose it is.
+  const swarm = ws && swarmPlans(ws).some((l) => l.id === list.id) ? ws : null;
   const [picked, setPicked] = useState<Set<string>>(new Set());
   // Picking (as on iOS): 選取 shows each task's checkbox, and what can be done to the picked ones.
   const [selecting, setSelecting] = useState(false);
@@ -545,8 +549,10 @@ function PlanView({ panel, list, members, back }: { panel: string; list: Plan; m
               {tr("task.ignore")}
             </button>
           ))}
+        {swarm ? <SwarmRow ws={swarm} plan={list} x={t} /> : <>
         <Waiting panel={panel} list={list} t={t} />
         {!flow && !t.archived && t.state === "todo" && st.findIndex((s) => s.includes(i)) > open && <span className="task-who">{tr("task.waitFor", { n: open + 1 })}</span>}
+        </>}
         {mine ? (
           <>
             {flow && (
@@ -565,7 +571,7 @@ function PlanView({ panel, list, members, back }: { panel: string; list: Plan; m
           </button>
         )}
         {flow && t.state !== "todo" && t.detach && <span className="task-ff">{tr("task.ff")}</span>}
-        {by && <Who id={by} members={members} />}
+        {by && !swarm && <Who id={by} members={members} />}
         <span className="task-acts">
           {t.state === "todo" && !t.archived && (
             <button className="task-hold" onClick={() => hold(t, true)} title={tr("task.holdHint")}>
@@ -616,6 +622,7 @@ function PlanView({ panel, list, members, back }: { panel: string; list: Plan; m
         </span>}
       </div>
       <Bar {...p} />
+      {swarm && <SwarmLead panel={panel} ws={swarm} plan={list} />}
       {stop >= 0 && (
         <div className="task-stop">
           <b>{tr("task.stoppedAt", { n: st.findIndex((s) => s.includes(stop)) + 1 })}</b>
@@ -714,7 +721,7 @@ const W = 172,
   HEAD = 34,
   STEP = 58;
 // Theme tokens (styles.css), so the graph follows light and dark; set as style, where var() works.
-const BORDER: Record<string, string> = { done: "var(--ok)", doing: "var(--or)", todo: "var(--line-strong)", failed: "var(--err)", ignored: "var(--dim-2)" };
+const BORDER: Record<string, string> = { done: "var(--ok)", doing: "var(--or)", review: "var(--or)", waiting: "var(--warn)", todo: "var(--line-strong)", failed: "var(--err)", ignored: "var(--dim-2)" };
 const FF = "var(--blue)";
 // How wide text of `size` px is, near enough: CJK about the size, the rest about 0.57 of it.
 const width = (s: string, size: number) => [...s].reduce((w, c) => w + (c.charCodeAt(0) > 0x2e80 ? size : size * 0.57), 0);
@@ -724,7 +731,10 @@ function fit(s: string, px: number) {
   return "…";
 }
 
-export function TaskGraph({ panel, list, members }: { panel: string; list: Plan; members: Member[] }) {
+export function TaskGraph({ panel, list, members: here }: { panel: string; list: Plan; members: Member[] }) {
+  // Whoever did a task, though gone since.
+  const ws = useWorkspace(panel);
+  const members = ws ? withFormer(ws) : here;
   const [dir, setDir] = useState(() => stored("recursion.tasks.dir", "lr"));
   const items = list.items;
   const st = steps(items);
@@ -752,6 +762,9 @@ export function TaskGraph({ panel, list, members }: { panel: string; list: Plan;
     todo: [tr("task.state.todo"), "var(--sel)"],
     failed: [tr("task.state.failed"), "var(--err)"],
     ignored: [tr("task.state.ignored"), "var(--faint)"],
+    // A swarm's: handed in, being looked over; and one waiting for the human.
+    review: [tr("task.state.review"), "var(--or)"],
+    waiting: [tr("task.state.waiting"), "var(--warn)"],
   };
   const pick = (v: string) => (setDir(v), store("recursion.tasks.dir", v));
   return (
@@ -797,7 +810,7 @@ export function TaskGraph({ panel, list, members }: { panel: string; list: Plan;
                   const x = b.g ? b.x + PAD + (lr ? 0 : k * (W + GAP)) : b.x;
                   const y = b.g ? b.y + HEAD + (lr ? k * (NH + GAP) : 0) : b.y;
                   const st = t.state === "failed" && t.ignored ? "ignored" : t.state;
-                  const [pl, pc] = pill[st];
+                  const [pl, pc] = pill[st] ?? pill.todo;
                   const by = actor(t);
                   const border = st === "failed" ? BORDER.failed : t.detach ? FF : BORDER[st];
                   return (
@@ -857,5 +870,5 @@ export function TodoPane({ panel, query = "", run }: { panel: string; query?: st
   if (!ws) return null;
   const lists = ws.todo_lists ?? [];
   const list = open ? lists.find((l) => l.id === open) : undefined;
-  return list ? <PlanView key={list.id} panel={panel} list={list} members={ws.members} back={() => go(null)} /> : <ChatTasks panel={panel} query={query} run={run} />;
+  return list ? <PlanView key={list.id} panel={panel} list={list} members={withFormer(ws)} back={() => go(null)} /> : <ChatTasks panel={panel} query={query} run={run} />;
 }

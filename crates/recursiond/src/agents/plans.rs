@@ -74,6 +74,17 @@ pub(super) fn find_list<'a>(lists: &'a mut [Plan], key: &str) -> Option<&'a mut 
 }
 
 /// Tasks by place (2.1), id, or #number (kept from before plans).
+/// A swarm task's `worker`, as its leader names it: a new worker of a kind (or model), or itself.
+pub(super) fn worker_assign(w: &str, member: &str) -> Result<Assign, String> {
+    Ok(match w.trim().to_lowercase().as_str() {
+        "self" => Assign::Member(member.to_string()),
+        "claude" => Assign::Agent("sonnet".into()),
+        "codex" => Assign::Agent("codex:".into()),
+        w if w.starts_with("codex:") || w.starts_with("claude:") => Assign::Agent(w.trim_start_matches("claude:").to_string()),
+        w => return Err(format!("`worker` is \"self\", \"claude\", \"codex\", \"claude:<model>\" or \"codex:<model>\", not \"{w}\".")),
+    })
+}
+
 pub(super) fn find_task(l: &Plan, key: &str) -> Option<usize> {
     let k = key.trim();
     if let Some(n) = k.strip_prefix('#') {
@@ -666,6 +677,53 @@ impl Hub {
         })
     }
 
+    /// An agent takes tasks out of a plan that haven't started: the steps after move up, and what
+    /// may send the run back to a later step follows them; one that may send it back to a step
+    /// removed whole keeps it from going.
+    pub fn todo_remove_planned(&self, panel: &str, list: &str, keys: &[String]) -> Result<Vec<String>, String> {
+        let coming = self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, list).map(|l| super::auto::on_way(&[l.id.clone()]))).unwrap_or_default();
+        self.with_list(panel, list, |l| {
+            let lb = labels(&l.items);
+            let mut idx: Vec<usize> = vec![];
+            for k in keys {
+                let i = find_task(l, k).ok_or_else(|| format!("No task `{k}` in that plan."))?;
+                let t = &l.items[i];
+                if t.state != TaskState::Todo || t.archived || t.worker.is_some() || coming.contains(&t.id) {
+                    return Err(format!("{} \"{}\" has started (or is through, or a worker is starting on it): only tasks not started yet can be removed.", lb[i], t.text));
+                }
+                if !idx.contains(&i) {
+                    idx.push(i);
+                }
+            }
+            // Steps removed whole (by place, from 0): the later ones move up by as many.
+            let whole: Vec<usize> = steps(&l.items).iter().enumerate().filter(|(_, s)| s.iter().all(|i| idx.contains(i))).map(|(n, _)| n).collect();
+            for (i, t) in l.items.iter().enumerate().filter(|(i, _)| !idx.contains(i)) {
+                let back = t.branches.iter().filter_map(|b| match b.to { crate::workflows::Goto::Step { n } => Some(n), _ => None }).chain(t.back_to);
+                if let Some(n) = back.into_iter().find(|n| whole.contains(n)) {
+                    return Err(format!("{} \"{}\" may send the run back to step {}: remove it too, or keep a task in that step.", lb[i], t.text, n + 1));
+                }
+            }
+            let shift = |n: usize| n - whole.iter().filter(|&&w| w < n).count();
+            for t in l.items.iter_mut() {
+                for b in t.branches.iter_mut() {
+                    if let crate::workflows::Goto::Step { n } = &mut b.to {
+                        *n = shift(*n);
+                    }
+                }
+                if let Some(n) = t.back_to.as_mut() {
+                    *n = shift(*n);
+                }
+            }
+            let names = idx.iter().map(|&i| format!("{} \"{}\"", lb[i], l.items[i].text)).collect();
+            let mut k = 0;
+            l.items.retain(|_| {
+                k += 1;
+                !idx.contains(&(k - 1))
+            });
+            Ok(names)
+        })
+    }
+
     /// Lets a failed task go, so the plan goes on.
     pub fn todo_ignore(&self, panel: &str, list: &str, item: &str, by: &str, why: &str) -> Result<String, String> {
         let msg = self.msg_now(panel, by);
@@ -885,13 +943,9 @@ impl Hub {
                 };
                 let task = |v: &Value, at: usize| -> Result<NewTask, String> {
                     let assign = match v["assign"].as_str().map(|a| a.trim().trim_start_matches('@')).filter(|a| !a.is_empty()) {
-                        None if proj => match v["worker"].as_str().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).as_deref() {
+                        None if proj => match v["worker"].as_str().map(str::trim).filter(|w| !w.is_empty()) {
                             None => Assign::Agent(own_pick.clone()),
-                            Some("self") => Assign::Member(member.to_string()),
-                            Some("claude") => Assign::Agent("sonnet".into()),
-                            Some("codex") => Assign::Agent("codex:".into()),
-                            Some(w) if w.starts_with("codex:") || w.starts_with("claude:") => Assign::Agent(w.trim_start_matches("claude:").to_string()),
-                            Some(w) => return Err(format!("`worker` is \"self\", \"claude\", \"codex\", \"claude:<model>\" or \"codex:<model>\", not \"{w}\".")),
+                            Some(w) => worker_assign(w, member)?,
                         },
                         None => Assign::Anyone,
                         Some(a) => match agents.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(a)) {
@@ -1158,6 +1212,17 @@ impl Hub {
                     "Paused: nobody new is woken for it until it is set running again.".to_string()
                 }
             }
+            "task_remove" => {
+                let mut keys: Vec<String> = args["tasks"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect()).unwrap_or_default();
+                if keys.is_empty() && !item.is_empty() {
+                    keys.push(item.clone());
+                }
+                if keys.is_empty() {
+                    return Err("Say which tasks in `tasks`, by their places as task_read shows them.".into());
+                }
+                let gone = self.todo_remove_planned(panel, &list, &keys)?;
+                format!("Removed {}. The tasks after are numbered again: task_read shows them.", gone.join(", "))
+            }
             "task_ignore" => {
                 let why = s("why");
                 if why.is_empty() {
@@ -1232,8 +1297,14 @@ or if the plan is stopped at a failed task (claiming that failed task is how you
         },
         {
             "name": "task_write",
-            "description": "Write a task's card, in Markdown: its goal, how, references (only what you give changes; an empty one clears it).",
-            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "goal": { "type": "string" }, "how": { "type": "string" }, "references": { "type": "string" }, "accept": { "type": "string", "description": "Project mode" }, "forbid": { "type": "string", "description": "Project mode" }, "touches": { "type": "array", "items": { "type": "string" }, "description": "Project mode" }, "why": { "type": "string", "description": "Project mode: why it changed (said on the channel)" } }, "required": ["plan", "task"] }
+            "description": "Write a task's card, in Markdown: its goal, how, references (only what you give changes; an empty one clears it). Project mode: also the title and the worker of a task not started yet.",
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "task": task, "title": { "type": "string", "description": "Project mode, a task not started yet: its new title" }, "worker": { "type": "string", "description": "Project mode, a task not started yet: who does it, as in task_add (claude, codex, claude:<model>, codex:<model>, self)" }, "goal": { "type": "string" }, "how": { "type": "string" }, "references": { "type": "string" }, "accept": { "type": "string", "description": "Project mode" }, "forbid": { "type": "string", "description": "Project mode" }, "touches": { "type": "array", "items": { "type": "string" }, "description": "Project mode" }, "why": { "type": "string", "description": "Project mode: why it changed (said on the channel)" } }, "required": ["plan", "task"] }
+        },
+        {
+            "name": "task_remove",
+            "description": "Take tasks not started yet out of a plan (one being done, handed in or through stays). The tasks after move up and are numbered again. \
+To put a task in between or change the order: remove the later ones not started and task_add them again in the new order.",
+            "inputSchema": { "type": "object", "properties": { "plan": plan, "tasks": { "type": "array", "items": { "type": "string" }, "description": "Their places, as task_read shows them: 3, 4.2…" } }, "required": ["plan", "tasks"] }
         },
         {
             "name": "task_done",
@@ -1543,6 +1614,21 @@ mod tests {
     }
     fn claim(hub: &std::sync::Arc<Hub>, panel: &str, who: &str, task: &str) -> Result<String, String> {
         hub.todo_tool(panel, who, "task_claim", &json!({ "plan": "p", "task": task }))
+    }
+
+    #[test]
+    fn task_remove_takes_out_tasks_not_started_and_moves_a_send_back_with_them() {
+        let hub = Hub::new();
+        let panel = chat(&hub);
+        add(&hub, &panel, json!([{ "title": "a" }, { "title": "b" }, { "title": "c" }, { "title": "review", "back_to": 3 }])).unwrap();
+        claim(&hub, &panel, "id-lead", "1").unwrap();
+        let rm = |tasks: Value| hub.todo_tool(&panel, "id-lead", "task_remove", &json!({ "plan": "p", "tasks": tasks }));
+        assert!(rm(json!(["1"])).unwrap_err().contains("has started"), "one being done stays");
+        assert!(rm(json!(["3"])).unwrap_err().contains("may send the run back to step 3"), "the review would go back to nothing");
+        rm(json!(["2"])).unwrap();
+        let items = hub.with_ws(&panel, |ws| ws.todo_lists[0].items.clone());
+        assert_eq!(items.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["a", "c", "review"]);
+        assert_eq!(items[2].branches[0].to, crate::workflows::Goto::Step { n: 1 }, "still back to c, now step 2");
     }
 
     #[test]

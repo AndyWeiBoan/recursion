@@ -221,6 +221,9 @@ struct Runtime {
     held: HashMap<String, HashSet<u64>>,
     /// Members that must be re-delivered when their in-flight turn ends (round started while busy).
     pending: HashSet<String>,
+    /// Members whose turn in progress only Recursion's own lines started (a swarm's wakes): a
+    /// human message for one of them interrupts it, and what it was on comes back after.
+    bg: HashSet<String>,
     /// Project folder of this workspace (set on every human message).
     cwd: String,
     roster_version: u64,
@@ -1854,7 +1857,9 @@ impl Hub {
             _ => false,
         };
         if !marked {
-            self.queue_round(panel, if all { None } else { Some(targeted) }, cwd, Some((m.id, m.seq)));
+            let to = (!all).then(|| targeted.clone());
+            self.queue_round(panel, if all { None } else { Some(targeted) }, cwd.clone(), Some((m.id, m.seq)));
+            self.preempt(panel, to, cwd).await;
         }
         Ok(())
     }
@@ -1932,6 +1937,27 @@ impl Hub {
         Ok(m)
     }
 
+    /// The human spoke to a swarm's leader busy on a background turn (one only Recursion's lines
+    /// started): that turn stops so the human is answered first, and the leader is woken again
+    /// after to carry on with what it was on.
+    async fn preempt(self: &Arc<Self>, panel: &str, to: Option<Vec<String>>, cwd: String) {
+        let lead = self.with_ws(panel, |ws| ws.swarm.clone().filter(|l| ws.members.iter().any(|m| &m.id == l && m.status != MemberStatus::Idle)));
+        let Some(lead) = lead.filter(|l| to.as_ref().is_none_or(|t| t.contains(l))) else { return };
+        if !self.rt(panel, |r| r.bg.remove(&lead)) {
+            return;
+        }
+        self.interrupt(panel, &lead).await;
+        let plan = self.with_ws(panel, |ws| ws.messages.iter().rev().find_map(|m| match &m.body {
+            Body::Run { plan, woke: Some(w), .. } if *w == lead => Some(plan.clone()),
+            _ => None,
+        }));
+        if let Some(plan) = plan {
+            let brief = "The human's message came first and stopped what you were doing for the swarm. Answer them, then carry on with what you were on (read the plan: a task handed in to review, a question, a hold).".to_string();
+            let m = self.push_msg(panel, msg("system", Body::Run { plan, task: None, text: tr!("swarm.resume"), woke: Some(lead.clone()), brief }, false));
+            self.queue_round(panel, Some(vec![lead]), cwd, Some((m.id, m.seq)));
+        }
+    }
+
     /// "Interrupt and send now": everything waiting goes out at once, taking its agents' locks
     /// by force. Only those agents are interrupted; the others keep answering.
     pub async fn send_now(self: &Arc<Self>, panel: &str, cwd: String) {
@@ -1948,7 +1974,25 @@ impl Hub {
     /// needs one of: it takes their locks.
     async fn pump(self: &Arc<Self>, panel: &str, cwd: &str) {
         let members = self.speakers(panel);
-        let (go, released) = self.rt(panel, |r| (r.release(&members), std::mem::take(&mut r.released)));
+        let (go, mut released) = self.rt(panel, |r| (r.release(&members), std::mem::take(&mut r.released)));
+        // Recursion's own wakes waiting behind for no one but agents going now go with them: one
+        // turn reads them all (three hand-ins in a row are one wake, not three). A human's message
+        // keeps its own turn.
+        if !go.is_empty() {
+            let waiting: Vec<(usize, Vec<String>, Vec<String>)> = self.rt(panel, |r| r.queue.iter().enumerate().filter(|(_, b)| !b.open).map(|(i, b)| (i, b.needs(&members), b.msgs.iter().map(|(id, _)| id.clone()).collect())).collect());
+            let wakes: Vec<usize> = self.with_ws(panel, |ws| {
+                waiting.iter().filter(|(_, needs, ids)| !needs.is_empty() && needs.iter().all(|m| go.contains(m)) && ids.iter().all(|id| ws.messages.iter().any(|m| &m.id == id && matches!(m.body, Body::Run { .. })))).map(|(i, _, _)| *i).collect()
+            });
+            let more = self.rt(panel, |r| wakes.iter().rev().flat_map(|&i| r.queue.remove(i).msgs.into_iter().map(|(id, _)| id)).collect::<Vec<_>>());
+            released.extend(more);
+        }
+        // Only Recursion's lines in what goes out: those turns are background ones.
+        let bg = !released.is_empty() && self.with_ws(panel, |ws| released.iter().all(|id| ws.messages.iter().any(|m| &m.id == id && matches!(m.body, Body::Run { .. }))));
+        self.rt(panel, |r| {
+            for m in &go {
+                if bg { r.bg.insert(m.clone()) } else { r.bg.remove(m) };
+            }
+        });
         self.arrive(panel, &released);
         self.emit_round(panel);
         for t in go {

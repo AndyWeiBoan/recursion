@@ -258,6 +258,8 @@ export type IconName = keyof typeof ICONS;
 /** `busy` spins (the `.spin` of the old ✳). A size in px, or "1em" to follow the text it sits in. */
 export function Icon({ name, size = 16, className }: { name: IconName; size?: number | string; className?: string }) {
   const C = ICONS[name];
+  // A name this build doesn't know (a view newer than its icons, mid-reload) draws nothing rather than taking the view down.
+  if (!C) return null;
   return <C size={size} strokeWidth={2} aria-hidden="true" className={`ic${name === "busy" ? " spin" : ""}${className ? ` ${className}` : ""}`} />;
 }
 

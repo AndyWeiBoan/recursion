@@ -1,6 +1,6 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { WikiViewer } from "./WikiViews";
-import { SwarmCard, swarmPlans, TaskChatView } from "./Swarm";
+import { SwarmCard, SwarmNote, swarmPlans, swarmTurns, TaskChatView } from "./Swarm";
 import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksPage";
 import { leftUndone } from "./Todos";
 import { runWorkflow, startDebate } from "./Workflows";
@@ -379,9 +379,9 @@ const NO_RECAPS: RecapRef[] = [];
 const NO_RATINGS: Rating[] = [];
 
 export function WorkspaceView({ panel, focused }: { panel: string; focused: boolean }) {
-  // Project mode: a task's chat shows its task, read only (its words are on the agent chat's card).
+  // A sub-window of a chat: a swarm plan's window.
   const of = useSelect((s) => s.state?.panels[panel]);
-  if (of?.task && of.from) return <TaskChatView chat={of.from} r={of.task} />;
+  if (of?.task && of.from) return <TaskChatView panel={panel} chat={of.from} r={of.task} />;
   return <ChatView panel={panel} focused={focused} />;
 }
 
@@ -442,8 +442,9 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
   // agents said on each task. The chat keeps a line where it started, and one where it last moved
   // when it waits for the human or has ended; and what its agents said to the human (tagged).
   const debates = useMemo(() => new Map((ws?.todo_lists ?? []).filter((p) => p.from).map((p) => [p.id, p])), [ws?.todo_lists]);
-  // A swarm (`/Swarm @x`): each of its plans is one card, drawn where the plan last moved; its
-  // workers' words and the engine's lines are on the card's rows, not in the chat.
+  // A swarm (`/Swarm @x`) works in the background: its workers' words, the engine's lines and what its
+  // leader said on the turns the engine woke it for are in the plan's window, not in the chat. A plan
+  // shows in the chat where it last moved only when it waits for the human or is done.
   const swarms = useMemo(() => new Map(swarmPlans(ws).map((p) => [p.id, p])), [ws?.todo_lists, ws?.swarm]);
   const agentChat = swarms.size > 0;
   // The swarm's workers, there now or gone: whoever was handed one of its tasks (the leader aside).
@@ -456,6 +457,7 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
     for (const t of [...swarms.values()].flatMap((l) => l.items)) for (const e of t.log ?? []) if (e.what === "claim" && !own.has(e.by)) ids.add(e.by);
     return ids;
   }, [agentChat, ws?.members, swarms, ws?.swarm]);
+  const turns = useMemo(() => swarmTurns(ws), [ws?.messages, ws?.todo_lists, ws?.swarm]);
   const { chat, results, runLines } = useMemo(() => {
     const first = new Map<string, string>();
     const latest = new Map<string, string>();
@@ -487,7 +489,9 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
     // A plan's card stays on its latest line that is in the chat: one still waiting for a busy
     // worker is out of it till it goes, and the card would go with it.
     const lastOf = new Map<string, string>();
-    for (const [id, plan] of swarmAt) if (!queued.has(id)) lastOf.set(plan, id);
+    // And where it began: its card stays there, its progress updated in place (it never moves).
+    const firstOf = new Map<string, string>();
+    for (const [id, plan] of swarmAt) if (!queued.has(id)) (lastOf.set(plan, id), firstOf.has(plan) || firstOf.set(plan, id));
     // A to-do tool's call that began a turn is left out: the turn begins with what comes next of
     // its agent's (else it would run on in the turn before).
     const carry = new Set<string>();
@@ -504,10 +508,11 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
     }).filter((m) => {
       if (queued.has(m.id)) return false;
       // A swarm plan's ⚙ lines: only its latest stays, drawn as the plan's card.
-      if (m.kind === "run" && swarms.has(m.plan)) return lastOf.get(m.plan) === m.id;
+      if (m.kind === "run" && swarms.has(m.plan)) return lastOf.get(m.plan) === m.id || firstOf.get(m.plan) === m.id;
       // What its workers said on its tasks is on the card's rows; a permission one asks stays: it waits for you.
       if (m.run && swarms.has(m.run.plan)) return false;
       if (agentChat && workerIds.has(m.from) && m.kind !== "permission") return false;
+      if (turns.lead.has(m.id) && !turns.report.has(m.id)) return false;
       // Said to the human on a run's task (not a debater's speech): in the chat too.
       if (m.run) return !debates.has(m.run.plan) || (!!m.run.ask && m.kind === "text" && !debates.get(m.run.plan)!.from?.debate);
       if (m.kind === "run" && debates.has(m.plan)) return runLines.has(m.id);
@@ -515,7 +520,7 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
       return true;
     });
     return { chat, results, runLines };
-  }, [ws?.messages, ws?.polls, ws?.round?.waiting, debates, swarms, agentChat, workerIds]);
+  }, [ws?.messages, ws?.polls, ws?.round?.waiting, debates, swarms, agentChat, workerIds, turns]);
 
   if (!ws) return <div className="ws"><div className="ws-log" /></div>;
 
@@ -547,7 +552,8 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
  * default), without the maker's prefix and date ("claude-opus-4-1-20250805" → "opus-4-1"). The
  * mark beside it already says whose. */
 export function modelLabel(m: Member) {
-  const raw = m.model ?? m.running_model;
+  // A worker a run added: what it runs ("sonnet" picked runs "claude-sonnet-5-5").
+  const raw = (m.temp_task || m.temp_run ? m.running_model ?? m.model : m.model ?? m.running_model);
   return raw ? raw.replace(/^claude-/, "").replace(/-\d{8}$/, "").replace(/\[1m\]$/, "") : tr("agent.defaultModelShort");
 }
 
@@ -2776,11 +2782,17 @@ function sameProps<P extends object>(a: P, b: P) {
   return true;
 }
 
-/** A ⚙ line of a plan: the swarm plan's card when it is one of the swarm's (the chat keeps only its latest), else the line. */
+/** A ⚙ line of a plan: the swarm plan's note when it is one of the swarm's (the chat keeps only its latest), else the line. */
 function SwarmAt({ panel, plan, line }: { panel: string; plan: string; line: Msg & { kind: "run" } }) {
   const ws = useWorkspace(panel);
   const p = useMemo(() => swarmPlans(ws).find((x) => x.id === plan), [ws?.todo_lists, ws?.swarm, plan]);
-  if (ws && p) return <SwarmCard panel={panel} ws={ws} plan={p} />;
+  // Its first line in the chat is its card (progress, updated in place); its latest asks for the human when it must.
+  // Its first and latest lines that are in the chat (one waiting for a busy worker isn't yet), as the chat keeps them.
+  const queued = new Set((ws?.round?.waiting ?? []).flatMap((w) => w.msgs));
+  const first = ws?.messages.find((m) => m.kind === "run" && m.plan === plan && !queued.has(m.id))?.id;
+  const last = ws?.messages.findLast((m) => m.kind === "run" && m.plan === plan && !queued.has(m.id))?.id;
+  // The card on its first line, what it asks on its latest: each once.
+  if (ws && p) return line.id === first || line.id === last ? <div className="sw-at">{line.id === first && <SwarmCard panel={panel} ws={ws} plan={p} />}{line.id === last && <SwarmNote panel={panel} ws={ws} plan={p} />}</div> : null;
   if (!line.text) return null;
   return <div className={`m-sys m-run${line.woke ? " woke" : ""}`} title={line.brief || undefined}>{line.text}</div>;
 }

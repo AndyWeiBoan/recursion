@@ -1,3 +1,4 @@
+import { RenderBoundary } from "./RenderBoundary";
 import { TasksPage } from "./TasksPage";
 import { SettingsWindow } from "./SettingsWindow";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -372,6 +373,7 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
         </div>
       )}
       <div className="panel-body">
+        <RenderBoundary key={panel.id} panel>
         {dropOver === panel.id && <div className="drop-over">{t(panel.kind === "terminal" ? "drop.paste" : "drop.attach")}</div>}
         {panel.kind === "terminal" && <TerminalBody id={panel.id} focused={focused} />}
         {panel.kind === "workspace" && <WorkspaceView panel={panel.id} focused={focused} />}
@@ -388,6 +390,7 @@ function PanelView({ panel, ctx }: { panel: Panel; ctx: Ctx }) {
         ) : (
           panel.kind === "browser" && <BrowserBody panel={panel} />
         )}
+        </RenderBoundary>
       </div>
     </section>
   );

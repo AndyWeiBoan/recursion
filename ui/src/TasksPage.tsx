@@ -22,6 +22,7 @@ import { whoWords } from "./Workflows";
 import { WORKFLOWS } from "./retired";
 import { RoleCard, TEMPLATES, blankRole, type RoleAt } from "./Roles";
 import { AutoRun, finished, outcome, Peek, progress, StateMark, tally, TaskGraph, Who as WhoMark, type RunFocus } from "./Todos";
+import { showTodoList } from "./todoOpen";
 import { labels, steps as stepsIn } from "./tasks";
 
 type Who = Member;
@@ -150,7 +151,9 @@ export function ChatTasks({ panel, query = "", run }: { panel: string; query?: s
 
 function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat, others, query, roles, runFocus }: { wfs: WfAt[]; todos: PlanAt[]; home?: boolean; newPanel: string; places?: { panel: string; label: string; shared: boolean }[]; off?: boolean; limits?: AutoLimits; projects?: string[]; chat?: string; others?: Workflow[]; query?: string; roles?: RoleAt[]; runFocus?: RunFocus }) {
   // Its sub-tab and open/done, as left: coming back from another tab of Materials keeps them.
-  const [tab, setTab] = useKept<"wf" | "todo" | "role">(`tasks.tab.${chat ?? "home"}`, "wf");
+  const [kept, setTab] = useKept<"wf" | "todo" | "role">(`tasks.tab.${chat ?? "home"}`, "wf");
+  // Only the todo lists here (no Workflow, no roles): their tab, whatever was left.
+  const tab = !WORKFLOWS && !roles ? "todo" : kept;
   // No Workflow tab while it is hidden (to be made again): its lists instead.
   useEffect(() => void (!WORKFLOWS && tab === "wf" && setTab("todo")), [tab]);
   const [freshRole, setFreshRole] = useState<Role | null>(null);
@@ -198,7 +201,8 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
   const shownWf = wfs.filter((x) => hit(x.w.name) && (!proj || x.project === proj));
   const openTodos = todos.filter((x) => !finished(x.plan));
   const doneTodos = todos.filter((x) => finished(x.plan));
-  const shownTodo = (done ? doneTodos : openTodos).filter((x) => hit(x.plan.name) && (!proj || x.project === proj));
+  // A chat's plans all in one list, the finished ones after: one that ends stays where it was.
+  const shownTodo = (chat ? [...openTodos, ...doneTodos] : done ? doneTodos : openTodos).filter((x) => hit(x.plan.name) && (!proj || x.project === proj));
   const waitWf = waitingIn(wfs.flatMap((x) => x.runs)).length;
   const waitTodo = waitingIn(todos).length;
   const pick = (t: "wf" | "todo" | "role") => (close(), setTab(t));
@@ -274,7 +278,7 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr(tab === "wf" ? "tk.searchWf" : tab === "role" ? "role.search" : "tk.searchTodo")} />
             </span>
           )}
-          {tab === "todo" && (
+          {tab === "todo" && !chat && (
             <span className="tk-chips">
               <button className={!done ? "on" : ""} onClick={() => setDone(false)}>{tr("tk.going", { n: openTodos.length })}</button>
               <button className={done ? "on" : ""} onClick={() => setDone(true)}>{tr("tk.done", { n: doneTodos.length })}</button>
@@ -346,7 +350,8 @@ function Tasks({ wfs, todos, home, newPanel, places, off, limits, projects, chat
         ) : (
           <Table cols="todo" head={[tr("au.colName"), ...(home ? [tr("tk.colWhere")] : []), tr("tk.colProgress"), ...(home ? [tr("tk.colState"), tr("tk.colUpdated")] : [])]} empty={todos.length ? tr("todo.searchNone") : tr("todo.noLists")} n={shownTodo.length}>
             {shownTodo.map((x) => (
-              <Row key={x.plan.id} id={x.plan.id} open={open} setOpen={setOpen} cols="todo" drag={{ panel: chat ?? x.panel, p: planRef(x.plan), label: x.plan.name }}>
+              // In a chat, a plan opens as its full view (as its card in the chat opens it), not a card here.
+              <Row key={x.plan.id} id={x.plan.id} open={open} setOpen={chat ? (v) => v && showTodoList(chat, v) : setOpen} cols="todo" drag={{ panel: chat ?? x.panel, p: planRef(x.plan), label: x.plan.name }}>
                 <TodoCard x={x} home={!!home} onClose={close} />
               </Row>
             ))}

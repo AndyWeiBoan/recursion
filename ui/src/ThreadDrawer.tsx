@@ -1,7 +1,7 @@
 // 產出 drawer on the right of a chat panel: one searchable list of its threads, documents and pages
 // → one thread (its quote, talk, reply box), or the document / page opened in its panel.
 import { WORKFLOWS } from "./retired";
-import { openSwarmTask } from "./Swarm";
+import { openSwarm } from "./Swarm";
 import { FileTree } from "./FileTree";
 import { useKept } from "./kept";
 import { useDragWidth } from "./Layout";
@@ -166,8 +166,6 @@ const KINDS: { id: ArtifactFilter; label: string }[] = [
   { id: "todo", get label() { return tr("todo.title"); } },
   { id: "poll", get label() { return tr("outputs.polls"); } },
   { id: "recap", get label() { return tr("know.tab"); } },
-  // Project mode: what each task's workers made, a group per task (only where there are tasks).
-  { id: "task", get label() { return tr("pm.matTasks"); } },
 ];
 /** Within Docs: files (the agents' pages among them) and pictures, or one of the two. */
 type DocsOf = "all" | "file" | "image";
@@ -439,7 +437,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
           {byTask.map((g) => (
             <div key={g.key}>
               {g.list && g.task ? (
-                <button className="pmx-mg" onClick={() => openSwarmTask(panel, { list: g.list!, task: g.task! })} title={tr("pm.toChannel")}>{g.title}<Icon name="expand" size={12} /></button>
+                <button className="pmx-mg" onClick={() => openSwarm(panel, g.list!, g.task!)} title={tr("pm.toChannel")}>{g.title}<Icon name="expand" size={12} /></button>
               ) : (
                 <div className="pmx-mg">{g.title}</div>
               )}
