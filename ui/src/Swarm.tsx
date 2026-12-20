@@ -63,13 +63,14 @@ function stateOf(x: Task, l: Plan, ws: Workspace, now: number): { dot: Dot; text
   if (now - lastSign(x, ws, now) >= STALL_MS) return { dot: "bad", text: t("pm.st.stalled"), tone: "r" };
   const back = (x.log ?? []).some((e) => e.what === "back");
   const mins = Math.max(0, Math.round((now - (claimedAt(x) ?? now)) / 60_000));
-  return { dot: "doing", text: back ? t("swarm.st.again", { v: x.ver ?? 2 }) : t("pm.st.okMin", { m: mins }), tone: back ? "r" : undefined };
+  if (back) return { dot: "doing", text: t("swarm.st.again", { v: x.ver ?? 2 }), tone: "r" };
+  return { dot: "doing", text: mins < 1 ? t("swarm.st.started") : t("swarm.st.working", { m: mins }) };
 }
 
 /** Who does it: the one on it, or who it is for (a new worker of a kind, the leader, a script). */
 function whoOf(x: Task, ws: Workspace): { k: Who; name: string } {
   if (x.script) return { k: "script", name: t("pm.script") };
-  const id = x.worker ?? x.done_by;
+  const id = x.worker ?? x.done_by ?? [...(x.log ?? [])].reverse().find((e) => e.what === "claim")?.by;
   const m = id ? ws.members.find((y) => y.id === id) : undefined;
   const kind = (k: AgentKind) => (k === "codex" ? "Codex" : "Claude");
   if (m) return { k: m.temp_task ? m.kind : "agent", name: m.temp_task ? `@${m.alias} · ${kind(m.kind)}` : `@${m.alias}` };
@@ -138,7 +139,7 @@ export function SwarmCard({ panel, ws, plan }: { panel: string; ws: Workspace; p
   return (
     <div className="swc">
       <div className="swc-h">
-        {all && <span className="swc-i done" />}
+        {all && <span className="swc-i i-done" />}
         <b>{plan.name}</b>
         <span className="r">
           {done} / {items.length}
@@ -168,7 +169,7 @@ function Row({ panel, ws, plan, x, now, open }: { panel: string; ws: Workspace; 
   return (
     <div className={`swc-t${open ? " open" : ""}`} data-swarm-task={x.id}>
       <div className="swc-r" role="button" tabIndex={0} aria-expanded={open} onClick={toggle} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && e.target === e.currentTarget && (e.preventDefault(), toggle())}>
-        <span className={`swc-i ${st.dot}`} />
+        <span className={`swc-i i-${st.dot}`} />
         <span className={`n${through(x) ? " dim" : ""}`}>
           {x.text}
           {x.state === "todo" && x.queue && <small>{x.queue}</small>}
@@ -211,7 +212,7 @@ function Detail({ panel, ws, x }: { panel: string; ws: Workspace; x: Task }) {
   return (
     <div className="swc-d">
       <div className="kv">
-        {x.goal && <><span>{t("pm.c.goal")}</span><div>{md(x.goal)}</div></>}
+        {x.goal && <><span>{t("pm.c.goal")}</span><Fold>{md(x.goal)}</Fold></>}
         {x.accept && <><span>{t("pm.c.accept")}</span><div>{x.accept}</div></>}
         {x.forbid && <><span>{t("pm.c.forbid")}</span><div>{x.forbid}</div></>}
         {(x.result || (x.files ?? []).length > 0 || mats.length > 0) && (
@@ -227,6 +228,17 @@ function Detail({ panel, ws, x }: { panel: string; ws: Workspace; x: Task }) {
         {x.spent && <><span>{t("pm.c.spent")}</span><div>${x.spent.cost_usd.toFixed(2)}{(x.ver ?? 0) > 1 && ` · v${x.ver}`}</div></>}
       </div>
       <div className="lg">{msgs.length ? <TaskTranscript panel={panel} ws={ws} messages={msgs} /> : <div className="pmx-empty">{t("pm.notStarted")}</div>}</div>
+    </div>
+  );
+}
+
+/** Long text shown a few lines high, the rest a click away. */
+function Fold({ children }: { children: React.ReactNode }) {
+  const [all, setAll] = useState(false);
+  return (
+    <div className={`swc-fold${all ? " all" : ""}`}>
+      <div className="in">{children}</div>
+      <button onClick={() => setAll(!all)}>{t(all ? "swarm.less" : "swarm.more")}</button>
     </div>
   );
 }
