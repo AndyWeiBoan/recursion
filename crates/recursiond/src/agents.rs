@@ -157,9 +157,31 @@ struct PendingPerm {
     acp_options: Option<Value>,
 }
 
-/// How much history a newly joined agent gets.
+/// Cap the initial conversation separately from later batches of unread messages.
+const JOIN_MSGS: usize = 20;
 const HISTORY_MSGS: usize = 60;
 const HISTORY_CHARS: usize = 30_000;
+fn trim_history(batch: &mut Vec<String>, joining: bool) -> (usize, Option<u64>, Option<u64>) {
+    let limit = if joining { JOIN_MSGS } else { HISTORY_MSGS };
+    let mut omitted = 0;
+    // Which numbers were left out: the agent can read them with chat_read.
+    let num = |l: &str| l.strip_prefix("[#").and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse::<u64>().ok());
+    let (mut first_out, mut last_out) = (None, None);
+    while batch.len() > limit || (batch.len() > 1 && batch.iter().map(|l| l.len()).sum::<usize>() > HISTORY_CHARS) {
+        let gone = batch.remove(0);
+        first_out = first_out.or_else(|| num(&gone));
+        last_out = num(&gone).or(last_out);
+        omitted += 1;
+    }
+    (omitted, first_out, last_out)
+}
+
+// Only the current request supplies pixels on entry. Older images remain accessible by path.
+fn entry_request(unseen: &[&Message], member: &str) -> Option<u64> {
+    unseen.iter().rev().find(|x| x.from == "you" && matches!(x.body, Body::Text { .. })
+        && (x.to.is_empty() || x.to.iter().any(|id| id == member))).map(|x| x.seq)
+}
+
 /// Consecutive human messages form one round while the human keeps typing: a message waits
 /// until they haven't typed for this long (`Hub::typing`), and goes at once when they aren't.
 const MERGE_WINDOW_MS: u64 = 1500;
@@ -2306,6 +2328,19 @@ impl Hub {
         w.flush().await.map_err(|e| e.to_string())
     }
 
+    fn entry_guide(&self, panel: &str, member: &str, latest: Option<u64>) -> String {
+        let mut guide = String::from("[Recursion] Only recent messages follow. Before working on a topic, use wiki_read (chapter or query) for decisions. Verify sources with chat_read (message number or keyword, recaps=true for summaries) or knowledge_read for another chat's recap. Later messages take precedence. Use task_plans to list plans, task_read for tasks, doc_read for documents. Claim plan tasks with task_claim before starting, then task_done or task_fail. Only claim to have read what you actually opened.");
+        if let Some(n) = latest {
+            guide.push_str(&format!(" The human's latest request to you is #{n}."));
+        }
+        guide.push('\n');
+        if let Ok(index) = self.wiki_tool(panel, member, &json!({})) {
+            guide.push_str(&index);
+            guide.push('\n');
+        }
+        guide
+    }
+
     /// Send an agent everything it hasn't seen yet (other people's text), as one user turn.
     async fn deliver(self: &Arc<Self>, panel: &str, m: &Member, cwd: &str) -> Result<bool, String> {
         /// At most this many attached pictures per delivery, each at most this big (what the models take).
@@ -2323,7 +2358,8 @@ impl Hub {
             let queued: HashSet<String> = r.queue.iter().filter(|b| !b.open).flat_map(|b| b.msgs.iter().map(|x| x.0.clone())).collect();
             (waiting, answering, r.held.get(&m.id).cloned().unwrap_or_default(), queued)
         });
-        let (batch, upto, images, held) = self.with_ws(panel, |ws| {
+        let joining = m.seen == 0 && m.temp_run.is_none();
+        let (batch, upto, images, held, latest) = self.with_ws(panel, |ws| {
             let names = ws.names();
             let upto = waiting.unwrap_or(ws.next_seq + 1);
             // Others' work on a run's step isn't handed on: each step gets what its run gives it.
@@ -2342,8 +2378,9 @@ impl Hub {
             let held: HashSet<u64> = held.iter().map(|x| x.seq).collect();
             // `seen` is the last seq handed over, so the next delivery starts after it.
             let upto = upto - 1;
-            // Pictures the human attached go to the agent as images, not just paths.
-            let images: Vec<String> = unseen.iter().filter(|x| x.from == "you").flat_map(|x| x.files.iter().filter(|f| crate::files::is_image(f)).cloned()).collect();
+            let latest = entry_request(&unseen, &m.id);
+            let attach = |x: &Message| x.from == "you" && (!joining || Some(x.seq) == latest);
+            let images: Vec<String> = unseen.iter().filter(|x| attach(x)).flat_map(|x| x.files.iter().filter(|f| crate::files::is_image(f)).cloned()).collect();
             // What a message answers, for its header: `, replying to @x's message #12: "…"`, or
             // with a part of it selected, that part exactly.
             let re = |x: &Message| {
@@ -2384,7 +2421,8 @@ impl Hub {
                             files.push_str(&format!("\n(attached files, read them yourself: {})", other.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")));
                         }
                         if !pics.is_empty() {
-                            files.push_str(&format!("\n(attached images, included with this message: {})", pics.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")));
+                            let hint = if attach(x) { "attached images" } else { "earlier images, read by path if needed" };
+                            files.push_str(&format!("\n({hint}: {})", pics.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")));
                         }
                         for r in &x.refs {
                             files.push('\n');
@@ -2432,7 +2470,7 @@ impl Hub {
                     _ => None,
                 })
                 .collect();
-            (lines, upto, images, held)
+            (lines, upto, images, held, latest)
         });
         // The latest few, each small enough for the model to take.
         let images: Vec<std::path::PathBuf> = images
@@ -2445,18 +2483,8 @@ impl Hub {
             .take(MAX_IMAGES)
             .rev()
             .collect();
-        // Trim very long history (e.g. an agent joining late).
         let mut batch = batch;
-        let mut omitted = 0;
-        // Which numbers were left out: the agent can read them with chat_read.
-        let num = |l: &str| l.strip_prefix("[#").and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse::<u64>().ok());
-        let (mut first_out, mut last_out) = (None, None);
-        while batch.len() > HISTORY_MSGS || (batch.len() > 1 && batch.iter().map(|l| l.len()).sum::<usize>() > HISTORY_CHARS) {
-            let gone = batch.remove(0);
-            first_out = first_out.or_else(|| num(&gone));
-            last_out = num(&gone).or(last_out);
-            omitted += 1;
-        }
+        let (omitted, first_out, last_out) = trim_history(&mut batch, joining);
         if batch.is_empty() {
             return Ok(false);
         }
@@ -2485,14 +2513,8 @@ impl Hub {
             text.push_str(&format!("[Recursion] Members of this chat: {roster}. You are @{}.\n", m.alias));
             self.rt(panel, |r| r.roster_seen.insert(m.id.clone(), ver));
         }
-        // Joining a chat that went on before it: what it is handed is not all of it, and where
-        // the rest is. Once, on its first turn.
-        if m.seen == 0 && first_out.is_some() {
-            let latest = self.with_ws(panel, |ws| ws.messages.iter().rev().find(|x| x.from == "you" && matches!(x.body, Body::Text { .. })).map(|x| x.seq));
-            text.push_str(&format!(
-                "[Recursion] You just joined this chat; it went on before you. What you are handed below (recaps, plans, the latest messages) is a part, not all of it. Before you say you have read or know something said here, read it: chat_read by #number, task_read for a plan's tasks, doc_read for a document. If you only saw a summary, say so.{}\n",
-                latest.map(|n| format!(" The human's latest request is #{n}.")).unwrap_or_default()
-            ));
+        if joining {
+            text.push_str(&self.entry_guide(panel, &m.id, latest));
         }
         // The project's prompt and chosen guidance files: again whenever they changed since this
         // agent last got them (read now, so an edited file reaches it on its next turn).
@@ -2538,37 +2560,39 @@ impl Hub {
             }
             self.rt(panel, |r| r.roles_seen.insert(m.id.clone(), roles_now.clone()));
         }
-        let recap_told = self.recap_news(panel, &m.id).filter(|_| m.temp_run.is_none()).map(|(news, last)| {
-            text.push_str(&news);
-            last
-        });
+        let recap_told = if m.temp_run.is_some() {
+            None
+        } else if joining {
+            // Acknowledge the existing archive without replaying it on the second turn.
+            self.with_ws(panel, |ws| ws.recaps.iter().rev().find(|r| !r.deleted).map(|r| r.id))
+        } else {
+            self.recap_news(panel, &m.id).map(|(news, last)| {
+                text.push_str(&news);
+                last
+            })
+        };
         let todos = self.todo_text(panel);
         let tseen = self.rt(panel, |r| r.todos_seen.get(&m.id).cloned());
         // A run's own agent is given its run in its brief, not the chat's other plans.
-        if m.temp_run.is_none() && tseen.as_ref() != Some(&todos) && !(todos.is_empty() && tseen.is_none()) {
+        if m.temp_run.is_none() && (joining || tseen.is_none()) {
+            // Establish a baseline even for an empty plan list and after a daemon restart.
+            self.rt(panel, |r| r.todos_seen.insert(m.id.clone(), todos.clone()));
+        } else if m.temp_run.is_none() && tseen.as_ref() != Some(&todos) {
             let now: Vec<(String, String)> = serde_json::from_str(&todos).unwrap_or_default();
-            let before: Option<Vec<(String, String)>> = tseen.as_deref().filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(s).ok());
+            let before: Vec<(String, String)> = serde_json::from_str(tseen.as_deref().unwrap_or_default()).unwrap_or_default();
             if now.is_empty() {
                 text.push_str("[Recursion] This chat has no plans now.\n");
-            } else if let Some(before) = before {
+            } else {
                 // Told them before: only what changed since, not every plan again.
                 let changed: Vec<&str> = now.iter().filter(|(id, t)| !before.iter().any(|(b, bt)| b == id && bt == t)).map(|(_, t)| t.as_str()).collect();
                 let gone = before.iter().filter(|(b, _)| !now.iter().any(|(id, _)| id == b)).count();
-                text.push_str("[Recursion] Plans changed since you last read them (the others are as they were; task_read reads any of them in full):\n");
+                text.push_str("[Recursion] Plans changed (task_plans lists them; task_read reads one in full):\n");
                 if !changed.is_empty() {
                     text.push_str(&format!("{}\n", changed.join("\n")));
                 }
                 if gone > 0 {
                     text.push_str(&format!("{gone} plan(s) were removed.\n"));
                 }
-            } else {
-                text.push_str(&format!(
-                    "[Recursion] This chat's plans: steps run one after another, the tasks of a step alongside; a step starts once the one before it is \
-through (its don't-wait tasks aren't waited for). Before working on a task, take it with task_claim (it fails if someone has it or its step \
-hasn't started); finish with task_done saying what came of it, or task_fail saying why (a failure stops the plan until it's redone or let go \
-with task_ignore). Recursion doesn't hand tasks out: take the ones that suit you.\n{}\n",
-                    now.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n")
-                ));
             }
             self.rt(panel, |r| r.todos_seen.insert(m.id.clone(), todos.clone()));
         }
@@ -3401,6 +3425,62 @@ mod reply_marker_tests {
         assert_eq!(rest, "台灣最高的山是**玉山**");
         assert!(leading_quote("> ok\n\nyes").is_none(), "too short to trust");
         assert!(leading_quote("no quote").is_none());
+    }
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn join_sends_only_recent_lines_current_image_and_lookup_guide() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let m: Member = serde_json::from_value(json!({"id":"a","alias":"audit","kind":"claude"})).unwrap();
+        hub.with_ws(&panel, |ws| {
+            ws.members.push(m.clone());
+            ws.todo_lists.push(serde_json::from_value(json!({"id":"p","num":1,"name":"old-plan","created":0})).unwrap());
+            ws.recaps.push(serde_json::from_value(json!({"id":1,"project":panel,"from":1,"to":2,"title":"old"})).unwrap());
+        });
+        let path = std::env::temp_dir().join(format!("{panel}.png"));
+        std::fs::write(&path, b"image").unwrap();
+        for n in 1..=25 {
+            let mut x = msg("you", Body::Text { text: format!("request-{n}.") }, false);
+            if n >= 24 {
+                x.files.push(path.to_string_lossy().into_owned());
+            }
+            hub.push_msg(&panel, x);
+        }
+        // Capture the actual wire payload without starting a model or using an account.
+        let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().unwrap()));
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let child = Arc::new(tokio::sync::Mutex::new(child));
+        hub.procs.lock().unwrap().insert((panel.clone(), m.id.clone()), Proc {
+            stdin, child: child.clone(), generation: 1, codex: None, acp: None,
+            mcp: vec![], spec: spec(&m), skills: vec![], ro: false,
+        });
+        for turn in 0..2 {
+            let member = hub.with_ws(&panel, |ws| ws.members[0].clone());
+            hub.deliver(&panel, &member, "/tmp").await.unwrap();
+            let sent: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            let content = sent["message"]["content"].as_array().unwrap();
+            let text = content[0]["text"].as_str().unwrap();
+            assert!(!text.contains("old-plan") && !text.contains("put away as recap"), "{text}");
+            if turn == 0 {
+                assert_eq!(text.matches("request-").count(), 20);
+                assert!(text.contains("request-6.") && text.contains("request-25."));
+                assert!(text.contains("earlier images") && text.contains("wiki_read") && text.contains("task_plans"));
+                assert_eq!(content.len(), 2);
+                hub.push_msg(&panel, msg("you", Body::Text { text: "next".into() }, false));
+            } else {
+                assert!(!text.contains("wiki_read") && text.contains("next"));
+                assert_eq!(content.len(), 1);
+            }
+        }
+        child.lock().await.kill().await.unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 }
 

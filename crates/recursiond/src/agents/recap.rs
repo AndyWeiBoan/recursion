@@ -1175,6 +1175,10 @@ mod tests {
         assert_eq!(hub.with_ws(&panel, |ws| ws.recaps[0].title.clone()), "Starlark 討論");
         let md = std::fs::read_to_string(recaps::dir(&project).join("1.md")).unwrap();
         assert!(md.contains("## 2. 決定（#5–#8）") && md.contains("#### 討論串 #1（關於 #6）") && md.contains("要不要學 Graphiti？"), "{md}");
+        // Even a small, ungrouped Wiki must not inline its decisions on entry.
+        let guide = hub.entry_guide(&panel, "new", Some(12));
+        assert!(guide.contains("Other") && !guide.contains("Starlark"), "{guide}");
+        assert!(hub.wiki_tool(&panel, "new", &json!({"chapter":"Other"})).unwrap().contains("Starlark"));
         // Summed up again: the new one replaces it.
         let mut again = draft(8);
         again.title = "第二版".into();
