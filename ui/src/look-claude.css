@@ -698,7 +698,6 @@ button.welcome-to { color: inherit; font: inherit; }
 .app { --corner-w: 210px; }
 .side-top .side-nav-arrows { display: none; }
 .main .closed-btn, .empty .closed-btn { display: none; }
-.side-gone .main .closed-btn, .side-gone .empty .closed-btn { display: grid; }
 .side-top .closed-btn { margin-right: 0; }
 .closed-btn svg.ic { width: 18px; height: 18px; stroke-width: 1.9; }
 .side-top .closed-btn { color: var(--fg); }
@@ -803,10 +802,8 @@ button.welcome-to { color: inherit; font: inherit; }
 /* Recently closed rides with the sidebar's slide: gone the moment the sidebar
    starts to fold (or to open), back with a short fade once it has settled. */
 .closed-btn { transition: opacity .15s ease; }
-.no-sidebar .side-top .closed-btn,
-.side-gone .side-top .closed-btn,
-.side-gone:not(.no-sidebar) .main .closed-btn,
-.side-gone:not(.no-sidebar) .empty .closed-btn { opacity: 0; transition: none; pointer-events: none; }
+.no-sidebar .side-top .side-mode,
+.side-gone .side-top .side-mode { opacity: 0; transition: none; pointer-events: none; }
 /* A project's ⋯ shows on hover only, like its ＋ (not kept up on the project on screen). */
 :root[data-look="claude"] .sess.cur:not(:hover) .sess-more:not(.on) { opacity: 0; }
 /* A lower composer at rest: one line of text over the tool row, less padding between them. */
@@ -1319,3 +1316,10 @@ button.welcome-to { color: inherit; font: inherit; }
 .vc-failed-acts { display: flex; gap: 8px; }
 .pv-video-off { width: min(480px, 100%); margin: 24px auto; }
 .pv-audio { padding: 24px; display: flex; justify-content: center; }
+/* Project mode: 專案 over the projects; one with an agent is a row of its own (it opens the agent chat), not a heading. */
+.side-proj-h { display: none; }
+:root[data-look="claude"] .side-proj-h { display: block; padding: 6px 11px 2px; font-size: 12px; color: var(--faint); }
+:root[data-look="claude"] .sess-block:not(.home) > .sess.flat { height: 33px; margin-top: 0; padding: 0 11px; }
+:root[data-look="claude"] .sess-block:not(.home) > .sess.flat .sess-name { font-size: 13.5px; font-weight: 400; color: var(--fg); }
+:root[data-look="claude"] .sess-block:not(.home) > .sess.flat:hover { background: var(--hover); }
+.sess-waits { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font-size: 12px; color: var(--fg); }

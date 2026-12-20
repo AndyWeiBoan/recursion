@@ -35,8 +35,8 @@ import { openProject } from "./openProject";
 import { kindGroups, windowGroups } from "./windowGroups";
 import { useNews } from "./whatsNew";
 import { WindowLights } from "./WindowLights";
-import { openAssign, openRevoke, ProjectDialogs, setProjectLookups, switchSidebarMode, useSidebarMode } from "./Project";
-import { getWorkspace, rosterNow, useHome } from "./client";
+import { openAssign, openRevoke, pendingAsks, ProjectDialogs, setProjectLookups, switchSidebarMode, useSidebarMode } from "./Project";
+import { getWorkspace, rosterNow, useHome, useWorkspace } from "./client";
 
 const VIM_LIKE = new Set(["nvim", "vim", "vi", "view", "nvim-qt"]);
 
@@ -156,7 +156,8 @@ function useShortcuts(toggleSidebar: () => void) {
 }
 
 /** Sidebar width: dragged on its right edge, double-click there to reset, remembered. */
-const useSidebarWidth = () => useDragWidth({ key: "recursion.sidebarWidth", initial: 220, min: 180, max: 480, edge: "right" });
+// At least room for the corner (lights, toggle, recently closed, ‹ ›) and the mode switch beside it.
+const useSidebarWidth = () => useDragWidth({ key: "recursion.sidebarWidth", initial: 280, min: 272, max: 480, edge: "right" });
 
 export default function App() {
   const { state, terms, status, error } = useSnapshot();
@@ -226,7 +227,8 @@ export default function App() {
         <button className="icon-btn" title={`${t("side.title")}（${isMac ? "⌘B" : "Ctrl+Shift+B"}）`} onClick={toggleSidebar} aria-label={t("side.toggle")}>
           <Icon name="sidebar" size={18} />
         </button>
-        <ModeButton />
+        {/* Recently closed beside the toggle; the mode's switch is at the sidebar's top right. */}
+        <ClosedButton />
         {/* ‹ › beside the toggle, as Claude's app has them. */}
         <span className="corner-nav">
           <NavArrows session={state?.sessions.find((x) => x.id === state.active_session)} state={state} />
@@ -338,9 +340,9 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
   const loggedOut = accounts.filter((a) => !a.logged_in && !a.id.endsWith("-default")).length;
   return (
     <aside className="sidebar">
-      {/* Its top: the recently closed at the right (‹ › sit by the toggle, as in Claude's app). */}
+      {/* Its top: chat or project mode at the right, as Claude's app has its switch. */}
       <div className="side-top" data-tauri-drag-region>
-        <ClosedButton />
+        <ModeSwitch />
       </div>
       {/* The Claude look's top of the sidebar: where to go, as Claude's app lists it (Home's tree is hidden there). */}
       <div className="side-nav">
@@ -349,7 +351,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
           <div className={`side-home${homeMenu ? " menu-on" : ""}${pageOn === "welcome" ? " on" : ""}`}>
             <button className="side-home-row" onClick={() => send({ t: "home_page", kind: "welcome" })}>
               <Icon name="welcome" size={15} /> {t("kind.welcome")}
-              {homeChats > 0 && (
+              {homeChats > 0 && mode === "project" && (
                 <span
                   className={`sess-fold side-home-fold${collapsed.has(home.id) ? " closed" : ""}`}
                   role="button"
@@ -390,28 +392,32 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
         <button className={pageOn === "automation" ? "on" : undefined} onClick={() => send({ t: "home_page", kind: "automation" })}>
           <Icon name="todoList" size={15} /> {t("kind.automation")}
         </button>
-        {/* Under a line: open (or start) a project. */}
-        <div className="side-nav-sep" role="separator" />
-        <button hidden={mode === "chat"} onClick={newSession} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
+        {/* Under a line: open (or start) a project (chat mode has no projects). */}
+        {mode === "project" && <div className="side-nav-sep" role="separator" />}
+        {mode === "project" && <button onClick={newSession} title={`${t("session.new")}（${isMac ? "⌘⇧N" : "Ctrl+Shift+N"}）`}>
           <Icon name="folderAdd" size={15} /> {t("side.newProject")}
-        </button>
+        </button>}
       </div>
       {mode === "chat" && home && state && <ChatModeList home={home} state={state} />}
       <nav className="sessions" hidden={mode === "chat"}>
+        <div className="side-proj-h">{t("side.projects")}</div>
         {groups.map(([group, list]) => (
           <div key={group} className="group">
             {(mode === "chat" ? list.filter((s) => s.home) : list).map((s) => {
               const on = s.id === state?.active_session;
               const edit = editing === s.id;
-              const hasChildren = s.home || s.windows.length > 0;
+              // A project with an agent is one row, not folded open: it opens the agent's chat (the
+              // chats from before are in its summary's 舊聊天 tab, the workers in its Worker tab).
+              const flat = !s.home && !!s.agent && mode === "project";
+              const hasChildren = !flat && (s.home || s.windows.length > 0);
               const block = (
                 <div key={s.id} className={`sess-block${s.home ? " home" : ""}`}>
                   <div
                     // Lit when it is on screen and nothing of it shows below; open, the row of what is on screen is lit instead.
-                    className={`sess${on ? " cur" : ""}${on && (collapsed.has(s.id) || !s.windows.length) ? " on" : ""}`}
+                    className={`sess${on ? " cur" : ""}${on && (flat || collapsed.has(s.id) || !s.windows.length) ? " on" : ""}${flat ? " flat" : ""}`}
                     onClick={(e) => {
                       // On the name, a moment's wait: the first click of a double-click (a rename) must do nothing.
-                      const act = () => (hasChildren ? toggle(s.id) : send({ t: "session_select", session: s.id }));
+                      const act = () => (flat ? (send({ t: "session_select", session: s.id }), send({ t: "panel_focus", panel: s.agent!.chat })) : hasChildren ? toggle(s.id) : send({ t: "session_select", session: s.id }));
                       clearTimeout(nameClick.current);
                       if (!s.home && (e.target as HTMLElement).closest(".sess-name")) nameClick.current = window.setTimeout(act, DOUBLE_MS);
                       else act();
@@ -463,8 +469,9 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                         {s.name}
                       </span>
                     )}
+                    {flat && <FlatWaits chat={s.agent!.chat} />}
                     {/* The Claude look: a new chat in this project, on a hover, by its ⋯. */}
-                    {!s.home && (
+                    {!s.home && !flat && (
                       <button
                         className="sess-new-chat"
                         onClick={(e) => (e.stopPropagation(), send({ t: "session_select", session: s.id }), send({ t: "window_create", session: s.id, kind: "workspace" }))}
@@ -533,7 +540,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                       </FloatMenu>
                     )}
                   </div>
-                  {state && (
+                  {state && !flat && (
                     <Collapse open={!collapsed.has(s.id)}>
                       <SessionTree session={s} state={state} terms={terms} roster={roster} />
                     </Collapse>
@@ -948,13 +955,33 @@ function newWindow(session: Session, state: State, anchor: DOMRect | null) {
 // What the project dialogs read of other chats: who has been in them, what the agent's plans still have.
 setProjectLookups(rosterNow, (s) => (getWorkspace(s.agent?.chat ?? "")?.todo_lists ?? []).flatMap((l) => l.items).filter((x) => !x.archived && x.state !== "done" && !(x.state === "failed" && x.ignored)).length);
 
-/** Beside the sidebar's toggle: chat mode (only chats) or project mode (the projects). */
-function ModeButton() {
+/** A project with an agent: how many things wait for the human there (● N), none when nothing does. */
+function FlatWaits({ chat }: { chat: string }) {
+  useEffect(() => send({ t: "ws_attach", panel: chat }), [chat]);
+  const n = pendingAsks(useWorkspace(chat));
+  return n > 0 ? <span className="sess-waits"><span className="pmx-sd a" />{n}</span> : null;
+}
+
+/** The sidebar's top right: chat mode (only chats) or project mode (the projects), one of two. */
+function ModeSwitch() {
   const mode = useSidebarMode();
-  return (
-    <button className="icon-btn side-mode" onClick={switchSidebarMode} title={t(mode === "chat" ? "mode.toProject" : "mode.toChat")} aria-label={t(mode === "chat" ? "mode.chat" : "mode.project")}>
-      <Icon name={mode === "chat" ? "chat" : "folder"} size={17} />
+  const item = (m: "chat" | "project", icon: "chat" | "folder") => (
+    <button
+      role="radio"
+      aria-checked={mode === m}
+      className={mode === m ? "on" : ""}
+      onClick={() => mode !== m && switchSidebarMode()}
+      title={t(m === "chat" ? "mode.toChat" : "mode.toProject")}
+      aria-label={t(m === "chat" ? "mode.chat" : "mode.project")}
+    >
+      <Icon name={icon} size={15} />
     </button>
+  );
+  return (
+    <div className="side-mode" role="radiogroup" aria-label={t("mode.switch")}>
+      {item("chat", "chat")}
+      {item("project", "folder")}
+    </div>
   );
 }
 

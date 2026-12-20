@@ -914,6 +914,10 @@ pub struct Task {
     /// as through.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub skipped: String,
+    /// Project mode: why it waits to be handed out though it could start (another task changes the
+    /// same files, no room for a worker), for its card.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub queue: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub result: String,
     /// Why it failed (the last time).

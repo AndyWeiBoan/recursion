@@ -25,10 +25,19 @@ impl App {
         }
         let was = was.filter(|a| self.hub.alias_of(&a.chat, &a.member).is_some());
         let agent = match was {
-            Some(a) => {
-                // Its process starts again: its tools are the project agent's now.
+            // The one before, as asked (its model set to the one picked): its process starts again,
+            // its tools the project agent's now.
+            Some(a) if self.hub.reuse_as_agent(&a.chat, &a.member, kind, &model, &account) => {
                 self.hub.restart_member(&a.chat, &a.member).await;
                 ProjectAgent { chat: a.chat, member: a.member, since: now_ms() }
+            }
+            // Another kind or account: the chat stays, the one before leaves it, a new one joins.
+            Some(a) => {
+                let cwd = self.state.lock().unwrap().panel_cwd(&a.chat);
+                self.hub.remove_agent(&a.chat, &a.member, cwd).await;
+                let mode = mode.unwrap_or(PermMode::Edits);
+                let member = self.hub.add_agent_as(&a.chat, kind, tr!("project.agentAlias"), model, account, mode, None).await?;
+                ProjectAgent { chat: a.chat, member, since: now_ms() }
             }
             None => {
                 let chat = {

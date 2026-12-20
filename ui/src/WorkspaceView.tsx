@@ -1,6 +1,6 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { WikiViewer } from "./WikiViews";
-import { FrozenNotice, FrozenRo, ProjectBody, ProjectSplit, ProjectTop, useProjectOf, useProjectView } from "./Project";
+import { FrozenNotice, FrozenRo, ProjectBody, ProjectTop, TaskChatView, useProjectOf, useProjectView } from "./Project";
 import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksPage";
 import { leftUndone } from "./Todos";
 import { runWorkflow, startDebate } from "./Workflows";
@@ -36,7 +36,7 @@ import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openRun, openThreads, useThreadsUI } from "./threadsUI";
 import { onGoTo, onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
-import { accountName, isMac, onChatRequest, requestChatSettings, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSnapshot, useWorkspace, getWorkspace } from "./client";
+import { accountName, isMac, onChatRequest, requestChatSettings, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSelect, useSnapshot, useWorkspace, getWorkspace } from "./client";
 import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
 import { dropEditorSel, selWhere, toCodeSel, useEditorSel } from "./editorSel";
 import { ChangesCard, openDiff } from "./DiffView";
@@ -379,6 +379,28 @@ const NO_RECAPS: RecapRef[] = [];
 const NO_RATINGS: Rating[] = [];
 
 export function WorkspaceView({ panel, focused }: { panel: string; focused: boolean }) {
+  // Project mode: a task's chat shows its task, read only (its words are on the agent chat's card).
+  const of = useSelect((s) => s.state?.panels[panel]);
+  if (of?.task && of.from) return <TaskChatView chat={of.from} r={of.task} />;
+  return <ChatView panel={panel} focused={focused} />;
+}
+
+const NO_COUNTS = new Map<string, number>();
+const NO_DEBATES = new Map<string, Plan>();
+const NO_RESULTS = new Map<string, Msg[]>();
+const NO_RUNLINES = new Map<string, { plan: Plan; what: "start" | "need" | "end"; words: number }[]>();
+
+/** Project mode: a task's chat drawn as a chat (its worker's words, tools and permission asks, the
+ * card's events among them), out of the agent chat `panel` where they were said. Read only. */
+export function TaskTranscript({ panel, ws, messages }: { panel: string; ws: Workspace; messages: Msg[] }) {
+  const byId = useMemo(() => {
+    const gone = Object.entries(ws.former ?? {}).map(([id, f]): [string, Member] => [id, { id, kind: f.kind, alias: f.alias, cost_usd: 0, status: "idle", usage: {} }]);
+    return new Map([...gone, ...ws.members.map((m): [string, Member] => [m.id, m])]);
+  }, [ws.members, ws.former]);
+  return <Transcript panel={panel} messages={messages} byId={byId} threadCounts={NO_COUNTS} threads={NO_THREADS} polls={NO_POLLS} recaps={NO_RECAPS} debates={NO_DEBATES} results={NO_RESULTS} runLines={NO_RUNLINES} ratings={NO_RATINGS} />;
+}
+
+function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
   const ws = useWorkspace(panel);
   useEffect(() => {
     send({ t: "ws_attach", panel });
@@ -515,7 +537,6 @@ export function WorkspaceView({ panel, focused }: { panel: string; focused: bool
           <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
         )}
       </div>
-      {agentChat && <ProjectSplit panel={panel} ws={ws} />}
       {slide.mounted && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} away={slide.away} onSlid={slide.onEnd} />}
       <RecapDialog panel={panel} />
       <WikiViewer panel={panel} />

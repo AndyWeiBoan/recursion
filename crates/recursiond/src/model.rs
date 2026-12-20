@@ -72,6 +72,16 @@ pub struct Panel {
     /// out of that chat), so the sidebar can keep them together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// Project mode: the task this chat is the channel of (a card of the agent chat it was opened
+    /// out of, `from`). The human reads it; what is said there is the task's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskChat>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskChat {
+    pub list: String,
+    pub task: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +158,9 @@ pub struct ProjectLimits {
     /// Who may be a worker: "claude", "codex" (empty: anyone).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
+    /// What its workers may do without asking (none: as the project agent may).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_mode: Option<crate::workspace::PermMode>,
 }
 fn d_pworkers() -> u32 {
     5
@@ -160,7 +173,7 @@ fn d_pquota() -> u32 {
 }
 impl Default for ProjectLimits {
     fn default() -> Self {
-        ProjectLimits { workers: d_pworkers(), per_goal: d_pgoal(), quota_left: d_pquota(), kinds: vec![] }
+        ProjectLimits { workers: d_pworkers(), per_goal: d_pgoal(), quota_left: d_pquota(), kinds: vec![], worker_mode: None }
     }
 }
 impl ProjectLimits {
@@ -606,7 +619,7 @@ impl State {
 
     fn new_panel(&mut self, kind: PanelKind) -> String {
         let id = new_id();
-        self.panels.insert(id.clone(), Panel { id: id.clone(), kind, url: None, agent: None, title: String::new(), from: None });
+        self.panels.insert(id.clone(), Panel { id: id.clone(), kind, url: None, agent: None, title: String::new(), from: None, task: None });
         id
     }
 
@@ -885,6 +898,35 @@ impl State {
         Ok(wid)
     }
 
+    /// A task's chat, out of the project agent's chat `chat`: the window already open for it, or a
+    /// new one (a sub-window of that chat, named after the task). Shown; its window's id.
+    pub fn open_task_chat(&mut self, chat: &str, list: &str, task: &str, title: String) -> Res<String> {
+        let session = self.sessions.iter().find(|s| s.windows.iter().any(|w| w.panel_ids().iter().any(|p| p == chat))).map(|s| s.id.clone()).ok_or(ModelError::NotFound("panel"))?;
+        let want = TaskChat { list: list.into(), task: task.into() };
+        let open = self.sessions.iter().find(|s| s.id == session).and_then(|s| {
+            s.windows.iter().find(|w| w.panel_ids().iter().any(|p| self.panels.get(p).is_some_and(|x| x.from.as_deref() == Some(chat) && x.task.as_ref() == Some(&want)))).map(|w| w.id.clone())
+        });
+        if let Some(w) = open {
+            self.select_session(&session)?;
+            self.select_window(&session, &w)?;
+            return Ok(w);
+        }
+        let w = self.create_window(&session, PanelKind::Workspace)?;
+        let p = self.sessions.iter().find(|s| s.id == session).and_then(|s| s.windows.iter().find(|x| x.id == w)).map(|x| x.focus.clone()).ok_or(ModelError::NotFound("window"))?;
+        if let Some(x) = self.panels.get_mut(&p) {
+            x.from = Some(chat.into());
+            x.task = Some(want);
+            x.title = title;
+        }
+        self.select_session(&session)?;
+        Ok(w)
+    }
+
+    /// Whether this panel is a task's chat (project mode), not a chat of its own.
+    pub fn is_task_chat(&self, panel: &str) -> bool {
+        self.panels.get(panel).is_some_and(|p| p.task.is_some())
+    }
+
     pub fn select_window(&mut self, session: &str, window: &str) -> Res<()> {
         let s = self.session_mut(session)?;
         if !s.windows.iter().any(|w| w.id == window) {
@@ -965,7 +1007,8 @@ impl State {
         for w in &s.windows {
             let mut l = vec![];
             w.root.leaves(&mut l);
-            out.extend(l.into_iter().filter(|p| self.panels.get(p).is_some_and(|x| x.kind == PanelKind::Workspace)));
+            // A task's chat (project mode) is its card's, not a chat of the project's own.
+            out.extend(l.into_iter().filter(|p| self.panels.get(p).is_some_and(|x| x.kind == PanelKind::Workspace && x.task.is_none())));
         }
         out
     }
@@ -1281,6 +1324,25 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_tasks_chat_opens_once_under_the_agents_chat_and_is_no_chat_of_the_projects() {
+        let mut st = State::default();
+        let s = st.create_session("p".into(), "/tmp/p".into(), PanelKind::Workspace);
+        let chat = st.sessions.iter().find(|x| x.id == s).unwrap().windows[0].focus.clone();
+        let w = st.open_task_chat(&chat, "l1", "t1", "修好 sum.js".into()).unwrap();
+        let again = st.open_task_chat(&chat, "l1", "t1", "修好 sum.js".into()).unwrap();
+        assert_eq!(w, again, "the one open is shown again");
+        let other = st.open_task_chat(&chat, "l1", "t2", "寫測試".into()).unwrap();
+        assert_ne!(w, other);
+        let sess = st.sessions.iter().find(|x| x.id == s).unwrap();
+        assert_eq!(sess.active_window.as_deref(), Some(other.as_str()));
+        let p = sess.windows.iter().find(|x| x.id == w).unwrap().focus.clone();
+        assert_eq!(st.panels[&p].from.as_deref(), Some(chat.as_str()), "a sub-window of the agent's chat");
+        assert_eq!(st.panels[&p].title, "修好 sum.js");
+        assert!(st.is_task_chat(&p));
+        assert_eq!(st.chats_of(&s), vec![chat], "frozen, listed or read as the project's chats: never a task's");
+    }
 
     #[test]
     fn panels_reordered_keep_the_splits() {
