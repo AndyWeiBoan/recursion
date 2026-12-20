@@ -1370,6 +1370,13 @@ impl Hub {
                 }
                 ADDING_FOR.lock().unwrap().remove(&(plan.clone(), a.task.clone()));
             }
+            if let (Err(e), Some(task)) = (&got, &a.task_id) {
+                // Project mode: the task's card asks the human (try again, or the agent hands it
+                // to someone else); the goal's other tasks go on.
+                me.project_add_failed(&panel, &plan, task, e);
+                me.kick(&panel);
+                return;
+            }
             if let Err(e) = got {
                 // Said, and the run waits: trying again every pass would only fail again.
                 let name = me.with_ws(&panel, |ws| {
@@ -1420,7 +1427,13 @@ impl Hub {
             (from.and_then(|f| f.mode), from.and_then(|f| f.accounts.get(kind_key(kind)).cloned()))
         });
         let modes: Vec<PermMode> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.temp_run.is_none() && m.kind != AgentKind::Acp).map(|m| m.mode).collect());
-        let mode = said.unwrap_or_else(|| run_mode(&modes));
+        // A project's worker: as its settings say (Settings › 專案), else as its agent may.
+        let project = self.project_lookup.get().and_then(|f| f(panel)).filter(|p| p.agent.is_some());
+        let agent_mode = project.as_ref().and_then(|p| p.agent.as_ref()).and_then(|a| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == a.1).map(|m| m.mode)));
+        let mode = match &project {
+            Some(p) => p.limits.worker_mode.or(agent_mode).unwrap_or_else(|| run_mode(&modes)),
+            None => said.unwrap_or_else(|| run_mode(&modes)),
+        };
         // Agents added at once (a run's parallel steps) may pick the same free name: the one in
         // second tries the next.
         let mut last = String::new();
@@ -1894,6 +1907,7 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         if project {
             let p = pool.as_deref().unwrap();
             if let Some((_, who)) = p.running.iter().find(|(t, _)| super::project::touches_overlap(t, &l.items[i].touches)) {
+                l.items[i].queue = tr!("project.q.touches", other = who.clone());
                 say(&mut auto, &mut lines, Some(task.clone()), tr!("project.wait.touches", task = task, other = who.clone()));
                 continue;
             }
@@ -1948,6 +1962,9 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
                     continue;
                 }
                 if p.room == 0 {
+                    if let Some(w) = p.full_why.as_ref().filter(|_| p.project) {
+                        l.items[i].queue = tr!("project.q.full", why = w.clone());
+                    }
                     let why = match &p.full_why {
                         Some(w) => tr!("project.full", task = task, why = w.clone()),
                         None => tr!("auto.full", plan = l.name, task = task),
@@ -1977,11 +1994,12 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
             if let Some(p) = pool.as_deref_mut() {
                 p.running.push((l.items[i].touches.clone(), task.clone()));
             }
-            let alias = m.alias.clone();
-            l.items[i].say("auto", "dispatch", tr!("project.dispatched", alias = alias));
+            let (alias, ver) = (m.alias.clone(), l.items[i].ver.max(1));
+            l.items[i].say("auto", "dispatch", tr!("project.dispatched", alias = alias, ver = ver));
         }
         let t = &mut l.items[i];
         t.state = TaskState::Doing;
+        t.queue.clear();
         t.worker = Some(m.id.clone());
         t.attempts += 1;
         // Taken for it: the log says who has it (the run says Recursion handed it out).
@@ -2245,7 +2263,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": id, "kind": "claude", "alias": id })).unwrap()
     }
     fn task(id: &str, group: u64, state: TaskState) -> Task {
-        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), file: String::new(), branches: vec![], hits: vec![], skipped: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, rel_to: None, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None, ver: 0, result_ver: None, accept: String::new(), forbid: String::new(), touches: vec![], ask: None, channel: vec![], worktree: None }
+        Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), file: String::new(), branches: vec![], hits: vec![], skipped: String::new(), queue: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, rel_to: None, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None, ver: 0, result_ver: None, accept: String::new(), forbid: String::new(), touches: vec![], ask: None, channel: vec![], worktree: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
         Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None, vars: Default::default(), ended: None }

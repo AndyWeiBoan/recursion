@@ -175,6 +175,19 @@ pub fn touches_overlap(a: &[String], b: &[String]) -> bool {
 }
 
 impl Hub {
+    /// Whether `member` of `panel` is this kind, on this account (None: any) and model: appointed
+    /// again as it was. Its model is set to the one asked for when only that differs (true then too).
+    pub fn reuse_as_agent(&self, panel: &str, member: &str, kind: crate::workspace::AgentKind, model: &Option<String>, account: &Option<String>) -> bool {
+        let same = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.kind == kind && account.as_ref().is_none_or(|a| m.account.as_ref() == Some(a)))).unwrap_or(false);
+        if same {
+            self.update_member(panel, member, |m| m.model = model.clone().filter(|x| !x.is_empty()));
+            if let Some(m) = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).cloned()) {
+                self.emit(json!({ "t": "ws_member", "panel": panel, "member": m }));
+            }
+        }
+        same
+    }
+
     /// The project agent of this chat's project, when this chat is its (its member id).
     pub(crate) fn project_agent_here(&self, panel: &str) -> Option<String> {
         let p = self.project_lookup.get().and_then(|f| f(panel))?;
@@ -214,6 +227,11 @@ impl Hub {
         let alias = self.alias_of(panel, member).unwrap_or_default();
         self.system(panel, "system", tr!("project.appointed", alias = alias), false);
         self.rt(panel, |r| r.roster_version += 1);
+    }
+
+    /// A task's title, by its plan's and its own id: what its chat is named.
+    pub fn task_title(&self, panel: &str, list: &str, task: &str) -> Option<String> {
+        self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == list)?.items.iter().find(|t| t.id == task).map(|t| t.text.clone()))
     }
 
     pub(crate) fn frozen(&self, panel: &str) -> bool {
@@ -614,7 +632,7 @@ impl Hub {
             }
             if !restart {
                 if let Some(a) = &agent {
-                    let brief = format!("The human wants task {lb} \"{title}\" handed to someone else (its worker had stopped answering). Change who does it (task_write, or a new task with `worker`), or do it yourself, then let the plan go on.");
+                    let brief = format!("The human wants task {lb} \"{title}\" handed to someone else (its worker had stopped answering, or none could be added). Change who does it (task_write, or a new task with `worker`), or do it yourself, then let the plan go on.");
                     let _ = self.with_ws(panel, |ws| {
                         let l = find_list(&mut ws.todo_lists, list)?;
                         let i = find_task(l, item)?;
@@ -742,6 +760,11 @@ impl Hub {
         Ok("Its worker is stopped and leaves; the task goes to a new worker when the plan hands it out.".into())
     }
 
+    /// The project's workers in its agent chat now.
+    pub(crate) fn temp_workers(&self, panel: &str) -> Vec<String> {
+        self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.temp_task.is_some()).map(|m| m.id.clone()).collect())
+    }
+
     /// Where a project's worker works: its task's own copy of the project.
     pub(crate) fn member_dir(&self, panel: &str, member: &str) -> Option<String> {
         self.with_ws(panel, |ws| {
@@ -759,7 +782,7 @@ impl Hub {
             self.with_ws(panel, |ws| {
                 if let Some(t) = ws.todo_lists.iter_mut().flat_map(|l| l.items.iter_mut()).find(|t| t.id == task) {
                     if t.worktree.as_deref() != Some(d.as_str()) {
-                        t.say("auto", "note", format!("own copy: {d} (branch {})", super::worktree::task_branch(task)));
+                        t.say("auto", "note", tr!("project.ownCopy", branch = super::worktree::task_branch(task)));
                     }
                     t.worktree = Some(d.clone());
                 }
@@ -873,6 +896,22 @@ impl Hub {
         out.join("\n")
     }
 
+    /// A worker couldn't be added for a task (its copy of the project, its account…): the task
+    /// waits on its card with what went wrong, for the human to try again or have it handed on.
+    pub(super) fn project_add_failed(&self, panel: &str, plan: &str, task: &str, why: &str) {
+        let _ = self.with_ws(panel, |ws| {
+            let t = ws.todo_lists.iter_mut().find(|l| l.id == plan)?.items.iter_mut().find(|t| t.id == task)?;
+            t.state = TaskState::Waiting;
+            t.worker = None;
+            t.wait = tr!("project.wait.addFailed");
+            t.say("auto", "stall", tr!("project.addFailed", why = why));
+            t.ask = Some(Ask { q: tr!("project.addQ"), why: why.to_string(), options: vec![tr!("project.retry"), tr!("project.reassign")], main: 0, kind: "stall".into(), answer: None, at: now_ms(), answered: None, by: "auto".into() });
+            event(t, "auto", "ask", None);
+            Some(())
+        });
+        self.emit_todos(panel);
+    }
+
     /// A project worker's task stalled (no sign of life for its limit): the first time Recursion
     /// restarts it on a new worker, the next time it asks the human (restart or reassign).
     pub(super) fn project_stalled(self: &Arc<Self>, panel: &str, plan: &str, task: &str, worker: &str) {
@@ -938,6 +977,26 @@ mod tests {
             t.worker = Some("w1".into());
         });
         (plan, task)
+    }
+
+    #[test]
+    fn appointed_again_the_one_before_takes_the_model_picked_and_another_kind_is_not_it() {
+        use crate::workspace::AgentKind;
+        let (hub, p) = project();
+        hub.update_member(&p, "lead", |m| m.model = Some("sonnet".into()));
+        assert!(hub.reuse_as_agent(&p, "lead", AgentKind::Claude, &Some("opus".into()), &None));
+        assert_eq!(hub.with_ws(&p, |ws| ws.members[0].model.clone()).as_deref(), Some("opus"), "the model picked, not the one it had");
+        assert!(!hub.reuse_as_agent(&p, "lead", AgentKind::Codex, &None, &None), "a Codex asked for: a new member");
+        assert!(!hub.reuse_as_agent(&p, "lead", AgentKind::Claude, &None, &Some("other-account".into())), "another account: a new member");
+    }
+
+    #[test]
+    fn every_tool_of_project_mode_reaches_its_handler() {
+        // The MCP side sends these on by `is_own`; one missing answered "Unknown tool" (worker_start did).
+        for t in tools().as_array().unwrap() {
+            let n = t["name"].as_str().unwrap();
+            assert!(n.starts_with("task_") || is_own(n), "{n} is not routed");
+        }
     }
 
     #[test]

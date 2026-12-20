@@ -449,6 +449,8 @@ enum In {
     ProjectLimitsSet { session: String, limits: model::ProjectLimits },
     /// The human picks one of the choices of a project task's question.
     TaskAnswer { panel: String, list: String, id: String, choice: usize },
+    /// Project mode: a task's chat, out of the project agent's chat, as its sub-window.
+    TaskChatOpen { panel: String, list: String, task: String },
     /// How much memory this machine uses, for the summary's Worker tab (answered as `sys_mem`).
     SysMem,
     /// The human publishes a draft, as it is or as they edited it.
@@ -2151,6 +2153,10 @@ impl App {
                 self.keep_removed(&panel, gone);
             }
             WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill, spells, sel, sels, doubts } => {
+                // A task's chat is read only: the human says what they want to the project agent.
+                if self.state.lock().unwrap().is_task_chat(&panel) {
+                    return Err(tr!("project.err.taskChat"));
+                }
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 // Knowledge put in a message is referenced by the chat from then on: its agents may read what they were pointed at.
                 let know: Vec<knowledge::Ref> = refs.iter().filter(|r| r.kind == workspace::RefKind::Knowledge).map(|r| knowledge::Ref { id: r.id.clone(), v: knowledge::items().iter().find(|x| x.id == r.id).map(|x| x.version).unwrap_or(0) }).collect();
@@ -2477,12 +2483,19 @@ impl App {
             ProjectAgentSet { session, kind, model, account } => self.project_agent_set(&session, kind, model, account).await?,
             ProjectAgentClear { session } => self.project_agent_clear(&session).await?,
             ProjectLimitsSet { session, limits } => {
-                let mut st = self.state.lock().unwrap();
-                let s = st.sessions.iter_mut().find(|s| s.id == session).ok_or_else(|| tr!("err.noSession"))?;
-                s.limits = limits.clamped();
-                let chat = s.agent.as_ref().map(|a| a.chat.clone());
-                drop(st);
+                let (chat, mode) = {
+                    let mut st = self.state.lock().unwrap();
+                    let s = st.sessions.iter_mut().find(|s| s.id == session).ok_or_else(|| tr!("err.noSession"))?;
+                    s.limits = limits.clamped();
+                    (s.agent.as_ref().map(|a| a.chat.clone()), s.limits.worker_mode)
+                };
                 if let Some(c) = chat {
+                    // The workers there now too.
+                    if let Some(mode) = mode {
+                        for m in self.hub.temp_workers(&c) {
+                            let _ = self.hub.set_mode(&c, &m, mode).await;
+                        }
+                    }
                     self.hub.kick(&c);
                 }
             }
@@ -2490,6 +2503,10 @@ impl App {
                 let lim = *self.hub.auto_limits.lock().unwrap();
                 self.hub.broadcast(serde_json::json!({ "t": "sys_mem", "pct": agents::project::mem_used_pct(), "mem_max": lim.mem_pct, "workers_max": lim.max_workers }));
                 changed = false;
+            }
+            TaskChatOpen { panel, list, task } => {
+                let title = self.hub.task_title(&panel, &list, &task).ok_or_else(|| tr!("project.err.noTask"))?;
+                self.state.lock().unwrap().open_task_chat(&panel, &list, &task, title).map_err(e)?;
             }
             TaskAnswer { panel, list, id, choice } => {
                 self.hub.task_answer(&panel, &list, &id, choice)?;

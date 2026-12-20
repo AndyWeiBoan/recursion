@@ -204,7 +204,8 @@ impl App {
                 Err(e) => text(e, true),
             };
         }
-        if name.starts_with("task_") || matches!(name, "channel_post" | "ask_human" | "resources" | "worker_stop") {
+        // Project mode's own tools go where the task tools do (its one list: a tool added there is reached).
+        if name.starts_with("task_") || crate::agents::project::is_own(name) {
             return match self.hub.todo_tool(panel, member, name, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),

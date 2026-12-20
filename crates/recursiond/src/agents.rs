@@ -1163,7 +1163,7 @@ impl Hub {
         }
     }
 
-    fn update_member(&self, panel: &str, member: &str, f: impl FnOnce(&mut Member)) {
+    pub(crate) fn update_member(&self, panel: &str, member: &str, f: impl FnOnce(&mut Member)) {
         let mut freed = false;
         let m = self.with_ws(panel, |ws| ws.member_mut(member).map(|m| {
             let was = m.status;

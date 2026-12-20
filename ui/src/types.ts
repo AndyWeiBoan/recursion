@@ -18,6 +18,8 @@ export interface Panel {
   title?: string;
   /** The chat it was opened from (a doc, file, page or terminal), kept beside it in the sidebar. */
   from?: string;
+  /** Project mode: the task this chat is the channel of (a card of the agent chat `from`). */
+  task?: { list: string; task: string };
 }
 
 /** Starting values for agents added in a session. */
@@ -86,6 +88,8 @@ export interface ProjectLimits {
   per_goal: number;
   quota_left: number;
   kinds?: string[];
+  /** What its workers may do without asking (none: as its agent may). */
+  worker_mode?: PermMode | null;
 }
 
 /** An HTML document an agent wrote for the session; browser panels show it at `doc:<id>`. */
@@ -308,6 +312,7 @@ export type Cmd =
   | { t: "project_agent_clear"; session: string }
   | { t: "project_limits_set"; session: string; limits: ProjectLimits }
   | { t: "task_answer"; panel: string; list: string; id: string; choice: number }
+  | { t: "task_chat_open"; panel: string; list: string; task: string }
   | { t: "sys_mem" }
   | { t: "check_try"; panel: string; cmd: string }
   | { t: "rule_try"; panel: string; code: string; workflow?: string; script?: boolean }
@@ -594,6 +599,8 @@ export interface Task {
   retries?: number;
   /** While waiting: what for. */
   wait?: string;
+  /** Project mode: why it waits to be handed out (files another task changes, no room). */
+  queue?: string;
   /** Done by its agent, it waits for the human to pass it (or send it back). */
   gate?: boolean;
   /** Minutes without a sign of life before its agent is reminded. */

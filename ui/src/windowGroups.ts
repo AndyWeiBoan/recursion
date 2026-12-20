@@ -6,7 +6,8 @@ export const GROUP_AT = 3;
  * chat's window heads a group, theirs follow it. `under`: a head window's id → the windows in its
  * group, in the session's order; `owner`: a window's id → its head, for those in a group. */
 export function windowGroups(windows: Win[], panels: Record<string, Panel>) {
-  const chatIn = (w: Win) => leaves(w.root).find((id) => panels[id]?.kind === "workspace");
+  // A task's chat (project mode) is no chat of its own: it goes with the agent chat it came out of.
+  const chatIn = (w: Win) => leaves(w.root).find((id) => panels[id]?.kind === "workspace" && !panels[id]?.task);
   const homeOf = new Map<string, Win>();
   for (const w of windows) {
     const c = chatIn(w);
