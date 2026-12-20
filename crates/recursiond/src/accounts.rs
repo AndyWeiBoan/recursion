@@ -65,6 +65,16 @@ pub enum Fetched {
     Nothing,
 }
 
+/// Whether this kind's CLI is logged in on this computer, in its own folder (what `adopt` adds).
+pub fn cli_logged_in(kind: AgentKind) -> bool {
+    let home = dirs::home_dir().unwrap_or_default();
+    match kind {
+        AgentKind::Codex => std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".codex")).join("auth.json").exists(),
+        AgentKind::Claude => home.join(".claude.json").exists() || home.join(".claude").join(".credentials.json").exists(),
+        _ => false,
+    }
+}
+
 pub fn default_id(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "claude-default",
