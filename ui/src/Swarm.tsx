@@ -14,6 +14,8 @@ type Who = AgentKind | "script" | "agent" | "engine";
 
 // ── Which rows are folded out, per chat; a link elsewhere (Materials) folds one out and scrolls to it. ──
 const opened = new Map<string, string>();
+// Plans folded (or unfolded) by the human; otherwise a finished plan is folded, a running one open.
+const folded = new Map<string, boolean>();
 const subs = new Set<() => void>();
 const ping = () => subs.forEach((f) => f());
 const useOpened = (panel: string) => useSyncExternalStore((f) => (subs.add(f), () => subs.delete(f)), () => opened.get(panel) ?? "");
@@ -73,16 +75,16 @@ function whoOf(x: Task, ws: Workspace): { k: Who; name: string } {
   const id = x.worker ?? x.done_by ?? [...(x.log ?? [])].reverse().find((e) => e.what === "claim")?.by;
   const m = id ? ws.members.find((y) => y.id === id) : undefined;
   const kind = (k: AgentKind) => (k === "codex" ? "Codex" : "Claude");
-  if (m) return { k: m.temp_task ? m.kind : "agent", name: m.temp_task ? `@${m.alias} · ${kind(m.kind)}` : `@${m.alias}` };
+  if (m) return { k: m.temp_task ? m.kind : "agent", name: `@${m.alias}` };
   const f = id ? ws.former?.[id] : undefined;
-  if (f) return { k: f.kind, name: `@${f.alias} · ${kind(f.kind)}` };
+  if (f) return { k: f.kind, name: `@${f.alias}` };
   const a = x.assign;
   if (a && typeof a === "object" && "member" in a) {
     const lead = ws.members.find((y) => y.id === a.member);
     return { k: "agent", name: lead ? `@${lead.alias}` : t("pm.agent") };
   }
   const codex = a && typeof a === "object" && "agent" in a && a.agent.startsWith("codex");
-  return { k: codex ? "codex" : "claude", name: t("pm.worker", { kind: codex ? "Codex" : "Claude" }) };
+  return { k: codex ? "codex" : "claude", name: kind(codex ? "codex" : "claude") };
 }
 function Mark({ k, size = 15 }: { k: Who; size?: number }) {
   if (k === "codex") return <BrandMark kind="codex" size={size} />;
@@ -129,6 +131,7 @@ function taskMsgs(task: Task, ws: Workspace, lead?: string): Msg[] {
 export function SwarmCard({ panel, ws, plan }: { panel: string; ws: Workspace; plan: Plan }) {
   const now = useNow();
   const open = useOpened(panel);
+  useSyncExternalStore((f) => (subs.add(f), () => subs.delete(f)), () => folded.get(plan.id));
   const items = plan.items.filter((x) => !x.archived);
   const done = items.filter(through).length;
   const started = Math.min(...items.map((x) => claimedAt(x) ?? Infinity));
@@ -136,9 +139,14 @@ export function SwarmCard({ panel, ws, plan }: { panel: string; ws: Workspace; p
   const mins = Number.isFinite(started) ? Math.max(0, Math.round((ended - started) / 60_000)) : 0;
   const cost = items.reduce((s, x) => s + (x.spent?.cost_usd ?? 0), 0);
   const all = items.length > 0 && done === items.length;
+  const fold = folded.get(plan.id) ?? all;
+  const toggle = () => (folded.set(plan.id, !fold), ping());
+  // Folded: what waits for the human still shows.
+  const shown = fold ? items.filter((x) => asking(x) || !!permOf(x, ws)) : items;
   return (
-    <div className="swc">
-      <div className="swc-h">
+    <div className={`swc${fold ? " fold" : ""}`}>
+      <div className="swc-h" role="button" tabIndex={0} aria-expanded={!fold} onClick={toggle} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), toggle())}>
+        <Icon name="expand" size={12} className="chev" />
         {all && <span className="swc-i i-done" />}
         <b>{plan.name}</b>
         <span className="r">
@@ -148,10 +156,10 @@ export function SwarmCard({ panel, ws, plan }: { panel: string; ws: Workspace; p
         </span>
       </div>
       {!all && <div className="swc-bar"><i style={{ width: `${items.length ? (done / items.length) * 100 : 0}%` }} /></div>}
-      {items.map((x) => (
+      {shown.map((x) => (
         <Row key={x.id} panel={panel} ws={ws} plan={plan} x={x} now={now} open={open === x.id} />
       ))}
-      {plan.auto?.paused && !all && (
+      {plan.auto?.paused && !all && !fold && (
         <div className="swc-f">
           <span>{plan.auto.why || t("pm.st.paused")}</span>
           <button className="p" onClick={() => send({ t: "plan_auto", panel, list: plan.id, on: true })}>{t("pm.resume")}</button>
