@@ -903,6 +903,7 @@
   "spell.seed.explain": "Explain",
   "spell.group": "Spells",
   "spell.manage": "Manage spells…",
+  "spell.more": "More spells ({n})…",
   "spell.chip": "Spell: {name}",
   "spell.remove": "Remove spell {name}",
   "settings.spells": "Spells",
