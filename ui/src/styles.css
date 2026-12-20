@@ -4096,16 +4096,19 @@ button.pmx-mg:hover { color: var(--fg); }
 /* The card's title is no Knowledge page (.kn there). */
 
 /* ── Swarm: a plan of the swarm as one card in the chat (Swarm.tsx). ── */
-.swc { min-width: 0; border: 1px solid var(--line-strong); border-radius: 12px; padding: 12px 16px 6px; margin: 6px 0 14px; font: 13.5px/1.5 var(--sans); color: var(--fg); background: var(--raised); max-width: 760px; }
+.swc { min-width: 0; border: 1px solid var(--line-strong); border-radius: 12px; padding: 10px 14px 4px; margin: 6px 0 14px; font: 13.5px/1.5 var(--sans); color: var(--fg); background: var(--raised); max-width: 560px; }
 .swc-solo { margin: 20px auto; }
-.swc-h { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.swc-h { display: flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; padding-bottom: 6px; }
+.swc-h .chev { color: var(--faint); transform: rotate(90deg); transition: transform .15s; flex: none; }
+.swc.fold .swc-h .chev { transform: none; }
+.swc.fold .swc-bar { margin-bottom: 6px; }
 .swc-h b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .swc-h .r { margin-left: auto; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .swc-bar { height: 3px; border-radius: 2px; background: var(--line-strong); margin: 10px 0 4px; overflow: hidden; }
 .swc-bar i { display: block; height: 100%; background: var(--fg); border-radius: 2px; transition: width .3s; }
 .swc-t { border-top: 1px solid var(--line); }
 .swc-t:first-of-type { border-top: 0; }
-.swc-r { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto auto 12px; align-items: center; gap: 10px; padding: 8px 2px; cursor: pointer; border-radius: 6px; }
+.swc-r { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto 12px; align-items: center; gap: 8px; padding: 6px 2px; cursor: pointer; border-radius: 6px; }
 .swc-r:hover { background: var(--hover); }
 .swc-r .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .swc-r .n.dim { color: var(--dim); }
@@ -4123,14 +4126,14 @@ button.pmx-mg:hover { color: var(--fg); }
 .swc-i.i-wait { border-color: var(--warn); background: var(--warn); }
 .swc-i.i-bad { border-color: var(--err); }
 .swc-i.i-todo { border-style: dashed; }
-.swc-ask { margin: 0 0 10px 24px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--warn) 6%, transparent); }
+.swc-ask { margin: 0 0 8px 20px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--warn) 6%, transparent); }
 .swc-ask .q { font-weight: 600; font-size: 13px; }
 .swc-ask .d { color: var(--dim); font-size: 12.5px; margin-top: 2px; }
 .swc-ask .o { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .swc-ask button, .swc-f button { font: 500 12.5px var(--sans); padding: 4px 12px; border-radius: 7px; border: 1px solid var(--line-strong); color: var(--fg); background: none; cursor: pointer; }
 .swc-ask button:hover, .swc-f button:hover { border-color: var(--line-bright); }
 .swc-ask button.p, .swc-f button.p { background: var(--fg); color: var(--bg); border-color: var(--fg); }
-.swc-d { margin: 0 0 12px 24px; min-width: 0; }
+.swc-d { margin: 0 0 10px 20px; min-width: 0; }
 .swc-d .kv > div, .swc-fold { min-width: 0; overflow-wrap: anywhere; }
 .swc-d pre, .swc-d code { white-space: pre-wrap; word-break: break-word; max-width: 100%; }
 .swc-d pre { overflow-x: auto; font-size: 12px; }
@@ -4145,3 +4148,5 @@ button.pmx-mg:hover { color: var(--fg); }
 .swc-d .lg { max-height: 420px; overflow: auto; border-top: 1px solid var(--line); padding-top: 8px; }
 .swc-f { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line); padding: 8px 2px; font-size: 12.5px; color: var(--dim); }
 .swc-f button { margin-left: auto; }
+.swc-r:focus, .swc-h:focus { outline: none; }
+.swc-r:focus-visible, .swc-h:focus-visible { outline: 1px solid var(--line-bright); outline-offset: -1px; }
