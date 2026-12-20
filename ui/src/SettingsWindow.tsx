@@ -5,7 +5,6 @@
 import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { onReconnect, send, useModels, useSnapshot, useWorkspace } from "./client";
 import { Avatar, KIND_NAME, modelLabel, useAddAgent } from "./WorkspaceView";
-import { appointTaken, openRevoke, useAppointReq } from "./Project";
 import { BrandMark } from "./icons";
 import { accountLabel } from "./Setup";
 import type { AgentKind } from "./types";
@@ -17,7 +16,7 @@ import { openSettings } from "./Settings";
 import { FloatMenu } from "./SessionTree";
 import { t } from "./i18n";
 import { Icon, type IconName } from "./icons";
-import { chatsOf, leaves, PERM_MODES, type ChatSettings, type Member, type PermMode, type ProjectLimits, type Session } from "./types";
+import { chatsOf, PERM_MODES, type ChatSettings, type Member, type PermMode, type ProjectLimits, type Session } from "./types";
 
 /** What the window shows: the chat, its agents, one of them (by id), adding one, its project, or the extensions. */
 export type SettingsPage = "chat" | "agents" | "add" | "project" | "ext" | { member: string };
@@ -462,145 +461,30 @@ function ProjectPage({ id }: { id: string }) {
         <textarea className="sw-text" rows={6} {...prompt} placeholder={t("scope.promptPlaceholder")} />
       </div>
       </div>
-      {!s.home && <ProjectAgentCard s={s} />}
+      {!s.home && <SwarmCard s={s} />}
     </>
   );
 }
 
-/** Project mode, as the mock has it: who the project agent is (appoint, another, take back) and how
- *  many workers its tasks may have at once. A row each, folding out in place; a change holds at once. */
-function ProjectAgentCard({ s }: { s: Session }) {
-  const agentWs = useWorkspace(s.agent?.chat ?? "");
-  // The appointing rows, folded out under the agent's row (asked for from elsewhere too).
-  const [form, setForm] = useState<{ swap: boolean } | null>(null);
-  const req = useAppointReq();
-  useEffect(() => {
-    if (req?.session !== s.id) return;
-    setForm({ swap: req.swap });
-    appointTaken();
-  }, [req, s.id]);
-  const lim: ProjectLimits = { workers: 5, per_goal: 2, quota_left: 10, kinds: [], ...(s.limits ?? {}) };
+/** How a swarm's workers go (agents/project.rs): what they may do without asking, how many at once. */
+function SwarmCard({ s }: { s: Session }) {
+  const lim: ProjectLimits = { workers: 3, per_goal: 3, quota_left: 10, kinds: [], ...(s.limits ?? {}) };
   const setLim = (patch: Partial<ProjectLimits>) => send({ t: "project_limits_set", session: s.id, limits: { ...lim, ...patch } });
-  const agent = s.agent ? agentWs?.members.find((m) => m.id === s.agent!.member) : undefined;
   const nums = (vals: number[], unit: string) => vals.map((n) => ({ value: String(n), label: `${n}${unit}` }));
-  const who: [string, string][] = [["claude", "Claude"], ["codex", "Codex"], ["script", t("pm.script")]];
-  const on = (k: string) => !lim.kinds?.length || lim.kinds.includes(k);
-  const flip = (k: string) => {
-    const cur = who.map(([x]) => x).filter(on);
-    const next = cur.includes(k) ? cur.filter((x) => x !== k) : [...cur, k];
-    setLim({ kinds: next.length === who.length ? [] : next });
-  };
   return (
     <>
-      <div className="sw-h">{t("pm.set.title")}<span className="sw-newb">{t("pm.new")}</span></div>
+      <div className="sw-h">{t("swarm.set.title")}</div>
       <div className="sw-card">
         <FoldScope>
-          {s.agent ? (
-            <Fold id="pm-agent" icon="agents" k={t("pm.set.agent")} value={agent ? <><BrandMark kind={agent.kind} size={14} /> {agent.kind === "codex" ? "Codex" : "Claude"} <span className="dim">{agent.model ?? ""}</span></> : t("pm.none")}>
-              <AgentActs onSwap={() => setForm({ swap: true })} onClear={() => openRevoke(s.id)} />
-            </Fold>
-          ) : (
-            <button type="button" className={`sw-row sw-go${form ? " sw-open" : ""}`} aria-expanded={!!form} onClick={() => setForm(form ? null : { swap: false })}>
-              <Icon name="agents" size={17} />
-              <span className="sw-k">{t("pm.set.agent")}</span>
-              <span className="sw-v">{t("pm.none")}</span>
-              <Icon name="expand" size={14} className="sw-chev" />
-            </button>
-          )}
-          {form && (
-            <div className="sw-nest">
-              <FoldScope>
-                <AppointBody s={s} swap={form.swap} done={() => setForm(null)} />
-              </FoldScope>
-            </div>
-          )}
-          {agent && <Drop icon={agent.mode ?? "edits"} k={t("pm.set.agentMode")} value={agent.mode ?? "edits"} onChange={(v) => send({ t: "ws_set_mode", panel: s.agent!.chat, member: agent.id, mode: v as PermMode })} options={PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))} notes warn={agent.mode === "auto" ? PERM_MODES.find((p) => p.id === "auto")?.hint : undefined} />}
-          <Drop icon={lim.worker_mode ?? agent?.mode ?? "edits"} k={t("pm.set.workerMode")} value={lim.worker_mode ?? ""} onChange={(v) => setLim({ worker_mode: (v || null) as PermMode | null })} options={[{ value: "", label: t("pm.set.likeAgent"), title: t("pm.set.likeAgentHint") }, ...PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))]} notes warn={lim.worker_mode === "auto" ? PERM_MODES.find((p) => p.id === "auto")?.hint : undefined} />
-          <Choose id="pm-workers" icon="workflow" k={t("pm.set.workers")} value={String(lim.workers)} options={nums([1, 2, 3, 4, 5, 6, 8], t("pm.unitN"))} onChange={(v) => setLim({ workers: Number(v) })} />
-          <Choose id="pm-goal" icon="splitRight" k={t("pm.set.perGoal")} value={String(lim.per_goal)} options={nums([1, 2, 3, 4], t("pm.unitN"))} onChange={(v) => setLim({ per_goal: Number(v) })} />
-          <Choose id="pm-quota" icon="usage" k={t("pm.set.quota")} value={String(lim.quota_left)} options={nums([0, 5, 10, 20, 30], "%")} onChange={(v) => setLim({ quota_left: Number(v) })} />
-          <Fold id="pm-kinds" icon="check" k={t("pm.set.kinds")} value={who.filter(([k]) => on(k)).map(([, l]) => l).join(t("common.listSep")) || t("pm.none")}>
-            {who.map(([k, l]) => (
-              <button key={k} type="button" role="checkbox" aria-checked={on(k)} className={`sw-opt${on(k) ? " on" : ""}`} onClick={() => flip(k)}>
-                <Icon name="check" size={14} />
-                <span className="sw-opt-l">{l}</span>
-              </button>
-            ))}
-          </Fold>
+          <Drop icon={lim.worker_mode ?? "edits"} k={t("pm.set.workerMode")} value={lim.worker_mode ?? ""} onChange={(v) => setLim({ worker_mode: (v || null) as PermMode | null })} options={[{ value: "", label: t("swarm.set.likeLeader"), title: t("swarm.set.likeLeaderHint") }, ...PERM_MODES.map((p) => ({ value: p.id, label: p.label, title: p.hint }))]} notes warn={lim.worker_mode === "auto" ? PERM_MODES.find((p) => p.id === "auto")?.hint : undefined} />
+          <Choose id="pm-workers" icon="workflow" k={t("pm.set.workers")} value={String(lim.workers)} options={nums([1, 2, 3, 4, 5, 6, 8], t("pm.unitN"))} onChange={(v) => setLim({ workers: Number(v), per_goal: Number(v) })} />
         </FoldScope>
       </div>
-      <div className="sw-hint">{t("pm.set.hint")}</div>
+      <div className="sw-hint">{t("swarm.set.hint")}</div>
     </>
   );
 }
 
-/** The project agent's row folded out: another in its place, or take it back. */
-function AgentActs({ onSwap, onClear }: { onSwap: () => void; onClear: () => void }) {
-  const f = useContext(FoldCtx);
-  return (
-    <>
-      <button type="button" className="sw-opt" onClick={() => (f.close(), onSwap())}><span className="sw-opt-l">{t("pm.set.swap")}</span></button>
-      <button type="button" className="sw-opt" onClick={() => (f.close(), onClear())}><span className="sw-opt-l danger">{t("pm.set.clear")}</span></button>
-    </>
-  );
-}
-
-/** Appointing the project agent: the rows adding an agent has (its kind, account, model), what
- *  happens in a line, and the same buttons. */
-function AppointBody({ s, swap, done }: { s: Session; swap: boolean; done: () => void }) {
-  const { state } = useSnapshot();
-  const chats = state ? s.windows.flatMap((w) => leaves(w.root)).filter((p) => state.panels[p]?.kind === "workspace" && !state.panels[p]?.task) : [];
-  const f = useAddAgent(s.agent?.chat ?? chats[0] ?? "");
-  const kinds: AgentKind[] = ["claude", "codex"];
-  useEffect(() => {
-    if (f.kind === "acp") f.changeKind(f.usable("claude") ? "claude" : "codex");
-  }, [f.kind]);
-  const others = chats.filter((c) => c !== s.agent?.chat).length;
-  const acctLabel = (a: (typeof f.accounts)[number]) => accountLabel(a) + (!a.logged_in ? t("acct.notLoggedInParen") : a.expired ? t("acct.expiredParen") : "");
-  return (
-    <>
-      <Row icon="agents" k={t("agent.kind")}>
-        <span className="sw-seg" role="radiogroup" aria-label={t("agent.kind")}>
-          {kinds.map((k) => (
-            <button key={k} type="button" role="radio" aria-checked={f.kind === k} className={f.kind === k ? "on" : ""} disabled={!f.usable(k)} title={f.usable(k) ? undefined : t("agent.noAccountOfKind", { name: KIND_NAME[k] })} onClick={() => f.changeKind(k)}>
-              <BrandMark kind={k} size={14} /> {KIND_NAME[k]}
-            </button>
-          ))}
-        </span>
-      </Row>
-      {f.accounts.length > 1 ? (
-        <Choose id="pm-acct" icon="key" k={t("settings.accounts")} value={f.pickedAccount?.id ?? ""} onChange={f.setAccount} options={f.accounts.map((a) => ({ value: a.id, label: acctLabel(a) }))} />
-      ) : (
-        <Row icon="key" k={t("settings.accounts")}>
-          {f.pickedAccount ? <span className="sw-v">{accountLabel(f.pickedAccount)}</span> : <span className="sw-v warn">{t("acct.noneOfKind", { name: KIND_NAME[f.kind] })}</span>}
-        </Row>
-      )}
-      <Drop icon="skill" k={t("agent.model")} value={f.model} onChange={f.setModel} options={f.options.map((x) => ({ value: x.value, label: x.label, title: x.description }))} />
-      <div className="sw-hint">{swap ? t("pm.appoint.swapNote") : t("pm.appoint.note", { n: others })}</div>
-      <div className="sw-row sw-foot">
-        <span className="sw-k" />
-        <button type="button" className="sw-quiet" onClick={done}>
-          {t("common.cancel")}
-        </button>
-        <button
-          type="button"
-          className="sw-primary"
-          disabled={!f.pickedAccount}
-          onClick={() => {
-            if (swap) send({ t: "project_agent_clear", session: s.id });
-            send({ t: "project_agent_set", session: s.id, kind: f.kind, model: f.model || null, account: f.pickedAccount?.id ?? null });
-            done();
-          }}
-        >
-          {t(swap ? "pm.set.swap" : "pm.assign")}
-        </button>
-      </div>
-    </>
-  );
-}
-
-/** One agent's extensions, on top of the chat's (and so the project's): the same rows as the
- *  Extensions page, folding out the same lists. */
 function AgentExt({ chat, m, save }: { chat: string; m: Member; save: (patch: Partial<Pick<Member, "guides" | "mcp" | "skills" | "rule_picks">>) => void }) {
   const ws = useWorkspace(chat);
   const cs = ws?.settings;

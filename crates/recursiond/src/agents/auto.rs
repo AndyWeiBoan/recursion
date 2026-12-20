@@ -272,7 +272,7 @@ impl Hub {
         if self.frozen(panel) {
             return;
         }
-        let proj = project.agent.as_ref().is_some_and(|(chat, _)| chat == panel);
+        let proj = self.project_agent_here(panel).is_some();
         self.moderators_leave(panel, &cwd);
         let plans: Vec<String> = self.with_ws(panel, |ws| {
             let mut ls: Vec<&crate::workspace::Plan> = ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).collect();
@@ -1427,11 +1427,11 @@ impl Hub {
             (from.and_then(|f| f.mode), from.and_then(|f| f.accounts.get(kind_key(kind)).cloned()))
         });
         let modes: Vec<PermMode> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.temp_run.is_none() && m.kind != AgentKind::Acp).map(|m| m.mode).collect());
-        // A project's worker: as its settings say (Settings › 專案), else as its agent may.
-        let project = self.project_lookup.get().and_then(|f| f(panel)).filter(|p| p.agent.is_some());
-        let agent_mode = project.as_ref().and_then(|p| p.agent.as_ref()).and_then(|a| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == a.1).map(|m| m.mode)));
-        let mode = match &project {
-            Some(p) => p.limits.worker_mode.or(agent_mode).unwrap_or_else(|| run_mode(&modes)),
+        // A swarm's worker: as its project's settings say, else as its leader may.
+        let leader = self.project_agent_here(panel);
+        let leader_mode = leader.as_ref().and_then(|a| self.with_ws(panel, |ws| ws.members.iter().find(|m| &m.id == a).map(|m| m.mode)));
+        let mode = match leader_mode {
+            Some(lm) => self.project_lookup.get().and_then(|f| f(panel)).and_then(|p| p.limits.worker_mode).unwrap_or(lm),
             None => said.unwrap_or_else(|| run_mode(&modes)),
         };
         // Agents added at once (a run's parallel steps) may pick the same free name: the one in
@@ -2079,7 +2079,7 @@ fn project_brief(t: &crate::workspace::Task, own: bool) -> String {
     if own {
         out.push_str("\n\nYou set this task for yourself: do it, then task_done.");
     } else {
-        out.push_str("\n\nYou are a worker of this project, here for this one task only: the project agent laid it out, and only it changes the card. Ask it on the task's channel when something is unclear (channel_post with question: true); you are woken with the answer. When it is finished and checked against the acceptance, hand it in with task_done (what you made, where, how you checked it): the project agent reviews it, and may send it back saying what is missing. Don't talk to the human; they read the channel.");
+        out.push_str("\n\nYou are a worker of this chat's swarm, here for this one task only: its leader (the project agent) laid it out, and only it changes the card. Ask it on the task's channel when something is unclear (channel_post with question: true); you are woken with the answer. When it is finished and checked against the acceptance, hand it in with task_done (what you made, where, how you checked it): the project agent reviews it, and may send it back saying what is missing. Don't talk to the human; they read the channel.");
     }
     out
 }

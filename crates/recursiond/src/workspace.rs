@@ -628,6 +628,9 @@ pub struct Workspace {
     /// members), its plans paused, nothing wakes anyone (agents/project.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen: Option<Frozen>,
+    /// Who leads this chat's swarm (`/Swarm @x`, agents/project.rs): a member id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<String>,
     pub members: Vec<Member>,
     pub messages: Vec<Message>,
     #[serde(default)]
@@ -1698,6 +1701,8 @@ impl Workspace {
             })
             .map(|mut w| {
                 crate::recaps::settle(panel, &mut w);
+                // Project mode froze a project's other chats; a swarm freezes nothing.
+                w.frozen = None;
                 // Run lines kept the member they woke as `to` once: back where it belongs.
                 for m in w.messages.iter_mut() {
                     if let Body::Run { woke, .. } = &mut m.body {

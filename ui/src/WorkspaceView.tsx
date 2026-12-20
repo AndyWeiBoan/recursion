@@ -1,6 +1,6 @@
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { WikiViewer } from "./WikiViews";
-import { FrozenNotice, FrozenRo, ProjectBody, ProjectTop, TaskChatView, useProjectOf, useProjectView } from "./Project";
+import { SwarmCard, swarmPlans, TaskChatView } from "./Swarm";
 import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksPage";
 import { leftUndone } from "./Todos";
 import { runWorkflow, startDebate } from "./Workflows";
@@ -411,8 +411,6 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
   }, [panel]);
 
   const members = ws?.members ?? [];
-  const proj = useProjectOf(panel);
-  const pview = useProjectView(panel);
   // The Claude look keeps a new chat's card up until the first word is said, so several agents can be picked.
   const claudeLook = useTheme().shown.look === "claude";
   // A chat whose messages were all archived is not new: it shows where they went.
@@ -444,24 +442,29 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
   // agents said on each task. The chat keeps a line where it started, and one where it last moved
   // when it waits for the human or has ended; and what its agents said to the human (tagged).
   const debates = useMemo(() => new Map((ws?.todo_lists ?? []).filter((p) => p.from).map((p) => [p.id, p])), [ws?.todo_lists]);
-  const agentChat = proj.agentChat;
-  // The project's workers, there now or gone: whoever was handed one of its tasks (the agent aside).
+  // A swarm (`/Swarm @x`): each of its plans is one card, drawn where the plan last moved; its
+  // workers' words and the engine's lines are on the card's rows, not in the chat.
+  const swarms = useMemo(() => new Map(swarmPlans(ws).map((p) => [p.id, p])), [ws?.todo_lists, ws?.swarm]);
+  const agentChat = swarms.size > 0;
+  // The swarm's workers, there now or gone: whoever was handed one of its tasks (the leader aside).
   const workerIds = useMemo(() => {
     const ids = new Set<string>();
     if (!agentChat) return ids;
     for (const m of ws?.members ?? []) if (m.temp_task) ids.add(m.id);
-    for (const t of (ws?.todo_lists ?? []).flatMap((l) => l.items)) for (const e of t.log ?? []) if (e.what === "claim") ids.add(e.by);
-    const agent = proj.session?.agent?.member;
-    if (agent) ids.delete(agent);
+    for (const t of [...swarms.values()].flatMap((l) => l.items)) for (const e of t.log ?? []) if (e.what === "claim") ids.add(e.by);
+    if (ws?.swarm) ids.delete(ws.swarm);
     return ids;
-  }, [agentChat, ws?.members, ws?.todo_lists, proj.session?.agent?.member]);
+  }, [agentChat, ws?.members, swarms, ws?.swarm]);
   const { chat, results, runLines } = useMemo(() => {
     const first = new Map<string, string>();
     const latest = new Map<string, string>();
     const results = new Map<string, Msg[]>();
     const words = new Map<string, number>();
     const debatePolls = new Set((ws?.polls ?? []).filter((p) => p.task && debates.has(p.task.plan)).map((p) => p.id));
+    // Where each swarm plan's card is: its latest ⚙ line (none yet: its first task's message).
+    const swarmAt = new Map<string, string>();
     for (const m of ws?.messages ?? []) {
+      if (m.kind === "run" && swarms.has(m.plan)) swarmAt.set(m.id, m.plan);
       if (m.kind === "run" && debates.has(m.plan)) {
         if (!first.has(m.plan)) first.set(m.plan, m.id);
         latest.set(m.plan, m.id);
@@ -478,6 +481,8 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
       else if (!p.auto) lines.push([latest.get(id), "end"]);
       for (const [at, what] of lines) if (at) runLines.set(at, [...(runLines.get(at) ?? []), { plan: p, what, words: words.get(id) ?? 0 }]);
     }
+    const lastOf = new Map<string, string>();
+    for (const [id, plan] of swarmAt) lastOf.set(plan, id);
     // The human's messages waiting for busy agents: by the box, not in the chat, till they go out.
     const queued = new Set((ws?.round?.waiting ?? []).flatMap((w) => w.msgs));
     // A to-do tool's call that began a turn is left out: the turn begins with what comes next of
@@ -495,10 +500,10 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
       return [m];
     }).filter((m) => {
       if (queued.has(m.id)) return false;
-      // The project agent's chat: only it and the human speak there; what its workers said and
-      // the engine's lines are on each task's channel.
-      if (agentChat && (m.run || m.kind === "run")) return false;
-      // Its workers' words and tool calls too (tagged or not); a permission one asks stays: it waits for you.
+      // A swarm plan's ⚙ lines: only its latest stays, drawn as the plan's card.
+      if (m.kind === "run" && swarms.has(m.plan)) return lastOf.get(m.plan) === m.id;
+      // What its workers said on its tasks is on the card's rows; a permission one asks stays: it waits for you.
+      if (m.run && swarms.has(m.run.plan)) return false;
       if (agentChat && workerIds.has(m.from) && m.kind !== "permission") return false;
       // Said to the human on a run's task (not a debater's speech): in the chat too.
       if (m.run) return !debates.has(m.run.plan) || (!!m.run.ask && m.kind === "text" && !debates.get(m.run.plan)!.from?.debate);
@@ -507,35 +512,25 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
       return true;
     });
     return { chat, results, runLines };
-  }, [ws?.messages, ws?.polls, ws?.round?.waiting, debates, agentChat, workerIds]);
+  }, [ws?.messages, ws?.polls, ws?.round?.waiting, debates, swarms, agentChat, workerIds]);
 
   if (!ws) return <div className="ws"><div className="ws-log" /></div>;
 
   return (
     <div className="ws-shell">
-      <div className={`ws${agentChat ? " pm-ws" : ""}`}>
-        {agentChat && proj.session && <ProjectTop panel={panel} ws={ws} session={proj.session} />}
+      <div className="ws">
         <ChatBar panel={panel} />
-        {!proj.frozen && ((members.length === 0 && ws.messages.length === 0) || (claudeLook && fresh)) ? (
+        {(members.length === 0 && ws.messages.length === 0) || (claudeLook && fresh) ? (
           <div className="ws-log ws-center">
             <AddAgent panel={panel} big />
             <NewChatCard panel={panel} />
           </div>
-        ) : agentChat && proj.session && pview.tab === "summary" ? (
-          <div className="ws-main pmx-main">
-            <ProjectBody panel={panel} ws={ws} session={proj.session} />
-          </div>
         ) : (
           <div className="ws-main">
-            {proj.frozen && proj.session && <FrozenNotice session={proj.session} />}
             <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} runLines={runLines} ratings={ws.ratings ?? NO_RATINGS} />
           </div>
         )}
-        {proj.frozen ? (
-          <FrozenRo />
-        ) : agentChat && pview.tab !== "talk" ? null : (
-          <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
-        )}
+        <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
       </div>
       {slide.mounted && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} away={slide.away} onSlid={slide.onEnd} />}
       <RecapDialog panel={panel} />
@@ -2778,6 +2773,15 @@ function sameProps<P extends object>(a: P, b: P) {
   return true;
 }
 
+/** A ⚙ line of a plan: the swarm plan's card when it is one of the swarm's (the chat keeps only its latest), else the line. */
+function SwarmAt({ panel, plan, line }: { panel: string; plan: string; line: Msg & { kind: "run" } }) {
+  const ws = useWorkspace(panel);
+  const p = useMemo(() => swarmPlans(ws).find((x) => x.id === plan), [ws?.todo_lists, ws?.swarm, plan]);
+  if (ws && p) return <SwarmCard panel={panel} ws={ws} plan={p} />;
+  if (!line.text) return null;
+  return <div className={`m-sys m-run${line.woke ? " woke" : ""}`} title={line.brief || undefined}>{line.text}</div>;
+}
+
 const MessageView = memo(function MessageView({
   panel,
   m,
@@ -2885,6 +2889,8 @@ const MessageView = memo(function MessageView({
   if (m.kind === "system") return <div className="m-sys">{m.text}</div>;
   if (m.kind === "changes" && !changes) return <ChangesCard panel={panel} id={m.changes} files={m.changed} msg={m.id} threads={threads} />;
   if (m.kind === "run") {
+    // A swarm plan's latest line: the plan's card in its place.
+    if (m.plan && !m.plan.startsWith("wf:")) return <SwarmAt panel={panel} plan={m.plan} line={m} />;
     if (!m.text) return null;
     const wf = m.plan.startsWith("wf:") ? m.plan.slice(3) : null;
     return (
@@ -3489,7 +3495,7 @@ function AskPicker({ cast, onPick, onClose }: { cast: SpellUse[]; onPick: (id: s
   const listed = spells.filter((x) => !x.hidden && !retiredSpell(x)).map((x, i) => ({ x, i, n: uses[x.id] ?? 0 }));
   listed.sort((a, b) => b.n - a.n || a.i - b.i);
   type Row = { id: string; label: string; hint: string; full?: string; cmd: string; on?: boolean };
-  const all: Row[] = listed.map(({ x }) => ({ id: "spell:" + x.id, label: x.name, hint: x.action === "debate" ? tr("spell.debateNote") : firstSentence(x.prompt), full: x.prompt, cmd: "/" + x.name, on: cast.some((c) => c.name === x.name) }));
+  const all: Row[] = listed.map(({ x }) => ({ id: "spell:" + x.id, label: x.name, hint: x.action === "debate" ? tr("spell.debateNote") : x.action === "swarm" ? tr("spell.swarmNote") : firstSentence(x.prompt), full: x.prompt, cmd: "/" + x.name, on: cast.some((c) => c.name === x.name) }));
   const manage: Row = { id: "spells:manage", label: tr("spell.manage"), hint: "", cmd: "" };
   const words = q.trim().toLowerCase().replace(/^\//, "").split(/\s+/).filter(Boolean);
   const rest = all.length - SPELL_TOP;
@@ -3949,6 +3955,14 @@ function Composer({
       said = said.slice(m[0].length);
     }
     if (!said.trim() && !files.length && !refs.length && !edSel.length) return;
+    // The Swarm spell, under whatever name: the one agent @named leads it; none or several, not sent.
+    let swarm: string | undefined;
+    if (spells.some((c) => spellList.find((x) => x.name === c.name)?.action === "swarm")) {
+      const named = [...said.matchAll(/(?:^|\s)@([\p{L}\p{N}_.-]+)/gu)].map((x) => x[1].replace(/\.+$/, "").toLowerCase());
+      const leads = members.filter((m) => !m.temp_task && !m.temp_run && named.includes(m.alias.toLowerCase()));
+      if (leads.length !== 1) return toast(tr("spell.swarmOne"));
+      swarm = leads[0].id;
+    }
     spellUsed(spells.map((c) => spellList.find((x) => x.name === c.name)?.id).filter((id): id is string => !!id));
     const text_ = said;
     if (rewindId) {
@@ -3959,7 +3973,7 @@ function Composer({
       const quoted = quotedSeqs(text_);
       const still = doubts.filter((n) => quoted.includes(n));
       following.get(panel)?.sent();
-      send({ t: "ws_send", panel, text: text_, files, refs, asks, skill: skill ?? undefined, spells, sel: edSel.length ? toCodeSel(edSel[0]) : undefined, sels: edSel.slice(1).map(toCodeSel), doubts: still.length ? still : undefined });
+      send({ t: "ws_send", panel, text: text_, files, refs, asks, skill: skill ?? undefined, spells, sel: edSel.length ? toCodeSel(edSel[0]) : undefined, sels: edSel.slice(1).map(toCodeSel), doubts: still.length ? still : undefined, swarm });
     }
     setDoubts([]);
     if (edSel.length && session) dropEditorSel(session);
