@@ -1426,9 +1426,16 @@ impl Hub {
             let from = ws.todo_lists.iter().find(|l| l.id == plan).and_then(|l| l.from.as_ref());
             (from.and_then(|f| f.mode), from.and_then(|f| f.accounts.get(kind_key(kind)).cloned()))
         });
-        // No account of that kind on this machine: said plainly, not "no such account".
+        // No account of that kind in Recursion yet: the CLI's own login on this computer, when it
+        // has one (as adding it by hand would); else said plainly, not "no such account".
         if !self.accounts.list().iter().any(|a| a.kind == kind) {
-            return Err(tr!("swarm.err.noKind", kind = if kind == AgentKind::Codex { "Codex" } else { "Claude" }));
+            if crate::accounts::cli_logged_in(kind) {
+                let a = self.accounts.adopt(kind);
+                self.refresh_accounts(Some(&a.id)).await;
+                self.emit_accounts();
+            } else {
+                return Err(tr!("swarm.err.noKind", kind = if kind == AgentKind::Codex { "Codex" } else { "Claude" }));
+            }
         }
         let modes: Vec<PermMode> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.temp_run.is_none() && m.kind != AgentKind::Acp).map(|m| m.mode).collect());
         // A swarm's worker: as its project's settings say, else as its leader may.
