@@ -48,8 +48,17 @@ pub fn task_branch(task: &str) -> String {
     format!("rq/task-{task}")
 }
 
+/// Worktrees are made one at a time: a step's workers are added at once, and the first of them
+/// makes the goal's branch the others would make too.
+static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The goal's worktree, made when it is first needed: its branch from the project's current HEAD.
 pub fn goal_dir(cwd: &str, plan: &str) -> Result<Option<PathBuf>, String> {
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+    goal_dir_held(cwd, plan)
+}
+
+fn goal_dir_held(cwd: &str, plan: &str) -> Result<Option<PathBuf>, String> {
     let Some(root) = repo_root(cwd) else { return Ok(None) };
     exclude(&root);
     let dir = base(&root).join(format!("goal-{plan}"));
@@ -70,7 +79,8 @@ pub fn goal_dir(cwd: &str, plan: &str) -> Result<Option<PathBuf>, String> {
 
 /// A worker's worktree for its task, on its own branch from the goal's.
 pub fn task_dir(cwd: &str, plan: &str, task: &str) -> Result<Option<PathBuf>, String> {
-    let Some(goal) = goal_dir(cwd, plan)? else { return Ok(None) };
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(goal) = goal_dir_held(cwd, plan)? else { return Ok(None) };
     let root = repo_root(cwd).ok_or("no repository")?;
     let dir = base(&root).join(format!("task-{task}"));
     if dir.join(".git").exists() {

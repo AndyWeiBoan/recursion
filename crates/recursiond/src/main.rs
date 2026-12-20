@@ -2482,15 +2482,17 @@ impl App {
                 changed = false;
             }
             ProjectLimitsSet { session, limits } => {
-                let (chat, mode) = {
+                let (chats, mode) = {
                     let mut st = self.state.lock().unwrap();
                     let s = st.sessions.iter_mut().find(|s| s.id == session).ok_or_else(|| tr!("err.noSession"))?;
                     s.limits = limits.clamped();
-                    (s.agent.as_ref().map(|a| a.chat.clone()), s.limits.worker_mode)
+                    let mode = s.limits.worker_mode;
+                    (st.chats_of(&session), mode)
                 };
-                if let Some(c) = chat {
-                    // The workers there now too.
-                    if let Some(mode) = mode {
+                // Every chat of the project with a swarm: its workers there now go by it too.
+                for c in chats.into_iter().filter(|c| self.hub.project_agent_here(c).is_some()) {
+                    // As set, or (back to "like its leader") as its leader may.
+                    if let Some(mode) = mode.or_else(|| self.hub.member_mode(&c, &self.hub.project_agent_here(&c).unwrap_or_default())) {
                         for m in self.hub.temp_workers(&c) {
                             let _ = self.hub.set_mode(&c, &m, mode).await;
                         }
