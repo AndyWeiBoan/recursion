@@ -3998,21 +3998,24 @@ function Composer({
   const everyone = !quotedAuthors.length && (!named.length || named.some((n) => n === "all" || n === "全部" || n === "所有人"));
   const to = members.filter((m) => everyone || named.includes(m.alias.toLowerCase()) || quotedAuthors.includes(m.id));
   const skipped = to.filter((m) => expiredAccount(m, accounts));
+  // Only the human's own messages wait by the box: Recursion's wakes for a busy worker (a swarm's
+  // answer on its task) go out by themselves and aren't the human's to take back.
+  const mine = (round?.waiting ?? []).map((w) => ({ ...w, msgs: w.msgs.filter((id) => messages.find((x) => x.id === id)?.from === "you") })).filter((w) => w.msgs.length > 0);
   return (
     <div className="ws-input">
       <BusyLine busy={working} messages={messages} />
       {skipped.length > 0 && (text.trim() || files.length || refs.length) ? (
-        <div className={`queue-bar expired-bar${round?.waiting?.length ? " stacked" : ""}`}>
+        <div className={`queue-bar expired-bar${mine.length ? " stacked" : ""}`}>
           <span className="queue-list"><Icon name="key" size={13} /> {tr("acct.expiredSend", { who: skipped.map((m) => "@" + m.alias).join("、") })}</span>
           <button onClick={() => send({ t: "account_login", account: expiredAccount(skipped[0], accounts)!.id })}>{tr("acct.relogin")}</button>
         </div>
       ) : null}
-      {!!round?.waiting?.length && (
+      {mine.length > 0 && (
         // What waits, by the box and out of the chat: it goes in when an agent takes it. Till then
         // each can come back to the box (to be changed or dropped), or all go now, interrupting.
         <div className="queue-bar">
           {Object.values(
-            round.waiting.reduce<Record<string, { on: string[]; msgs: string[] }>>((g, w) => {
+            mine.reduce<Record<string, { on: string[]; msgs: string[] }>>((g, w) => {
               const k = [...w.on].sort().join(",");
               (g[k] ??= { on: w.on, msgs: [] }).msgs.push(...w.msgs);
               return g;
