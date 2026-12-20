@@ -1,7 +1,7 @@
 // 產出 drawer on the right of a chat panel: one searchable list of its threads, documents and pages
 // → one thread (its quote, talk, reply box), or the document / page opened in its panel.
 import { WORKFLOWS } from "./retired";
-import { openChannel } from "./Project";
+import { openSwarmTask } from "./Swarm";
 import { FileTree } from "./FileTree";
 import { useKept } from "./kept";
 import { useDragWidth } from "./Layout";
@@ -439,7 +439,7 @@ function OutputList({ panel, ws, byId, ui }: { panel: string; ws: Workspace; byI
           {byTask.map((g) => (
             <div key={g.key}>
               {g.list && g.task ? (
-                <button className="pmx-mg" onClick={() => openChannel(panel, { list: g.list!, task: g.task! })} title={tr("pm.toChannel")}>{g.title}<Icon name="expand" size={12} /></button>
+                <button className="pmx-mg" onClick={() => openSwarmTask(panel, { list: g.list!, task: g.task! })} title={tr("pm.toChannel")}>{g.title}<Icon name="expand" size={12} /></button>
               ) : (
                 <div className="pmx-mg">{g.title}</div>
               )}

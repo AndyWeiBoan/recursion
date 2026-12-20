@@ -255,8 +255,8 @@ export async function connect() {
           sysMem = { pct: m.pct ?? null, memMax: m.mem_max ?? 80, workersMax: m.workers_max ?? 8 };
           sysMemSubs.forEach((f) => f());
           break;
-        case "ws_frozen":
-          wsUpdate(m.panel, (w) => ({ ...w, frozen: m.frozen }));
+        case "ws_swarm":
+          wsUpdate(m.panel, (w) => ({ ...w, swarm: m.swarm }));
           break;
         case "ws_artifact":
           wsUpdate(m.panel, (w) => {

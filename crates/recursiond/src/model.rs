@@ -163,10 +163,10 @@ pub struct ProjectLimits {
     pub worker_mode: Option<crate::workspace::PermMode>,
 }
 fn d_pworkers() -> u32 {
-    5
+    3
 }
 fn d_pgoal() -> u32 {
-    2
+    3
 }
 fn d_pquota() -> u32 {
     10
@@ -318,7 +318,9 @@ const REVIEW: &str = "Review the latest change in this chat that someone else ma
 const EXPLAIN: &str = "Explain how this works with a picture: boxes and arrows with `diagram_write` for structure, flow or a sequence, or an ```openui card (`Steps`, `Table`, `Bars`) for stages and numbers. Draw the real mechanism from the code, naming the files, not a generic one; a few lines of text around it at most.";
 const SOUND: &str = "Make me a short sound or spoken clip of what I describe and play it in this chat. For speech use a text-to-speech on this computer (espeak-ng, piper, `say` on macOS); for music or effects make it with ffmpeg, sox or a script. Save it as MP3 (or M4A, WAV, OGG) inside the project folder, for example `.recursion/media/`, then share it with the `file_share` tool so its player shows under your reply. Keep it short. Don't just give me a path or a link. Afterwards say in a line or two what it is and how you made it.";
 /// How far the menu's own picks have been made spells (`State::spells_seed`).
-const SEEDED: u32 = 3;
+/// Swarm: the one @named leads (agents/project.rs gives it a leader's tools and guide); what it is told on the message.
+const SWARM: &str = "Lead this as a swarm: lay it out as a plan of tasks for workers (task_add), the ones that may run alongside in one step, a worker of the kind that suits each; don't do the work yourself. Review each hand-in yourself before passing it. What only I decide, ask me with ask_human. Keep your replies short: the plan's card in the chat shows the progress.";
+const SEEDED: u32 = 4;
 
 impl Spell {
     fn new(id: &str, name: String, prompt: &str) -> Spell {
@@ -326,7 +328,7 @@ impl Spell {
     }
 
     /// The composer menu's picks as spells: Pick and Show first (stage 1), then Doc, Todo,
-    /// Workflow and Debate (stage 2), Image, Video, Sound, Review and Explain (stage 3). Each stage once: one the human deleted stays deleted.
+    /// Workflow and Debate (stage 2), Image, Video, Sound, Review and Explain (stage 3), Swarm (stage 4). Each stage once: one the human deleted stays deleted.
     pub fn seed(st: &mut State) {
         use crate::i18n::tr;
         if st.spells_seed >= SEEDED {
@@ -345,11 +347,14 @@ impl Spell {
             add.push(Spell::new("workflow", tr!("spell.seed.workflow"), WORKFLOW));
             add.push(Spell { action: Some("debate".into()), ..Spell::new("debate", tr!("spell.seed.debate"), "") });
         }
-        add.push(Spell::new("image", tr!("spell.seed.image"), IMAGE));
-        add.push(Spell::new("video", tr!("spell.seed.video"), VIDEO));
-        add.push(Spell::new("sound", tr!("spell.seed.sound"), SOUND));
-        add.push(Spell::new("review", tr!("spell.seed.review"), REVIEW));
-        add.push(Spell::new("explain", tr!("spell.seed.explain"), EXPLAIN));
+        if st.spells_seed < 3 {
+            add.push(Spell::new("image", tr!("spell.seed.image"), IMAGE));
+            add.push(Spell::new("video", tr!("spell.seed.video"), VIDEO));
+            add.push(Spell::new("sound", tr!("spell.seed.sound"), SOUND));
+            add.push(Spell::new("review", tr!("spell.seed.review"), REVIEW));
+            add.push(Spell::new("explain", tr!("spell.seed.explain"), EXPLAIN));
+        }
+        add.push(Spell { action: Some("swarm".into()), ..Spell::new("swarm", tr!("spell.seed.swarm"), SWARM) });
         for s in add {
             if !list.iter().any(|x| x.id == s.id || x.name.eq_ignore_ascii_case(&s.name)) {
                 list.push(s);
@@ -363,7 +368,7 @@ impl Spell {
     pub fn clean(list: Vec<Spell>) -> Vec<Spell> {
         let mut seen = std::collections::HashSet::new();
         list.into_iter()
-            .map(|s| Spell { id: s.id.trim().chars().take(40).collect(), name: s.name.trim().chars().take(40).collect(), prompt: s.prompt.trim().chars().take(4000).collect(), desc: s.desc.trim().chars().take(120).collect(), action: s.action.filter(|a| a == "debate"), hidden: s.hidden })
+            .map(|s| Spell { id: s.id.trim().chars().take(40).collect(), name: s.name.trim().chars().take(40).collect(), prompt: s.prompt.trim().chars().take(4000).collect(), desc: s.desc.trim().chars().take(120).collect(), action: s.action.filter(|a| a == "debate" || a == "swarm"), hidden: s.hidden })
             .filter(|s| !s.id.is_empty() && !s.name.is_empty() && !s.name.contains(char::is_whitespace) && (s.action.is_some() || !s.prompt.is_empty()) && seen.insert(s.name.to_lowercase()))
             .take(100)
             .collect()

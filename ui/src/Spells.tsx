@@ -34,6 +34,7 @@ const SEEDED = ["pick", "show", "doc", "todo", "workflow"];
 export function spellDesc(s: Spell): string {
   if (s.desc) return s.desc;
   if (s.action === "debate") return t("spell.debateNote");
+  if (s.action === "swarm") return t("spell.swarmNote");
   if (SEEDED.includes(s.id)) return t(`spell.desc.${s.id}`);
   return s.prompt.replace(/`+/g, "").replace(/\s+/g, " ").trim();
 }

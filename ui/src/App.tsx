@@ -35,8 +35,8 @@ import { openProject } from "./openProject";
 import { kindGroups, windowGroups } from "./windowGroups";
 import { useNews } from "./whatsNew";
 import { WindowLights } from "./WindowLights";
-import { openAssign, openRevoke, pendingAsks, ProjectDialogs, setProjectLookups, switchSidebarMode, useSidebarMode } from "./Project";
-import { getWorkspace, rosterNow, useHome, useWorkspace } from "./client";
+import { switchSidebarMode, useSidebarMode } from "./sidebarMode";
+import { useHome } from "./client";
 
 const VIM_LIKE = new Set(["nvim", "vim", "vi", "view", "nvim-qt"]);
 
@@ -220,7 +220,6 @@ export default function App() {
       style={{ "--side-w": `${side.width}px` } as React.CSSProperties}
     >
       <LocMenu />
-      <ProjectDialogs />
       <DiffView />
       <div className="corner" data-tauri-drag-region>
         <WindowLights />
@@ -406,18 +405,15 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
             {(mode === "chat" ? list.filter((s) => s.home) : list).map((s) => {
               const on = s.id === state?.active_session;
               const edit = editing === s.id;
-              // A project with an agent is one row, not folded open: it opens the agent's chat (the
-              // chats from before are in its summary's 舊聊天 tab, the workers in its Worker tab).
-              const flat = !s.home && !!s.agent && mode === "project";
-              const hasChildren = !flat && (s.home || s.windows.length > 0);
+              const hasChildren = s.home || s.windows.length > 0;
               const block = (
                 <div key={s.id} className={`sess-block${s.home ? " home" : ""}`}>
                   <div
                     // Lit when it is on screen and nothing of it shows below; open, the row of what is on screen is lit instead.
-                    className={`sess${on ? " cur" : ""}${on && (flat || collapsed.has(s.id) || !s.windows.length) ? " on" : ""}${flat ? " flat" : ""}`}
+                    className={`sess${on ? " cur" : ""}${on && (collapsed.has(s.id) || !s.windows.length) ? " on" : ""}`}
                     onClick={(e) => {
                       // On the name, a moment's wait: the first click of a double-click (a rename) must do nothing.
-                      const act = () => (flat ? (send({ t: "session_select", session: s.id }), send({ t: "panel_focus", panel: s.agent!.chat })) : hasChildren ? toggle(s.id) : send({ t: "session_select", session: s.id }));
+                      const act = () => (hasChildren ? toggle(s.id) : send({ t: "session_select", session: s.id }));
                       clearTimeout(nameClick.current);
                       if (!s.home && (e.target as HTMLElement).closest(".sess-name")) nameClick.current = window.setTimeout(act, DOUBLE_MS);
                       else act();
@@ -469,9 +465,8 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                         {s.name}
                       </span>
                     )}
-                    {flat && <FlatWaits chat={s.agent!.chat} />}
                     {/* The Claude look: a new chat in this project, on a hover, by its ⋯. */}
-                    {!s.home && !flat && (
+                    {!s.home && (
                       <button
                         className="sess-new-chat"
                         onClick={(e) => (e.stopPropagation(), send({ t: "session_select", session: s.id }), send({ t: "window_create", session: s.id, kind: "workspace" }))}
@@ -515,14 +510,6 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                           </>
                         ) : (
                           <>
-                            {s.agent ? (
-                              <>
-                                <button onClick={() => (setMenu(null), send({ t: "panel_focus", panel: s.agent!.chat }))}>{t("pm.openAgent")}</button>
-                                <button onClick={() => (setMenu(null), openRevoke(s.id))}>{t("pm.set.clear")}</button>
-                              </>
-                            ) : (
-                              <button onClick={() => (setMenu(null), openAssign(s.id))}>{t("pm.assignMenu")}</button>
-                            )}
                             <button onClick={() => (setMenu(null), setEditing(s.id))}>{t("common.rename")}</button>
                             <button onClick={() => (setMenu(null), openSessionSettings(s.id))}>{t("scope.sessionMenu")}</button>
                             <button onClick={() => (setMenu(null), openSessionExtensions(s.id))}>{t("ext.open")}</button>
@@ -540,7 +527,7 @@ function Sidebar({ state, terms }: { state: State | null; terms: Record<string, 
                       </FloatMenu>
                     )}
                   </div>
-                  {state && !flat && (
+                  {state && (
                     <Collapse open={!collapsed.has(s.id)}>
                       <SessionTree session={s} state={state} terms={terms} roster={roster} />
                     </Collapse>
@@ -950,16 +937,6 @@ function newWindow(session: Session, state: State, anchor: DOMRect | null) {
     (kind) => send({ t: "window_create", session: session.id, kind }),
     chat ? (kind) => send({ t: "window_create", session: session.id, kind, from: chat }) : undefined,
   );
-}
-
-// What the project dialogs read of other chats: who has been in them, what the agent's plans still have.
-setProjectLookups(rosterNow, (s) => (getWorkspace(s.agent?.chat ?? "")?.todo_lists ?? []).flatMap((l) => l.items).filter((x) => !x.archived && x.state !== "done" && !(x.state === "failed" && x.ignored)).length);
-
-/** A project with an agent: how many things wait for the human there (● N), none when nothing does. */
-function FlatWaits({ chat }: { chat: string }) {
-  useEffect(() => send({ t: "ws_attach", panel: chat }), [chat]);
-  const n = pendingAsks(useWorkspace(chat));
-  return n > 0 ? <span className="sess-waits"><span className="pmx-sd a" />{n}</span> : null;
 }
 
 /** The sidebar's top right: chat mode (only chats) or project mode (the projects), one of two. */

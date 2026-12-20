@@ -13,7 +13,7 @@ import { effortsFor, openAgentSettings, saveAgent } from "./AgentSettings";
 import { startSort } from "./sortDrag";
 import { closeChecked } from "./closing";
 import { kindGroups, windowGroups } from "./windowGroups";
-import { pendingAsks } from "./Project";
+import { pendingAsks } from "./Swarm";
 
 function k(n: number) {
   if (n >= 1e6) return `${+(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M`;
@@ -493,6 +493,12 @@ export function PanelContextMenu({ p, at, onRename, onClose }: { p: Panel; at: {
   );
 }
 
+/** What waits for the human in a chat's swarm (a choice, a worker's permission ask): ● N on its row. */
+function SwarmWaits({ panel }: { panel: string }) {
+  const n = pendingAsks(useWorkspace(panel));
+  return n > 0 ? <span className="sess-waits" title={t("swarm.waits", { n })}><span className="pmx-sd a" />{n}</span> : null;
+}
+
 function PanelRow({
   p,
   n,
@@ -548,6 +554,7 @@ function PanelRow({
             {split && <Icon name="splitRight" size={11} className="split-mark" />}
           </span>
         )}
+        {!editing && p.kind === "workspace" && <SwarmWaits panel={p.id} />}
         {!editing && members.length > 0 && <AgentCount panel={p.id} members={members} />}
         {!editing && (
           <RowMenu label={t("common.more")}>
@@ -627,40 +634,6 @@ function saveToggled(key: string, id: string, add: boolean) {
 }
 
 const OPEN_KINDS_KEY = "recursion.openKinds";
-
-/** A project's windows of one kind, once there are several: one row "Terminal" that folds them,
- * moved by dragging it, its ⋯ closing them all. Folded until opened; folded, it is lit while the
- * window on screen is in it. `id` is session:kind. */
-/** The chats frozen while the project has a project agent: one row, folded at first ("舊聊天 › N");
- *  its ⋯ puts them all away (archived, as a chat's own archive does). */
-function FrozenGroup({ id, n, chats, children }: { id: string; n: number; chats: string[]; children: React.ReactNode }) {
-  const key = `frozen:${id}`;
-  const [open, setOpen] = useState(() => loadSet(OPEN_KINDS_KEY).has(key));
-  const toggle = () => {
-    saveToggled(OPEN_KINDS_KEY, key, !open);
-    setOpen(!open);
-  };
-  return (
-    <div className="tree-kind tree-top pmx-frozen-group">
-      <div className="tree-row tree-kind-head" role="button" aria-expanded={open} onClick={toggle}>
-        <span className="tree-ic"><Icon name="lock" size={15} /></span>
-        <span className="tree-label">{t("pm.frozenGroup")}</span>
-        <Icon name={open ? "dropdown" : "expand"} size={13} />
-        <span className="tree-count">{n}</span>
-        <span onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
-          <RowMenu label={t("common.more")}>
-            {(close) => (
-              <button onClick={() => (close(), chats.forEach((panel) => send({ t: "recap_clear", panel })))}>
-                {t("pm.archiveAll")}
-              </button>
-            )}
-          </RowMenu>
-        </span>
-      </div>
-      {open && <div className="tree-kind-list">{children}</div>}
-    </div>
-  );
-}
 
 function KindGroup({ id, kind, wins, here, onDrag, children }: { id: string; kind: PanelKind; wins: Win[]; here: boolean; onDrag: (e: React.PointerEvent, item: HTMLElement) => void; children: React.ReactNode }) {
   const [open, setOpen] = useState(() => loadSet(OPEN_KINDS_KEY).has(id));
@@ -750,13 +723,6 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
     } else tops.push([w, ...(under.get(w.id) ?? [])]);
   }
   const topOf = (id: string) => tops.findIndex((ws) => ws.some((x) => x.id === id));
-  // Project mode: which window is the project agent's chat, which chats are frozen, its workers.
-  const agentChat = session.agent?.chat;
-  const isChat = (w: Win) => leaves(w.root).some((id) => state.panels[id]?.kind === "workspace");
-  const agentWin = agentChat ? rest.find((w) => leaves(w.root).includes(agentChat)) : undefined;
-  const frozenWins = agentChat ? rest.filter((w) => w !== agentWin && isChat(w)) : [];
-  // Something waits for the human in it: a dot on its row, as the summary's icon has.
-  const asks = pendingAsks(useWorkspace(agentChat ?? ""));
   const dragTop = (from: number) => (e: React.PointerEvent, item: HTMLElement) =>
     startSort(e, {
       item,
@@ -794,14 +760,7 @@ export function SessionTree({ session, state, terms, roster }: { session: Sessio
           <Icon name="add" size={14} /> {t("side.newChat")}
         </button>
       )}
-      {/* Project mode: the project agent's chat first, its workers under it; the frozen chats folded into one group. */}
-      {agentWin && <div className="pmx-agentrow">{windowRow(agentWin)}{asks > 0 && <span className="pmx-sd a" />}</div>}
-      {frozenWins.length > 0 && (
-        <FrozenGroup id={session.id} n={frozenWins.length} chats={frozenWins.flatMap((w) => leaves(w.root)).filter((id) => state.panels[id]?.kind === "workspace")}>
-          {frozenWins.map((w) => windowRow(w, true))}
-        </FrozenGroup>
-      )}
-      {rest.filter((w) => w !== agentWin && !frozenWins.includes(w)).map((w) => {
+      {rest.map((w) => {
         const kind = kindOf(w);
         if (!kind || !crowded.has(kind)) return windowRow(w);
         if (rest.find((x) => kindOf(x) === kind) !== w) return null;

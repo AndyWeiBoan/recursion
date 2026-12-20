@@ -72,8 +72,6 @@ export interface Session {
   skills?: string[];
   rules?: string[];
   /** Project mode: the project agent (its chat and member); the one taken back, kept to carry on. */
-  agent?: ProjectAgent | null;
-  agent_was?: ProjectAgent | null;
   limits?: ProjectLimits;
 }
 
@@ -123,7 +121,7 @@ export interface State {
 }
 
 /** A prompt the human keeps and casts on a message; `name` is also its /command. */
-export type Spell = { id: string; name: string; prompt: string; desc?: string; action?: "debate"; hidden?: boolean };
+export type Spell = { id: string; name: string; prompt: string; desc?: string; action?: "debate" | "swarm"; hidden?: boolean };
 /** A spell as cast on a message: as it was then. */
 export type SpellUse = { name: string; prompt: string };
 
@@ -238,7 +236,7 @@ export type Cmd =
   | { t: "ws_agent_settings"; panel: string; member: string; alias: string; model: string | null; effort: string | null; prompt: string; mode: PermMode; guides: Record<string, boolean>; mcp: Record<string, boolean>; skills: Record<string, boolean>; rule_picks: Record<string, boolean> }
   | { t: "msg_rate"; panel: string; msg: string; up?: boolean; note?: string }
   | { t: "msg_redo"; panel: string; msg: string }
-  | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; spells?: SpellUse[]; sel?: CodeSel; sels?: CodeSel[]; doubts?: number[] }
+  | { t: "ws_send"; panel: string; text: string; reply_to?: string; reply_quote?: string; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; skill?: string; spells?: SpellUse[]; sel?: CodeSel; sels?: CodeSel[]; doubts?: number[]; swarm?: string }
   | { t: "files_list"; panel: string }
   | { t: "ws_skills"; panel: string }
   | { t: "recap_clear"; panel: string; upto?: number; summarize?: boolean; compact?: boolean }
@@ -308,8 +306,6 @@ export type Cmd =
   | { t: "role_delete"; panel: string; id: string }
   | { t: "run_files"; panel: string; plan: string }
   | { t: "auto_limits"; limits: AutoLimits }
-  | { t: "project_agent_set"; session: string; kind: AgentKind; model?: string | null; account?: string | null }
-  | { t: "project_agent_clear"; session: string }
   | { t: "project_limits_set"; session: string; limits: ProjectLimits }
   | { t: "task_answer"; panel: string; list: string; id: string; choice: number }
   | { t: "task_chat_open"; panel: string; list: string; task: string }
@@ -750,8 +746,8 @@ export interface Round {
 }
 
 export interface Workspace {
-  /** Read only while its project has a project agent. */
-  frozen?: { at: number; paused?: string[] } | null;
+  /** Who leads this chat's swarm (`/Swarm @x`): a member id. */
+  swarm?: string | null;
   members: Member[];
   messages: Msg[];
   threads?: Thread[];

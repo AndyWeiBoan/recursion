@@ -4094,3 +4094,46 @@ button.pmx-mg:hover { color: var(--fg); }
 .pmx-sd.n { background: var(--faint); }
 .pmx-top .st2 .pmx-sd, .pmx-fc .pmx-sd { margin-right: 6px; vertical-align: 1px; }
 /* The card's title is no Knowledge page (.kn there). */
+
+/* ── Swarm: a plan of the swarm as one card in the chat (Swarm.tsx). ── */
+.swc { border: 1px solid var(--line-strong); border-radius: 12px; padding: 12px 16px 6px; margin: 6px 0 14px; font: 13.5px/1.5 var(--sans); color: var(--fg); background: var(--raised); max-width: 760px; }
+.swc-solo { margin: 20px auto; }
+.swc-h { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.swc-h b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swc-h .r { margin-left: auto; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.swc-bar { height: 3px; border-radius: 2px; background: var(--line-strong); margin: 10px 0 4px; overflow: hidden; }
+.swc-bar i { display: block; height: 100%; background: var(--fg); border-radius: 2px; transition: width .3s; }
+.swc-t { border-top: 1px solid var(--line); }
+.swc-t:first-of-type { border-top: 0; }
+.swc-r { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto auto 12px; align-items: center; gap: 10px; padding: 8px 2px; cursor: pointer; border-radius: 6px; }
+.swc-r:hover { background: var(--hover); }
+.swc-r .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swc-r .n.dim { color: var(--dim); }
+.swc-r .n small { color: var(--faint); font-size: 11.5px; margin-left: 6px; }
+.swc-r .w { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; white-space: nowrap; }
+.swc-r .s { font-size: 12px; color: var(--dim); text-align: right; white-space: nowrap; }
+.swc-r .s.a { color: var(--warn); }
+.swc-r .s.r { color: var(--err); }
+.swc-r .s.g { color: var(--ok); }
+.swc-r .chev { color: var(--faint); transition: transform .15s; }
+.swc-t.open .swc-r .chev { transform: rotate(180deg); }
+.swc-i { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--faint); flex: none; box-sizing: border-box; }
+.swc-i.done { background: var(--ok); border-color: var(--ok); }
+.swc-i.doing { border-color: var(--warn); background: conic-gradient(var(--warn) 0 50%, transparent 50%); }
+.swc-i.wait { border-color: var(--warn); background: var(--warn); }
+.swc-i.bad { border-color: var(--err); }
+.swc-i.todo { border-style: dashed; }
+.swc-ask { margin: 0 0 10px 24px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--warn) 6%, transparent); }
+.swc-ask .q { font-weight: 600; font-size: 13px; }
+.swc-ask .d { color: var(--dim); font-size: 12.5px; margin-top: 2px; }
+.swc-ask .o { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.swc-ask button, .swc-f button { font: 500 12.5px var(--sans); padding: 4px 12px; border-radius: 7px; border: 1px solid var(--line-strong); color: var(--fg); background: none; cursor: pointer; }
+.swc-ask button:hover, .swc-f button:hover { border-color: var(--line-bright); }
+.swc-ask button.p, .swc-f button.p { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.swc-d { margin: 0 0 12px 24px; }
+.swc-d .kv { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 6px 12px; font-size: 13px; margin: 2px 0 10px; }
+.swc-d .kv > span { color: var(--dim); font-size: 12px; padding-top: 1px; }
+.swc-d .kv .f { display: flex; align-items: center; gap: 6px; font: 12px var(--mono); color: var(--fg-2); margin-top: 3px; }
+.swc-d .lg { max-height: 420px; overflow: auto; border-top: 1px solid var(--line); padding-top: 8px; }
+.swc-f { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line); padding: 8px 2px; font-size: 12.5px; color: var(--dim); }
+.swc-f button { margin-left: auto; }

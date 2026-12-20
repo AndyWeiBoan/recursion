@@ -142,8 +142,6 @@ pub struct Project {
     pub picks: Vec<String>,
     pub skills: Vec<String>,
     pub rules: Vec<String>,
-    /// The project agent: its chat and member id (agents/project.rs).
-    pub agent: Option<(String, String)>,
     pub limits: crate::model::ProjectLimits,
     /// The project's chats (panel ids), the project agent's among them.
     pub chats: Vec<String>,
@@ -966,7 +964,7 @@ impl Hub {
         });
         // Rules first, as instructions files are: the prompt, told after, goes above them.
         let rules = crate::library::rules_brief(&rules);
-        let role = if p.agent.as_ref().is_some_and(|(c, m)| c == panel && m == member) { project::AGENT_GUIDE } else { "" };
+        let role = if self.project_agent_here(panel).as_deref() == Some(member) { project::AGENT_GUIDE } else { "" };
         format!("{role}{rules}{}", crate::guides::brief(&p.cwd, &p.prompt, &picks))
     }
 

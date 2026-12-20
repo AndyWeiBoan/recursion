@@ -24,7 +24,6 @@ mod mcp;
 mod model;
 mod nvimsel;
 mod pty;
-mod project;
 mod recaps;
 mod decisions;
 mod gitstats;
@@ -362,7 +361,7 @@ enum In {
     WsRemoveAllAgents { panel: String },
     WsRenameAgent { panel: String, member: String, alias: String },
     WsAgentSettings { panel: String, member: String, alias: String, model: Option<String>, effort: Option<String>, #[serde(default)] prompt: String, mode: workspace::PermMode, #[serde(default)] guides: workspace::Overrides, #[serde(default)] mcp: workspace::Overrides, #[serde(default)] skills: workspace::Overrides, #[serde(default)] rule_picks: workspace::Overrides },
-    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] spells: Vec<workspace::SpellUse>, #[serde(default)] sel: Option<workspace::CodeSel>, #[serde(default)] sels: Vec<workspace::CodeSel>, #[serde(default)] doubts: Vec<u64> },
+    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] spells: Vec<workspace::SpellUse>, #[serde(default)] sel: Option<workspace::CodeSel>, #[serde(default)] sels: Vec<workspace::CodeSel>, #[serde(default)] doubts: Vec<u64>, #[serde(default)] swarm: Option<String> },
     /// Start the chat again from the human's message `msg`: it and everything after are deleted,
     /// the agents' conversations go back to before it, and `text` is sent in its place.
     WsRewind { panel: String, msg: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] spells: Vec<workspace::SpellUse> },
@@ -443,8 +442,6 @@ enum In {
     PlanTaskAssign { panel: String, list: String, id: String, assign: workspace::Assign },
     /// Project mode (agents/project.rs): the human appoints the project's agent (an agent of this
     /// kind and model in a chat of its own, or the one taken back before), or takes it back.
-    ProjectAgentSet { session: String, kind: AgentKind, #[serde(default)] model: Option<String>, #[serde(default)] account: Option<String> },
-    ProjectAgentClear { session: String },
     /// A project's limits on workers.
     ProjectLimitsSet { session: String, limits: model::ProjectLimits },
     /// The human picks one of the choices of a project task's question.
@@ -2152,7 +2149,7 @@ impl App {
                 }
                 self.keep_removed(&panel, gone);
             }
-            WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill, spells, sel, sels, doubts } => {
+            WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill, spells, sel, sels, doubts, swarm } => {
                 // A task's chat is read only: the human says what they want to the project agent.
                 if self.state.lock().unwrap().is_task_chat(&panel) {
                     return Err(tr!("project.err.taskChat"));
@@ -2177,6 +2174,10 @@ impl App {
                 if !fresh.is_empty() {
                     knowledge::set_refs(&panel, fresh, &[])?;
                     self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
+                }
+                // `/Swarm @x`: x leads this chat's swarm before it reads what was said.
+                if let Some(lead) = swarm.as_deref() {
+                    self.hub.swarm_start(&panel, lead).await?;
                 }
                 self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks, skill, spells, sel.into_iter().chain(sels).collect(), &doubts).await?;
                 changed = false;
@@ -2480,8 +2481,6 @@ impl App {
                 self.hub.plan_task_assign(&panel, &list, &id, assign)?;
                 changed = false;
             }
-            ProjectAgentSet { session, kind, model, account } => self.project_agent_set(&session, kind, model, account).await?,
-            ProjectAgentClear { session } => self.project_agent_clear(&session).await?,
             ProjectLimitsSet { session, limits } => {
                 let (chat, mode) = {
                     let mut st = self.state.lock().unwrap();
@@ -2989,8 +2988,22 @@ async fn run() -> anyhow::Result<()> {
                 Some((s, chats))
             })?;
             let picks = s.guides.clone().unwrap_or_else(|| guides::default_picks(&guides::scan(&s.cwd)));
-            Some(agents::Project { id: s.id, cwd: s.cwd, prompt: s.prompt, picks, skills: s.skills, rules: s.rules, agent: s.agent.map(|a| (a.chat, a.member)), limits: s.limits, chats })
+            Some(agents::Project { id: s.id, cwd: s.cwd, prompt: s.prompt, picks, skills: s.skills, rules: s.rules, limits: s.limits, chats })
         });
+    }
+
+    // Project agents appointed before swarms lead their chat's swarm; nothing is frozen any more.
+    {
+        let was: Vec<(String, String)> = {
+            let mut st = app.state.lock().unwrap();
+            st.sessions.iter_mut().filter_map(|s| { s.agent_was = None; s.agent.take().map(|a| (a.chat, a.member)) }).collect()
+        };
+        for (chat, member) in &was {
+            app.hub.swarm_adopt(chat, member);
+        }
+        if !was.is_empty() {
+            app.mark_changed();
+        }
     }
 
     let router = Router::new().route("/health", get(health)).route("/ws", get(ws))
