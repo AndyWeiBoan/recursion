@@ -2853,6 +2853,7 @@
   "swarm.st.again": "\u9000\u56de\u91cd\u505a \u00b7 v{v}",
   "swarm.lead": "@{alias} 帶頭這次 swarm：它拆工作、派給 worker、驗收，要你決定的事會在計畫卡上問你。",
   "swarm.err.leader": "Swarm 要點名這個聊天裡的一位 agent 帶頭。",
+  "swarm.err.noKind": "這台沒有 {kind} 帳號：先到「設定 › 帳號」登入，或改派給其他 worker",
   "project.agentAlias": "代理人",
   "project.agentGoneWhy": "已暫停：專案代理人被撤銷",
   "project.agentTaken": "專案代理人已撤銷：這裡變回普通聊天，計畫和任務卡都留著。專案的其他聊天恢復可以發話。",

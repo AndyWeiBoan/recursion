@@ -179,6 +179,17 @@ impl Hub {
         self.with_ws(panel, |ws| ws.swarm.clone().filter(|id| ws.members.iter().any(|m| &m.id == id)))
     }
 
+    /// What a member may do without asking.
+    pub fn member_mode(&self, panel: &str, member: &str) -> Option<crate::workspace::PermMode> {
+        self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.mode))
+    }
+
+    /// Whether a plan of this chat (its name or #n) is the swarm's: laid out by its leader.
+    pub(crate) fn is_swarm_plan(&self, panel: &str, plan: &str) -> bool {
+        let Some(lead) = self.project_agent_here(panel) else { return false };
+        self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, plan).is_some_and(|l| l.from.is_none() && l.items.iter().any(|t| t.by == lead)))
+    }
+
     /// A project agent appointed before swarms: it leads its chat's swarm now (its plans carry on).
     pub fn swarm_adopt(&self, panel: &str, member: &str) {
         self.with_ws(panel, |ws| {
@@ -286,7 +297,11 @@ impl Hub {
         let role = self.project_role(panel, member);
         if role == Role::None {
             return match name {
-                "channel_post" | "ask_human" | "task_review" | "resources" | "worker_stop" | "worker_start" | "run_approved" => Some(Err("This is for project mode: only in the project agent's chat.".into())),
+                "channel_post" | "ask_human" | "task_review" | "resources" | "worker_stop" | "worker_start" | "run_approved" => Some(Err("This is for a swarm: only its leader and workers use it.".into())),
+                // The swarm's plans are its leader's: changed by another, no new version, no worker told.
+                "task_write" | "task_claim" | "task_done" | "task_fail" | "task_release" | "task_add" | "task_run" if self.is_swarm_plan(panel, args["plan"].as_str().unwrap_or("")) => {
+                    Some(Err("That plan is this chat's swarm's: only its leader changes it. Ask it in the chat.".into()))
+                }
                 _ => None,
             };
         }
@@ -914,6 +929,8 @@ mod tests {
         worker_for(&hub, &p, 0);
         assert!(hub.swarm_start(&p, "w1").await.is_err(), "a worker can't lead");
         assert!(hub.swarm_start(&p, "nobody").await.is_err());
+        let r = hub.todo_tool(&p, "other", "task_write", &json!({ "plan": "goal", "task": "1", "goal": "something else" }));
+        assert!(r.is_err(), "another agent of the chat doesn't change the swarm's card: {r:?}");
         hub.swarm_start(&p, "other").await.unwrap();
         assert_eq!(hub.project_role(&p, "other"), Role::Agent);
         assert_eq!(hub.project_role(&p, "lead"), Role::None, "one leader: the one before leads no more");

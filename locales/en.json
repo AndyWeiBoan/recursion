@@ -2871,6 +2871,7 @@
   "swarm.st.again": "sent back \u00b7 v{v}",
   "swarm.lead": "@{alias} leads this swarm: it lays the work out, hands it to workers and reviews it; what you decide shows on the plan's card.",
   "swarm.err.leader": "A swarm needs one agent of this chat named to lead it.",
+  "swarm.err.noKind": "No {kind} account on this machine: sign in under Settings › Accounts, or give it to another worker",
   "project.agentAlias": "agent",
   "project.agentGoneWhy": "Paused: the project agent was taken back",
   "project.agentTaken": "The project agent was taken back: this is a plain chat again, its plans and cards kept. The project's other chats speak again.",

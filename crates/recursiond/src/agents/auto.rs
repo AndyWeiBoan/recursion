@@ -1426,6 +1426,10 @@ impl Hub {
             let from = ws.todo_lists.iter().find(|l| l.id == plan).and_then(|l| l.from.as_ref());
             (from.and_then(|f| f.mode), from.and_then(|f| f.accounts.get(kind_key(kind)).cloned()))
         });
+        // No account of that kind on this machine: said plainly, not "no such account".
+        if !self.accounts.list().iter().any(|a| a.kind == kind) {
+            return Err(tr!("swarm.err.noKind", kind = if kind == AgentKind::Codex { "Codex" } else { "Claude" }));
+        }
         let modes: Vec<PermMode> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.temp_run.is_none() && m.kind != AgentKind::Acp).map(|m| m.mode).collect());
         // A swarm's worker: as its project's settings say, else as its leader may.
         let leader = self.project_agent_here(panel);
@@ -1906,7 +1910,8 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         };
         if project {
             let p = pool.as_deref().unwrap();
-            if let Some((_, who)) = p.running.iter().find(|(t, _)| super::project::touches_overlap(t, &l.items[i].touches)) {
+            // Another task's files (this one may be among them: on its way, or waiting on the human).
+            if let Some((_, who)) = p.running.iter().find(|(t, who)| *who != task && super::project::touches_overlap(t, &l.items[i].touches)) {
                 l.items[i].queue = tr!("project.q.touches", other = who.clone());
                 say(&mut auto, &mut lines, Some(task.clone()), tr!("project.wait.touches", task = task, other = who.clone()));
                 continue;

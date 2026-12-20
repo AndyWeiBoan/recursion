@@ -450,9 +450,10 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
   const workerIds = useMemo(() => {
     const ids = new Set<string>();
     if (!agentChat) return ids;
+    // Only workers added for a task: an agent of the chat that took one (a leader before) still speaks here.
+    const own = new Set((ws?.members ?? []).filter((m) => !m.temp_task && !m.temp_run).map((m) => m.id));
     for (const m of ws?.members ?? []) if (m.temp_task) ids.add(m.id);
-    for (const t of [...swarms.values()].flatMap((l) => l.items)) for (const e of t.log ?? []) if (e.what === "claim") ids.add(e.by);
-    if (ws?.swarm) ids.delete(ws.swarm);
+    for (const t of [...swarms.values()].flatMap((l) => l.items)) for (const e of t.log ?? []) if (e.what === "claim" && !own.has(e.by)) ids.add(e.by);
     return ids;
   }, [agentChat, ws?.members, swarms, ws?.swarm]);
   const { chat, results, runLines } = useMemo(() => {
