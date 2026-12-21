@@ -989,7 +989,7 @@ impl Hub {
         });
         // Rules first, as instructions files are: the prompt, told after, goes above them.
         let rules = crate::library::rules_brief(&rules);
-        let role = if self.project_agent_here(panel).as_deref() == Some(member) { project::AGENT_GUIDE } else { "" };
+        let role = if self.is_lead(panel, member) { project::AGENT_GUIDE } else { "" };
         format!("{role}{rules}{}", crate::guides::brief(&p.cwd, &p.prompt, &picks))
     }
 
@@ -1963,8 +1963,13 @@ impl Hub {
     /// started): that turn stops so the human is answered first, and the leader is woken again
     /// after to carry on with what it was on.
     async fn preempt(self: &Arc<Self>, panel: &str, to: Option<Vec<String>>, cwd: String) {
-        let lead = self.with_ws(panel, |ws| ws.swarm.clone().filter(|l| ws.members.iter().any(|m| &m.id == l && m.status != MemberStatus::Idle)));
-        let Some(lead) = lead.filter(|l| to.as_ref().is_none_or(|t| t.contains(l))) else { return };
+        let leads = self.with_ws(panel, |ws| ws.leads.iter().map(|l| l.member.clone()).filter(|l| ws.members.iter().any(|m| &m.id == l && m.status != MemberStatus::Idle)).collect::<Vec<_>>());
+        for lead in leads.into_iter().filter(|l| to.as_ref().is_none_or(|t| t.contains(l))) {
+            self.preempt_one(panel, lead, cwd.clone()).await;
+        }
+    }
+
+    async fn preempt_one(self: &Arc<Self>, panel: &str, lead: String, cwd: String) {
         if !self.rt(panel, |r| r.bg.remove(&lead)) {
             return;
         }
@@ -2085,6 +2090,10 @@ impl Hub {
     /// Called when an agent's turn ends: hide [PASS], then either re-deliver (it was interrupted
     /// by a forced send) or free its lock. @mentions never wake anyone.
     async fn turn_ended(self: &Arc<Self>, panel: String, member: String, text: String, text_ids: Vec<String>, cwd: String) {
+        // A swarm's leader quiet again: it may be through, once its plans are (swarm_settle).
+        if self.is_lead(&panel, &member) {
+            self.kick(&panel);
+        }
         self.turn_finished(&panel, &member);
         // The marker only ever opens the turn's first message; the rest of the turn's text stays.
         let marked = text_ids.first().is_some_and(|first| self.take_reply_marker(&panel, first).is_some());

@@ -628,9 +628,13 @@ pub struct Workspace {
     /// members), its plans paused, nothing wakes anyone (agents/project.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen: Option<Frozen>,
-    /// Who leads this chat's swarm (`/Swarm @x`, agents/project.rs): a member id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Who led this chat's swarm when there was one (a member id): read into `leads` on load.
+    #[serde(default, skip_serializing)]
     pub swarm: Option<String>,
+    /// Who lead a swarm in this chat now (`/Swarm @x`, agents/project.rs), several at once: each
+    /// until the plans it laid out are over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leads: Vec<Lead>,
     pub members: Vec<Member>,
     pub messages: Vec<Message>,
     #[serde(default)]
@@ -1148,6 +1152,18 @@ pub struct Plan {
     /// A branch ended the run before its last step: done or failed, why, at which step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<Ended>,
+    /// A swarm's plan: the member who laid it out and leads it (only it changes it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
+}
+
+/// One swarm's leader: an agent of the chat the human cast `/Swarm` on, and the plans it laid out
+/// since. Once they are all over (and it is quiet), it leads no more.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Lead {
+    pub member: String,
+    #[serde(default)]
+    pub plans: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1684,6 +1700,19 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D:
 }
 
 impl Workspace {
+    /// One swarm leader for good, once: it leads the plans it laid out, until they are over.
+    pub fn old_swarm(&mut self) {
+        let Some(lead) = self.swarm.take() else { return };
+        let mut plans = vec![];
+        for l in self.todo_lists.iter_mut().filter(|l| l.from.is_none() && l.lead.is_none() && l.items.iter().any(|t| t.by == lead || t.ver > 0)) {
+            l.lead = Some(lead.clone());
+            plans.push(l.id.clone());
+        }
+        if self.leads.is_empty() && self.members.iter().any(|m| m.id == lead) {
+            self.leads.push(Lead { member: lead, plans });
+        }
+    }
+
     pub fn load(panel: &str) -> Self {
         let path = dir().join(format!("{panel}.json"));
         std::fs::read(&path)
@@ -1703,6 +1732,7 @@ impl Workspace {
                 crate::recaps::settle(panel, &mut w);
                 // Project mode froze a project's other chats; a swarm freezes nothing.
                 w.frozen = None;
+                w.old_swarm();
                 // Run lines kept the member they woke as `to` once: back where it belongs.
                 for m in w.messages.iter_mut() {
                     if let Body::Run { woke, .. } = &mut m.body {
@@ -1739,7 +1769,7 @@ impl Workspace {
                 if !w.todos.is_empty() && w.todo_lists.is_empty() {
                     let items = std::mem::take(&mut w.todos);
                     w.next_list = 1;
-                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms(), auto: None, from: None, vars: Default::default(), ended: None });
+                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms(), auto: None, from: None, vars: Default::default(), ended: None, lead: None });
                 }
                 for l in w.todo_lists.iter_mut() {
                     // A list from before plans is a todo list (what was put away was done, and shows so).

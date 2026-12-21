@@ -2865,6 +2865,7 @@
   "swarm.st.working": "進行中 · {m} 分",
   "swarm.more": "展開全文",
   "swarm.less": "收起",
+  "swarm.ended": "@{alias} 的 swarm 結束了，回到一般成員。",
   "swarm.lead": "@{alias} 帶頭這次 swarm：它在背景拆工作、派給 worker、驗收，過程在「素材 › 任務」，要你決定的事和做完的結果會回到聊天。",
   "swarm.err.leader": "Swarm 要點名這個聊天裡的一位 agent 帶頭。",
   "swarm.err.noKind": "Recursion 裡還沒有 {kind} 帳號：到「設定 › 帳號」加入，或改派給其他 worker",

@@ -256,7 +256,7 @@ export async function connect() {
           sysMemSubs.forEach((f) => f());
           break;
         case "ws_swarm":
-          wsUpdate(m.panel, (w) => ({ ...w, swarm: m.swarm }));
+          wsUpdate(m.panel, (w) => ({ ...w, leads: m.leads }));
           break;
         case "ws_artifact":
           wsUpdate(m.panel, (w) => {

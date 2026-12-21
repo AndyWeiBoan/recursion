@@ -2883,6 +2883,7 @@
   "swarm.st.working": "working · {m} min",
   "swarm.more": "Show all",
   "swarm.less": "Show less",
+  "swarm.ended": "@{alias}'s swarm is over: it is back to being a regular agent of the chat.",
   "swarm.lead": "@{alias} leads this swarm: it splits the work, hands it to workers and reviews it in the background, shown in Materials › Tasks; what needs your call and the result come back to the chat.",
   "swarm.err.leader": "A swarm needs one agent of this chat named to lead it.",
   "swarm.err.noKind": "Recursion has no {kind} account yet: add one under Settings › Accounts, or give it to another worker",

@@ -1,7 +1,8 @@
 //! Swarm: one agent of a chat leads a piece of work, workers of its own do it.
 //!
 //! The human casts `/Swarm` naming exactly one agent of the chat (`swarm_start`); from then on it
-//! leads that chat's swarm. It lays the work out as plans of the chat, a task card each; Recursion
+//! leads a swarm there, until the plans it lays out are over (`swarm_settle`). Several agents of a
+//! chat may lead at once, each its own plans (`Plan::lead`). It lays the work out as plans of the chat, a task card each; Recursion
 //! hands each task to a worker of its own, added for that one task with nothing of the chat
 //! (agents/auto.rs), and wakes it with the card. The worker asks on the task's channel
 //! (`channel_post`) and hands in what came of it (`task_done`): the task is then to be reviewed, not
@@ -39,7 +40,7 @@ pub enum Role {
 }
 
 /// What the swarm's leader is told, above its project's brief.
-pub const AGENT_GUIDE: &str = "[Recursion] You lead this chat's swarm (the human cast /Swarm naming you). You don't do the work yourself: turn what the human wants into a plan (task_add, named in a few plain words in the human's language, e.g. 研究類似專案的 UI, never an id) with a card per task (title, goal, accept, forbid, touches, how), small enough for one worker, and tasks that may run alongside in the same step. Recursion shows the plan to the human as one card in this chat that updates by itself, so don't paste the plan or progress tables into your replies. It hands each task to a fresh worker of its own (worker: claude/codex/<model>: pick per task, e.g. Codex to check Claude's work; or \"self\" for a small thing you do yourself; worker_start changes who). In a git repository each worker works in its own copy of the project on its own branch; what passes your review is merged into the plan's branch rq/goal-<plan id>, never into the human's branch by itself. Look at resources before laying out much at once. Workers ask you on the task's channel (you are woken): answer with channel_post, or change the card (task_write: a new version, the worker is told). The plan is a draft. After each hand-in, adjust it: add what it showed is missing (a follow-up, a check, a review by the other kind), change or drop tasks not started, or end early once the goal is met or the direction proves wrong — say why in a line; ask the human first if it changes what they asked for. Tools: task_add (steps at the end), task_write, task_remove, worker_stop. A worker hands in: review it in its copy yourself (open the files, run the test, open the page) and task_review pass or back with exactly what is missing. Decide what is yours without asking: which kind of worker when one can't start (Recursion says why: hand it to the other kind), trying again, splitting a task, a fresh worker of either kind for an independent review; say in a line what you decided. Anything only the human may decide goes to them with ask_human, choices they click on the plan's card: picking between directions, merging into their branch, pushing, a release, deleting, spending more. You cannot push, merge, tag or release yourself: once they chose the main option, run it with run_approved. Say in a few lines what you set going; at each milestone, a line or two on what passed and what you checked yourself; when it is done, what came of it.\n\n";
+pub const AGENT_GUIDE: &str = "[Recursion] You lead a swarm in this chat (the human cast /Swarm naming you) until the plans you lay out are over; then you are a regular agent again. Others may lead swarms of their own here: each changes only its own plans. You don't do the work yourself: turn what the human wants into a plan (task_add, named in a few plain words in the human's language, e.g. 研究類似專案的 UI, never an id) with a card per task (title, goal, accept, forbid, touches, how), small enough for one worker, and tasks that may run alongside in the same step. Recursion shows the plan to the human as one card in this chat that updates by itself, so don't paste the plan or progress tables into your replies. It hands each task to a fresh worker of its own (worker: claude/codex/<model>: pick per task, e.g. Codex to check Claude's work; or \"self\" for a small thing you do yourself; worker_start changes who). In a git repository each worker works in its own copy of the project on its own branch; what passes your review is merged into the plan's branch rq/goal-<plan id>, never into the human's branch by itself. Look at resources before laying out much at once. Workers ask you on the task's channel (you are woken): answer with channel_post, or change the card (task_write: a new version, the worker is told). The plan is a draft. After each hand-in, adjust it: add what it showed is missing (a follow-up, a check, a review by the other kind), change or drop tasks not started, or end early once the goal is met or the direction proves wrong — say why in a line; ask the human first if it changes what they asked for. Tools: task_add (steps at the end), task_write, task_remove, worker_stop. A worker hands in: review it in its copy yourself (open the files, run the test, open the page) and task_review pass or back with exactly what is missing. Decide what is yours without asking: which kind of worker when one can't start (Recursion says why: hand it to the other kind), trying again, splitting a task, a fresh worker of either kind for an independent review; say in a line what you decided. Anything only the human may decide goes to them with ask_human, choices they click on the plan's card: picking between directions, merging into their branch, pushing, a release, deleting, spending more. You cannot push, merge, tag or release yourself: once they chose the main option, run it with run_approved. Say in a few lines what you set going; at each milestone, a line or two on what passed and what you checked yourself; when it is done, what came of it.\n\n";
 
 /// What only a worker may use, besides reading, its channel and handing in.
 const WORKER_TOOLS: &[&str] = &[
@@ -174,9 +175,22 @@ pub fn touches_overlap(a: &[String], b: &[String]) -> bool {
 
 impl Hub {
 
-    /// Who leads this chat's swarm (its member id), while it is still a member.
-    pub(crate) fn project_agent_here(&self, panel: &str) -> Option<String> {
-        self.with_ws(panel, |ws| ws.swarm.clone().filter(|id| ws.members.iter().any(|m| &m.id == id)))
+    /// Who lead a swarm in this chat now (member ids), those still members.
+    pub(crate) fn leads_here(&self, panel: &str) -> Vec<String> {
+        self.with_ws(panel, |ws| ws.leads.iter().map(|l| l.member.clone()).filter(|id| ws.members.iter().any(|m| &m.id == id)).collect())
+    }
+
+    /// Whether this member leads a swarm here now.
+    pub(crate) fn is_lead(&self, panel: &str, member: &str) -> bool {
+        self.leads_here(panel).iter().any(|l| l == member)
+    }
+
+    /// Who leads this plan (found by id, #number or name): its leader, while still a member.
+    pub(crate) fn lead_of(&self, panel: &str, plan: &str) -> Option<String> {
+        self.with_ws(panel, |ws| {
+            let lead = find_list(&mut ws.todo_lists, plan)?.lead.clone()?;
+            ws.members.iter().any(|m| m.id == lead).then_some(lead)
+        })
     }
 
     /// What a member may do without asking.
@@ -184,53 +198,121 @@ impl Hub {
         self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.mode))
     }
 
-    /// Whether a plan of this chat (its name or #n) is the swarm's: laid out by its leader.
+    /// Whether a plan of this chat (its name or #n) is a swarm's: laid out by its leader.
     pub(crate) fn is_swarm_plan(&self, panel: &str, plan: &str) -> bool {
-        let Some(lead) = self.project_agent_here(panel) else { return false };
-        self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, plan).is_some_and(|l| l.from.is_none() && l.items.iter().any(|t| t.by == lead)))
+        self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, plan).is_some_and(|l| l.lead.is_some()))
     }
 
-    /// A project agent appointed before swarms: it leads its chat's swarm now (its plans carry on).
+    /// A leader laid out (or added to) a plan: it is that swarm's, and the leader leads till it is over.
+    pub(crate) fn swarm_claim(&self, panel: &str, plan: &str, member: &str) {
+        self.with_ws(panel, |ws| {
+            let Some(l) = find_list(&mut ws.todo_lists, plan) else { return };
+            if l.lead.as_deref().is_some_and(|x| x != member) {
+                return;
+            }
+            l.lead = Some(member.to_string());
+            let id = l.id.clone();
+            if let Some(ld) = ws.leads.iter_mut().find(|ld| ld.member == member) {
+                if !ld.plans.contains(&id) {
+                    ld.plans.push(id);
+                }
+            }
+        });
+    }
+
+    /// A project agent appointed before swarms: it leads a swarm here now (its plans carry on).
     pub fn swarm_adopt(&self, panel: &str, member: &str) {
         self.with_ws(panel, |ws| {
-            if ws.swarm.is_none() && ws.members.iter().any(|m| m.id == member) {
-                ws.swarm = Some(member.to_string());
+            if !ws.leads.iter().any(|l| l.member == member) && ws.members.iter().any(|m| m.id == member) {
+                let plans = ws.todo_lists.iter_mut().filter(|l| l.from.is_none() && l.items.iter().any(|t| t.by == member)).map(|l| {
+                    l.lead = Some(member.to_string());
+                    l.id.clone()
+                }).collect();
+                ws.leads.push(crate::workspace::Lead { member: member.to_string(), plans });
             }
         });
         self.save_now(panel);
     }
 
-    /// `/Swarm @x`: x leads this chat's swarm from now on (one leader: another before it leads no
-    /// more). Its process starts again to get a leader's tools; its conversation is kept.
+    /// `/Swarm @x`: x leads a swarm in this chat, until the plans it lays out are over. Several
+    /// agents may lead at once, each its own plans. Its process starts again to get a leader's
+    /// tools; its conversation is kept.
     pub async fn swarm_start(self: &Arc<Self>, panel: &str, leader: &str) -> Result<(), String> {
         let ok = self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == leader && m.temp_run.is_none() && m.temp_task.is_none()));
         if !ok {
             return Err(tr!("swarm.err.leader"));
         }
-        let was = self.with_ws(panel, |ws| ws.swarm.replace(leader.to_string()));
-        if was.as_deref() == Some(leader) {
+        let new = self.with_ws(panel, |ws| {
+            if ws.leads.iter().any(|l| l.member == leader) {
+                return false;
+            }
+            ws.leads.push(crate::workspace::Lead { member: leader.to_string(), plans: vec![] });
+            true
+        });
+        if !new {
             return Ok(());
-        }
-        if let Some(w) = was {
-            self.restart_member(panel, &w).await;
         }
         self.restart_member(panel, leader).await;
         let alias = self.alias_of(panel, leader).unwrap_or_default();
         self.system(panel, "system", tr!("swarm.lead", alias = alias), false);
-        self.rt(panel, |r| r.roster_version += 1);
-        self.emit(json!({ "t": "ws_swarm", "panel": panel, "swarm": leader }));
-        self.save_now(panel);
+        self.swarm_changed(panel);
         Ok(())
     }
 
+    fn swarm_changed(&self, panel: &str) {
+        let leads = self.with_ws(panel, |ws| ws.leads.clone());
+        self.rt(panel, |r| r.roster_version += 1);
+        self.emit(json!({ "t": "ws_swarm", "panel": panel, "leads": leads }));
+        self.save_now(panel);
+    }
+
+    /// Leaders whose plans are all over (done, ended, or taken away), when quiet: they lead no
+    /// more, and start again as the agents they were (no leader's guide, push and release theirs
+    /// again). A leader that left the chat is dropped.
+    pub(crate) fn swarm_settle(self: &Arc<Self>, panel: &str) {
+        let (gone, dropped) = self.with_ws(panel, |ws| {
+            let over = |id: &String| {
+                ws.todo_lists.iter().find(|l| &l.id == id).is_none_or(|l| l.ended.is_some() || (!l.items.is_empty() && l.items.iter().all(super::plans::through)))
+            };
+            let (mut gone, mut dropped) = (vec![], false);
+            let mut keep = vec![];
+            for ld in std::mem::take(&mut ws.leads) {
+                match ws.members.iter().find(|m| m.id == ld.member) {
+                    None => dropped = true,
+                    Some(m) if m.status == MemberStatus::Idle && !ld.plans.is_empty() && ld.plans.iter().all(over) => gone.push(ld.member),
+                    Some(_) => keep.push(ld),
+                }
+            }
+            ws.leads = keep;
+            (gone, dropped)
+        });
+        if gone.is_empty() && !dropped {
+            return;
+        }
+        for m in &gone {
+            let alias = self.alias_of(panel, m).unwrap_or_default();
+            self.system(panel, "system", tr!("swarm.ended", alias = alias), false);
+        }
+        self.swarm_changed(panel);
+        let hub = self.clone();
+        let panel = panel.to_string();
+        tokio::spawn(async move {
+            for m in gone {
+                hub.restart_member(&panel, &m).await;
+            }
+        });
+    }
+
     pub(crate) fn project_role(&self, panel: &str, member: &str) -> Role {
-        let Some(agent) = self.project_agent_here(panel) else { return Role::None };
-        if agent == member {
+        if self.is_lead(panel, member) {
             return Role::Agent;
         }
         self.with_ws(panel, |ws| {
             let m = ws.members.iter().find(|m| m.id == member)?;
-            Some(Role::Worker { plan: m.temp_run.clone()?, task: m.temp_task.clone()? })
+            let plan = m.temp_run.clone()?;
+            // A worker of a swarm's plan (not of a workflow's run).
+            ws.todo_lists.iter().find(|l| l.id == plan)?.lead.as_ref()?;
+            Some(Role::Worker { plan, task: m.temp_task.clone()? })
         })
         .unwrap_or(Role::None)
     }
@@ -307,6 +389,13 @@ impl Hub {
         }
         let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
         let (list, item) = (s("plan"), s("task"));
+        // Several leaders at once: each changes its own plans only.
+        if role == Role::Agent && !list.is_empty() {
+            if let Some(other) = self.lead_of(panel, &list).filter(|l| l != member) {
+                let alias = self.alias_of(panel, &other).unwrap_or_default();
+                return Some(Err(format!("That plan is @{alias}'s swarm's: only it changes it. Lay out your own plan under another name.")));
+            }
+        }
         match (&role, name) {
             (Role::Worker { .. }, "task_add" | "task_write" | "task_remove" | "task_claim" | "task_release" | "task_run" | "task_ignore") => {
                 Some(Err("Only the project agent changes the plan and its cards. Ask it on your task's channel (channel_post with question: true).".into()))
@@ -355,7 +444,7 @@ impl Hub {
             return Err("Say what came of it in `result`: what you made or found, where it is, and how you checked it.".into());
         }
         let files: Vec<String> = args["files"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect()).unwrap_or_default();
-        let agent = self.project_agent_here(panel).ok_or("No project agent.")?;
+        let agent = self.lead_of(panel, plan).ok_or("This plan's leader is gone: nobody reviews it now.")?;
         // Its own copy of the project: what it changed is committed on its branch for the review.
         let (wt, title) = self.with_ws(panel, |ws| ws.todo_lists.iter().flat_map(|l| &l.items).find(|t| t.id == task).map(|t| (t.worktree.clone(), t.text.clone()))).unwrap_or_default();
         let mut where_ = String::new();
@@ -407,7 +496,7 @@ impl Hub {
         if text.is_empty() {
             return Err("Say something in `text`.".into());
         }
-        let agent = self.project_agent_here(panel).ok_or("No project agent.")?;
+        let agent = self.lead_of(panel, list).ok_or("This plan's leader is gone.")?;
         let (plan, lb, title, worker, state) = self.with_list(panel, list, |l| {
             let i = find_task(l, item).ok_or("No such task.")?;
             let lb = labels(&l.items)[i].clone();
@@ -551,7 +640,7 @@ impl Hub {
 
     /// The human chose one of a question's choices (from the board, the Worker tab or the channel).
     pub fn task_answer(self: &Arc<Self>, panel: &str, list: &str, item: &str, choice: usize) -> Result<(), String> {
-        let agent = self.project_agent_here(panel);
+        let agent = self.lead_of(panel, list);
         let (plan, lb, title, ask, worker) = self.with_list(panel, list, |l| {
             let i = find_task(l, item).ok_or_else(|| tr!("err.noTask"))?;
             let lb = labels(&l.items)[i].clone();
@@ -716,6 +805,11 @@ impl Hub {
     }
 
     /// The project's workers in its agent chat now.
+    /// The plan a swarm's worker works on.
+    pub(crate) fn worker_plan(&self, panel: &str, member: &str) -> Option<String> {
+        self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member)?.temp_run.clone())
+    }
+
     pub(crate) fn temp_workers(&self, panel: &str) -> Vec<String> {
         self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.temp_task.is_some()).map(|m| m.id.clone()).collect())
     }
@@ -945,7 +1039,7 @@ mod tests {
         let panel = crate::model::new_id();
         hub.with_ws(&panel, |ws| {
             ws.members.push(member("lead"));
-            ws.swarm = Some("lead".into());
+            ws.leads.push(crate::workspace::Lead { member: "lead".into(), plans: vec![] });
         });
         let p = panel.clone();
         hub.set_project_lookup(move |x| {
@@ -969,21 +1063,63 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_one_named_leads_one_at_a_time_and_a_worker_never_does() {
+    async fn several_lead_at_once_each_its_own_plans_and_a_worker_never_does() {
         let (hub, p) = project();
         hub.with_ws(&p, |ws| ws.members.push(member("other")));
         assert_eq!(hub.project_role(&p, "lead"), Role::Agent);
         assert_eq!(hub.project_role(&p, "other"), Role::None, "the chat's other agents carry on as before");
         assert!(!hub.tool_allowed(&p, "other", "ask_human"));
         hub.todo_tool(&p, "lead", "task_add", &json!({ "plan": "goal", "kind": "workflow", "steps": [{ "title": "change" }] })).unwrap();
+        assert_eq!(hub.lead_of(&p, "goal").as_deref(), Some("lead"));
         worker_for(&hub, &p, 0);
+        assert_eq!(hub.project_role(&p, "w1"), Role::Worker { plan: hub.with_ws(&p, |ws| ws.todo_lists[0].id.clone()), task: hub.with_ws(&p, |ws| ws.todo_lists[0].items[0].id.clone()) });
         assert!(hub.swarm_start(&p, "w1").await.is_err(), "a worker can't lead");
         assert!(hub.swarm_start(&p, "nobody").await.is_err());
         let r = hub.todo_tool(&p, "other", "task_write", &json!({ "plan": "goal", "task": "1", "goal": "something else" }));
         assert!(r.is_err(), "another agent of the chat doesn't change the swarm's card: {r:?}");
         hub.swarm_start(&p, "other").await.unwrap();
         assert_eq!(hub.project_role(&p, "other"), Role::Agent);
-        assert_eq!(hub.project_role(&p, "lead"), Role::None, "one leader: the one before leads no more");
+        assert_eq!(hub.project_role(&p, "lead"), Role::Agent, "the one before leads on: several at once");
+        let r = hub.todo_tool(&p, "other", "task_write", &json!({ "plan": "goal", "task": "1", "goal": "something else" }));
+        assert!(r.is_err(), "a leader doesn't change another's plan: {r:?}");
+        hub.todo_tool(&p, "other", "task_add", &json!({ "plan": "mine", "kind": "workflow", "steps": [{ "title": "look" }] })).unwrap();
+        assert_eq!(hub.lead_of(&p, "mine").as_deref(), Some("other"));
+    }
+
+    #[tokio::test]
+    async fn a_leader_leads_no_more_once_its_plans_are_over() {
+        let (hub, p) = project();
+        hub.swarm_settle(&p);
+        assert!(hub.is_lead(&p, "lead"), "cast, nothing laid out yet: it still leads");
+        hub.todo_tool(&p, "lead", "task_add", &json!({ "plan": "goal", "kind": "workflow", "steps": [{ "title": "a" }, { "title": "b" }] })).unwrap();
+        hub.with_ws(&p, |ws| ws.todo_lists[0].items[0].state = TaskState::Done);
+        hub.swarm_settle(&p);
+        assert!(hub.is_lead(&p, "lead"), "a task still to do");
+        hub.with_ws(&p, |ws| {
+            ws.todo_lists[0].items[1].state = TaskState::Done;
+            ws.members[0].status = MemberStatus::Thinking;
+        });
+        hub.swarm_settle(&p);
+        assert!(hub.is_lead(&p, "lead"), "still answering: not cut off mid-turn");
+        hub.with_ws(&p, |ws| ws.members[0].status = MemberStatus::Idle);
+        hub.swarm_settle(&p);
+        assert!(!hub.is_lead(&p, "lead"));
+        assert_eq!(hub.project_role(&p, "lead"), Role::None, "push and release are its own again");
+        assert!(hub.is_swarm_plan(&p, "goal"), "its plan stays the swarm's card");
+        hub.swarm_start(&p, "lead").await.unwrap();
+        assert!(hub.is_lead(&p, "lead"), "cast again, it leads again");
+    }
+
+    #[test]
+    fn one_leader_of_old_leads_the_plans_it_laid_out() {
+        let ws = json!({ "swarm": "a", "members": [{ "id": "a", "kind": "claude", "alias": "a" }], "messages": [],
+            "todo_lists": [{ "id": "l1", "num": 1, "name": "g", "created": 0, "items": [{ "id": "t", "num": 1, "created": 0, "text": "x", "by": "a", "ver": 1 }] }, { "id": "l2", "num": 2, "name": "mine", "created": 0, "items": [{ "id": "u", "num": 1, "created": 0, "text": "y", "by": "you" }] }] });
+        let mut w: crate::workspace::Workspace = serde_json::from_value(ws).unwrap();
+        w.old_swarm();
+        assert_eq!(w.leads, vec![crate::workspace::Lead { member: "a".into(), plans: vec!["l1".into()] }]);
+        assert_eq!(w.todo_lists[0].lead.as_deref(), Some("a"));
+        assert_eq!(w.todo_lists[1].lead, None);
+        assert!(serde_json::to_value(&w).unwrap().get("swarm").is_none());
     }
 
     #[test]

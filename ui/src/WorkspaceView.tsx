@@ -445,7 +445,7 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
   // A swarm (`/Swarm @x`) works in the background: its workers' words, the engine's lines and what its
   // leader said on the turns the engine woke it for are in the plan's window, not in the chat. A plan
   // shows in the chat where it last moved only when it waits for the human or is done.
-  const swarms = useMemo(() => new Map(swarmPlans(ws).map((p) => [p.id, p])), [ws?.todo_lists, ws?.swarm]);
+  const swarms = useMemo(() => new Map(swarmPlans(ws).map((p) => [p.id, p])), [ws?.todo_lists, ws?.leads]);
   const agentChat = swarms.size > 0;
   // The swarm's workers, there now or gone: whoever was handed one of its tasks (the leader aside).
   const workerIds = useMemo(() => {
@@ -456,8 +456,8 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
     for (const m of ws?.members ?? []) if (m.temp_task) ids.add(m.id);
     for (const t of [...swarms.values()].flatMap((l) => l.items)) for (const e of t.log ?? []) if (e.what === "claim" && !own.has(e.by)) ids.add(e.by);
     return ids;
-  }, [agentChat, ws?.members, swarms, ws?.swarm]);
-  const turns = useMemo(() => swarmTurns(ws), [ws?.messages, ws?.todo_lists, ws?.swarm]);
+  }, [agentChat, ws?.members, swarms, ws?.leads]);
+  const turns = useMemo(() => swarmTurns(ws), [ws?.messages, ws?.todo_lists, ws?.leads]);
   const { chat, results, runLines } = useMemo(() => {
     const first = new Map<string, string>();
     const latest = new Map<string, string>();
@@ -2793,7 +2793,7 @@ function sameProps<P extends object>(a: P, b: P) {
 /** A ⚙ line of a plan: the swarm plan's note when it is one of the swarm's (the chat keeps only its latest), else the line. */
 function SwarmAt({ panel, plan, line }: { panel: string; plan: string; line: Msg & { kind: "run" } }) {
   const ws = useWorkspace(panel);
-  const p = useMemo(() => swarmPlans(ws).find((x) => x.id === plan), [ws?.todo_lists, ws?.swarm, plan]);
+  const p = useMemo(() => swarmPlans(ws).find((x) => x.id === plan), [ws?.todo_lists, ws?.leads, plan]);
   // Its first line in the chat is its card (progress, updated in place); its latest asks for the human when it must.
   // Its first and latest lines that are in the chat (one waiting for a busy worker isn't yet), as the chat keeps them.
   const queued = new Set((ws?.round?.waiting ?? []).flatMap((w) => w.msgs));

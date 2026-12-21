@@ -344,7 +344,8 @@ pub struct TaskPatch {
 impl Hub {
     pub(super) fn emit_todos(&self, panel: &str) {
         let lists = self.with_ws(panel, |ws| ws.todo_lists.clone());
-        let running = lists.iter().any(|l| l.auto.as_ref().is_some_and(|a| !a.paused));
+        // A swarm's leader may be through once its plans are (agents/project.rs, swarm_settle).
+        let running = lists.iter().any(|l| l.auto.as_ref().is_some_and(|a| !a.paused)) || self.with_ws(panel, |ws| !ws.leads.is_empty());
         self.emit(json!({ "t": "ws_todos", "panel": panel, "lists": lists }));
         self.mark_dirty(panel);
         if running {
@@ -377,7 +378,7 @@ impl Hub {
                 return Err(format!("There is already a plan named {name}."));
             }
             ws.next_list += 1;
-            let l = Plan { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms(), auto: None, from: None, vars: Default::default(), ended: None };
+            let l = Plan { id: crate::model::new_id(), num: ws.next_list, name, items: vec![], next_item: 0, kind, next_group: 0, v: 1, created: now_ms(), auto: None, from: None, vars: Default::default(), ended: None, lead: None };
             ws.todo_lists.push(l.clone());
             Ok(l)
         })?;
@@ -1045,6 +1046,9 @@ impl Hub {
                     self.todo_list_create(panel, &list, kind)?;
                 }
                 let added = self.todo_add(panel, &list, member, steps)?;
+                if proj {
+                    self.swarm_claim(panel, &list, member);
+                }
                 // Project mode: laid out is queued; Recursion hands it out (unless the human paused it).
                 if proj && args["run"].as_bool() != Some(false) {
                     let running = self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, &list).map(|l| l.auto.is_some()));
@@ -1523,7 +1527,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None, lead: None }));
         let order = || hub.with_ws(p, |ws| labels(&ws.todo_lists[0].items).iter().zip(&ws.todo_lists[0].items).map(|(l, t)| format!("{l}{}", t.id)).collect::<Vec<_>>().join(" "));
         hub.todo_place(p, "l", "d", 1, Some(1)).unwrap(); // into the group, between b and c
         assert_eq!(order(), "1a 2.1b 2.2d 2.3c");
@@ -1546,7 +1550,7 @@ mod tests {
         let mut r = task("r", 0, false, Doing);
         r.worker = Some("m".into());
         r.branches = vec![br(Cond::Outcome { name: "Duplicate".into() }, Goto::Done), br(Cond::Outcome { name: "Small".into() }, Goto::Step { n: 3 }), br(Cond::Failed, Goto::Step { n: 3 })];
-        let fresh = |r: Task| Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Done), r, task("c", 0, false, Todo), task("notify", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None };
+        let fresh = |r: Task| Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Done), r, task("c", 0, false, Todo), task("notify", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None, lead: None };
         let st = |hub: &Hub| hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| (t.state, !t.skipped.is_empty())).collect::<Vec<_>>());
         // Not one of its outcomes: said, nothing changes.
         hub.with_ws(p, |ws| ws.todo_lists.push(fresh(r.clone())));
@@ -1573,7 +1577,7 @@ mod tests {
         let p = "p";
         let mut r = task("r", 0, false, Doing);
         (r.worker, r.back_to, r.back_max) = (Some("m".into()), Some(0), Some(1));
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Done), r], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Done), r], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None, lead: None }));
         let done = |back: bool| hub.todo_tool(p, "m", "task_done", &json!({ "plan": "#1", "task": "3", "result": "7/10, the ending falls flat", "back": back }));
         assert!(done(true).unwrap().contains("back to step 1"));
         let st = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| (t.state, t.error.clone(), t.backs)).collect::<Vec<_>>());
@@ -1597,7 +1601,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None, lead: None }));
         let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.id.clone()).collect::<String>());
         hub.todo_move(p, "l", "d", 0).unwrap();
         assert_eq!(order(), "abdc");
@@ -1612,7 +1616,7 @@ mod tests {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p2";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None }));
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None, lead: None }));
         let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| format!("{}{}", t.id, if t.archived { "*" } else { "" })).collect::<String>());
         // One of them can't go (someone is on it): none goes.
         assert!(hub.todo_archive(p, "l", &["b".into(), "c".into()], true, None).is_err());

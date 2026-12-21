@@ -18,9 +18,7 @@ type Who = AgentKind | "script" | "agent" | "engine";
 
 /** The plans this chat's swarm leader laid out (a workflow run or a debate is not one). */
 export function swarmPlans(ws: Workspace | null | undefined): Plan[] {
-  const lead = ws?.swarm;
-  if (!lead) return [];
-  return (ws.todo_lists ?? []).filter((l) => !l.from && l.items.some((x) => x.by === lead || !!x.ver));
+  return (ws?.todo_lists ?? []).filter((l) => !l.from && !!l.lead);
 }
 
 // ── What a task is. ──
@@ -147,27 +145,27 @@ function taskMsgs(task: Task, ws: Workspace, lead?: string): Msg[] {
 export function swarmTurns(ws: Workspace | null | undefined): { lead: Map<string, string>; report: Set<string> } {
   const lead = new Map<string, string>();
   const report = new Set<string>();
-  const me = ws?.swarm;
-  if (!ws || !me) return { lead, report };
   const plans = new Map(swarmPlans(ws).map((p) => [p.id, p]));
-  let woke: string | null = null;
-  // The human spoke since the leader's last turn: that turn answers them too (a wake may come with it), so it is the chat's.
-  let heard = false;
-  let cur: string | null = null;
+  if (!ws || !plans.size) return { lead, report };
+  // Each leader on its own (several may lead at once): the plan its next turn was woken for, and the turn it is on.
+  // The human spoke since a leader's last turn: that turn answers them too (a wake may come with it), so it is the chat's.
+  const st = new Map<string, { woke: string | null; heard: boolean; cur: string | null }>();
+  for (const p of plans.values()) st.set(p.lead!, { woke: null, heard: false, cur: null });
   const lastTurn = new Map<string, string[]>();
   for (const m of ws.messages) {
-    if (m.kind === "run" && m.woke === me && plans.has(m.plan)) woke = m.plan;
-    else if (m.from === "you" && m.kind === "text") heard = true;
-    if (m.from !== me) continue;
+    if (m.kind === "run" && m.woke && plans.get(m.plan)?.lead === m.woke) st.get(m.woke)!.woke = m.plan;
+    else if (m.from === "you" && m.kind === "text") for (const s of st.values()) s.heard = true;
+    const s = st.get(m.from);
+    if (!s) continue;
     if (m.turn) {
-      cur = heard ? null : woke;
-      woke = null;
-      heard = false;
-      if (cur) lastTurn.set(cur, []);
+      s.cur = s.heard ? null : s.woke;
+      s.woke = null;
+      s.heard = false;
+      if (s.cur) lastTurn.set(s.cur, []);
     }
-    if (!cur || m.kind === "permission") continue;
-    lead.set(m.id, cur);
-    if (m.kind === "text") lastTurn.get(cur)!.push(m.id);
+    if (!s.cur || m.kind === "permission") continue;
+    lead.set(m.id, s.cur);
+    if (m.kind === "text") lastTurn.get(s.cur)!.push(m.id);
   }
   for (const [id, ids] of lastTurn) {
     const p = plans.get(id)!;
@@ -227,7 +225,7 @@ export function SwarmRow({ ws, plan, x }: { ws: Workspace; plan: Plan; x: Task }
 
 /** Above a swarm plan's tasks: its leader (a click opens what it said in the background), and why the plan is held. */
 export function SwarmLead({ panel, ws, plan }: { panel: string; ws: Workspace; plan: Plan }) {
-  const lead = ws.members.find((m) => m.id === ws.swarm);
+  const lead = ws.members.find((m) => m.id === plan.lead);
   const h = held(plan);
   if (!lead) return null;
   const busy = busyOf(ws, lead.id);
@@ -369,7 +367,7 @@ function SwarmWindow({ panel, chat, list }: { panel: string; chat: string; list:
     return () => void pickSubs.delete(f);
   }, [list]);
   const plan = ws?.todo_lists?.find((x) => x.id === list);
-  const turns = useMemo(() => swarmTurns(ws), [ws?.messages, ws?.todo_lists, ws?.swarm]);
+  const turns = useMemo(() => swarmTurns(ws), [ws?.messages, ws?.todo_lists, ws?.leads]);
   // The leader's words on the turns the engine woke it for, among the plan's ⚙ lines (as lines, not the plan's note).
   const leadMsgs = useMemo(
     () =>
@@ -387,7 +385,7 @@ function SwarmWindow({ panel, chat, list }: { panel: string; chat: string; list:
   useEffect(() => {
     if (x && x.id !== pick) setPick(x.id);
   }, [pick, x?.id]);
-  const msgs = useMemo(() => (ws && x ? taskMsgs(x, ws, ws.swarm ?? undefined) : []), [ws?.messages, x, ws?.swarm]);
+  const msgs = useMemo(() => (ws && x ? taskMsgs(x, ws, plan?.lead ?? undefined) : []), [ws?.messages, x, plan?.lead]);
   const channel = lead || !x ? leadMsgs : msgs;
   const changes = msgs.filter((m): m is Msg & { kind: "changes" } => m.kind === "changes" && !!m.changed.length);
   if (!ws || !plan) return <div className="ws"><div className="pmx-empty">{ws ? t("pm.noTask") : t("common.loading")}</div></div>;
@@ -423,8 +421,8 @@ function SwarmWindow({ panel, chat, list }: { panel: string; chat: string; list:
             {changes.length > 1 && changes.map((m) => <button key={m.id} onClick={() => openDiff(chat, m.changes)}><Icon name="compare" size={14} />{m.changed.map((f) => f.path).join(", ")}</button>)}
           </details>
         ) : null}
-        {channel.length ? <TaskTranscript panel={chat} ws={ws} messages={channel} /> : !busyOf(ws, showTask ? x.worker : ws.swarm) && <div className="pmx-empty">{showTask ? t("pm.notStarted") : t("swarm.leadQuiet")}</div>}
-        <Busy ws={ws} who={showTask ? x.worker : ws.swarm ?? undefined} />
+        {channel.length ? <TaskTranscript panel={chat} ws={ws} messages={channel} /> : !busyOf(ws, showTask ? x.worker : plan.lead ?? undefined) && <div className="pmx-empty">{showTask ? t("pm.notStarted") : t("swarm.leadQuiet")}</div>}
+        <Busy ws={ws} who={showTask ? x.worker : plan.lead ?? undefined} />
       </div>
     </div>
   );
@@ -446,7 +444,7 @@ function Busy({ ws, who }: { ws: Workspace; who?: string }) {
 /** What a task's workers made: the files it names and their pages (once a tab of Materials of its own). */
 function artifactsFor(ws: Workspace, x: Task) {
   const by = new Set([x.worker, x.done_by, ...(x.log ?? []).filter((e) => e.what === "claim").map((e) => e.by)].filter(Boolean));
-  return (ws.artifacts ?? []).filter((a) => !a.removed && by.has(a.by) && a.by !== ws.swarm);
+  return (ws.artifacts ?? []).filter((a) => !a.removed && by.has(a.by) && !(ws.todo_lists ?? []).some((l) => l.lead === a.by));
 }
 
 function Made({ mats, x }: { mats: ReturnType<typeof artifactsFor>; x: Task }) {

@@ -216,7 +216,7 @@ impl Hub {
             tokio::select! {
                 _ = self.kick_notify.notified() => {}
                 _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
-                    let running: Vec<String> = self.workspaces.lock().unwrap().iter().filter(|(_, ws)| ws.todo_lists.iter().any(|l| l.auto.as_ref().is_some_and(|a| !a.paused))).map(|(p, _)| p.clone()).collect();
+                    let running: Vec<String> = self.workspaces.lock().unwrap().iter().filter(|(_, ws)| !ws.leads.is_empty() || ws.todo_lists.iter().any(|l| l.auto.as_ref().is_some_and(|a| !a.paused))).map(|(p, _)| p.clone()).collect();
                     self.kicked.lock().unwrap().extend(running);
                 }
             }
@@ -276,7 +276,8 @@ impl Hub {
         if self.frozen(panel) {
             return;
         }
-        let proj = self.project_agent_here(panel).is_some();
+        self.swarm_settle(panel);
+        let proj = !self.leads_here(panel).is_empty();
         self.moderators_leave(panel, &cwd);
         let plans: Vec<String> = self.with_ws(panel, |ws| {
             let mut ls: Vec<&crate::workspace::Plan> = ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).collect();
@@ -366,8 +367,8 @@ impl Hub {
             }
             // Told only when something changed: telling triggers another look (`kick`).
             let Some((wakes, lines, scripts, changed, held, lead)) = self.with_ws(panel, |ws| {
-                let lead = ws.swarm.clone();
                 let l = ws.todo_lists.iter_mut().find(|l| l.id == plan)?;
+                let lead = l.lead.clone();
                 let before = serde_json::to_string(&l.auto).ok();
                 let (wakes, lines, scripts) = hand_out_to(l, &members, &roles, &mut busy, &health, Some(&mut pool));
                 let changed = !wakes.is_empty() || !scripts.is_empty() || serde_json::to_string(&l.auto).ok() != before;
@@ -1468,7 +1469,7 @@ impl Hub {
         }
         let modes: Vec<PermMode> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.temp_run.is_none() && m.kind != AgentKind::Acp).map(|m| m.mode).collect());
         // A swarm's worker: as its project's settings say, else as its leader may.
-        let leader = self.project_agent_here(panel);
+        let leader = self.lead_of(panel, plan);
         let leader_mode = leader.as_ref().and_then(|a| self.with_ws(panel, |ws| ws.members.iter().find(|m| &m.id == a).map(|m| m.mode)));
         let mode = match leader_mode {
             Some(lm) => self.project_lookup.get().and_then(|f| f(panel)).and_then(|p| p.limits.worker_mode).unwrap_or(lm),
@@ -2330,7 +2331,7 @@ mod tests {
         Task { id: id.into(), num: 0, text: id.into(), group, detach: false, goal: String::new(), note: String::new(), refs: String::new(), knowledge: vec![], outputs: vec![], files: vec![], spent: None, back_to: None, back_max: None, backs: 0, rounds: vec![], script: None, var: String::new(), file: String::new(), branches: vec![], hits: vec![], skipped: String::new(), queue: String::new(), result: String::new(), error: String::new(), ignored: None, log: vec![], state, worker: None, by: "you".into(), done_by: None, archived: false, created: 0, assign: Assign::Anyone, rel: Rel::Any, rel_to: None, attempts: 0, retries: None, wait: String::new(), checks: vec![], gate: false, timeout_m: None, ver: 0, result_ver: None, accept: String::new(), forbid: String::new(), touches: vec![], ask: None, channel: vec![], worktree: None }
     }
     fn plan(items: Vec<Task>) -> Plan {
-        Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None, vars: Default::default(), ended: None }
+        Plan { id: "p".into(), num: 1, name: "flow".into(), items, next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: Some(Auto::default()), from: None, vars: Default::default(), ended: None, lead: None }
     }
     fn healthy(_: &Member) -> (Option<String>, f64, f64) {
         (None, 0.1, 0.1)

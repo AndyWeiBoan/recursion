@@ -55,7 +55,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, Notify};
 
 /// Bump whenever the client↔daemon protocol changes; the app restarts an older daemon.
-pub const PROTOCOL: u32 = 30;
+pub const PROTOCOL: u32 = 31;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
@@ -2502,10 +2502,11 @@ impl App {
                     (st.chats_of(&session), mode)
                 };
                 // Every chat of the project with a swarm: its workers there now go by it too.
-                for c in chats.into_iter().filter(|c| self.hub.project_agent_here(c).is_some()) {
-                    // As set, or (back to "like its leader") as its leader may.
-                    if let Some(mode) = mode.or_else(|| self.hub.member_mode(&c, &self.hub.project_agent_here(&c).unwrap_or_default())) {
-                        for m in self.hub.temp_workers(&c) {
+                for c in chats.into_iter().filter(|c| !self.hub.leads_here(c).is_empty()) {
+                    // As set, or (back to "like its leader") as its plan's leader may.
+                    for m in self.hub.temp_workers(&c) {
+                        let lead = self.hub.worker_plan(&c, &m).and_then(|p| self.hub.lead_of(&c, &p)).unwrap_or_default();
+                        if let Some(mode) = mode.or_else(|| self.hub.member_mode(&c, &lead)) {
                             let _ = self.hub.set_mode(&c, &m, mode).await;
                         }
                     }

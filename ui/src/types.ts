@@ -677,6 +677,8 @@ export interface Plan {
   vars?: Record<string, string>;
   /** A branch ended the run before its last step: done or failed, why, at which step. */
   ended?: { ok: boolean; why: string; at_step: string; at: number };
+  /** A swarm's plan: the member who laid it out and leads it. */
+  lead?: string | null;
 }
 
 export interface Poll {
@@ -750,8 +752,8 @@ export interface Round {
 }
 
 export interface Workspace {
-  /** Who leads this chat's swarm (`/Swarm @x`): a member id. */
-  swarm?: string | null;
+  /** Who lead a swarm in this chat now (`/Swarm @x`), several at once: each until its plans are over. */
+  leads?: { member: string; plans: string[] }[];
   members: Member[];
   messages: Msg[];
   threads?: Thread[];
