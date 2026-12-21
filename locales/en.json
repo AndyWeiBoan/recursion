@@ -912,6 +912,7 @@
   "spell.swarmOne": "Swarm needs exactly one @agent to lead",
   "spell.group": "Spells",
   "spell.manage": "Manage spells…",
+  "table.writing": "Writing a table…",
   "spell.more": "More spells ({n})…",
   "spell.chip": "Spell: {name}",
   "spell.remove": "Remove spell {name}",

@@ -71,15 +71,18 @@ const TABLE_PARTS = new Set(["TABLE", "THEAD", "TBODY", "TFOOT", "TR", "COLGROUP
 const between = (n: Text) => TABLE_PARTS.has(n.parentElement?.nodeName ?? "") && !n.data.trim();
 
 /** The text nodes of `root` that are the message's words: in its markdown (or marked `data-fade`,
- *  the words being said in the chat box), not in a card drawn in it. */
+ *  the words being said in the chat box), not in a card drawn in it. Not a table's either (drawn
+ *  whole once written: WorkspaceView holds it till then), nor the line said in its place. */
 function words(root: HTMLElement): Text[] {
   const out: Text[] = [];
   // Each markdown block walked on its own (cards are never inside one): no ancestor looked up per
   // word, which on a long reply was most of the cost.
   for (const box of root.querySelectorAll<HTMLElement>(".md, [data-fade]")) {
     if (box.parentElement?.closest(".md, [data-fade]")) continue;
-    const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (!n.parentElement?.classList.contains("caret") && !between(n as Text)) out.push(n as Text);
+    const walk = document.createTreeWalker(box, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (n) =>
+      n.nodeName === "TABLE" || (n as Element).classList?.contains("md-held") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    );
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.nodeType === Node.TEXT_NODE && !n.parentElement?.classList.contains("caret") && !between(n as Text)) out.push(n as Text);
   }
   return out;
 }
