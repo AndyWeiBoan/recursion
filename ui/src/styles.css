@@ -420,6 +420,7 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .md td.short { white-space: nowrap; overflow-wrap: normal; }
 .md td.ident, .md td.ident code { overflow-wrap: normal; }
 .md td.long { min-width: 10em; }
+.md .md-held { color: var(--dim); font-style: italic; }
 .md a { color: var(--bl); }
 .md del, .md s { text-decoration: line-through; opacity: .75; }
 .md blockquote { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--line); color: var(--dim); }

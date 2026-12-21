@@ -896,6 +896,7 @@
   "spell.swarmOne": "Swarm 要剛好 @ 一位帶頭",
   "spell.group": "咒語",
   "spell.manage": "管理咒語…",
+  "table.writing": "表格產生中…",
   "spell.more": "更多咒語（{n}）…",
   "spell.chip": "咒語：{name}",
   "spell.remove": "移除咒語 {name}",

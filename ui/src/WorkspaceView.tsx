@@ -104,6 +104,27 @@ if (!w.__codeCopy) {
   });
 }
 
+/** A reply being written, with the table it ends in (still being written) held back: a line saying
+ *  so in its place (HELD), the table drawn whole once something follows it or the reply is done. Drawn
+ *  as it came, a table laid its columns out anew on every row: it jumped and shook. */
+function holdTable(text: string): string {
+  if (/\n[ \t]*\n\s*$/.test(text)) return text;
+  const lines = text.split("\n");
+  let end = lines.length - 1;
+  while (end >= 0 && !lines[end].trim()) end--;
+  if (end < 0 || !/^\s*\|/.test(lines[end])) return text;
+  let start = end;
+  while (start > 0 && /^\s*\|/.test(lines[start - 1])) start--;
+  const before = lines.slice(0, start);
+  // A `|` line in a code block isn't a table.
+  if (before.filter((l) => /^\s*(```|~~~)/.test(l)).length % 2) return text;
+  return before.join("\n") + "\n\n" + HELD;
+}
+/** Where a held table is: said after the rest, out of the words revealed (counted among them, the
+ *  table's first words took its place and showed before the rest of it). */
+const HELD = "\uE000held";
+const heldHtml = (html: string) => html.replace(/<p>\uE000held<\/p>/, () => `<p class="md-held">${tr("table.writing")}</p>`);
+
 /** HTML that grows as an agent writes it: each new version changes only the nodes that differ,
  *  so what was already drawn stays the same elements. Set whole (innerHTML), every code block was
  *  a new scroll box on every few words, and the WebView flashed it. */
@@ -3171,7 +3192,7 @@ function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel
           ),
         )
       ) : (
-        <LiveHtml className="md" html={renderMarkdown(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text, aliases, false, true) + (m.streaming ? '<span class="caret"></span>' : "")} />
+        <LiveHtml className="md" html={(m.streaming ? heldHtml(renderMarkdown(holdTable(m.text.replace(/^\s*↩\s*#\d+\s*/, "")), aliases, false, true)) : renderMarkdown(m.text, aliases, false, true)) + (m.streaming ? '<span class="caret"></span>' : "")} />
       )}
       {!m.streaming && who && threads > 0 && (
         <button
