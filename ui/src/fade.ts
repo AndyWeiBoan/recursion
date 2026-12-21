@@ -114,6 +114,51 @@ function wrap(nodes: Text[], ranges: { from: number; to: number; cls: string; de
   }
 }
 
+/** Where each table row's words are, `[from, to)`: a row shows whole. Revealed a character at a
+ *  time, the table worked out its columns anew every frame and shook (with lists, the worst). */
+function rows(nodes: Text[]): [number, number][] {
+  const out: [number, number][] = [];
+  let at = 0, row: Element | null = null;
+  for (const n of nodes) {
+    const tr = n.parentElement?.closest("tr") ?? null;
+    if (tr && tr === row) out[out.length - 1][1] = at + n.data.length;
+    else if (tr) out.push([at, at + n.data.length]);
+    row = tr;
+    at += n.data.length;
+  }
+  return out;
+}
+
+/** `pieces` with those in a table row made one, from where it is still unseen to the row's end. */
+export function byRow(pieces: [number, number][], rows: [number, number][]): [number, number][] {
+  const out: [number, number][] = [];
+  for (const [f, t] of pieces) {
+    const r = rows.find(([a, b]) => f >= a && f < b);
+    if (!r) out.push([f, t]);
+    else if (!out.length || out[out.length - 1][1] <= f) out.push([f, r[1]]);
+  }
+  return out;
+}
+
+/** A block whose words are all still unseen (a list item, a paragraph, a table row) isn't laid out
+ *  either: its bullet or its empty row stood there before its words. Shown as its first word is. */
+const BLOCKS = "li, p, tr, table, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, pre";
+function hideEmpty(root: HTMLElement) {
+  for (const b of root.querySelectorAll(BLOCKS)) {
+    const walk = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+    let any = false, shown = false;
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (!(n as Text).data.trim()) continue;
+      any = true;
+      if (!n.parentElement?.closest(".fade-held")) {
+        shown = true;
+        break;
+      }
+    }
+    if (any && !shown) b.classList.add("fade-block");
+  }
+}
+
 /** One frame of the reveal: on past what came since, the spans it passed start fading. */
 function tick(id: string) {
   const st = states.get(id);
@@ -129,6 +174,7 @@ function tick(id: string) {
     for (const s of st.root.querySelectorAll<HTMLElement>(".fade-held")) {
       if (Number(s.dataset.at) >= b) break;
       s.className = "fade-in";
+      for (let e = s.closest(".fade-block"); e; e = e.parentElement?.closest(".fade-block") ?? null) e.classList.remove("fade-block");
     }
   }
   st.runs = st.runs.filter((r) => now - r.at < FADE_MS);
@@ -176,8 +222,9 @@ export function fadeIn(root: HTMLElement | null, id: string, live: boolean) {
     }
     wrap(nodes, [
       ...st.runs.map((r) => ({ from: r.from, to: r.to, cls: "fade-in", delay: now - r.at })),
-      ...chunks(text, from).map(([f, t]) => ({ from: f, to: t, cls: "fade-held", delay: 0 })),
+      ...byRow(chunks(text, from), rows(nodes)).map(([f, t]) => ({ from: f, to: t, cls: "fade-held", delay: 0 })),
     ]);
+    hideEmpty(root);
   }
   if (st.shown < len && !st.raf) {
     st.last = now;

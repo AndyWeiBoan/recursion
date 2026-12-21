@@ -32,3 +32,8 @@ test("an emoji isn't cut between its halves", () => {
   assert.deepEqual(chunks("a😀b"), [[0, 1], [1, 3], [3, 4]]);
   assert.deepEqual(chunks("好😀"), [[0, 1], [1, 3]]);
 });
+
+test("a table row shows whole, from where it is still unseen", async () => {
+  const { byRow } = await import("../ui/src/fade.ts");
+  assert.deepEqual(byRow([[0, 1], [1, 2], [5, 6], [6, 7], [9, 10]], [[4, 8]]), [[0, 1], [1, 2], [5, 8], [9, 10]]);
+});

@@ -441,6 +441,36 @@ fn msg(from: &str, body: Body, streaming: bool) -> Message {
 /// At most this many lessons are in an agent's brief (the most like its chat).
 const LESSONS_SHOWN: usize = 30;
 
+/// A picture, video or sound, by its name.
+fn is_media(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    crate::files::is_image(path) || ["mp4", "webm", "mov", "m4v", "mp3", "m4a", "wav", "ogg", "oga", "opus", "flac", "aac"].contains(&ext.as_str())
+}
+
+/// Who made the pictures, videos and sounds a message quotes: a shared file's agent, or the agent
+/// whose message carried the file.
+fn media_owners(ws: &Workspace, files: &[String], refs: &[crate::workspace::OutputRef]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |id: &str| {
+        if !id.is_empty() && id != "you" && !out.iter().any(|x| x == id) {
+            out.push(id.to_string());
+        }
+    };
+    for r in refs {
+        if let Some(a) = ws.artifacts.iter().find(|a| a.id == r.id && matches!(r.kind, crate::workspace::RefKind::File) && is_media(&a.target)) {
+            add(&a.by);
+        }
+    }
+    for f in files.iter().filter(|f| is_media(f)) {
+        if let Some(a) = ws.artifacts.iter().find(|a| &a.target == f) {
+            add(&a.by);
+        } else if let Some(m) = ws.messages.iter().rev().find(|m| m.from != "you" && m.files.iter().any(|x| x == f)) {
+            add(&m.from);
+        }
+    }
+    out
+}
+
 /// A command's output that says it ended with a nonzero exit code (when the tool itself didn't
 /// call it an error, as with `cmd; echo exit=$?`).
 fn failed_exit(out: &str) -> bool {
@@ -1886,9 +1916,11 @@ impl Hub {
         // Named with @ (outside the quotes), or else whoever wrote what it quotes, or else everyone.
         let mut targeted = mentions(&crate::workspace::without_quotes(&text), &members, None);
         if targeted.is_empty() {
-            for r in &replies {
-                if members.iter().any(|x| x.id == r.from) && !targeted.contains(&r.from) {
-                    targeted.push(r.from.clone());
+            // And whoever made a picture, video or sound it quotes (its owner, not everyone).
+            let owners = self.with_ws(panel, |ws| media_owners(ws, &files, &refs));
+            for from in replies.iter().map(|r| &r.from).chain(owners.iter()) {
+                if members.iter().any(|x| &x.id == from) && !targeted.contains(from) {
+                    targeted.push(from.clone());
                 }
             }
         }
@@ -4252,5 +4284,22 @@ mod slip_tests {
         assert!(super::failed_exit("Error: Exit code 1\n..."));
         assert!(!super::failed_exit("check passed\nexit=0"));
         assert!(!super::failed_exit("all fine"));
+    }
+}
+
+#[cfg(test)]
+mod media_owner_tests {
+    use crate::workspace::{Artifact, ArtifactKind, OutputRef, RefKind, Workspace};
+
+    #[test]
+    fn a_quoted_picture_goes_to_whoever_made_it() {
+        let mut ws: Workspace = serde_json::from_value(serde_json::json!({})).unwrap_or_default();
+        ws.artifacts.push(Artifact { id: "a1".into(), kind: ArtifactKind::File, target: "/p/x.png".into(), title: "x".into(), by: "m1".into(), created: 0, updated: 0, removed: false });
+        ws.artifacts.push(Artifact { id: "a2".into(), kind: ArtifactKind::File, target: "/p/notes.csv".into(), title: "n".into(), by: "m2".into(), created: 0, updated: 0, removed: false });
+        let r = |id: &str| serde_json::from_value::<OutputRef>(serde_json::json!({ "kind": "file", "id": id, "title": "" })).unwrap();
+        assert_eq!(super::media_owners(&ws, &[], &[r("a1")]), vec!["m1".to_string()]);
+        assert!(super::media_owners(&ws, &[], &[r("a2")]).is_empty(), "a CSV isn't media");
+        assert_eq!(super::media_owners(&ws, &["/p/x.png".into()], &[]), vec!["m1".to_string()]);
+        let _ = RefKind::File;
     }
 }

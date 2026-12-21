@@ -1254,8 +1254,10 @@ button.welcome-to { color: inherit; font: inherit; }
 /* Come but not shown yet: not laid out either, so the reply grows as it is revealed (with its room
    kept, a second of words ahead stood as blank lines under it). */
 .fade-held { display: none; }
+/* A list item, paragraph or table row with none of its words shown yet (fade.ts). */
+.fade-block { display: none !important; }
 @keyframes word-in { from { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .fade-in { animation: none; } .fade-held { display: inline; } }
+@media (prefers-reduced-motion: reduce) { .fade-in { animation: none; } .fade-held { display: inline; } .fade-block { display: revert !important; } }
 
 /* The words being said, over the chat box laid out as it is (the box's own text hidden meanwhile). */
 .cmp-mirror { position: absolute; z-index: 1; overflow: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; color: var(--fg); border-style: solid; border-color: transparent; }

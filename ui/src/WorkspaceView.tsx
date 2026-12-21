@@ -1499,6 +1499,8 @@ function quoteBlock(m: Msg, quote: string, byId: Map<string, Member>): string {
   const words = clip(quote.trim(), QUOTE_MAX);
   return [head, ...(words ? words.split("\n") : [])].map((l) => (l.trim() ? `> ${l}` : ">")).join("\n");
 }
+/** A picture, video or sound, by its name. */
+const isMediaPath = (p: string) => /\.(png|jpe?g|gif|webp|svg|avif|bmp|heic|mp4|webm|mov|m4v|mp3|m4a|wav|ogg|oga|opus|flac|aac)$/i.test(p);
 /** A draft without its quoted lines: an @name in a quote is not the human calling them. */
 const withoutQuotes = (text: string) => outsideCode(text, (t) => t.split("\n").filter((l) => !/^\s*>/.test(l)).join("\n"));
 const clip = (t: string, n: number) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
@@ -1967,6 +1969,11 @@ const Transcript = memo(function Transcript({
   // moment after; a big step (opening, a long block) still goes at once.
   const glide = useRef(0);
   const glideUntil = useRef(0);
+  // Where the glide last put the view. A redraw of the reply being written pulls the view back a
+  // line in WebKit for a moment, inside the render (measured: a line, on every delta, with no
+  // code setting it); following the end at once hid that, gliding showed it: the reply trembled.
+  // Following, the view is put back there at once.
+  const placed = useRef<number | null>(null);
   const glideTo = (el: HTMLElement) => {
     glideUntil.current = performance.now() + 300;
     if (glide.current) return;
@@ -1975,6 +1982,7 @@ const Transcript = memo(function Transcript({
       if (!follow.stick || follow.jumping || (left < 1 && performance.now() > glideUntil.current && !revealing())) return void (glide.current = 0);
       // A share of the way left each frame: a line in ~150ms, slowing as it gets there.
       if (left >= 1) scrollTo(el, el.scrollTop + Math.max(1, Math.ceil(left * GLIDE)));
+      placed.current = el.scrollTop;
       glide.current = requestAnimationFrame(step);
     };
     glide.current = requestAnimationFrame(step);
@@ -1983,6 +1991,9 @@ const Transcript = memo(function Transcript({
   const followBottom = () => {
     const el = box.current;
     if (!el) return;
+    const back = placed.current;
+    if (!follow.stick || follow.jumping) placed.current = null;
+    else if (back !== null && el.scrollTop < back - 0.5 && back <= el.scrollHeight - el.clientHeight + 0.5) scrollTo(el, back);
     const to = follow.layout(el);
     if (to?.smooth) el.scrollTo({ top: to.top, behavior: "smooth" });
     else if (to && (to.top < el.scrollTop || to.top - el.scrollTop > el.clientHeight / 2 || still())) el.scrollTop = to.top;
@@ -4040,7 +4051,13 @@ function Composer({
   const accounts = useAccounts();
   const named = [...withoutQuotes(text).replace(/```[\s\S]*?```|`[^`]*`/g, "").matchAll(/(?:^|[^\p{L}\p{N}])@([\p{L}\p{N}_.-]+)/gu)].map((x) => x[1].replace(/\.+$/, "").toLowerCase());
   // With no @, a draft that quotes goes to whoever wrote what it quotes (as the daemon decides).
-  const quotedAuthors = named.length ? [] : [...new Set(quotedSeqs(text).map((n) => messages.find((x) => x.seq === n)?.from))].filter((id): id is string => !!id && members.some((x) => x.id === id));
+  // And whoever made a picture, video or sound it quotes (as the daemon decides, media_owners).
+  const arts = getWorkspace(panel)?.artifacts ?? [];
+  const owners = [
+    ...refs.filter((r) => r.kind === "file").map((r) => arts.find((a) => a.id === r.id && isMediaPath(a.target))?.by),
+    ...files.filter(isMediaPath).map((f) => arts.find((a) => a.target === f)?.by ?? [...messages].reverse().find((x) => x.from !== "you" && (x as { files?: string[] }).files?.includes(f))?.from),
+  ];
+  const quotedAuthors = named.length ? [] : [...new Set([...quotedSeqs(text).map((n) => messages.find((x) => x.seq === n)?.from), ...owners])].filter((id): id is string => !!id && members.some((x) => x.id === id));
   const everyone = !quotedAuthors.length && (!named.length || named.some((n) => n === "all" || n === "全部" || n === "所有人"));
   const to = members.filter((m) => everyone || named.includes(m.alias.toLowerCase()) || quotedAuthors.includes(m.id));
   const skipped = to.filter((m) => expiredAccount(m, accounts));
