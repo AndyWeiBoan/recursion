@@ -13,7 +13,7 @@ import { AgentMenuItems, AgentsPop, agentState, FloatMenu } from "./SessionTree"
 import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
 import { audiosOf, picturesOf, videosOf } from "./pictures";
-import { fadeIn, forget } from "./fade";
+import { fadeIn, forget, revealing, still } from "./fade";
 import { useDragWidth } from "./Layout";
 import { useTheme } from "./theme";
 import { openAgentSettings } from "./AgentSettings";
@@ -54,6 +54,10 @@ const OpenUIBlock = lazy(() => import("./OpenUI"));
 const ImageWall = lazy(() => import("./ImageWall"));
 const Videos = lazy(() => import("./VideoCard"));
 const Audios = lazy(() => import("./AudioCard"));
+
+/** Following the end, the share of the way left gone each frame (see `glideTo`). */
+const GLIDE = 0.2;
+
 
 /** What of a message changes what is drawn as it comes in (the chat sent again whole comes as new
  *  objects with the same words: not a change). */
@@ -1956,13 +1960,33 @@ const Transcript = memo(function Transcript({
     el.scrollTop = top;
     follow.mark(el.scrollTop);
   };
+  // Following the end as a reply grows: a line or a few at a time, put there at once, the whole
+  // view jumped up a line several times a second, and with two agents writing at once, twice as
+  // often (measured: 25–60px a step, 5 a second): it hurt to watch. Now the view glides after the
+  // end each frame while words are being revealed (fade.ts grows a reply between renders) and a
+  // moment after; a big step (opening, a long block) still goes at once.
+  const glide = useRef(0);
+  const glideUntil = useRef(0);
+  const glideTo = (el: HTMLElement) => {
+    glideUntil.current = performance.now() + 300;
+    if (glide.current) return;
+    const step = () => {
+      const left = el.scrollHeight - el.clientHeight - el.scrollTop;
+      if (!follow.stick || follow.jumping || (left < 1 && performance.now() > glideUntil.current && !revealing())) return void (glide.current = 0);
+      // A share of the way left each frame: a line in ~150ms, slowing as it gets there.
+      if (left >= 1) scrollTo(el, el.scrollTop + Math.max(1, Math.ceil(left * GLIDE)));
+      glide.current = requestAnimationFrame(step);
+    };
+    glide.current = requestAnimationFrame(step);
+  };
+  useEffect(() => () => cancelAnimationFrame(glide.current), []);
   const followBottom = () => {
     const el = box.current;
-    const to = el && follow.layout(el);
-    if (el && to) {
-      if (to.smooth) el.scrollTo({ top: to.top, behavior: "smooth" });
-      else el.scrollTop = to.top;
-    }
+    if (!el) return;
+    const to = follow.layout(el);
+    if (to?.smooth) el.scrollTo({ top: to.top, behavior: "smooth" });
+    else if (to && (to.top < el.scrollTop || to.top - el.scrollTop > el.clientHeight / 2 || still())) el.scrollTop = to.top;
+    else if (follow.stick && !follow.jumping && !still()) glideTo(el);
   };
   // Scrolled up, what the human reads stays where it is on screen while things above it change
   // size: a message growing or shrinking, a card folding, an image loading. Browsers' own scroll

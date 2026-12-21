@@ -1249,12 +1249,13 @@ button.welcome-to { color: inherit; font: inherit; }
 .iw-prompt { max-height: 4.5em; overflow: auto; padding: 8px 16px 14px; font: 12.5px/1.5 var(--sans); opacity: 0.7; text-align: center; }
 @media (prefers-reduced-motion: reduce) { .iw-tile.loading, .iw-wait { animation: none; } }
 
-/* An agent's new words, a piece at a time, unseen to full (fade.ts). */
-.fade-in { animation: word-in 320ms cubic-bezier(.2, .6, .3, 1) both; }
-/* Come but not shown yet: its room kept, so nothing moves when it fades in. */
-.fade-held { opacity: 0; }
+/* An agent's new words, revealed at an even pace, each unseen to full (fade.ts, FADE_MS). */
+.fade-in { animation: word-in 360ms ease-out both; }
+/* Come but not shown yet: not laid out either, so the reply grows as it is revealed (with its room
+   kept, a second of words ahead stood as blank lines under it). */
+.fade-held { display: none; }
 @keyframes word-in { from { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .fade-in { animation: none; } .fade-held { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .fade-in { animation: none; } .fade-held { display: inline; } }
 
 /* The words being said, over the chat box laid out as it is (the box's own text hidden meanwhile). */
 .cmp-mirror { position: absolute; z-index: 1; overflow: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; color: var(--fg); border-style: solid; border-color: transparent; }
