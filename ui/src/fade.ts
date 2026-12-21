@@ -65,6 +65,11 @@ export const revealing = () => [...states.values()].some((s) => s.raf !== 0);
 /** Whether this computer wants things to move. */
 export const still = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** The line breaks between a table's rows and cells: no words. Wrapped in a span, one stood in a row
+ *  as a cell of its own, and the row's cells moved over by one. */
+const TABLE_PARTS = new Set(["TABLE", "THEAD", "TBODY", "TFOOT", "TR", "COLGROUP"]);
+const between = (n: Text) => TABLE_PARTS.has(n.parentElement?.nodeName ?? "") && !n.data.trim();
+
 /** The text nodes of `root` that are the message's words: in its markdown (or marked `data-fade`,
  *  the words being said in the chat box), not in a card drawn in it. */
 function words(root: HTMLElement): Text[] {
@@ -74,7 +79,7 @@ function words(root: HTMLElement): Text[] {
   for (const box of root.querySelectorAll<HTMLElement>(".md, [data-fade]")) {
     if (box.parentElement?.closest(".md, [data-fade]")) continue;
     const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (!n.parentElement?.classList.contains("caret")) out.push(n as Text);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (!n.parentElement?.classList.contains("caret") && !between(n as Text)) out.push(n as Text);
   }
   return out;
 }

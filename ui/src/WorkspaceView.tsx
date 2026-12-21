@@ -1988,7 +1988,9 @@ const Transcript = memo(function Transcript({
     glide.current = requestAnimationFrame(step);
   };
   useEffect(() => () => cancelAnimationFrame(glide.current), []);
-  const followBottom = () => {
+  // `resized`: the view itself changed height (the composer growing a line as the human types): its
+  // end is put back at once. Gliding there, the log fell a line behind and slid after it on every line.
+  const followBottom = (resized = false) => {
     const el = box.current;
     if (!el) return;
     const back = placed.current;
@@ -1996,7 +1998,7 @@ const Transcript = memo(function Transcript({
     else if (back !== null && el.scrollTop < back - 0.5 && back <= el.scrollHeight - el.clientHeight + 0.5) scrollTo(el, back);
     const to = follow.layout(el);
     if (to?.smooth) el.scrollTo({ top: to.top, behavior: "smooth" });
-    else if (to && (to.top < el.scrollTop || to.top - el.scrollTop > el.clientHeight / 2 || still())) el.scrollTop = to.top;
+    else if (to && (resized || to.top < el.scrollTop || to.top - el.scrollTop > el.clientHeight / 2 || still())) el.scrollTop = to.top;
     else if (follow.stick && !follow.jumping && !still()) glideTo(el);
   };
   // Scrolled up, what the human reads stays where it is on screen while things above it change
@@ -2079,7 +2081,7 @@ const Transcript = memo(function Transcript({
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const observer = new ResizeObserver(followBottom);
+    const observer = new ResizeObserver(() => followBottom(true));
     observer.observe(el);
     const loaded = () => requestAnimationFrame(() => (keepPin(), followBottom(), takePin()));
     el.addEventListener("load", loaded, true);
@@ -3119,6 +3121,21 @@ function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel
   const part = useRef<HTMLDivElement>(null);
   // Its new words fade in as they come; after every render, as the HTML is drawn anew.
   useLayoutEffect(() => fadeIn(part.current, m.id, m.streaming));
+  // While it is being written it never gets shorter: a table laying its columns out again as words
+  // come made it a line shorter, then taller, and the log following its end shook with it. Let go
+  // when the reply is done.
+  // Held by a ResizeObserver: the HTML is patched in place as words come, between renders.
+  useLayoutEffect(() => {
+    const el = part.current;
+    if (!el || !m.streaming) return;
+    let tallest = el.offsetHeight;
+    el.style.minHeight = `${tallest}px`;
+    const ro = new ResizeObserver(() => {
+      if (el.offsetHeight > tallest) el.style.minHeight = `${(tallest = el.offsetHeight)}px`;
+    });
+    ro.observe(el);
+    return () => (ro.disconnect(), void (el.style.minHeight = ""));
+  }, [m.streaming]);
   // Gone from the view (the chat left mid-reply): its fade let go. A moment later, and only if it
   // is still this drawing's: drawn again elsewhere (a remount) it goes on, nothing played twice.
   useEffect(() => {
@@ -3915,6 +3932,10 @@ function Composer({
     // Quoting several messages wants room: up to half the window then. ⤢ makes it that tall.
     const most = quotedSeqs(text).length ? Math.max(AUTO, window.innerHeight * 0.5) : AUTO;
     let h = big ? Math.round(window.innerHeight * 0.55) : tall.width;
+    // The chat's log above, at its end: kept there here, before the frame is drawn. Left to its
+    // ResizeObserver, WebKit drew the log a line short first and then slid it down: it shook on every line.
+    const log = el.closest(".ws")?.querySelector<HTMLElement>(".ws-log");
+    const atEnd = !!log && log.scrollHeight - log.clientHeight - log.scrollTop < 2;
     if (!big && !fixed) {
       // Keep the chat viewport from growing temporarily while measuring the textarea.
       const row = el.parentElement!;
@@ -3925,6 +3946,7 @@ function Composer({
     }
     el.style.height = h + "px";
     el.style.overflowY = el.scrollHeight > h ? "auto" : "hidden";
+    if (log && atEnd) log.scrollTop = log.scrollHeight;
   }, [shown, tall.width, fixed, big]);
   const mirror = useRef<HTMLDivElement>(null);
   // After the box took its height (just above).
