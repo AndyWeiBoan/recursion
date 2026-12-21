@@ -26,6 +26,8 @@ use std::sync::Arc;
 pub fn stall_min() -> u32 {
     std::env::var("RECURSION_stall_min()").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(5)
 }
+/// Seconds a command the human let run may take (a release waits on its build).
+const RUN_APPROVED_MAX_S: u64 = 60 * 60;
 /// Times the agent may send a task back before the human decides.
 pub const REVIEW_BACKS: u32 = 3;
 
@@ -419,7 +421,7 @@ impl Hub {
             (Role::Agent, "resources") => Some(Ok(self.resources_text(panel))),
             (Role::Agent, "worker_stop") => Some(self.worker_stop(panel, &list, &item, &s("reason"))),
             (Role::Agent, "worker_start") => Some(self.worker_start(panel, member, &list, &item, &s("worker"), &s("reason"))),
-            (Role::Agent, "run_approved") => Some(self.run_approved(panel, &list, &item, &s("command"))),
+            (Role::Agent, "run_approved") => Some(self.run_approved(panel, member, &list, &item, &s("command"))),
             (Role::Agent, "task_write") => Some(self.card_write(panel, member, &list, &item, args)),
             _ => None,
         }
@@ -877,7 +879,10 @@ impl Hub {
         Ok(format!("It goes to {worker} now: Recursion hands it out as soon as it may start."))
     }
 
-    fn run_approved(&self, panel: &str, list: &str, item: &str, command: &str) -> Result<String, String> {
+    /// Runs what the human let run, in the background: a release waits on its build for many
+    /// minutes, and the leader's turn (and the chat with it) must not hang on it. The leader is
+    /// woken with what came of it.
+    fn run_approved(self: &Arc<Self>, panel: &str, member: &str, list: &str, item: &str, command: &str) -> Result<String, String> {
         let command = command.trim();
         if !super::worktree::guarded(command) {
             return Err("That command needs nobody's choice: run it yourself. run_approved is for what only the human may let run (push, merge, tag, release, publish).".into());
@@ -898,17 +903,41 @@ impl Hub {
             return Err("Already run once for that answer: ask again for another time.".into());
         }
         let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).ok_or("No project.")?;
-        let out = std::process::Command::new("sh").arg("-c").arg(command).current_dir(&cwd).env("GIT_TERMINAL_PROMPT", "0").output().map_err(|e| e.to_string())?;
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let text: String = text.chars().rev().take(3000).collect::<Vec<_>>().into_iter().rev().collect();
-        let status = if out.status.success() { "ok" } else { "failed" };
-        let _ = self.with_list(panel, list, |l| {
-            let i = find_task(l, item).ok_or("")?;
-            l.items[i].say("auto", "ran", format!("`{command}` — {status}"));
-            Ok(())
-        });
+        let (plan, task_id, task) = self.with_list(panel, list, |l| {
+            let i = find_task(l, item).ok_or("No such task.")?;
+            let lb = labels(&l.items)[i].clone();
+            let t = &mut l.items[i];
+            // Once per answer: taken now, not when it ends.
+            t.say("auto", "ran", format!("`{command}` — …"));
+            Ok((l.id.clone(), t.id.clone(), format!("{lb}「{}」", t.text)))
+        })?;
         self.emit_todos(panel);
-        Ok(format!("Ran `{command}` in {cwd}: {status}.\n{text}"))
+        let said = format!("Running `{command}` in {cwd} in the background: you are woken with what came of it. End your turn now unless something else is to be done.");
+        let (hub, panel, member, command) = (self.clone(), panel.to_string(), member.to_string(), command.to_string());
+        let cwd2 = cwd.clone();
+        tokio::spawn(async move {
+            // The app's daemon has a bare PATH: where gh and the like are on this computer too.
+            let path = format!("{}:/opt/homebrew/bin:/usr/local/bin", std::env::var("PATH").unwrap_or_default());
+            let run = tokio::process::Command::new("sh").arg("-c").arg(&command).current_dir(&cwd2).env("GIT_TERMINAL_PROMPT", "0").env("PATH", path).kill_on_drop(true).output();
+            let (status, text) = match tokio::time::timeout(std::time::Duration::from_secs(RUN_APPROVED_MAX_S), run).await {
+                Ok(Ok(out)) => {
+                    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                    (if out.status.success() { "ok" } else { "failed" }, text)
+                }
+                Ok(Err(e)) => ("failed", e.to_string()),
+                Err(_) => ("failed", format!("stopped after {} minutes", RUN_APPROVED_MAX_S / 60)),
+            };
+            let text: String = text.chars().rev().take(3000).collect::<Vec<_>>().into_iter().rev().collect();
+            let _ = hub.with_list(&panel, &plan, |l| {
+                let i = l.items.iter().position(|t| t.id == task_id).ok_or("")?;
+                l.items[i].say("auto", "ran", format!("`{command}` — {status}"));
+                Ok(())
+            });
+            hub.emit_todos(&panel);
+            let brief = format!("`{command}` (run with the human's go-ahead on task {task}) ended in {cwd2}: {status}.\n{text}\n\nSay on the task's channel what came of it and finish the task (task_done), or tell the human what went wrong.");
+            hub.poke(&panel, &member, &plan, &task, format!("`{command}` — {status}"), brief);
+        });
+        Ok(said)
     }
 
     fn resources_text(self: &Arc<Self>, panel: &str) -> String {
@@ -1215,6 +1244,20 @@ mod tests {
         let t = hub.with_ws(&p, |ws| ws.todo_lists[0].items.iter().find(|t| t.text == "Merge fix").cloned().unwrap());
         assert_eq!((t.state, t.ask.as_ref().and_then(|a| a.answer.as_deref())), (TaskState::Doing, Some("Merge")));
         assert!(hub.task_answer(&p, "goal", &t.id, 1).is_err());
+        // What they let run runs in the background: the leader's turn doesn't hang on it.
+        let r = hub.project_tool(&p, "lead", "run_approved", &json!({ "plan": "goal", "task": "2", "command": "git tag rq-test-not-a-repo" })).unwrap().unwrap();
+        assert!(r.contains("background"), "{r}");
+        let again = hub.project_tool(&p, "lead", "run_approved", &json!({ "plan": "goal", "task": "2", "command": "git tag rq-test-not-a-repo" })).unwrap();
+        assert!(again.is_err(), "once per answer, taken when it starts");
+        let mut ended = None;
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            ended = hub.with_ws(&p, |ws| ws.todo_lists[0].items.iter().find(|t| t.text == "Merge fix").and_then(|t| t.channel.iter().rev().find(|c| c.kind == "ran" && !c.text.ends_with('…')).map(|c| c.text.clone())));
+            if ended.is_some() {
+                break;
+            }
+        }
+        assert!(ended.as_ref().is_some_and(|e| e.ends_with("failed")), "its end is said on the task: {ended:?}");
     }
 
     #[test]
