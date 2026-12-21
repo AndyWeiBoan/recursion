@@ -135,7 +135,7 @@ pub struct Role {
 pub fn group(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "chat_read" | "doc_read" | "doc_list" | "knowledge_read" | "knowledge_search" | "workflow_list" | "workflow_read" | "poll_list" | "poll_read" | "spell_list" => "read",
-        "doc_write" | "diagram_write" | "recap_write" | "file_share" | "knowledge_write" | "knowledge_delete" | "spell_write" | "spell_delete" => "materials",
+        "doc_write" | "diagram_write" | "recap_write" | "file_share" | "knowledge_write" | "knowledge_delete" | "lesson_write" | "spell_write" | "spell_delete" => "materials",
         "workflow_write" => "workflows",
         t if t.starts_with("task_") || t == "poll_vote" => "tasks",
         // Panels it opens beside the chat for the human to see: its browser, a terminal.

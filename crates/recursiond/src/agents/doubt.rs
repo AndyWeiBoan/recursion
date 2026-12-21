@@ -42,6 +42,11 @@ impl Hub {
         })?;
         self.mark_dirty(panel);
         self.emit(self.snapshot(panel));
+        // What was doubted, and by whom: the human found it wrong (a 👎, a quoted doubt).
+        if let Some((from, seq, said)) = self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.id == msg).map(|m| (m.from.clone(), m.seq, match &m.body { Body::Text { text } => text.chars().take(200).collect::<String>(), _ => String::new() }))) {
+            let what = if quote.trim().is_empty() { said } else { quote.trim().to_string() };
+            self.remember(panel, &from, "doubt", &what, note.trim(), vec![seq]);
+        }
         if let Some(project) = self.with_ws(panel, |ws| ws.recaps.iter().find(|r| !r.deleted).map(|r| r.project.clone())) {
             self.emit(json!({ "t": "decisions_doubts_changed", "project": project, "chat": panel }));
         }

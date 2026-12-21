@@ -40,8 +40,8 @@ export function KnowledgePane({ panel, ws, query, byId }: { panel: string; ws: W
   const seen = useMemo(() => (d && project ? seenBy(d, rows, project.id, panel) : null), [d, rows, project?.id, panel]);
   if (!d || !seen || !project) return <p className="dim td-empty">{t("common.loading")}</p>;
   // This project's own recaps have their cards (and what is done to them) under 回顧.
-  const own = (r: KRow) => r.recap?.project === project.id || r.decisions?.project === project.id;
-  const pick = (list: KRow[]) => list.filter((r) => (chip === "all" || r.kind === chip) && matches(r, query) && !((chip === "recap" || chip === "decisions") && own(r))).sort((a, b) => b.updated - a.updated);
+  const own = (r: KRow) => r.recap?.project === project.id || r.decisions?.project === project.id || r.memory?.project === project.id;
+  const pick = (list: KRow[]) => list.filter((r) => (chip === "all" || r.kind === chip) && matches(r, query) && !((chip === "recap" || chip === "decisions" || chip === "memory") && own(r))).sort((a, b) => b.updated - a.updated);
   const auto = pick(seen.auto);
   const manual = pick(seen.manual);
   const n = (k: Chip) => [...seen.auto, ...seen.manual].filter((r) => k === "all" || r.kind === k).length;

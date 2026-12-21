@@ -1226,6 +1226,11 @@ impl Hub {
                     event(t, member, if done { "done" } else if fail { "fail" } else { "release" }, msg);
                     Ok(lb)
                 })?;
+                if done || fail {
+                    let title = self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, &list).and_then(|l| find_task(l, &item).map(|i| l.items[i].text.clone()))).unwrap_or_default();
+                    let at = vec![self.last_seq(panel)];
+                    self.remember(panel, member, if done { "task_done" } else { "task_failed" }, &title, &text, at);
+                }
                 if let Some((id, plan, task, went)) = branched {
                     self.run_line(panel, &id, Some(task.clone()), went_line(&plan, &task, &went));
                     self.kick(panel);

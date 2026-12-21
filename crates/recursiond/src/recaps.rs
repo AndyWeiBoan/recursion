@@ -42,6 +42,10 @@ pub struct Term {
     pub name: String,
     #[serde(default)]
     pub desc: String,
+    /// The same thing's other names: in the other language (咒語 ↔ Spells) and other spellings
+    /// people use. A search for any of them finds what names the term.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     /// `<chat id>:<seq>`, each inside the recap.
     #[serde(default)]
     pub sources: Vec<String>,
@@ -463,7 +467,7 @@ pub fn markdown(r: &Recap, msgs: &[Message], threads: &[Thread], names: &HashMap
 }
 
 /// `12/03 21:44` in local time, as the chat shows it.
-fn clock(ms: u64) -> String {
+pub fn clock(ms: u64) -> String {
     let secs = (ms / 1000) as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: localtime_r only writes into the struct it is given.
@@ -533,7 +537,7 @@ mod tests {
         d.chapters[0].marks = vec![Mark { kind: "idea".into(), text: "x".into(), at: 3 }];
         assert!(validate(&d, "c", 1, 9).is_err());
         d.chapters[0].marks.clear();
-        d.glossary = vec![Term { name: "Starlark".into(), desc: String::new(), sources: vec!["c:3".into()] }];
+        d.glossary = vec![Term { name: "Starlark".into(), desc: String::new(), aliases: vec![], sources: vec!["c:3".into()] }];
         assert!(validate(&d, "c", 1, 9).is_ok());
         d.glossary[0].sources = vec!["other:3".into()];
         assert!(validate(&d, "c", 1, 9).is_err(), "another chat");

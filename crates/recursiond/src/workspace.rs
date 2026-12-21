@@ -1862,6 +1862,7 @@ pub fn display_tool_name(name: &str) -> String {
         Some("knowledge_read") => tr!("tool.knowledgeRead"),
         Some("knowledge_write") => tr!("tool.knowledgeWrite"),
         Some("knowledge_delete") => tr!("tool.knowledgeDelete"),
+        Some("lesson_write") => tr!("tool.lessonWrite"),
         Some("spell_list") => tr!("tool.spellList"),
         Some("spell_write") => tr!("tool.spellWrite"),
         Some("spell_delete") => tr!("tool.spellDelete"),

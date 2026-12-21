@@ -5,6 +5,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { onRecapEvent } from "./recaps";
 import { onEditorSelection } from "./editorSel";
 import { onKnowledgeEvent } from "./knowledgeStore";
+import { onMemoryEvent } from "./memoryStore";
 import { onDecisionsEvent } from "./decisions";
 import { onWorkflowEvent } from "./workflowStore";
 import { agentBrowse } from "./browsers";
@@ -396,6 +397,11 @@ export async function connect() {
         case "knowledge_history":
         case "knowledge_secret":
           onKnowledgeEvent(m);
+          break;
+        case "memory":
+        case "memory_changed":
+        case "memory_tidy":
+          onMemoryEvent(m);
           break;
         case "ws_skills":
           chatSkills.set(m.panel, m.skills);

@@ -71,6 +71,7 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::agents::recap_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::decide::wiki_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::knowledge::tools().as_array().unwrap().clone());
+    all.as_array_mut().unwrap().extend(crate::memory::tools().as_array().unwrap().clone());
     if crate::workflows::SHOWN {
         all.as_array_mut().unwrap().extend(crate::workflows::tools().as_array().unwrap().clone());
     }
@@ -235,7 +236,7 @@ impl App {
                 Err(e) => text(e, true),
             };
         }
-        if name.starts_with("knowledge_") {
+        if name.starts_with("knowledge_") || name == "lesson_write" {
             return match self.knowledge_tool(panel, member, alias, name, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),

@@ -46,7 +46,7 @@ pub const AGENT_GUIDE: &str = "[Recursion] You lead a swarm in this chat (the hu
 
 /// What only a worker may use, besides reading, its channel and handing in.
 const WORKER_TOOLS: &[&str] = &[
-    "task_plans", "task_read", "task_done", "task_fail", "channel_post", "chat_read", "file_share", "doc_write", "doc_read", "doc_list", "diagram_write", "file_open", "terminal_open", "wiki_read", "knowledge_search", "knowledge_read",
+    "task_plans", "task_read", "task_done", "task_fail", "channel_post", "chat_read", "file_share", "doc_write", "doc_read", "doc_list", "diagram_write", "file_open", "terminal_open", "wiki_read", "knowledge_search", "knowledge_read", "lesson_write",
 ];
 /// The agent's own, outside project mode nobody's.
 const AGENT_TOOLS: &[&str] = &["ask_human", "task_review", "resources", "worker_stop", "worker_start", "run_approved"];
@@ -733,6 +733,7 @@ impl Hub {
                 reason = format!("Its branch doesn't merge into the goal's ({}): {e}\nBring the goal's branch into yours (`git merge {}` in your copy), settle the conflict, check again, and hand in.", super::worktree::goal_branch(&pid), super::worktree::goal_branch(&pid));
             }
         }
+        let backs_before = self.with_ws(panel, |ws| find_list(&mut ws.todo_lists, list).and_then(|l| find_task(l, item).map(|i| l.items[i].backs))).unwrap_or(0);
         let (plan, lb, title, worker, maxed) = self.with_list(panel, list, |l| {
             let i = find_task(l, item).ok_or("No such task.")?;
             let lb = labels(&l.items)[i].clone();
@@ -764,13 +765,21 @@ impl Hub {
         })?;
         self.emit_todos(panel);
         self.kick(panel);
+        let at = vec![self.last_seq(panel)];
+        self.remember(panel, worker.as_deref().unwrap_or(member), if pass { "task_pass" } else { "task_back" }, &title, &reason, at);
+        // Right only after being sent back: what made the difference may be worth keeping.
+        let learned = if pass && backs_before > 0 {
+            format!("\nIt passed after being sent back {backs_before} time(s): if what was missing is something the next one could get wrong too, keep it with lesson_write.")
+        } else {
+            String::new()
+        };
         let task = format!("{lb}「{title}」");
         if pass {
             if wt.is_some() {
                 super::worktree::remove_task(&cwd, &tid, true);
-                return Ok(format!("{lb} passed: done, merged into the goal's branch {}. Its worker leaves; the plan goes on. When the goal is done, ask the human (ask_human) whether to merge {} into their branch.", super::worktree::goal_branch(&pid), super::worktree::goal_branch(&pid)));
+                return Ok(format!("{lb} passed: done, merged into the goal's branch {}. Its worker leaves; the plan goes on. When the goal is done, ask the human (ask_human) whether to merge {} into their branch.{learned}", super::worktree::goal_branch(&pid), super::worktree::goal_branch(&pid)));
             }
-            return Ok(format!("{lb} passed: done. Its worker leaves; the plan goes on."));
+            return Ok(format!("{lb} passed: done. Its worker leaves; the plan goes on.{learned}"));
         }
         if maxed {
             return Ok(format!("{lb} was sent back {REVIEW_BACKS} times already: it waits for the human now. Tell them in the chat what is in the way."));
@@ -807,6 +816,20 @@ impl Hub {
     }
 
     /// The project's workers in its agent chat now.
+    /// Keeps what happened in the project's memory (memory.rs): not what anyone thinks of it.
+    pub(crate) fn remember(&self, panel: &str, member: &str, kind: &str, text: &str, outcome: &str, msgs: Vec<u64>) {
+        let Some(project) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.id) else { return };
+        let alias = self.alias_of(panel, member).unwrap_or_default();
+        let e = crate::memory::Event { id: String::new(), at: now_ms(), chat: panel.to_string(), by: member.to_string(), alias, kind: kind.into(), text: text.chars().take(300).collect(), outcome: outcome.chars().take(1500).collect(), msgs };
+        crate::memory::record(&project, e);
+        self.emit(json!({ "t": "memory_changed", "project": project }));
+    }
+
+    /// The number of this chat's latest message.
+    pub(crate) fn last_seq(&self, panel: &str) -> u64 {
+        self.with_ws(panel, |ws| ws.next_seq)
+    }
+
     /// The plan a swarm's worker works on.
     pub(crate) fn worker_plan(&self, panel: &str, member: &str) -> Option<String> {
         self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member)?.temp_run.clone())

@@ -863,6 +863,8 @@ pub struct Entry {
     pub updated: u64,
     pub recap: Option<(String, Recap)>,
     pub item: Option<Item>,
+    /// A lesson or an event: what knowledge_read gives, and its first line in a search.
+    pub text: Option<String>,
 }
 
 /// Every item and recap; `names` gives each project's name (its recaps' group).
@@ -870,7 +872,7 @@ pub fn entries(names: &HashMap<String, String>) -> Vec<Entry> {
     let mut out: Vec<Entry> = items()
         .into_iter()
         .filter(|it| it.deleted == 0)
-        .map(|it| Entry { id: it.id.clone(), kind: it.kind.clone(), name: it.name.clone(), group: it.group.clone(), archived: it.archived, words: it.words(), updated: it.updated, recap: None, item: Some(it) })
+        .map(|it| Entry { id: it.id.clone(), kind: it.kind.clone(), name: it.name.clone(), group: it.group.clone(), archived: it.archived, words: it.words(), updated: it.updated, recap: None, item: Some(it), text: None })
         .collect();
     for p in recap_projects() {
         let pname = names.get(&p).cloned().unwrap_or_default();
@@ -878,12 +880,12 @@ pub fn entries(names: &HashMap<String, String>) -> Vec<Entry> {
             let name = if r.draft.title.is_empty() { format!("#{}–#{}", r.from, r.to) } else { r.draft.title.clone() };
             let words = [r.draft.title.clone(), r.draft.summary.clone(), r.opening.clone(), r.closing.clone()]
                 .into_iter()
-                .chain(r.draft.chapters.iter().flat_map(|c| [c.title.clone(), c.desc.clone()]))
-                .chain(r.draft.glossary.iter().map(|t| t.name.clone()))
+                .chain(r.draft.chapters.iter().flat_map(|c| [c.title.clone(), c.desc.clone()].into_iter().chain(c.marks.iter().map(|m| m.text.clone()))))
+                .chain(r.draft.glossary.iter().flat_map(|t| std::iter::once(t.name.clone()).chain(t.aliases.iter().cloned())))
                 .collect::<Vec<_>>()
                 .join(" ")
                 .to_lowercase();
-            out.push(Entry { id: recap_id(&p, r.id), kind: "recap".into(), name, group: recap_group(&r, &pname), archived: r.hidden, words, updated: r.created, recap: Some((p.clone(), r)), item: None });
+            out.push(Entry { id: recap_id(&p, r.id), kind: "recap".into(), name, group: recap_group(&r, &pname), archived: r.hidden, words, updated: r.created, recap: Some((p.clone(), r)), item: None, text: None });
         }
     }
     out
@@ -916,20 +918,38 @@ pub fn visible(entries: Vec<Entry>, scope: &[String], refs: &[Ref]) -> Vec<Entry
         .collect()
 }
 
-/// `knowledge_search`: what matches every word of `query` (all, newest first, without one).
-pub fn search(found: Vec<Entry>, query: &str, kind: Option<&str>) -> String {
-    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
-    let mut hits: Vec<Entry> = found.into_iter().filter(|e| kind.is_none_or(|k| e.kind == k) && words.iter().all(|w| e.words.contains(w))).collect();
+/// The glossary of the recaps among `found`: their terms with their other names.
+pub fn terms_of(found: &[Entry]) -> Vec<crate::recaps::Term> {
+    found.iter().filter_map(|e| e.recap.as_ref()).flat_map(|(_, r)| r.draft.glossary.iter().cloned()).collect()
+}
+
+/// `knowledge_search`: what matches any keyword of `query`, the best first (memory.rs: more of
+/// them, in the name, the whole query as written); each keyword also under the other names the
+/// glossary gives it. Without a query, the newest.
+pub fn search(found: Vec<Entry>, query: &str, kind: Option<&str>, more_terms: &[crate::recaps::Term]) -> String {
+    let mut terms = terms_of(&found);
+    terms.extend(more_terms.iter().cloned());
+    let found: Vec<Entry> = found.into_iter().filter(|e| kind.is_none_or(|k| e.kind == k)).collect();
+    let hits: Vec<Entry> = if query.trim().is_empty() {
+        let mut all = found;
+        all.sort_by(|a, b| b.updated.cmp(&a.updated));
+        all
+    } else {
+        let docs: Vec<(String, String, u64)> = found.iter().map(|e| (e.name.clone(), e.words.clone(), e.updated)).collect();
+        let order = crate::memory::rank(query, &terms, &docs);
+        let mut slots: Vec<Option<Entry>> = found.into_iter().map(Some).collect();
+        order.into_iter().filter_map(|i| slots[i].take()).collect()
+    };
     if hits.is_empty() {
-        return "Nothing in this chat's knowledge matches.".into();
+        return "Nothing in this chat's knowledge matches. Try other keywords: the other language, other words for it, a shorter part.".into();
     }
-    hits.sort_by(|a, b| b.updated.cmp(&a.updated));
     let more = hits.len().saturating_sub(SEARCH_MAX);
     let mut out: String = hits
         .iter()
         .take(SEARCH_MAX)
         .map(|e| {
             let what = match (&e.recap, &e.item) {
+                _ if e.text.is_some() => e.text.clone().unwrap_or_default().lines().find(|l| !l.trim().is_empty() && !l.starts_with('#')).unwrap_or("").to_string(),
                 (Some((_, r)), _) => r.draft.summary.clone(),
                 (_, Some(it)) => it.fields.iter().filter(|f| f.ty != "secret" && !f.value.is_empty()).take(2).map(|f| f.value.lines().next().unwrap_or("").to_string()).collect::<Vec<_>>().join(" · "),
                 _ => String::new(),
@@ -975,15 +995,19 @@ pub fn tools() -> serde_json::Value {
     serde_json::json!([
         {
             "name": "knowledge_search",
-            "description": "Search the knowledge this chat can see: recaps of earlier chats (summaries, chapters, glossary), data sources, \
-connections (databases, caches, queues, APIs), notes, and the like, from the groups this project uses and what the human referenced in this chat. \
-Every word of `query` must match; with no query, the newest. Returns one line each (id, kind, name, group); read one with knowledge_read. \
-Look here before asking the human where data lives, how to connect to something, or what was decided before.",
+            "description": "Search the knowledge this chat can see: recaps of earlier chats (summaries, chapters, decisions, glossary), \
+data sources, connections (databases, caches, queues, APIs), notes, the project's lessons (what went wrong before and what worked) and \
+events (tasks done, failed, sent back; messages doubted), from the groups this project uses and what the human referenced in this chat. \
+Give a few short keywords, any of which may match, in both languages and other ways of saying it (`推送 push 被擋 rejected`); what \
+matches more of them comes first. Each is looked for as written, so short parts find more than whole phrases. Nothing found: try \
+other words before concluding it isn't there. With no query, the newest. Returns one line each (id, kind, name, group); read one with \
+knowledge_read. Look here before asking the human where data lives, how to connect to something, what was decided, or whether \
+something was tried before.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Words to look for (any case)" },
-                    "kind": { "type": "string", "enum": ["recap", "source", "conn", "note", "custom"], "description": "Only this kind" }
+                    "kind": { "type": "string", "enum": ["recap", "source", "conn", "note", "custom", "lesson", "event"], "description": "Only this kind" }
                 }
             }
         },
@@ -1037,7 +1061,7 @@ mod tests {
     use super::*;
 
     fn entry(id: &str, group: &str, archived: bool) -> Entry {
-        Entry { id: id.into(), kind: "note".into(), name: id.into(), group: group.into(), archived, words: id.into(), updated: 0, recap: None, item: None }
+        Entry { id: id.into(), kind: "note".into(), name: id.into(), group: group.into(), archived, words: id.into(), updated: 0, recap: None, item: None, text: None }
     }
 
     #[test]

@@ -31,6 +31,7 @@ mod auto;
 pub(crate) mod project;
 mod worktree;
 mod translate;
+mod tidy;
 pub use auto::{allow_workflow_checks, pick_parts, run_dir, run_rule, try_check, try_star_script};
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
@@ -245,6 +246,8 @@ struct Runtime {
     cli_info: HashMap<String, Value>,
     /// What each member was last told about the project (see `project_lookup`).
     project_seen: HashMap<String, String>,
+    /// Up to which message each member's own turns were looked at for a fail-then-fix (see `slipped`).
+    slips_checked: HashMap<String, u64>,
     /// Members sitting out for the chat's usage limit (told once each time).
     limited: HashSet<String>,
     /// Each member's own rules as it was last told them.
@@ -433,6 +436,18 @@ pub fn excerpt(text: &str) -> String {
 
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
     Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, body }
+}
+
+/// At most this many lessons are in an agent's brief (the most like its chat).
+const LESSONS_SHOWN: usize = 30;
+
+/// A command's output that says it ended with a nonzero exit code (when the tool itself didn't
+/// call it an error, as with `cmd; echo exit=$?`).
+fn failed_exit(out: &str) -> bool {
+    let low = out.to_lowercase();
+    ["exit=", "exit code ", "exit code: ", "exit status ", "exited with code "].iter().any(|k| {
+        low.match_indices(k).any(|(i, _)| low[i + k.len()..].trim_start().chars().next().is_some_and(|c| c.is_ascii_digit() && c != '0'))
+    })
 }
 
 impl Hub {
@@ -990,7 +1005,52 @@ impl Hub {
         // Rules first, as instructions files are: the prompt, told after, goes above them.
         let rules = crate::library::rules_brief(&rules);
         let role = if self.is_lead(panel, member) { project::AGENT_GUIDE } else { "" };
-        format!("{role}{rules}{}", crate::guides::brief(&p.cwd, &p.prompt, &picks))
+        format!("{role}{rules}{}{}", crate::guides::brief(&p.cwd, &p.prompt, &picks), self.lessons_brief(panel, &p.id))
+    }
+
+    /// The project's lessons, a line each (when it applies), as an index always at hand: the most
+    /// like this chat when there are many. And when to keep one.
+    /// A tool of `member`'s that failed and later worked again (the same tool) in its turns since
+    /// this was last asked, with no lesson written meanwhile: that tool's name (as shown).
+    fn slipped(&self, panel: &str, member: &str) -> Option<String> {
+        let from = self.rt(panel, |r| r.slips_checked.get(member).copied());
+        let (calls, upto) = self.with_ws(panel, |ws| {
+            let calls: Vec<(String, bool)> = ws
+                .messages
+                .iter()
+                .filter(|m| m.from == member && from.is_none_or(|f| m.seq >= f))
+                .filter_map(|m| match &m.body {
+                    Body::Tool { name, result: Some(r), is_error, .. } => Some((name.clone(), *is_error || failed_exit(r))),
+                    _ => None,
+                })
+                .collect();
+            (calls, ws.next_seq)
+        });
+        self.rt(panel, |r| r.slips_checked.insert(member.to_string(), upto));
+        // The first look at a chat counts nothing of its past.
+        from?;
+        let wrote = tr!("tool.lessonWrite");
+        if calls.iter().any(|(n, _)| *n == wrote) {
+            return None;
+        }
+        calls.iter().enumerate().find(|(i, (n, bad))| *bad && calls[i + 1..].iter().any(|(m, b)| m == n && !b)).map(|(_, (n, _))| n.clone())
+    }
+
+    pub(crate) fn lessons_brief(&self, panel: &str, project: &str) -> String {
+        let about = self.with_ws(panel, |ws| {
+            ws.messages.iter().rev().filter(|m| m.from == "you").take(20).filter_map(|m| if let Body::Text { text } = &m.body { Some(text.clone()) } else { None }).collect::<Vec<_>>().join(" ")
+        });
+        let terms = crate::memory::terms(project);
+        let picked = crate::memory::relevant(project, &about, &terms, LESSONS_SHOWN);
+        let total = crate::memory::lessons(project).iter().filter(|l| l.off.is_empty()).count();
+        let mut out = String::from("\n\n[Recursion] Lessons: before you end a turn in which something failed first and then worked (a command or test that errored until you changed how it ran, a fix that took tries, a 👎 or a correction from the human, a task sent back), write it down with lesson_write: when it applies, what was tried, what worked, the messages. Unasked, even when the fix was quick: the next agent of this project starts without what you just found out. Not for what went right the first time.");
+        if !picked.is_empty() {
+            out.push_str(&format!(" This project's lessons{} (read one with knowledge_read; search them with knowledge_search):\n", if total > picked.len() { format!(", the {} most like this chat of {total}", picked.len()) } else { String::new() }));
+            for l in &picked {
+                out.push_str(&format!("- {}: {}\n", l.label(), l.when));
+            }
+        }
+        out
     }
 
     /// The Skills (of Recursion's library) one agent gets: its project's, as its chat and then
@@ -2641,6 +2701,11 @@ impl Hub {
             }
             self.rt(panel, |r| r.project_seen.insert(m.id.clone(), project.clone()));
         }
+        // Something failed and then worked in its turns since last time, and it kept no lesson:
+        // asked once whether it was worth one (it decides; nothing is written for it).
+        if let Some(what) = self.slipped(panel, &m.id) {
+            text.push_str(&format!("[Recursion] In your last turn {what} failed first and then worked. If what made it work is worth knowing next time, keep it with lesson_write (when it applies, what was tried, what worked); if it was only a slip of no use to anyone, go on.\n"));
+        }
         // The chat's rules: again whenever they changed since this agent last got them.
         let (rules, rver, rseen) = (self.with_ws(panel, |ws| ws.settings.rules.clone()), self.rt(panel, |r| r.rules_version), self.rt(panel, |r| r.rules_seen.get(&m.id).copied()));
         if rseen != Some(rver) {
@@ -4176,5 +4241,16 @@ mod stall_tests {
         hub.update_member(&panel, &member.id, |m| m.status = MemberStatus::Thinking);
         assert_eq!(hub.on_stall(&panel, &member.id, turn + 1, 0, None, 1).await, None, "a later turn");
         child.lock().await.kill().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod slip_tests {
+    #[test]
+    fn a_nonzero_exit_in_output_is_a_failure() {
+        assert!(super::failed_exit("check failed\nexit=3"));
+        assert!(super::failed_exit("Error: Exit code 1\n..."));
+        assert!(!super::failed_exit("check passed\nexit=0"));
+        assert!(!super::failed_exit("all fine"));
     }
 }

@@ -18,6 +18,9 @@ mod guides;
 mod library;
 mod i18n;
 mod knowledge;
+mod memory;
+/// Events the Knowledge page is given at most, the latest.
+const MEMORY_EVENTS_SHOWN: usize = 300;
 mod workflows;
 mod roles;
 mod mcp;
@@ -59,7 +62,7 @@ pub const PROTOCOL: u32 = 31;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     if let Ok(dir) = std::env::var("RECURSION_HOME") {
         return PathBuf::from(dir);
     }
@@ -321,6 +324,12 @@ enum In {
     RecapFind { panel: String, msg: String },
     /// Knowledge (knowledge.rs): every item and recap, the groups each project sees, what chats reference.
     KnowledgeList,
+    /// A project's memory (memory.rs): its lessons, latest events and terms with their other names.
+    MemoryList { project: String },
+    /// The human turns a lesson off (`off`: why) or back on (""), or deletes it.
+    LessonSet { project: String, id: String, #[serde(default)] off: Option<String>, #[serde(default)] delete: bool },
+    /// Tidy the project's memory now (agents/tidy.rs); said as `memory_tidy` events.
+    MemoryTidy { project: String },
     /// Save an item (new without an id).
     KnowledgeSave { item: knowledge::Item, #[serde(default)] secrets: std::collections::BTreeMap<String, String> },
     /// Move items and recaps into a group ("" is none): a new name makes the group.
@@ -648,6 +657,22 @@ impl App {
                 "upto": v["upto"], "recaps_upto": v["recaps_upto"], "built": v["built"], "stale": v["stale"], "sorted": v["sorted"], "working": v["working"],
             }));
         }
+        // Each project's memory (memory.rs): its lessons, what happened and its terms, a row of its own
+        // (in the group of its latest recap), opened to read and tidy.
+        let mut memory: Vec<serde_json::Value> = Vec::new();
+        for (p, pname) in &names {
+            let (lessons, events, terms) = (memory::lessons(p), memory::events(p), memory::terms(p));
+            if lessons.is_empty() && events.is_empty() && terms.is_empty() {
+                continue;
+            }
+            let group = recaps.iter().rev().find(|r| r["project"] == p.as_str()).map(|r| r["group"].clone()).unwrap_or(serde_json::json!(""));
+            let updated = lessons.iter().map(|l| l.updated.max(l.at)).chain(events.last().map(|e| e.at)).max().unwrap_or(0);
+            memory.push(serde_json::json!({
+                "key": format!("memory:{p}"), "project": p, "project_name": pname, "group": group, "updated": updated,
+                "lessons": lessons.iter().filter(|l| l.off.is_empty()).count(), "lessons_off": lessons.iter().filter(|l| !l.off.is_empty()).count(),
+                "events": events.len(), "terms": terms.len(), "bare": terms.iter().filter(|t| t.aliases.is_empty()).count(),
+            }));
+        }
         // Where each recap came from: its chat, open, closed (to reopen) or deleted for good.
         let mut chats: HashMap<String, serde_json::Value> = HashMap::new();
         for r in &recaps {
@@ -660,7 +685,7 @@ impl App {
             st.sessions.iter().map(|s| serde_json::json!({ "id": s.id, "name": s.name, "home": s.home })).collect()
         };
         let scopes: HashMap<String, Vec<String>> = names.iter().map(|(id, name)| (id.clone(), knowledge::scope(id, name))).collect();
-        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "decisions": decisions, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs(), "rules": knowledge::rules(), "log": knowledge::log_lines(200), "chats": chats })
+        serde_json::json!({ "t": "knowledge", "items": knowledge::items(), "recaps": recaps, "decisions": decisions, "memory": memory, "projects": projects, "scopes": scopes, "refs": knowledge::all_refs(), "rules": knowledge::rules(), "log": knowledge::log_lines(200), "chats": chats })
     }
 
     /// A chat as Knowledge names it: open; closed, with the closed entry that reopens it; or gone.
@@ -866,7 +891,17 @@ impl App {
     pub fn knowledge_tool(&self, panel: &str, member: &str, alias: &str, name: &str, args: &serde_json::Value) -> Result<String, String> {
         let (project, pname) = self.state.lock().unwrap().session_of_panel(panel).map(|s| (s.id.clone(), s.name.clone())).ok_or("This chat is no longer open.")?;
         let names = self.project_names();
-        let seen = knowledge::visible(knowledge::entries(&names), &knowledge::scope(&project, &pname), &knowledge::refs(panel));
+        let mut seen = knowledge::visible(knowledge::entries(&names), &knowledge::scope(&project, &pname), &knowledge::refs(panel));
+        // The project's own memory: its lessons (those turned off too, said so) and what happened.
+        for l in memory::lessons(&project) {
+            let name = if l.off.is_empty() { l.when.clone() } else { format!("{} (off)", l.when) };
+            seen.push(knowledge::Entry { id: l.label(), kind: "lesson".into(), name, group: String::new(), archived: !l.off.is_empty(), words: l.text().to_lowercase(), updated: l.updated, recap: None, item: None, text: Some(l.for_agent()) });
+        }
+        for e in memory::events(&project).into_iter().rev().take(2000) {
+            let msgs = e.msgs.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
+            let text = format!("# Event {} · {} · @{}\n{}\n{}\nmessages {msgs} of chat {}\n", e.kind, recaps::clock(e.at), e.alias, e.text, e.outcome, e.chat);
+            seen.push(knowledge::Entry { id: format!("E-{}", e.id), kind: "event".into(), name: format!("{} · {}", e.kind, e.text.chars().take(80).collect::<String>()), group: String::new(), archived: false, words: format!("{} {} {}", e.kind, e.text, e.outcome).to_lowercase(), updated: e.at, recap: None, item: None, text: Some(text) });
+        }
         let reason = args["reason"].as_str().unwrap_or("").trim().to_string();
         let meta = knowledge::Meta { by: alias.to_string(), chat: panel.to_string(), reason: reason.clone(), approved: false };
         // An item this chat may change: one it can see, not a recap.
@@ -876,13 +911,14 @@ impl App {
         let rules = knowledge::rules();
         match name {
             "knowledge_search" => {
-                let out = knowledge::search(seen, args["query"].as_str().unwrap_or(""), args["kind"].as_str().filter(|k| !k.is_empty()));
+                let out = knowledge::search(seen, args["query"].as_str().unwrap_or(""), args["kind"].as_str().filter(|k| !k.is_empty()), &memory::aliases(&project));
                 // Each item found counts as a hit: its id starts the line.
                 for id in out.lines().filter_map(|l| l.split_once(" · ").map(|(id, _)| id.to_string())) {
                     self.know_stat(panel, member, alias, &id, "hit", 0);
                 }
                 Ok(out)
             }
+            "lesson_write" => self.lesson_write(panel, member, alias, &project, &seen, args),
             "knowledge_write" | "knowledge_delete" if reason.is_empty() => Err("Say why in `reason`: the human sees it and it is kept with the change.".into()),
             "knowledge_write" => {
                 let id = args["id"].as_str().map(str::trim).filter(|i| !i.is_empty());
@@ -927,6 +963,7 @@ impl App {
                 let id = args["id"].as_str().unwrap_or("").trim();
                 let e = seen.into_iter().find(|e| e.id == id).ok_or_else(|| format!("No knowledge `{id}` this chat can see. Find ids with knowledge_search."))?;
                 let out = match (e.recap, e.item) {
+                    _ if e.text.is_some() => e.text.unwrap_or_default(),
                     (Some((p, r)), _) => knowledge::recap_for_agent(&p, &r),
                     (_, Some(it)) => it.for_agent(),
                     _ => String::new(),
@@ -935,6 +972,69 @@ impl App {
                 Ok(out)
             }
         }
+    }
+
+    /// `lesson_write`: an agent keeps (or changes, or turns off) one of the project's lessons. In use
+    /// at once; its evidence must be messages of this chat. A near copy of one in use is refused,
+    /// pointing at it.
+    fn lesson_write(&self, panel: &str, member: &str, alias: &str, project: &str, seen: &[knowledge::Entry], args: &serde_json::Value) -> Result<String, String> {
+        let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
+        let (when, tried, worked, off) = (s("when"), s("tried"), s("worked"), s("off"));
+        let evidence: Vec<u64> = args["evidence"].as_array().map(|a| a.iter().filter_map(|n| n.as_u64().or_else(|| n.as_str().and_then(|x| x.trim_start_matches('#').parse().ok()))).collect()).unwrap_or_default();
+        let last = self.hub.last_seq(panel);
+        if let Some(bad) = evidence.iter().find(|&&n| n == 0 || n > last) {
+            return Err(format!("#{bad} isn't a message of this chat (its messages go up to #{last})."));
+        }
+        let now = workspace::now_ms();
+        let id = s("id");
+        if !id.is_empty() {
+            let out = memory::with_lessons(project, |all| {
+                let l = memory::find(all, &id).ok_or_else(|| format!("No lesson {id}: knowledge_search with kind lesson lists them."))?;
+                for (f, v) in [(&mut l.when, &when), (&mut l.tried, &tried), (&mut l.worked, &worked)] {
+                    if !v.is_empty() {
+                        *f = v.clone();
+                    }
+                }
+                for n in &evidence {
+                    if !l.evidence.contains(n) {
+                        l.evidence.push(*n);
+                    }
+                }
+                if !off.is_empty() {
+                    l.off = off.clone();
+                }
+                l.updated = now;
+                Ok(l.label())
+            })?;
+            self.hub.broadcast(serde_json::json!({ "t": "memory_changed", "project": project }));
+            return Ok(if off.is_empty() { format!("{out} changed.") } else { format!("{out} turned off: agents no longer get it.") });
+        }
+        if when.is_empty() || tried.is_empty() || worked.is_empty() {
+            return Err("A lesson needs `when` (when it applies), `tried` (what failed first, and why) and `worked` (what worked, and how you know).".into());
+        }
+        if evidence.is_empty() {
+            return Err("Give `evidence`: the numbers of this chat's messages it comes from.".into());
+        }
+        // A near copy: one in use already matching most of its `when`.
+        let live: Vec<&knowledge::Entry> = seen.iter().filter(|e| e.kind == "lesson" && !e.archived).collect();
+        let docs: Vec<(String, String, u64)> = live.iter().map(|e| (e.name.clone(), e.words.clone(), e.updated)).collect();
+        let keys = memory::keywords(&when).into_iter().filter(|k| k.chars().count() >= 2).collect::<Vec<_>>();
+        if let Some(&best) = memory::rank(&keys.join(" "), &[], &docs).first() {
+            let groups = memory::expand(&keys, &[]);
+            let hit = groups.iter().filter(|g| g.iter().any(|k| docs[best].0.to_lowercase().contains(k.as_str()))).count();
+            if keys.len() >= 3 && hit * 3 >= keys.len() * 2 {
+                return Err(format!("Much like {} \"{}\": change that one (`id`: {}) instead of adding a near copy, or say `when` more precisely if it is another thing.", live[best].id, live[best].name, live[best].id));
+            }
+        }
+        let l = memory::with_lessons(project, |all| {
+            let num = all.iter().map(|l| l.num).max().unwrap_or(0) + 1;
+            let l = memory::Lesson { id: model::new_id(), num, at: now, updated: now, chat: panel.to_string(), by: alias.to_string(), when, tried, worked, evidence, off: String::new() };
+            all.push(l.clone());
+            Ok(l)
+        })?;
+        let _ = member;
+        self.hub.broadcast(serde_json::json!({ "t": "memory_changed", "project": project }));
+        Ok(format!("Kept as {}: every agent of this project sees its `when` from now on.", l.label()))
     }
 
     /// Count something done with a Knowledge item (stats.rs): read, found, referenced.
@@ -1961,6 +2061,34 @@ impl App {
             }
             KnowledgeList => {
                 reply = Some(self.knowledge_list().to_string());
+                changed = false;
+            }
+            MemoryList { project } => {
+                let events = memory::events(&project);
+                let events = &events[events.len().saturating_sub(MEMORY_EVENTS_SHOWN)..];
+                let terms = memory::terms(&project);
+                reply = Some(serde_json::json!({ "t": "memory", "project": project, "lessons": memory::lessons(&project), "events": events, "terms": terms }).to_string());
+                changed = false;
+            }
+            LessonSet { project, id, off, delete } => {
+                memory::with_lessons(&project, |all| {
+                    let Some(l) = memory::find(all, &id) else { return Err(format!("no lesson {id}")) };
+                    if delete {
+                        let id = l.id.clone();
+                        all.retain(|x| x.id != id);
+                    } else if let Some(off) = off {
+                        l.off = off.trim().to_string();
+                        l.updated = workspace::now_ms();
+                    }
+                    Ok(())
+                })?;
+                self.hub.broadcast(serde_json::json!({ "t": "memory_changed", "project": project }));
+                changed = false;
+            }
+            MemoryTidy { project } => {
+                let chat = self.state.lock().unwrap().chats_of(&project).into_iter().next().ok_or_else(|| i18n::tr!("memory.tidy.noChat"))?;
+                let hub = self.hub.clone();
+                tokio::spawn(async move { hub.memory_tidy(&project, &chat).await });
                 changed = false;
             }
             KnowledgeSave { item, secrets } => {

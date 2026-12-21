@@ -473,6 +473,7 @@ impl Hub {
                             if !n.desc.trim().is_empty() {
                                 t.desc = n.desc.trim().into();
                             }
+                            add_aliases(&mut t, n.aliases.clone());
                             Some(t)
                         })
                         .collect();
@@ -553,11 +554,12 @@ impl Hub {
         let mut ask = format!(
             "Messages #{}–#{} of a chat were put away as a recap, written in parts; its chapters and the terms the parts found are below. \
 Answer with only a JSON object, nothing around it: {{\"title\": \"…\", \"summary\": \"…\", \
-\"terms\": [{{\"name\": \"…\", \"desc\": \"…\"}}]}}. Write in the language the chapters are in.
+\"terms\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"]}}]}}. Write in the language the chapters are in.
 - title: a few words for the whole. summary: at most {} characters: what happened and what came of it.
 - terms: the {}–{} names from the list (as written there) most worth finding later: the ideas, features, parts of the code and designs \
 the stretch is about, from all of it, not only its start; not everyday words (main, Home), nor the words on a button or a state shown on screen (永久刪除, 還沒總結). desc: one \
-line, as things stand at the end of the stretch (\"#40 slow switching, fixed in 0.1.48\", not \"still slow\").\n\nChapters:\n{list}\n\nTerms, the most \
+line, as things stand at the end of the stretch (\"#40 slow switching, fixed in 0.1.48\", not \"still slow\"). aliases: the same thing's \
+names in the other language (中文 ↔ English: 咒語 ↔ Spells) and other ways people write it; [] when none.\n\nChapters:\n{list}\n\nTerms, the most \
 talked about first:\n{terms}",
             r.from,
             r.to,
@@ -812,7 +814,7 @@ source a message that names it); the error says what to fix.",
                 "title": { "type": "string" },
                 "summary": { "type": "string", "description": "At most 100 characters" },
                 "chapters": { "type": "array", "items": { "type": "object" }, "description": "{title, desc, from, to, marks: [{kind: decision|todo, text, at}]}, end to end" },
-                "glossary": { "type": "array", "items": { "type": "object" }, "description": "{name, desc, sources: [\"<chat>:<seq>\"]}" }
+                "glossary": { "type": "array", "items": { "type": "object" }, "description": "{name, desc, aliases: [its names in the other language (中文 ↔ English) and other spellings], sources: [\"<chat>:<seq>\"]}" }
             },
             "required": ["title", "summary", "chapters"]
         }
@@ -834,6 +836,8 @@ struct Picked {
     name: String,
     #[serde(default)]
     desc: String,
+    #[serde(default)]
+    aliases: Vec<String>,
 }
 
 /// A part of a recap to be written: messages #a–#b and the names that come up most in it.
@@ -939,8 +943,14 @@ fn merge_terms(terms: Vec<recaps::Term>, ms: &[&crate::workspace::Message], max:
                         o.sources.push(s);
                     }
                 }
+                add_aliases(o, t.aliases);
             }
-            None => out.push(t),
+            None => {
+                let mut t = t;
+                let a = std::mem::take(&mut t.aliases);
+                add_aliases(&mut t, a);
+                out.push(t)
+            }
         }
     }
     // The ones the stretch talks about most first, wherever in it they come.
@@ -948,6 +958,18 @@ fn merge_terms(terms: Vec<recaps::Term>, ms: &[&crate::workspace::Message], max:
     let mut ranked: Vec<(usize, recaps::Term)> = out.into_iter().map(|t| (texts.iter().filter(|x| x.contains(&t.name.to_lowercase())).count(), t)).collect();
     ranked.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
     ranked.into_iter().take(max).map(|(_, t)| t).collect()
+}
+
+/// A term's other names, each once, not the name itself, a few at most.
+pub(crate) fn add_aliases(t: &mut recaps::Term, more: Vec<String>) {
+    for a in more {
+        let a = a.trim().to_string();
+        let low = a.to_lowercase();
+        if a.is_empty() || a.chars().count() > 40 || low == t.name.to_lowercase() || t.aliases.iter().any(|x| x.to_lowercase() == low) || t.aliases.len() >= 6 {
+            continue;
+        }
+        t.aliases.push(a);
+    }
 }
 
 /// The most terms a recap keeps.
@@ -1020,9 +1042,9 @@ fn part_prompt(chat: &str, from: u64, to: u64, job: &Part, whole: bool, known: &
         format!("The human is putting messages #{from}–#{to} of this chat away as a recap, written in parts. Yours is #{a}–#{b}: write its chapters and terms only, from these messages only. The messages are below.")
     };
     let shape = if whole {
-        format!("{{\"title\": \"…\", \"summary\": \"…\", \"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"sources\": [\"{chat}:N\"]}}]}}")
+        format!("{{\"title\": \"…\", \"summary\": \"…\", \"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"], \"sources\": [\"{chat}:N\"]}}]}}")
     } else {
-        format!("{{\"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"sources\": [\"{chat}:N\"]}}]}}")
+        format!("{{\"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"], \"sources\": [\"{chat}:N\"]}}]}}")
     };
     let head = if whole { format!("- title: a few words for the whole stretch.\n- summary: at most {} characters: what happened and what came of it.\n", recaps::SUMMARY_MAX) } else { String::new() };
     let terms = if whole { "15–30" } else { "5–10" };
@@ -1052,7 +1074,8 @@ first; issue numbers and versions only when much turned on them; not commit hash
 state shown on screen. A name \
 that comes up in many messages belongs here. desc: one line; \
 sources: messages that name it, as \"{chat}:N\". Use the exact words the messages use as the name (not a translation, not a phrase of \
-your own): each source is checked to contain the name as you write it.
+your own): each source is checked to contain the name as you write it. aliases: the same thing's names in the other language \
+(中文 ↔ English: 咒語 ↔ Spells, 辯論 ↔ Debate, 回顧 ↔ Recap) and other ways people write it; [] when it has none.
 {known}{cands}
 The messages (#N author: text; long ones cut, tool calls left out, so numbers skip; an indented [side thread #n] under a message is a side discussion of it, \
 part of that message: cite the message's own number for it):
@@ -1157,7 +1180,7 @@ mod tests {
                 Chapter { title: "問題".into(), desc: "要不要用".into(), from: 1, to: 4, marks: vec![] },
                 Chapter { title: "決定".into(), desc: String::new(), from: 5, to, marks: vec![Mark { kind: "decision".into(), text: "用 Starlark".into(), at: 6 }] },
             ],
-            glossary: vec![Term { name: "Starlark".into(), desc: "範本語言".into(), sources: vec![format!("{panel}:6")] }],
+            glossary: vec![Term { name: "Starlark".into(), desc: "範本語言".into(), aliases: vec![], sources: vec![format!("{panel}:6")] }],
         };
         assert!(hub.recap_draft(&panel, "a", draft(7)).is_err(), "must cover up to #8");
         let mut made_up = draft(8);
@@ -1303,7 +1326,7 @@ mod tests {
 
     #[test]
     fn the_parts_terms_come_together_once_each() {
-        let t = |n: &str, s: &[&str]| Term { name: n.into(), desc: "d".into(), sources: s.iter().map(|x| x.to_string()).collect() };
+        let t = |n: &str, s: &[&str]| Term { name: n.into(), desc: "d".into(), aliases: vec![], sources: s.iter().map(|x| x.to_string()).collect() };
         let ms = [text(1, "you", 1, "GPUI chat_read"), text(2, "a", 2, "chat_read"), text(3, "a", 3, "see c71c402")];
         let refs: Vec<&crate::workspace::Message> = ms.iter().collect();
         let g = merge_terms(vec![t("GPUI", &["c:1"]), t("chat_read", &["c:2", "c:3"]), t("gpui", &["c:9", "c:1"]), t("c71c402", &["c:3"])], &refs, 30);

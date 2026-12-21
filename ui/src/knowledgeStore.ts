@@ -49,6 +49,8 @@ export type KData = {
   log: KLog[];
   /** Each chat's decisions in force, from its recaps: a row of its own. */
   decisions?: KDecisions[];
+  /** Each project's memory (lessons, what happened, terms): a row of its own. */
+  memory?: KMemory[];
   /** The chat each recap came from (by its id): open, closed (`closed` reopens it) or deleted for good. */
   chats?: Record<string, KChat>;
 };
@@ -69,6 +71,7 @@ export type KDecisions = {
   sorted: boolean;
   working: boolean;
 };
+export type KMemory = { key: string; project: string; project_name: string; group: string; updated: number; lessons: number; lessons_off: number; events: number; terms: number; bare: number };
 export type KChat = { state: "open" | "closed" | "gone"; name?: string; closed?: string };
 /** What agents may do without asking: "auto", or "ask" (the human says yes or no in the chat). */
 export type KRules = { create: "auto" | "ask"; update: "auto" | "ask"; delete: "auto" | "ask" };
@@ -94,7 +97,7 @@ export type KChange = {
 /** One row of the library: an item or a recap, in the shape the table and the lists show. */
 export type KRow = {
   key: string;
-  kind: KKind | "recap" | "decisions";
+  kind: KKind | "recap" | "decisions" | "memory";
   name: string;
   group: string;
   tags: string[];
@@ -110,20 +113,22 @@ export type KRow = {
   item?: KItem;
   recap?: KRecap;
   decisions?: KDecisions;
+  memory?: KMemory;
 };
 
 /** Unverified this long, a data source or connection is flagged. */
 export const STALE_MS = 90 * 24 * 3600 * 1000;
-export const KINDS: (KKind | "recap" | "decisions")[] = ["recap", "decisions", "source", "conn", "note", "custom"];
-export const KIND_ICON: Record<KKind | "recap" | "decisions", IconName> = {
+export const KINDS: (KKind | "recap" | "decisions" | "memory")[] = ["recap", "decisions", "memory", "source", "conn", "note", "custom"];
+export const KIND_ICON: Record<KKind | "recap" | "decisions" | "memory", IconName> = {
   recap: "recap",
   decisions: "wiki",
+  memory: "memory",
   source: "source",
   conn: "conn",
   note: "noteKind",
   custom: "custom",
 };
-export const kindName = (k: KKind | "recap" | "decisions") => t(`know.kind.${k}`);
+export const kindName = (k: KKind | "recap" | "decisions" | "memory") => t(`know.kind.${k}`);
 
 export const ENGINES = ["Postgres", "MySQL", "Redis", "Kafka", "other"] as const;
 
@@ -271,7 +276,22 @@ export function rowsOf(d: KData): KRow[] {
     deleted: 0,
     decisions: x,
   }));
-  return [...items, ...recaps, ...decisions];
+  const memory: KRow[] = (d.memory ?? []).map((x) => ({
+    key: x.key,
+    kind: "memory",
+    name: t("mem.rowName", { project: x.project_name || "—" }),
+    group: x.group,
+    tags: [],
+    version: 1,
+    updated: x.updated,
+    by: "",
+    verified: 0,
+    archived: false,
+    pending: false,
+    deleted: 0,
+    memory: x,
+  }));
+  return [...items, ...recaps, ...decisions, ...memory];
 }
 
 /** Whether `group` is `scope` or inside it. */
