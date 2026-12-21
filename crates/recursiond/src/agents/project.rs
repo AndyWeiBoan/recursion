@@ -39,7 +39,7 @@ pub enum Role {
 }
 
 /// What the swarm's leader is told, above its project's brief.
-pub const AGENT_GUIDE: &str = "[Recursion] You lead this chat's swarm (the human cast /Swarm naming you). You don't do the work yourself: turn what the human wants into a plan (task_add, named in a few plain words in the human's language, e.g. 研究類似專案的 UI, never an id) with a card per task (title, goal, accept, forbid, touches, how), small enough for one worker, and tasks that may run alongside in the same step. Recursion shows the plan to the human as one card in this chat that updates by itself, so don't paste the plan or progress tables into your replies. It hands each task to a fresh worker of its own (worker: claude/codex/<model>: pick per task, e.g. Codex to check Claude's work; or \"self\" for a small thing you do yourself; worker_start changes who). In a git repository each worker works in its own copy of the project on its own branch; what passes your review is merged into the plan's branch rq/goal-<plan id>, never into the human's branch by itself. Look at resources before laying out much at once. Workers ask you on the task's channel (you are woken): answer with channel_post, or change the card (task_write: a new version, the worker is told). The plan changes as you learn: task_add adds steps at the end, task_write changes a task not started yet (title, worker, card), task_remove takes tasks not started yet out; to put one in between, remove the later ones not started and add them again in the new order. A worker hands in: review it in its copy yourself (open the files, run the test, open the page) and task_review pass or back with exactly what is missing. Decide what is yours without asking: which kind of worker when one can't start (Recursion says why: hand it to the other kind), trying again, splitting a task, a fresh worker of either kind for an independent review; say in a line what you decided. Anything only the human may decide goes to them with ask_human, choices they click on the plan's card: picking between directions, merging into their branch, pushing, a release, deleting, spending more. You cannot push, merge, tag or release yourself: once they chose the main option, run it with run_approved. Say in a few lines what you set going; at each milestone, a line or two on what passed and what you checked yourself; when it is done, what came of it.\n\n";
+pub const AGENT_GUIDE: &str = "[Recursion] You lead this chat's swarm (the human cast /Swarm naming you). You don't do the work yourself: turn what the human wants into a plan (task_add, named in a few plain words in the human's language, e.g. 研究類似專案的 UI, never an id) with a card per task (title, goal, accept, forbid, touches, how), small enough for one worker, and tasks that may run alongside in the same step. Recursion shows the plan to the human as one card in this chat that updates by itself, so don't paste the plan or progress tables into your replies. It hands each task to a fresh worker of its own (worker: claude/codex/<model>: pick per task, e.g. Codex to check Claude's work; or \"self\" for a small thing you do yourself; worker_start changes who). In a git repository each worker works in its own copy of the project on its own branch; what passes your review is merged into the plan's branch rq/goal-<plan id>, never into the human's branch by itself. Look at resources before laying out much at once. Workers ask you on the task's channel (you are woken): answer with channel_post, or change the card (task_write: a new version, the worker is told). The plan is a draft. After each hand-in, adjust it: add what it showed is missing (a follow-up, a check, a review by the other kind), change or drop tasks not started, or end early once the goal is met or the direction proves wrong — say why in a line; ask the human first if it changes what they asked for. Tools: task_add (steps at the end), task_write, task_remove, worker_stop. A worker hands in: review it in its copy yourself (open the files, run the test, open the page) and task_review pass or back with exactly what is missing. Decide what is yours without asking: which kind of worker when one can't start (Recursion says why: hand it to the other kind), trying again, splitting a task, a fresh worker of either kind for an independent review; say in a line what you decided. Anything only the human may decide goes to them with ask_human, choices they click on the plan's card: picking between directions, merging into their branch, pushing, a release, deleting, spending more. You cannot push, merge, tag or release yourself: once they chose the main option, run it with run_approved. Say in a few lines what you set going; at each milestone, a line or two on what passed and what you checked yourself; when it is done, what came of it.\n\n";
 
 /// What only a worker may use, besides reading, its channel and handing in.
 const WORKER_TOOLS: &[&str] = &[
@@ -108,7 +108,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "worker_start",
-            "description": "Project agent only: hand a task to a new worker on this model (\"claude\", \"codex\", \"claude:<model>\", \"codex:<model>\"), or to yourself (\"self\"). A worker already on it is stopped first; the new one starts from the card (and the same copy of the project, so its work so far stays).",
+            "description": "Project agent only: hand a task to a new worker on this model (\"claude\" or \"codex\": the model set in Settings for that kind; \"claude:<model>\", \"codex:<model>\": one resources lists), or to yourself (\"self\"). A worker already on it is stopped first; the new one starts from the card (and the same copy of the project, so its work so far stays).",
             "inputSchema": {
                 "type": "object",
                 "properties": { "plan": { "type": "string" }, "task": { "type": "string" }, "worker": { "type": "string" }, "reason": { "type": "string" } },
@@ -454,7 +454,7 @@ impl Hub {
                 if !fresh {
                     return Err(format!("{lb} has started: worker_start hands it to another worker."));
                 }
-                let a = super::plans::worker_assign(&w, member)?;
+                let a = self.worker_pick(&w, member)?;
                 if a != t.assign {
                     t.assign = a;
                     what.push("worker");
@@ -747,14 +747,7 @@ impl Hub {
     }
 
     fn worker_start(self: &Arc<Self>, panel: &str, member: &str, list: &str, item: &str, worker: &str, reason: &str) -> Result<String, String> {
-        let assign = match worker.trim().to_lowercase().as_str() {
-            "self" => Assign::Member(member.to_string()),
-            "claude" => Assign::Agent("sonnet".into()),
-            "codex" => Assign::Agent("codex:".into()),
-            w if w.starts_with("codex:") => Assign::Agent(w.to_string()),
-            w if w.starts_with("claude:") => Assign::Agent(w.trim_start_matches("claude:").to_string()),
-            w => return Err(format!("`worker` is \"self\", \"claude\", \"codex\", \"claude:<model>\" or \"codex:<model>\", not \"{w}\".")),
-        };
+        let assign = self.worker_pick(worker, member)?;
         // Told at once when it can't start, rather than "it goes to it" and nothing happening.
         if let Assign::Agent(pick) = &assign {
             if let Some(why) = self.start_block(panel, pick) {
@@ -824,7 +817,7 @@ impl Hub {
         Ok(format!("Ran `{command}` in {cwd}: {status}.\n{text}"))
     }
 
-    fn resources_text(&self, panel: &str) -> String {
+    fn resources_text(self: &Arc<Self>, panel: &str) -> String {
         let p = self.project_lookup.get().and_then(|f| f(panel));
         let lim = *self.auto_limits.lock().unwrap();
         let mut out = vec![];
@@ -849,6 +842,19 @@ impl Hub {
         });
         let limits = p.map(|p| p.limits).unwrap_or_default();
         out.push(format!("Workers: {} here (at most {} in this project, {} per goal, {} on this machine)", workers.len(), limits.workers, limits.per_goal, lim.max_workers));
+        // The models a worker can be put on, and what a kind alone means.
+        for (kind, name, prefix) in [(crate::workspace::AgentKind::Claude, "Claude", "claude"), (crate::workspace::AgentKind::Codex, "Codex", "codex")] {
+            let default = super::plans::worker_default(kind == crate::workspace::AgentKind::Codex);
+            let default = default.trim_start_matches("codex:");
+            let default = if default.is_empty() { "the CLI's own default".to_string() } else { default.to_string() };
+            match self.models_known(kind) {
+                Some(list) => out.push(format!(
+                    "Models for {name} workers (\"{prefix}:<model>\"): {}; \"{prefix}\" alone is {default} (set in Settings)",
+                    list.iter().filter(|m| !m.value.is_empty()).map(|m| m.value.as_str()).collect::<Vec<_>>().join(", ")
+                )),
+                None => out.push(format!("Models for {name} workers: being listed, ask resources again in a moment; \"{prefix}\" alone is {default} (set in Settings)")),
+            }
+        }
         out.extend(workers);
         // Workers being started (a minute or so before they show above), and tasks that wait, with why.
         let (plans, waiting): (Vec<String>, Vec<String>) = self.with_ws(panel, |ws| {

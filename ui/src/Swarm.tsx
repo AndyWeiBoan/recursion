@@ -10,6 +10,7 @@ import { BrandMark, Icon } from "./icons";
 import type { AgentKind, Msg, Plan, Task, Workspace } from "./types";
 import { openThreads } from "./threadsUI";
 import { showTodoList } from "./todoOpen";
+import { QuoteButton } from "./refs";
 import { modelLabel, renderMarkdown, TaskTranscript, toolName } from "./WorkspaceView";
 
 type TaskRef = { list: string; task: string };
@@ -323,6 +324,7 @@ export function SwarmCard({ panel, ws, plan }: { panel: string; ws: Workspace; p
           {mins > 0 && <> · {t("swarm.mins", { m: mins })}</>}
           {cost > 0 && <> · ${cost.toFixed(2)}</>}
         </span>
+        <QuoteButton panel={panel} p={{ ref: { kind: "todo", id: plan.id, title: plan.name } }} />
       </div>
       {!all && <div className="swk-bar"><i style={{ width: `${items.length ? (done / items.length) * 100 : 0}%` }} /></div>}
       {going.slice(0, 3).map((x) => {

@@ -399,6 +399,12 @@ pub struct State {
     /// The model recaps are summed up on (one the Claude CLI offers); `None` is Sonnet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap_model: Option<String>,
+    /// The models a swarm's workers run on when its leader names only the kind ("claude", "codex");
+    /// `None`: Sonnet, and Codex's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_claude_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_codex_model: Option<String>,
     /// Every plan running by itself held: nobody new is woken (Home's 自動化).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_off: bool,

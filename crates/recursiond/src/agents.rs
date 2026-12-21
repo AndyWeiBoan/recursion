@@ -26,7 +26,7 @@ mod models;
 mod polls;
 mod rewind;
 mod threads;
-mod plans;
+pub mod plans;
 mod auto;
 pub(crate) mod project;
 mod worktree;
@@ -574,6 +574,28 @@ impl Hub {
 
     /// What the CLI offers, as it said lately (10 minutes), or (`refresh`) asked again: a CLI can be
     /// upgraded under a running app, with models the old one didn't have.
+    /// A kind's models if they are known (listed in the last 10 minutes); otherwise they are asked
+    /// for now, for the next time. For what can't wait on the CLI (a tool's answer).
+    pub(crate) fn models_known(self: &Arc<Self>, kind: AgentKind) -> Option<Vec<ModelOption>> {
+        let key = match kind {
+            AgentKind::Claude => "claude",
+            AgentKind::Codex => "codex",
+            AgentKind::Acp => return None,
+        };
+        if let Ok(cache) = self.models.try_lock() {
+            if let Some((at, list)) = cache.get(key) {
+                if at.elapsed() < std::time::Duration::from_secs(600) && !list.is_empty() {
+                    return Some(list.clone());
+                }
+            }
+        }
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let _ = hub.models(kind, false).await;
+        });
+        None
+    }
+
     pub async fn models(&self, kind: AgentKind, refresh: bool) -> Result<Vec<ModelOption>, String> {
         let key = match kind {
             AgentKind::Claude => "claude",

@@ -9,6 +9,8 @@ import { copyPath, saveDownload } from "./clipboard";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { nameOf, openAt, type Picture } from "./pictures";
+import { addToChat, mediaPayload } from "./refs";
+import { FloatMenu } from "./SessionTree";
 
 /** Whether `el` is in view (a little before, so it is there by the time it is). */
 function useSeen<T extends Element>(): [React.RefObject<T>, boolean] {
@@ -26,13 +28,21 @@ function useSeen<T extends Element>(): [React.RefObject<T>, boolean] {
 function Tile({ panel, p, big, onOpen, onThumb, hidden }: { panel: string; p: Picture; big: boolean; onOpen: () => void; onThumb: (id: string, thumb: string) => void; hidden: boolean }) {
   const [ref, seen] = useSeen<HTMLButtonElement>();
   const thumb = useThumb(panel, p.path, seen, big ? 512 : 256);
+  // Right-click: into the chat box, as a reference.
+  const [menu, setMenu] = useState(false);
   useEffect(() => {
     if (thumb) onThumb(p.id, thumb);
   }, [thumb]);
   if (hidden) return null;
   const name = nameOf(p);
   return (
-    <button ref={ref} type="button" className={`iw-tile${big ? " big" : ""}${thumb === undefined ? " loading" : ""}`} onClick={onOpen} title={p.prompt ? `${name}\n${p.prompt}` : name}>
+    <>
+    {menu && (
+      <FloatMenu anchor={ref.current} onClose={() => setMenu(false)}>
+        <button onClick={() => (setMenu(false), addToChat(panel, mediaPayload(panel, p.path, name)))}>{t("ref.add")}</button>
+      </FloatMenu>
+    )}
+    <button ref={ref} type="button" className={`iw-tile${big ? " big" : ""}${thumb === undefined ? " loading" : ""}`} onClick={onOpen} onContextMenu={(e) => (e.preventDefault(), setMenu(true))} title={p.prompt ? `${name}\n${p.prompt}` : name}>
       {thumb ? (
         <img src={thumb} alt={name} draggable={false} />
       ) : thumb === null ? (
@@ -43,6 +53,7 @@ function Tile({ panel, p, big, onOpen, onThumb, hidden }: { panel: string; p: Pi
         </span>
       ) : null}
     </button>
+    </>
   );
 }
 

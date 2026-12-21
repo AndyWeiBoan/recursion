@@ -9,6 +9,7 @@ import { t } from "./i18n";
 import { fetchWhole, mediaOk, seekable } from "./media";
 import { nameOf, type Picture } from "./pictures";
 import { FloatMenu } from "./SessionTree";
+import { addToChat, mediaPayload } from "./refs";
 
 /** The tallest line; each line is 2px with a 2px gap, as many as fit the width. */
 const TALL = 24;
@@ -219,6 +220,7 @@ function AudioCard({ panel, a }: { panel: string; a: Picture }) {
       </div>
       {menu && (
         <FloatMenu anchor={menu} onClose={() => setMenu(null)}>
+          <button onClick={() => (setMenu(null), addToChat(panel, mediaPayload(panel, a.path, nameOf(a))))}>{t("ref.add")}</button>
           {!cantPlay && <button onClick={() => (setMenu(null), setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]))}>{`${t("vc.speed")}：${SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]}×`}</button>}
           <button onClick={() => (setMenu(null), void save())}>{t("iw.save")}</button>
           <button onClick={() => (setMenu(null), send({ t: "file_open_window", panel, path: a.path }))}>{t("iw.window")}</button>

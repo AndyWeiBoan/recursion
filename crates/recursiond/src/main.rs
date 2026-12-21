@@ -354,6 +354,8 @@ enum In {
     SetToolsOff { off: Vec<String> },
     /// The model recaps are summed up on (`None`: the default, Sonnet).
     SetRecapModel { model: Option<String> },
+    /// A swarm worker's model when its leader names only the kind (None: the default).
+    SetWorkerModel { kind: AgentKind, model: Option<String> },
     /// The human's spells, all of them, in order.
     SetSpells { spells: Vec<model::Spell> },
     WsRemoveAgent { panel: String, member: String },
@@ -2046,6 +2048,16 @@ impl App {
                 i18n::set_lang(lang.as_deref());
                 self.state.lock().unwrap().lang = lang;
             }
+            SetWorkerModel { kind, model } => {
+                let model = model.map(|m| m.trim_start_matches("codex:").to_string()).filter(|m| agents::recap::writer_model_ok(m));
+                let mut st = self.state.lock().unwrap();
+                match kind {
+                    AgentKind::Claude => st.worker_claude_model = model,
+                    AgentKind::Codex => st.worker_codex_model = model,
+                    AgentKind::Acp => {}
+                }
+                agents::plans::set_worker_models(st.worker_claude_model.as_deref(), st.worker_codex_model.as_deref());
+            }
             SetRecapModel { model } => {
                 let model = model.filter(|m| agents::recap::writer_model_ok(m));
                 agents::recap::set_writer_model(model.as_deref());
@@ -2782,6 +2794,7 @@ fn load_state() -> State {
     i18n::set_lang(st.lang.as_deref());
     agenttools::set_off(&st.tools_off);
     agents::recap::set_writer_model(st.recap_model.as_deref());
+    agents::plans::set_worker_models(st.worker_claude_model.as_deref(), st.worker_codex_model.as_deref());
     // The composer menu's own picks become spells, once: the human's to change, drop or reorder.
     model::Spell::seed(&mut st);
     // Home is always there, first: older states get it too.

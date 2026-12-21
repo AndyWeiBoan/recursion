@@ -10,6 +10,7 @@ import { Icon } from "./icons";
 import { nameOf, type Picture } from "./pictures";
 import { mediaOk, piecesOf, seekable } from "./media";
 import { FloatMenu } from "./SessionTree";
+import { addToChat, mediaPayload } from "./refs";
 
 const SPEEDS = [1, 1.5, 2, 0.5];
 
@@ -151,6 +152,7 @@ function VideoCard({ panel, v }: { panel: string; v: Picture }) {
       <div className="vc-cap" title={v.path}>{name}</div>
       {menu && (
         <FloatMenu anchor={moreBtn.current} onClose={() => setMenu(false)}>
+          <button onClick={() => (setMenu(false), addToChat(panel, mediaPayload(panel, v.path, nameOf(v))))}>{t("ref.add")}</button>
           <button onClick={() => (setMenu(false), void save())}>{t("iw.save")}</button>
           <button onClick={() => (setMenu(false), open())}>{t("iw.window")}</button>
           <button onClick={() => (setMenu(false), elsewhere())}>{t("vc.open")}</button>

@@ -114,6 +114,9 @@ export interface State {
   tools_off?: string[];
   /** The model recaps are summed up on; absent: Sonnet. */
   recap_model?: string | null;
+  /** The models a swarm's workers run on when its leader names only the kind; absent: Sonnet, Codex's own default. */
+  worker_claude_model?: string | null;
+  worker_codex_model?: string | null;
   /** Sessions and chats the human closed, newest last; they can be opened again. */
   closed?: Closed[];
   /** The human's spells (Spells.tsx), shared by every chat. */
@@ -246,6 +249,7 @@ export type Cmd =
   | { t: "recap_delete"; panel: string; id: number }
   | { t: "recap_restore"; panel: string; id: number }
   | { t: "set_recap_model"; model: string | null }
+  | { t: "set_worker_model"; kind: "claude" | "codex"; model: string | null }
   | { t: "set_spells"; spells: Spell[] }
   | { t: "recap_cancel"; panel: string }
   | { t: "recap_summarize_all"; panel: string }

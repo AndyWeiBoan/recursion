@@ -42,7 +42,7 @@ import { dropEditorSel, selWhere, toCodeSel, useEditorSel } from "./editorSel";
 import { ChangesCard, openDiff } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
-import { addToChat, RefChip, takeRefs } from "./refs";
+import { addToChat, mediaPayload, RefChip, takeRefs } from "./refs";
 import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type Bilingual, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating, type SpellUse } from "./types";
 import { TurnActions } from "./TurnActions";
 import { markSeen } from "./seen";
@@ -2489,7 +2489,7 @@ const Transcript = memo(function Transcript({
         const el = (e.target as HTMLElement).closest<HTMLElement>("[data-msg]");
         if (!el || (e.target as HTMLElement).closest("a, input, textarea, .loc-tag")) return;
         const msg = messages.find((x) => x.id === el.dataset.msg);
-        if (!msg || (msg.kind !== "text" && msg.kind !== "doc" && !(msg.kind === "run" && debateOf(panel, msg)))) return;
+        if (!msg || (msg.kind !== "text" && msg.kind !== "doc" && !(msg.kind === "run" && planCardOf(panel, msg)))) return;
         e.preventDefault();
         const quote = msg.kind === "text" ? quoteIn(el) : "";
         setPick(null);
@@ -2646,6 +2646,13 @@ const Transcript = memo(function Transcript({
   );
 });
 
+/** The plan a run message shows as a card (a debate's, a swarm's), to quote it by. */
+function planCardOf(panel: string, m: Msg) {
+  if (m.kind !== "run") return undefined;
+  const ws = getWorkspace(panel);
+  return debateOf(panel, m) ?? swarmPlans(ws).find((p) => p.id === m.plan);
+}
+
 /** The debate a run message is about, if it is one: its plan in this chat. */
 function debateOf(panel: string, m: Msg) {
   if (m.kind !== "run") return undefined;
@@ -2678,7 +2685,8 @@ function MessageMenu({ panel, menu, threads, onClose }: { panel: string; menu: C
     };
   }, []);
   const m = menu.msg;
-  const debate = debateOf(panel, m);
+  // A debate's or a swarm's card: quoted as its plan.
+  const debate = planCardOf(panel, m);
   const text = m.kind === "text" ? m.text : "";
   const hasWhole = threads.some((t) => t.msg === m.id && t.whole);
   const act = (f: () => void) => () => (f(), onClose());
@@ -2792,7 +2800,7 @@ function SwarmAt({ panel, plan, line }: { panel: string; plan: string; line: Msg
   const first = ws?.messages.find((m) => m.kind === "run" && m.plan === plan && !queued.has(m.id))?.id;
   const last = ws?.messages.findLast((m) => m.kind === "run" && m.plan === plan && !queued.has(m.id))?.id;
   // The card on its first line, what it asks on its latest: each once.
-  if (ws && p) return line.id === first || line.id === last ? <div className="sw-at">{line.id === first && <SwarmCard panel={panel} ws={ws} plan={p} />}{line.id === last && <SwarmNote panel={panel} ws={ws} plan={p} />}</div> : null;
+  if (ws && p) return line.id === first || line.id === last ? <div className="sw-at" data-msg={line.id}>{line.id === first && <SwarmCard panel={panel} ws={ws} plan={p} />}{line.id === last && <SwarmNote panel={panel} ws={ws} plan={p} />}</div> : null;
   if (!line.text) return null;
   return <div className={`m-sys m-run${line.woke ? " woke" : ""}`} title={line.brief || undefined}>{line.text}</div>;
 }
@@ -2874,7 +2882,7 @@ const MessageView = memo(function MessageView({
                   {m.skill && <SkillChip name={m.skill} />}
                   {/* A picture opens under its row in Materials, beside the chat, not in a tab of its own. */}
                   {m.files?.map((f) => (
-                    <FileChip key={f} panel={panel} path={f} onOpen={isImagePath(f) ? () => previewInDrawer(panel, { preview: `img:${m.id}/${f}` }) : undefined} />
+                    <FileChip key={f} panel={panel} path={f} onOpen={isImagePath(f) ? () => previewInDrawer(panel, { preview: `img:${m.id}/${f}` }) : undefined} onQuote={() => addToChat(panel, mediaPayload(panel, f))} />
                   ))}
                   {m.refs?.map((r) => (
                     <RefChip key={`${r.kind}/${r.id}/${r.item ?? ""}`} panel={panel} r={r} />

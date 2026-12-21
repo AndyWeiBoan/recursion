@@ -30,6 +30,13 @@ export function addToChat(panel: string, p: Payload) {
   takers.get(panel)?.(p);
 }
 
+/** A picture, video, sound or file of the chat, as what goes in the box: the agent's shared file
+ *  (its 產出 entry, so the agents are told what it is), else the file itself, attached. */
+export function mediaPayload(panel: string, path: string, title?: string): Payload {
+  const a = (getWorkspace(panel)?.artifacts ?? []).find((x) => x.kind === "file" && x.target === path && !x.removed);
+  return a ? { ref: { kind: "file", id: a.id, title: title || a.title } } : { image: path };
+}
+
 export const REF_ICON: Record<OutputRef["kind"], IconName> = { doc: "doc", diagram: "diagram", page: "page", file: "file", poll: "poll", todo: "todo", thread: "thread", recap: "recap", knowledge: "knowledge", workflow: "workflow", wiki: "wiki" };
 
 /** Its current title, or that it is gone (taken off the 產出 list, or deleted). */

@@ -13,7 +13,7 @@
 //! they changed. Saved with the chat.
 
 use super::Hub;
-use crate::workspace::{now_ms, Assign, Ignored, PlanKind, Rel, TaskEvent, Task, Plan, TaskState};
+use crate::workspace::{now_ms, AgentKind, Assign, Ignored, PlanKind, Rel, TaskEvent, Task, Plan, TaskState};
 use serde_json::{json, Value};
 
 /// The plan's steps: runs of tasks (by index) next to each other with the same non-zero group.
@@ -74,15 +74,60 @@ pub(super) fn find_list<'a>(lists: &'a mut [Plan], key: &str) -> Option<&'a mut 
 }
 
 /// Tasks by place (2.1), id, or #number (kept from before plans).
+/// The model a swarm worker named only by its kind ("claude", "codex") runs on: the human's pick
+/// in Settings, else Sonnet for Claude and the CLI's own default for Codex.
+static WORKER_MODELS: std::sync::RwLock<(Option<String>, Option<String>)> = std::sync::RwLock::new((None, None));
+pub const WORKER_CLAUDE: &str = "sonnet";
+
+/// The human's picks (`None`: the default above).
+pub fn set_worker_models(claude: Option<&str>, codex: Option<&str>) {
+    let ok = |m: Option<&str>| m.map(|m| m.trim_start_matches("codex:")).filter(|m| super::recap::writer_model_ok(m)).map(str::to_string);
+    *WORKER_MODELS.write().unwrap() = (ok(claude), ok(codex));
+}
+
+/// What "claude" / "codex" mean now: the pick an agent of that kind is started on.
+pub fn worker_default(codex: bool) -> String {
+    let (c, x) = WORKER_MODELS.read().unwrap().clone();
+    if codex {
+        format!("codex:{}", x.unwrap_or_default())
+    } else {
+        c.unwrap_or_else(|| WORKER_CLAUDE.into())
+    }
+}
+
 /// A swarm task's `worker`, as its leader names it: a new worker of a kind (or model), or itself.
 pub(super) fn worker_assign(w: &str, member: &str) -> Result<Assign, String> {
     Ok(match w.trim().to_lowercase().as_str() {
         "self" => Assign::Member(member.to_string()),
-        "claude" => Assign::Agent("sonnet".into()),
-        "codex" => Assign::Agent("codex:".into()),
+        "claude" => Assign::Agent(worker_default(false)),
+        "codex" => Assign::Agent(worker_default(true)),
         w if w.starts_with("codex:") || w.starts_with("claude:") => Assign::Agent(w.trim_start_matches("claude:").to_string()),
         w => return Err(format!("`worker` is \"self\", \"claude\", \"codex\", \"claude:<model>\" or \"codex:<model>\", not \"{w}\".")),
     })
+}
+
+impl super::Hub {
+    /// `worker_assign`, and a model named that its CLI doesn't list refused, with the ones it does
+    /// (a typo started a worker on nothing, or on whatever the CLI made of it). Not checked while
+    /// the list isn't known yet: it is asked for then, for the next time.
+    pub(super) fn worker_pick(self: &std::sync::Arc<Self>, w: &str, member: &str) -> Result<Assign, String> {
+        let a = worker_assign(w, member)?;
+        // Only a model the leader named: a kind alone is the human's pick in Settings.
+        if let (Assign::Agent(pick), true) = (&a, w.contains(':')) {
+            let (kind, model) = super::auto::pick_parts(pick);
+            let Some(model) = model else { return Ok(a) };
+            // A full Claude model id ("claude-opus-5-5") is the CLI's too, though it lists aliases.
+            let full_id = kind == AgentKind::Claude && model.starts_with("claude-");
+            if let Some(list) = self.models_known(kind).filter(|_| !full_id) {
+                if !list.iter().any(|m| m.value.eq_ignore_ascii_case(&model) || m.label.eq_ignore_ascii_case(&model)) {
+                    let prefix = if kind == AgentKind::Codex { "codex:" } else { "claude:" };
+                    let names: Vec<String> = list.iter().filter(|m| !m.value.is_empty()).map(|m| format!("{prefix}{}", m.value)).collect();
+                    return Err(format!("No model \"{model}\" for {}: pick one of {}, or just \"{}\" ({}).", if kind == AgentKind::Codex { "Codex" } else { "Claude" }, names.join(", "), &prefix[..prefix.len() - 1], worker_default(kind == AgentKind::Codex)));
+                }
+            }
+        }
+        Ok(a)
+    }
 }
 
 pub(super) fn find_task(l: &Plan, key: &str) -> Option<usize> {
@@ -945,7 +990,7 @@ impl Hub {
                     let assign = match v["assign"].as_str().map(|a| a.trim().trim_start_matches('@')).filter(|a| !a.is_empty()) {
                         None if proj => match v["worker"].as_str().map(str::trim).filter(|w| !w.is_empty()) {
                             None => Assign::Agent(own_pick.clone()),
-                            Some(w) => worker_assign(w, member)?,
+                            Some(w) => self.worker_pick(w, member)?,
                         },
                         None => Assign::Anyone,
                         Some(a) => match agents.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(a)) {
@@ -1260,7 +1305,7 @@ pub fn tools() -> Value {
             "accept": { "type": "string", "description": "Project mode: how to tell it is done (what the reviewer checks)" },
             "forbid": { "type": "string", "description": "Project mode: what the worker must not do" },
             "touches": { "type": "array", "items": { "type": "string" }, "description": "Project mode: the paths it changes (files or folders). Tasks whose paths overlap never run at once; none given: the whole project (it runs alone)" },
-            "worker": { "type": "string", "description": "Project mode: who does it — a new worker on \"claude\", \"codex\", \"claude:<model>\" or \"codex:<model>\" (default: your own model), or \"self\" for a small thing you do yourself" }
+            "worker": { "type": "string", "description": "Project mode: who does it — a new worker on \"claude\" or \"codex\" (the model the human set in Settings for that kind; resources lists it), \"claude:<model>\" or \"codex:<model>\" (a model resources lists), or \"self\" for a small thing you do yourself. Left out: a worker on your own model" }
         },
         "required": ["title"]
     });
@@ -1388,6 +1433,21 @@ pub(super) fn plain_claim_ok(l: &Plan, i: usize, at: usize, st: &[Vec<usize>], m
 mod tests {
     use super::*;
     use crate::workspace::{Assign, Rel};
+
+    #[test]
+    fn a_worker_named_by_kind_runs_on_the_model_set_in_settings() {
+        set_worker_models(None, None);
+        assert_eq!(worker_assign("claude", "m").unwrap(), Assign::Agent("sonnet".into()));
+        assert_eq!(worker_assign("codex", "m").unwrap(), Assign::Agent("codex:".into()));
+        set_worker_models(Some("opus"), Some("codex:gpt-6.2-sol"));
+        assert_eq!(worker_assign("Claude", "m").unwrap(), Assign::Agent("opus".into()));
+        assert_eq!(worker_assign("codex", "m").unwrap(), Assign::Agent("codex:gpt-6.2-sol".into()));
+        // Named models stay as named; nothing that could pass for an option is taken.
+        assert_eq!(worker_assign("claude:haiku", "m").unwrap(), Assign::Agent("haiku".into()));
+        set_worker_models(Some("--evil"), None);
+        assert_eq!(worker_assign("claude", "m").unwrap(), Assign::Agent("sonnet".into()));
+        set_worker_models(None, None);
+    }
 
     fn task(id: &str, group: u64, detach: bool, state: TaskState) -> Task {
         Task {

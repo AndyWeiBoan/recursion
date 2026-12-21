@@ -230,6 +230,39 @@ function RecapModel() {
   );
 }
 
+/** The model a swarm's workers of one kind run on when its leader names only the kind ("claude",
+ *  "codex"): any its CLI offers. Unpicked: Sonnet, or Codex's own default. */
+function WorkerModel({ kind }: { kind: "claude" | "codex" }) {
+  const { state } = useSnapshot();
+  const list = useModels(kind);
+  const saved = (kind === "claude" ? state?.worker_claude_model : state?.worker_codex_model) ?? "";
+  const opts = list.models.filter((x) => x.value);
+  // One picked that the CLI no longer lists still shows.
+  const options = !saved || opts.some((x) => x.value === saved) ? opts : [...opts, { value: saved, label: saved, description: "" }];
+  return (
+    <label className="field acct-recap">
+      <span className="field-label-row">
+        <span className="field-label">{t(kind === "claude" ? "settings.workerClaude" : "settings.workerCodex")}</span>
+        <ModelRefresh kind={kind} />
+      </span>
+      <div className="select-wrap">
+        <select value={saved} onChange={(e) => send({ t: "set_worker_model", kind, model: e.target.value || null })}>
+          <option value="">{t(kind === "claude" ? "settings.workerSonnet" : "settings.workerCodexDefault")}</option>
+          {options.map((x) => (
+            <option key={x.value} value={x.value} title={x.description}>
+              {x.label}
+            </option>
+          ))}
+        </select>
+        <span className="chev" aria-hidden="true">
+          <Icon name="dropdown" size={14} />
+        </span>
+      </div>
+      {kind === "codex" && <span className="field-hint">{list.error || t("settings.workerHint")}</span>}
+    </label>
+  );
+}
+
 export function AccountsPane() {
   const accounts = useAccounts();
   const [adding, setAdding] = useState<AgentKind | null>(null);
@@ -273,6 +306,11 @@ export function AccountsPane() {
       <section className="acct-group">
         <h3>{t("settings.recapGroup")}</h3>
         <RecapModel />
+      </section>
+      <section className="acct-group">
+        <h3>{t("settings.workerGroup")}</h3>
+        <WorkerModel kind="claude" />
+        <WorkerModel kind="codex" />
       </section>
     </div>
   );
