@@ -1790,6 +1790,7 @@
   "wiki.week": "近 7 天：被查 {looked} 次、被引用 {used} 次、被質疑 {doubts} 次、修正 {fixed} 條",
   "wiki.retired": "查證後已失效",
   "wiki.important": "重要",
+  "wiki.unconfirmed": "待確認：找不到你答應的那句話",
   "wiki.rewritten": "已改寫",
   "wiki.added": "由查證新增",
   "wiki.stats": "查 {looked} · 引用 {used} · 質疑 {doubts} · 錯 {wrong}",

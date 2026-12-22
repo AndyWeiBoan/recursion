@@ -22,6 +22,8 @@ export type Decision = {
   judged: "llm" | "human" | "check" | null;
   /** Costly to miss: given to an agent as it joins. */
   important?: boolean;
+  /** Noted at an agent's message, with no yes of the human's found (older recaps). */
+  unconfirmed?: boolean;
   /** Its words rewritten after a checked doubt; one added by a checked doubt (no recap). */
   rewritten?: boolean;
   added?: boolean;

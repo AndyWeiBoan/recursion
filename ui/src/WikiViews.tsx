@@ -361,6 +361,7 @@ export function WikiViewer({ panel }: { panel: string }) {
                                 {past.length > 0 && ` · ${tr("wiki.changes", { n: past.length })}`}
                                 {d.judged === "human" && ` · ${tr("dec.byHuman")}`}
                                 {d.important && ` · ${tr("wiki.important")}`}
+                                {d.unconfirmed && ` · ${tr("wiki.unconfirmed")}`}
                                 {d.rewritten && ` · ${tr("wiki.rewritten")}`}
                                 {d.added && ` · ${tr("wiki.added")}`}
                                 {d.stats && d.stats.found + d.stats.opened + d.stats.used + d.stats.doubts > 0 && ` · ${tr("wiki.stats", { looked: d.stats.found + d.stats.opened, used: d.stats.used, doubts: d.stats.doubts, wrong: d.stats.wrong })}`}

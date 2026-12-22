@@ -262,6 +262,20 @@ pub fn marks(project: &str) -> (Vec<Mark>, Reach) {
     (out, reach)
 }
 
+/// The decisions (by id, as `marks` numbers them) whose recap could not find the human's yes for
+/// them: made at an agent's message before decisions named one (`recaps::migrate`). Shown and
+/// searched as unconfirmed, not given to an agent as the human's.
+pub fn unconfirmed(project: &str) -> std::collections::HashSet<String> {
+    recaps::index(project)
+        .into_iter()
+        .filter(|r| r.summarized())
+        .flat_map(|r| {
+            let id = r.id;
+            r.draft.chapters.iter().flat_map(|c| &c.marks).filter(|m| m.kind == "decision").enumerate().filter(|(_, m)| m.review == "unconfirmed").map(move |(k, _)| format!("{id}.{}", k + 1)).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// What the marks are, in a few characters: it changes when any is added, dropped or reworded.
 pub fn basis(marks: &[Mark]) -> String {
     use std::hash::{Hash, Hasher};

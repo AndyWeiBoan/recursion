@@ -1808,6 +1808,7 @@
   "wiki.week": "Last 7 days: looked up {looked}×, used {used}×, doubted {doubts}×, set right {fixed}",
   "wiki.retired": "Retired after checking a doubt",
   "wiki.important": "important",
+  "wiki.unconfirmed": "unconfirmed: no yes of yours found",
   "wiki.rewritten": "rewritten",
   "wiki.added": "added from a doubt",
   "wiki.stats": "looked up {looked} · used {used} · doubted {doubts} · wrong {wrong}",

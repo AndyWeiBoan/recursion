@@ -614,13 +614,14 @@ Rules:
         let cited = self.cited_all(project, &all);
         let counts = decisions::counts(&all, &evs, &cited);
         let sorted = page.is_some();
+        let unconfirmed = decisions::unconfirmed(project);
         let items: Vec<Value> = all
             .iter()
             .map(|i| {
                 json!({
                     "id": i.id, "at": i.at, "recap": i.recap, "recap_title": titles.get(&i.recap), "chat": i.chat, "chat_label": labels.get(&i.chat), "text": i.words(), "rewritten": i.rewritten.is_some(),
                     "status": sorted.then_some(i.status), "by": i.by, "why": i.why, "judged": sorted.then_some(i.judged), "chapter": i.chapter,
-                    "important": i.important, "added": i.recap == 0, "stats": counts.get(&i.id),
+                    "important": i.important, "added": i.recap == 0, "stats": counts.get(&i.id), "unconfirmed": unconfirmed.contains(&i.id),
                 })
             })
             .collect();
@@ -1003,7 +1004,8 @@ const JOIN_TOP: usize = 30;
 pub fn decisions_pointer(project: &str, chat: &str) -> String {
     let (marks, _) = decisions::marks(project);
     let page = decisions::load(project);
-    let all: Vec<Item> = current_items(project, &marks, page.as_ref()).into_iter().filter(|i| !retired(i) && i.status == Status::InForce).collect();
+    let unconfirmed = decisions::unconfirmed(project);
+    let all: Vec<Item> = current_items(project, &marks, page.as_ref()).into_iter().filter(|i| !retired(i) && i.status == Status::InForce && !unconfirmed.contains(&i.id)).collect();
     if all.is_empty() {
         return String::new();
     }
