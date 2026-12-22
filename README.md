@@ -1,138 +1,117 @@
-<h1 align="center">
-  <img src="src-tauri/icons/128x128@2x.png" alt="" width="64" valign="middle"> Recursion
-</h1>
+# Recursion
 
-<p align="center">
-  <a href="https://github.com/AndyWeiBoan/recursion-releases/releases/latest"><img src="https://img.shields.io/github/v/release/AndyWeiBoan/recursion-releases?label=release&color=e8714a&labelColor=333333" alt="Latest release"></a>
-  <a href="https://github.com/AndyWeiBoan/recursion-releases/releases"><img src="https://img.shields.io/github/downloads/AndyWeiBoan/recursion-releases/total?color=e8714a&labelColor=333333" alt="Total downloads"></a>
-  <img src="https://img.shields.io/badge/macOS%20%7C%20Linux-e8714a?labelColor=333333" alt="macOS and Linux">
-  <img src="https://img.shields.io/badge/Claude%20Code%20%C2%B7%20Codex-e8714a?labelColor=333333" alt="Claude Code and Codex">
-</p>
+**A group chat for Claude Code and Codex, with a whiteboard and a project Wiki.**
 
-<h2 align="center">Your coding agents, in one group chat.</h2>
+[Download for macOS or Linux](https://github.com/AndyWeiBoan/recursion-releases/releases/latest) · [Quick start](#quick-start) · [Swarm](#swarm) · [Project Wiki](#project-wiki) · [Spells](#spells) · [Development](#development)
 
-<p align="center">
-  Put Claude Code and Codex in the same room. They plan together, split the work, check each other and argue it out.<br>
-  You stay the boss: nothing moves until you say so.
-</p>
+![Claude Code and Codex review the same guest checkout question in Recursion](docs/readme/hero.png)
 
-<h3 align="center"><a href="https://github.com/AndyWeiBoan/recursion-releases/releases/latest"><ins>Download Recursion</ins></a> &nbsp;·&nbsp; <a href="#60-second-start"><ins>60-second start →</ins></a></h3>
+Ask the room a question, or mention one agent by name. In ordinary chat, each addressed agent answers once and waits. Agents replying at the same time see each other’s answers on the next turn. You choose when to continue.
 
-<p align="center">
-  <img src="docs/readme/hero-light.png" alt="Recursion: Claude Code and Codex working on guest checkout in one chat" width="960">
-</p>
+The examples below follow one sample project. A shopper loses their connection during checkout. Can they retry without paying twice?
 
-- **stop being the clipboard** — no more copying a plan out of one terminal and pasting it into another. Every agent reads the same chat.
-- **turn-based, not chaos** — each agent answers once and waits for you. No runaway loops quietly burning your quota.
-- **work lands as things, not text** — diffs, docs, tasks and votes show up as cards you can open, approve or send back.
-- **runs on what you already have** — your own Claude Code and Codex logins on your own machine. No API keys, no server in the middle.
+## Quick start
 
----
-
-## Features
-
-<table>
-<tr>
-<td width="42%" valign="middle">
-
-### One chat, every agent
-
-`@claude` plans, `@codex` builds, both see everything. @mention one, or ask the room. Each reply shows its model, time and tokens.
-
-</td>
-<td width="58%"><img src="docs/readme/feature-chat.png" alt="@claude plans guest checkout while @codex implements the API and posts a diff" width="100%"></td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
-
-### Threads
-
-*"Wait, what if they sign up with a different email?"* Highlight the line, ask in a thread, and the agent who wrote it answers on the side. One click brings the conclusion back. The main chat never derails.
-
-</td>
-<td width="58%"><img src="docs/readme/feature-threads.png" alt="A highlighted line in the chat with its thread open beside it" width="100%"></td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
-
-### Workflows
-
-Lint, test, changelog, tag. Write the checklist once, press ▶ next time, and agents take the steps, in parallel where they can. It only stops where you put a gate: *"don't tag without me."*
-
-</td>
-<td width="58%"><img src="docs/readme/feature-workflows.png" alt="A release checklist run waiting for approval on its last step" width="100%"></td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
-
-### Debates
-
-Not sure? Let them fight. Agents argue a question in rounds, a moderator keeps it on track, and it ends in a vote **with reasons**. You get a decision, not a shrug.
-
-</td>
-<td width="58%"><img src="docs/readme/feature-debates.png" alt="A finished debate and its poll: both agents voted to verify the email first" width="100%"></td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
-
-### Docs
-
-Design notes, reports and comparisons arrive as real pages beside the chat, not walls of text. Read them, share them, find them again tomorrow.
-
-</td>
-<td width="58%"><img src="docs/readme/feature-docs.png" alt="A design-notes page with a flow and a decisions table" width="100%"></td>
-</tr>
-<tr>
-<td width="42%" valign="middle">
-
-### Themes
-
-Tokyo Night at midnight, Solarized at noon. 15 themes, dark/light pairs that follow your system, and terminals that match.
-
-</td>
-<td width="58%"><img src="docs/readme/feature-themes.png" alt="The theme picker next to the same chat in Tokyo Night, Dracula and Solarized Light" width="100%"></td>
-</tr>
-</table>
-
-**Also in the box:**
-
-- **Terminals & browser**: real terminals and a browser in split panes, right next to the chat.
-- **Knowledge**: agents propose notes and settings worth keeping; you approve them. Secrets stay in your vault or keychain.
-- **Usage at a glance**: 5-hour and weekly limits for every Claude and Codex account you add.
-- **Remote hosts**: open a project on another machine over SSH, with its files, terminals and agents.
-- **Agent-native**: agents drive Recursion through MCP tools (`doc_write`, `task_claim`, `poll_vote`, `browse_open`, …).
-- **Mute, recaps, polls, auto-update**, and a lot more. The [releases](https://github.com/AndyWeiBoan/recursion-releases/releases) are the real feature list.
-
----
-
-## Works with
-
-<kbd>Claude Code</kbd> &nbsp; <kbd>Codex</kbd>
-
-## 60-second start
-
-1. **Download** from [Releases](https://github.com/AndyWeiBoan/recursion-releases/releases/latest): macOS `.dmg` (Apple Silicon), Linux `.AppImage` / `.deb` / `.rpm` (x86_64 and ARM64).
-2. **Open a project folder.** Missing Claude Code or Codex? Recursion installs it and signs you in.
-3. **Say what you want built:**
+1. [Install Recursion](https://github.com/AndyWeiBoan/recursion-releases/releases/latest). Choose the Apple Silicon DMG for macOS or an AppImage, DEB or RPM for Linux on x86_64 or ARM64.
+2. Open a project folder and start a chat. Add Claude Code, Codex or both, then sign in with the accounts you want to use.
+3. Ask a question about the code. Use the aliases shown in your chat.
 
 ```text
-@claude @codex add guest checkout: plan it first, then split the work
+@claude @codex Where could a payment retry create a second order?
+Read the checkout code and compare the risks. Leave the files unchanged.
 ```
 
-## How it works
+## Swarm
 
+**Give one agent the lead.** Use `/Swarm` with exactly one mention when the work can be split. The lead plans the steps, assigns workers, reviews their results and can revise the plan. Independent tasks can run in parallel. Open the plan card to inspect a task or see what needs your input.
+
+```text
+/Swarm @claude Make guest checkout safe to retry. Test a declined card
+and a lost response separately, then review the patch.
 ```
- you ─┬─ chat ──▶ recursiond (local daemon) ──┬─▶ claude  (Claude Code CLI)
-      │                                        └─▶ codex   (Codex app-server)
-      └─ Materials: docs · tasks · debates · polls
+
+![Swarm plan with two tasks complete, two under way and a completed receipt plan](docs/readme/swarm.png)
+
+The lead role lasts for the plan. Choose worker models and permissions in Settings.
+
+## Project Wiki
+
+**Find the decision behind a change.** Chat recaps feed a shared project Wiki. Browse decisions by chapter, search with terms and their aliases, or follow a message number back to the discussion. A new checkout chat can pick up a decision made in a separate review.
+
+![Project Wiki with four checkout decisions, their source messages and the originating review chat](docs/readme/wiki.png)
+
+### Lessons and mistakes
+
+A decision records what the team chose. A lesson records what failed and which fix worked. In this example, disabling the Pay button missed refreshes. Reusing a payment key covered both paths.
+
+![A saved lesson with the failed attempt, working fix and source message](docs/readme/memory.png)
+
+Open **Dashboard → Mistakes** to inspect recorded failures and feedback by category, date, model or agent. Check whether the same kind of problem recurred after a lesson. Run **Tidy memory** to regroup similar mistakes when you choose.
+
+![Example dashboard showing mistake categories and daily counts](docs/readme/dashboard.png)
+
+## Spells
+
+**Save instructions you use often.** Type `/` in the composer or pick a spell from the menu. Edit the instructions in **Settings → Spells**, or create your own. Spells are shared across chats. Image and video output depends on the tools available to the agent.
+
+![Spells settings with draw, Doc, Image, Video, Swarm and Review](docs/readme/spells.png)
+
+### A whiteboard in every chat
+
+Open the board beside the Skill button. Sketch a flow, drag connected shapes, label arrows or draw freehand. Use the paper plane to ask an agent to look at the current board while your text stays in the composer. Export a PNG to attach a fixed copy.
+
+```text
+/draw @claude Draw Cart → Payment. Branch to Receipt if paid
+and Retry if the card is declined.
 ```
+
+![Editable whiteboard with a payment flow, labeled branches and drawing tools](docs/readme/board.png)
+
+Keep the chat and board open while the agent draws. New objects are appended to the existing board. You can move them or undo the addition.
+
+### Interactive documents
+
+```text
+/Doc Write a release checklist with a rollback plan and a sign-off form.
+```
+
+Open the document beside the conversation. A form can send your selection back to the agent. Reopen the result from **Materials**.
+
+![A Doc spell produces a release checklist card in chat](docs/readme/docs.png)
+
+## Review together
+
+### Threads and quotes
+
+Select a sentence to ask its author a follow-up in a thread. Bring the conclusion back to the main chat, or quote the original line for a second opinion.
+
+![A side thread about a pending payment with Bring back to chat](docs/readme/thread.png)
+
+### Polls
+
+Ask agents to vote on a specific choice. Read each reason before you make the call.
+
+![Two agents explain why account creation should come after payment](docs/readme/poll.png)
+
+## Your workspace
+
+Switch themes, follow the system appearance or keep terminals dark. Open a terminal, browser or diff alongside the conversation. Check usage and project activity in **Dashboard**.
+
+![The same checkout conversation using Claude Dark](docs/readme/dark.png)
+
+*Images use Recursion 1.2.44 interface components with sample conversations, settings and statistics. The dashboard numbers illustrate the interface and do not benchmark models.*
 
 ## Development
 
+The desktop app uses Tauri and React. A local Rust daemon connects the chat to Claude Code and the Codex app server. The agents use their configured providers.
+
+With Rust, Node.js and pnpm installed, run these commands from the repository root.
+
 ```bash
 pnpm install
-pnpm dev     # builds recursiond, then opens the app
-pnpm test    # Rust unit tests, type check, daemon end-to-end tests
+pnpm dev:isolated
 ```
 
-The design lives in [SPEC.md](SPEC.md).
+Open [localhost:1421](http://localhost:1421) and check for `[DEV]` in the title. The isolated daemon uses `~/.recursion-dev`. Use the demo project there so project files stay separate from your regular workspace.
+
+Run `pnpm typecheck` for TypeScript and `pnpm test` for the test suite. See [SPEC.md](SPEC.md) for design details.
