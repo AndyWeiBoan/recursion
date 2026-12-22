@@ -409,9 +409,10 @@ The new decisions:
         let prompt = format!(
             "These are a project's decisions (from its chats), by chapter (each chapter one subject), in the order they were made, each with its label and the start of the message it was made at.
 
-Find every one a later one in the same chapter may have replaced: changed, reversed or taken the place of, so the two \
-can't both hold. Each pair you name is checked again on its own against both messages, so name any that may be one; leave \
-out only pairs that plainly both hold (one only adds to the other, or is about another part of the same thing). \
+Find every one a later one in the same chapter may have changed, in whole or in part: reversed, taken the place of, or \
+changed some of what it said, so that all or part of it no longer holds. Each pair you name is checked again on its own against \
+both messages (whole, part or neither), so name any that may be one; leave out only pairs that plainly both hold in full (one \
+only adds to the other, or is about another part of the same thing). \
 Answer with only a JSON object, nothing around it:
 {{\"items\": [{{\"id\": \"#N\", \"by\": \"#M\", \"why\": \"…\"}}]}}
 
