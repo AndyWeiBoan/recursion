@@ -19,8 +19,9 @@ pub const SUMMARY_MAX: usize = 100;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Mark {
-    /// "decision", "todo", or "proposal": put forward and never taken up by the human, so not a
-    /// rule (a decision without the human's yes becomes one, see `confirm_marks`).
+    /// "decision" (the human's), "agent_decision" (a way of doing it an agent chose, never said yes
+    /// to by the human), "todo", or "proposal": put forward and never taken up by the human, so not
+    /// a rule (a decision without the human's yes becomes one, see `confirm_marks`).
     pub kind: String,
     pub text: String,
     /// The message where it was decided or asked for: a decision's is the human's yes.
@@ -287,11 +288,15 @@ pub fn settle_marks(d: &mut Draft) {
 
 /// A decision stands only on the human's word: one whose `agreed_at` is missing or isn't the
 /// human's message (`human` says which are) is a proposal, at the message that put it forward.
+/// One without `agreed_at` made at the human's own message (they asked for it outright) has it there.
 /// Free: no model reads anything. Returns how many were turned into proposals.
 pub fn confirm_marks(d: &mut Draft, human: &dyn Fn(u64) -> bool) -> usize {
     let mut n = 0;
     for c in &mut d.chapters {
         for m in c.marks.iter_mut().filter(|m| m.kind == "decision") {
+            if m.agreed_at.is_none() && human(m.at) {
+                m.agreed_at = Some(m.at);
+            }
             match m.agreed_at {
                 Some(a) if human(a) => m.at = a,
                 _ => {
@@ -378,8 +383,8 @@ pub fn validate(d: &Draft, chat: &str, from: u64, to: u64) -> Result<(), String>
             return Err(format!("chapter {k} must start at #{next} (it is #{}–#{}): chapters run end to end over #{from}–#{to}", c.from, c.to));
         }
         for m in &c.marks {
-            if !["decision", "todo", "proposal"].contains(&m.kind.as_str()) {
-                return Err(format!("chapter {k}: a mark is \"decision\", \"proposal\" or \"todo\", not \"{}\"", m.kind));
+            if !["decision", "agent_decision", "todo", "proposal"].contains(&m.kind.as_str()) {
+                return Err(format!("chapter {k}: a mark is \"decision\", \"agent_decision\", \"proposal\" or \"todo\", not \"{}\"", m.kind));
             }
             if m.at < c.from || m.at > c.to {
                 return Err(format!("chapter {k}: mark \"{}\" is at #{}, outside #{}–#{}", m.text, m.at, c.from, c.to));
@@ -647,6 +652,11 @@ mod tests {
         let got: Vec<(&str, u64)> = d.chapters[0].marks.iter().map(|m| (m.kind.as_str(), m.at)).collect();
         // #4 is an agent's: its "yes" is no yes. A decision moves to the human's message.
         assert_eq!(got, vec![("decision", 3), ("proposal", 4), ("proposal", 6), ("decision", 9)]);
+        // Asked for outright at the human's own message, with no agreed_at given: that is the yes.
+        let mut d = draft(vec![ch(1, 9)]);
+        d.chapters[0].marks = vec![mark(3, None, None), mark(4, None, None)];
+        assert_eq!(confirm_marks(&mut d, &human), 1);
+        assert_eq!((d.chapters[0].marks[0].kind.as_str(), d.chapters[0].marks[0].agreed_at), ("decision", Some(3)));
     }
 
     #[test]

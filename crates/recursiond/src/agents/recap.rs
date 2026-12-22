@@ -762,7 +762,7 @@ talked about first:\n{terms}",
             text.push_str(&format!("\"{}\": {}\nChapters:\n", full.draft.title, full.draft.summary));
             for c in &full.draft.chapters {
                 // One who wasn't there gets the decisions once, those in force only (below).
-                let marks: Vec<String> = c.marks.iter().filter(|m| was_there || m.kind != "decision").map(|m| format!("[{}] {} (#{})", m.kind, m.text, m.at)).collect();
+                let marks: Vec<String> = c.marks.iter().filter(|m| was_there || m.kind != "decision").map(|m| format!("[{}] {} (#{})", if m.kind == "agent_decision" { "an agent's decision, not the human's" } else { m.kind.as_str() }, m.text, m.at)).collect();
                 let marks = if marks.is_empty() { String::new() } else { format!(" — {}", marks.join("; ")) };
                 text.push_str(&format!("- #{}–#{} {}: {}{marks}\n", c.from, c.to, c.title, c.desc));
             }
@@ -825,7 +825,7 @@ source a message that names it); the error says what to fix.",
             "properties": {
                 "title": { "type": "string" },
                 "summary": { "type": "string", "description": "At most 100 characters" },
-                "chapters": { "type": "array", "items": { "type": "object" }, "description": "{title, desc, from, to, marks: [{kind: decision|proposal|todo, text, at, proposed_at?, agreed_at (a decision's: the human's yes)}]}, end to end" },
+                "chapters": { "type": "array", "items": { "type": "object" }, "description": "{title, desc, from, to, marks: [{kind: decision|agent_decision|proposal|todo, text, at, proposed_at?, agreed_at (a decision's: the human's yes)}]}, end to end" },
                 "glossary": { "type": "array", "items": { "type": "object" }, "description": "{name, desc, aliases: [its names in the other language (中文 ↔ English) and other spellings], sources: [\"<chat>:<seq>\"]}" }
             },
             "required": ["title", "summary", "chapters"]
@@ -1075,18 +1075,25 @@ characters in Chinese, 30 words in English), each thing it tells followed by the
 (\"合併並發佈 0.1.48 [1646]\"); every [N] must be inside the chapter: a thing that happens in a later chapter is told there.
 - A chapter tells only what happens within its own messages. Something settled later goes in the chapter where it is settled, not where \
 it was first talked over.
-- marks: what was decided (\"decision\"), what was put forward but never taken up (\"proposal\"), and what was left to do (\"todo\"), \
-inside its chapter. None is fine. A decision is \
-anything the human asked for or agreed to that holds from then on, which someone picking up the work later must know: a design or rule, \
-and also \"remove X\", \"X becomes Y\", \"don't do X\". Every decision gives agreed_at: the human's own message that asks for it or \
-says yes to it (a short \"好\", \"改\", \"照第二個做\" counts: it takes up the proposal it answers), and at the same number; when it \
+- marks: what the human decided (\"decision\"), what an agent settled on its own (\"agent_decision\"), what was put forward but \
+never taken up (\"proposal\"), and what was left to do (\"todo\"), inside its chapter. None is fine. A decision changes how the \
+product or the work should be from then on, and someone picking up the work later must know it: a feature, a behaviour, a design or \
+rule, and also \"remove X\", \"X becomes Y\", \"don't do X\". It is the human's: they asked for it or said yes to it. Every decision \
+gives agreed_at: the human's own message that asks for it or says yes to it; when they asked for it outright, that request's own \
+number; a short \"好\", \"改\", \"go\", \"照第二個做\" counts: it takes up the proposal it answers. at is the same number; when it \
 takes up someone else's proposal, proposed_at: that proposal's message (an agent proposes at #20791, the human answers \"改\" at #20795: \
-proposed_at 20791, agreed_at 20795, at 20795). Write the decision as what the human agreed to: when they took up only part of a \
-proposal, only that part. No such message of the human's: it is a \"proposal\" at the message that put it forward, not a decision; so is \
-the human only asking (\"can we do X?\", \"should X?\", \"所以是 X？\"); a decision without the human's message is checked and kept \
-as a proposal. Work that was only done, \
-leaving no rule behind, is not one: a fix, a release, merging a branch or PR, closing an issue, a one-time choice between mocks, \
-who is to do a piece of work, what to test with this time. A todo is at the message that asks for it.
+proposed_at 20791, agreed_at 20795, at 20795). Write a decision as ONLY what the human asked for or agreed to, in their terms: when they \
+took up only part of a proposal, only that part; when they gave a direction and an agent worked out the specifics, the decision is the \
+direction and the specifics are an \"agent_decision\" (at the agent's message that states them): a lasting design or rule an agent \
+chose, or agents agreed among themselves, without the human's yes. When the human complains (\"太醜\", \"看不懂\") and a lasting change \
+they asked for or accepted follows, the decision is only the change the complaint names (\"no toast after quoting\"); what replaced it, \
+chosen by the agent, is an agent_decision. A \"proposal\" is put forward but neither agreed by the human nor carried out, at the message \
+that put it forward; a decision without the human's message is checked and kept as a proposal. Not a mark of any kind: the human only \
+asking (\"can we do X?\", \"should X?\", \"所以是 X？\") or only complaining with no yes to a change; reporting a bug or asking for it \
+to be fixed, or asking for a one-time task (list X, fix the table, redo a mock), even when it was carried out; work that was only done, \
+leaving no rule behind: a fix, a release, merging a branch or PR, closing an issue, a one-time choice between mocks, who is to do a piece \
+of work, what to test with this time, a stopgap the human calls temporary (\"先應急\", \"這次先\"); an agent offering a one-time step \
+(restart dev, release first) that nobody answered. A todo is at the message that asks for it.
 - glossary: about {terms} names worth finding later: ideas, features, parts of the code, branches, tools and designs talked over, \
 first; issue numbers and versions only when much turned on them; not commit hashes, file paths, or the words on a button or a \
 state shown on screen. A name \

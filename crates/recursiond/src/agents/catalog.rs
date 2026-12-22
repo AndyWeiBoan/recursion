@@ -113,7 +113,7 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
         let evs: Vec<decisions::Event> = shown.iter().map(|i| decisions::Event { time: now, kind: "found".into(), id: i.id.clone(), by: member.into(), v: i.version() }).collect();
         decisions::log(&project, chat, &evs);
 
-        // Chapters, proposals never taken up, and to-dos of the recaps.
+        // Chapters, agents' own decisions, proposals never taken up, and to-dos of the recaps.
         let rs: Vec<recaps::Recap> = recaps::index(&project).into_iter().filter(|r| r.summarized()).collect();
         let mut chapters: Vec<(String, String, u64)> = Vec::new();
         let mut where_: Vec<String> = Vec::new();
@@ -124,7 +124,11 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
                 chapters.push((c.title.clone(), c.desc.clone(), c.to));
                 where_.push(format!("- #{}–#{}{chat_name} {}: {}", c.from, c.to, c.title, c.desc.chars().take(160).collect::<String>()));
                 for m in c.marks.iter().filter(|m| m.kind != "decision") {
-                    let label = if m.kind == "todo" { "to-do" } else { "proposal, not agreed" };
+                    let label = match m.kind.as_str() {
+                        "todo" => "to-do",
+                        "agent_decision" => "an agent's decision, not confirmed by the human",
+                        _ => "proposal, not agreed",
+                    };
                     other.push((m.text.clone(), format!("{label}\u{1}#{}{chat_name}", m.at), m.at));
                 }
             }
@@ -144,7 +148,7 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
             })
             .collect();
         if !found.is_empty() {
-            out.push("\n== Proposals and to-dos (not rules)".into());
+            out.push("\n== Agents' decisions, proposals and to-dos (not the human's rules)".into());
             out.extend(found);
         }
 

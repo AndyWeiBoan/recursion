@@ -199,7 +199,7 @@ function DraftForm({ panel, m }: { panel: string; m: Making }) {
                 <ul className="recap-draft-marks">
                   {c.marks.map((mk, j) => (
                     <li key={j} className={`k-${mk.kind}`}>
-                      <span className="recap-kind">{tr(mk.kind === "decision" ? "recap.decision" : mk.kind === "proposal" ? "recap.proposal" : "recap.todo")}</span>
+                      <span className="recap-kind">{tr(mk.kind === "decision" ? "recap.decision" : mk.kind === "agent_decision" ? "recap.agentDecision" : mk.kind === "proposal" ? "recap.proposal" : "recap.todo")}</span>
                       <span>{mk.text}</span>
                       <button className="recap-x" onClick={() => edit((x) => x.chapters[i].marks!.splice(j, 1))} aria-label={tr("common.remove")}>
                         <Icon name="close" size={11} />
@@ -427,7 +427,7 @@ export function RecapViewer({ panel, byId }: { panel: string; byId: Map<string, 
                         {c.desc && <p className="rv-cdesc">{withCites(c.desc, (n) => go(i, [n]))}</p>}
                         {c.marks?.map((mk, j) => (
                           <button key={j} className={`rv-mark ${mk.kind}`} onClick={() => go(i, [mk.at])}>
-                            <span className="rv-kind">{tr(mk.kind === "decision" ? "recap.decision" : mk.kind === "proposal" ? "recap.proposal" : "recap.todo")}</span>
+                            <span className="rv-kind">{tr(mk.kind === "decision" ? "recap.decision" : mk.kind === "agent_decision" ? "recap.agentDecision" : mk.kind === "proposal" ? "recap.proposal" : "recap.todo")}</span>
                             <span className="rv-mtext">{mk.text}</span>
                             <span className="dim rv-at">#{mk.at}</span>
                           </button>

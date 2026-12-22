@@ -1931,6 +1931,7 @@
   "recap.decision": "Decided",
   "recap.todo": "To do",
   "recap.proposal": "Proposed",
+  "recap.agentDecision": "Agent's decision (not confirmed by you)",
   "recap.glossary": "Terms {n}",
   "recap.termName": "Term",
   "recap.termDesc": "Description",
