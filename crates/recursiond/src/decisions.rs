@@ -123,6 +123,14 @@ pub struct LogLine {
     pub cost_usd: Option<f64>,
     #[serde(default)]
     pub secs: u64,
+    /// Turns of the sweep across chapters that failed and were left out: some changed decisions
+    /// may not be marked (said under the Wiki, not only in the daemon's log).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -397,7 +405,7 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], reach: &Reach, asked: &[String]
     let added = items.iter().filter(|i| !had(i)).count();
     let replaced = items.iter().filter(|i| i.status == Status::Replaced && !old.is_some_and(|p| p.items.iter().any(|o| o.id == i.id && o.status == Status::Replaced))).count();
     let mut log = old.map(|p| p.log.clone()).unwrap_or_default();
-    log.push(LogLine { time: now, kind: kind.into(), added, replaced, model: String::new(), tokens_in: 0, tokens_out: 0, cost_usd: None, secs: 0 });
+    log.push(LogLine { time: now, kind: kind.into(), added, replaced, model: String::new(), tokens_in: 0, tokens_out: 0, cost_usd: None, secs: 0, skipped: 0 });
     if log.len() > 50 {
         log.drain(..log.len() - 50);
     }

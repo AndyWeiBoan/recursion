@@ -33,7 +33,7 @@ const when = (ms: number) => new Date(ms).toLocaleString([], { month: "numeric",
 function lastRun(l: DecisionLog | undefined) {
   if (!l) return "";
   const used = l.tokens_in || l.tokens_out ? tr("dec.lastTokens", { n: tokens((l.tokens_in ?? 0) + (l.tokens_out ?? 0)), in: tokens(l.tokens_in ?? 0), out: tokens(l.tokens_out ?? 0) }) : tr("dec.lastNoTokens");
-  return tr("dec.last", { when: when(l.time), used, t: mss(l.secs ?? 0) });
+  return tr("dec.last", { when: when(l.time), used, t: mss(l.secs ?? 0) }) + (l.skipped ? " · " + tr("dec.lastSkipped", { n: l.skipped }) : "");
 }
 
 /** While it is sorted out: a bar for how far the answer has come (none yet: it is still reading). */

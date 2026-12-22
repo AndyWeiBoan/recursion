@@ -1822,6 +1822,7 @@
   "dec.last": "Last sorted out {when} · {used} · took {t}",
   "dec.lastTokens": "{n} tokens (read {in}, wrote {out})",
   "dec.lastNoTokens": "tokens not reported",
+  "dec.lastSkipped": "{n} batch(es) of the check across chapters failed: some changed decisions may be unmarked",
   "dec.reading": "{model} is reading the decisions…",
   "dec.writing": "{model} is judging them · about {p}%",
   "dec.uptoShort": "This chat sorted out up to #{n}",

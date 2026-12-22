@@ -226,6 +226,7 @@ impl Hub {
         // Its own step: one that fails is left out (warned), the rest of the sorting out goes on.
         let later: Vec<&Mark> = if kind == "all" { marks.iter().collect() } else { new.clone() };
         let earlier: Vec<&Mark> = marks.iter().filter(|m| kind == "all" || holds(m)).collect();
+        let mut skipped = 0;
         let mut sweeps: Vec<Job> = Vec::new();
         for (e, l) in sweep_batches(&earlier, &later) {
             let (w, labels, run, chapter_of, human) = (&w, &labels, &run, &chapter_of, &human);
@@ -234,7 +235,10 @@ impl Hub {
         for r in futures_util::stream::iter(sweeps).buffered(4).collect::<Vec<_>>().await {
             match r {
                 Ok(c) => candidates.extend(c),
-                Err(e) => tracing::warn!(project, error = e, "decisions across chapters: a batch left out"),
+                Err(e) => {
+                    skipped += 1;
+                    tracing::warn!(project, error = e, "decisions across chapters: a batch left out");
+                }
             }
         }
         // 3. Each pair it found, checked on its own against both messages: can the two hold at once?
@@ -252,7 +256,7 @@ impl Hub {
         let mut page = decisions::apply(old.as_ref(), &marks, &reach, &asked, &answer, kind, now_ms());
         let run = run.into_inner().unwrap();
         if let Some(l) = page.log.last_mut() {
-            (l.model, l.tokens_in, l.tokens_out, l.cost_usd, l.secs) = (run.model, run.input, run.output, run.cost_usd, started.elapsed().as_secs());
+            (l.model, l.tokens_in, l.tokens_out, l.cost_usd, l.secs, l.skipped) = (run.model, run.input, run.output, run.cost_usd, started.elapsed().as_secs(), skipped);
         }
         // What the human set while this ran stays as they set it.
         if let Some(now) = decisions::load(project) {
