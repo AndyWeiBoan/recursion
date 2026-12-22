@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Presentation } from "lucide-react";
-import { canvasRequest, pasteImage, toast } from "./client";
+import { createPortal } from "react-dom";
+import { GripHorizontal, Presentation, Send, Check, X } from "lucide-react";
+import { send, canvasRequest, pasteImage, toast } from "./client";
 import { useTheme } from "./theme";
 import { t, useLang } from "./i18n";
 import editor from "./canvasEditor.html?raw";
@@ -16,9 +17,6 @@ type Session = {
   error?: string;
 };
 const sessions = new Map<string, Session>();
-// Panels whose board changed since it was last sent: the composer's send button sends it then.
-const unsent = new Set<string>();
-const opened = new Set<string>();
 
 async function raster(svg: string) {
   const image = new Image();
@@ -65,11 +63,36 @@ function save(panel: string, s: Session, scene: Scene) {
   return s.pending;
 }
 
+// Where the floating board sits and how big it is, per chat, kept between runs.
+type Rect = { x: number; y: number; w: number; h: number };
+const MIN_W = 360,
+  MIN_H = 240;
+function fitRect(r: Rect): Rect {
+  const w = Math.max(MIN_W, Math.min(r.w, innerWidth - 16)),
+    h = Math.max(MIN_H, Math.min(r.h, innerHeight - 16));
+  return {
+    w,
+    h,
+    x: Math.max(8, Math.min(r.x, innerWidth - w - 8)),
+    y: Math.max(8, Math.min(r.y, innerHeight - h - 8)),
+  };
+}
+function loadRect(panel: string): Rect {
+  try {
+    const r = JSON.parse(localStorage.getItem("chat-canvas-rect:" + panel) ?? "");
+    if ([r.x, r.y, r.w, r.h].every(Number.isFinite)) return fitRect(r);
+  } catch {}
+  const w = Math.min(760, innerWidth - 48),
+    h = Math.min(480, innerHeight - 220);
+  return fitRect({ x: innerWidth - w - 32, y: innerHeight - h - 180, w, h });
+}
+
 type State = { count: number; busy: boolean; error?: string };
 const initial = { count: 0, busy: true };
 export function useChatCanvas(
   panel: string,
   attach: (path: string) => void,
+  agents: string[],
 ) {
   const storageKey = "chat-canvas-open:" + panel;
   const [open, setVisible] = useState(
@@ -80,13 +103,53 @@ export function useChatCanvas(
     else sessionStorage.removeItem(storageKey);
     setVisible(value);
   };
-  const [changed, setChanged] = useState(() => unsent.has(panel));
-  const markUnsent = (value: boolean) => {
-    if (value) unsent.add(panel);
-    else unsent.delete(panel);
-    setChanged(value);
-  };
+  const [target, setTarget] = useState("");
+  const [sent, setSent] = useState(false);
+  useEffect(() => {
+    if (!sent) return;
+    const timer = setTimeout(() => setSent(false), 1600);
+    return () => clearTimeout(timer);
+  }, [sent]);
   const [full, setFull] = useState(false);
+  const [rect, setRect] = useState(() => loadRect(panel));
+  const [moving, setMoving] = useState(false);
+  const card = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem("chat-canvas-rect:" + panel, JSON.stringify(rect));
+    } catch {}
+  }, [panel, rect]);
+  useEffect(() => {
+    const keep = () => setRect((r) => fitRect(r));
+    window.addEventListener("resize", keep);
+    return () => window.removeEventListener("resize", keep);
+  }, []);
+  // Dragged by its handle; resized from its corner (the iframe would swallow the pointer, so it
+  // is let through while either goes on).
+  const drag = (e: React.PointerEvent, how: "move" | "size") => {
+    if (e.button !== 0 || full) return;
+    e.preventDefault();
+    const start = { px: e.clientX, py: e.clientY, ...rect };
+    setMoving(true);
+    const onMove = (m: PointerEvent) => {
+      const dx = m.clientX - start.px,
+        dy = m.clientY - start.py;
+      setRect(
+        fitRect(
+          how === "move"
+            ? { ...start, x: start.x + dx, y: start.y + dy }
+            : { ...start, w: start.w + dx, h: start.h + dy },
+        ),
+      );
+    };
+    const onUp = () => {
+      setMoving(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
   const [state, setState] = useState<State>(initial);
   const frame = useRef<HTMLIFrameElement>(null);
   const dark = useTheme().shown.dark;
@@ -97,8 +160,25 @@ export function useChatCanvas(
     setFull(false);
     setState(initial);
   };
-  // Sent along with the next message when the board is open, drawn on, and changed since.
-  const pending = open && state.count > 0 && !state.error && changed;
+  const canSend =
+    open &&
+    state.count > 0 &&
+    !state.busy &&
+    !state.error &&
+    !sent &&
+    (target ? agents.includes(target) : agents.length > 0);
+  const boardSend = useRef<(() => void) | null>(null);
+  boardSend.current = canSend
+    ? () => {
+        boardSend.current = null;
+        send({
+          t: "ws_send",
+          panel,
+          text: (target ? "@" + target + " " : "") + t("canvas.ask"),
+        });
+        setSent(true);
+      }
+    : null;
   const lang = useLang();
   const strings = useMemo(
     () => ({
@@ -265,11 +345,6 @@ export function useChatCanvas(
           if (!alive) return;
           if ("rev" in data) session.rev = data.rev;
           loaded = true;
-          // A board already drawn on goes with the first message after it is opened.
-          if (!opened.has(panel)) {
-            opened.add(panel);
-            if (data.items?.length) markUnsent(true);
-          }
           frame.current?.contentWindow?.postMessage(
             { ...currentView.current, type: "load", items: data.items },
             "*",
@@ -280,8 +355,9 @@ export function useChatCanvas(
             error: session.error,
           });
         } else if (loaded && canvas === "expand") setFull((v) => !v);
-        else if (loaded && canvas === "save") {
-          markUnsent(true);
+        else if (loaded && canvas === "send") {
+          if (!session.pending && !session.error && !job) boardSend.current?.();
+        } else if (loaded && canvas === "save") {
           setState({ count: items.length, busy: true });
           await save(panel, session, { items, svg });
           if (alive)
@@ -323,12 +399,6 @@ export function useChatCanvas(
   }, [panel, open]);
   return {
     openBoard: () => setOpen(true),
-    pending,
-    // What a message says to have its agents read the board; the board counts as sent.
-    ask: () => {
-      markUnsent(false);
-      return t("canvas.ask");
-    },
 
     toggle: (
       <button
@@ -343,15 +413,65 @@ export function useChatCanvas(
         <Presentation size={17} />
       </button>
     ),
-    board: open && (
-      <div className={`chat-canvas${full ? " expanded" : ""}`}>
-        <iframe
-          ref={frame}
-          srcDoc={editor}
-          sandbox="allow-scripts"
-          title={t("canvas.title")}
-        />
-      </div>
-    ),
+    board:
+      open &&
+      createPortal(
+        <div
+          ref={card}
+          className={`chat-canvas${full ? " expanded" : ""}${moving ? " moving" : ""}`}
+          style={full ? undefined : { left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
+        >
+          <div className="canvas-handle" onPointerDown={(e) => drag(e, "move")} onDoubleClick={() => setFull((v) => !v)}>
+            <GripHorizontal size={14} />
+            <button
+              className="canvas-close"
+              aria-label={t("canvas.close")}
+              title={t("canvas.close")}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={close}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <iframe
+            ref={frame}
+            srcDoc={editor}
+            sandbox="allow-scripts"
+            title={t("canvas.title")}
+          />
+          <div className="canvas-caption">
+            <span>{state.error || (state.busy ? t("canvas.saving") : "")}</span>
+            <select
+              aria-label={t("canvas.to")}
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+            >
+              <option value="">
+                {t("welcome.everyone", { n: agents.length })}
+              </option>
+              {target && !agents.includes(target) && (
+                <option disabled value={target}>
+                  @{target}
+                </option>
+              )}
+              {agents.map((alias) => (
+                <option key={alias} value={alias}>
+                  @{alias}
+                </option>
+              ))}
+            </select>
+            <button
+              className={`canvas-send${sent ? " sent" : ""}`}
+              disabled={!canSend}
+              onClick={() => boardSend.current?.()}
+            >
+              {sent ? <Check size={14} /> : <Send size={14} />}
+              {sent ? t("canvas.sent") : t("canvas.send")}
+            </button>
+          </div>
+          {!full && <div className="canvas-size" onPointerDown={(e) => drag(e, "size")} />}
+        </div>,
+        document.body,
+      ),
   };
 }

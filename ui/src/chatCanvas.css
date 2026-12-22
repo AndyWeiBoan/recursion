@@ -1,15 +1,15 @@
+/* The whiteboard: a card floating over the app, apart from the composer. Dragged by its
+   handle, resized from its corner, full screen from its own button. */
 .chat-canvas {
-  order: -3;
-  position: relative;
+  position: fixed;
+  z-index: 900;
   display: flex;
   flex-direction: column;
-  flex: none;
-  height: clamp(255px, 43vh, 640px);
   border-radius: 14px;
   overflow: hidden;
   border: 1px solid var(--line);
-  margin: 4px;
   background: var(--bg);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.35);
 }
 .chat-canvas iframe {
   flex: 1;
@@ -17,25 +17,99 @@
   width: 100%;
   border: 0;
 }
+.chat-canvas.moving iframe {
+  pointer-events: none;
+}
 .chat-canvas.expanded {
-  flex: 1;
-  min-height: 0;
-}
-.cmp-box:has(.chat-canvas.expanded) .cmp-row {
-  flex: none;
-}
-:root .ws .ws-input > .cmp-box:has(.chat-canvas):has(.chat-canvas.expanded) {
-  position: fixed;
   inset: 0;
   z-index: 10000;
-  max-width: none;
-  width: auto;
-  height: auto;
-  margin: 0;
   border-radius: 0;
 }
-.cmp-box:has(.chat-canvas) .cmp-row textarea {
-  max-height: 18vh;
+.canvas-handle {
+  position: relative;
+  flex: none;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--side);
+  color: var(--dim);
+  cursor: grab;
+  touch-action: none;
+}
+.chat-canvas.moving .canvas-handle {
+  cursor: grabbing;
+}
+.canvas-close {
+  position: absolute;
+  right: 6px;
+  top: 0;
+  height: 16px;
+  padding: 0 4px;
+  display: flex;
+  align-items: center;
+  background: none;
+  border: 0;
+  color: var(--dim);
+  cursor: pointer;
+}
+.canvas-close:hover {
+  color: var(--fg);
+}
+.canvas-caption {
+  flex: none;
+  font-size: 11px;
+  line-height: 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 18px 6px 12px;
+  background: var(--side);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.canvas-caption span {
+  flex: 1;
+  min-width: 0;
+}
+.canvas-caption select {
+  max-width: 38%;
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.canvas-send {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--or);
+  color: var(--on-accent);
+  cursor: pointer;
+}
+.canvas-send:disabled {
+  background: var(--sel);
+  color: var(--dim);
+  cursor: default;
+}
+.canvas-send.sent {
+  background: #2f8f6b;
+}
+.canvas-size {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  touch-action: none;
 }
 .cmp-box .cmp-tool[data-canvas-toggle][aria-pressed="true"] {
   background: color-mix(in srgb, var(--or) 20%, transparent);

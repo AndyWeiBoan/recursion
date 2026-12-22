@@ -3840,7 +3840,8 @@ function Composer({
       return next;
     });
   const accounts = useAccounts();
-  const canvas = useChatCanvas(panel, (path) => setFiles((old) => [...old, path]));
+  const canvas = useChatCanvas(panel, (path) => setFiles((old) => [...old, path]),
+    members.filter((m) => !m.temp_task && !m.temp_run && !m.muted && !expiredAccount(m, accounts)).map((m) => m.alias));
   const [picking, setPicking] = useState(false);
   // Files dragged in from the file manager are attached like ones picked from the computer.
   useEffect(() => {
@@ -4121,7 +4122,7 @@ function Composer({
     setCaret(0);
   };
   const submit = () => {
-    if ((!text.trim() && !files.length && !refs.length && !edSel.length && !canvas.pending) || disabled) return;
+    if ((!text.trim() && !files.length && !refs.length && !edSel.length) || disabled) return;
     // `/辯論 題目`: a debate on it, the @named debating (asked to confirm, then it starts).
     const deb = /^\/(?:辯論|debate)(?:\s+([\s\S]*))?$/i.exec(text.trim());
     if (deb && WORKFLOWS && !rewindId) return debateOn(deb[1] ?? "");
@@ -4136,7 +4137,7 @@ function Composer({
       if (!spells.some((x) => x.name === sp.name)) spells.push(castOf(sp));
       said = said.slice(m[0].length);
     }
-    if (!said.trim() && !files.length && !refs.length && !edSel.length && !canvas.pending) return;
+    if (!said.trim() && !files.length && !refs.length && !edSel.length) return;
     // The Swarm spell, under whatever name: the one agent @named leads it; none or several, not sent.
     let swarm: string | undefined;
     if (spells.some((c) => spellList.find((x) => x.name === c.name)?.action === "swarm")) {
@@ -4154,8 +4155,6 @@ function Composer({
       if (swarm || !artist || new Set(named).size > 1 || !said.replace(/^\s*@\S+/, "").trim()) return toast(tr("canvas.one"));
       if (!named.length) said = "@" + artist.alias + " " + said;
     }
-    // An open board changed since it was last sent goes along: its agents are asked to read it.
-    if (canvas.pending) said = said.trim() ? said.trimEnd() + "\n\n" + canvas.ask() : canvas.ask();
     const text_ = said;
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text: text_, files, refs, asks, skill: skill ?? undefined, spells });
@@ -4517,7 +4516,7 @@ function Composer({
       />
       {/* Stopping lives on each agent in the sidebar (and Esc stops all); sending while they work queues. */}
       <MembersPill panel={panel} members={members} />
-      <button className="send-btn" onClick={submit} disabled={disabled || (!text.trim() && !files.length && !refs.length && !canvas.pending)} title={busy ? tr("composer.sendQueued") : tr("composer.send")}>
+      <button className="send-btn" onClick={submit} disabled={disabled || (!text.trim() && !files.length && !refs.length)} title={busy ? tr("composer.sendQueued") : tr("composer.send")}>
         <Icon name="up" />
       </button>
       </div>
