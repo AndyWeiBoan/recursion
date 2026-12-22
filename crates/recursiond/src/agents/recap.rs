@@ -1170,8 +1170,9 @@ fn hold_prompt(draft: &Draft, words: &dyn Fn(u64) -> Option<String>) -> Option<S
         "A recap recorded these as decisions of the human (the project owner). Hold each against the human's own message and, if they \
 were answering one, the proposal they answered. Keep in a decision ONLY what the human asked for or said yes to: when they said yes to \
 a whole proposal (\"好\", \"go\", \"照這樣做\"), the proposal's content is theirs; when they asked in their own words, only those. \
-Take out anything else (details, mechanisms, names an agent added). If nothing in it is the human's (they only asked a question, \
-complained, or asked for a one-time fix), keep is false. Write in the language the human writes in.
+Take out anything else (details, mechanisms, names an agent added). If nothing in it is the human's, keep is false: they only \
+asked a question (\"怎麼分辨？\", \"可以做 X 嗎？\"), only complained (\"太醜\", \"看不懂\", \"不能 X 了\") without saying what they want \
+instead, left it to an agent (\"你看要不要\"), or asked for a one-time fix. Write in the language the human writes in.
 
 Answer with only a JSON object, nothing around it: {{\"decisions\": [{{\"i\": 0, \"keep\": true, \"text\": \"…\"}}]}}, one for each.
 
@@ -1499,3 +1500,4 @@ mod tests {
         assert!(recaps::index(&project).is_empty());
     }
 }
+
