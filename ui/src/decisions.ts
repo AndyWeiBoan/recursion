@@ -58,7 +58,7 @@ export function rankDecisions<T extends { text: string }>(items: T[], query: str
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .map((x) => x.d);
 }
-export type DecisionLog = { time: number; kind: "all" | "new"; added: number; replaced: number; model?: string; tokens_in?: number; tokens_out?: number; cost_usd?: number | null; secs?: number };
+export type DecisionLog = { time: number; kind: "all" | "new"; added: number; replaced: number; model?: string; tokens_in?: number; tokens_out?: number; cost_usd?: number | null; secs?: number; skipped?: number };
 export type Decisions = {
   project: string;
   chat: string;

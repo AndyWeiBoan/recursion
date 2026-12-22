@@ -1804,6 +1804,7 @@
   "dec.last": "上次整理 {when} · {used} · 花了 {t}",
   "dec.lastTokens": "{n} tokens（讀 {in}、寫 {out}）",
   "dec.lastNoTokens": "沒有回報 token 用量",
+  "dec.lastSkipped": "跨章比對有 {n} 批沒做完，有些被推翻的可能沒標到",
   "dec.reading": "{model} 正在讀取決策…",
   "dec.writing": "{model} 正在判斷 · 約 {p}%",
   "dec.uptoShort": "這個 chat 整理到 #{n}",
