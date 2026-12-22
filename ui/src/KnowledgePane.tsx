@@ -136,7 +136,7 @@ export function KnowledgePane({ panel, ws, query, byId }: { panel: string; ws: W
         ))}
       </div>
       {chip === "recap" && <RecapPane panel={panel} ws={ws} query={query} />}
-      {chip === "decisions" && <WikiPane panel={panel} ws={ws} />}
+      {chip === "decisions" && <WikiPane panel={panel} ws={ws} project={project.id} />}
       <div className="kp-section">
         <span>
           {t("know.auto")} <span className="dim">· {scopeNames || "—"}</span>

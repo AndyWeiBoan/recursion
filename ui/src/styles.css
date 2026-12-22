@@ -4370,3 +4370,9 @@ button.pmx-mg:hover { color: var(--fg); }
 .err-heat td.err-cell { text-align: center; border-radius: 4px; font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .err-kind-bar i { animation: none; } }
 .err-one { font-size: 12px; }
+
+/* Materials › Recap: this chat's, then the project's other chats' (read only). */
+.recap-section { display: flex; align-items: baseline; gap: 6px; margin: 10px 2px 2px; font-size: 12px; font-weight: 600; color: var(--fg-2, var(--fg)); }
+.recap-section:first-child { margin-top: 0; }
+.recap-section-ro { margin-left: auto; font-weight: 400; font-size: 11px; }
+.recap-section-none { margin: 2px 2px 6px; font-size: 12px; }

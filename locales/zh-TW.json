@@ -3311,5 +3311,9 @@
   "mistake.kpi.rate": "每 100 回合 {r} 次（{n} 次 / {t} 回合）",
   "mistake.per100": "每百回合",
   "mistake.per100Hint": "這段時間每 100 回合錯幾次：用得多的模型不會只因為做得多就看起來最差（少於 10 回合不算）",
-  "mistake.turns": "{t} 回合"
+  "mistake.turns": "{t} 回合",
+  "recap.section.mine": "這個 chat",
+  "recap.section.mineNone": "這個 chat 還沒有回顧：聊天收起時會自動產生。",
+  "recap.section.others": "其他 chat",
+  "recap.section.readOnly": "唯讀"
 }

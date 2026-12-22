@@ -3329,5 +3329,9 @@
   "mistake.kpi.rate": "{r} per 100 turns ({n} / {t} turns)",
   "mistake.per100": "Per 100 turns",
   "mistake.per100Hint": "Mistakes per 100 turns in this time: a model used most doesn't look worst only for doing most (under 10 turns not rated)",
-  "mistake.turns": "{t} turns"
+  "mistake.turns": "{t} turns",
+  "recap.section.mine": "This chat",
+  "recap.section.mineNone": "No recap of this chat yet: one is made when the chat is put away.",
+  "recap.section.others": "Other chats",
+  "recap.section.readOnly": "read only"
 }

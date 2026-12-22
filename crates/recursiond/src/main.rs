@@ -2123,6 +2123,9 @@ impl App {
                 let mut mistakes = Vec::new();
                 let mut lessons = Vec::new();
                 for (p, pname) in names.iter().filter(|(p, _)| project.as_ref().is_none_or(|x| x == *p)) {
+                    // Lessons from before events were kept for them count too (else a project
+                    // whose memory page was never opened since showed no mistakes at all).
+                    memory::link_old_lessons(p);
                     for l in memory::lessons(p) {
                         lessons.push(serde_json::json!({ "project": p, "id": l.id, "label": l.label(), "at": l.at, "when": l.when, "off": !l.off.is_empty(), "group": l.group, "category": l.category }));
                     }

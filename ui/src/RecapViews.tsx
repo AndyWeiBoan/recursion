@@ -2,12 +2,12 @@
 // can change before the messages are put away), the read-only view of a recap (its chapters on the
 // left, the messages of the one picked on the right), and the list in the 產出 drawer.
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useWorkspace } from "./client";
+import { useSnapshot, useWorkspace } from "./client";
 import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import { QuoteButton, startRefDrag } from "./refs";
 import { cancelRecap, isForeign, clearChat, closeRecap, deleteRecap, hideRecap, listRecap, openRecap, restoreRecap, recapName, saveRecap, editDraft, summarizeRecap, summed, unask, useAsking, SUMMARY_MAX, useMaking, useRecapMessages, useRecaps, useViewing, type Making, type Recap, type RecapDraft } from "./recaps";
-import type { Member, Msg, Workspace } from "./types";
+import { chatsOf, type Member, type Msg, type Workspace } from "./types";
 import { openThreads } from "./threadsUI";
 import { renderMarkdown, toolName } from "./WorkspaceView";
 import { WikiCard } from "./WikiViews";
@@ -646,7 +646,8 @@ const TERMS_SHOWN = 12;
  *  chat's count as sorted: they are in that chat's Wiki). No Wiki yet: all are the rest. */
 export function useRecapSplit(panel: string, ws: Workspace) {
   const recaps = useRecaps(panel, true, ws.recaps?.length ?? 0);
-  const project = ws.recaps?.find((r) => !r.deleted)?.project;
+  // Its project: the one it is a chat of (not found by its own recaps: it may have none yet).
+  const project = useProjectOf(panel) ?? ws.recaps?.find((r) => !r.deleted)?.project;
   const { view } = useDecisions(project, panel);
   const making = useMaking(panel);
   const wiki = !!view?.items.length;
@@ -666,6 +667,9 @@ export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; 
   const found = (recaps ?? []).filter((r) => findIn(r, q)).sort(byEnd);
   const unlisted = found.filter((r) => r.hidden).length;
   const list = found.filter((r) => showUnlisted || !r.hidden);
+  // This chat's first, then the project's other chats' (only read here: their tools are theirs).
+  const mine = list.filter((r) => r.chat === panel);
+  const others = list.filter((r) => r.chat !== panel);
   return (
     <div className="recap-pane">
       {!recaps ? (
@@ -673,7 +677,21 @@ export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; 
       ) : !list.length && !unlisted ? (
         <p className="dim td-empty">{tr(q ? "recap.noneFound" : "recap.empty")}</p>
       ) : (
-        list.map((r) => <RecapCard key={r.id} panel={panel} r={r} />)
+        <>
+          <div className="recap-section">
+            {tr("recap.section.mine")} <span className="dim">{mine.length}</span>
+          </div>
+          {mine.length ? mine.map((r) => <RecapCard key={r.id} panel={panel} r={r} />) : <p className="dim recap-section-none">{tr("recap.section.mineNone")}</p>}
+          {others.length > 0 && (
+            <>
+              <div className="recap-section">
+                {tr("recap.section.others")} <span className="dim">{others.length}</span>
+                <span className="dim recap-section-ro">{tr("recap.section.readOnly")}</span>
+              </div>
+              {others.map((r) => <RecapCard key={r.id} panel={panel} r={r} />)}
+            </>
+          )}
+        </>
       )}
       {unlisted > 0 && (
         <button className="recap-toggle" onClick={() => setShowUnlisted((v) => !v)}>
@@ -684,9 +702,16 @@ export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; 
   );
 }
 
-/** Materials' Wiki chip: the chat's Wiki. */
-export function WikiPane({ panel, ws }: { panel: string; ws: Workspace }) {
-  const project = ws.recaps?.find((r) => !r.deleted)?.project;
+/** The project a chat is of (its id). */
+export function useProjectOf(panel: string): string | undefined {
+  const { state } = useSnapshot();
+  return state?.sessions.find((s) => chatsOf(s, state).some((c) => c.panel === panel))?.id;
+}
+
+/** Materials' Wiki chip: the chat's project's Wiki (a chat with no recap of its own yet still has
+ *  its project's: it was "no Wiki yet" while the chip counted one). */
+export function WikiPane({ panel, ws, project: of }: { panel: string; ws: Workspace; project?: string }) {
+  const project = of ?? ws.recaps?.find((r) => !r.deleted)?.project;
   if (!project) return <p className="dim td-empty">{tr("wiki.none")}</p>;
   return (
     <div className="recap-pane">

@@ -297,7 +297,10 @@ function renderUncached(text: string, mentions: Record<string, string>, breaks: 
   html = html.replace(/<td([^>]*)>([\s\S]*?)<\/td>/g, (all, attrs: string, inner: string) => {
     const plain = inner.replace(/<[^>]+>/g, "").replace(/&[a-z#0-9]+;/gi, "x");
     if (plain.length <= 14) return `<td${attrs} class="short">${inner}</td>`;
-    if (/^\s*<code>[^<]*<\/code>\s*$/.test(inner) && plain.length <= 48) return `<td${attrs} class="ident">${inner.replace(/([./:_-])(?=[^<\s])/g, "$1<wbr>")}</td>`;
+    if (/^\s*<code>[^<]*<\/code>\s*$/.test(inner) && plain.length <= 48) {
+      // Breaks only in the name: not in `</code>` (its `/` took one, and the tag showed as `code>`).
+      return `<td${attrs} class="ident">${inner.replace(/(<code>)([^<]*)(<\/code>)/, (_, a: string, name: string, b: string) => a + name.replace(/([./:_-])(?=\S)/g, "$1<wbr>") + b)}</td>`;
+    }
     return plain.length > 60 ? `<td${attrs} class="long">${inner}</td>` : all;
   });
   // Every code block gets a copy button (handled by the click listener below).
