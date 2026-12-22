@@ -230,6 +230,21 @@ function RecapModel() {
   );
 }
 
+/** Older recap decisions checked against their messages in the background: on unless turned off. */
+function MemoryReview() {
+  const { state } = useSnapshot();
+  const on = !state?.memory_review_off;
+  return (
+    <label className="field">
+      <span className="field-label-row">
+        <input type="checkbox" checked={on} onChange={() => send({ t: "set_memory_review", off: on })} />
+        <span className="field-label">{t("settings.memoryReview")}</span>
+      </span>
+      <span className="field-hint">{t("settings.memoryReviewHint")}</span>
+    </label>
+  );
+}
+
 /** The model a swarm's workers of one kind run on when its leader names only the kind ("claude",
  *  "codex"): any its CLI offers. Unpicked: Sonnet, or Codex's own default. */
 function WorkerModel({ kind }: { kind: "claude" | "codex" }) {
@@ -306,6 +321,7 @@ export function AccountsPane() {
       <section className="acct-group">
         <h3>{t("settings.recapGroup")}</h3>
         <RecapModel />
+        <MemoryReview />
       </section>
       <section className="acct-group">
         <h3>{t("settings.workerGroup")}</h3>

@@ -67,7 +67,7 @@ fn sweep_pair(a: &Mark, b: &Mark, b_later: bool, chapter_of: &dyn Fn(&Mark) -> S
 /// Who sorts decisions out, on which model, where.
 pub(super) struct Writer {
     m: crate::workspace::Member,
-    model: String,
+    pub(super) model: String,
     env: super::AgentEnv,
     dir: String,
 }
@@ -75,10 +75,10 @@ pub(super) struct Writer {
 /// What a sorting out took, all tries together.
 #[derive(Default)]
 pub(super) struct Run {
-    model: String,
-    input: u64,
-    output: u64,
-    cost_usd: Option<f64>,
+    pub(super) model: String,
+    pub(super) input: u64,
+    pub(super) output: u64,
+    pub(super) cost_usd: Option<f64>,
 }
 
 /// Projects being sorted out now, and those asked again meanwhile (sorted out once more after).
@@ -274,8 +274,13 @@ impl Hub {
     /// Who sorts decisions out: Sonnet, whatever recaps are written on (it judges them best for
     /// what it costs); with no Claude account, the recaps' writer on its model.
     pub(super) async fn decisions_writer(&self, chat: &str) -> Result<Writer, String> {
+        self.decisions_writer_on(chat, SORT_MODEL).await
+    }
+
+    /// `decisions_writer`, on `model` when there is a Claude account.
+    pub(super) async fn decisions_writer_on(&self, chat: &str, sort_model: &str) -> Result<Writer, String> {
         let claude = self.accounts.list().into_iter().find(|a| a.kind == AgentKind::Claude && a.logged_in && a.expired.is_none());
-        let sonnet = claude.and_then(|a| serde_json::from_value::<crate::workspace::Member>(json!({ "id": "decisions-writer", "kind": AgentKind::Claude, "alias": "", "account": a.id, "model": SORT_MODEL })).ok());
+        let sonnet = claude.and_then(|a| serde_json::from_value::<crate::workspace::Member>(json!({ "id": "decisions-writer", "kind": AgentKind::Claude, "alias": "", "account": a.id, "model": sort_model })).ok());
         let mut m = match sonnet {
             Some(m) => m,
             None => self.writer_for(chat, None)?,
@@ -286,7 +291,7 @@ impl Hub {
             _ => {}
         }
         let model = match m.kind {
-            AgentKind::Claude => model_name(m.model.as_deref().unwrap_or(SORT_MODEL)),
+            AgentKind::Claude => model_name(m.model.as_deref().unwrap_or(sort_model)),
             AgentKind::Codex => m.model.clone().unwrap_or_else(|| "Codex".into()),
             AgentKind::Acp => return Err(tr!("recap.err.noWriter")),
         };
@@ -640,6 +645,7 @@ Rules:
             "sorted_recaps": sorted_recaps(project, page.as_ref()),
             "week": { "found": recent(&["found"]), "opened": recent(&["opened"]), "used": used_week, "doubts": doubts_week, "fixed": decisions::fixes(project).iter().filter(|f| f.time >= week).count() },
             "log": page.map(|p| p.log).unwrap_or_default(),
+            "review": super::review::view(project),
         })
     }
 

@@ -33,8 +33,8 @@ pub struct Mark {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed_at: Option<u64>,
     /// How a decision of an older recap was checked against its messages (`memory_review`):
-    /// "unconfirmed" (an agent's message, not looked at yet), "agreed", "question", "once",
-    /// "unanswered". Empty: written with `agreed_at`, or not looked at.
+    /// "pending" (at the human's message) or "unconfirmed" (at an agent's) until looked at; then
+    /// "agreed", "question", "once" or "unanswered". Empty: written with `agreed_at`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub review: String,
     /// The kind it had before a check changed it, to put it back.
@@ -285,6 +285,12 @@ pub fn settle_marks(d: &mut Draft) {
     }
 }
 
+/// A recap's decisions with their number in it (from 1): those a check made proposals still
+/// count, so the others keep theirs ("3.12" stays "3.12").
+pub fn numbered(d: &Draft) -> impl Iterator<Item = (usize, &Mark)> {
+    d.chapters.iter().flat_map(|c| &c.marks).filter(|m| m.kind == "decision" || m.was == "decision").enumerate().map(|(k, m)| (k + 1, m))
+}
+
 /// A decision stands only on the human's word: one whose `agreed_at` is missing or isn't the
 /// human's message (`human` says which are) is a proposal, at the message that put it forward.
 /// Free: no model reads anything. Returns how many were turned into proposals.
@@ -309,8 +315,8 @@ pub fn confirm_marks(d: &mut Draft, human: &dyn Fn(u64) -> bool) -> usize {
 }
 
 /// Recaps written before a decision named the human's yes get one now, free: a decision made at
-/// the human's own message has it there; one at an agent's message is "unconfirmed" until it is
-/// looked at (`memory_review`). Nothing else changes, so it can be undone. Returns how many changed.
+/// the human's own message has it there ("pending": it may be only a question); one at an agent's
+/// message is "unconfirmed". Both wait for `memory_review`. Nothing else changes, so it can be undone. Returns how many changed.
 pub fn migrate(project: &str) -> usize {
     let mut all = index(project);
     let mut n = 0;
@@ -323,6 +329,8 @@ pub fn migrate(project: &str) -> usize {
         for m in r.draft.chapters.iter_mut().flat_map(|c| c.marks.iter_mut()).filter(|m| old(m)) {
             if msgs.iter().any(|x| x.seq == m.at && x.from == "you") {
                 m.agreed_at = Some(m.at);
+                // At the human's message, which may be only a question: the check reads it.
+                m.review = "pending".into();
             } else {
                 m.review = "unconfirmed".into();
             }
@@ -618,7 +626,7 @@ mod tests {
         append(&r).unwrap();
         assert_eq!(migrate(project), 2);
         let got = &index(project)[0].draft.chapters[0].marks;
-        assert_eq!((got[0].kind.as_str(), got[0].agreed_at, got[0].review.as_str()), ("decision", Some(2), ""));
+        assert_eq!((got[0].kind.as_str(), got[0].agreed_at, got[0].review.as_str()), ("decision", Some(2), "pending"));
         assert_eq!((got[1].kind.as_str(), got[1].agreed_at, got[1].review.as_str()), ("decision", None, "unconfirmed"));
         assert_eq!(got[2].review, "", "a todo is left alone");
         assert_eq!(migrate(project), 0, "once");
