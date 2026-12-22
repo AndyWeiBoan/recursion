@@ -255,7 +255,7 @@ pub fn marks(project: &str) -> (Vec<Mark>, Reach) {
     let mut out: Vec<Mark> = rs
         .iter()
         .flat_map(|r| {
-            recaps::numbered(&r.draft).filter(|(_, m)| m.kind == "decision").map(|(k, m)| Mark { id: format!("{}.{}", r.id, k), at: m.at, recap: r.id, chat: r.chat.clone(), when: when_in(r, m.at), text: m.text.clone() })
+            r.draft.chapters.iter().flat_map(|c| &c.marks).filter(|m| m.kind == "decision").enumerate().map(|(k, m)| Mark { id: format!("{}.{}", r.id, k + 1), at: m.at, recap: r.id, chat: r.chat.clone(), when: when_in(r, m.at), text: m.text.clone() })
         })
         .collect();
     out.sort_by(|a, b| (a.when, &a.chat, a.at).cmp(&(b.when, &b.chat, b.at)));

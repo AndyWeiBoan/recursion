@@ -17,7 +17,6 @@ use tokio::sync::broadcast;
 mod chat;
 pub mod recap;
 pub mod decide;
-pub mod review;
 pub mod catalog;
 mod doubt;
 mod rate;

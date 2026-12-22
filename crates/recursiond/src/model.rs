@@ -409,9 +409,6 @@ pub struct State {
     pub worker_claude_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_codex_model: Option<String>,
-    /// Recaps' older decisions not checked against their messages (agents/review.rs): on unless turned off.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub memory_review_off: bool,
     /// Every plan running by itself held: nobody new is woken (Home's 自動化).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_off: bool,

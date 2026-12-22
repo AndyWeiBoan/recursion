@@ -59,10 +59,6 @@ export function rankDecisions<T extends { text: string }>(items: T[], query: str
     .map((x) => x.d);
 }
 export type DecisionLog = { time: number; kind: "all" | "new"; added: number; replaced: number; model?: string; tokens_in?: number; tokens_out?: number; cost_usd?: number | null; secs?: number; skipped?: number };
-/** Older recap decisions checked against their messages (agents/review.rs). */
-export type ReviewChanged = { id: string; at: number; text: string; verdict: "question" | "once" | "unanswered"; why: string };
-export type ReviewLog = { time: number; model: string; looked: number; changed: ReviewChanged[]; cost_usd?: number | null; secs: number; left: number; error?: string };
-export type Review = { working: boolean; waiting: number; off: boolean; logs: ReviewLog[] };
 export type Decisions = {
   project: string;
   chat: string;
@@ -83,7 +79,6 @@ export type Decisions = {
   /** The last 7 days, all decisions together. */
   week?: { found: number; opened: number; used: number; doubts: number; fixed: number };
   log: DecisionLog[];
-  review?: Review;
 };
 
 const views = new Map<string, Decisions>();

@@ -368,7 +368,6 @@ enum In {
     SetToolsOff { off: Vec<String> },
     /// The model recaps are summed up on (`None`: the default, Sonnet).
     SetRecapModel { model: Option<String> },
-    SetMemoryReview { off: bool },
     /// A swarm worker's model when its leader names only the kind (None: the default).
     SetWorkerModel { kind: AgentKind, model: Option<String> },
     /// The human's spells, all of them, in order.
@@ -2272,13 +2271,6 @@ impl App {
                 agents::recap::set_writer_model(model.as_deref());
                 self.state.lock().unwrap().recap_model = model;
             }
-            SetMemoryReview { off } => {
-                agents::review::set_off(off);
-                self.state.lock().unwrap().memory_review_off = off;
-                if !off {
-                    memory_review_all(&self.hub);
-                }
-            }
             SetSpells { spells } => {
                 self.state.lock().unwrap().spells = Some(model::Spell::clean(spells));
             }
@@ -3011,7 +3003,6 @@ fn load_state() -> State {
     i18n::set_lang(st.lang.as_deref());
     agenttools::set_off(&st.tools_off);
     agents::recap::set_writer_model(st.recap_model.as_deref());
-    agents::review::set_off(st.memory_review_off);
     agents::plans::set_worker_models(st.worker_claude_model.as_deref(), st.worker_codex_model.as_deref());
     // The composer menu's own picks become spells, once: the human's to change, drop or reorder.
     model::Spell::seed(&mut st);
@@ -3073,17 +3064,6 @@ fn drop_appimage_mounts() {
     }
 }
 
-/// Every project's recap decisions still to check (agents/review.rs), each on a chat of its recaps.
-fn memory_review_all(hub: &Arc<agents::Hub>) {
-    let Ok(dirs) = std::fs::read_dir(home().join("recaps")) else { return };
-    for d in dirs.flatten() {
-        let Some(project) = d.file_name().to_str().map(str::to_string) else { continue };
-        if let Some(chat) = recaps::index(&project).last().map(|r| r.chat.clone()) {
-            hub.memory_review_kick(&project, &chat);
-        }
-    }
-}
-
 fn main() -> anyhow::Result<()> {
     drop_appimage_mounts();
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())
@@ -3132,8 +3112,6 @@ async fn run() -> anyhow::Result<()> {
         });
     }
 
-    // Recaps' older decisions checked against their messages, in the background.
-    memory_review_all(&app.hub);
     // Debounced saver.
     {
         let app = app.clone();

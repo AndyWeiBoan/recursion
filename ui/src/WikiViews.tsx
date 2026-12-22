@@ -9,7 +9,7 @@ import { FloatMenu } from "./SessionTree";
 import { QuoteButton, startRefDrag } from "./refs";
 import { openForeignRecap, openRecap, summarizeAll, useBatch, useMaking, useRecaps, type Recap } from "./recaps";
 import { ask } from "./ask";
-import { mss, rankDecisions, setDecision, sortDecisions, tokens, useDecisions, type Decision, type DecisionLog, type Decisions, type DecisionStatus, type Review } from "./decisions";
+import { mss, rankDecisions, setDecision, sortDecisions, tokens, useDecisions, type Decision, type DecisionLog, type Decisions, type DecisionStatus } from "./decisions";
 
 /** The Wiki open in a page: whose, at which chapter; `list` the recaps to open its messages in, when not the chat's own. */
 type Viewing = { project: string; chat: string; chapter?: string; list?: Recap[] };
@@ -34,37 +34,6 @@ function lastRun(l: DecisionLog | undefined) {
   if (!l) return "";
   const used = l.tokens_in || l.tokens_out ? tr("dec.lastTokens", { n: tokens((l.tokens_in ?? 0) + (l.tokens_out ?? 0)), in: tokens(l.tokens_in ?? 0), out: tokens(l.tokens_out ?? 0) }) : tr("dec.lastNoTokens");
   return tr("dec.last", { when: when(l.time), used, t: mss(l.secs ?? 0) }) + (l.skipped ? " · " + tr("dec.lastSkipped", { n: l.skipped }) : "");
-}
-
-/** The check of older decisions: under way, or what the checks so far changed and cost. */
-function ReviewNote({ review }: { review?: Review }) {
-  const [open, setOpen] = useState(false);
-  if (!review) return null;
-  const logs = review.logs;
-  const looked = logs.reduce((n, l) => n + l.looked, 0);
-  const changed = logs.flatMap((l) => l.changed);
-  const cost = logs.reduce((n, l) => n + (l.cost_usd ?? 0), 0);
-  if (review.working) return <p className="dim dec-last">{tr("review.working", { n: review.waiting })}</p>;
-  if (looked === 0 && !logs.some((l) => l.error)) return null;
-  const last = logs[logs.length - 1];
-  return (
-    <div className="dim dec-last">
-      <button className="link" onClick={() => setOpen(!open)}>
-        {tr("review.done", { looked, changed: changed.length, cost: cost.toFixed(2) })}
-      </button>
-      {last?.error && <span> · {tr("review.error", { error: last.error })}</span>}
-      {open && changed.length > 0 && (
-        <ul className="review-list">
-          {changed.map((c) => (
-            <li key={c.id}>
-              <b>{tr(`review.v.${c.verdict}`)}</b> #{c.at} {c.text}
-              {c.why && <span> — {c.why}</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
 }
 
 /** While it is sorted out: a bar for how far the answer has come (none yet: it is still reading). */
@@ -202,7 +171,6 @@ export function WikiCard({ panel, project }: { panel: string; project: string })
         )}
         {batch && <p className="dim dec-last">{tr("recap.redoing", { done: batch.done + 1, total: batch.total })}</p>}
         {working ? <Progress progress={progress} elapsed={elapsed} model={model} /> : view.log.length > 0 && <p className="dim dec-last">{lastRun(view.log[view.log.length - 1])}</p>}
-        <ReviewNote review={view.review} />
       </div>
     </div>
   );
@@ -221,7 +189,6 @@ export function WikiSummary({ panel, project, chat, list }: { panel: string; pro
         <span className="dim"> · {!view.sorted ? tr("dec.unsorted") : view.stale ? tr("dec.stale") : tr("dec.upto", { n: view.upto ?? 0 })}</span>
       </p>
       {working ? <Progress progress={progress} elapsed={elapsed} model={model} /> : view.log.length > 0 && <p className="dim dec-last">{lastRun(view.log[view.log.length - 1])}</p>}
-      <ReviewNote review={view.review} />
       <ol className="kn-chapters">
         {chapters.map((c) => (
           <li key={c.title}>
