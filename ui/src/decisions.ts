@@ -19,6 +19,8 @@ export type Decision = {
   status: DecisionStatus | null;
   by: string | null;
   why: string;
+  /** Later decisions that changed only a part of it: it still holds. */
+  partly?: { by: string; why: string }[];
   judged: "llm" | "human" | "check" | null;
   /** Costly to miss: given to an agent as it joins. */
   important?: boolean;

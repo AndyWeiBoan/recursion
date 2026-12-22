@@ -108,6 +108,11 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
                 let why = if h.why.is_empty() { String::new() } else { format!(" — {}", h.why) };
                 out.push(format!("   replaced: {} ({}){why}", h.words(), place(h, chat, &names)));
             }
+            for p in &d.partly {
+                let Some(b) = all.iter().find(|x| x.id == p.by) else { continue };
+                let why = if p.why.is_empty() { String::new() } else { format!(" — {}", p.why) };
+                out.push(format!("   partly changed by: {} ({}){why}; the rest still holds", b.words(), place(b, chat, &names)));
+            }
         }
         let now = crate::workspace::now_ms();
         let evs: Vec<decisions::Event> = shown.iter().map(|i| decisions::Event { time: now, kind: "found".into(), id: i.id.clone(), by: member.into(), v: i.version() }).collect();
@@ -175,7 +180,7 @@ mod tests {
     use crate::decisions::Judged;
 
     fn item(id: &str, when: u64, status: Status, by: Option<&str>) -> Item {
-        Item { id: id.into(), at: when, recap: 1, chat: "c".into(), when, text: id.into(), status, by: by.map(str::to_string), why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None }
+        Item { id: id.into(), at: when, recap: 1, chat: "c".into(), when, text: id.into(), status, by: by.map(str::to_string), why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None, partly: Vec::new() }
     }
 
     /// On a copy of real recaps: TMPDIR=<dir holding recursiond-test-recaps/<project>> SEARCH_PROJECT=<project> SEARCH_CHAT=<chat> SEARCH_Q=<keywords>

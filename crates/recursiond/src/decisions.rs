@@ -80,12 +80,23 @@ pub struct Item {
     /// Its words as a checked doubt rewrote them (clearer); the recap keeps its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewritten: Option<String>,
+    /// Later decisions that changed a part of it: it still holds, the rest as it says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partly: Vec<Partly>,
+}
+
+/// A later decision that changed only part of one (`Item::partly`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Partly {
+    pub by: String,
+    #[serde(default)]
+    pub why: String,
 }
 
 impl Item {
     /// One its recap marks, as it is before it is judged: in force.
     pub fn of(m: &Mark) -> Item {
-        Item { id: m.id.clone(), at: m.at, recap: m.recap, chat: m.chat.clone(), when: m.when, text: m.text.clone(), status: Status::InForce, by: None, why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None }
+        Item { id: m.id.clone(), at: m.at, recap: m.recap, chat: m.chat.clone(), when: m.when, text: m.text.clone(), status: Status::InForce, by: None, why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None, partly: Vec::new() }
     }
     /// Its words as they stand: rewritten, else as its recap has them.
     pub fn words(&self) -> &str {
@@ -321,12 +332,14 @@ pub fn need(page: Option<&Page>, marks: &[Mark], reach: &Reach) -> Need {
     }
 }
 
-/// One decision the agent says a later one replaced (ids already read back from its labels).
-#[derive(Debug, Clone)]
+/// One decision the agent says a later one replaced (ids already read back from its labels):
+/// all of it, or only a part (`partial`: it still holds).
+#[derive(Debug, Clone, Default)]
 pub struct Verdict {
     pub id: String,
     pub by: String,
     pub why: String,
+    pub partial: bool,
 }
 
 /// All a sorting out came to: what no longer holds, the chapter of each decision it judged, and
@@ -373,7 +386,8 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], reach: &Reach, asked: &[String]
         let mut item = match before {
             Some(b) if b.judged.settled() => b.clone(),
             _ if asked.contains(&m.id) => {
-                let v = answer.items.iter().find(|v| v.id == m.id);
+                let v = answer.items.iter().find(|v| v.id == m.id && !v.partial);
+                let partly = answer.items.iter().filter(|p| p.id == m.id && p.partial && v.is_none()).map(|p| Partly { by: p.by.clone(), why: p.why.trim().to_string() }).collect();
                 Item {
                     id: m.id.clone(),
                     at: m.at,
@@ -388,6 +402,7 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], reach: &Reach, asked: &[String]
                     chapter: before.map(|b| b.chapter.clone()).unwrap_or_default(),
                     important: before.is_some_and(|b| b.important),
                     rewritten: before.and_then(|b| b.rewritten.clone()),
+                    partly,
                 }
             }
             Some(b) => b.clone(),
@@ -414,6 +429,9 @@ pub fn apply(old: Option<&Page>, marks: &[Mark], reach: &Reach, asked: &[String]
             i.by = None;
             i.why.clear();
         }
+    }
+    for i in items.iter_mut() {
+        i.partly.retain(|p| ids.contains(&p.by));
     }
     let had = |i: &Item| old.is_some_and(|p| p.items.iter().any(|o| o.id == i.id && o.text == i.text));
     let added = items.iter().filter(|i| !had(i)).count();
@@ -546,6 +564,7 @@ pub fn apply_fixes(items: &mut Vec<Item>, fixes: &[Fix]) {
                 chapter: f.chapter.clone(),
                 important: false,
                 rewritten: None,
+                partly: Vec::new(),
             }),
             // That 👍 taken back.
             "unpin" => items.retain(|i| i.id != f.id),
@@ -563,6 +582,7 @@ pub fn apply_fixes(items: &mut Vec<Item>, fixes: &[Fix]) {
                 chapter: f.chapter.clone(),
                 important: false,
                 rewritten: None,
+                partly: Vec::new(),
             }),
             _ => {}
         }
@@ -717,7 +737,7 @@ mod tests {
         xs.iter().map(|(a, t)| ("c".to_string(), *a, *t)).collect()
     }
     fn v(id: &str, by: &str) -> Verdict {
-        Verdict { id: id.into(), by: by.into(), why: String::new() }
+        Verdict { id: id.into(), by: by.into(), ..Default::default() }
     }
     fn ans(items: Vec<Verdict>) -> Answer {
         Answer { items, chapters: vec![], ..Default::default() }
@@ -749,6 +769,18 @@ mod tests {
         let marks = vec![m("1.1", 2131, "瀏覽器加一般模式"), m("1.2", 2131, "ask_write 開放改標題"), m("2.1", 2290, "不做內建瀏覽器")];
         let page = apply(None, &marks, &r(3000), &ids(&marks), &ans(vec![v("1.1", "2.1")]), "all", 1);
         assert_eq!(page.items.iter().map(|i| i.status).collect::<Vec<_>>(), vec![Status::Replaced, Status::InForce, Status::InForce]);
+    }
+
+    #[test]
+    fn one_changed_only_in_part_still_holds() {
+        // 1.1 split writing and big chapters cut; 2.1 only lifts the cap on chapters.
+        let marks = vec![m("1.1", 3290, "分段寫總結，章節過大要拆"), m("2.1", 6809, "不限章節數"), m("2.2", 6900, "總結改一次寫完")];
+        let partial = Verdict { partial: true, why: "只改章數".into(), ..v("1.1", "2.1") };
+        let page = apply(None, &marks, &r(7000), &ids(&marks), &ans(vec![partial.clone()]), "all", 1);
+        assert_eq!((page.items[0].status, page.items[0].partly.len()), (Status::InForce, 1));
+        // Replaced whole by a later one too: replaced, the part no longer said.
+        let page = apply(None, &marks, &r(7000), &ids(&marks), &ans(vec![partial, v("1.1", "2.2")]), "all", 1);
+        assert_eq!((page.items[0].status, page.items[0].by.as_deref(), page.items[0].partly.len()), (Status::Replaced, Some("2.2"), 0));
     }
 
     #[test]

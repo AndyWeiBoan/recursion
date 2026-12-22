@@ -18,8 +18,10 @@ use std::sync::{Arc, Mutex};
 /// How much of the message a decision was made at goes along with it: when finding pairs, and when checking one.
 const SAID: usize = 200;
 const VERIFY_SAID: usize = 600;
-/// At most this many pairs checked in one turn.
-const VERIFY_MAX: usize = 30;
+/// At most this many pairs checked in one turn (each with the messages around both).
+const VERIFY_MAX: usize = 12;
+/// Messages on each side of a decision's own shown when a pair is checked.
+const AROUND: u64 = 2;
 /// The model decisions are sorted out on.
 const SORT_MODEL: &str = "sonnet";
 /// Chapters (title, ids) and the ids judged important.
@@ -494,7 +496,11 @@ Rules:
                 pairs.push(c);
             }
         }
-        let side = |m: &Mark| format!("{}: {}\n    said: {}", labels.of_id(&m.id), m.text, said.get(&(m.chat.clone(), m.at)).map(String::as_str).unwrap_or("—"));
+        // Each with the messages around the one it was made at: a reply's "好" says nothing alone.
+        let side = |m: &Mark| {
+            let near: Vec<String> = (m.at.saturating_sub(AROUND)..=m.at + AROUND).filter_map(|n| said.get(&(m.chat.clone(), n)).map(|s| format!("    {}#{n} {s}", if n == m.at { "▶ " } else { "" }))).collect();
+            format!("{}: {}\n{}", labels.of_id(&m.id), m.text, if near.is_empty() { "    —".to_string() } else { near.join("\n") })
+        };
         let batches: Vec<&[decisions::Verdict]> = pairs.chunks(VERIFY_MAX).collect();
         let total = batches.len().max(1);
         let done = std::sync::atomic::AtomicUsize::new(0);
@@ -508,10 +514,13 @@ Rules:
                 let prompt = format!(
                     "Each pair below is two decisions of a project (made in its chats), an earlier and a later one, each with the message it was made at.
 
-For each pair, say whether both can hold at once. They can't when the later one changes, reverses or takes the place of \
-the earlier: following the later, you could no longer do what the earlier says. They can when the later only adds to it, \
-narrows it, gives another way to the same thing, or is about another part of it. Answer with only a JSON object, nothing around it:
-{{\"pairs\": [{{\"n\": 1, \"both_hold\": false, \"why\": \"…\"}}]}}
+For each pair, say how much of the earlier one the later changed (change), judging only from the messages:
+- \"full\": the earlier no longer holds at all: the later reverses it, or the whole thing it is about was changed or removed.
+- \"partial\": some part of the earlier no longer holds; the rest still does.
+- \"none\": both hold at once: the later only adds a detail, narrows it, gives another way to the same thing, or is about \
+another part or another thing.
+Be strict: \"full\" only when nothing of the earlier is left. Answer with only a JSON object, nothing around it:
+{{\"pairs\": [{{\"n\": 1, \"change\": \"partial\", \"why\": \"…\"}}]}}
 
 Rules:
 - One answer per pair, by its number.
@@ -527,12 +536,12 @@ Rules:
                         let mut missing = Vec::new();
                         for (n, p) in batch.iter().enumerate() {
                             match answers.iter().find(|a| a["n"].as_u64() == Some(n as u64 + 1)) {
-                                Some(a) if a["both_hold"].as_bool() == Some(false) => out.push(decisions::Verdict { id: p.id.clone(), by: p.by.clone(), why: a["why"].as_str().unwrap_or(&p.why).to_string() }),
-                                Some(a) if a["both_hold"].is_boolean() => {}
+                                Some(a) if matches!(a["change"].as_str(), Some("full" | "partial")) => out.push(decisions::Verdict { id: p.id.clone(), by: p.by.clone(), why: a["why"].as_str().unwrap_or(&p.why).to_string(), partial: a["change"] == "partial" }),
+                                Some(a) if a["change"] == "none" => {}
                                 _ => missing.push((n + 1).to_string()),
                             }
                         }
-                        if missing.is_empty() { Ok(out) } else { Err(format!("no yes or no for pairs {}", missing.join(", "))) }
+                        if missing.is_empty() { Ok(out) } else { Err(format!("no \"full\", \"partial\" or \"none\" for pairs {}", missing.join(", "))) }
                     })
                     .await;
                 let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -544,8 +553,13 @@ Rules:
         use futures_util::StreamExt;
         for r in futures_util::stream::iter(jobs).buffered(4).collect::<Vec<_>>().await {
             for v in r? {
+                // Replaced whole: by the first that did. Changed in part: by each that did.
                 let at = |id: &str| mark(id).map(|m| m.when).unwrap_or(u64::MAX);
-                match out.iter_mut().find(|x| x.id == v.id) {
+                if v.partial {
+                    out.push(v);
+                    continue;
+                }
+                match out.iter_mut().find(|x| x.id == v.id && !x.partial) {
                     Some(x) if at(&v.by) < at(&x.by) => *x = v,
                     Some(_) => {}
                     None => out.push(v),
@@ -620,7 +634,7 @@ Rules:
             .map(|i| {
                 json!({
                     "id": i.id, "at": i.at, "recap": i.recap, "recap_title": titles.get(&i.recap), "chat": i.chat, "chat_label": labels.get(&i.chat), "text": i.words(), "rewritten": i.rewritten.is_some(),
-                    "status": sorted.then_some(i.status), "by": i.by, "why": i.why, "judged": sorted.then_some(i.judged), "chapter": i.chapter,
+                    "status": sorted.then_some(i.status), "by": i.by, "why": i.why, "partly": i.partly, "judged": sorted.then_some(i.judged), "chapter": i.chapter,
                     "important": i.important, "added": i.recap == 0, "stats": counts.get(&i.id), "unconfirmed": unconfirmed.contains(&i.id),
                 })
             })
@@ -959,7 +973,7 @@ impl Labels {
     fn verdicts(&self, v: &Value) -> Result<Vec<decisions::Verdict>, String> {
         let mut out = Vec::new();
         for x in v["items"].as_array().map(|a| a.as_slice()).unwrap_or_default() {
-            out.push(decisions::Verdict { id: self.id(&x["id"])?, by: self.id(&x["by"])?, why: x["why"].as_str().unwrap_or("").to_string() });
+            out.push(decisions::Verdict { id: self.id(&x["id"])?, by: self.id(&x["by"])?, why: x["why"].as_str().unwrap_or("").to_string(), partial: false });
         }
         Ok(out)
     }
@@ -1131,7 +1145,9 @@ pub(super) fn place(i: &Item, here: &str, names: &std::collections::HashMap<Stri
 fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collections::HashMap<String, String>) -> String {
     let maybe = (i.status == Status::Replaced).then(|| i.by.as_ref().and_then(|b| all.iter().find(|x| &x.id == b))).flatten().map(|b| format!(" — may have been changed by {}", place(b, here, names))).unwrap_or_default();
     let read = if i.chat != here && !i.chat.is_empty() && i.recap > 0 { format!("; its recap: knowledge_read \"{}\"", crate::knowledge::recap_id(project, i.recap)) } else { String::new() };
-    format!("- {} ({}{read}){maybe}", i.words(), place(i, here, names))
+    let partly: Vec<String> = i.partly.iter().filter_map(|p| all.iter().find(|x| x.id == p.by)).map(|b| place(b, here, names)).collect();
+    let partly = if partly.is_empty() { String::new() } else { format!(" — partly changed by {} (the rest holds)", partly.join(", ")) };
+    format!("- {} ({}{read}){maybe}{partly}", i.words(), place(i, here, names))
 }
 
 /// A chapter said to be likely dropped as a whole has at least this many decisions (one or two

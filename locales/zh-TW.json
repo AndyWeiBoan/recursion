@@ -1795,6 +1795,7 @@
   "wiki.added": "由查證新增",
   "wiki.stats": "查 {looked} · 引用 {used} · 質疑 {doubts} · 錯 {wrong}",
   "wiki.maybe": "可能已被 {n} 改掉",
+  "wiki.partly": "部分被 {n} 改了，其餘仍有效",
   "wiki.maybeCount": "其中 {n} 條可能已被後來改掉",
   "wiki.pinned": "釘選：固定在最上面",
   "wiki.open": "打開 Wiki",

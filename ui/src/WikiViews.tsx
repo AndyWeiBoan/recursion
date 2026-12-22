@@ -355,6 +355,13 @@ export function WikiViewer({ panel }: { panel: string }) {
                                   </span>
                                 )
                               )}
+                              {d.status !== "replaced" &&
+                                (d.partly ?? []).map((p) => (
+                                  <span key={p.by} className="wiki-maybe partly">
+                                    {tr("wiki.partly", { n: ((b) => (b ? placeOf(b, here) : "?"))(items.find((x) => x.id === p.by)) })}
+                                    {p.why && `：${p.why}`}
+                                  </span>
+                                ))}
                               <span className="dim wiki-dec-meta">
                                 {d.chat !== here && d.chat_label ? `${d.chat_label} · ` : ""}
                                 {d.recap_title} · #{d.at}

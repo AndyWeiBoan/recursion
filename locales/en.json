@@ -1813,6 +1813,7 @@
   "wiki.added": "added from a doubt",
   "wiki.stats": "looked up {looked} · used {used} · doubted {doubts} · wrong {wrong}",
   "wiki.maybe": "May have been changed by {n}",
+  "wiki.partly": "Partly changed by {n}; the rest still holds",
   "wiki.maybeCount": "{n} may have been changed later",
   "wiki.pinned": "Pinned: always at the top",
   "wiki.open": "Open the Wiki",
