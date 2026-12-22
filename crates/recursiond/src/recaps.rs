@@ -17,13 +17,29 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// At most this many characters in a summary.
 pub const SUMMARY_MAX: usize = 100;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Mark {
-    /// "decision" or "todo".
+    /// "decision", "todo", or "proposal": put forward and never taken up by the human, so not a
+    /// rule (a decision without the human's yes becomes one, see `confirm_marks`).
     pub kind: String,
     pub text: String,
-    /// The message where it was decided or asked for.
+    /// The message where it was decided or asked for: a decision's is the human's yes.
     pub at: u64,
+    /// The proposal a decision took up, when someone else put it forward (「改」 at #20795 takes up #20791).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_at: Option<u64>,
+    /// The human's message that asked for it or said yes to it. Recaps written before there was
+    /// one don't have it: see `review`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed_at: Option<u64>,
+    /// How a decision of an older recap was checked against its messages (`memory_review`):
+    /// "unconfirmed" (an agent's message, not looked at yet), "agreed", "question", "once",
+    /// "unanswered". Empty: written with `agreed_at`, or not looked at.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub review: String,
+    /// The kind it had before a check changed it, to put it back.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub was: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -269,6 +285,29 @@ pub fn settle_marks(d: &mut Draft) {
     }
 }
 
+/// A decision stands only on the human's word: one whose `agreed_at` is missing or isn't the
+/// human's message (`human` says which are) is a proposal, at the message that put it forward.
+/// Free: no model reads anything. Returns how many were turned into proposals.
+pub fn confirm_marks(d: &mut Draft, human: &dyn Fn(u64) -> bool) -> usize {
+    let mut n = 0;
+    for c in &mut d.chapters {
+        for m in c.marks.iter_mut().filter(|m| m.kind == "decision") {
+            match m.agreed_at {
+                Some(a) if human(a) => m.at = a,
+                _ => {
+                    m.kind = "proposal".into();
+                    // Still in its chapter: a proposal from an earlier stretch stays at the message given.
+                    if let Some(p) = m.proposed_at.filter(|p| *p >= c.from && *p <= c.to) {
+                        m.at = p;
+                    }
+                    n += 1;
+                }
+            }
+        }
+    }
+    n
+}
+
 /// Whether one part of a draft written in parts fits its messages `from`–`to`: its chapters and
 /// terms, as `validate`, without a title or summary of its own.
 pub fn validate_part(d: &Draft, chat: &str, from: u64, to: u64) -> Result<(), String> {
@@ -298,8 +337,8 @@ pub fn validate(d: &Draft, chat: &str, from: u64, to: u64) -> Result<(), String>
             return Err(format!("chapter {k} must start at #{next} (it is #{}–#{}): chapters run end to end over #{from}–#{to}", c.from, c.to));
         }
         for m in &c.marks {
-            if m.kind != "decision" && m.kind != "todo" {
-                return Err(format!("chapter {k}: a mark is \"decision\" or \"todo\", not \"{}\"", m.kind));
+            if !["decision", "todo", "proposal"].contains(&m.kind.as_str()) {
+                return Err(format!("chapter {k}: a mark is \"decision\", \"proposal\" or \"todo\", not \"{}\"", m.kind));
             }
             if m.at < c.from || m.at > c.to {
                 return Err(format!("chapter {k}: mark \"{}\" is at #{}, outside #{}–#{}", m.text, m.at, c.from, c.to));
@@ -517,11 +556,23 @@ mod tests {
     #[test]
     fn a_mark_filed_under_the_wrong_chapter_moves() {
         let mut d = draft(vec![ch(1, 4), ch(5, 9)]);
-        d.chapters[0].marks = vec![Mark { kind: "decision".into(), text: "a".into(), at: 7 }, Mark { kind: "todo".into(), text: "b".into(), at: 2 }];
+        d.chapters[0].marks = vec![Mark { kind: "decision".into(), text: "a".into(), at: 7, ..Default::default() }, Mark { kind: "todo".into(), text: "b".into(), at: 2, ..Default::default() }];
         settle_marks(&mut d);
         assert_eq!(d.chapters[0].marks.iter().map(|m| m.at).collect::<Vec<_>>(), vec![2]);
         assert_eq!(d.chapters[1].marks.iter().map(|m| m.at).collect::<Vec<_>>(), vec![7]);
         assert!(validate(&d, "c", 1, 9).is_ok());
+    }
+
+    #[test]
+    fn a_decision_needs_the_humans_yes() {
+        let mut d = draft(vec![ch(1, 9)]);
+        let mark = |at, proposed_at, agreed_at| Mark { kind: "decision".into(), text: "x".into(), at, proposed_at, agreed_at, ..Default::default() };
+        d.chapters[0].marks = vec![mark(3, Some(2), Some(3)), mark(5, Some(4), Some(4)), mark(7, Some(6), None), mark(8, None, Some(9))];
+        let human = |n: u64| n == 3 || n == 9;
+        assert_eq!(confirm_marks(&mut d, &human), 2);
+        let got: Vec<(&str, u64)> = d.chapters[0].marks.iter().map(|m| (m.kind.as_str(), m.at)).collect();
+        // #4 is an agent's: its "yes" is no yes. A decision moves to the human's message.
+        assert_eq!(got, vec![("decision", 3), ("proposal", 4), ("proposal", 6), ("decision", 9)]);
     }
 
     #[test]
@@ -532,9 +583,9 @@ mod tests {
         d.summary.push('字');
         assert!(validate(&d, "c", 1, 9).unwrap_err().contains("101"));
         d.summary = "ok".into();
-        d.chapters[0].marks = vec![Mark { kind: "decision".into(), text: "用 Starlark".into(), at: 12 }];
+        d.chapters[0].marks = vec![Mark { kind: "decision".into(), text: "用 Starlark".into(), at: 12, ..Default::default() }];
         assert!(validate(&d, "c", 1, 9).unwrap_err().contains("outside"));
-        d.chapters[0].marks = vec![Mark { kind: "idea".into(), text: "x".into(), at: 3 }];
+        d.chapters[0].marks = vec![Mark { kind: "idea".into(), text: "x".into(), at: 3, ..Default::default() }];
         assert!(validate(&d, "c", 1, 9).is_err());
         d.chapters[0].marks.clear();
         d.glossary = vec![Term { name: "Starlark".into(), desc: String::new(), aliases: vec![], sources: vec!["c:3".into()] }];

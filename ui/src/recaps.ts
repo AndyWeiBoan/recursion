@@ -9,7 +9,7 @@ import type { Msg } from "./types";
 /** At most this many characters in a summary (as the daemon checks). */
 export const SUMMARY_MAX = 100;
 
-export type RecapMark = { kind: "decision" | "todo"; text: string; at: number };
+export type RecapMark = { kind: "decision" | "proposal" | "todo"; text: string; at: number; proposed_at?: number; agreed_at?: number; review?: string; was?: string };
 export type RecapChapter = { title: string; desc: string; from: number; to: number; marks?: RecapMark[] };
 export type RecapTerm = { name: string; desc: string; sources: string[] };
 export type RecapDraft = { title: string; summary: string; chapters: RecapChapter[]; glossary: RecapTerm[] };

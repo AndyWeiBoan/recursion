@@ -182,10 +182,15 @@ impl Hub {
 
     /// A draft for the summary being written (the writer's answer, or `recap_write`): checked,
     /// kept, shown to the human.
-    pub fn recap_draft(&self, panel: &str, by: &str, draft: Draft) -> Result<(), String> {
+    pub fn recap_draft(&self, panel: &str, by: &str, mut draft: Draft) -> Result<(), String> {
         let p = self.making(panel, |p| p.clone()).ok_or_else(|| tr!("recap.err.none"))?;
-        recaps::validate(&draft, panel, p.from, p.to)?;
         let r = self.recap_ref(panel, p.id)?;
+        // A draft an agent handed in itself has its decisions checked too (one written here already was: no change).
+        // Messages that can't be read say nothing either way: the draft is left as it is.
+        if let Ok(msgs) = recaps::messages(&r.project, r.id) {
+            recaps::confirm_marks(&mut draft, &|n| msgs.iter().any(|m| m.seq == n && m.from == "you"));
+        }
+        recaps::validate(&draft, panel, p.from, p.to)?;
         self.recap_sources_say(panel, &r, &draft)?;
         self.making(panel, |p| {
             if let Some(p) = p.as_mut() {
@@ -244,13 +249,20 @@ impl Hub {
         bad
     }
 
-    /// The draft without the sources that don't name their term, and without terms left with none.
+    /// The draft without the sources that don't name their term, and without terms left with
+    /// none; and its decisions without the human's yes made proposals (`recaps::confirm_marks`).
     fn recap_drop_unsaid(&self, panel: &str, r: &RecapRef, mut draft: Draft) -> Draft {
         let bad = self.recap_unsaid(panel, r, &draft);
         for t in &mut draft.glossary {
             t.sources.retain(|s| !bad.iter().any(|(n, b)| n == &t.name && b == s));
         }
         draft.glossary.retain(|t| !t.sources.is_empty());
+        let Ok(msgs) = recaps::messages(&r.project, r.id) else { return draft };
+        let human = |n: u64| msgs.iter().any(|m| m.seq == n && m.from == "you");
+        let n = recaps::confirm_marks(&mut draft, &human);
+        if n > 0 {
+            tracing::info!(panel, recap = r.id, proposals = n, "decisions without the human's yes kept as proposals");
+        }
         draft
     }
 
@@ -813,7 +825,7 @@ source a message that names it); the error says what to fix.",
             "properties": {
                 "title": { "type": "string" },
                 "summary": { "type": "string", "description": "At most 100 characters" },
-                "chapters": { "type": "array", "items": { "type": "object" }, "description": "{title, desc, from, to, marks: [{kind: decision|todo, text, at}]}, end to end" },
+                "chapters": { "type": "array", "items": { "type": "object" }, "description": "{title, desc, from, to, marks: [{kind: decision|proposal|todo, text, at, proposed_at?, agreed_at (a decision's: the human's yes)}]}, end to end" },
                 "glossary": { "type": "array", "items": { "type": "object" }, "description": "{name, desc, aliases: [its names in the other language (中文 ↔ English) and other spellings], sources: [\"<chat>:<seq>\"]}" }
             },
             "required": ["title", "summary", "chapters"]
@@ -1042,9 +1054,9 @@ fn part_prompt(chat: &str, from: u64, to: u64, job: &Part, whole: bool, known: &
         format!("The human is putting messages #{from}–#{to} of this chat away as a recap, written in parts. Yours is #{a}–#{b}: write its chapters and terms only, from these messages only. The messages are below.")
     };
     let shape = if whole {
-        format!("{{\"title\": \"…\", \"summary\": \"…\", \"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"], \"sources\": [\"{chat}:N\"]}}]}}")
+        format!("{{\"title\": \"…\", \"summary\": \"…\", \"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N, \"proposed_at\": N, \"agreed_at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"], \"sources\": [\"{chat}:N\"]}}]}}")
     } else {
-        format!("{{\"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"], \"sources\": [\"{chat}:N\"]}}]}}")
+        format!("{{\"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N, \"proposed_at\": N, \"agreed_at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"], \"sources\": [\"{chat}:N\"]}}]}}")
     };
     let head = if whole { format!("- title: a few words for the whole stretch.\n- summary: at most {} characters: what happened and what came of it.\n", recaps::SUMMARY_MAX) } else { String::new() };
     let terms = if whole { "15–30" } else { "5–10" };
@@ -1063,11 +1075,16 @@ characters in Chinese, 30 words in English), each thing it tells followed by the
 (\"合併並發佈 0.1.48 [1646]\"); every [N] must be inside the chapter: a thing that happens in a later chapter is told there.
 - A chapter tells only what happens within its own messages. Something settled later goes in the chapter where it is settled, not where \
 it was first talked over.
-- marks: what was decided (\"decision\") and what was left to do (\"todo\"), inside its chapter. None is fine. A decision is \
+- marks: what was decided (\"decision\"), what was put forward but never taken up (\"proposal\"), and what was left to do (\"todo\"), \
+inside its chapter. None is fine. A decision is \
 anything the human asked for or agreed to that holds from then on, which someone picking up the work later must know: a design or rule, \
-and also \"remove X\", \"X becomes Y\", \"don't do X\". An agent's proposal is a decision only once the human accepts it: put it at the \
-human's message that asks for it or accepts it, not at the proposal; one never accepted is not a decision, and \
-neither is the human only asking (\"can we do X?\", \"should X?\"). Work that was only done, \
+and also \"remove X\", \"X becomes Y\", \"don't do X\". Every decision gives agreed_at: the human's own message that asks for it or \
+says yes to it (a short \"好\", \"改\", \"照第二個做\" counts: it takes up the proposal it answers), and at the same number; when it \
+takes up someone else's proposal, proposed_at: that proposal's message (an agent proposes at #20791, the human answers \"改\" at #20795: \
+proposed_at 20791, agreed_at 20795, at 20795). Write the decision as what the human agreed to: when they took up only part of a \
+proposal, only that part. No such message of the human's: it is a \"proposal\" at the message that put it forward, not a decision; so is \
+the human only asking (\"can we do X?\", \"should X?\", \"所以是 X？\"); a decision without the human's message is checked and kept \
+as a proposal. Work that was only done, \
 leaving no rule behind, is not one: a fix, a release, merging a branch or PR, closing an issue, a one-time choice between mocks, \
 who is to do a piece of work, what to test with this time. A todo is at the message that asks for it.
 - glossary: about {terms} names worth finding later: ideas, features, parts of the code, branches, tools and designs talked over, \
@@ -1179,7 +1196,7 @@ mod tests {
             summary: "決定第一版就用 Starlark。".into(),
             chapters: vec![
                 Chapter { title: "問題".into(), desc: "要不要用".into(), from: 1, to: 4, marks: vec![] },
-                Chapter { title: "決定".into(), desc: String::new(), from: 5, to, marks: vec![Mark { kind: "decision".into(), text: "用 Starlark".into(), at: 6 }] },
+                Chapter { title: "決定".into(), desc: String::new(), from: 5, to, marks: vec![Mark { kind: "decision".into(), text: "用 Starlark".into(), at: 6, agreed_at: Some(6), ..Default::default() }] },
             ],
             glossary: vec![Term { name: "Starlark".into(), desc: "範本語言".into(), aliases: vec![], sources: vec![format!("{panel}:6")] }],
         };
