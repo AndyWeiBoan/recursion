@@ -22,8 +22,6 @@ const VERIFY_SAID: usize = 600;
 const VERIFY_MAX: usize = 12;
 /// Messages on each side of a decision's own shown when a pair is checked.
 const AROUND: u64 = 2;
-/// The model decisions are sorted out on.
-const SORT_MODEL: &str = "sonnet";
 /// Chapters (title, ids) and the ids judged important.
 type Chaptered = (Vec<(String, Vec<String>)>, Vec<String>);
 /// At most this many decisions in a chapter.
@@ -140,6 +138,7 @@ impl Hub {
         let (marks, reach) = decisions::marks(project);
         let old = decisions::load(project);
         let need = if force && !marks.is_empty() { Need::All } else { decisions::need(old.as_ref(), &marks, &reach) };
+        let need = judged_stay(need, old.as_ref(), &marks);
         let kind = match need {
             Need::Nothing => return Ok(()),
             Need::All => "all",
@@ -273,12 +272,12 @@ impl Hub {
         Ok(())
     }
 
-    /// Who sorts decisions out: Sonnet, whatever recaps are written on (it judges them best for
-    /// what it costs); with no Claude account, the recaps' writer on its model.
+    /// Who sorts decisions out: a Claude agent on the model recaps are written on (Sonnet unless
+    /// Settings say otherwise); with no Claude account, the recaps' writer on its model.
     pub(super) async fn decisions_writer(&self, chat: &str) -> Result<Writer, String> {
         let claude = self.accounts.list().into_iter().find(|a| a.kind == AgentKind::Claude && a.logged_in && a.expired.is_none());
-        let sonnet = claude.and_then(|a| serde_json::from_value::<crate::workspace::Member>(json!({ "id": "decisions-writer", "kind": AgentKind::Claude, "alias": "", "account": a.id, "model": SORT_MODEL })).ok());
-        let mut m = match sonnet {
+        let on_claude = claude.and_then(|a| serde_json::from_value::<crate::workspace::Member>(json!({ "id": "decisions-writer", "kind": AgentKind::Claude, "alias": "", "account": a.id, "model": writer_model() })).ok());
+        let mut m = match on_claude {
             Some(m) => m,
             None => self.writer_for(chat, None)?,
         };
@@ -288,7 +287,7 @@ impl Hub {
             _ => {}
         }
         let model = match m.kind {
-            AgentKind::Claude => model_name(m.model.as_deref().unwrap_or(SORT_MODEL)),
+            AgentKind::Claude => model_name(m.model.as_deref().unwrap_or(&writer_model())),
             AgentKind::Codex => m.model.clone().unwrap_or_else(|| "Codex".into()),
             AgentKind::Acp => return Err(tr!("recap.err.noWriter")),
         };
@@ -368,7 +367,8 @@ The decisions:
         let list: Vec<String> = new.iter().map(|m| format!("{}: {}", labels.of_id(&m.id), m.text)).collect();
         let prompt = format!(
             "A project's decisions are sorted into chapters (below, each with a few of its decisions). Put each new decision into the chapter \
-it belongs to, or a new one (a few words, in the language of the decisions) when none fits; and say which of them are important: \
+it belongs to: keep to these chapters, and start a new one (a few words, in the language of the decisions) only when none of \
+them fits at all; and say which of them are important: \
 those that would cost much if an agent missed them (data lost, permissions widened, compatibility broken, or how the product is \
 built), few of them. Answer with only a JSON object, nothing around it:
 {{\"chapters\": [{{\"title\": \"…\", \"ids\": [\"#N\", …]}}], \"important\": [\"#N\", …]}}
@@ -914,6 +914,17 @@ fn recaps_name(r: &recaps::Recap) -> String {
     }
 }
 
+/// What was judged stays judged: sorting out all again (asked for, or an earlier recap changed)
+/// judges only those without a verdict yet, in the chapters there are. A model asked twice
+/// answers twice differently; the page would change each time it is sorted out. A page never
+/// sorted out as one is all again.
+fn judged_stay(need: Need, old: Option<&Page>, marks: &[Mark]) -> Need {
+    match (need, old) {
+        (Need::All, Some(p)) if !p.basis.is_empty() && !p.items.is_empty() => Need::New(marks.iter().filter(|m| !p.items.iter().any(|i| i.id == m.id && i.text == m.text)).cloned().collect()),
+        (n, _) => n,
+    }
+}
+
 fn json_of(text: &str) -> Result<Value, String> {
     let (a, b) = (text.find('{').ok_or("no JSON object")?, text.rfind('}').ok_or("no JSON object")?);
     serde_json::from_str(&text[a..=b]).map_err(|e| format!("not the JSON object asked for ({e})"))
@@ -1181,7 +1192,8 @@ are about to work on before you start.",
 
 #[cfg(test)]
 mod tests {
-    use crate::decisions::Mark;
+    use super::judged_stay;
+    use crate::decisions::{Item, Mark, Need, Page};
 
     fn mark(n: u64) -> Mark {
         Mark { id: format!("d{n}"), at: n, recap: 1, chat: "c".into(), when: n, text: format!("decision {n}") }
@@ -1223,6 +1235,23 @@ mod tests {
         assert!(!super::sweep_pair(&a, &b, false, &chapter, &nobody), "only one looked from replaces");
         assert!(!super::sweep_pair(&a, &b, true, &same, &nobody), "same chapter: the chapter's own judging");
         assert!(!super::sweep_pair(&a, &b, true, &chapter, &theirs), "what the human set stays");
+    }
+
+    #[test]
+    fn sorting_out_again_judges_only_what_has_no_verdict() {
+        let m = |id: &str, text: &str| Mark { id: id.into(), at: 1, recap: 1, chat: "c".into(), when: 1, text: text.into() };
+        let marks = vec![m("1.1", "a"), m("1.2", "b changed"), m("1.3", "new")];
+        let mut page = Page { basis: "x".into(), ..Default::default() };
+        page.items = vec![Item::of(&m("1.1", "a")), Item::of(&m("1.2", "b"))];
+        let ids = |n: Need| match n {
+            Need::New(v) => v.into_iter().map(|m| m.id).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        // Its words changed: judged again; one never judged: judged.
+        assert_eq!(ids(judged_stay(Need::All, Some(&page), &marks)), vec!["1.2", "1.3"]);
+        assert_eq!(judged_stay(Need::All, None, &marks), Need::All);
+        page.basis.clear();
+        assert_eq!(judged_stay(Need::All, Some(&page), &marks), Need::All);
     }
 
     #[test]
