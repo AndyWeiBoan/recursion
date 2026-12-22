@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Presentation } from "lucide-react";
 import { send, canvasRequest, pasteImage, toast } from "./client";
 import { useTheme } from "./theme";
-import { t } from "./i18n";
+import { t, useLang } from "./i18n";
 import editor from "./canvasEditor.html?raw";
 import "./chatCanvas.css";
 
@@ -118,7 +118,76 @@ export function useChatCanvas(
         setSent(true);
       }
     : null;
+  const lang = useLang();
+  const strings = useMemo(
+    () => ({
+      title: t("canvas.title"),
+      ...Object.fromEntries(
+        [
+          "demo",
+          "clear",
+          "data",
+          "png",
+          "full",
+          "group",
+          "ungroup",
+          "del",
+          "undo",
+          "redo",
+          "fold",
+          "minus",
+          "fit",
+          "plus",
+          "cancel",
+          "select",
+          "selectHint",
+          "rectangle",
+          "rectangleHint",
+          "connect",
+          "connectHint",
+          "line",
+          "lineHint",
+          "pen",
+          "penHint",
+          "pan",
+          "panHint",
+          "selected",
+          "object",
+          "objects",
+          "curved",
+          "straight",
+          "nextCurved",
+          "nextStraight",
+          "expand",
+          "style",
+          "drag",
+          "drop",
+          "boxLabel",
+          "lineLabel",
+          "saveHint",
+          "removeHint",
+          "apply",
+          "grouped",
+          "ungrouped",
+          "cleared",
+          "user",
+          "askDemo",
+          "buildDemo",
+          "reviewDemo",
+          "json",
+          "load",
+          "invalid",
+          "restore",
+          "duplicate",
+          "bounds",
+        ].map((key) => [key, t("canvas.editor." + key)]),
+      ),
+    }),
+    [lang],
+  );
   const view = {
+    lang,
+    strings,
     canSend,
     sent,
     sendLabel: (sent ? t("canvas.sent") : t("canvas.send")) + " · " + recipient,
@@ -136,7 +205,7 @@ export function useChatCanvas(
   currentView.current = view;
   useEffect(() => {
     frame.current?.contentWindow?.postMessage(currentView.current, "*");
-  }, [dark, full, state, canSend, sent, view.sendLabel]);
+  }, [dark, full, state, canSend, sent, view.sendLabel, lang]);
   useLayoutEffect(() => {
     if (!open) return;
     let alive = true;

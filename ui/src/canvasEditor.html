@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html>
   <head>
     <meta charset="utf-8" />
     <style>
@@ -406,8 +406,8 @@
   </head>
   <body>
     <div class="deck" id="deck">
-      <b>白板</b><span id="status"></span><i></i
-      ><button id="demo" title="載入範例" aria-label="載入範例">
+      <b id="boardTitle"></b><span id="status"></span><i></i
+      ><button id="demo" >
         <svg
           xmlns="http://www.w3.org/2000/svg"
           width="17"
@@ -424,7 +424,7 @@
           <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
           <path d="M3 3v5h5"></path>
         </svg></button
-      ><button id="clear" title="清空畫布" aria-label="清空畫布">
+      ><button id="clear" >
         <svg
           xmlns="http://www.w3.org/2000/svg"
           width="17"
@@ -447,7 +447,7 @@
           ></path>
           <path d="m8 22 1-4"></path>
         </svg></button
-      ><button id="data" title="白板資料" aria-label="白板資料">
+      ><button id="data" >
         <svg
           xmlns="http://www.w3.org/2000/svg"
           width="17"
@@ -474,7 +474,7 @@
         </svg>
       </button>
       <div class="sep"></div>
-      <button id="png" title="輸出 PNG 到輸入框" aria-label="輸出 PNG 到輸入框">
+      <button id="png" >
         <svg
           xmlns="http://www.w3.org/2000/svg"
           width="17"
@@ -495,9 +495,9 @@
           <path d="m17 22 3-3"></path>
           <circle cx="9" cy="9" r="2"></circle>
         </svg></button
-      ><button id="sendBoard" data-send-board disabled title="送出白板" aria-label="送出白板">
+      ><button id="sendBoard" data-send-board disabled >
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M22 2 15 22 11 13 2 9Z M11 13 22 2"/></svg>
-      </button><button id="full" title="全螢幕" aria-label="全螢幕">
+      </button><button id="full" >
         <svg
           xmlns="http://www.w3.org/2000/svg"
           width="17"
@@ -521,7 +521,7 @@
     <div id="board">
       <header id="context">
         <div id="colors" class="bar"></div>
-        <button id="group" title="群組" aria-label="群組">
+        <button id="group" >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="17"
@@ -542,7 +542,7 @@
             <rect width="7" height="5" x="7" y="7" rx="1"></rect>
             <rect width="7" height="5" x="10" y="12" rx="1"></rect>
           </svg></button
-        ><button id="ungroup" title="解組" aria-label="解組">
+        ><button id="ungroup" >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="17"
@@ -559,7 +559,7 @@
             <rect x="11" y="14" width="10" height="7" rx="2"></rect>
             <rect x="3" y="3" width="10" height="7" rx="2"></rect>
           </svg></button
-        ><button id="style" title="切換曲線" aria-label="切換曲線">
+        ><button id="style" >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="17"
@@ -577,7 +577,7 @@
             <circle cx="5" cy="19" r="2"></circle>
             <path d="M5 17A12 12 0 0 1 17 5"></path>
           </svg></button
-        ><button id="del" title="刪除" aria-label="刪除">
+        ><button id="del" >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="17"
@@ -602,7 +602,7 @@
       <div class="tools">
         <div class="bar" id="modes"></div>
         <div class="sep"></div>
-        <button id="undo" title="復原 ⌘Z" aria-label="復原 ⌘Z">
+        <button id="undo" >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="17"
@@ -621,7 +621,7 @@
               d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"
             ></path>
           </svg></button
-        ><button id="redo" title="重做 ⇧⌘Z" aria-label="重做 ⇧⌘Z">
+        ><button id="redo" >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="17"
@@ -643,8 +643,7 @@
         </button>
         <button
           id="fold"
-          title="收合工具列"
-          aria-label="收合工具列"
+
           aria-expanded="true"
           aria-controls="modes undo redo"
         >
@@ -671,7 +670,7 @@
       </main>
       <footer>
         <span id="tip"></span><span id="count"></span
-        ><button id="minus" title="縮小" aria-label="縮小">
+        ><button id="minus" >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="17"
@@ -687,8 +686,8 @@
           >
             <path d="M5 12h14"></path>
           </svg></button
-        ><button id="fit" title="顯示全部"></button
-        ><button id="plus" title="放大" aria-label="放大">
+        ><button id="fit" ></button
+        ><button id="plus" >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="17"
@@ -711,8 +710,8 @@
         <b id="title"></b><textarea id="field"></textarea>
         <div id="warn"></div>
         <div class="row">
-          <span id="note"></span><i></i><button id="cancel">取消</button
-          ><button id="ok" class="blue">確定</button>
+          <span id="note"></span><i></i><button id="cancel"></button
+          ><button id="ok" class="blue"></button>
         </div>
       </dialog>
     </div>
@@ -750,28 +749,45 @@
       const tone = (c) =>
         light && darkInk.includes(c) ? lightInk[darkInk.indexOf(c)] : c;
 
+      let strings = {};
+      const tr = key => strings[key] || "";
+      function label(button, text) {
+        button.title = text;
+        button.setAttribute("aria-label", text);
+      }
+      function localize(d) {
+        if (document.documentElement.lang === d.lang) return;
+        document.documentElement.lang = d.lang;
+        strings = d.strings;
+        $("boardTitle").textContent = tr("title");
+        $("cancel").textContent = tr("cancel");
+        for (const id of ["demo","clear","data","png","group","ungroup","del","undo","redo","minus","fit","plus"])
+          label($(id), tr(id));
+        foldTools(toolbar.classList.contains("folded"));
+        Array.from($("modes").children).forEach((btn,i)=>label(btn,tr(modes[i][0])));
+      }
       const modes = [
         [
-          "選取",
+          "select",
           "M5 3L20 13L13 14L10 21Z",
-          "空白處拖曳框選，Shift 加選。拖藍點連線，雙擊線條或圖塊改字。",
+          "selectHint",
         ],
-        ["矩形", "M4 4H20V20H4Z", "拖出矩形，或點一下建立。雙擊輸入文字。"],
+        ["rectangle", "M4 4H20V20H4Z", "rectangleHint"],
         [
-          "連線",
+          "connect",
           "M3 6H10Q12 6 12 8V16Q12 18 14 18H21M17 14L21 18L17 22",
-          "拖藍點到另一個藍點。點圖塊內部起拉則自動選邊。",
+          "connectHint",
         ],
-        ["直線", "M4 20L20 4", "拖動畫直線，按住 Shift 可固定角度。"],
+        ["line", "M4 20L20 4", "lineHint"],
         [
-          "畫筆",
+          "pen",
           "M4 16L16 4L20 8L8 20L3 21ZM13 7L17 11",
-          "按住拖動畫筆，可連續畫。按 Esc 回到選取。",
+          "penHint",
         ],
         [
-          "平移",
+          "pan",
           "M12 2V22M2 12H22M9 5L12 2L15 5M9 19L12 22L15 19M5 9L2 12L5 15M19 9L22 12L19 15",
-          "拖曳平移，滾輪縮放。點下方百分比顯示全部。",
+          "panHint",
         ],
       ];
       let many = new Set(),
@@ -963,7 +979,7 @@
       function foldTools(folded) {
         toolbar.classList.toggle("folded", folded);
         const button = $("fold");
-        button.title = folded ? "展開工具列" : "收合工具列";
+        button.title = folded ? tr("expand") : tr("fold");
         button.setAttribute("aria-label", button.title);
         button.setAttribute("aria-expanded", String(!folded));
       }
@@ -982,8 +998,7 @@
               "Hand",
             ][j]
           ];
-        b.title = t;
-        b.setAttribute("aria-label", t);
+        label(b, tr(t));
         b.onclick = () =>
           toolbar.classList.contains("folded") ? foldTools(false) : choose(j);
         $("modes").append(b);
@@ -1298,15 +1313,15 @@
         $("style").innerHTML = (links.length ? links[0].curve : curve)
           ? icons.ArrowUpRight
           : icons.Spline;
-        $("style").title = "切換選取的箭頭，或設定下一條連線";
-        if (many.size > 1) $("count").textContent = "已選 " + many.size + " 個";
+        label($("style"), tr("style"));
 
-        $("tip").textContent = modes[mode][2];
+
+        $("tip").textContent = tr(modes[mode][2]);
         $("fit").textContent = Math.round(scale * 100) + "%";
         $("count").textContent =
           many.size > 1
-            ? "已選 " + many.size + " 個"
-            : items.length + " 個物件";
+            ? tr("selected").replace("{n}", many.size)
+            : tr(items.length === 1 ? "object" : "objects").replace("{n}", items.length);
         Array.from($("modes").children).forEach(
           (b, i) => (b.className = i === mode ? "on" : ""),
         );
@@ -1352,7 +1367,7 @@
           if (dot || mode === 2) {
             o = dot ? o : hit(p);
             if (!o) {
-              toast("從矩形邊上的藍點開始拖曳");
+              toast(tr("drag"));
               return;
             }
             select([]);
@@ -1522,7 +1537,7 @@
               color: ink,
             });
             mode = 0;
-          } else toast("放開時請對準另一個矩形");
+          } else toast(tr("drop"));
         }
         if (d.type === "box") {
           if (o.w < 10 && o.h < 10) {
@@ -1599,10 +1614,10 @@
         if (!o) return;
         let box = o.kind === "box";
         ask(
-          box ? "圖塊文字" : "線條標籤",
+          box ? tr("boxLabel") : tr("lineLabel"),
           o.text || "",
-          box ? "⌘ / Ctrl + Enter 儲存" : "清空文字可移除標籤",
-          "套用",
+          box ? tr("saveHint") : tr("removeHint"),
+          tr("apply"),
           (t) => change(() => (o.text = t.trim())),
         );
       }
@@ -1662,13 +1677,13 @@
         change(() => {
           let id = uid();
           for (let o of selected()) if (o.kind !== "link") o.group = id;
-          toast("已群組，拖動任一成員即可一起移動");
+          toast(tr("grouped"));
         });
       $("ungroup").onclick = () =>
         change(() => {
           for (let o of selected()) delete o.group;
           select([]);
-          toast("已解除群組");
+          toast(tr("ungrouped"));
         });
       $("style").onclick = () =>
         change(() => {
@@ -1676,9 +1691,7 @@
           curve = links.length ? !links[0].curve : !curve;
           for (let o of links) o.curve = curve;
           toast(
-            (links.length ? "已切換" : "下一條連線") +
-              "為" +
-              (curve ? "曲線" : "直線"),
+            tr(links.length ? (curve ? "curved" : "straight") : (curve ? "nextCurved" : "nextStraight")),
           );
         });
       $("del").onclick = () =>
@@ -1697,7 +1710,7 @@
           mode = 0;
         });
         fit();
-        toast("已清空，可按 ↶ 復原");
+        toast(tr("cleared"));
       };
       document.onkeydown = (e) => {
         if (drawingTicket) return;
@@ -1746,7 +1759,7 @@
         abort();
       };
       function demo() {
-        let a = box(0, 90, 150, 76, "使用者", palette[1]),
+        let a = box(0, 90, 150, 76, tr("user"), palette[1]),
           b = box(235, 90, 155, 76, "Recursion", palette[0]),
           c = box(480, 0, 148, 74, "Claude", palette[3]),
           d = box(480, 184, 148, 74, "Astra", palette[4]);
@@ -1758,7 +1771,7 @@
           start: 1,
           end: 3,
           curve: x === b,
-          text: x === a ? "提問" : y === c ? "實作" : "審查",
+          text: x === a ? tr("askDemo") : y === c ? tr("buildDemo") : tr("reviewDemo"),
           color: palette[0],
         });
         items = [a, b, c, d, link(a, b), link(b, c), link(b, d)];
@@ -1819,13 +1832,13 @@
       }
       $("data").onclick = () =>
         ask(
-          "白板 JSON · 複製備份或貼上載入",
+          tr("json"),
           copy(),
           "",
-          "載入",
+          tr("load"),
           (s) => {
             let a = JSON.parse(s);
-            if (!valid(a)) throw Error("物件格式或連線端點有誤");
+            if (!valid(a)) throw Error(tr("invalid"));
             change(() => {
               items = a;
               sel = "";
@@ -1840,7 +1853,7 @@
       let drawingTicket;
       function appendDrawing(raw) {
         const ids = new Map(raw.map((o) => [o.id, uid()]));
-        if (ids.size !== raw.length) throw Error("Duplicate ids");
+        if (ids.size !== raw.length) throw Error(tr("duplicate"));
         const add = raw.map((o) => {
           const { kind } = o;
           const base = { kind, id: ids.get(o.id), color: o.color ?? "#9087ed" };
@@ -1869,11 +1882,11 @@
           };
         });
         if (!valid(add) || items.length + add.length > 3000)
-          throw Error("Invalid objects or link endpoints");
+          throw Error(tr("invalid"));
         const n = bounds(add),
           old = bounds(items);
         if (Object.values(n).some((v) => Math.abs(v) > 100000))
-          throw Error("Out of bounds");
+          throw Error(tr("bounds"));
         if (items.length) {
           for (const o of add)
             for (const pt of o.kind === "box" ? [o] : o.points || []) {
@@ -1973,6 +1986,7 @@
           }
           return;
         }
+        if (d.type === "view" || d.type === "load") localize(d);
         if (d.type === "load" && !ready) {
           if (!valid(d.items)) {
             post("invalid");
@@ -1988,7 +2002,7 @@
           document.body.classList.toggle("light", light);
           full = d.full;
           $("full").innerHTML = full ? icons.Minimize2 : icons.Maximize2;
-          $("full").title = full ? "縮回" : "全螢幕";
+          label($("full"), full ? tr("restore") : tr("full"));
           const sendButton = $("sendBoard");
           sendButton.disabled = !d.canSend;
           sendButton.title = d.sendLabel;
