@@ -35,17 +35,29 @@ function save(panel: string, s: Session, scene: Scene) {
   s.latest = scene;
   if (!s.pending)
     s.pending = (async () => {
+      let retried = false;
       while (s.latest) {
         const current = s.latest;
         const png = current.svg
           ? (await raster(current.svg)).split(",")[1]
           : "";
         if (s.latest !== current) continue;
-        const result = await canvasRequest(panel, {
-          rev: s.rev,
-          items: current.items,
-          png,
-        });
+        let result;
+        try {
+          result = await canvasRequest(panel, {
+            rev: s.rev,
+            items: current.items,
+            png,
+          });
+        } catch (e) {
+          // Changed elsewhere (another window, a board reset under it): this drawing is the one
+          // on screen, so it goes over that once, said, rather than every save failing from then on.
+          if (retried || !String(e).includes("changed elsewhere")) throw e;
+          retried = true;
+          s.rev = (await canvasRequest(panel)).rev;
+          toast(t("canvas.overwrote"));
+          continue;
+        }
         s.rev = result.rev;
         s.error = undefined;
         if (s.latest === current) s.latest = undefined;
@@ -255,10 +267,19 @@ export function useChatCanvas(
     toLabel: t("canvas.to"),
     canSend,
     sent,
-    sendLabel:
-      (sent ? t("canvas.sent") : t("canvas.send")) +
-      " · " +
-      (target ? "@" + target : t("welcome.everyone", { n: agents.length })),
+    // Said on the send button, also when it can't send: why not.
+    sendLabel: canSend || sent
+      ? (sent ? t("canvas.sent") : t("canvas.send")) +
+        " · " +
+        (target ? "@" + target : t("welcome.everyone", { n: agents.length }))
+      : state.error
+        ? t("canvas.notSaved")
+        : state.busy
+          ? t("canvas.waitSave")
+          : !state.count
+            ? t("canvas.empty")
+            : t("canvas.noAgent"),
+    retryLabel: t("canvas.retry"),
     type: "view",
     light: !dark,
     full,
@@ -366,6 +387,18 @@ export function useChatCanvas(
           });
         } else if (loaded && canvas === "expand") setFull((v) => !v);
         else if (canvas === "target") setTarget(String(e.data.target ?? ""));
+        else if (loaded && canvas === "retry") {
+          if (!session.latest || session.pending) return;
+          session.error = undefined;
+          setState((old) => ({ ...old, busy: true, error: undefined }));
+          await save(panel, session, session.latest);
+          if (alive)
+            setState((old) => ({
+              ...old,
+              busy: !!session.pending,
+              error: session.error,
+            }));
+        }
         else if (loaded && canvas === "send") {
           if (!session.pending && !session.error && !job) boardSend.current?.();
         } else if (loaded && canvas === "save") {

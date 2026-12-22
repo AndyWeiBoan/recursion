@@ -242,6 +242,9 @@
       #sendBoard { color:var(--hi); background:var(--tint); }
       #sendBoard:hover { background:#7965da; color:white; }
       #sendBoard.sent { color:#49bc92; opacity:1; }
+      #sendBoard:disabled { pointer-events: auto; cursor: default; }
+      #sendBoard:disabled:hover { background: var(--tint); color: var(--hi); }
+      #status.error { cursor: pointer; text-decoration: underline dotted; }
       #toWrap {
         position: relative;
       }
@@ -2076,6 +2079,8 @@
           sendButton.classList.toggle("sent", d.sent);
           sendButton.querySelector("path").setAttribute("d", d.sent ? "M4 12 10 18 21 6" : "M22 2 15 22 11 13 2 9Z M11 13 22 2");
           $("status").textContent = d.status;
+          if (d.error) $("status").dataset.tip = d.retryLabel;
+          else delete $("status").dataset.tip;
           $("status").classList.toggle("error", d.error);
           if (!drag) draw();
         }
@@ -2119,6 +2124,9 @@
         }
       }, true);
       $("sendBoard").onclick = () => post("send");
+      $("status").onclick = () => {
+        if ($("status").classList.contains("error")) post("retry");
+      };
       const qtip = document.createElement("div");
       qtip.id = "qtip";
       document.body.append(qtip);
