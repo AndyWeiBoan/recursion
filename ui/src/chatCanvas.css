@@ -34,31 +34,6 @@
   margin: 0;
   border-radius: 0;
 }
-.canvas-caption {
-  font-size: 11px;
-  line-height: 20px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 8px 5px 12px;
-  background: var(--side);
-  color: var(--dim);
-  overflow-wrap: anywhere;
-}
-.canvas-caption span {
-  flex: 1;
-  min-width: 0;
-}
-.canvas-caption select {
-  max-width: 38%;
-  font-size: 12px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 3px;
-  color: var(--fg);
-  cursor: pointer;
-}
 .cmp-box:has(.chat-canvas) .cmp-row textarea {
   max-height: 18vh;
 }

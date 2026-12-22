@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Presentation } from "lucide-react";
-import { send, canvasRequest, pasteImage, toast } from "./client";
+import { canvasRequest, pasteImage, toast } from "./client";
 import { useTheme } from "./theme";
 import { t, useLang } from "./i18n";
 import editor from "./canvasEditor.html?raw";
@@ -16,6 +16,9 @@ type Session = {
   error?: string;
 };
 const sessions = new Map<string, Session>();
+// Panels whose board changed since it was last sent: the composer's send button sends it then.
+const unsent = new Set<string>();
+const opened = new Set<string>();
 
 async function raster(svg: string) {
   const image = new Image();
@@ -67,7 +70,6 @@ const initial = { count: 0, busy: true };
 export function useChatCanvas(
   panel: string,
   attach: (path: string) => void,
-  agents: string[],
 ) {
   const storageKey = "chat-canvas-open:" + panel;
   const [open, setVisible] = useState(
@@ -78,13 +80,12 @@ export function useChatCanvas(
     else sessionStorage.removeItem(storageKey);
     setVisible(value);
   };
-  const [target, setTarget] = useState("");
-  const [sent, setSent] = useState(false);
-  useEffect(() => {
-    if (!sent) return;
-    const timer = setTimeout(() => setSent(false), 1600);
-    return () => clearTimeout(timer);
-  }, [sent]);
+  const [changed, setChanged] = useState(() => unsent.has(panel));
+  const markUnsent = (value: boolean) => {
+    if (value) unsent.add(panel);
+    else unsent.delete(panel);
+    setChanged(value);
+  };
   const [full, setFull] = useState(false);
   const [state, setState] = useState<State>(initial);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -96,28 +97,8 @@ export function useChatCanvas(
     setFull(false);
     setState(initial);
   };
-  const canSend =
-    open &&
-    state.count > 0 &&
-    !state.busy &&
-    !state.error &&
-    !sent &&
-    (target ? agents.includes(target) : agents.length > 0);
-  const recipient = target
-    ? "@" + target
-    : t("welcome.everyone", { n: agents.length });
-  const boardSend = useRef<(() => void) | null>(null);
-  boardSend.current = canSend
-    ? () => {
-        boardSend.current = null;
-        send({
-          t: "ws_send",
-          panel,
-          text: (target ? "@" + target + " " : "") + t("canvas.ask"),
-        });
-        setSent(true);
-      }
-    : null;
+  // Sent along with the next message when the board is open, drawn on, and changed since.
+  const pending = open && state.count > 0 && !state.error && changed;
   const lang = useLang();
   const strings = useMemo(
     () => ({
@@ -188,9 +169,6 @@ export function useChatCanvas(
   const view = {
     lang,
     strings,
-    canSend,
-    sent,
-    sendLabel: (sent ? t("canvas.sent") : t("canvas.send")) + " · " + recipient,
     type: "view",
     light: !dark,
     full,
@@ -205,7 +183,7 @@ export function useChatCanvas(
   currentView.current = view;
   useEffect(() => {
     frame.current?.contentWindow?.postMessage(currentView.current, "*");
-  }, [dark, full, state, canSend, sent, view.sendLabel, lang]);
+  }, [dark, full, state, lang]);
   useLayoutEffect(() => {
     if (!open) return;
     let alive = true;
@@ -287,6 +265,11 @@ export function useChatCanvas(
           if (!alive) return;
           if ("rev" in data) session.rev = data.rev;
           loaded = true;
+          // A board already drawn on goes with the first message after it is opened.
+          if (!opened.has(panel)) {
+            opened.add(panel);
+            if (data.items?.length) markUnsent(true);
+          }
           frame.current?.contentWindow?.postMessage(
             { ...currentView.current, type: "load", items: data.items },
             "*",
@@ -297,9 +280,8 @@ export function useChatCanvas(
             error: session.error,
           });
         } else if (loaded && canvas === "expand") setFull((v) => !v);
-        else if (loaded && canvas === "send") {
-          if (!session.pending && !session.error && !job) boardSend.current?.();
-        } else if (loaded && canvas === "save") {
+        else if (loaded && canvas === "save") {
+          markUnsent(true);
           setState({ count: items.length, busy: true });
           await save(panel, session, { items, svg });
           if (alive)
@@ -341,6 +323,12 @@ export function useChatCanvas(
   }, [panel, open]);
   return {
     openBoard: () => setOpen(true),
+    pending,
+    // What a message says to have its agents read the board; the board counts as sent.
+    ask: () => {
+      markUnsent(false);
+      return t("canvas.ask");
+    },
 
     toggle: (
       <button
@@ -363,31 +351,6 @@ export function useChatCanvas(
           sandbox="allow-scripts"
           title={t("canvas.title")}
         />
-        <div className="canvas-caption">
-          <span>
-            {state.error ||
-              (state.busy ? t("canvas.saving") : t("canvas.title"))}
-          </span>
-          <select
-            aria-label={t("canvas.to")}
-            value={target}
-            onChange={(e) => setTarget(e.target.value)}
-          >
-            <option value="">
-              {t("welcome.everyone", { n: agents.length })}
-            </option>
-            {target && !agents.includes(target) && (
-              <option disabled value={target}>
-                @{target}
-              </option>
-            )}
-            {agents.map((alias) => (
-              <option key={alias} value={alias}>
-                @{alias}
-              </option>
-            ))}
-          </select>
-        </div>
       </div>
     ),
   };
