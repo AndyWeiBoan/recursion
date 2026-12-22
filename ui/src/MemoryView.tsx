@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { t } from "./i18n";
 import { Icon } from "./icons";
-import { deleteLesson, lessonLabel, MISTAKES, setLessonOff, tidyMemory, useMemory, useTidy, type Lesson, type MemEvent } from "./memoryStore";
+import { deleteLesson, isNote, lessonLabel, MISTAKES, setLessonOff, tidyMemory, useMemory, useTidy, type Lesson, type MemEvent } from "./memoryStore";
 import { when } from "./Knowledge";
 import { send } from "./client";
 
@@ -26,11 +26,12 @@ const EVENTS_LISTED = 60;
 export function MemoryView({ project }: { project: string }) {
   const m = useMemory(project);
   const tidy = useTidy(project);
-  const [tab, setTab] = useState<"lessons" | "events" | "terms">("lessons");
+  const [tab, setTab] = useState<"lessons" | "notes" | "events" | "terms">("lessons");
   if (!m) return <p className="dim">{t("common.loading")}</p>;
-  const live = m.lessons.filter((l) => !l.off);
   const byId = new Map(m.lessons.map((l) => [l.id, l]));
-  const off = m.lessons.filter((l) => l.off);
+  // The lessons (L) on their tab, the notes (N) on theirs: those in use, then those turned off.
+  const shown = (notes: boolean) => m.lessons.filter((l) => isNote(l) === notes);
+  const live = (notes: boolean) => shown(notes).filter((l) => !l.off);
   const bare = m.terms.filter((x) => !x.aliases?.length).length;
   // The last 30 days' mistakes, in a line, and the kind made most.
   const since = Date.now() - 30 * 86_400_000;
@@ -52,16 +53,16 @@ export function MemoryView({ project }: { project: string }) {
         </p>
       )}
       <div className="kn-dtabs" role="tablist">
-        {(["lessons", "events", "terms"] as const).map((k) => (
+        {(["lessons", "notes", "events", "terms"] as const).map((k) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
-            {t(`mem.tab.${k}`)} <span className="dim">{k === "lessons" ? live.length : k === "events" ? m.events.length : m.terms.length}</span>
+            {t(`mem.tab.${k}`)} <span className="dim">{k === "lessons" ? live(false).length : k === "notes" ? live(true).length : k === "events" ? m.events.length : m.terms.length}</span>
           </button>
         ))}
       </div>
-      {tab === "lessons" && (
+      {(tab === "lessons" || tab === "notes") && (
         <>
-          {!m.lessons.length && <p className="dim">{t("mem.noLessons")}</p>}
-          {[...live, ...off].map((l) => (
+          {!shown(tab === "notes").length && <p className="dim">{t(tab === "notes" ? "mem.noNotes" : "mem.noLessons")}</p>}
+          {[...live(tab === "notes"), ...shown(tab === "notes").filter((l) => l.off)].map((l) => (
             <LessonCard key={l.id} project={project} l={l} from={m.events.filter((e) => l.events?.includes(e.id))} />
           ))}
         </>
@@ -119,12 +120,16 @@ function LessonCard({ project, l, from }: { project: string; l: Lesson; from: Me
         <b>{lessonLabel(l)}</b> <span>{l.when}</span>
         {l.group && <span className="kn-tag mem-kind">{kindName(l)}</span>}
       </div>
-      <dl>
-        <dt>{t("mem.tried")}</dt>
-        <dd>{l.tried}</dd>
-        <dt>{t("mem.worked")}</dt>
-        <dd>{l.worked}</dd>
-      </dl>
+      {isNote(l) ? (
+        <p className="mem-note">{l.worked}</p>
+      ) : (
+        <dl>
+          <dt>{t("mem.tried")}</dt>
+          <dd>{l.tried}</dd>
+          <dt>{t("mem.worked")}</dt>
+          <dd>{l.worked}</dd>
+        </dl>
+      )}
       <p className="dim mem-when">
         {l.by ? `@${l.by} · ` : ""}
         {when(l.updated || l.at)}

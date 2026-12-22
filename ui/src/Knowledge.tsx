@@ -312,7 +312,7 @@ export function KnowledgeView({ panel }: { panel: string }) {
                               {r.decisions.working ? t("dec.working") : !r.decisions.sorted ? t("dec.unsorted") : r.decisions.stale ? t("dec.stale") : t("dec.counts", { n: r.decisions.in_force, m: r.decisions.replaced })}
                             </span>
                           )}
-                          {r.memory && <span className="kn-tag dim">{t("mem.counts", { n: r.memory.lessons, e: r.memory.events })}</span>}
+                          {r.memory && <span className="kn-tag dim">{t("mem.counts", { n: r.memory.lessons, k: r.memory.notes ?? 0, e: r.memory.events })}</span>}
                         </td>
                         <td className="kn-kind" title={r.item?.kind === "conn" ? fieldValue(r.item, "engine") : undefined}>
                           <Icon name={KIND_ICON[r.kind]} size={14} /> {kindName(r.kind)}

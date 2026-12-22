@@ -1088,14 +1088,16 @@ impl Hub {
     /// decides whether to look. None when it has neither.
     pub(crate) fn memory_index(&self, panel: &str, project: &str) -> Option<String> {
         let live: Vec<crate::memory::Lesson> = crate::memory::lessons(project).into_iter().filter(|l| l.off.is_empty()).collect();
-        let lessons = (!live.is_empty()).then(|| format!("{} lessons (updated {})", live.len(), crate::recaps::clock(live.iter().map(|l| l.updated.max(l.at)).max().unwrap_or(0))));
+        let notes = live.iter().filter(|l| l.is_note()).count();
+        let counts = [(live.len() - notes, "lesson"), (notes, "note")].iter().filter(|(n, _)| *n > 0).map(|(n, w)| format!("{n} {w}{}", if *n == 1 { "" } else { "s" })).collect::<Vec<_>>().join(", ");
+        let lessons = (!live.is_empty()).then(|| format!("{counts} (updated {})", crate::recaps::clock(live.iter().map(|l| l.updated.max(l.at)).max().unwrap_or(0))));
         let wiki = self.wiki_counts(panel).map(|(c, d, at)| format!("Wiki: {}{d} decisions (updated {})", if c > 0 { format!("{c} chapters, ") } else { String::new() }, crate::recaps::clock(at)));
         if lessons.is_none() && wiki.is_none() {
             return None;
         }
         let parts: Vec<String> = lessons.into_iter().chain(wiki).collect();
         Some(format!(
-            "[Recursion] Memory index: {}. Look them up when they may bear on what you do: knowledge_search (kind lesson), wiki_read. Keep what you learn the hard way with lesson_write.\n",
+            "[Recursion] Memory index: {}. Look them up when they may bear on what you do: knowledge_search (kind lesson), wiki_read. Keep what you learn with lesson_write: a mistake and its fix as a lesson, what works as a note.\n",
             parts.join(" · ")
         ))
     }

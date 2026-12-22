@@ -71,7 +71,7 @@ export type KDecisions = {
   sorted: boolean;
   working: boolean;
 };
-export type KMemory = { key: string; project: string; project_name: string; group: string; updated: number; lessons: number; lessons_off: number; events: number; terms: number; bare: number };
+export type KMemory = { key: string; project: string; project_name: string; group: string; updated: number; lessons: number; notes?: number; lessons_off: number; events: number; terms: number; bare: number };
 export type KChat = { state: "open" | "closed" | "gone"; name?: string; closed?: string };
 /** What agents may do without asking: "auto", or "ask" (the human says yes or no in the chat). */
 export type KRules = { create: "auto" | "ask"; update: "auto" | "ask"; delete: "auto" | "ask" };

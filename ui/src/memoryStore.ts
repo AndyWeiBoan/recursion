@@ -22,6 +22,8 @@ export type Lesson = {
   /** The kind of mistake it is about: broad (大類) and close (小類). */
   group?: string;
   category?: string;
+  /** "note": what works, with no mistake behind it (N<n>); a lesson otherwise (L<n>). */
+  kind?: string;
 };
 /** `lesson`: the id of the lesson learned from it; `model`: what the member ran on then. */
 export type MemEvent = { id: string; at: number; chat: string; by: string; alias: string; kind: string; text: string; outcome?: string; msgs?: number[]; model?: string; lesson?: string; group?: string; category?: string };
@@ -75,7 +77,8 @@ export function useMemory(project: string): Memory | undefined {
 }
 export const useTidy = (project: string) => useSyncExternalStore(subscribe, () => tidy.get(project));
 
-export const lessonLabel = (l: Lesson) => `L${l.num}`;
+export const isNote = (l: Lesson) => l.kind === "note";
+export const lessonLabel = (l: Lesson) => `${isNote(l) ? "N" : "L"}${l.num}`;
 export const setLessonOff = (project: string, id: string, off: string) => send({ t: "lesson_set", project, id, off });
 export const deleteLesson = (project: string, id: string) => send({ t: "lesson_set", project, id, delete: true });
 export const tidyMemory = (project: string) => {

@@ -674,7 +674,7 @@ impl App {
             let updated = lessons.iter().map(|l| l.updated.max(l.at)).chain(events.last().map(|e| e.at)).max().unwrap_or(0);
             memory.push(serde_json::json!({
                 "key": format!("memory:{p}"), "project": p, "project_name": pname, "group": group, "updated": updated,
-                "lessons": lessons.iter().filter(|l| l.off.is_empty()).count(), "lessons_off": lessons.iter().filter(|l| !l.off.is_empty()).count(),
+                "lessons": lessons.iter().filter(|l| l.off.is_empty() && !l.is_note()).count(), "notes": lessons.iter().filter(|l| l.off.is_empty() && l.is_note()).count(), "lessons_off": lessons.iter().filter(|l| !l.off.is_empty()).count(),
                 "events": events.len(), "terms": terms.len(), "bare": terms.iter().filter(|t| t.aliases.is_empty()).count(),
             }));
         }
@@ -990,6 +990,7 @@ impl App {
         let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
         let (when, tried, worked, off) = (s("when"), s("tried"), s("worked"), s("off"));
         let (group, category) = (s("group"), s("category"));
+        let note = s("kind") == "note";
         // The kinds in use, said back so the next lesson reuses them (and this one can be moved to one).
         let kinds = |project: &str| {
             let all = memory::categories(project);
@@ -1007,7 +1008,7 @@ impl App {
         let id = s("id");
         if !id.is_empty() {
             let out = memory::with_lessons(project, |all| {
-                let l = memory::find(all, &id).ok_or_else(|| format!("No lesson {id}: knowledge_search with kind lesson lists them."))?;
+                let l = memory::find(all, &id).ok_or_else(|| format!("No lesson or note {id}: knowledge_search with kind lesson lists them."))?;
                 for (f, v) in [(&mut l.when, &when), (&mut l.tried, &tried), (&mut l.worked, &worked)] {
                     if !v.is_empty() {
                         *f = v.clone();
@@ -1024,7 +1025,7 @@ impl App {
                 l.updated = now;
                 Ok((l.label(), l.id.clone()))
             })?;
-            if !group.is_empty() {
+            if !group.is_empty() && !out.0.starts_with('N') {
                 memory::set_category(project, &out.1, &group, &category)?;
             }
             let event = s("event");
@@ -1035,17 +1036,20 @@ impl App {
             self.hub.broadcast(serde_json::json!({ "t": "memory_changed", "project": project }));
             return Ok(if off.is_empty() { format!("{out} changed.{}", kinds(project)) } else { format!("{out} turned off: agents no longer get it.") });
         }
-        if when.is_empty() || tried.is_empty() || worked.is_empty() {
+        if note && (when.is_empty() || worked.is_empty()) {
+            return Err("A note needs `when` (when it applies) and `worked` (what holds, and how you know).".into());
+        }
+        if !note && (when.is_empty() || tried.is_empty() || worked.is_empty()) {
             return Err("A lesson needs `when` (when it applies), `tried` (what failed first, and why) and `worked` (what worked, and how you know).".into());
         }
         if evidence.is_empty() {
             return Err("Give `evidence`: the numbers of this chat's messages it comes from.".into());
         }
-        if group.is_empty() {
+        if !note && group.is_empty() {
             return Err(format!("Give `group` (大類) and `category` (小類): what kind of mistake it was, for counting the mistakes made.{}", kinds(project)));
         }
-        // A near copy: one in use already matching most of its `when`.
-        let live: Vec<&knowledge::Entry> = seen.iter().filter(|e| e.kind == "lesson" && !e.archived).collect();
+        // A near copy: one of its kind (lesson L, note N) in use already matching most of its `when`.
+        let live: Vec<&knowledge::Entry> = seen.iter().filter(|e| e.kind == "lesson" && !e.archived && e.id.starts_with('N') == note).collect();
         let docs: Vec<(String, String, u64)> = live.iter().map(|e| (e.name.clone(), e.words.clone(), e.updated)).collect();
         let keys = memory::keywords(&when).into_iter().filter(|k| k.chars().count() >= 2).collect::<Vec<_>>();
         if let Some(&best) = memory::rank(&keys.join(" "), &[], &docs).first() {
@@ -1057,10 +1061,15 @@ impl App {
         }
         let l = memory::with_lessons(project, |all| {
             let num = all.iter().map(|l| l.num).max().unwrap_or(0) + 1;
-            let l = memory::Lesson { id: model::new_id(), num, at: now, updated: now, chat: panel.to_string(), by: alias.to_string(), when, tried, worked, evidence, off: String::new(), events: vec![], group, category };
+            let (group, category, kind) = if note { (String::new(), String::new(), "note".to_string()) } else { (group, category, String::new()) };
+            let l = memory::Lesson { id: model::new_id(), num, at: now, updated: now, chat: panel.to_string(), by: alias.to_string(), when, tried, worked, evidence, off: String::new(), events: vec![], group, category, kind };
             all.push(l.clone());
             Ok(l)
         })?;
+        if note {
+            self.hub.broadcast(serde_json::json!({ "t": "memory_changed", "project": project }));
+            return Ok(format!("Kept as note {}: in use at once; the project's agents are told the memory changed and find it by its `when` with knowledge_search.", l.label()));
+        }
         // What went wrong, among the events: the one named, else one kept for it.
         let ev = memory::Event { at: now, chat: panel.to_string(), by: member.to_string(), alias: alias.to_string(), kind: "lesson".into(), text: l.when.chars().take(300).collect(), outcome: l.worked.chars().take(1500).collect(), msgs: l.evidence.clone(), model: self.hub.model_of(panel, member), ..Default::default() };
         let event = s("event");
@@ -2126,7 +2135,7 @@ impl App {
                     // Lessons from before events were kept for them count too (else a project
                     // whose memory page was never opened since showed no mistakes at all).
                     memory::link_old_lessons(p);
-                    for l in memory::lessons(p) {
+                    for l in memory::lessons(p).into_iter().filter(|l| !l.is_note()) {
                         lessons.push(serde_json::json!({ "project": p, "id": l.id, "label": l.label(), "at": l.at, "when": l.when, "off": !l.off.is_empty(), "group": l.group, "category": l.category }));
                     }
                     for e in memory::events(p).into_iter().filter(|e| memory::is_mistake(&e.kind)) {

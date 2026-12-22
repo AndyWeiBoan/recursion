@@ -1,6 +1,7 @@
 //! Tidying a project's memory, only when the human asks (Knowledge › 整理記憶): a writer reads
-//! its lessons against what happened, turns off the ones that no longer hold, folds near copies
-//! together, and fills the 中英 table of its terms. What it changed is said back.
+//! its lessons and notes against what happened and against the messages each was written from,
+//! turns off the ones that no longer hold, puts right the ones those messages contradict, folds
+//! near copies together, and fills the 中英 table of its terms. What it changed is said back.
 
 use super::decide::Run;
 use super::Hub;
@@ -13,6 +14,10 @@ use std::sync::{Arc, Mutex};
 const EVENTS_READ: usize = 200;
 /// At most this many terms without other names are given to fill.
 const TERMS_READ: usize = 200;
+/// Of each message a lesson was written from, at most this many characters are read again…
+const EVIDENCE_CHARS: usize = 600;
+/// …and of them all at most this many, so a tidy stays one modest call.
+const EVIDENCE_TOTAL: usize = 40_000;
 
 impl Hub {
     /// Tidies `project`'s memory with a writer of `chat`'s (any chat of it). Said as
@@ -39,9 +44,17 @@ impl Hub {
         }
         let ls = lessons
             .iter()
-            .map(|l| format!("{}{}: when: {} | tried: {} | worked: {} | evidence: {:?}", l.label(), if l.off.is_empty() { String::new() } else { format!(" (off: {})", l.off) }, l.when, l.tried, l.worked, l.evidence))
+            .map(|l| {
+                let off = if l.off.is_empty() { String::new() } else { format!(" (off: {})", l.off) };
+                if l.is_note() {
+                    format!("{} (note){off}: when: {} | what: {} | evidence: {:?}", l.label(), l.when, l.worked, l.evidence)
+                } else {
+                    format!("{}{off}: when: {} | tried: {} | worked: {} | evidence: {:?}", l.label(), l.when, l.tried, l.worked, l.evidence)
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n");
+        let said_then = self.evidence_said(&lessons);
         let es = events
             .iter()
             .map(|e| {
@@ -53,12 +66,18 @@ impl Hub {
         let ks = if kinds.is_empty() { "(none yet)".to_string() } else { kinds.iter().map(|(g, c, n)| format!("{} ({n})", memory::category_name(g, c))).collect::<Vec<_>>().join("\n") };
         let prompt = format!(
             "You tidy a software project's memory for its AI agents. Answer with only a JSON object, nothing around it:
-{{\"off\": [{{\"id\": \"L<n>\", \"why\": \"…\"}}], \"merge\": [{{\"keep\": \"L<n>\", \"drop\": [\"L<n>\"], \"when\": \"…\", \"tried\": \"…\", \"worked\": \"…\"}}], \"aliases\": [{{\"name\": \"…\", \"aliases\": [\"…\"]}}], \"kinds\": [{{\"group\": \"…\", \"category\": \"…\", \"from\": [\"大類 › 小類\"], \"events\": [\"E-…\"]}}]}}
+{{\"off\": [{{\"id\": \"L<n>\", \"why\": \"…\"}}], \"fix\": [{{\"id\": \"L<n>\", \"why\": \"…\", \"when\": \"…\", \"tried\": \"…\", \"worked\": \"…\"}}], \"merge\": [{{\"keep\": \"L<n>\", \"drop\": [\"L<n>\"], \"when\": \"…\", \"tried\": \"…\", \"worked\": \"…\"}}], \"aliases\": [{{\"name\": \"…\", \"aliases\": [\"…\"]}}], \"kinds\": [{{\"group\": \"…\", \"category\": \"…\", \"from\": [\"大類 › 小類\"], \"events\": [\"E-…\"]}}]}}
 
-- off: lessons (in use) that the events below show no longer hold, or that are wrong. Only with a reason the events or the lessons \
-themselves give; none is fine.
-- merge: lessons in use that say the same thing: keep one, rewritten to hold all of them (when, tried, worked), the others dropped. \
-None is fine.
+Lessons (L<n>: went wrong first, then this worked) and notes (N<n>: what works) are listed first, then the messages each was \
+written from, as they were said. Read each one in use against its messages: they are what happened.
+- off: lessons or notes (in use) that the events or their messages show no longer hold, or that are wrong. Only with a reason \
+they give (name the message, #N); none is fine.
+- fix: lessons or notes in use that their messages show to be said wrongly (a wrong cause, a wrong command, more than the \
+messages say): rewritten to agree with them. `why` names the message and what it shows, e.g. \"#1203: it was PATH, not \
+permissions\". For a note leave `tried` empty. Only what the messages show; none is fine. When they show what is right, put it \
+right rather than turn it off; off is for what holds no more at all, or what another in use already says.
+- merge: lessons in use that say the same thing, or notes that do: keep one, rewritten to hold all of them (when, tried, \
+worked), the others dropped. A lesson and a note are not merged. None is fine.
 - aliases: for the terms listed last, the same thing's names in the other language (中文 ↔ English: 咒語 ↔ Spells, 辯論 ↔ Debate) \
 and other ways people write it. Only names you are sure mean the same thing in this project; skip a term with none.
 - kinds: the kinds of mistake, sorted again. Each mistake (events marked [..]) has a broad kind (group, 大類) and a close one \
@@ -66,10 +85,13 @@ and other ways people write it. Only names you are sure mean the same thing in t
 category is one mistake that can happen again. List a kind here to rename or merge kinds in use into it (`from`: their names as \
 shown, 大類 › 小類) and to put mistakes with no kind yet in it (`events`: their E- ids). Every mistake marked \"no kind yet\" goes in \
 one. Kinds in use that are fine as they are need not be listed.
-Keep the language each lesson is written in; name kinds in the language most lessons are in.
+Keep the language each lesson is written in, and write each `why` in it too; name kinds in the language most lessons are in.
 
-Lessons:
+Lessons and notes:
 {ls}
+
+The messages they were written from (#N, cut short when long):
+{said_then}
 
 Latest events (newest first):
 {es}
@@ -95,13 +117,26 @@ Terms without other names:
                         return Err(format!("off: say why for {id}"));
                     }
                 }
+                for f in v["fix"].as_array().into_iter().flatten() {
+                    let id = f["id"].as_str().unwrap_or("");
+                    if !live(id) {
+                        return Err(format!("fix: {id} isn't a lesson or note in use"));
+                    }
+                    let note = id.starts_with('N');
+                    if f["why"].as_str().unwrap_or("").trim().is_empty() || ["when", "worked"].iter().chain((!note).then_some(&"tried")).any(|k| f[*k].as_str().unwrap_or("").trim().is_empty()) {
+                        return Err(format!("fix {id}: give why, when and worked{}", if note { "" } else { ", and tried" }));
+                    }
+                }
                 for m in v["merge"].as_array().into_iter().flatten() {
                     let keep = m["keep"].as_str().unwrap_or("");
                     let drop: Vec<&str> = m["drop"].as_array().into_iter().flatten().filter_map(|d| d.as_str()).collect();
                     if !live(keep) || drop.is_empty() || drop.iter().any(|d| !live(d) || *d == keep) {
                         return Err(format!("merge: keep {keep} and drop {drop:?} must be other lessons in use"));
                     }
-                    if ["when", "tried", "worked"].iter().any(|k| m[*k].as_str().unwrap_or("").trim().is_empty()) {
+                    if drop.iter().any(|d| d.starts_with('N') != keep.starts_with('N')) {
+                        return Err(format!("merge into {keep}: a lesson and a note are not merged"));
+                    }
+                    if ["when", "worked"].iter().chain((!keep.starts_with('N')).then_some(&"tried")).any(|k| m[*k].as_str().unwrap_or("").trim().is_empty()) {
                         return Err(format!("merge into {keep}: give when, tried and worked"));
                     }
                 }
@@ -126,7 +161,8 @@ Terms without other names:
             .await?;
         let mut said = Vec::new();
         let (off, merge) = (plan["off"].as_array().cloned().unwrap_or_default(), plan["merge"].as_array().cloned().unwrap_or_default());
-        if !off.is_empty() || !merge.is_empty() {
+        let fix = plan["fix"].as_array().cloned().unwrap_or_default();
+        if !off.is_empty() || !merge.is_empty() || !fix.is_empty() {
             let now = crate::workspace::now_ms();
             memory::with_lessons(project, |all| {
                 for o in &off {
@@ -134,6 +170,18 @@ Terms without other names:
                         l.off = format!("{} ({})", o["why"].as_str().unwrap_or("").trim(), tr!("memory.tidy.by"));
                         l.updated = now;
                         said.push(tr!("memory.tidy.off", id = l.label(), why = o["why"].as_str().unwrap_or("").trim()));
+                    }
+                }
+                for f in &fix {
+                    let t = |k: &str| f[k].as_str().unwrap_or("").trim().to_string();
+                    if let Some(l) = memory::find(all, &t("id")).filter(|l| l.off.is_empty()) {
+                        l.when = t("when");
+                        l.worked = t("worked");
+                        if !l.is_note() {
+                            l.tried = t("tried");
+                        }
+                        l.updated = now;
+                        said.push(tr!("memory.tidy.fixed", id = l.label(), why = t("why")));
                     }
                 }
                 for m in &merge {
@@ -204,5 +252,34 @@ Terms without other names:
             }
         }
         Ok(if said.is_empty() { tr!("memory.tidy.same") } else { said.join("\n") })
+    }
+
+    /// The messages the lessons in use were written from, as they were said: each cut to
+    /// EVIDENCE_CHARS, all of them to EVIDENCE_TOTAL. Only of chats still kept.
+    fn evidence_said(&self, lessons: &[memory::Lesson]) -> String {
+        let mut out = String::new();
+        for l in lessons.iter().filter(|l| l.off.is_empty() && !l.chat.is_empty()) {
+            if !crate::workspace::dir().join(format!("{}.json", l.chat)).exists() {
+                continue;
+            }
+            for n in &l.evidence {
+                if out.len() >= EVIDENCE_TOTAL {
+                    out.push_str("(more not shown)\n");
+                    return out;
+                }
+                let Ok(text) = self.chat_tool(&l.chat, &json!({ "around": n, "radius": 0 })) else { continue };
+                if text.starts_with("No messages") {
+                    continue;
+                }
+                let cut: String = text.chars().take(EVIDENCE_CHARS).collect();
+                let more = if cut.len() < text.len() { "…" } else { "" };
+                out.push_str(&format!("[{}] {cut}{more}\n", l.label()));
+            }
+        }
+        if out.is_empty() {
+            "(none can be read)".into()
+        } else {
+            out
+        }
     }
 }

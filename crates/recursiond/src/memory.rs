@@ -155,7 +155,9 @@ pub fn is_mistake(kind: &str) -> bool {
     MISTAKES.contains(&kind)
 }
 
-/// What an agent learned: it went wrong first, then this worked. Written by the agents and in
+/// What an agent learned. A lesson (L<n>): it went wrong first, then this worked; counted among the
+/// mistakes. A note (N<n>, `kind` "note"): what works, found out or decided along the way (a rule
+/// of the project, a fact of its machines), with no mistake behind it. Written by the agents and in
 /// use at once; the human can turn one off or delete it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Lesson {
@@ -185,16 +187,26 @@ pub struct Lesson {
     pub group: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub category: String,
+    /// "note" for a note; empty for a lesson.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
 }
 
 impl Lesson {
+    pub fn is_note(&self) -> bool {
+        self.kind == "note"
+    }
     pub fn label(&self) -> String {
-        format!("L{}", self.num)
+        format!("{}{}", if self.is_note() { "N" } else { "L" }, self.num)
     }
     pub fn text(&self) -> String {
         format!("{}\n{}\n{}", self.when, self.tried, self.worked)
     }
     pub fn for_agent(&self) -> String {
+        if self.is_note() {
+            let ev = self.evidence.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
+            return format!("# Note {} {}\nWhen: {}\nWhat: {}\nEvidence: {ev} (chat {})\n", self.label(), if self.off.is_empty() { String::new() } else { format!("(off: {})", self.off) }, self.when, self.worked, self.chat);
+        }
         let ev = self.evidence.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
         let from = if self.events.is_empty() { String::new() } else { format!("Learned from: {}\n", self.events.iter().map(|e| format!("E-{e}")).collect::<Vec<_>>().join(", ")) };
         let kind = if self.group.is_empty() { String::new() } else { format!("Kind of mistake: {}\n", category_name(&self.group, &self.category)) };
@@ -286,7 +298,7 @@ pub fn link_lesson(project: &str, lesson: &str, event: Option<&str>, ev: Event) 
 
 /// Lessons written before events were kept for them get one each, when they were written.
 pub fn link_old_lessons(project: &str) {
-    for l in lessons(project).into_iter().filter(|l| l.events.is_empty()) {
+    for l in lessons(project).into_iter().filter(|l| l.events.is_empty() && !l.is_note()) {
         let ev = Event { at: l.at, chat: l.chat.clone(), alias: l.by.clone(), kind: "lesson".into(), text: l.when.clone(), outcome: l.worked.chars().take(1500).collect(), msgs: l.evidence.clone(), ..Default::default() };
         let _ = link_lesson(project, &l.id, None, ev);
     }
@@ -393,15 +405,16 @@ pub fn with_lessons<R>(project: &str, f: impl FnOnce(&mut Vec<Lesson>) -> Result
     Ok(r)
 }
 
-/// Finds a lesson by id or L<n>.
+/// Finds a lesson or note by id, L<n> or N<n> (they share the numbers).
 pub fn find<'a>(all: &'a mut [Lesson], key: &str) -> Option<&'a mut Lesson> {
     let k = key.trim();
-    let n = k.strip_prefix('L').or(k.strip_prefix('l')).and_then(|n| n.parse::<u64>().ok());
+    let n = k.trim_start_matches(['L', 'l', 'N', 'n']).parse::<u64>().ok().filter(|_| k.starts_with(['L', 'l', 'N', 'n']));
     all.iter_mut().find(|l| l.id == k || Some(l.num) == n)
 }
 
 /// The project's lessons in use most like `about` (the chat's name and what was said lately),
 /// at most `max`; when nothing matches, the newest.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn relevant(project: &str, about: &str, terms: &[Term], max: usize) -> Vec<Lesson> {
     let live: Vec<Lesson> = lessons(project).into_iter().filter(|l| l.off.is_empty()).collect();
     if live.len() <= max {
@@ -462,18 +475,22 @@ pub fn terms(project: &str) -> Vec<Term> {
 pub fn tools() -> serde_json::Value {
     serde_json::json!([{
         "name": "lesson_write",
-        "description": "Keep a lesson for this project's agents: something that went wrong first and what made it right, so the next \
-one doesn't step into it again. Write one when you (or a worker, or the human correcting you) got something wrong and then found what \
-works: a fix that took several tries, an approach the human turned down for a reason, a tool or command that behaves other than \
-expected. Not for what went right the first time, nor for a decision of the human's (that is the Wiki's). It is in use at once: the \
-project's agents are told the lessons changed and look it up by its `when` (write it with the words one would search for). Give `id` (L<n>) to change one instead of adding a near copy.",
+        "description": "Keep what you learned for this project's agents, so the next one starts from it. Two kinds:\n\
+- a lesson (the default): something went wrong first and then you found what makes it right: a fix that took several tries, an \
+approach the human turned down for a reason, a tool or command that behaves other than expected. Counted among the mistakes.\n\
+- a note (`kind` \"note\"): what works, found out along the way with nothing going wrong: a rule of the project, a fact of its \
+machines or tools, how something is done here, a step that must come first. Give `when` and `worked` (what holds; no `tried`).\n\
+Not for a decision of the human's (that is the Wiki's), nor for what anyone would know without this project. It is in use at once: \
+the project's agents are told the memory changed and look it up by its `when` (write it with the words one would search for). \
+Give `id` (L<n> or N<n>) to change one instead of adding a near copy.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "id": { "type": "string", "description": "L<n> of a lesson to change; omit to add one" },
+                "id": { "type": "string", "description": "L<n> or N<n> to change; omit to add one" },
+                "kind": { "type": "string", "enum": ["lesson", "note"], "description": "lesson (default): went wrong, then this worked. note: what works, with no mistake behind it" },
                 "when": { "type": "string", "description": "When it applies: what one is doing or seeing, in a line, with the words someone would search for" },
-                "tried": { "type": "string", "description": "What was tried first, and why it failed" },
-                "worked": { "type": "string", "description": "What worked, and how you know it did" },
+                "tried": { "type": "string", "description": "What was tried first, and why it failed (a lesson only)" },
+                "worked": { "type": "string", "description": "What worked, and how you know it did (for a note: what holds)" },
                 "evidence": { "type": "array", "items": { "type": "integer" }, "description": "This chat's message numbers it comes from" },
                 "event": { "type": "string", "description": "The event it was learned from, if there is one (E-…, from knowledge_search kind event: a task sent back, a 👎, a doubt); omit and one is kept for it" },
                 "group": { "type": "string", "description": "The broad kind of mistake (大類), a few words, e.g. 狀態沒清 / state left behind. Use one already in use (lesson_write's answer and knowledge_search kind lesson list them) when it is that kind; a new one only for a kind none of them is" },
@@ -535,6 +552,28 @@ mod tests {
         let mut all = lessons(&p);
         assert_eq!(find(&mut all, "L1").map(|l| l.id.clone()), Some("x".into()));
         assert_eq!(relevant(&p, "push", &[], 5).len(), 1);
+        let _ = std::fs::remove_dir_all(dir(&p));
+    }
+
+    #[test]
+    fn a_note_shares_the_numbers_but_is_no_mistake() {
+        let p = format!("t-{}", crate::model::new_id());
+        with_lessons(&p, |all| {
+            all.push(Lesson { id: "l".into(), num: 1, when: "push 被擋".into(), tried: "重試".into(), worked: "解除後再推".into(), evidence: vec![1], ..Default::default() });
+            all.push(Lesson { id: "n".into(), num: 2, when: "跑 cargo".into(), worked: "先加 rustup 的 PATH".into(), evidence: vec![2], kind: "note".into(), ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
+        let mut all = lessons(&p);
+        assert_eq!(all[1].label(), "N2");
+        assert!(all[1].for_agent().starts_with("# Note N2"));
+        assert_eq!(find(&mut all, "N2").map(|l| l.id.clone()), Some("n".into()));
+        assert_eq!(find(&mut all, "L2").map(|l| l.id.clone()), Some("n".into()), "one row of numbers");
+        assert!(find(&mut all, "2").is_none());
+        // Only the lesson is a mistake: old ones get an event, the note none.
+        link_old_lessons(&p);
+        assert_eq!(events(&p).len(), 1);
+        assert_eq!(lessons(&p)[1].events.len(), 0);
         let _ = std::fs::remove_dir_all(dir(&p));
     }
 
