@@ -252,6 +252,8 @@ struct Runtime {
     cli_info: HashMap<String, Value>,
     /// What each member was last told about the project (see `project_lookup`).
     project_seen: HashMap<String, String>,
+    /// The memory index each member was last given (`memory_index`): again only when it changed.
+    index_seen: HashMap<String, String>,
     /// Up to which message each member's own turns were looked at for a fail-then-fix (see `slipped`).
     slips_checked: HashMap<String, u64>,
     /// Members sitting out for the chat's usage limit (told once each time).
@@ -444,8 +446,6 @@ fn msg(from: &str, body: Body, streaming: bool) -> Message {
     Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, body }
 }
 
-/// At most this many lessons are in an agent's brief (the most like its chat).
-const LESSONS_SHOWN: usize = 30;
 
 /// A picture, video or sound, by its name.
 fn is_media(path: &str) -> bool {
@@ -1050,7 +1050,9 @@ impl Hub {
         // Rules first, as instructions files are: the prompt, told after, goes above them.
         let rules = crate::library::rules_brief(&rules);
         let role = if self.is_lead(panel, member) { project::AGENT_GUIDE } else { "" };
-        format!("{role}{rules}{}{}", crate::guides::brief(&p.cwd, &p.prompt, &picks), self.lessons_brief(panel, &p.id))
+        // Lessons and the Wiki go apart, as one line (`memory_index`): their changing must not
+        // send all this (the instructions files) again.
+        format!("{role}{rules}{}", crate::guides::brief(&p.cwd, &p.prompt, &picks))
     }
 
     /// The project's lessons, a line each (when it applies), as an index always at hand: the most
@@ -1081,21 +1083,21 @@ impl Hub {
         calls.iter().enumerate().find(|(i, (n, bad))| *bad && calls[i + 1..].iter().any(|(m, b)| m == n && !b)).map(|(_, (n, _))| n.clone())
     }
 
-    pub(crate) fn lessons_brief(&self, panel: &str, project: &str) -> String {
-        let about = self.with_ws(panel, |ws| {
-            ws.messages.iter().rev().filter(|m| m.from == "you").take(20).filter_map(|m| if let Body::Text { text } = &m.body { Some(text.clone()) } else { None }).collect::<Vec<_>>().join(" ")
-        });
-        let terms = crate::memory::terms(project);
-        let picked = crate::memory::relevant(project, &about, &terms, LESSONS_SHOWN);
-        let total = crate::memory::lessons(project).iter().filter(|l| l.off.is_empty()).count();
-        let mut out = String::from("\n\n[Recursion] Lessons: before you end a turn in which something failed first and then worked (a command or test that errored until you changed how it ran, a fix that took tries, a 👎 or a correction from the human, a task sent back), write it down with lesson_write: when it applies, what was tried, what worked, the messages. Unasked, even when the fix was quick: the next agent of this project starts without what you just found out. Not for what went right the first time.");
-        if !picked.is_empty() {
-            out.push_str(&format!(" This project's lessons{} (read one with knowledge_read; search them with knowledge_search):\n", if total > picked.len() { format!(", the {} most like this chat of {total}", picked.len()) } else { String::new() }));
-            for l in &picked {
-                out.push_str(&format!("- {}: {}\n", l.label(), l.when));
-            }
+    /// The project's memory as an index, one line: how many lessons and Wiki decisions it has and
+    /// when each was last changed, and how to look them up. Nothing of what they say: the agent
+    /// decides whether to look. None when it has neither.
+    pub(crate) fn memory_index(&self, panel: &str, project: &str) -> Option<String> {
+        let live: Vec<crate::memory::Lesson> = crate::memory::lessons(project).into_iter().filter(|l| l.off.is_empty()).collect();
+        let lessons = (!live.is_empty()).then(|| format!("{} lessons (updated {})", live.len(), crate::recaps::clock(live.iter().map(|l| l.updated.max(l.at)).max().unwrap_or(0))));
+        let wiki = self.wiki_counts(panel).map(|(c, d, at)| format!("Wiki: {}{d} decisions (updated {})", if c > 0 { format!("{c} chapters, ") } else { String::new() }, crate::recaps::clock(at)));
+        if lessons.is_none() && wiki.is_none() {
+            return None;
         }
-        out
+        let parts: Vec<String> = lessons.into_iter().chain(wiki).collect();
+        Some(format!(
+            "[Recursion] Memory index: {}. Look them up when they may bear on what you do: knowledge_search (kind lesson), wiki_read. Keep what you learn the hard way with lesson_write.\n",
+            parts.join(" · ")
+        ))
     }
 
     /// The Skills (of Recursion's library) one agent gets: its project's, as its chat and then
@@ -2672,16 +2674,13 @@ impl Hub {
         done.map_err(|e| e.to_string())
     }
 
-    fn entry_guide(&self, panel: &str, member: &str, latest: Option<u64>) -> String {
+    fn entry_guide(&self, _panel: &str, _member: &str, latest: Option<u64>) -> String {
         let mut guide = String::from("[Recursion] Only recent messages follow. Before working on a topic, use wiki_read (chapter or query) for decisions. Verify sources with chat_read (message number or keyword, recaps=true for summaries) or knowledge_read for another chat's recap. Later messages take precedence. Use task_plans to list plans, task_read for tasks, doc_read for documents. Claim plan tasks with task_claim before starting, then task_done or task_fail. Only claim to have read what you actually opened.");
         if let Some(n) = latest {
             guide.push_str(&format!(" The human's latest request to you is #{n}."));
         }
         guide.push('\n');
-        if let Ok(index) = self.wiki_tool(panel, member, &json!({})) {
-            guide.push_str(&index);
-            guide.push('\n');
-        }
+        // The Wiki's chapters are not listed here: the memory index says what there is.
         guide
     }
 
@@ -2872,6 +2871,15 @@ impl Hub {
             }
             self.rt(panel, |r| r.project_seen.insert(m.id.clone(), project.clone()));
         }
+        // The memory index: on joining, then only when it changed (a lesson or decision added,
+        // changed or turned off).
+        let iseen = self.rt(panel, |r| r.index_seen.get(&m.id).cloned());
+        if let Some(index) = self.project_lookup.get().and_then(|f| f(panel)).and_then(|p| self.memory_index(panel, &p.id)) {
+            if iseen.as_ref() != Some(&index) {
+                text.push_str(&index);
+                self.rt(panel, |r| r.index_seen.insert(m.id.clone(), index.clone()));
+            }
+        }
         // Something failed and then worked in its turns since last time, and it kept no lesson:
         // asked once whether it was worth one (it decides; nothing is written for it).
         if let Some(what) = self.slipped(panel, &m.id) {
@@ -2997,6 +3005,10 @@ impl Hub {
                 match seen_ver {
                     Some(v) => r.roster_seen.insert(m.id.clone(), v),
                     None => r.roster_seen.remove(&m.id),
+                };
+                match &iseen {
+                    Some(v) => r.index_seen.insert(m.id.clone(), v.clone()),
+                    None => r.index_seen.remove(&m.id),
                 };
                 match rseen {
                     Some(v) => r.rules_seen.insert(m.id.clone(), v),
@@ -3141,6 +3153,7 @@ impl Hub {
             });
             self.rt(panel, |r| {
                 r.roster_seen.remove(member);
+                r.index_seen.remove(member);
                 r.rules_seen.remove(member);
                 r.todos_seen.remove(member);
                 r.agent_seen.remove(member);

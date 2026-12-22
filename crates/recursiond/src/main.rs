@@ -1071,7 +1071,7 @@ impl App {
             Some(e) => format!("{} Kept as event E-{e}.", if event.is_empty() { "" } else { " No event by that id:" }),
             None => String::new(),
         };
-        Ok(format!("Kept as {} ({}): every agent of this project sees its `when` from now on.{from}{}", l.label(), memory::category_name(&l.group, &l.category), kinds(project)))
+        Ok(format!("Kept as {} ({}): in use at once; the project's agents are told there is a new lesson and find it by its `when` with knowledge_search.{from}{}", l.label(), memory::category_name(&l.group, &l.category), kinds(project)))
     }
 
     /// Count something done with a Knowledge item (stats.rs): read, found, referenced.

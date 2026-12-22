@@ -589,6 +589,19 @@ Rules:
 
     /// The chat's project, from its recaps, else its session (a new chat reads the Wiki its
     /// project's other chats made); none with no recaps in it: it has no Wiki.
+    /// The Wiki in numbers, for the memory index: its chapters, its decisions in force, and when
+    /// the newest of them was made (ms). None without a Wiki.
+    pub(crate) fn wiki_counts(&self, chat: &str) -> Option<(usize, usize, u64)> {
+        let project = self.wiki_project(chat)?;
+        let (marks, _) = decisions::marks(&project);
+        let page = decisions::load(&project);
+        let all: Vec<Item> = current_items(&project, &marks, page.as_ref()).into_iter().filter(|i| !retired(i)).collect();
+        if all.is_empty() {
+            return None;
+        }
+        Some((page.as_ref().map(|p| p.chapters.len()).unwrap_or(0), all.len(), all.iter().map(|i| i.when).max().unwrap_or(0)))
+    }
+
     pub(super) fn wiki_project(&self, chat: &str) -> Option<String> {
         self.with_ws(chat, |ws| ws.recaps.iter().find(|r| !r.deleted).map(|r| r.project.clone()))
             .or_else(|| self.project_lookup.get().and_then(|f| f(chat)).map(|p| p.id).filter(|p| !p.is_empty() && !recaps::index(p).is_empty()))

@@ -465,8 +465,8 @@ pub fn tools() -> serde_json::Value {
         "description": "Keep a lesson for this project's agents: something that went wrong first and what made it right, so the next \
 one doesn't step into it again. Write one when you (or a worker, or the human correcting you) got something wrong and then found what \
 works: a fix that took several tries, an approach the human turned down for a reason, a tool or command that behaves other than \
-expected. Not for what went right the first time, nor for a decision of the human's (that is the Wiki's). It is in use at once: every \
-agent of the project sees its `when` line. Give `id` (L<n>) to change one instead of adding a near copy.",
+expected. Not for what went right the first time, nor for a decision of the human's (that is the Wiki's). It is in use at once: the \
+project's agents are told the lessons changed and look it up by its `when` (write it with the words one would search for). Give `id` (L<n>) to change one instead of adding a near copy.",
         "inputSchema": {
             "type": "object",
             "properties": {
