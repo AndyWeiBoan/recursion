@@ -56,58 +56,12 @@
 .canvas-close:hover {
   color: var(--fg);
 }
-.canvas-caption {
-  flex: none;
-  font-size: 11px;
-  line-height: 20px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 18px 6px 12px;
-  background: var(--side);
-  color: var(--dim);
-  overflow-wrap: anywhere;
-}
-.canvas-caption span {
-  flex: 1;
-  min-width: 0;
-}
-.canvas-caption select {
-  max-width: 38%;
-  font-size: 12px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 3px;
-  color: var(--fg);
-  cursor: pointer;
-}
-.canvas-send {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 6px;
-  border: 0;
-  background: var(--or);
-  color: var(--on-accent);
-  cursor: pointer;
-}
-.canvas-send:disabled {
-  background: var(--sel);
-  color: var(--dim);
-  cursor: default;
-}
-.canvas-send.sent {
-  background: #2f8f6b;
-}
 .canvas-size {
   position: absolute;
   right: 0;
   bottom: 0;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   cursor: nwse-resize;
   touch-action: none;
 }

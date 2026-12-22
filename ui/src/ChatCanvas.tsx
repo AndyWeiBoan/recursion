@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { GripHorizontal, Presentation, Send, Check, X } from "lucide-react";
+import { GripHorizontal, Presentation, X } from "lucide-react";
 import { send, canvasRequest, pasteImage, toast } from "./client";
 import { useTheme } from "./theme";
 import { t, useLang } from "./i18n";
@@ -249,6 +249,16 @@ export function useChatCanvas(
   const view = {
     lang,
     strings,
+    agents,
+    target,
+    everyone: t("welcome.everyone", { n: agents.length }),
+    toLabel: t("canvas.to"),
+    canSend,
+    sent,
+    sendLabel:
+      (sent ? t("canvas.sent") : t("canvas.send")) +
+      " · " +
+      (target ? "@" + target : t("welcome.everyone", { n: agents.length })),
     type: "view",
     light: !dark,
     full,
@@ -263,7 +273,7 @@ export function useChatCanvas(
   currentView.current = view;
   useEffect(() => {
     frame.current?.contentWindow?.postMessage(currentView.current, "*");
-  }, [dark, full, state, lang]);
+  }, [dark, full, state, lang, canSend, sent, target, agents.join(" ")]);
   useLayoutEffect(() => {
     if (!open) return;
     let alive = true;
@@ -355,6 +365,7 @@ export function useChatCanvas(
             error: session.error,
           });
         } else if (loaded && canvas === "expand") setFull((v) => !v);
+        else if (canvas === "target") setTarget(String(e.data.target ?? ""));
         else if (loaded && canvas === "send") {
           if (!session.pending && !session.error && !job) boardSend.current?.();
         } else if (loaded && canvas === "save") {
@@ -439,36 +450,6 @@ export function useChatCanvas(
             sandbox="allow-scripts"
             title={t("canvas.title")}
           />
-          <div className="canvas-caption">
-            <span>{state.error || (state.busy ? t("canvas.saving") : "")}</span>
-            <select
-              aria-label={t("canvas.to")}
-              value={target}
-              onChange={(e) => setTarget(e.target.value)}
-            >
-              <option value="">
-                {t("welcome.everyone", { n: agents.length })}
-              </option>
-              {target && !agents.includes(target) && (
-                <option disabled value={target}>
-                  @{target}
-                </option>
-              )}
-              {agents.map((alias) => (
-                <option key={alias} value={alias}>
-                  @{alias}
-                </option>
-              ))}
-            </select>
-            <button
-              className={`canvas-send${sent ? " sent" : ""}`}
-              disabled={!canSend}
-              onClick={() => boardSend.current?.()}
-            >
-              {sent ? <Check size={14} /> : <Send size={14} />}
-              {sent ? t("canvas.sent") : t("canvas.send")}
-            </button>
-          </div>
           {!full && <div className="canvas-size" onPointerDown={(e) => drag(e, "size")} />}
         </div>,
         document.body,

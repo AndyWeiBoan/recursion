@@ -239,6 +239,62 @@
       #del:hover {
         color: #fa8c8c;
       }
+      #sendBoard { color:var(--hi); background:var(--tint); }
+      #sendBoard:hover { background:#7965da; color:white; }
+      #sendBoard.sent { color:#49bc92; opacity:1; }
+      #toWrap {
+        position: relative;
+      }
+      #to {
+        gap: 5px;
+        height: 29px;
+        padding: 0 8px 0 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        color: var(--text);
+        font-size: 12px;
+        max-width: 160px;
+      }
+      #toName {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #to svg {
+        flex: none;
+        color: var(--dim);
+      }
+      #toMenu {
+        position: absolute;
+        top: 34px;
+        right: 0;
+        z-index: 15;
+        min-width: 160px;
+        max-height: 60vh;
+        overflow-y: auto;
+        padding: 4px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--surface);
+        box-shadow: 0 6px 22px var(--shadow);
+      }
+      #toMenu[hidden] {
+        display: none;
+      }
+      #toMenu button {
+        display: flex;
+        width: 100%;
+        justify-content: flex-start;
+        height: 30px;
+        padding: 0 10px;
+        font-size: 12px;
+        color: var(--text);
+        white-space: nowrap;
+      }
+      #toMenu button.on {
+        color: var(--hi);
+        background: var(--tint);
+      }
       #empty {
         position: absolute;
         inset: 0;
@@ -503,7 +559,7 @@
           <path d="m17 22 3-3"></path>
           <circle cx="9" cy="9" r="2"></circle>
         </svg></button
-      ><button id="full" >
+      ><div id="toWrap"><button id="to" aria-haspopup="menu" aria-expanded="false"><span id="toName"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div id="toMenu" role="menu" hidden></div></div><button id="sendBoard" data-send-board disabled><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M22 2 15 22 11 13 2 9Z M11 13 22 2"/></svg></button><button id="full" >
         <svg
           xmlns="http://www.w3.org/2000/svg"
           width="17"
@@ -2011,6 +2067,14 @@
           full = d.full;
           $("full").innerHTML = full ? icons.Minimize2 : icons.Maximize2;
           label($("full"), full ? tr("restore") : tr("full"));
+          recipients = d;
+          $("toName").textContent = d.target ? "@" + d.target : d.everyone;
+          label($("to"), d.toLabel);
+          const sendButton = $("sendBoard");
+          sendButton.disabled = !d.canSend;
+          label(sendButton, d.sendLabel);
+          sendButton.classList.toggle("sent", d.sent);
+          sendButton.querySelector("path").setAttribute("d", d.sent ? "M4 12 10 18 21 6" : "M22 2 15 22 11 13 2 9Z M11 13 22 2");
           $("status").textContent = d.status;
           $("status").classList.toggle("error", d.error);
           if (!drag) draw();
@@ -2019,6 +2083,42 @@
       window.addEventListener("resize", () => {
         if (ready && !drag && paper.clientWidth && paper.clientHeight) fit();
       });
+      // Who the board is sent to: everyone, or one agent; the host keeps the choice.
+      let recipients = { agents: [], target: "", everyone: "" };
+      const toMenu = $("toMenu");
+      const closeTo = () => {
+        toMenu.hidden = true;
+        $("to").setAttribute("aria-expanded", "false");
+      };
+      $("to").onclick = () => {
+        if (!toMenu.hidden) return closeTo();
+        toMenu.replaceChildren(
+          ...[["", recipients.everyone], ...recipients.agents.map((a) => [a, "@" + a])].map(([v, text]) => {
+            const b = document.createElement("button");
+            b.setAttribute("role", "menuitemradio");
+            b.setAttribute("aria-checked", String(v === recipients.target));
+            b.className = v === recipients.target ? "on" : "";
+            b.textContent = text;
+            b.onclick = () => {
+              closeTo();
+              post("target", { target: v });
+            };
+            return b;
+          }),
+        );
+        toMenu.hidden = false;
+        $("to").setAttribute("aria-expanded", "true");
+      };
+      document.addEventListener("pointerdown", (e) => {
+        if (!toMenu.hidden && !e.target.closest("#toWrap")) closeTo();
+      }, true);
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !toMenu.hidden) {
+          e.stopPropagation();
+          closeTo();
+        }
+      }, true);
+      $("sendBoard").onclick = () => post("send");
       const qtip = document.createElement("div");
       qtip.id = "qtip";
       document.body.append(qtip);
