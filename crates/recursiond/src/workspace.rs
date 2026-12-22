@@ -1877,6 +1877,7 @@ pub fn display_tool_name(name: &str) -> String {
         Some("doc_list") => tr!("tool.docList"),
         Some("chat_read") => tr!("tool.chatRead"),
         Some("wiki_read") => tr!("tool.wikiRead"),
+        Some("memory_search") => tr!("tool.memorySearch"),
         Some("knowledge_search") => tr!("tool.knowledgeSearch"),
         Some("knowledge_read") => tr!("tool.knowledgeRead"),
         Some("knowledge_write") => tr!("tool.knowledgeWrite"),
@@ -1928,7 +1929,7 @@ pub fn summarize_tool(name: &str, input: &serde_json::Value, cwd: &str) -> (Stri
         _ if recursion_tool(name) == Some("doc_write") => format!("「{}」{}", s("title"), if s("id").is_empty() { String::new() } else { tr!("tool.updatedSuffix") }),
         _ if recursion_tool(name) == Some("doc_read") => s("id"),
         // A lookup: what it looks for, then why, when the agent said.
-        _ if matches!(recursion_tool(name), Some("knowledge_search" | "wiki_read" | "chat_read")) => {
+        _ if matches!(recursion_tool(name), Some("knowledge_search" | "wiki_read" | "memory_search" | "chat_read")) => {
             let what = match recursion_tool(name) {
                 Some("wiki_read") => [s("term"), s("chapter"), s("query")].into_iter().find(|x| !x.is_empty()).unwrap_or_default(),
                 Some("chat_read") => {

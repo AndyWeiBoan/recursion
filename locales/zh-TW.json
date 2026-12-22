@@ -1130,6 +1130,7 @@
   "doubt.v.missing": "Wiki 少了這條規則：已新增",
   "doubt.v.unverified": "原文沒有定論",
   "tool.wikiRead": "讀 Wiki",
+  "tool.memorySearch": "查記憶",
   "agent.joinedMode": "@{alias} 加入了群聊（{mode}）",
   "err.noAgent": "找不到這個 agent",
   "agent.err.busyMode": "@{alias} 還在回覆，等它回完再換",

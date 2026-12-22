@@ -1146,6 +1146,7 @@
   "doubt.v.missing": "The Wiki lacked this rule: added",
   "doubt.v.unverified": "The messages don't settle it",
   "tool.wikiRead": "Read the Wiki",
+  "tool.memorySearch": "Search memory",
   "agent.joinedMode": "@{alias} joined the chat ({mode})",
   "err.noAgent": "Agent not found",
   "agent.err.busyMode": "@{alias} is still replying; change it once it's done",

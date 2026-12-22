@@ -772,7 +772,7 @@ talked about first:\n{terms}",
             }
         }
         if let Some(project) = newcomer {
-            text.push_str(&super::decide::decisions_text(&project, panel, &|all| self.cited_all(&project, all)));
+            text.push_str(&super::decide::decisions_pointer(&project, panel));
         }
         Some((text, last))
     }

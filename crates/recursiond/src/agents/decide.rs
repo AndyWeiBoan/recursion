@@ -986,7 +986,7 @@ pub(super) fn current_items(project: &str, marks: &[Mark], page: Option<&Page>) 
 
 /// Taken out of what an agent is handed: set aside by the human, or found wrong or out of date
 /// on checking a doubt. (One the sorting out only guesses was replaced stays, marked so.)
-fn retired(i: &Item) -> bool {
+pub(super) fn retired(i: &Item) -> bool {
     match i.status {
         Status::NotDecision => i.judged == Judged::Human,
         Status::Replaced => i.judged.settled(),
@@ -1004,6 +1004,35 @@ const JOIN_TOP: usize = 30;
 
 /// What an agent joining a chat is told of its project's decisions: those in force, each pointing
 /// to its message, and how far that goes (and that it is out of date, if it is). `cited`: see `Hub::cited_all`.
+/// What one who joins after the recaps is told of the decisions: not them all, how to look them
+/// up (`memory_search`), and the few that would cost much if missed.
+pub fn decisions_pointer(project: &str, chat: &str) -> String {
+    let (marks, _) = decisions::marks(project);
+    let page = decisions::load(project);
+    let all: Vec<Item> = current_items(project, &marks, page.as_ref()).into_iter().filter(|i| !retired(i) && i.status == Status::InForce).collect();
+    if all.is_empty() {
+        return String::new();
+    }
+    let chapters: Vec<String> = page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default();
+    let names = chat_labels(project);
+    let important: Vec<String> = all.iter().filter(|i| i.important).take(IMPORTANT_MAX).map(|i| format!("- {} ({})", i.words(), place(i, chat, &names))).collect();
+    let topics = if chapters.is_empty() { String::new() } else { format!(" on {}", chapters.join(", ")) };
+    let head = format!(
+        "This project has {} decisions of the human's in force, from its recaps{topics}. Before you change how something works, \
+search what was decided about it with memory_search (a few keywords, both languages); when two clash, the later holds, and the chat \
+since wins over both.\n",
+        all.len()
+    );
+    if important.is_empty() {
+        head
+    } else {
+        format!("{head}Those that would cost much if missed:\n{}\n", important.join("\n"))
+    }
+}
+
+/// At most this many important decisions told to one who joins.
+const IMPORTANT_MAX: usize = 12;
+
 pub fn decisions_text(project: &str, chat: &str, cited: &dyn Fn(&[Item]) -> Cited) -> String {
     let (marks, reach) = decisions::marks(project);
     let upto = reach.get(chat).copied().unwrap_or(0);
@@ -1094,7 +1123,7 @@ pub(super) fn numbers_in(text: &str) -> Vec<u64> {
 }
 
 /// Where a decision was made, as an agent in `here` is told: "#12" in that chat, else its chat too.
-fn place(i: &Item, here: &str, names: &std::collections::HashMap<String, String>) -> String {
+pub(super) fn place(i: &Item, here: &str, names: &std::collections::HashMap<String, String>) -> String {
     if i.chat == here || i.chat.is_empty() {
         format!("#{}", i.at)
     } else {

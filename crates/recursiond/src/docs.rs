@@ -72,6 +72,7 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::agents::chat_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::recap_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::decide::wiki_tools().as_array().unwrap().clone());
+    all.as_array_mut().unwrap().extend(crate::agents::catalog::tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::knowledge::tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::memory::tools().as_array().unwrap().clone());
     if crate::workflows::SHOWN {
@@ -225,6 +226,12 @@ impl App {
         }
         if name == "recap_write" {
             return match self.hub.recap_tool(panel, member, args) {
+                Ok(t) => text(t, false),
+                Err(e) => text(e, true),
+            };
+        }
+        if name == "memory_search" {
+            return match self.hub.memory_search(panel, member, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };

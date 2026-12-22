@@ -46,7 +46,7 @@ pub const AGENT_GUIDE: &str = "[Recursion] You lead a swarm in this chat (the hu
 
 /// What only a worker may use, besides reading, its channel and handing in.
 const WORKER_TOOLS: &[&str] = &[
-    "task_plans", "task_read", "task_done", "task_fail", "channel_post", "chat_read", "file_share", "doc_write", "doc_read", "doc_list", "diagram_write", "file_open", "terminal_open", "wiki_read", "knowledge_search", "knowledge_read", "lesson_write",
+    "task_plans", "task_read", "task_done", "task_fail", "channel_post", "chat_read", "file_share", "doc_write", "doc_read", "doc_list", "diagram_write", "file_open", "terminal_open", "wiki_read", "memory_search", "knowledge_search", "knowledge_read", "lesson_write",
 ];
 /// The agent's own, outside project mode nobody's.
 const AGENT_TOOLS: &[&str] = &["ask_human", "task_review", "resources", "worker_stop", "worker_start", "run_approved"];

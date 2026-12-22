@@ -18,6 +18,7 @@ mod chat;
 pub mod recap;
 pub mod decide;
 pub mod review;
+pub mod catalog;
 mod doubt;
 mod rate;
 mod acp;
@@ -1098,7 +1099,7 @@ impl Hub {
         }
         let parts: Vec<String> = lessons.into_iter().chain(wiki).collect();
         Some(format!(
-            "[Recursion] Memory index: {}. Look them up when they may bear on what you do: knowledge_search (kind lesson), wiki_read. Keep what you learn with lesson_write: a mistake and its fix as a lesson, what works as a note.\n",
+            "[Recursion] Memory index: {}. Look them up when they may bear on what you do: memory_search (decisions, chapters and notes at once). Keep what you learn with lesson_write: a mistake and its fix as a lesson, what works as a note.\n",
             parts.join(" · ")
         ))
     }
@@ -2678,7 +2679,7 @@ impl Hub {
     }
 
     fn entry_guide(&self, _panel: &str, _member: &str, latest: Option<u64>) -> String {
-        let mut guide = String::from("[Recursion] Only recent messages follow. Before working on a topic, use wiki_read (chapter or query) for decisions. Verify sources with chat_read (message number or keyword, recaps=true for summaries) or knowledge_read for another chat's recap. Later messages take precedence. Use task_plans to list plans, task_read for tasks, doc_read for documents. Claim plan tasks with task_claim before starting, then task_done or task_fail. Only claim to have read what you actually opened.");
+        let mut guide = String::from("[Recursion] Only recent messages follow. Before working on a topic, use memory_search (keywords) for what was decided about it. Verify sources with chat_read (message number or keyword, recaps=true for summaries) or knowledge_read for another chat's recap. Later messages take precedence. Use task_plans to list plans, task_read for tasks, doc_read for documents. Claim plan tasks with task_claim before starting, then task_done or task_fail. Only claim to have read what you actually opened.");
         if let Some(n) = latest {
             guide.push_str(&format!(" The human's latest request to you is #{n}."));
         }
@@ -3957,11 +3958,11 @@ mod entry_tests {
             if turn == 0 {
                 assert_eq!(text.matches("request-").count(), 20);
                 assert!(text.contains("request-6.") && text.contains("request-25."));
-                assert!(text.contains("earlier images") && text.contains("wiki_read") && text.contains("task_plans"));
+                assert!(text.contains("earlier images") && text.contains("memory_search") && text.contains("task_plans"));
                 assert_eq!(content.len(), 2);
                 hub.push_msg(&panel, msg("you", Body::Text { text: "next".into() }, false));
             } else {
-                assert!(!text.contains("wiki_read") && text.contains("next"));
+                assert!(!text.contains("memory_search") && text.contains("next"));
                 assert_eq!(content.len(), 1);
             }
         }
