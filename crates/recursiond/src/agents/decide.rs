@@ -185,9 +185,23 @@ impl Hub {
         for r in futures_util::stream::iter(jobs).buffered(4).collect::<Vec<_>>().await {
             candidates.extend(r?);
         }
+        // 2b. Across chapters: a later decision that drops or replaces a whole feature or way of
+        // working is filed under its new subject, and the old one's decisions, in their own chapter,
+        // were never set beside it ("no more board, a /Swarm spell" left the board's chapter standing).
+        let later: Vec<&Mark> = if kind == "all" { marks.iter().collect() } else { new.clone() };
+        if !later.is_empty() {
+            let earlier: Vec<&Mark> = marks.iter().filter(|m| kind == "all" || holds(m)).collect();
+            candidates.extend(self.decisions_sweep(&w, &labels, &earlier, &later, kind == "new", &chapter_of, &human, &run).await?);
+        }
         // 3. Each pair it found, checked on its own against both messages: can the two hold at once?
         let verdicts = self.decisions_verify(&w, &labels, &marks, candidates, &said, &run, &|p| report(0.6 + 0.4 * p)).await?;
-        let asked: Vec<String> = groups.iter().flat_map(|(_, ms)| ms.iter().filter(|m| !human(m)).map(|m| m.id.clone())).chain(new.iter().filter(|m| !human(m)).map(|m| m.id.clone())).collect();
+        let mut asked: Vec<String> = groups.iter().flat_map(|(_, ms)| ms.iter().filter(|m| !human(m)).map(|m| m.id.clone())).chain(new.iter().filter(|m| !human(m)).map(|m| m.id.clone())).collect();
+        // Those replaced from another chapter: asked about too (their chapter may not have been judged this run).
+        for v in &verdicts {
+            if !asked.contains(&v.id) && marks.iter().any(|m| m.id == v.id && !human(m)) {
+                asked.push(v.id.clone());
+            }
+        }
         // Importance judged for those placed in chapters this run (all, or the new ones).
         let judged_importance: Vec<String> = chapters.iter().flat_map(|(_, ids)| ids.clone()).collect();
         let answer = Answer { items: verdicts, chapters, important, judged_importance };
@@ -297,7 +311,7 @@ The decisions:
             .chapters
             .iter()
             .map(|c| {
-                let some: Vec<&str> = old.items.iter().rev().filter(|i| &i.chapter == c && i.status == Status::InForce).take(3).map(|i| i.text.as_str()).collect();
+                let some: Vec<&str> = old.items.iter().rev().filter(|i| &i.chapter == c && i.status == Status::InForce).take(6).map(|i| i.text.as_str()).collect();
                 format!("- {c}: {}", some.join(" / "))
             })
             .collect();
@@ -378,6 +392,55 @@ name the one right after it (by), not the last.
                 return Err(bad.join("; "));
             }
             Ok(verdicts.into_iter().filter(|x| !fixed.contains(&x.id)).collect())
+        })
+        .await
+    }
+
+    /// Pairs across chapters: one of `earlier` that one of `later`, filed under another subject,
+    /// replaced. `marked`: `later` are the new ones (marked in the list); else all of them.
+    #[allow(clippy::too_many_arguments)]
+    async fn decisions_sweep(&self, w: &Writer, labels: &Labels, earlier: &[&Mark], later: &[&Mark], marked: bool, chapter_of: &(dyn Fn(&Mark) -> String + Sync), human: &(dyn Fn(&Mark) -> bool + Sync), run: &Mutex<Run>) -> Result<Vec<decisions::Verdict>, String> {
+        let is_later = |id: &str| later.iter().any(|m| m.id == id);
+        let mut all: Vec<&Mark> = earlier.to_vec();
+        for m in later {
+            if !all.iter().any(|x| x.id == m.id) {
+                all.push(m);
+            }
+        }
+        all.sort_by_key(|m| m.when);
+        let line = |m: &Mark| format!("{}{}: [{}] {}", if marked && is_later(&m.id) { "* " } else { "" }, labels.of_id(&m.id), chapter_of(m), m.text);
+        let prompt = format!(
+            "These are a project's decisions (from its chats), in the order they were made, each with its label, its chapter (subject) \
+in brackets, and what it says.{}
+
+Find each one that a later decision{} in another chapter replaced: the later one dropped, stopped or took the place of a whole \
+feature, screen or way of working (\"remove X\", \"no more X, Y instead\", \"X becomes Y\"), so what the earlier one says no \
+longer holds. When a whole feature goes, name every decision about it that goes with it. Pairs in the same chapter are found \
+elsewhere: name only pairs in different chapters. Each pair you name is checked again on its own against both messages. None \
+is a fine answer. Answer with only a JSON object, nothing around it:
+{{\"items\": [{{\"id\": \"#N\", \"by\": \"#M\", \"why\": \"…\"}}]}}
+
+Rules:
+- by comes after id{}.
+- why: one short sentence in the language of the decisions, saying what changed.
+
+{}",
+            if marked { " Those starting with * are new." } else { "" },
+            if marked { " (one with *)" } else { "" },
+            if marked { " and is one with *" } else { "" },
+            all.iter().map(|m| line(m)).collect::<Vec<_>>().join("\n")
+        );
+        let known: Vec<(String, u64)> = all.iter().map(|m| (m.id.clone(), m.when)).collect();
+        let mark = |id: &str| all.iter().find(|m| m.id == id).copied();
+        self.decisions_turn(w, &prompt, run, 1500, &|_| {}, |v| {
+            let verdicts = labels.verdicts(v)?;
+            decisions::check(&verdicts, &known, &|id| labels.of_id(id))?;
+            let bad: Vec<String> = verdicts.iter().filter(|x| !is_later(&x.by)).map(|x| format!("{}: replaced by {}, which is not one with *", labels.of_id(&x.id), labels.of_id(&x.by))).collect();
+            if !bad.is_empty() {
+                return Err(bad.join("; "));
+            }
+            // Same-chapter pairs are the chapters' own to judge; the human's are as they set them.
+            Ok(verdicts.into_iter().filter(|x| mark(&x.id).zip(mark(&x.by)).is_some_and(|(a, b)| chapter_of(a) != chapter_of(b) && !human(a))).collect())
         })
         .await
     }
@@ -639,6 +702,12 @@ Rules:
         let line = |i: &Item| line(i, &all, chat, &project, &names);
         let chapters: Vec<String> = page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default();
         let chapter_of = |i: &Item| if chapters.contains(&i.chapter) { i.chapter.clone() } else { String::new() };
+        // A chapter all of whose decisions a later one may have changed: likely gone as a whole (said by its title).
+        let gone = |c: &str| {
+            let these: Vec<&Item> = all.iter().filter(|i| chapter_of(i) == c).collect();
+            !these.is_empty() && these.iter().all(|i| i.status == Status::Replaced)
+        };
+        let gone_note = |c: &str| if gone(c) { " (every decision here may have been changed by a later one: likely dropped as a whole)" } else { "" };
         let low = |s: &str| s.to_lowercase();
         let want = args["chapter"].as_str().map(str::trim).filter(|c| !c.is_empty());
         let glossary = crate::memory::terms(&project);
@@ -678,7 +747,7 @@ Rules:
                     .iter()
                     .filter_map(|c| {
                         let n = all.iter().filter(|i| &chapter_of(i) == c).count();
-                        (n > 0).then(|| format!("- {} — {n} decisions", if c.is_empty() { "Other" } else { c }))
+                        (n > 0).then(|| format!("- {} — {n} decisions{}", if c.is_empty() { "Other" } else { c }, gone_note(c)))
                     })
                     .collect();
                 // How many terms only: this goes into every agent's first turn.
@@ -697,7 +766,7 @@ Rules:
         for i in &picked {
             let c = chapter_of(i);
             if last.as_ref() != Some(&c) {
-                out.push(format!("## {}", if c.is_empty() { "Other" } else { &c }));
+                out.push(format!("## {}{}", if c.is_empty() { "Other" } else { &c }, gone_note(&c)));
                 last = Some(c);
             }
             out.push(line(i));
