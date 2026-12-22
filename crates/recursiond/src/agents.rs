@@ -988,7 +988,15 @@ impl Hub {
         e
     }
 
-    /// Send a message to every client.
+    /// Only allow writes for a user-triggered draw turn.
+    pub fn draw_requested(&self, panel: &str, member: &str) -> bool {
+        let trigger = self.rt(panel, |r| r.turn_start.get(member).and_then(|s| s.1));
+        self.with_ws(panel, |ws| ws.messages.iter().rev().find(|m| Some(m.seq) == trigger && m.from == "you").is_some_and(|m| {
+            ((m.to.len()==1 && m.to[0]==member) || (m.to.is_empty() && ws.members.len() == 1 && ws.members[0].id == member))
+                && m.spells.iter().any(|s| s.name.eq_ignore_ascii_case("draw"))
+        }))
+    }
+
     pub fn broadcast(&self, v: Value) {
         self.emit(v);
     }

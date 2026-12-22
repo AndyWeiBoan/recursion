@@ -21,8 +21,8 @@ export type Place = { panel: string; label: string; shared: boolean };
 
 /** Recursion's tools by group, as the daemon groups them (roles.rs `group`). */
 export const GROUPS: { k: keyof Perms; tools: string[]; later?: boolean }[] = [
-  { k: "read", tools: ["chat_read", "doc_read", "doc_list", "knowledge_read", "knowledge_search", "workflow_list", "workflow_read", "poll_list", "poll_read"] },
-  { k: "materials", tools: ["doc_write", "diagram_write", "recap_write", "file_share", "knowledge_write", "knowledge_delete"] },
+  { k: "read", tools: ["chat_read", "canvas_read", "doc_read", "doc_list", "knowledge_read", "knowledge_search", "workflow_list", "workflow_read", "poll_list", "poll_read"] },
+  { k: "materials", tools: ["canvas_draw", "doc_write", "diagram_write", "recap_write", "file_share", "knowledge_write", "knowledge_delete"] },
   { k: "tasks", tools: ["task_plans", "task_read", "task_add", "task_write", "task_claim", "task_done", "task_fail", "task_release", "task_ignore", "poll_vote"] },
   { k: "workflows", tools: ["workflow_write"] },
   { k: "browser", tools: ["browse_open", "browse_click", "browse_fill", "browse_read", "browse_screenshot"] },

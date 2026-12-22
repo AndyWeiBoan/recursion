@@ -398,6 +398,12 @@ export async function connect() {
         case "knowledge_secret":
           onKnowledgeEvent(m);
           break;
+        case "canvas_draw":
+          window.dispatchEvent(new CustomEvent("recursion-canvas-draw", { detail: m }));
+          break;
+        case "canvas":
+          canvasWaiters.get(m.request)?.(m.data);
+          break;
         case "memory":
         case "memory_changed":
         case "memory_tidy":
@@ -588,6 +594,25 @@ export function useHome() {
     (f) => (homeSubs.add(f), () => homeSubs.delete(f)),
     () => home,
   );
+}
+
+type CanvasReply = { rev: number; items?: unknown[]; error?: string };
+const canvasWaiters = new Map<string, (data: CanvasReply) => void>();
+export function canvasRequest(panel: string, save?: { rev: number; items: unknown[]; png: string }, ticket?: string, error?: string) {
+  const request = crypto.randomUUID();
+  return new Promise<CanvasReply>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      canvasWaiters.delete(request);
+      reject(new Error("Canvas request timed out"));
+    }, 12000);
+    canvasWaiters.set(request, (data) => {
+      canvasWaiters.delete(request);
+      clearTimeout(timer);
+      if (data.error) reject(new Error(data.error));
+      else resolve(data);
+    });
+    send({ t: "canvas", panel, request, save, ticket, error });
+  });
 }
 
 export function send(cmd: Cmd) {

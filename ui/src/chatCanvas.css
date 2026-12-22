@@ -1,0 +1,68 @@
+.chat-canvas {
+  order: -3;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  height: clamp(255px, 43vh, 640px);
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  margin: 4px;
+  background: var(--bg);
+}
+.chat-canvas iframe {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+}
+.chat-canvas.expanded {
+  flex: 1;
+  min-height: 0;
+}
+.cmp-box:has(.chat-canvas.expanded) .cmp-row {
+  flex: none;
+}
+:root .ws .ws-input > .cmp-box:has(.chat-canvas):has(.chat-canvas.expanded) {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  max-width: none;
+  width: auto;
+  height: auto;
+  margin: 0;
+  border-radius: 0;
+}
+.canvas-caption {
+  font-size: 11px;
+  line-height: 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 5px 12px;
+  background: var(--side);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.canvas-caption span {
+  flex: 1;
+  min-width: 0;
+}
+.canvas-caption select {
+  max-width: 38%;
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.cmp-box:has(.chat-canvas) .cmp-row textarea {
+  max-height: 18vh;
+}
+.cmp-box .cmp-tool[data-canvas-toggle][aria-pressed="true"] {
+  background: color-mix(in srgb, var(--or) 20%, transparent);
+  color: var(--or);
+}

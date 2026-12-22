@@ -322,7 +322,8 @@ const SOUND: &str = "Make me a short sound or spoken clip of what I describe and
 const SWARM: &str = "Lead this as a swarm: lay it out as a plan of tasks for workers (task_add), the ones that may run alongside in one step, a worker of the kind that suits each; don't do the work yourself. Review each hand-in yourself before passing it. When something goes wrong, clear it yourself or decide (another worker or kind, try again, split the task, change the plan) and tell me in a line; ask me with ask_human only what only I decide. Keep your replies short: the plan's card in the chat shows the progress.";
 /// Swarm's words before it said to clear problems itself: a spell still saying them gets the new ones.
 const SWARM_V1: &str = "Lead this as a swarm: lay it out as a plan of tasks for workers (task_add), the ones that may run alongside in one step, a worker of the kind that suits each; don't do the work yourself. Review each hand-in yourself before passing it. What only I decide, ask me with ask_human. Keep your replies short: the plan's card in the chat shows the progress.";
-const SEEDED: u32 = 4;
+const DRAW: &str = "Draw what I requested directly on this chat's editable whiteboard with canvas_draw. Use tool search to find canvas_draw if needed. Submit one complete drawing in a single call. Use local coordinates, keep labels legible and avoid overlaps. For sketches use pen strokes, for diagrams use boxes and links. Do not create files or call diagram_write, doc_write or image generation. After a successful save reply in one sentence; if the tool fails tell me.";
+const SEEDED: u32 = 5;
 
 impl Spell {
     fn new(id: &str, name: String, prompt: &str) -> Spell {
@@ -360,7 +361,10 @@ impl Spell {
             add.push(Spell::new("review", tr!("spell.seed.review"), REVIEW));
             add.push(Spell::new("explain", tr!("spell.seed.explain"), EXPLAIN));
         }
-        add.push(Spell { action: Some("swarm".into()), ..Spell::new("swarm", tr!("spell.seed.swarm"), SWARM) });
+        if st.spells_seed < 4 {
+            add.push(Spell { action: Some("swarm".into()), ..Spell::new("swarm", tr!("spell.seed.swarm"), SWARM) });
+        }
+        add.push(Spell::new("draw", "draw".into(), DRAW));
         for s in add {
             if !list.iter().any(|x| x.id == s.id || x.name.eq_ignore_ascii_case(&s.name)) {
                 list.push(s);

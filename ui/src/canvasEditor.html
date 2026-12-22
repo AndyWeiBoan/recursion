@@ -1,0 +1,2010 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        --bg: #191919;
+        --panel: #272727;
+        --paper: #1e1f21;
+        --dot: #393b40;
+        --line: #3d3e41;
+        --text: #f0efed;
+        --dim: #a5a4a3;
+        --surface: #303134;
+        --hi: #c1b7ff;
+        --tint: #433e5c;
+        --shadow: #0004;
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang TC",
+          sans-serif;
+        color-scheme: dark;
+      }
+      body.light {
+        --bg: #fafafa;
+        --panel: white;
+        --paper: #fcfcff;
+        --dot: #dbdce4;
+        --line: #dedee5;
+        --text: #22232a;
+        --dim: #696b75;
+        --surface: #fff;
+        --hi: #5b46c8;
+        --tint: #eeeaff;
+        --shadow: #25264614;
+        color-scheme: light;
+      }
+      [hidden],
+      #share,
+      #guide,
+      #count,
+      #tip,
+      #note {
+        display: none !important;
+      }
+      button,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+        background: none;
+        border: 0;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-width: 31px;
+        height: 31px;
+        padding: 6px;
+        border-radius: 8px;
+        color: var(--dim);
+        transition: background 0.12s;
+      }
+      button:hover {
+        background: #9992;
+        color: var(--text);
+      }
+      button.on {
+        background: var(--tint);
+        color: var(--hi);
+      }
+      #sendBoard { color:var(--hi); background:var(--tint); }
+      #sendBoard:hover { background:#7965da; color:white; }
+      #sendBoard.sent { color:#49bc92; opacity:1; }
+      button:disabled {
+        opacity: 0.34;
+        pointer-events: none;
+      }
+      button:focus-visible,
+      select:focus-visible {
+        outline: 2px solid var(--hi);
+      }
+      select {
+        padding: 4px;
+        font-size: 13px;
+      }
+      option {
+        background: var(--panel);
+      }
+      i {
+        flex: 1;
+      }
+      .row,
+      .top,
+      .deck,
+      .bar,
+      .tools,
+      footer,
+      header,
+      #attach {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      #shell {
+        height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .deck {
+        padding: 8px 12px 0 17px;
+        background: var(--paper);
+        font-size: 13px;
+      }
+      .deck b {
+        font-weight: 550;
+      }
+      .deck #status {
+        color: var(--dim);
+        font-size: 11px;
+        margin-left: 4px;
+      }
+      .deck button {
+        height: 29px;
+      }
+      .deck button svg {
+        width: 16px;
+      }
+      .sep {
+        height: 15px;
+        width: 1px;
+        background: var(--line);
+        margin: 0 3px;
+      }
+      #board {
+        flex: 1;
+        min-height: 0;
+        position: relative;
+        background: var(--paper);
+      }
+      main,
+      #paper {
+        position: absolute;
+        inset: 0;
+        height: 100%;
+        width: 100%;
+        overflow: hidden;
+      }
+      #paper {
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        background: radial-gradient(var(--dot) 0.85px, transparent 1px);
+      }
+      .tools,
+      header,
+      footer {
+        position: absolute;
+        z-index: 2;
+        box-shadow: 0 3px 13px var(--shadow);
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 4px;
+        gap: 2px;
+        max-width: 98%;
+      }
+      .tools {
+        top: 9px;
+        left: 50%;
+        transform: translateX(-50%);
+      }
+      .bar {
+        gap: 2px;
+      }
+      .tools button {
+        height: 33px;
+        width: 34px;
+        color: var(--text);
+      }
+      .tools #fold {
+        min-width: 22px;
+        width: 23px;
+        color: var(--dim);
+      }
+      .tools.folded #modes button:not(.on),
+      .tools.folded > :is(.sep, #undo, #redo) {
+        display: none;
+      }
+      .tools.folded #fold svg {
+        transform: rotate(180deg);
+      }
+      .tools button.on {
+        background: var(--tint);
+        color: var(--hi);
+      }
+      header {
+        bottom: 12px;
+        left: 12px;
+        gap: 5px;
+      }
+      footer {
+        bottom: 12px;
+        right: 12px;
+        padding: 2px;
+        font-size: 12px;
+      }
+      footer button {
+        min-width: 25px;
+        height: 25px;
+      }
+      #colors {
+        gap: 5px;
+        padding: 0 4px;
+      }
+      .dot {
+        min-width: 16px;
+        width: 16px;
+        height: 16px;
+        background: var(--ink);
+        border: 2px solid var(--surface);
+        border-radius: 50%;
+        padding: 0;
+      }
+      .chosen {
+        outline: 1px solid var(--dim);
+      }
+      #del:hover {
+        color: #fa8c8c;
+      }
+      #hint {
+        position: absolute;
+        bottom: 56px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 3;
+        display: none;
+        padding: 6px 11px;
+        border-radius: 9px;
+        background: var(--surface);
+        font-size: 12px;
+        box-shadow: 0 2px 10px var(--shadow);
+        pointer-events: none;
+        width: max-content;
+        max-width: 95%;
+      }
+      dialog {
+        border: 1px solid var(--line);
+        color: var(--text);
+        background: var(--panel);
+        border-radius: 18px;
+        width: min(460px, 94%);
+        padding: 16px;
+        box-shadow: 0 8px 50px var(--shadow);
+      }
+      dialog::backdrop {
+        background: #0006;
+      }
+      #field {
+        width: 100%;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 9px;
+        margin: 12px 0;
+      }
+      #ok {
+        background: var(--hi);
+        color: var(--bg);
+        padding: 5px 14px;
+      }
+      #info {
+        width: min(700px, 96vw);
+      }
+      #details {
+        margin-top: 10px;
+      }
+      #warn {
+        color: #e67979;
+      }
+      @media (max-width: 580px) {
+        #feed,
+        #dock {
+          width: calc(100% - 16px);
+        }
+        #dock.mini {
+          height: 65dvh;
+          margin-bottom: 7px;
+        }
+        .top {
+          padding: 0 10px;
+          gap: 4px;
+        }
+        .top b,
+        .top > span,
+        .avatars {
+          display: none;
+        }
+        .msg {
+          font-size: 14px;
+        }
+        .deck {
+          padding: 5px 7px 0 12px;
+        }
+        .tools button {
+          width: 28px;
+          min-width: 24px;
+          height: 29px;
+          padding: 4px;
+        }
+        .tools svg {
+          width: 16px;
+        }
+        header {
+          bottom: 8px;
+          left: 6px;
+          padding: 2px;
+          gap: 1px;
+        }
+        footer {
+          bottom: 8px;
+          right: 6px;
+        }
+        #colors {
+          gap: 2px;
+        }
+        #sendArea {
+          padding: 6px 8px 8px;
+        }
+        #target {
+          max-width: 81px;
+        }
+        #payload {
+          font-size: 11px;
+        }
+        .deck #status {
+          display: none;
+        }
+      }
+      @media (max-width: 410px) {
+        footer {
+          flex-direction: column;
+          bottom: 9px;
+        }
+        #target {
+          max-width: 66px;
+        }
+        .tools button {
+          width: 26px;
+        }
+        .tools {
+          gap: 0;
+        }
+        .sep {
+          margin: 0 1px;
+        }
+      }
+      @media (max-height: 540px) {
+        .top {
+          display: none;
+        }
+        #dock.mini {
+          height: 81dvh;
+        }
+        #sendArea {
+          padding: 3px 8px;
+        }
+        #prompt {
+          padding: 3px;
+        }
+        #dock {
+          margin-bottom: 4px;
+        }
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        height: 100dvh;
+        overflow: hidden;
+        background: var(--paper);
+      }
+      .deck {
+        padding-top: 4px;
+      }
+      #board {
+        display: flex;
+        flex-direction: column;
+      }
+      #status.error {
+        color: #ef806e;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="deck" id="deck">
+      <b>白板</b><span id="status"></span><i></i
+      ><button id="demo" title="載入範例" aria-label="載入範例">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-rotate-ccw"
+          aria-hidden="true"
+        >
+          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+          <path d="M3 3v5h5"></path>
+        </svg></button
+      ><button id="clear" title="清空畫布" aria-label="清空畫布">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-brush-cleaning"
+          aria-hidden="true"
+        >
+          <path d="m16 22-1-4"></path>
+          <path
+            d="M19 14a1 1 0 0 0 1-1v-1a2 2 0 0 0-2-2h-3a1 1 0 0 1-1-1V4a2 2 0 0 0-4 0v5a1 1 0 0 1-1 1H6a2 2 0 0 0-2 2v1a1 1 0 0 0 1 1"
+          ></path>
+          <path
+            d="M19 14H5l-1.973 6.767A1 1 0 0 0 4 22h16a1 1 0 0 0 .973-1.233z"
+          ></path>
+          <path d="m8 22 1-4"></path>
+        </svg></button
+      ><button id="data" title="白板資料" aria-label="白板資料">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-file-braces lucide-file-json"
+          aria-hidden="true"
+        >
+          <path
+            d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"
+          ></path>
+          <path d="M14 2v5a1 1 0 0 0 1 1h5"></path>
+          <path
+            d="M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1"
+          ></path>
+          <path
+            d="M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1"
+          ></path>
+        </svg>
+      </button>
+      <div class="sep"></div>
+      <button id="png" title="輸出 PNG 到輸入框" aria-label="輸出 PNG 到輸入框">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-image-down"
+          aria-hidden="true"
+        >
+          <path
+            d="M10.3 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10l-3.1-3.1a2 2 0 0 0-2.814.014L6 21"
+          ></path>
+          <path d="m14 19 3 3v-5.5"></path>
+          <path d="m17 22 3-3"></path>
+          <circle cx="9" cy="9" r="2"></circle>
+        </svg></button
+      ><button id="sendBoard" data-send-board disabled title="送出白板" aria-label="送出白板">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M22 2 15 22 11 13 2 9Z M11 13 22 2"/></svg>
+      </button><button id="full" title="全螢幕" aria-label="全螢幕">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-maximize-2"
+          aria-hidden="true"
+        >
+          <path d="M15 3h6v6"></path>
+          <path d="m21 3-7 7"></path>
+          <path d="m3 21 7-7"></path>
+          <path d="M9 21H3v-6"></path>
+        </svg>
+      </button>
+    </div>
+    <div id="board">
+      <header id="context">
+        <div id="colors" class="bar"></div>
+        <button id="group" title="群組" aria-label="群組">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-group"
+            aria-hidden="true"
+          >
+            <path d="M3 7V5c0-1.1.9-2 2-2h2"></path>
+            <path d="M17 3h2c1.1 0 2 .9 2 2v2"></path>
+            <path d="M21 17v2c0 1.1-.9 2-2 2h-2"></path>
+            <path d="M7 21H5c-1.1 0-2-.9-2-2v-2"></path>
+            <rect width="7" height="5" x="7" y="7" rx="1"></rect>
+            <rect width="7" height="5" x="10" y="12" rx="1"></rect>
+          </svg></button
+        ><button id="ungroup" title="解組" aria-label="解組">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-ungroup"
+            aria-hidden="true"
+          >
+            <rect x="11" y="14" width="10" height="7" rx="2"></rect>
+            <rect x="3" y="3" width="10" height="7" rx="2"></rect>
+          </svg></button
+        ><button id="style" title="切換曲線" aria-label="切換曲線">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-spline"
+            aria-hidden="true"
+          >
+            <circle cx="19" cy="5" r="2"></circle>
+            <circle cx="5" cy="19" r="2"></circle>
+            <path d="M5 17A12 12 0 0 1 17 5"></path>
+          </svg></button
+        ><button id="del" title="刪除" aria-label="刪除">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-trash lucide-trash-2"
+            aria-hidden="true"
+          >
+            <path d="M10 11v6"></path>
+            <path d="M14 11v6"></path>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path>
+            <path d="M3 6h18"></path>
+            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+          </svg>
+        </button>
+      </header>
+      <div class="tools">
+        <div class="bar" id="modes"></div>
+        <div class="sep"></div>
+        <button id="undo" title="復原 ⌘Z" aria-label="復原 ⌘Z">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-undo-2"
+            aria-hidden="true"
+          >
+            <path d="M9 14 4 9l5-5"></path>
+            <path
+              d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"
+            ></path>
+          </svg></button
+        ><button id="redo" title="重做 ⇧⌘Z" aria-label="重做 ⇧⌘Z">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-redo-2"
+            aria-hidden="true"
+          >
+            <path d="m15 14 5-5-5-5"></path>
+            <path
+              d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"
+            ></path>
+          </svg>
+        </button>
+        <button
+          id="fold"
+          title="收合工具列"
+          aria-label="收合工具列"
+          aria-expanded="true"
+          aria-controls="modes undo redo"
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m15 6-6 6 6 6"></path>
+          </svg>
+        </button>
+      </div>
+      <main>
+        <svg id="paper" xmlns="http://www.w3.org/2000/svg">
+          <g id="world"></g>
+        </svg>
+        <div id="hint"></div>
+      </main>
+      <footer>
+        <span id="tip"></span><span id="count"></span
+        ><button id="minus" title="縮小" aria-label="縮小">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-minus"
+            aria-hidden="true"
+          >
+            <path d="M5 12h14"></path>
+          </svg></button
+        ><button id="fit" title="顯示全部"></button
+        ><button id="plus" title="放大" aria-label="放大">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-plus"
+            aria-hidden="true"
+          >
+            <path d="M5 12h14"></path>
+            <path d="M12 5v14"></path>
+          </svg>
+        </button>
+      </footer>
+      <dialog id="dlg">
+        <b id="title"></b><textarea id="field"></textarea>
+        <div id="warn"></div>
+        <div class="row">
+          <span id="note"></span><i></i><button id="cancel">取消</button
+          ><button id="ok" class="blue">確定</button>
+        </div>
+      </dialog>
+    </div>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        paper = $("paper"),
+        world = $("world"),
+        dlg = $("dlg"),
+        field = $("field");
+      const icons = {
+        MousePointer2:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-mouse-pointer-2" aria-hidden="true"><path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"></path></svg>',
+        Square:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect></svg>',
+        MoveUpRight:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-move-up-right" aria-hidden="true"><path d="M13 5H19V11"></path><path d="M19 5L5 19"></path></svg>',
+        Minus:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-minus" aria-hidden="true"><path d="M5 12h14"></path></svg>',
+        Pencil:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-pencil" aria-hidden="true"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>',
+        Hand: '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-hand" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"></path><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"></path><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"></path><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path></svg>',
+        Spline:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-spline" aria-hidden="true"><circle cx="19" cy="5" r="2"></circle><circle cx="5" cy="19" r="2"></circle><path d="M5 17A12 12 0 0 1 17 5"></path></svg>',
+        Maximize2:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-maximize-2" aria-hidden="true"><path d="M15 3h6v6"></path><path d="m21 3-7 7"></path><path d="m3 21 7-7"></path><path d="M9 21H3v-6"></path></svg>',
+        Minimize2:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-minimize-2" aria-hidden="true"><path d="m14 10 7-7"></path><path d="M20 10h-6V4"></path><path d="m3 21 7-7"></path><path d="M4 14h6v6"></path></svg>',
+        ArrowUpRight:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up-right" aria-hidden="true"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></svg>',
+      };
+      let light = false;
+      const darkInk = ["#b5a6ff", "#c3cbd8", "#70d6ba", "#ffb187", "#82c5ff"],
+        lightInk = ["#6444c6", "#3d4859", "#08745e", "#ab4b19", "#1267b4"],
+        palette = darkInk;
+      const tone = (c) =>
+        light && darkInk.includes(c) ? lightInk[darkInk.indexOf(c)] : c;
+
+      const modes = [
+        [
+          "選取",
+          "M5 3L20 13L13 14L10 21Z",
+          "空白處拖曳框選，Shift 加選。拖藍點連線，雙擊線條或圖塊改字。",
+        ],
+        ["矩形", "M4 4H20V20H4Z", "拖出矩形，或點一下建立。雙擊輸入文字。"],
+        [
+          "連線",
+          "M3 6H10Q12 6 12 8V16Q12 18 14 18H21M17 14L21 18L17 22",
+          "拖藍點到另一個藍點。點圖塊內部起拉則自動選邊。",
+        ],
+        ["直線", "M4 20L20 4", "拖動畫直線，按住 Shift 可固定角度。"],
+        [
+          "畫筆",
+          "M4 16L16 4L20 8L8 20L3 21ZM13 7L17 11",
+          "按住拖動畫筆，可連續畫。按 Esc 回到選取。",
+        ],
+        [
+          "平移",
+          "M12 2V22M2 12H22M9 5L12 2L15 5M9 19L12 22L15 19M5 9L2 12L5 15M19 9L22 12L19 15",
+          "拖曳平移，滾輪縮放。點下方百分比顯示全部。",
+        ],
+      ];
+      let many = new Set(),
+        curve = false;
+      const dirs = [
+        [0, -1],
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+      ];
+      function port(o, k) {
+        let [x, y] = dirs[k];
+        return { x: o.x + (o.w * (x + 1)) / 2, y: o.y + (o.h * (y + 1)) / 2 };
+      }
+      function snap(p, skip) {
+        let best = 16 / scale,
+          res;
+        for (let o of items)
+          if (o.kind === "box" && o.id !== skip)
+            dirs.forEach((_, i) => {
+              let q = port(o, i),
+                d = Math.hypot(p.x - q.x, p.y - q.y);
+              if (d < best) {
+                best = d;
+                res = { id: o.id, i, q };
+              }
+            });
+        return res || { id: hit(p)?.id, q: p };
+      }
+      function select(ids) {
+        let groups = new Set(ids.map((id) => get(id)?.group).filter(Boolean));
+        many = new Set(
+          items
+            .filter((o) => ids.includes(o.id) || groups.has(o.group))
+            .map((o) => o.id),
+        );
+        sel = many.values().next().value || "";
+      }
+      function selected() {
+        return many.size
+          ? items.filter((o) => many.has(o.id))
+          : items.filter((o) => o.id === sel);
+      }
+      function bounds(a) {
+        let x = Infinity,
+          y = Infinity,
+          r = -Infinity,
+          b = -Infinity;
+        for (let o of a)
+          for (let q of o.kind === "box"
+            ? [o, { x: o.x + o.w, y: o.y + o.h }]
+            : o.points || []) {
+            x = Math.min(x, q.x);
+            y = Math.min(y, q.y);
+            r = Math.max(r, q.x);
+            b = Math.max(b, q.y);
+          }
+        return { x, y, r, b };
+      }
+      function outline({ x, y, r, b }, fill) {
+        if (Number.isFinite(x))
+          svg("rect", {
+            x,
+            y,
+            width: r - x,
+            height: b - y,
+            fill,
+            stroke: "#275aff",
+            "stroke-width": 1.4 / scale,
+            "stroke-dasharray": 5 / scale,
+            "pointer-events": "none",
+          });
+      }
+      function linkPath(a, b, from, to, bent, c, g, active) {
+        let distance = Math.hypot(b.x - a.x, b.y - a.y),
+          len = Math.max(35, Math.min(180, distance * 0.43));
+        let ctrl = (p, q, k) => {
+          let [dx, dy] = dirs[k] || [Math.sign(q.x - p.x), 0];
+          if (!dx && !dy) dy = Math.sign(q.y - p.y);
+          return { x: p.x + dx * len, y: p.y + dy * len };
+        };
+        let u = ctrl(a, b, from),
+          v = ctrl(b, a, to);
+        if (
+          bent &&
+          Math.abs((u.x - a.x) * (b.y - a.y) - (u.y - a.y) * (b.x - a.x)) <
+            0.01 &&
+          Math.abs((v.x - b.x) * (b.y - a.y) - (v.y - b.y) * (b.x - a.x)) < 0.01
+        ) {
+          let off = Math.min(64, distance * 0.24);
+          if (Math.abs(a.x - b.x) > Math.abs(a.y - b.y)) {
+            u.y -= off;
+            v.y -= off;
+          } else {
+            u.x += off;
+            v.x += off;
+          }
+        }
+        line(
+          [bent ? v : a, b],
+          c,
+          g,
+          true,
+          active,
+          bent
+            ? "M" +
+                a.x +
+                " " +
+                a.y +
+                "C" +
+                u.x +
+                " " +
+                u.y +
+                " " +
+                v.x +
+                " " +
+                v.y +
+                " " +
+                b.x +
+                " " +
+                b.y
+            : null,
+        );
+      }
+      let items = [],
+        sel = "",
+        ink = palette[0],
+        mode = 0,
+        scale = 1,
+        ox = 0,
+        oy = 0,
+        drag = null,
+        undo = [],
+        redo = [],
+        space = false,
+        timer;
+      const uid = () =>
+          "n" + crypto.getRandomValues(new Uint32Array(2)).join(""),
+        get = (id) => items.find((o) => o.id === id),
+        copy = () => JSON.stringify(items),
+        box = (x, y, w, h, text, color) => ({
+          id: uid(),
+          kind: "box",
+          x,
+          y,
+          w,
+          h,
+          text,
+          color,
+        });
+      function toast(t) {
+        clearTimeout(timer);
+        $("hint").textContent = t;
+        $("hint").style.display = "block";
+        timer = setTimeout(() => ($("hint").style.display = "none"), 3200);
+      }
+      function record(old) {
+        if (old !== copy()) {
+          undo.push(old);
+          if (undo.length > 80) undo.shift();
+          redo = [];
+          draw();
+          publish();
+          return;
+        }
+        draw();
+      }
+      function change(fn) {
+        let old = copy();
+        fn();
+        record(old);
+      }
+      function back(a, b) {
+        if (drag || !a.length) return;
+        b.push(copy());
+        items = JSON.parse(a.pop());
+        sel = "";
+        many.clear();
+        draw();
+        publish();
+      }
+      function choose(j) {
+        mode = j;
+        sel = "";
+        many.clear();
+        draw();
+      }
+      const toolbar = document.querySelector(".tools");
+      function foldTools(folded) {
+        toolbar.classList.toggle("folded", folded);
+        const button = $("fold");
+        button.title = folded ? "展開工具列" : "收合工具列";
+        button.setAttribute("aria-label", button.title);
+        button.setAttribute("aria-expanded", String(!folded));
+      }
+      $("fold").onclick = () =>
+        foldTools(!toolbar.classList.contains("folded"));
+      modes.forEach(([t, d], j) => {
+        let b = document.createElement("button");
+        b.innerHTML =
+          icons[
+            [
+              "MousePointer2",
+              "Square",
+              "MoveUpRight",
+              "Minus",
+              "Pencil",
+              "Hand",
+            ][j]
+          ];
+        b.title = t;
+        b.setAttribute("aria-label", t);
+        b.onclick = () =>
+          toolbar.classList.contains("folded") ? foldTools(false) : choose(j);
+        $("modes").append(b);
+      });
+      palette.forEach((c) => {
+        let b = document.createElement("button");
+        b.style.setProperty("--ink", c);
+        b.title = c;
+        b.onclick = () =>
+          change(() => {
+            ink = c;
+            for (let o of selected()) o.color = c;
+          });
+        $("colors").append(b);
+      });
+      const center = (o) => ({ x: o.x + o.w / 2, y: o.y + o.h / 2 });
+      function edge(o, p) {
+        let a = center(o),
+          dx = p.x - a.x,
+          dy = p.y - a.y,
+          k = Math.max((Math.abs(dx) * 2) / o.w, (Math.abs(dy) * 2) / o.h) || 1;
+        return { x: a.x + dx / k, y: a.y + dy / k };
+      }
+      function svg(tag, attrs, parent = world) {
+        let n = document.createElementNS(paper.namespaceURI, tag);
+        for (let [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+        parent.append(n);
+        return n;
+      }
+      function line(points, color, g, arrow, active, path) {
+        let d =
+          path ||
+          points.map((p, j) => (j ? "L" : "M") + p.x + " " + p.y).join(" ");
+        const stroke = (c, w) =>
+          svg(
+            "path",
+            {
+              d,
+              stroke: c,
+              "stroke-width": w,
+              fill: "none",
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+            },
+            g,
+          );
+        stroke("transparent", Math.max(14 / scale, 9));
+        if (active) stroke("#a9c4ff", 8);
+        stroke(color, arrow ? 1.9 : 2.7);
+        if (arrow) {
+          let [a, b] = points;
+          svg(
+            "path",
+            {
+              d: "M0 0L-13 -6L-13 6Z",
+              fill: color,
+              transform:
+                "translate(" +
+                b.x +
+                " " +
+                b.y +
+                ") rotate(" +
+                (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI +
+                ")",
+            },
+            g,
+          );
+        }
+      }
+      function draw() {
+        $("png").disabled = !items.length;
+        world.replaceChildren();
+        world.setAttribute(
+          "transform",
+          "translate(" + ox + " " + oy + ") scale(" + scale + ")",
+        );
+        let grid = 22 * scale;
+        paper.style.backgroundSize = grid + "px " + grid + "px";
+        paper.style.backgroundPosition =
+          ox - grid / 2 + "px " + (oy - grid / 2) + "px";
+        paper.style.cursor =
+          space || mode === 5 ? "grab" : mode ? "crosshair" : "default";
+        for (let o of [
+          ...items.filter((o) => o.kind === "link"),
+          ...items.filter((o) => o.kind !== "link"),
+        ]) {
+          let active = sel === o.id || many.has(o.id),
+            g = svg("g", {
+              "data-id": o.id,
+              cursor: mode ? "inherit" : "move",
+            }),
+            c = tone(o.color);
+          if (o.kind === "box") {
+            let { x, y, w, h } = o;
+            svg(
+              "rect",
+              { x, y: y + 4, width: w, height: h, rx: 12, fill: "#2133610a" },
+              g,
+            );
+            svg(
+              "rect",
+              {
+                x,
+                y,
+                width: w,
+                height: h,
+                rx: 12,
+                fill: light ? "#ffffff" : "#242529",
+                stroke: c,
+                "stroke-width": active ? 2.4 : 1.45,
+              },
+              g,
+            );
+            svg(
+              "rect",
+              {
+                x,
+                y,
+                width: w,
+                height: h,
+                rx: 12,
+                fill: c,
+                opacity: drag?.to === o.id ? 0.24 : 0.095,
+              },
+              g,
+            );
+            let lines = o.text.split("\n"),
+              size = Math.max(
+                1,
+                Math.min(
+                  18,
+                  (h - 10) / (lines.length * 1.35),
+                  (w - 16) /
+                    Math.max(
+                      1,
+                      ...lines.map((t) =>
+                        [...t].reduce(
+                          (a, ch) => a + (ch.charCodeAt(0) > 255 ? 1 : 0.62),
+                          0,
+                        ),
+                      ),
+                    ),
+                ),
+              );
+            lines.forEach(
+              (t, j) =>
+                (svg(
+                  "text",
+                  {
+                    x: x + w / 2,
+                    y:
+                      y +
+                      h / 2 +
+                      (j - (lines.length - 1) / 2) * size * 1.3 +
+                      size * 0.34,
+                    fill: c,
+                    "font-size": size,
+                    "font-weight": 600,
+                    "text-anchor": "middle",
+                    "pointer-events": "none",
+                  },
+                  g,
+                ).textContent = t),
+            );
+            if (active && many.size <= 1 && !o.group)
+              svg(
+                "rect",
+                {
+                  x: x + w - 7 / scale,
+                  y: y + h - 7 / scale,
+                  width: 14 / scale,
+                  height: 14 / scale,
+                  rx: 3 / scale,
+                  fill: c,
+                  stroke: "white",
+                  "data-handle": 1,
+                  cursor: "nwse-resize",
+                },
+                g,
+              );
+          } else if (o.kind === "link") {
+            let a = get(o.from),
+              b = get(o.to);
+            linkPath(
+              dirs[o.start] ? port(a, o.start) : edge(a, center(b)),
+              dirs[o.end] ? port(b, o.end) : edge(b, center(a)),
+              o.start,
+              o.end,
+              o.curve,
+              c,
+              g,
+              active,
+            );
+          } else line(o.points, c, g, false, active);
+          if ((o.kind === "line" || o.kind === "link") && o.text) {
+            let path = g.querySelector("path"),
+              p = path.getPointAtLength(path.getTotalLength() / 2);
+            let lines = o.text.split("\n"),
+              font = 14,
+              lh = 19;
+            let label = svg(
+              "g",
+              {
+                "data-label": o.id,
+                transform: "translate(" + p.x + " " + p.y + ")",
+                cursor: "text",
+              },
+              g,
+            );
+            let bg = svg(
+              "rect",
+              {
+                rx: 6,
+                fill: light ? "#fcfcff" : "#1e1f21",
+                stroke: active ? c : "none",
+                "stroke-width": 1,
+              },
+              label,
+            );
+            let width = 0;
+            lines.forEach((s, i) => {
+              let t = svg(
+                "text",
+                {
+                  "text-anchor": "middle",
+                  y: (i - (lines.length - 1) / 2) * lh + 5,
+                  fill: c,
+                  "font-size": font,
+                  "font-weight": 600,
+                },
+                label,
+              );
+              t.textContent = s;
+              width = Math.max(width, t.getComputedTextLength());
+            });
+            let factor = Math.min(
+              1,
+              Math.max(55, path.getTotalLength() * 0.76) / (width + 14),
+            );
+            label.setAttribute(
+              "transform",
+              "translate(" + p.x + " " + p.y + ") scale(" + factor + ")",
+            );
+            for (let [k, v] of Object.entries({
+              x: -width / 2 - 7,
+              y: (-lines.length * lh) / 2 - 3,
+              width: width + 14,
+              height: lines.length * lh + 6,
+            }))
+              bg.setAttribute(k, v);
+          }
+        }
+        if (many.size > 1) {
+          let { x, y, r, b } = bounds(selected()),
+            s = 11 / scale;
+          outline({ x: x - s, y: y - s, r: r + s, b: b + s }, "none");
+        }
+        if (drag?.type === "select") outline(drag.rect, "#285bff15");
+        if (drag?.type === "link") {
+          let a = get(drag.from);
+          linkPath(
+            dirs[drag.port] ? port(a, drag.port) : edge(a, drag.p),
+            drag.q || drag.p,
+            drag.port,
+            drag.end,
+            curve,
+            ink,
+            world,
+            false,
+          );
+        }
+        if (mode === 0 || mode === 2)
+          for (let o of items)
+            if (o.kind === "box")
+              dirs.forEach((_, k) => {
+                let p = port(o, k),
+                  hot = drag?.to === o.id && drag.end === k;
+                let g = svg("g", {
+                  "data-id": o.id,
+                  "data-port": k,
+                  cursor: "crosshair",
+                });
+                svg(
+                  "circle",
+                  { cx: p.x, cy: p.y, r: 10 / scale, fill: "transparent" },
+                  g,
+                );
+                svg(
+                  "circle",
+                  {
+                    cx: p.x,
+                    cy: p.y,
+                    r: (hot ? 6 : 3.15) / scale,
+                    stroke: tone(o.color),
+                    "stroke-width": 1.4 / scale,
+                    fill: hot ? tone(o.color) : light ? "#fff" : "#242529",
+                  },
+                  g,
+                );
+              });
+        let a = selected(),
+          links = a.filter((o) => o.kind === "link");
+        $("group").disabled =
+          a.filter((o) => o.kind !== "link").length < 2 ||
+          a.every((o) => o.group && o.group === a[0].group);
+        $("ungroup").disabled = !a.some((o) => o.group);
+        $("context").hidden = !a.length && ![1, 2, 3, 4].includes(mode);
+        $("group").hidden = $("group").disabled;
+        $("ungroup").hidden = $("ungroup").disabled;
+        $("del").hidden = !a.length;
+        $("style").hidden = !links.length && mode !== 2;
+        $("style").innerHTML = (links.length ? links[0].curve : curve)
+          ? icons.ArrowUpRight
+          : icons.Spline;
+        $("style").title = "切換選取的箭頭，或設定下一條連線";
+        if (many.size > 1) $("count").textContent = "已選 " + many.size + " 個";
+
+        $("tip").textContent = modes[mode][2];
+        $("fit").textContent = Math.round(scale * 100) + "%";
+        $("count").textContent =
+          many.size > 1
+            ? "已選 " + many.size + " 個"
+            : items.length + " 個物件";
+        Array.from($("modes").children).forEach(
+          (b, i) => (b.className = i === mode ? "on" : ""),
+        );
+        Array.from($("colors").children).forEach(
+          (b, i) =>
+            (b.className =
+              "dot " +
+              (palette[i] === (get(sel)?.color || ink) ? "chosen" : "")),
+        );
+        $("del").disabled = !get(sel);
+        $("undo").disabled = !undo.length;
+        $("redo").disabled = !redo.length;
+      }
+      function local(e) {
+        let r = paper.getBoundingClientRect();
+        return { x: e.clientX - r.left, y: e.clientY - r.top };
+      }
+      function point(e) {
+        let p = local(e);
+        return { x: (p.x - ox) / scale, y: (p.y - oy) / scale };
+      }
+      const hit = (p) =>
+        items
+          .slice()
+          .reverse()
+          .find(
+            (o) =>
+              o.kind === "box" &&
+              p.x >= o.x &&
+              p.x <= o.x + o.w &&
+              p.y >= o.y &&
+              p.y <= o.y + o.h,
+          );
+      let tap = null;
+      paper.onpointerdown = (e) => {
+        if (drag || e.button === 2) return;
+        let p = point(e),
+          o = get(e.target.closest("[data-id]")?.dataset.id),
+          type = "pan",
+          old = copy();
+        if (!space && mode !== 5 && e.button === 0) {
+          let dot = e.target.closest("[data-port]");
+          if (dot || mode === 2) {
+            o = dot ? o : hit(p);
+            if (!o) {
+              toast("從矩形邊上的藍點開始拖曳");
+              return;
+            }
+            select([]);
+            type = "link";
+          } else if (mode === 0) {
+            if (o) {
+              if (e.shiftKey) {
+                let ids = selected().map((x) => x.id);
+                select(
+                  ids.includes(o.id)
+                    ? ids.filter(
+                        (id) =>
+                          id !== o.id &&
+                          (!o.group || get(id)?.group !== o.group),
+                      )
+                    : [...ids, o.id],
+                );
+                draw();
+                return;
+              }
+              if (!many.has(o.id)) select([o.id]);
+              if (o.kind === "link") type = "label";
+              else
+                type = e.target.hasAttribute("data-handle") ? "resize" : "move";
+            } else {
+              if (!e.shiftKey) select([]);
+              type = "select";
+            }
+          } else {
+            type = mode === 1 ? "box" : mode === 3 ? "line" : "pen";
+            o =
+              mode === 1
+                ? box(p.x, p.y, 1, 1, "", ink)
+                : { id: uid(), kind: type, points: [p, p], color: ink };
+            items.push(o);
+            sel = o.id;
+          }
+        }
+        drag = {
+          type,
+          port: e.target.closest("[data-port]")
+            ? Number(e.target.closest("[data-port]").dataset.port)
+            : undefined,
+          rect: { x: p.x, y: p.y, r: p.x, b: p.y },
+          base: selected().map((x) => x.id),
+          saved: JSON.parse(old),
+          id: e.pointerId,
+          from: o?.id,
+          p,
+          start: p,
+          before: o && JSON.parse(JSON.stringify(o)),
+          old,
+          ox,
+          oy,
+          screen: local(e),
+        };
+        paper.setPointerCapture(e.pointerId);
+        draw();
+      };
+      paper.onpointermove = (e) => {
+        let d = drag;
+        if (!d || d.id !== e.pointerId) return;
+        let p = point(e),
+          dx = p.x - d.start.x,
+          dy = p.y - d.start.y,
+          o = get(d.from),
+          z = d.before;
+        d.p = p;
+        switch (d.type) {
+          case "pan":
+            ox = d.ox + local(e).x - d.screen.x;
+            oy = d.oy + local(e).y - d.screen.y;
+            break;
+          case "move":
+            for (let t of d.saved)
+              if (d.base.includes(t.id) && t.kind !== "link") {
+                let obj = get(t.id);
+                if (t.kind === "box") {
+                  obj.x = t.x + dx;
+                  obj.y = t.y + dy;
+                } else
+                  obj.points = t.points.map((q) => ({
+                    x: q.x + dx,
+                    y: q.y + dy,
+                  }));
+              }
+            break;
+          case "select": {
+            let x = Math.min(d.start.x, p.x),
+              y = Math.min(d.start.y, p.y),
+              r = Math.max(d.start.x, p.x),
+              b = Math.max(d.start.y, p.y);
+            d.rect = { x, y, r, b };
+            select([
+              ...d.base,
+              ...items
+                .filter((t) => {
+                  let v = bounds([t]);
+                  return (
+                    t.kind !== "link" &&
+                    v.x >= x &&
+                    v.y >= y &&
+                    v.r <= r &&
+                    v.b <= b
+                  );
+                })
+                .map((t) => t.id),
+            ]);
+            break;
+          }
+          case "resize":
+            o.w = Math.max(50, z.w + dx);
+            o.h = Math.max(32, z.h + dy);
+            break;
+          case "box":
+            Object.assign(o, {
+              x: Math.min(p.x, d.start.x),
+              y: Math.min(p.y, d.start.y),
+              w: Math.abs(dx),
+              h: Math.abs(dy),
+            });
+            break;
+          case "link": {
+            let z = snap(p, d.from);
+            d.to = z.id;
+            d.end = z.i;
+            d.q = z.q;
+            break;
+          }
+          case "line":
+            if (e.shiftKey) {
+              let angle =
+                  (Math.round((Math.atan2(dy, dx) * 4) / Math.PI) * Math.PI) /
+                  4,
+                r = Math.hypot(dx, dy);
+              p = {
+                x: d.start.x + Math.cos(angle) * r,
+                y: d.start.y + Math.sin(angle) * r,
+              };
+            }
+            o.points[1] = p;
+            break;
+          case "pen":
+            o.points.push(p);
+            break;
+        }
+        draw();
+      };
+      paper.onpointerup = (e) => {
+        let d = drag;
+        if (!d || d.id !== e.pointerId) return;
+        let o = get(d.from),
+          p = point(e);
+        if (d.type === "link") {
+          let z = snap(p, d.from),
+            b = get(z.id);
+          if (b && b.id !== d.from) {
+            sel = uid();
+            items.push({
+              kind: "link",
+              id: sel,
+              from: d.from,
+              to: b.id,
+              start: d.port,
+              end: z.i,
+              curve,
+              color: ink,
+            });
+            mode = 0;
+          } else toast("放開時請對準另一個矩形");
+        }
+        if (d.type === "box") {
+          if (o.w < 10 && o.h < 10) {
+            o.w = 156;
+            o.h = 72;
+            o.x -= 78;
+            o.y -= 36;
+          }
+          o.w = Math.max(o.w, 50);
+          o.h = Math.max(o.h, 32);
+          mode = 0;
+        }
+        if (d.type === "line") mode = 0;
+        if (d.type === "pen") sel = "";
+        drag = null;
+        record(d.old);
+        if (
+          ["move", "label"].includes(d.type) &&
+          many.size <= 1 &&
+          ["box", "link", "line"].includes(o.kind) &&
+          Math.hypot(p.x - d.start.x, p.y - d.start.y) * scale < 5
+        ) {
+          let t = performance.now();
+          if (
+            tap &&
+            tap.id === o.id &&
+            t - tap.t < 480 &&
+            Math.hypot(tap.x - p.x, tap.y - p.y) * scale < 8
+          ) {
+            tap = null;
+            edit(o);
+          } else tap = { id: o.id, t, x: p.x, y: p.y };
+        } else tap = null;
+      };
+      function abort() {
+        if (drag) {
+          items = JSON.parse(drag.old);
+          drag = null;
+          sel = "";
+          many.clear();
+          draw();
+        }
+      }
+      paper.onpointercancel = abort;
+      paper.onlostpointercapture = abort;
+      function ask(title, value, note, yes, fn, rows = 3) {
+        $("title").textContent = title;
+        field.value = value;
+        field.rows = rows;
+        field.hidden = !rows;
+        $("note").textContent = note;
+        $("ok").textContent = yes;
+        $("warn").textContent = "";
+        $("ok").onclick = () => {
+          try {
+            fn(field.value);
+            dlg.close();
+          } catch (e) {
+            $("warn").textContent = e.message;
+          }
+        };
+        dlg.showModal();
+        if (rows) {
+          field.focus();
+          field.select();
+        }
+      }
+      $("cancel").onclick = () => dlg.close();
+      field.onkeydown = (e) => {
+        if (!e.isComposing && e.key === "Enter" && (e.metaKey || e.ctrlKey))
+          $("ok").click();
+      };
+      function edit(o) {
+        if (!o) return;
+        let box = o.kind === "box";
+        ask(
+          box ? "圖塊文字" : "線條標籤",
+          o.text || "",
+          box ? "⌘ / Ctrl + Enter 儲存" : "清空文字可移除標籤",
+          "套用",
+          (t) => change(() => (o.text = t.trim())),
+        );
+      }
+
+      function zoom(
+        k,
+        p = { x: paper.clientWidth / 2, y: paper.clientHeight / 2 },
+      ) {
+        if (drag) return;
+        let s = Math.min(4, Math.max(0.15, k));
+        ox = p.x - ((p.x - ox) * s) / scale;
+        oy = p.y - ((p.y - oy) * s) / scale;
+        scale = s;
+        draw();
+      }
+      paper.onwheel = (e) => {
+        e.preventDefault();
+        zoom(scale * Math.exp(-e.deltaY * 0.002), local(e));
+      };
+      function fit() {
+        let x = Infinity,
+          y = Infinity,
+          r = -Infinity,
+          b = -Infinity;
+        for (let o of items)
+          for (let q of o.kind === "box"
+            ? [o, { x: o.x + o.w, y: o.y + o.h }]
+            : o.points || []) {
+            x = Math.min(x, q.x);
+            y = Math.min(y, q.y);
+            r = Math.max(r, q.x);
+            b = Math.max(b, q.y);
+          }
+        if (!items.length) {
+          scale = 1;
+          ox = oy = 0;
+        } else {
+          scale = Math.max(
+            0.05,
+            Math.min(
+              1.25,
+              (paper.clientWidth - 94) / Math.max(r - x, 1),
+              (paper.clientHeight - 132) / Math.max(b - y, 1),
+            ),
+          );
+          ox = (paper.clientWidth - (x + r) * scale) / 2;
+          oy = (paper.clientHeight - (y + b) * scale) / 2 + 6;
+        }
+        draw();
+      }
+      $("fit").onclick = fit;
+      $("minus").onclick = () => zoom(scale / 1.2);
+      $("plus").onclick = () => zoom(scale * 1.2);
+      $("undo").onclick = () => back(undo, redo);
+      $("redo").onclick = () => back(redo, undo);
+      $("group").onclick = () =>
+        change(() => {
+          let id = uid();
+          for (let o of selected()) if (o.kind !== "link") o.group = id;
+          toast("已群組，拖動任一成員即可一起移動");
+        });
+      $("ungroup").onclick = () =>
+        change(() => {
+          for (let o of selected()) delete o.group;
+          select([]);
+          toast("已解除群組");
+        });
+      $("style").onclick = () =>
+        change(() => {
+          let links = selected().filter((o) => o.kind === "link");
+          curve = links.length ? !links[0].curve : !curve;
+          for (let o of links) o.curve = curve;
+          toast(
+            (links.length ? "已切換" : "下一條連線") +
+              "為" +
+              (curve ? "曲線" : "直線"),
+          );
+        });
+      $("del").onclick = () =>
+        change(() => {
+          let ids = new Set(selected().map((o) => o.id));
+          items = items.filter(
+            (o) => !ids.has(o.id) && !ids.has(o.from) && !ids.has(o.to),
+          );
+          select([]);
+        });
+      $("clear").onclick = () => {
+        change(() => {
+          items = [];
+          sel = "";
+          many.clear();
+          mode = 0;
+        });
+        fit();
+        toast("已清空，可按 ↶ 復原");
+      };
+      document.onkeydown = (e) => {
+        if (drawingTicket) return;
+        if (
+          dlg.open ||
+          e.isComposing ||
+          e.target.matches("textarea,select,input")
+        )
+          return;
+        if (e.key === "Escape") {
+          abort();
+          choose(0);
+        }
+        if (drag) return;
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "g") {
+          e.preventDefault();
+          $(e.shiftKey ? "ungroup" : "group").click();
+          return;
+        }
+        if (e.code === "Space") {
+          e.preventDefault();
+          space = true;
+        }
+        if (e.key === "Backspace" || e.key === "Delete") {
+          e.preventDefault();
+          $("del").click();
+        }
+        if (
+          e.key === "Enter" &&
+          many.size <= 1 &&
+          ["box", "line", "link"].includes(get(sel)?.kind)
+        ) {
+          e.preventDefault();
+          edit(get(sel));
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+          e.preventDefault();
+          $(e.shiftKey ? "redo" : "undo").click();
+        }
+      };
+      document.onkeyup = (e) => {
+        if (e.code === "Space") space = false;
+      };
+      window.onblur = () => {
+        space = false;
+        abort();
+      };
+      function demo() {
+        let a = box(0, 90, 150, 76, "使用者", palette[1]),
+          b = box(235, 90, 155, 76, "Recursion", palette[0]),
+          c = box(480, 0, 148, 74, "Claude", palette[3]),
+          d = box(480, 184, 148, 74, "Astra", palette[4]);
+        let link = (x, y) => ({
+          kind: "link",
+          id: uid(),
+          from: x.id,
+          to: y.id,
+          start: 1,
+          end: 3,
+          curve: x === b,
+          text: x === a ? "提問" : y === c ? "實作" : "審查",
+          color: palette[0],
+        });
+        items = [a, b, c, d, link(a, b), link(b, c), link(b, d)];
+        sel = "";
+        many.clear();
+        mode = 0;
+        fit();
+      }
+      $("demo").onclick = () => change(demo);
+      function valid(a) {
+        if (!Array.isArray(a) || a.length > 3000) return false;
+        let ids = new Set(),
+          boxes = new Set(),
+          pt = (p) => p && Number.isFinite(p.x) && Number.isFinite(p.y);
+        for (let o of a) {
+          if (
+            !o ||
+            (o.text !== undefined && typeof o.text !== "string") ||
+            typeof o.id !== "string" ||
+            !o.id ||
+            ids.has(o.id) ||
+            !/^#[0-9a-f]{6}$/i.test(o.color)
+          )
+            return false;
+          ids.add(o.id);
+          if (o.kind === "box") {
+            if (
+              !pt(o) ||
+              !Number.isFinite(o.w) ||
+              !Number.isFinite(o.h) ||
+              o.w < 30 ||
+              o.h < 20 ||
+              typeof o.text !== "string"
+            )
+              return false;
+            boxes.add(o.id);
+          } else if (["line", "pen"].includes(o.kind)) {
+            if (
+              !Array.isArray(o.points) ||
+              o.points.length < 2 ||
+              !o.points.every(pt)
+            )
+              return false;
+          } else if (
+            o.kind !== "link" ||
+            [o.start, o.end].some(
+              (v) =>
+                v !== undefined && (!Number.isInteger(v) || v < 0 || v > 3),
+            )
+          )
+            return false;
+        }
+        return a.every(
+          (o) =>
+            o.kind !== "link" ||
+            (boxes.has(o.from) && boxes.has(o.to) && o.from !== o.to),
+        );
+      }
+      $("data").onclick = () =>
+        ask(
+          "白板 JSON · 複製備份或貼上載入",
+          copy(),
+          "",
+          "載入",
+          (s) => {
+            let a = JSON.parse(s);
+            if (!valid(a)) throw Error("物件格式或連線端點有誤");
+            change(() => {
+              items = a;
+              sel = "";
+              many.clear();
+              mode = 0;
+            });
+            fit();
+          },
+          10,
+        );
+
+      let drawingTicket;
+      function appendDrawing(raw) {
+        const ids = new Map(raw.map((o) => [o.id, uid()]));
+        if (ids.size !== raw.length) throw Error("Duplicate ids");
+        const add = raw.map((o) => {
+          const { kind } = o;
+          const base = { kind, id: ids.get(o.id), color: o.color ?? "#9087ed" };
+          if (kind === "box")
+            return {
+              ...base,
+              x: o.x,
+              y: o.y,
+              w: o.w ?? 156,
+              h: o.h ?? 72,
+              text: o.text ?? "",
+            };
+          if (kind === "link")
+            return {
+              ...base,
+              from: ids.get(o.from),
+              to: ids.get(o.to),
+              text: o.text ?? "",
+              curve: !!o.curve,
+              start: o.start ?? undefined,
+              end: o.end ?? undefined,
+            };
+          return {
+            ...base,
+            points: o.points.map((p) => ({ x: p.x ?? p[0], y: p.y ?? p[1] })),
+          };
+        });
+        if (!valid(add) || items.length + add.length > 3000)
+          throw Error("Invalid objects or link endpoints");
+        const n = bounds(add),
+          old = bounds(items);
+        if (Object.values(n).some((v) => Math.abs(v) > 100000))
+          throw Error("Out of bounds");
+        if (items.length) {
+          for (const o of add)
+            for (const pt of o.kind === "box" ? [o] : o.points || []) {
+              pt.x += old.x - n.x;
+              pt.y += old.b + 72 - n.y;
+            }
+        }
+        return items.concat(add);
+      }
+      function post(type, data = {}) {
+        parent.postMessage({ canvas: type, ...data }, "*");
+      }
+      function scene() {
+        const prev = [sel, many, mode];
+        sel = "";
+        many = new Set();
+        mode = 5;
+        draw();
+        let b = world.getBBox(),
+          g = world.cloneNode(true);
+        [sel, many, mode] = prev;
+        draw();
+        g.removeAttribute("transform");
+        g.removeAttribute("id");
+        let w = b.width + 48,
+          h = b.height + 48,
+          k = Math.min(2, 2000 / Math.max(w, h));
+        let image = document.createElementNS(paper.namespaceURI, "svg");
+        image.setAttribute("width", Math.ceil(w * k));
+        image.setAttribute("height", Math.ceil(h * k));
+        image.setAttribute("viewBox", [b.x - 24, b.y - 24, w, h].join(" "));
+        image.setAttribute("font-family", "sans-serif");
+        svg(
+          "rect",
+          {
+            x: b.x - 24,
+            y: b.y - 24,
+            width: w,
+            height: h,
+            fill: light ? "#fcfcff" : "#1e1f21",
+          },
+          image,
+        );
+        image.append(g);
+        return new XMLSerializer().serializeToString(image);
+      }
+      function publish() {
+        post("save", { items, svg: items.length ? scene() : "" });
+      }
+      let full = false,
+        ready = false;
+      $("sendBoard").onclick = () => post("send");
+      $("png").onclick = () => post("png", { svg: scene() });
+      $("full").onclick = () => post("expand");
+      addEventListener("keydown", (e) => {
+        if (full && e.key === "Escape" && !dlg.open) post("expand");
+      });
+      addEventListener("message", (e) => {
+        if (e.source !== parent || !e.data) return;
+        let d = e.data;
+        if (d.type === "draw") {
+          const ticket = d.ticket;
+          if (!ready || drag || dlg.open || drawingTicket) {
+            post("candidate", { ticket, error: "Board is being edited" });
+            return;
+          }
+          drawingTicket = ticket;
+          document.body.inert = true;
+          const original = items;
+          try {
+            items = appendDrawing(d.items);
+            post("candidate", { ticket, items, svg: scene() });
+          } catch (err) {
+            post("candidate", { ticket, error: String(err) });
+          } finally {
+            items = original;
+            draw();
+          }
+          return;
+        }
+        if (
+          drawingTicket &&
+          d.ticket === drawingTicket &&
+          ["commit", "cancel"].includes(d.type)
+        ) {
+          document.body.inert = false;
+          drawingTicket = undefined;
+          if (d.type === "commit") {
+            undo.push(copy());
+            if (undo.length > 80) undo.shift();
+            redo = [];
+            items = d.items;
+            sel = "";
+            many.clear();
+            mode = 0;
+            fit();
+          }
+          return;
+        }
+        if (d.type === "load" && !ready) {
+          if (!valid(d.items)) {
+            post("invalid");
+            return;
+          }
+          items = d.items;
+          ready = true;
+          document.body.style.visibility = "visible";
+          fit();
+        }
+        if (d.type === "view" || d.type === "load") {
+          light = d.light;
+          document.body.classList.toggle("light", light);
+          full = d.full;
+          $("full").innerHTML = full ? icons.Minimize2 : icons.Maximize2;
+          $("full").title = full ? "縮回" : "全螢幕";
+          const sendButton = $("sendBoard");
+          sendButton.disabled = !d.canSend;
+          sendButton.title = d.sendLabel;
+          sendButton.setAttribute("aria-label", d.sendLabel);
+          sendButton.classList.toggle("sent",d.sent);
+          sendButton.querySelector("path").setAttribute("d",d.sent?"M4 12 10 18 21 6":"M22 2 15 22 11 13 2 9Z M11 13 22 2");
+          $("status").textContent = d.status;
+          $("status").classList.toggle("error", d.error);
+          if (!drag) draw();
+        }
+      });
+      window.addEventListener("resize", () => {
+        if (ready && !drag && paper.clientWidth && paper.clientHeight) fit();
+      });
+      document.body.style.visibility = "hidden";
+      post("ready");
+    </script>
+  </body>
+</html>

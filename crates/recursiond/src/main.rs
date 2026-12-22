@@ -9,6 +9,7 @@ mod agents;
 mod agenttools;
 mod audit;
 mod browse;
+mod canvas;
 mod changes;
 mod diagram;
 mod dirlist;
@@ -326,6 +327,7 @@ enum In {
     KnowledgeList,
     /// A project's memory (memory.rs): its lessons, latest events and terms with their other names.
     MemoryList { project: String },
+    Canvas { panel: String, request: String, save: Option<canvas::Board>, ticket: Option<String>, error: Option<String> },
     /// The mistakes made (memory.rs events that are one), every project's or one's: for the
     /// Dashboard's 錯誤 tab. Answered as `memory_stats`.
     MemoryStats { #[serde(default)] project: Option<String> },
@@ -2096,6 +2098,15 @@ impl App {
             }
             KnowledgeList => {
                 reply = Some(self.knowledge_list().to_string());
+                changed = false;
+            }
+            Canvas { panel, request, save, ticket, error } => {
+                let data = self.cwd_of(&panel).and_then(|_| match ticket {
+                    Some(id) => canvas::finish(&panel, &id, save, error),
+                    None => canvas::request(&panel, save),
+                })
+                    .unwrap_or_else(|error| serde_json::json!({ "error": error }));
+                reply = Some(serde_json::json!({ "t": "canvas", "request": request, "data": data }).to_string());
                 changed = false;
             }
             MemoryList { project } => {

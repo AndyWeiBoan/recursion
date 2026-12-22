@@ -30,7 +30,7 @@ export function SpellChip({ s, onRemove }: { s: SpellUse; onRemove?: () => void 
 }
 
 /** What a spell does in a line: its own, the seeded ones' (by id), else its prompt's start. */
-const SEEDED = ["pick", "show", "doc", "todo", "workflow"];
+const SEEDED = ["draw", "pick", "show", "doc", "todo", "workflow"];
 export function spellDesc(s: Spell): string {
   if (s.desc) return s.desc;
   if (s.action === "debate") return t("spell.debateNote");

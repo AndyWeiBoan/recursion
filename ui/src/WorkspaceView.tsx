@@ -1,3 +1,4 @@
+import { useChatCanvas } from "./ChatCanvas";
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { WikiViewer } from "./WikiViews";
 import { SwarmCard, SwarmNote, swarmPlans, swarmTurns, TaskChatView } from "./Swarm";
@@ -563,7 +564,7 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
             <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} runLines={runLines} ratings={ws.ratings ?? NO_RATINGS} />
           </div>
         )}
-        <Composer panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
+        <Composer key={panel} panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
       </div>
       {slide.mounted && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} away={slide.away} onSlid={slide.onEnd} />}
       <RecapDialog panel={panel} />
@@ -3835,6 +3836,9 @@ function Composer({
       drafts.set(panel, { text: drafts.get(panel)?.text ?? "", files: next });
       return next;
     });
+  const accounts = useAccounts();
+  const canvas = useChatCanvas(panel, (path) => setFiles((old) => [...old, path]),
+    members.filter((m) => !m.temp_task && !m.temp_run && !m.muted && !expiredAccount(m, accounts)).map((m) => m.alias));
   const [picking, setPicking] = useState(false);
   // Files dragged in from the file manager are attached like ones picked from the computer.
   useEffect(() => {
@@ -4140,6 +4144,14 @@ function Composer({
       swarm = leads[0].id;
     }
     spellUsed(spells.map((c) => spellList.find((x) => x.name === c.name)?.id).filter((id): id is string => !!id));
+    const drawing = spells.some((s) => s.name.toLowerCase() === "draw");
+    if (drawing) {
+      const available = members.filter((m) => !m.temp_task && !m.temp_run && !m.muted && !expiredAccount(m, accounts));
+      const artist = named.length ? available.find((m) => m.alias.toLowerCase() === named[0])
+        : available.find((m) => shownStatus(m) === "idle") ?? available[0];
+      if (swarm || !artist || new Set(named).size > 1 || !said.replace(/^\s*@\S+/, "").trim()) return toast(tr("canvas.one"));
+      if (!named.length) said = "@" + artist.alias + " " + said;
+    }
     const text_ = said;
     if (rewindId) {
       send({ t: "ws_rewind", panel, msg: rewindId, text: text_, files, refs, asks, skill: skill ?? undefined, spells });
@@ -4151,6 +4163,7 @@ function Composer({
       following.get(panel)?.sent();
       send({ t: "ws_send", panel, text: text_, files, refs, asks, skill: skill ?? undefined, spells, sel: edSel.length ? toCodeSel(edSel[0]) : undefined, sels: edSel.slice(1).map(toCodeSel), doubts: still.length ? still : undefined, swarm });
     }
+    if (drawing) canvas.openBoard();
     setDoubts([]);
     if (edSel.length && session) dropEditorSel(session);
     setText("");
@@ -4166,7 +4179,6 @@ function Composer({
   const alias = (id: string) => "@" + (members.find((x) => x.id === id)?.alias ?? "?");
   // Who this would go to (as the daemon reads @mentions: none, or @all, means everyone) and
   // whose account needs logging in again: they would be skipped.
-  const accounts = useAccounts();
   const named = [...withoutQuotes(text).replace(/```[\s\S]*?```|`[^`]*`/g, "").matchAll(/(?:^|[^\p{L}\p{N}])@([\p{L}\p{N}_.-]+)/gu)].map((x) => x[1].replace(/\.+$/, "").toLowerCase());
   // With no @, a draft that quotes goes to whoever wrote what it quotes (as the daemon decides).
   // And whoever made a picture, video or sound it quotes (as the daemon decides, media_owners).
@@ -4262,6 +4274,7 @@ function Composer({
         </Modal>
       )}
       <div className={`cmp-box${disabled ? " off" : ""}${tall.dragging ? " resizing" : ""}${voiceLive ? " recording" : ""}`}>
+        {canvas.board}
         <div className="cmp-resize" onPointerDown={tall.onPointerDown} onDoubleClick={tall.reset} title={tr("composer.resize")} role="separator" aria-orientation="horizontal" />
       {/* The formatting tools, over the text, while the A below is on. */}
       {fmtOn && (
@@ -4314,6 +4327,7 @@ function Composer({
         <button className={`cmp-tool${skillPicking || skill ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setSkillPicking((v) => !v), setPicking(false), setAsking(false))} disabled={disabled} title={tr("skill.button")} aria-label={tr("skill.button")} aria-expanded={skillPicking}>
           <Icon name="skill" />
         </button>
+        {canvas.toggle}
         <button className={`cmp-tool cmp-big${big ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => (setBig((v) => !v), ref.current?.focus())} title={tr(big ? "composer.small" : "composer.big")} aria-label={tr(big ? "composer.small" : "composer.big")} aria-pressed={big}>
           <Icon name={big ? "zoomOut" : "zoomIn"} />
         </button>

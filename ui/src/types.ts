@@ -261,6 +261,7 @@ export type Cmd =
   | { t: "decisions_set"; project: string; chat: string; id: string; status: string | null; by: string | null }
   | { t: "recap_messages"; panel: string; id: number }
   | { t: "knowledge_list" }
+  | { t: "canvas"; ticket?: string; error?: string; panel: string; request: string; save?: { rev: number; items: unknown[]; png: string } }
   | { t: "memory_list"; project: string }
   | { t: "memory_stats"; project: string | null }
   | { t: "lesson_set"; project: string; id: string; off?: string; delete?: boolean }
