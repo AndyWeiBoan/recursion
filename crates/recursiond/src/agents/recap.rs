@@ -502,8 +502,36 @@ impl Hub {
         recaps::settle_chapters(&mut draft, from, to);
         recaps::settle_marks(&mut draft);
         let draft = self.recap_drop_unsaid(panel, r, draft);
+        let draft = self.recap_hold_to_words(panel, r, &m, &env, &dir, &msgs, draft).await;
         tracing::info!(panel, parts = cuts.len(), chapters = draft.chapters.len(), terms = draft.glossary.len(), "recap draft written");
         self.recap_draft(panel, &m.id, draft).map_err(|e| tr!("recap.err.draft", why = e))
+    }
+
+    /// A second look at the draft's decisions, each held against the human's own message (and the
+    /// proposal it answered): what the human didn't say is taken out, and one with nothing of the
+    /// human's in it is kept as a proposal. A writer pulling an agent's details into "the human's
+    /// decision" is the most common slip; one turn for all of them. It failing leaves the draft as it was.
+    #[allow(clippy::too_many_arguments)]
+    async fn recap_hold_to_words(&self, panel: &str, r: &RecapRef, m: &crate::workspace::Member, env: &AgentEnv, dir: &str, msgs: &[crate::workspace::Message], mut draft: Draft) -> Draft {
+        let names = self.with_ws(panel, |ws| ws.names());
+        let words = |n: u64| msgs.iter().find(|x| x.seq == n).and_then(|x| said(x, &names));
+        let Some(ask) = hold_prompt(&draft, &words) else { return draft };
+        let turn = async {
+            match m.kind {
+                AgentKind::Claude => super::threads::claude_turn(env, &self.accounts, m, Start::Fresh, dir, &ask, None).await,
+                AgentKind::Codex => super::threads::codex_turn(env, &self.accounts, m, Start::Fresh, dir, &ask, None).await,
+                AgentKind::Acp => Err(tr!("recap.err.noWriter")),
+            }
+        };
+        match tokio::time::timeout(WRITE_TIMEOUT, turn).await {
+            Ok(Ok((text, _))) => match hold_apply(&mut draft, &text) {
+                Ok((trimmed, dropped)) => tracing::info!(panel, recap = r.id, trimmed, dropped, "recap decisions held to the human's words"),
+                Err(e) => tracing::warn!(panel, recap = r.id, error = e, "recap decisions not held to the human's words"),
+            },
+            Ok(Err(e)) => tracing::warn!(panel, recap = r.id, error = e, "recap decisions not held to the human's words"),
+            Err(_) => tracing::warn!(panel, recap = r.id, "recap decisions not held to the human's words: timed out"),
+        }
+        draft
     }
 
     /// One part's chapters and terms (with the title and summary when it is the whole), told what
@@ -1126,6 +1154,70 @@ fn said(m: &crate::workspace::Message, names: &std::collections::HashMap<String,
     }
 }
 
+/// The ask of `recap_hold_to_words`: each decision of the draft, numbered, with the human's
+/// message and the proposal it answered. None: no decisions.
+fn hold_prompt(draft: &Draft, words: &dyn Fn(u64) -> Option<String>) -> Option<String> {
+    let mut list = Vec::new();
+    for (i, m) in draft.chapters.iter().flat_map(|c| &c.marks).filter(|m| m.kind == "decision").enumerate() {
+        let proposal = m.proposed_at.and_then(words).map(|w| format!("\n  The proposal it answered: {w}")).unwrap_or_default();
+        let human = m.agreed_at.and_then(words).unwrap_or_else(|| "(not found)".into());
+        list.push(format!("{i}. {}\n  The human's message: {human}{proposal}", m.text));
+    }
+    if list.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "A recap recorded these as decisions of the human (the project owner). Hold each against the human's own message and, if they \
+were answering one, the proposal they answered. Keep in a decision ONLY what the human asked for or said yes to: when they said yes to \
+a whole proposal (\"好\", \"go\", \"照這樣做\"), the proposal's content is theirs; when they asked in their own words, only those. \
+Take out anything else (details, mechanisms, names an agent added). If nothing in it is the human's (they only asked a question, \
+complained, or asked for a one-time fix), keep is false. Write in the language the human writes in.
+
+Answer with only a JSON object, nothing around it: {{\"decisions\": [{{\"i\": 0, \"keep\": true, \"text\": \"…\"}}]}}, one for each.
+
+{}",
+        list.join("\n\n")
+    ))
+}
+
+/// The answer to `hold_prompt` put into the draft: texts trimmed, those not kept made proposals
+/// (at the proposal's message when it is in the chapter). Returns (trimmed, dropped).
+fn hold_apply(draft: &mut Draft, text: &str) -> Result<(usize, usize), String> {
+    #[derive(serde::Deserialize)]
+    struct Held {
+        i: usize,
+        keep: bool,
+        #[serde(default)]
+        text: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        decisions: Vec<Held>,
+    }
+    let (a, b) = (text.find('{').ok_or("no JSON object")?, text.rfind('}').ok_or("no JSON object")?);
+    let answer: Answer = serde_json::from_str(&text[a..=b]).map_err(|e| e.to_string())?;
+    let (mut trimmed, mut dropped, mut i) = (0, 0, 0);
+    for c in &mut draft.chapters {
+        let (from, to) = (c.from, c.to);
+        for m in c.marks.iter_mut().filter(|m| m.kind == "decision") {
+            if let Some(h) = answer.decisions.iter().find(|h| h.i == i) {
+                if !h.keep {
+                    m.kind = "proposal".into();
+                    if let Some(p) = m.proposed_at.filter(|p| *p >= from && *p <= to) {
+                        m.at = p;
+                    }
+                    dropped += 1;
+                } else if !h.text.trim().is_empty() && h.text.trim() != m.text {
+                    m.text = h.text.trim().into();
+                    trimmed += 1;
+                }
+            }
+            i += 1;
+        }
+    }
+    Ok((trimmed, dropped))
+}
+
 /// The JSON object in the writer's answer (it may come in a code block).
 fn parse_draft(text: &str) -> Result<Draft, String> {
     let (a, b) = (text.find('{').ok_or("no JSON object")?, text.rfind('}').ok_or("no JSON object")?);
@@ -1139,6 +1231,20 @@ mod tests {
     use crate::recaps::{Chapter, Mark, Term};
     use crate::workspace::{Body, Member};
     use serde_json::Value;
+
+    #[test]
+    fn a_decision_is_held_to_the_humans_words() {
+        let mark = |kind: &str, text: &str, at, proposed_at| Mark { kind: kind.into(), text: text.into(), at, proposed_at, agreed_at: Some(at), ..Default::default() };
+        let mut d = Draft { title: "t".into(), summary: "s".into(), glossary: vec![], chapters: vec![Chapter { title: "c".into(), desc: String::new(), from: 1, to: 9, marks: vec![mark("decision", "引用後不跳 toast，改在檔名旁顯示計數", 4, None), mark("todo", "x", 5, None), mark("decision", "由 daemon 分配正反方", 7, Some(6))] }] };
+        let words = |n: u64| Some(format!("#{n} human: …"));
+        let ask = hold_prompt(&d, &words).unwrap();
+        assert!(ask.contains("0. 引用後不跳 toast") && ask.contains("1. 由 daemon 分配正反方") && ask.contains("The proposal it answered: #6"));
+        let got = hold_apply(&mut d, r#"{"decisions":[{"i":0,"keep":true,"text":"引用後不跳 toast"},{"i":1,"keep":false,"text":""}]}"#).unwrap();
+        assert_eq!(got, (1, 1));
+        let marks: Vec<(&str, &str, u64)> = d.chapters[0].marks.iter().map(|m| (m.kind.as_str(), m.text.as_str(), m.at)).collect();
+        assert_eq!(marks, vec![("decision", "引用後不跳 toast", 4), ("todo", "x", 5), ("proposal", "由 daemon 分配正反方", 6)]);
+        assert!(hold_prompt(&Draft { chapters: vec![], ..d.clone() }, &words).is_none());
+    }
 
     fn chat(hub: &Hub, panel: &str, n: u64) {
         let member: Member = serde_json::from_value(json!({"id":"a","alias":"claude","kind":"claude"})).unwrap();
