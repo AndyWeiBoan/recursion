@@ -662,43 +662,53 @@ const findIn = (r: Recap, q: string) => !q || [r.title, r.summary, r.opening ?? 
  *  decisions in the Wiki) folded away at the end. */
 export function RecapPane({ panel, ws, query }: { panel: string; ws: Workspace; query: string }) {
   const recaps = useRecaps(panel, true, ws.recaps?.length ?? 0);
-  const [showUnlisted, setShowUnlisted] = useState(false);
   const q = query.trim().toLowerCase();
   const found = (recaps ?? []).filter((r) => findIn(r, q)).sort(byEnd);
-  const unlisted = found.filter((r) => r.hidden).length;
-  const list = found.filter((r) => showUnlisted || !r.hidden);
   // This chat's first, then the project's other chats' (only read here: their tools are theirs).
-  const mine = list.filter((r) => r.chat === panel);
-  const others = list.filter((r) => r.chat !== panel);
+  const mine = found.filter((r) => r.chat === panel);
+  const others = found.filter((r) => r.chat !== panel);
   return (
     <div className="recap-pane">
       {!recaps ? (
         <p className="dim td-empty">{tr("common.loading")}</p>
-      ) : !list.length && !unlisted ? (
+      ) : !found.length ? (
         <p className="dim td-empty">{tr(q ? "recap.noneFound" : "recap.empty")}</p>
       ) : (
         <>
           <div className="recap-section">
             {tr("recap.section.mine")} <span className="dim">{mine.length}</span>
           </div>
-          {mine.length ? mine.map((r) => <RecapCard key={r.id} panel={panel} r={r} />) : <p className="dim recap-section-none">{tr("recap.section.mineNone")}</p>}
+          {mine.length ? <RecapSection panel={panel} list={mine} /> : <p className="dim recap-section-none">{tr("recap.section.mineNone")}</p>}
           {others.length > 0 && (
             <>
               <div className="recap-section">
                 {tr("recap.section.others")} <span className="dim">{others.length}</span>
                 <span className="dim recap-section-ro">{tr("recap.section.readOnly")}</span>
               </div>
-              {others.map((r) => <RecapCard key={r.id} panel={panel} r={r} />)}
+              <RecapSection panel={panel} list={others} />
             </>
           )}
         </>
       )}
-      {unlisted > 0 && (
-        <button className="recap-toggle" onClick={() => setShowUnlisted((v) => !v)}>
-          <Icon name={showUnlisted ? "dropdown" : "expand"} size={12} /> {tr("recap.unlisted", { n: unlisted })}
+    </div>
+  );
+}
+
+/** A section's recaps: those listed, then its archived ones folded under them (in the section
+ *  they belong to, not at the pane's end after the other chats'). */
+function RecapSection({ panel, list }: { panel: string; list: Recap[] }) {
+  const [open, setOpen] = useState(false);
+  const archived = list.filter((r) => r.hidden);
+  return (
+    <>
+      {list.filter((r) => !r.hidden).map((r) => <RecapCard key={r.id} panel={panel} r={r} />)}
+      {archived.length > 0 && (
+        <button className="recap-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          <Icon name={open ? "dropdown" : "expand"} size={12} /> {tr("recap.unlisted", { n: archived.length })}
         </button>
       )}
-    </div>
+      {open && archived.map((r) => <RecapCard key={r.id} panel={panel} r={r} />)}
+    </>
   );
 }
 
