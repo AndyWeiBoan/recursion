@@ -1927,6 +1927,28 @@ pub fn summarize_tool(name: &str, input: &serde_json::Value, cwd: &str) -> (Stri
         _ if recursion_tool(name) == Some("diagram_write") => format!("「{}」{}", s("title"), if s("id").is_empty() { String::new() } else { tr!("tool.updatedSuffix") }),
         _ if recursion_tool(name) == Some("doc_write") => format!("「{}」{}", s("title"), if s("id").is_empty() { String::new() } else { tr!("tool.updatedSuffix") }),
         _ if recursion_tool(name) == Some("doc_read") => s("id"),
+        // A lookup: what it looks for, then why, when the agent said.
+        _ if matches!(recursion_tool(name), Some("knowledge_search" | "wiki_read" | "chat_read")) => {
+            let what = match recursion_tool(name) {
+                Some("wiki_read") => [s("term"), s("chapter"), s("query")].into_iter().find(|x| !x.is_empty()).unwrap_or_default(),
+                Some("chat_read") => {
+                    let n = |k: &str| input.get(k).and_then(|v| v.as_u64());
+                    let span = match (n("around"), n("from"), n("last")) {
+                        (Some(a), _, _) => format!("#{a}"),
+                        (_, Some(f), _) => format!("#{f}–{}", n("to").map(|t| t.to_string()).unwrap_or_default()),
+                        (_, _, Some(l)) => format!("last {l}"),
+                        _ => String::new(),
+                    };
+                    [span, s("who"), s("query")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")
+                }
+                _ => s("query"),
+            };
+            match (what.is_empty(), s("why").trim().is_empty()) {
+                (_, true) => what,
+                (true, false) => s("why").trim().to_string(),
+                (false, false) => format!("{what} — {}", s("why").trim()),
+            }
+        }
         _ if recursion_tool(name) == Some("file_share") => rel(s("path")),
         _ if recursion_tool(name) == Some("doc_list") => String::new(),
         _ if recursion_tool(name) == Some("browse_open") => s("url"),
@@ -1975,6 +1997,17 @@ pub fn tool_result_text(content: &serde_json::Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lookup_shows_what_and_why() {
+        let k = |v: serde_json::Value| super::summarize_tool("mcp__recursion__knowledge_search", &v, "/").0;
+        assert_eq!(k(serde_json::json!({"query": "推送 push"})), "推送 push");
+        assert_eq!(k(serde_json::json!({"query": "推送 push", "why": "要發版，先查有沒有被擋過"})), "推送 push — 要發版，先查有沒有被擋過");
+        let w = super::summarize_tool("recursion.wiki_read", &serde_json::json!({"term": "咒語", "why": "改 Spells 前"}), "/").0;
+        assert_eq!(w, "咒語 — 改 Spells 前");
+        let c = super::summarize_tool("mcp__recursion__chat_read", &serde_json::json!({"around": 9290, "why": "找回話不見的那則"}), "/").0;
+        assert_eq!(c, "#9290 — 找回話不見的那則");
+    }
+
     #[test]
     fn layers_nearest_wins() {
         let base = vec!["github".to_string(), "linear".to_string()];

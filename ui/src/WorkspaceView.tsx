@@ -2521,6 +2521,8 @@ const Transcript = memo(function Transcript({
         ...agents.map((x) => ({ m: x })),
         ...rest.map((x) => ({ m: x })),
       ];
+      // Pictures, sounds and videos go under its words: after the thinking line, which comes first.
+      const mediaAt = Math.min(thinks.length, blocks.length - 1);
       const pictures = picturesOf(tools);
       const videos = videosOf(tools);
       const audios = audiosOf(tools);
@@ -2548,7 +2550,7 @@ const Transcript = memo(function Transcript({
             <Fragment key={b.m.id}>
               <MessageView panel={panel} m={b.m} who={who} byId={byId} first={k === 0} head={turn[0]} aliases={aliases} threads={threadCounts.get(b.m.id) ?? 0} parts={b.parts} partThreads={threadCounts} group={b.group} changes={b.changes} />
               {/* The pictures it made or shared: right under its words (or first, with no words). */}
-              {k === 0 && pictures.length > 0 && (
+              {k === mediaAt && pictures.length > 0 && (
                 <div className="row agent iw-row">
                   <span className="avatar-space" />
                   <Suspense fallback={null}>
@@ -2556,7 +2558,7 @@ const Transcript = memo(function Transcript({
                   </Suspense>
                 </div>
               )}
-              {k === 0 && audios.length > 0 && (
+              {k === mediaAt && audios.length > 0 && (
                 <div className="row agent iw-row">
                   <span className="avatar-space" />
                   <Suspense fallback={null}>
@@ -2564,7 +2566,7 @@ const Transcript = memo(function Transcript({
                   </Suspense>
                 </div>
               )}
-              {k === 0 && videos.length > 0 && (
+              {k === mediaAt && videos.length > 0 && (
                 <div className="row agent iw-row">
                   <span className="avatar-space" />
                   <Suspense fallback={null}>

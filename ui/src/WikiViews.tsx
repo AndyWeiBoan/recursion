@@ -9,7 +9,7 @@ import { FloatMenu } from "./SessionTree";
 import { QuoteButton, startRefDrag } from "./refs";
 import { openForeignRecap, openRecap, summarizeAll, useBatch, useMaking, useRecaps, type Recap } from "./recaps";
 import { ask } from "./ask";
-import { mss, setDecision, sortDecisions, tokens, useDecisions, type Decision, type DecisionLog, type Decisions, type DecisionStatus } from "./decisions";
+import { mss, rankDecisions, setDecision, sortDecisions, tokens, useDecisions, type Decision, type DecisionLog, type Decisions, type DecisionStatus } from "./decisions";
 
 /** The Wiki open in a page: whose, at which chapter; `list` the recaps to open its messages in, when not the chat's own. */
 type Viewing = { project: string; chat: string; chapter?: string; list?: Recap[] };
@@ -235,7 +235,11 @@ export function WikiViewer({ panel }: { panel: string }) {
   // Nothing picked: the first chapter.
   const chapter = pick && "chapter" in pick ? pick.chapter : !pick && chapters.length ? chapters[0].title : null;
   const q = query.trim().toLowerCase();
-  const found = useMemo(() => (seen && q ? seen.items.filter((d) => listed(d) && (d.text.toLowerCase().includes(q) || String(d.at) === q)) : []), [seen, q]);
+  const found = useMemo(() => {
+    if (!seen || !q) return [];
+    const at = seen.items.filter((d) => listed(d) && String(d.at) === q.replace(/^#/, ""));
+    return at.length ? at : rankDecisions(seen.items.filter(listed), q, seen.terms);
+  }, [seen, q]);
   if (!v) return null;
   const close = () => closeWiki(panel);
   const show = (recap: number, at: number) => (v.list ? openForeignRecap(panel, v.project, v.list, recap, at) : openRecap(panel, recap, at));
@@ -315,6 +319,7 @@ export function WikiViewer({ panel }: { panel: string }) {
               <div className="rv-list wiki-list">
                 {term && !q ? (
                   <div className="wiki-term">
+                    {!!term.aliases?.length && <p className="dim">{tr("wiki.aliases", { names: term.aliases.join("、") })}</p>}
                     <p>{term.desc}</p>
                     <p className="dim">{tr("wiki.termIn", { n: term.recaps.length })}</p>
                     <div className="wiki-term-at">

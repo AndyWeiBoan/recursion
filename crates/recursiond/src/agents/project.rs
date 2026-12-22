@@ -816,11 +816,17 @@ impl Hub {
     }
 
     /// The project's workers in its agent chat now.
+    /// The model a member runs on (what its CLI said, else what was picked), "" if neither.
+    pub(crate) fn model_of(&self, panel: &str, member: &str) -> String {
+        self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).and_then(|m| m.running_model.clone().or(m.model.clone()))).unwrap_or_default()
+    }
+
     /// Keeps what happened in the project's memory (memory.rs): not what anyone thinks of it.
     pub(crate) fn remember(&self, panel: &str, member: &str, kind: &str, text: &str, outcome: &str, msgs: Vec<u64>) {
         let Some(project) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.id) else { return };
         let alias = self.alias_of(panel, member).unwrap_or_default();
-        let e = crate::memory::Event { id: String::new(), at: now_ms(), chat: panel.to_string(), by: member.to_string(), alias, kind: kind.into(), text: text.chars().take(300).collect(), outcome: outcome.chars().take(1500).collect(), msgs };
+        let model = self.model_of(panel, member);
+        let e = crate::memory::Event { id: String::new(), at: now_ms(), chat: panel.to_string(), by: member.to_string(), alias, kind: kind.into(), text: text.chars().take(300).collect(), outcome: outcome.chars().take(1500).collect(), msgs, model, ..Default::default() };
         crate::memory::record(&project, e);
         self.emit(json!({ "t": "memory_changed", "project": project }));
     }

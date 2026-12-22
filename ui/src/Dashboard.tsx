@@ -9,6 +9,7 @@ import { showInChat } from "./ThreadDrawer";
 import { sameLogin } from "./Setup";
 import { ToolsReport } from "./DashboardTools";
 import { ProjectsReport } from "./DashboardProjects";
+import { ErrorsReport } from "./DashboardErrors";
 
 const SPANS = [1, 7, 30] as const;
 const KEY = "recursion.dashboard";
@@ -58,11 +59,11 @@ function modelName(model: string) {
   return agent ? t("dash.unknownModel", { agent }) : t("dash.unknownModel.any");
 }
 
-type Pick = { days: number; session: string | null; tab: "usage" | "tools" | "project"; runs: "all" | "only" | "none" };
+type Pick = { days: number; session: string | null; tab: "usage" | "tools" | "project" | "errors"; runs: "all" | "only" | "none" };
 function load(): Pick {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    return { days: SPANS.includes(v.days) ? v.days : 7, session: v.session ?? null, tab: ["tools", "project"].includes(v.tab) ? v.tab : "usage", runs: ["only", "none"].includes(v.runs) ? v.runs : "all" };
+    return { days: SPANS.includes(v.days) ? v.days : 7, session: v.session ?? null, tab: ["tools", "project", "errors"].includes(v.tab) ? v.tab : "usage", runs: ["only", "none"].includes(v.runs) ? v.runs : "all" };
   } catch {
     return { days: 7, session: null, tab: "usage", runs: "all" };
   }
@@ -91,6 +92,12 @@ export function DashboardView() {
       return next;
     });
   const { report, stats, git } = useHome();
+  // Asked for from elsewhere (Knowledge › 記憶's line): a tab.
+  useEffect(() => {
+    const on = (e: Event) => pick({ tab: (e as CustomEvent<Pick["tab"]>).detail });
+    window.addEventListener("recursion:dash-tab", on);
+    return () => window.removeEventListener("recursion:dash-tab", on);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const { state } = useSnapshot();
   // Asked for again at once by the button; it turns while any ask is out, the minute's too (a moment at least, to be seen).
   const [tick, setTick] = useState(0);
@@ -144,19 +151,21 @@ export function DashboardView() {
         <button className={`usage-refresh${spin ? " spinning" : ""}`} onClick={() => setTick((n) => n + 1)} title={t("dash.refresh")} aria-label={t("dash.refresh")}>
           <Icon name="reload" size={14} />
         </button>
-        {at[tab] && { usage: report, tools: stats, project: git }[tab] && (
+        {tab !== "errors" && at[tab] && { usage: report, tools: stats, project: git }[tab] && (
           <span key={at[tab]} className="dash-at dim">{t("dash.updated", { time: new Date(at[tab]).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) })}</span>
         )}
         <span className="dash-note">{t("dash.local")}</span>
       </div>
       <div className="dtool-tabs" role="tablist">
-        {(["usage", "tools", "project"] as const).map((k) => (
+        {(["usage", "tools", "project", "errors"] as const).map((k) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => pick({ tab: k })}>
             {t(`dash.tab.${k}`)}
           </button>
         ))}
       </div>
-      {tab === "project" ? (
+      {tab === "errors" ? (
+        <ErrorsReport days={days} session={session} tick={tick} goTo={goTo} />
+      ) : tab === "project" ? (
         <ProjectsReport days={days} session={session} tick={tick} stamp={at.project ?? 0} onAsk={() => setSpin(Date.now())} />
       ) : tab === "tools" ? (
         <ToolsReport days={days} session={session} runs={runs} tick={tick} stamp={at.tools ?? 0} onAsk={() => setSpin(Date.now())} goTo={goTo} />

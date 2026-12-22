@@ -4334,3 +4334,39 @@ button.pmx-mg:hover { color: var(--fg); }
 .mem-terms { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .mem-terms th, .mem-terms td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .mem-terms th { color: var(--fg-2); font-weight: 500; }
+
+/* Memory: a mistake's kind, and the last 30 days' mistakes in a line (to the Dashboard's 錯誤 tab). */
+.mem-kind { color: var(--pk); background: color-mix(in srgb, var(--pk) 10%, transparent); }
+.mem-errline { margin: 0 0 8px; font-size: 12.5px; color: var(--dim); }
+.mem-errline .linkish { all: unset; cursor: pointer; color: var(--accent, var(--or)); }
+.mem-errline .linkish:hover { text-decoration: underline; }
+
+/* Dashboard › 錯誤 (DashboardErrors.tsx). */
+.dash-head-sub { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.err-note { font-size: 12px; }
+.err-kpi-name { font-size: 17px !important; letter-spacing: 0 !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.err-kinds { display: grid; gap: 2px; }
+.err-kind { all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: minmax(120px, 220px) minmax(60px, 1fr) 36px minmax(0, auto); align-items: center; gap: 12px; padding: 6px 8px; border-radius: 8px; font-size: 13px; }
+.err-kind:hover, .err-kind.on { background: var(--side); }
+.err-kind.none .err-kind-name { color: var(--dim); font-style: italic; }
+.err-kind-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.err-kind-bar { height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--fg) 6%, transparent); overflow: hidden; }
+.err-kind-bar i { display: block; height: 100%; border-radius: 4px; background: var(--pk); transform-origin: left; animation: err-grow .6s cubic-bezier(.2, .7, .3, 1) both; animation-delay: calc(min(var(--i), 20) * 30ms); }
+.err-kind.none .err-kind-bar i { background: var(--line-mid); }
+@keyframes err-grow { from { transform: scaleX(0); } }
+.err-kind-n { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.err-kind-ls { display: flex; gap: 4px; flex-wrap: wrap; }
+.err-more { all: unset; cursor: pointer; font-size: 12px; padding: 4px 8px; }
+.err-more:hover { color: var(--fg); }
+.err-detail { margin: 2px 0 8px 22px; padding: 8px 0 8px 12px; border-left: 2px solid var(--line-mid); display: grid; gap: 8px; min-width: 0; }
+.err-cats { display: flex; flex-wrap: wrap; gap: 6px; }
+.err-cat { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 14px; font-size: 12px; color: var(--fg-2, var(--fg)); }
+.err-cat b { font-variant-numeric: tabular-nums; }
+.err-cat.on { border-color: var(--accent, var(--or)); background: var(--sel); }
+.err-table td.err-what { white-space: normal; min-width: 240px; }
+.err-table tr.off { opacity: .6; cursor: default; }
+.err-seg { margin-left: auto; font-weight: 400; font-size: 11.5px; }
+.err-heat th { font-weight: 500; font-size: 11.5px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.err-heat td.err-cell { text-align: center; border-radius: 4px; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .err-kind-bar i { animation: none; } }
+.err-one { font-size: 12px; }

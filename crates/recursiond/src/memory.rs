@@ -124,7 +124,8 @@ pub struct Event {
     pub by: String,
     #[serde(default)]
     pub alias: String,
-    /// task_done, task_failed, task_back, task_pass, doubt, thumbs_down.
+    /// task_done, task_failed, task_back, task_pass, doubt, thumbs_down; lesson (a mistake a lesson
+/// was learned from, found any other way).
     pub kind: String,
     /// What it was about: the task's title, the message's start.
     pub text: String,
@@ -134,6 +135,24 @@ pub struct Event {
     /// The messages it points at (chat numbers).
     #[serde(default)]
     pub msgs: Vec<u64>,
+    /// The model the member ran on then (for the count of mistakes by model).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// The lesson learned from it (its id), if one was.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lesson: String,
+    /// What kind of mistake, broadly (大類) and closely (小類): named by the agent writing its
+    /// lesson, sorted again (merged, renamed, filled in) each time the memory is tidied.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+}
+
+/// The kinds of event that are a mistake (counted in the mistake stats): the rest are things done.
+pub const MISTAKES: &[&str] = &["task_failed", "task_back", "doubt", "thumbs_down", "lesson"];
+pub fn is_mistake(kind: &str) -> bool {
+    MISTAKES.contains(&kind)
 }
 
 /// What an agent learned: it went wrong first, then this worked. Written by the agents and in
@@ -158,6 +177,14 @@ pub struct Lesson {
     /// Turned off (by the human, or found wrong): why. Not given to the agents any more.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub off: String,
+    /// The events it was learned from (their ids): what went wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<String>,
+    /// The kind of mistake it is about, as its events (大類, 小類).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
 }
 
 impl Lesson {
@@ -169,8 +196,10 @@ impl Lesson {
     }
     pub fn for_agent(&self) -> String {
         let ev = self.evidence.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
+        let from = if self.events.is_empty() { String::new() } else { format!("Learned from: {}\n", self.events.iter().map(|e| format!("E-{e}")).collect::<Vec<_>>().join(", ")) };
+        let kind = if self.group.is_empty() { String::new() } else { format!("Kind of mistake: {}\n", category_name(&self.group, &self.category)) };
         format!(
-            "# Lesson {} {}\nWhen: {}\nTried first: {}\nWhat worked: {}\nEvidence: {ev} (chat {})\n",
+            "# Lesson {} {}\nWhen: {}\nTried first: {}\nWhat worked: {}\nEvidence: {ev} (chat {})\n{from}{kind}",
             self.label(),
             if self.off.is_empty() { String::new() } else { format!("(off: {})", self.off) },
             self.when,
@@ -186,19 +215,20 @@ pub fn events(project: &str) -> Vec<Event> {
     std::fs::read_to_string(dir(project).join("events.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
-/// Kept as said; the same thing (kind and text and messages) at most once a minute.
-pub fn record(project: &str, mut e: Event) {
+/// Kept as said; the same thing (kind and text and messages) at most once a minute. Its id, if kept.
+pub fn record(project: &str, mut e: Event) -> Option<String> {
     if project.is_empty() {
-        return;
+        return None;
     }
     let had = events(project);
     if had.iter().rev().take(50).any(|x| x.kind == e.kind && x.text == e.text && x.msgs == e.msgs && e.at.saturating_sub(x.at) < 60_000) {
-        return;
+        return None;
     }
     let _g = lock();
     if e.id.is_empty() {
         e.id = crate::model::new_id();
     }
+    let id = e.id.clone();
     let d = dir(project);
     let _ = std::fs::create_dir_all(&d);
     if let Ok(line) = serde_json::to_string(&e) {
@@ -207,6 +237,138 @@ pub fn record(project: &str, mut e: Event) {
             let _ = writeln!(f, "{line}");
         }
     }
+    Some(id)
+}
+
+/// Changes one event (by id, or `E-<id>`) in place. Whether there was one.
+pub fn update_event(project: &str, id: &str, f: impl FnOnce(&mut Event)) -> bool {
+    let id = id.trim().trim_start_matches("E-");
+    let mut all = events(project);
+    let Some(e) = all.iter_mut().find(|e| e.id == id) else { return false };
+    f(e);
+    let _g = lock();
+    let d = dir(project);
+    let body: String = all.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
+    let tmp = d.join("events.jsonl.tmp");
+    std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, d.join("events.jsonl")).is_ok()
+}
+
+/// A lesson and the event it was learned from, each pointing at the other. With no event given
+/// (or none by that id), one is kept for it: "it went wrong here", so every mistake a lesson was
+/// learned from is counted among the events, however it was found. `ev`: the event to keep then.
+pub fn link_lesson(project: &str, lesson: &str, event: Option<&str>, ev: Event) -> Result<String, String> {
+    // The event is the kind of mistake its lesson says (when it says one).
+    let (group, category) = lessons(project).into_iter().find(|l| l.id == lesson).map(|l| (l.group, l.category)).unwrap_or_default();
+    let linked = event
+        .filter(|e| {
+            update_event(project, e, |x| {
+                x.lesson = lesson.to_string();
+                if !group.is_empty() {
+                    (x.group, x.category) = (group.clone(), category.clone());
+                }
+            })
+        })
+        .map(|e| e.trim().trim_start_matches("E-").to_string());
+    let id = match linked {
+        Some(id) => id,
+        None => record(project, Event { lesson: lesson.to_string(), group: if group.is_empty() { ev.group.clone() } else { group.clone() }, category: if group.is_empty() { ev.category.clone() } else { category.clone() }, ..ev }).ok_or("the event wasn't kept")?,
+    };
+    with_lessons(project, |all| {
+        if let Some(l) = all.iter_mut().find(|l| l.id == lesson) {
+            if !l.events.contains(&id) {
+                l.events.push(id.clone());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(id)
+}
+
+/// Lessons written before events were kept for them get one each, when they were written.
+pub fn link_old_lessons(project: &str) {
+    for l in lessons(project).into_iter().filter(|l| l.events.is_empty()) {
+        let ev = Event { at: l.at, chat: l.chat.clone(), alias: l.by.clone(), kind: "lesson".into(), text: l.when.clone(), outcome: l.worked.chars().take(1500).collect(), msgs: l.evidence.clone(), ..Default::default() };
+        let _ = link_lesson(project, &l.id, None, ev);
+    }
+}
+
+/// The kinds of mistake in use (大類, 小類) and how many times each happened, most first.
+pub fn categories(project: &str) -> Vec<(String, String, usize)> {
+    let mut out: Vec<(String, String, usize)> = Vec::new();
+    for e in events(project).into_iter().filter(|e| is_mistake(&e.kind) && !e.group.is_empty()) {
+        match out.iter_mut().find(|o| o.0 == e.group && o.1 == e.category) {
+            Some(o) => o.2 += 1,
+            None => out.push((e.group, e.category, 1)),
+        }
+    }
+    out.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+    out
+}
+
+/// "大類 › 小類".
+pub fn category_name(group: &str, category: &str) -> String {
+    if category.is_empty() { group.to_string() } else { format!("{group} › {category}") }
+}
+
+/// A lesson's kind of mistake, and its events' with it.
+pub fn set_category(project: &str, lesson: &str, group: &str, category: &str) -> Result<(), String> {
+    let events = with_lessons(project, |all| {
+        let l = find(all, lesson).ok_or_else(|| format!("no lesson {lesson}"))?;
+        (l.group, l.category) = (group.to_string(), category.to_string());
+        Ok(l.events.clone())
+    })?;
+    for e in events {
+        update_event(project, &e, |x| (x.group, x.category) = (group.to_string(), category.to_string()));
+    }
+    Ok(())
+}
+
+/// One kind of mistake after a tidy: what it is called now, the kinds it takes in (by their
+/// "大類 › 小類" names) and the events put in it.
+#[derive(Debug, Clone, Default)]
+pub struct Sort {
+    pub group: String,
+    pub category: String,
+    pub from: Vec<String>,
+    pub events: Vec<String>,
+}
+
+/// Sorts the mistakes again: each kind named in a `from` takes its new name, each event listed
+/// goes in its kind, lessons with them. How many events changed kind.
+pub fn resort(project: &str, sorts: &[Sort]) -> Result<usize, String> {
+    let target = |g: &str, c: &str, id: &str| -> Option<&Sort> {
+        let name = category_name(g, c);
+        sorts.iter().find(|s| s.events.iter().any(|e| e.trim().trim_start_matches("E-") == id)).or_else(|| if g.is_empty() { None } else { sorts.iter().find(|s| s.from.iter().any(|f| f.trim() == name)) })
+    };
+    let mut all = events(project);
+    let mut changed = 0;
+    for e in all.iter_mut().filter(|e| is_mistake(&e.kind)) {
+        if let Some(s) = target(&e.group, &e.category, &e.id) {
+            if e.group != s.group || e.category != s.category {
+                (e.group, e.category) = (s.group.clone(), s.category.clone());
+                changed += 1;
+            }
+        }
+    }
+    if changed > 0 {
+        let _g = lock();
+        let d = dir(project);
+        let body: String = all.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
+        let tmp = d.join("events.jsonl.tmp");
+        std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, d.join("events.jsonl")).map_err(|e| e.to_string())?;
+    }
+    // A lesson is the kind of its (first) event.
+    let kinds: std::collections::HashMap<String, (String, String)> = all.iter().filter(|e| !e.group.is_empty()).map(|e| (e.id.clone(), (e.group.clone(), e.category.clone()))).collect();
+    with_lessons(project, |ls| {
+        for l in ls.iter_mut() {
+            if let Some((g, c)) = l.events.iter().find_map(|e| kinds.get(e)) {
+                (l.group, l.category) = (g.clone(), c.clone());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(changed)
 }
 
 pub fn lessons(project: &str) -> Vec<Lesson> {
@@ -313,6 +475,9 @@ agent of the project sees its `when` line. Give `id` (L<n>) to change one instea
                 "tried": { "type": "string", "description": "What was tried first, and why it failed" },
                 "worked": { "type": "string", "description": "What worked, and how you know it did" },
                 "evidence": { "type": "array", "items": { "type": "integer" }, "description": "This chat's message numbers it comes from" },
+                "event": { "type": "string", "description": "The event it was learned from, if there is one (E-…, from knowledge_search kind event: a task sent back, a 👎, a doubt); omit and one is kept for it" },
+                "group": { "type": "string", "description": "The broad kind of mistake (大類), a few words, e.g. 狀態沒清 / state left behind. Use one already in use (lesson_write's answer and knowledge_search kind lesson list them) when it is that kind; a new one only for a kind none of them is" },
+                "category": { "type": "string", "description": "The close kind within it (小類), a few words, e.g. 強制停止後思考卡片沒清. Reuse one in use when it is the same mistake" },
                 "off": { "type": "string", "description": "Turn the lesson off: why it no longer holds" }
             }
         }
@@ -370,6 +535,65 @@ mod tests {
         let mut all = lessons(&p);
         assert_eq!(find(&mut all, "L1").map(|l| l.id.clone()), Some("x".into()));
         assert_eq!(relevant(&p, "push", &[], 5).len(), 1);
+        let _ = std::fs::remove_dir_all(dir(&p));
+    }
+
+    #[test]
+    fn a_lesson_and_what_went_wrong_point_at_each_other() {
+        let p = format!("t-{}", crate::model::new_id());
+        let back = record(&p, Event { at: 1_000, kind: "task_back".into(), text: "改 UI".into(), ..Default::default() }).unwrap();
+        with_lessons(&p, |all| {
+            for (id, num, at) in [("a", 1, 10), ("b", 2, 20), ("old", 3, 5)] {
+                all.push(Lesson { id: id.into(), num, at, when: format!("when {id}"), worked: "ok".into(), evidence: vec![num], ..Default::default() });
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Named: the event it came from is the one linked, none added.
+        assert_eq!(link_lesson(&p, "a", Some(&format!("E-{back}")), Event::default()).unwrap(), back);
+        // Not named: one is kept for it.
+        let new = link_lesson(&p, "b", None, Event { at: 30, kind: "lesson".into(), text: "when b".into(), ..Default::default() }).unwrap();
+        // Written before: one each, once.
+        link_old_lessons(&p);
+        link_old_lessons(&p);
+        let ev = events(&p);
+        assert_eq!(ev.len(), 3);
+        assert_eq!(ev.iter().find(|e| e.id == back).unwrap().lesson, "a");
+        assert_eq!(ev.iter().find(|e| e.id == new).unwrap().lesson, "b");
+        let old = ev.iter().find(|e| e.lesson == "old").unwrap();
+        assert_eq!((old.at, old.kind.as_str(), old.msgs.clone()), (5, "lesson", vec![3]));
+        let ls = lessons(&p);
+        assert!(ls.iter().all(|l| l.events.len() == 1));
+        assert!(ls.iter().find(|l| l.id == "a").unwrap().for_agent().contains(&format!("E-{back}")));
+        let _ = std::fs::remove_dir_all(dir(&p));
+    }
+
+    #[test]
+    fn mistakes_are_counted_by_kind_and_sorted_again() {
+        let p = format!("t-{}", crate::model::new_id());
+        with_lessons(&p, |all| {
+            all.push(Lesson { id: "l1".into(), num: 1, when: "強制停止".into(), group: "狀態沒清".into(), category: "思考卡片".into(), ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
+        let e1 = link_lesson(&p, "l1", None, Event { at: 1, kind: "lesson".into(), text: "a".into(), ..Default::default() }).unwrap();
+        assert_eq!(events(&p)[0].group, "狀態沒清", "the event is the kind its lesson says");
+        let e2 = record(&p, Event { at: 100_000, kind: "thumbs_down".into(), text: "b".into(), group: "狀態未清除".into(), category: "串流".into(), ..Default::default() }).unwrap();
+        let e3 = record(&p, Event { at: 200_000, kind: "doubt".into(), text: "c".into(), ..Default::default() }).unwrap();
+        record(&p, Event { at: 300_000, kind: "task_done".into(), text: "d".into(), ..Default::default() });
+        assert_eq!(categories(&p).len(), 2, "only mistakes with a kind are counted");
+        // A tidy: the two names of one group made one, and the doubt with no kind put in it.
+        let sorts = [Sort { group: "狀態沒清".into(), category: "串流".into(), from: vec!["狀態未清除 › 串流".into()], events: vec![format!("E-{e3}")] }];
+        assert_eq!(resort(&p, &sorts).unwrap(), 2);
+        let all = events(&p);
+        assert!(all.iter().filter(|e| e.id == e2 || e.id == e3).all(|e| e.group == "狀態沒清" && e.category == "串流"));
+        assert_eq!(all.iter().find(|e| e.id == e1).unwrap().category, "思考卡片", "a kind not named stays");
+        assert_eq!(all.iter().find(|e| e.kind == "task_done").unwrap().group, "", "what went right is no mistake");
+        assert_eq!(categories(&p), vec![("狀態沒清".to_string(), "串流".to_string(), 2), ("狀態沒清".to_string(), "思考卡片".to_string(), 1)]);
+        // The lesson moved with its event.
+        set_category(&p, "L1", "並發", "競態").unwrap();
+        assert_eq!(lessons(&p)[0].group, "並發");
+        assert_eq!(events(&p).iter().find(|e| e.id == e1).unwrap().category, "競態");
         let _ = std::fs::remove_dir_all(dir(&p));
     }
 

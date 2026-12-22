@@ -35,7 +35,8 @@ alone with around=N, radius=0. Use it when a turn says earlier messages were omi
                 "query": { "type": "string", "description": "Only messages containing these words (any case)" },
                 "chat": { "type": "string", "description": "An agent of a workflow run: another chat (id) its run may read, instead of this one" },
                 "chats": { "type": "boolean", "description": "An agent of a workflow run: list the other chats its run may read (id, name, project)" },
-                "recaps": { "type": "boolean", "description": "The recaps (summaries of messages put away) of this chat, or of `chat`, instead of messages" }
+                "recaps": { "type": "boolean", "description": "The recaps (summaries of messages put away) of this chat, or of `chat`, instead of messages" },
+                "why": { "type": "string", "description": "What you are looking for, in a few words: shown to the human on the call" }
             }
         }
     }])

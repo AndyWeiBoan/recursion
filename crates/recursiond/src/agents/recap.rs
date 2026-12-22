@@ -1202,6 +1202,12 @@ mod tests {
         let guide = hub.entry_guide(&panel, "new", Some(12));
         assert!(guide.contains("Other") && !guide.contains("Starlark"), "{guide}");
         assert!(hub.wiki_tool(&panel, "new", &json!({"chapter":"Other"})).unwrap().contains("Starlark"));
+        // A term by its name, and the list; a search any of whose words may match.
+        assert!(hub.wiki_tool(&panel, "new", &json!({"term":"starlark"})).unwrap().starts_with("# Term: Starlark"));
+        assert!(hub.wiki_tool(&panel, "new", &json!({"term":"?"})).unwrap().contains("Starlark"));
+        assert!(guide.contains("1 terms"), "{guide}");
+        let any = hub.wiki_tool(&panel, "new", &json!({"query":"沒有這個字 Starlark"})).unwrap();
+        assert!(!any.starts_with("No decision"), "{any}");
         // Summed up again: the new one replaces it.
         let mut again = draft(8);
         again.title = "第二版".into();

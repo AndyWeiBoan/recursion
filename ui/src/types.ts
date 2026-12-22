@@ -262,6 +262,7 @@ export type Cmd =
   | { t: "recap_messages"; panel: string; id: number }
   | { t: "knowledge_list" }
   | { t: "memory_list"; project: string }
+  | { t: "memory_stats"; project: string | null }
   | { t: "lesson_set"; project: string; id: string; off?: string; delete?: boolean }
   | { t: "memory_tidy"; project: string }
   | { t: "knowledge_save"; item: import("./knowledgeStore").KItem; secrets?: Record<string, string> }

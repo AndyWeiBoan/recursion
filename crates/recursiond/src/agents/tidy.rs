@@ -31,7 +31,10 @@ impl Hub {
         let events: Vec<memory::Event> = memory::events(project).into_iter().rev().take(EVENTS_READ).collect();
         let terms = memory::terms(project);
         let bare: Vec<&str> = terms.iter().filter(|t| t.aliases.is_empty()).map(|t| t.name.as_str()).take(TERMS_READ).collect();
-        if lessons.is_empty() && bare.is_empty() {
+        // The mistakes, to sort into kinds (大類 › 小類): the kinds in use, and what is in none yet.
+        let kinds = memory::categories(project);
+        let unsorted = events.iter().filter(|e| memory::is_mistake(&e.kind) && e.group.is_empty()).count();
+        if lessons.is_empty() && bare.is_empty() && kinds.is_empty() && unsorted == 0 {
             return Ok(tr!("memory.tidy.nothing"));
         }
         let ls = lessons
@@ -39,10 +42,18 @@ impl Hub {
             .map(|l| format!("{}{}: when: {} | tried: {} | worked: {} | evidence: {:?}", l.label(), if l.off.is_empty() { String::new() } else { format!(" (off: {})", l.off) }, l.when, l.tried, l.worked, l.evidence))
             .collect::<Vec<_>>()
             .join("\n");
-        let es = events.iter().map(|e| format!("{} @{} {}: {} → {}", crate::recaps::clock(e.at), e.alias, e.kind, e.text, e.outcome.chars().take(200).collect::<String>())).collect::<Vec<_>>().join("\n");
+        let es = events
+            .iter()
+            .map(|e| {
+                let kind = if !memory::is_mistake(&e.kind) { String::new() } else if e.group.is_empty() { " [mistake, no kind yet]".into() } else { format!(" [{}]", memory::category_name(&e.group, &e.category)) };
+                format!("E-{} {} @{} {}{kind}: {} → {}", e.id, crate::recaps::clock(e.at), e.alias, e.kind, e.text, e.outcome.chars().take(200).collect::<String>())
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let ks = if kinds.is_empty() { "(none yet)".to_string() } else { kinds.iter().map(|(g, c, n)| format!("{} ({n})", memory::category_name(g, c))).collect::<Vec<_>>().join("\n") };
         let prompt = format!(
             "You tidy a software project's memory for its AI agents. Answer with only a JSON object, nothing around it:
-{{\"off\": [{{\"id\": \"L<n>\", \"why\": \"…\"}}], \"merge\": [{{\"keep\": \"L<n>\", \"drop\": [\"L<n>\"], \"when\": \"…\", \"tried\": \"…\", \"worked\": \"…\"}}], \"aliases\": [{{\"name\": \"…\", \"aliases\": [\"…\"]}}]}}
+{{\"off\": [{{\"id\": \"L<n>\", \"why\": \"…\"}}], \"merge\": [{{\"keep\": \"L<n>\", \"drop\": [\"L<n>\"], \"when\": \"…\", \"tried\": \"…\", \"worked\": \"…\"}}], \"aliases\": [{{\"name\": \"…\", \"aliases\": [\"…\"]}}], \"kinds\": [{{\"group\": \"…\", \"category\": \"…\", \"from\": [\"大類 › 小類\"], \"events\": [\"E-…\"]}}]}}
 
 - off: lessons (in use) that the events below show no longer hold, or that are wrong. Only with a reason the events or the lessons \
 themselves give; none is fine.
@@ -50,13 +61,21 @@ themselves give; none is fine.
 None is fine.
 - aliases: for the terms listed last, the same thing's names in the other language (中文 ↔ English: 咒語 ↔ Spells, 辯論 ↔ Debate) \
 and other ways people write it. Only names you are sure mean the same thing in this project; skip a term with none.
-Keep the language each lesson is written in.
+- kinds: the kinds of mistake, sorted again. Each mistake (events marked [..]) has a broad kind (group, 大類) and a close one \
+(category, 小類), a few words each. Keep the groups few (about 8 at most) and broad, so counting them says what goes wrong most; a \
+category is one mistake that can happen again. List a kind here to rename or merge kinds in use into it (`from`: their names as \
+shown, 大類 › 小類) and to put mistakes with no kind yet in it (`events`: their E- ids). Every mistake marked \"no kind yet\" goes in \
+one. Kinds in use that are fine as they are need not be listed.
+Keep the language each lesson is written in; name kinds in the language most lessons are in.
 
 Lessons:
 {ls}
 
 Latest events (newest first):
 {es}
+
+Kinds of mistake in use (times):
+{ks}
 
 Terms without other names:
 {}",
@@ -66,7 +85,7 @@ Terms without other names:
         let run = Mutex::new(Run::default());
         let live = |id: &str| lessons.iter().any(|l| l.label() == id && l.off.is_empty());
         let plan: Value = self
-            .decisions_turn(&w, &prompt, &run, 800, &|_| {}, |v| {
+            .decisions_turn(&w, &prompt, &run, 2000, &|_| {}, |v| {
                 for o in v["off"].as_array().into_iter().flatten() {
                     let id = o["id"].as_str().unwrap_or("");
                     if !live(id) {
@@ -84,6 +103,22 @@ Terms without other names:
                     }
                     if ["when", "tried", "worked"].iter().any(|k| m[*k].as_str().unwrap_or("").trim().is_empty()) {
                         return Err(format!("merge into {keep}: give when, tried and worked"));
+                    }
+                }
+                let names: Vec<String> = kinds.iter().map(|(g, c, _)| memory::category_name(g, c)).collect();
+                for k in v["kinds"].as_array().into_iter().flatten() {
+                    if k["group"].as_str().unwrap_or("").trim().is_empty() {
+                        return Err("kinds: each needs a group".into());
+                    }
+                    for f in k["from"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
+                        if !names.iter().any(|n| n == f.trim()) {
+                            return Err(format!("kinds: {f} isn't a kind in use (name them as listed)"));
+                        }
+                    }
+                    for e in k["events"].as_array().into_iter().flatten().filter_map(|e| e.as_str()) {
+                        if !events.iter().any(|x| memory::is_mistake(&x.kind) && x.id == e.trim().trim_start_matches("E-")) {
+                            return Err(format!("kinds: {e} isn't a mistake listed"));
+                        }
                     }
                 }
                 Ok(v.clone())
@@ -154,6 +189,19 @@ Terms without other names:
         if filled > 0 {
             memory::set_aliases(project, &table)?;
             said.push(tr!("memory.tidy.aliases", n = filled));
+        }
+        let strs = |v: &Value| v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).collect::<Vec<_>>();
+        let sorts: Vec<memory::Sort> = plan["kinds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|k| memory::Sort { group: k["group"].as_str().unwrap_or("").trim().into(), category: k["category"].as_str().unwrap_or("").trim().into(), from: strs(&k["from"]), events: strs(&k["events"]) })
+            .collect();
+        if !sorts.is_empty() {
+            let moved = memory::resort(project, &sorts)?;
+            if moved > 0 {
+                said.push(tr!("memory.tidy.kinds", n = moved, k = memory::categories(project).iter().map(|(g, _, _)| g.clone()).collect::<std::collections::BTreeSet<_>>().len()));
+            }
         }
         Ok(if said.is_empty() { tr!("memory.tidy.same") } else { said.join("\n") })
     }

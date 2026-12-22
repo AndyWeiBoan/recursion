@@ -628,12 +628,35 @@ Rules:
         let chapter_of = |i: &Item| if chapters.contains(&i.chapter) { i.chapter.clone() } else { String::new() };
         let low = |s: &str| s.to_lowercase();
         let want = args["chapter"].as_str().map(str::trim).filter(|c| !c.is_empty());
-        let query = args["query"].as_str().map(str::trim).filter(|q| !q.is_empty());
-        let picked: Vec<&Item> = match (want, query) {
+        let glossary = crate::memory::terms(&project);
+        // A term: what it means, its other names, and the decisions that name it under any of them.
+        let mut head = String::new();
+        let term_q = match args["term"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+            Some(t) => {
+                let lt = low(t);
+                let names = |x: &crate::recaps::Term| std::iter::once(&x.name).chain(x.aliases.iter()).map(|n| low(n)).collect::<Vec<_>>();
+                let found = glossary.iter().find(|x| names(x).contains(&lt)).or_else(|| glossary.iter().find(|x| names(x).iter().any(|n| n.contains(&lt))));
+                let Some(x) = found.filter(|_| t != "?") else {
+                    let all: Vec<String> = glossary.iter().map(|x| if x.aliases.is_empty() { x.name.clone() } else { format!("{} ({})", x.name, x.aliases.join(", ")) }).collect();
+                    let no = if t == "?" { String::new() } else { format!("No term \"{t}\". ") };
+                    return Ok(format!("{no}The project's terms: {}.", all.join("; ")));
+                };
+                head = format!("# Term: {}{}\n{}\n\n", x.name, if x.aliases.is_empty() { String::new() } else { format!(" (also: {})", x.aliases.join(", ")) }, x.desc);
+                Some(std::iter::once(x.name.clone()).chain(x.aliases.iter().cloned()).collect::<Vec<_>>().join(" "))
+            }
+            None => None,
+        };
+        let query = term_q.or_else(|| args["query"].as_str().map(str::trim).filter(|q| !q.is_empty()).map(str::to_string));
+        let picked: Vec<&Item> = match (want, query.as_deref()) {
             (Some(c), _) => all.iter().filter(|i| low(&chapter_of(i)).contains(&low(c)) || (c == "Other" && chapter_of(i).is_empty())).collect(),
+            // Keywords, any of which may match, each under the glossary's other names for it (推送 ↔
+            // push); those matching more of them kept first, then shown in the order made.
             (None, Some(q)) => {
-                let words: Vec<String> = q.split_whitespace().map(low).collect();
-                all.iter().filter(|i| words.iter().all(|w| low(i.words()).contains(w.as_str()) || low(&i.chapter).contains(w.as_str()))).collect()
+                let docs: Vec<(String, String, u64)> = all.iter().map(|i| (i.words().to_string(), i.chapter.clone(), i.at)).collect();
+                let mut hit = crate::memory::rank(q, &glossary, &docs);
+                hit.truncate(WIKI_FOUND);
+                hit.sort();
+                hit.into_iter().map(|n| &all[n]).collect()
             }
             (None, None) => {
                 let mut order = chapters.clone();
@@ -645,11 +668,13 @@ Rules:
                         (n > 0).then(|| format!("- {} — {n} decisions", if c.is_empty() { "Other" } else { c }))
                     })
                     .collect();
-                return Ok(format!("The project Wiki's chapters (this chat's decisions up to #{upto}, and its other chats'); read one with chapter:\n{}", dir.join("\n")));
+                // How many terms only: this goes into every agent's first turn.
+                let terms = if glossary.is_empty() { String::new() } else { format!("\nAnd {} terms: `term` with one's name reads it with the decisions that name it, `term: \"?\"` lists them.", glossary.len()) };
+                return Ok(format!("The project Wiki's chapters (this chat's decisions up to #{upto}, and its other chats'); read one with chapter:\n{}{terms}", dir.join("\n")));
             }
         };
         if picked.is_empty() {
-            return Ok(format!("No decision there. The chapters: {}.", chapters.join(", ")));
+            return Ok(format!("{head}No decision there. The chapters: {}.", chapters.join(", ")));
         }
         let now = now_ms();
         let evs: Vec<decisions::Event> = picked.iter().map(|i| decisions::Event { time: now, kind: "found".into(), id: i.id.clone(), by: member.into(), v: i.version() }).collect();
@@ -665,7 +690,7 @@ Rules:
             out.push(line(i));
         }
         Ok(format!(
-            "{}\n(In the order they were made: when two clash, the later holds. Read a decision's message before you rely on its details: one of this chat with chat_read, one of another chat in its recap with knowledge_read.)",
+            "{head}{}\n(In the order they were made: when two clash, the later holds. Read a decision's message before you rely on its details: one of this chat with chat_read, one of another chat in its recap with knowledge_read.)",
             out.join("\n")
         ))
     }
@@ -741,7 +766,9 @@ fn terms(project: &str) -> Vec<Value> {
     }
     // Those that come up most, first.
     out.sort_by(|a, b| b.3.len().cmp(&a.3.len()).then(b.2.len().cmp(&a.2.len())));
-    out.into_iter().map(|(name, desc, recaps, at)| json!({ "name": name, "desc": desc, "recaps": recaps, "sources": at.iter().map(|(r, n)| json!({ "recap": r, "at": n })).collect::<Vec<_>>() })).collect()
+    let other = crate::memory::terms(project);
+    let aliases = |name: &str| other.iter().find(|t| t.name.to_lowercase() == name.to_lowercase()).map(|t| t.aliases.clone()).unwrap_or_default();
+    out.into_iter().map(|(name, desc, recaps, at)| json!({ "aliases": aliases(&name), "name": name, "desc": desc, "recaps": recaps, "sources": at.iter().map(|(r, n)| json!({ "recap": r, "at": n })).collect::<Vec<_>>() })).collect()
 }
 
 fn recaps_name(r: &recaps::Recap) -> String {
@@ -956,19 +983,26 @@ fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collecti
     format!("- {} ({}{read}){maybe}", i.words(), place(i, here, names))
 }
 
+/// At most this many decisions found by `query` or `term`.
+const WIKI_FOUND: usize = 40;
+
 /// The `wiki_read` MCP tool.
 pub fn wiki_tools() -> Value {
     json!([{
         "name": "wiki_read",
         "description": "Read this project's Wiki: the decisions made in its chats, by chapter (subject), each with the message it was made at \
 (#N in this chat, read it with chat_read; one of another chat names it, read it in its recap with knowledge_read) and, when a later one may have changed it, which. Give a `chapter` (its title, or part of it) for that \
-chapter whole, or `query` (words) for the decisions that mention them; with neither, the chapters. Read the chapter of what you \
+chapter whole; `query` (a few short keywords, any of which may match, in both languages: `推送 push 被擋`) for the decisions that \
+mention them, those matching more first; or `term` (a term of the project's glossary, by any of its names) for what it means and the \
+decisions that name it. With none, the chapters and the terms. Read the chapter of what you \
 are about to work on before you start.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "chapter": { "type": "string", "description": "A chapter's title, or part of it" },
-                "query": { "type": "string", "description": "Words the decisions mention (any case)" }
+                "query": { "type": "string", "description": "Keywords the decisions mention, any of which may match (any case)" },
+                "term": { "type": "string", "description": "A term of the project's glossary, by its name or another name (咒語 or Spells); \"?\" lists them" },
+                "why": { "type": "string", "description": "What you are looking for it for, in a few words: shown to the human on the call" }
             }
         }
     }])

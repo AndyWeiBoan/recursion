@@ -17,14 +17,27 @@ export type Lesson = {
   evidence: number[];
   /** Turned off: why. */
   off?: string;
+  /** The events it was learned from (ids): what went wrong. */
+  events?: string[];
+  /** The kind of mistake it is about: broad (大類) and close (小類). */
+  group?: string;
+  category?: string;
 };
-export type MemEvent = { id: string; at: number; chat: string; by: string; alias: string; kind: string; text: string; outcome?: string; msgs?: number[] };
+/** `lesson`: the id of the lesson learned from it; `model`: what the member ran on then. */
+export type MemEvent = { id: string; at: number; chat: string; by: string; alias: string; kind: string; text: string; outcome?: string; msgs?: number[]; model?: string; lesson?: string; group?: string; category?: string };
+/** The kinds of event that are a mistake (memory.rs MISTAKES). */
+export const MISTAKES = ["task_failed", "task_back", "doubt", "thumbs_down", "lesson"];
+/** A mistake, for the Dashboard's 錯誤 tab (memory_stats). */
+export type Mistake = { project: string; project_name: string; id: string; at: number; chat: string; chat_title: string; chat_open: boolean; alias: string; kind: string; text: string; model: string; lesson: string; group: string; category: string; msgs: number[] };
+export type MistakeLesson = { project: string; id: string; label: string; at: number; when: string; off: boolean; group: string; category: string };
+export type Mistakes = { project: string | null; mistakes: Mistake[]; lessons: MistakeLesson[] };
 export type MemTerm = { name: string; desc: string; aliases?: string[] };
 export type Memory = { project: string; lessons: Lesson[]; events: MemEvent[]; terms: MemTerm[] };
 /** A tidy now or last: working, then done (its report) or failed. */
 export type Tidy = { state: "working" | "done" | "failed"; report?: string; error?: string };
 
 const mem = new Map<string, Memory>();
+let mistakes: Mistakes | null = null;
 const tidy = new Map<string, Tidy>();
 const watching = new Map<string, number>();
 const subs = new Set<() => void>();
@@ -36,6 +49,9 @@ export function onMemoryEvent(m: { t: string; [k: string]: unknown }) {
   switch (m.t) {
     case "memory":
       mem.set(project, m as unknown as Memory);
+      break;
+    case "memory_stats":
+      mistakes = m as unknown as Mistakes;
       break;
     case "memory_changed":
       if (watching.get(project)) send({ t: "memory_list", project });
@@ -67,3 +83,12 @@ export const tidyMemory = (project: string) => {
   changed();
   send({ t: "memory_tidy", project });
 };
+
+/** The mistakes made, every project's (null) or one's: asked for again on `tick`. */
+export function useMistakes(project: string | null, tick: number): Mistakes | null {
+  useEffect(() => {
+    send({ t: "memory_stats", project });
+  }, [project, tick]);
+  const v = useSyncExternalStore(subscribe, () => mistakes);
+  return v && (v.project ?? null) === project ? v : null;
+}

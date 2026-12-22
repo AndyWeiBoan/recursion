@@ -30,7 +30,34 @@ export type Decision = {
   chapter: string;
 };
 export type DecisionStats = { found: number; opened: number; used: number; doubts: number; wrong: number; missed: number; misused: number; last: number };
-export type WikiTerm = { name: string; desc: string; recaps: number[]; sources: { recap: number; at: number }[] };
+/** `aliases`: its other names (中英), from the glossary. */
+export type WikiTerm = { name: string; desc: string; aliases?: string[]; recaps: number[]; sources: { recap: number; at: number }[] };
+
+/** The decisions a search finds, as the daemon's (memory.rs) finds them: the words split on spaces
+ *  and commas, each looked for under the glossary's other names for it too (推送 ↔ push); any may
+ *  match, those matching more first. */
+export function rankDecisions<T extends { text: string }>(items: T[], query: string, terms: WikiTerm[]): T[] {
+  const keys = [...new Set(query.toLowerCase().split(/[\s,，、;；|]+/).filter(Boolean))];
+  if (!keys.length) return [];
+  const groups = keys.map((k) => {
+    const names = new Set([k]);
+    for (const t of terms) {
+      const all = [t.name, ...(t.aliases ?? [])].map((n) => n.toLowerCase());
+      if (all.includes(k)) all.forEach((n) => names.add(n));
+    }
+    return [...names];
+  });
+  const whole = query.trim().toLowerCase();
+  return items
+    .map((d, i) => {
+      const text = d.text.toLowerCase();
+      const hits = groups.filter((g) => g.some((n) => text.includes(n))).length;
+      return { d, i, score: hits + (keys.length > 1 && text.includes(whole) ? 0.5 : 0) };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map((x) => x.d);
+}
 export type DecisionLog = { time: number; kind: "all" | "new"; added: number; replaced: number; model?: string; tokens_in?: number; tokens_out?: number; cost_usd?: number | null; secs?: number };
 export type Decisions = {
   project: string;

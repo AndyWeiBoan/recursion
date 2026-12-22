@@ -3,8 +3,22 @@
 import { useState } from "react";
 import { t } from "./i18n";
 import { Icon } from "./icons";
-import { deleteLesson, lessonLabel, setLessonOff, tidyMemory, useMemory, useTidy, type Lesson } from "./memoryStore";
+import { deleteLesson, lessonLabel, MISTAKES, setLessonOff, tidyMemory, useMemory, useTidy, type Lesson, type MemEvent } from "./memoryStore";
 import { when } from "./Knowledge";
+import { send } from "./client";
+
+/** "大類 › 小類". */
+const kindName = (x: { group?: string; category?: string }) => (x.group ? (x.category ? `${x.group} › ${x.category}` : x.group) : "");
+
+/** The Dashboard, on its 錯誤 tab. */
+function openMistakes() {
+  send({ t: "home_page", kind: "dashboard" });
+  try {
+    const k = "recursion.dashboard";
+    localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k) ?? "{}"), tab: "errors" }));
+  } catch {}
+  window.dispatchEvent(new CustomEvent("recursion:dash-tab", { detail: "errors" }));
+}
 
 /** The newest this many events are listed. */
 const EVENTS_LISTED = 60;
@@ -15,8 +29,13 @@ export function MemoryView({ project }: { project: string }) {
   const [tab, setTab] = useState<"lessons" | "events" | "terms">("lessons");
   if (!m) return <p className="dim">{t("common.loading")}</p>;
   const live = m.lessons.filter((l) => !l.off);
+  const byId = new Map(m.lessons.map((l) => [l.id, l]));
   const off = m.lessons.filter((l) => l.off);
   const bare = m.terms.filter((x) => !x.aliases?.length).length;
+  // The last 30 days' mistakes, in a line, and the kind made most.
+  const since = Date.now() - 30 * 86_400_000;
+  const wrong = m.events.filter((e) => MISTAKES.includes(e.kind) && e.at >= since);
+  const most = Object.entries(wrong.reduce<Record<string, number>>((a, e) => (e.group ? ((a[e.group] = (a[e.group] ?? 0) + 1), a) : a), {})).sort((a, b) => b[1] - a[1])[0];
   return (
     <div className="mem">
       <div className="mem-tidy">
@@ -26,6 +45,12 @@ export function MemoryView({ project }: { project: string }) {
         {tidy?.state === "done" && <p className="mem-report">{tidy.report}</p>}
         {tidy?.state === "failed" && <p className="mem-report err">{tidy.error}</p>}
       </div>
+      {wrong.length > 0 && (
+        <p className="mem-errline">
+          {most ? t("mem.errLine", { n: wrong.length, top: most[0] }) : t("mem.errLineNone", { n: wrong.length })}{" "}
+          <button className="linkish" onClick={openMistakes}>{t("mem.errOpen")} →</button>
+        </p>
+      )}
       <div className="kn-dtabs" role="tablist">
         {(["lessons", "events", "terms"] as const).map((k) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
@@ -37,7 +62,7 @@ export function MemoryView({ project }: { project: string }) {
         <>
           {!m.lessons.length && <p className="dim">{t("mem.noLessons")}</p>}
           {[...live, ...off].map((l) => (
-            <LessonCard key={l.id} project={project} l={l} />
+            <LessonCard key={l.id} project={project} l={l} from={m.events.filter((e) => l.events?.includes(e.id))} />
           ))}
         </>
       )}
@@ -51,8 +76,10 @@ export function MemoryView({ project }: { project: string }) {
               <li key={e.id}>
                 <span className={`kn-tag mem-k-${e.kind}`}>{t(`mem.kind.${e.kind}`)}</span> <b>{e.text}</b>
                 {e.outcome && <span className="dim"> → {e.outcome}</span>}
+                {e.group && <span className="kn-tag mem-kind">{kindName(e)}</span>}
+                {e.lesson && byId.has(e.lesson) && <span className="kn-tag mem-link" title={byId.get(e.lesson)!.when}>{t("mem.learned", { l: lessonLabel(byId.get(e.lesson)!) })}</span>}
                 <span className="dim mem-when">
-                  {e.alias ? `@${e.alias} · ` : ""}
+                  {e.alias ? `@${e.alias}${e.model ? ` (${e.model})` : ""} · ` : ""}
                   {when(e.at)}
                 </span>
               </li>
@@ -84,12 +111,13 @@ export function MemoryView({ project }: { project: string }) {
   );
 }
 
-function LessonCard({ project, l }: { project: string; l: Lesson }) {
+function LessonCard({ project, l, from }: { project: string; l: Lesson; from: MemEvent[] }) {
   const [sure, setSure] = useState(false);
   return (
     <div className={`mem-lesson${l.off ? " off" : ""}`}>
       <div className="mem-lhead">
         <b>{lessonLabel(l)}</b> <span>{l.when}</span>
+        {l.group && <span className="kn-tag mem-kind">{kindName(l)}</span>}
       </div>
       <dl>
         <dt>{t("mem.tried")}</dt>
@@ -103,6 +131,12 @@ function LessonCard({ project, l }: { project: string; l: Lesson }) {
         {l.evidence.length > 0 && ` · ${l.evidence.map((n) => `#${n}`).join(" ")}`}
         {l.off && ` · ${t("mem.offBecause", { why: l.off })}`}
       </p>
+      {from.some((e) => e.kind !== "lesson") && (
+        <p className="dim mem-when">
+          {t("mem.from")}{" "}
+          {from.filter((e) => e.kind !== "lesson").map((e) => `${t(`mem.kind.${e.kind}`)}「${e.text.slice(0, 40)}」`).join("、")}
+        </p>
+      )}
       <div className="mem-lfoot">
         {l.off ? (
           <button onClick={() => setLessonOff(project, l.id, "")}>

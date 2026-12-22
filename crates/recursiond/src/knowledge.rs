@@ -1007,7 +1007,8 @@ something was tried before.",
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Words to look for (any case)" },
-                    "kind": { "type": "string", "enum": ["recap", "source", "conn", "note", "custom", "lesson", "event"], "description": "Only this kind" }
+                    "kind": { "type": "string", "enum": ["recap", "source", "conn", "note", "custom", "lesson", "event"], "description": "Only this kind" },
+                    "why": { "type": "string", "description": "What you are looking for it for, in a few words: shown to the human on the call" }
                 }
             }
         },

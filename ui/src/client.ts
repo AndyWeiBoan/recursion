@@ -401,6 +401,7 @@ export async function connect() {
         case "memory":
         case "memory_changed":
         case "memory_tidy":
+        case "memory_stats":
           onMemoryEvent(m);
           break;
         case "ws_skills":
