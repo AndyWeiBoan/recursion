@@ -3078,6 +3078,8 @@ async fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Recaps' decisions from before they named the human's yes: given it, before anyone reads them.
+    recaps::migrate_all();
     let (bind, port) = webui::listen();
     let token = webui::token(bind);
     let (changed, _) = broadcast::channel(64);

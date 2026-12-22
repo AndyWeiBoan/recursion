@@ -308,6 +308,47 @@ pub fn confirm_marks(d: &mut Draft, human: &dyn Fn(u64) -> bool) -> usize {
     n
 }
 
+/// Recaps written before a decision named the human's yes get one now, free: a decision made at
+/// the human's own message has it there; one at an agent's message is "unconfirmed" until it is
+/// looked at (`memory_review`). Nothing else changes, so it can be undone. Returns how many changed.
+pub fn migrate(project: &str) -> usize {
+    let mut all = index(project);
+    let mut n = 0;
+    for r in all.iter_mut() {
+        let old = |m: &Mark| m.kind == "decision" && m.agreed_at.is_none() && m.review.is_empty();
+        if !r.draft.chapters.iter().flat_map(|c| &c.marks).any(old) {
+            continue;
+        }
+        let Ok(msgs) = messages(project, r.id) else { continue };
+        for m in r.draft.chapters.iter_mut().flat_map(|c| c.marks.iter_mut()).filter(|m| old(m)) {
+            if msgs.iter().any(|x| x.seq == m.at && x.from == "you") {
+                m.agreed_at = Some(m.at);
+            } else {
+                m.review = "unconfirmed".into();
+            }
+            n += 1;
+        }
+    }
+    if n > 0 {
+        if let Err(e) = save_index(project, &all) {
+            tracing::warn!(project, "recap migrate: {e}");
+            return 0;
+        }
+        tracing::info!(project, marks = n, "recap decisions given the human's yes");
+    }
+    n
+}
+
+/// `migrate` for every project with recaps: once at start.
+pub fn migrate_all() {
+    let Ok(dirs) = std::fs::read_dir(crate::home().join("recaps")) else { return };
+    for d in dirs.flatten() {
+        if let Some(p) = d.file_name().to_str() {
+            migrate(p);
+        }
+    }
+}
+
 /// Whether one part of a draft written in parts fits its messages `from`–`to`: its chapters and
 /// terms, as `validate`, without a title or summary of its own.
 pub fn validate_part(d: &Draft, chat: &str, from: u64, to: u64) -> Result<(), String> {
@@ -561,6 +602,39 @@ mod tests {
         assert_eq!(d.chapters[0].marks.iter().map(|m| m.at).collect::<Vec<_>>(), vec![2]);
         assert_eq!(d.chapters[1].marks.iter().map(|m| m.at).collect::<Vec<_>>(), vec![7]);
         assert!(validate(&d, "c", 1, 9).is_ok());
+    }
+
+    #[test]
+    fn old_decisions_get_the_humans_yes_or_are_unconfirmed() {
+        let project = "migrate-test";
+        let _ = std::fs::remove_dir_all(dir(project));
+        let msg = |seq: u64, from: &str| -> Message { serde_json::from_value(serde_json::json!({"id": seq.to_string(), "ts": seq, "from": from, "seq": seq, "kind": "text", "text": "x"})).unwrap() };
+        let msgs = vec![msg(1, "a1"), msg(2, "you"), msg(3, "a1")];
+        let mut r = made(1, project, "c", "", 1, 3, &msgs);
+        let mark = |kind: &str, at| Mark { kind: kind.into(), text: "d".into(), at, ..Default::default() };
+        r.draft = draft(vec![ch(1, 3)]);
+        r.draft.chapters[0].marks = vec![mark("decision", 2), mark("decision", 3), mark("todo", 1)];
+        store(&r, &msgs, &[], &HashMap::new()).unwrap();
+        append(&r).unwrap();
+        assert_eq!(migrate(project), 2);
+        let got = &index(project)[0].draft.chapters[0].marks;
+        assert_eq!((got[0].kind.as_str(), got[0].agreed_at, got[0].review.as_str()), ("decision", Some(2), ""));
+        assert_eq!((got[1].kind.as_str(), got[1].agreed_at, got[1].review.as_str()), ("decision", None, "unconfirmed"));
+        assert_eq!(got[2].review, "", "a todo is left alone");
+        assert_eq!(migrate(project), 0, "once");
+        let _ = std::fs::remove_dir_all(dir(project));
+    }
+
+    /// On a copy of real recaps: TMPDIR=<dir holding recursiond-test-recaps/<project>> MIGRATE_PROJECT=<project>.
+    #[test]
+    #[ignore]
+    fn migrate_a_copy() {
+        let project = std::env::var("MIGRATE_PROJECT").unwrap();
+        let n = migrate(&project);
+        let marks: Vec<Mark> = index(&project).into_iter().flat_map(|r| r.draft.chapters).flat_map(|c| c.marks).filter(|m| m.kind == "decision").collect();
+        let agreed = marks.iter().filter(|m| m.agreed_at.is_some()).count();
+        let unconfirmed = marks.iter().filter(|m| m.review == "unconfirmed").count();
+        println!("migrated {n}: decisions {} agreed {agreed} unconfirmed {unconfirmed}", marks.len());
     }
 
     #[test]
