@@ -155,8 +155,15 @@ export function ago(ms: number) {
 
 /** Agents' own tools, a list per kind, all on unless turned off here (the daemon's agenttools.rs). */
 const AGENT_TOOLS: { kind: string; tools: { id: string; name: string; key: string }[] }[] = [
-  { kind: "Codex", tools: [{ id: "codex.update_plan", name: "update_plan", key: "agentTools.codexPlan" }] },
+  {
+    kind: "Codex",
+    tools: [
+      { id: "codex.update_plan", name: "update_plan", key: "agentTools.codexPlan" },
+      { id: "codex.reasoning", name: "reasoning summary", key: "agentTools.codexReasoning" },
+    ],
+  },
   { kind: "Claude · Gemini · ACP", tools: [{ id: "recursion.todo_update", name: "todo_update", key: "agentTools.todo" }] },
+  { kind: "Claude", tools: [{ id: "claude.thinking", name: "thinking", key: "agentTools.claudeThinking" }] },
 ];
 
 function AgentTools() {

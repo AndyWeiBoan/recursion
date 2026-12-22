@@ -239,6 +239,12 @@ struct Runtime {
     turn_start: HashMap<String, (u64, Option<u64>)>,
     /// member → its to-do list's message in the turn in progress (updated in place).
     turn_todo: HashMap<String, String>,
+    /// member → its thinking card in the turn in progress, and when the card was last sent to
+    /// the UI (ms: a stretch's words come a few at a time, the card goes out at most every
+    /// THINK_EVERY).
+    turn_think: HashMap<String, (String, u64)>,
+    /// member → when the stretch it is thinking began, while its turn has no thinking card yet.
+    think_wait: HashMap<(String, String), u64>,
     /// Bumped when the chat's rules change; each member gets them again once (see `deliver`).
     rules_version: u64,
     rules_seen: HashMap<String, u64>,
@@ -728,6 +734,7 @@ impl Hub {
             r.turn_todo.remove(member);
             (r.turn_first.remove(member), r.turn_start.remove(member))
         });
+        self.think_over(panel, member);
         // Nothing of its is still being written once its turn is over (a tool call cut short by a
         // stop never heard its end): left so, it would hold up a recap for good.
         let open: Vec<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| m.from == member && m.streaming).map(|m| m.id.clone()).collect());
@@ -1153,7 +1160,7 @@ impl Hub {
         // Said while on a task of a running plan: that task's, out of the chat. Its words and tool
         // calls only: what asks the human (a permission) or makes something (a document, a poll)
         // stays in the chat.
-        if speaking && msg.run.is_none() && matches!(msg.body, Body::Text { .. } | Body::Tool { .. } | Body::Todo { .. }) {
+        if speaking && msg.run.is_none() && matches!(msg.body, Body::Text { .. } | Body::Tool { .. } | Body::Todo { .. } | Body::Think { .. }) {
             msg.run = self.with_ws(panel, |ws| {
                 ws.todo_lists.iter().filter(|l| l.auto.is_some() && (l.from.is_some() || ws.members.iter().any(|m| m.id == msg.from && m.temp_task.is_some()))).find_map(|l| l.items.iter().find(|t| t.state == crate::workspace::TaskState::Doing && t.worker.as_deref() == Some(msg.from.as_str())).map(|t| crate::workspace::RunTag::new(l.id.clone(), t.id.clone())))
             });
@@ -1241,6 +1248,129 @@ impl Hub {
                 let m = self.push_msg(panel, msg(member, Body::Todo { todos }, false));
                 self.rt(panel, |r| r.turn_todo.insert(member.to_string(), m.id.clone()));
             }
+        }
+    }
+
+    /// A stretch of thinking starts (`key`: which one, as the CLI names it; Codex's may overlap):
+    /// a new step on the turn's thinking card, or, before the turn has one, only when it began.
+    /// The card is made with the first words of a summary, never empty: a card taken away again
+    /// would take the start of the turn with it (the UI groups a turn from its first message),
+    /// and the agent's words would show under its turn before.
+    fn think_start(&self, panel: &str, member: &str, key: &str) {
+        let now = crate::workspace::now_ms();
+        match self.think_card(panel, member) {
+            Some(id) => self.update_msg(panel, &id, |m| {
+                if let Body::Think { steps, live } = &mut m.body {
+                    // An empty stretch (no summary came) makes room for the next.
+                    steps.retain(|s| !s.text.trim().is_empty() || (s.end.is_none() && s.key != key));
+                    steps.push(crate::workspace::ThinkStep { text: String::new(), start: now, end: None, key: key.to_string() });
+                    *live = true;
+                }
+            }),
+            None => self.rt(panel, |r| {
+                r.think_wait.insert((member.to_string(), key.to_string()), now);
+            }),
+        }
+    }
+
+    /// The turn's thinking card, if it has one still there.
+    fn think_card(&self, panel: &str, member: &str) -> Option<String> {
+        let id = self.rt(panel, |r| r.turn_think.get(member).map(|t| t.0.clone()))?;
+        self.with_ws(panel, |ws| ws.message_mut(&id).is_some()).then_some(id)
+    }
+
+    /// More words of the stretch `key` (one is started if it isn't; the card is made with the
+    /// first words). The card goes to the UI at most every THINK_EVERY; the rest catch up with
+    /// the next, or with `think_end`.
+    fn think_more(&self, panel: &str, member: &str, key: &str, words: &str) {
+        if words.is_empty() {
+            return;
+        }
+        let now = crate::workspace::now_ms();
+        let Some(id) = self.think_card(panel, member) else {
+            let start = self.rt(panel, |r| r.think_wait.remove(&(member.to_string(), key.to_string()))).unwrap_or(now);
+            let step = crate::workspace::ThinkStep { text: words.to_string(), start, end: None, key: key.to_string() };
+            let m = self.push_msg(panel, msg(member, Body::Think { steps: vec![step], live: true }, false));
+            self.rt(panel, |r| r.turn_think.insert(member.to_string(), (m.id.clone(), now)));
+            return;
+        };
+        let sent = self.rt(panel, |r| r.turn_think.get(member).map(|t| t.1)).unwrap_or(0);
+        let waited = self.rt(panel, |r| r.think_wait.remove(&(member.to_string(), key.to_string())));
+        let add = |m: &mut Message| {
+            if let Body::Think { steps, live } = &mut m.body {
+                match steps.iter_mut().rev().find(|s| s.end.is_none() && s.key == key) {
+                    Some(s) => s.text.push_str(words),
+                    None => steps.push(crate::workspace::ThinkStep { text: words.to_string(), start: waited.unwrap_or(now), end: None, key: key.to_string() }),
+                }
+                *live = true;
+            }
+        };
+        if now.saturating_sub(sent) >= THINK_EVERY {
+            self.update_msg(panel, &id, add);
+            self.rt(panel, |r| r.turn_think.insert(member.to_string(), (id, now)));
+        } else {
+            self.with_ws(panel, |ws| ws.message_mut(&id).map(add));
+        }
+    }
+
+    /// The stretch `key` is over. `whole`: its whole summary, when the CLI gives it at the end
+    /// (taken if none came word by word).
+    fn think_end(&self, panel: &str, member: &str, key: &str, whole: Option<&str>) {
+        let whole = whole.map(str::trim).filter(|w| !w.is_empty());
+        let waiting = self.rt(panel, |r| r.think_wait.contains_key(&(member.to_string(), key.to_string())));
+        let id = match self.think_card(panel, member) {
+            None => {
+                // Nothing came word by word: the card is made with the whole of it, if any.
+                if let Some(whole) = whole.filter(|_| waiting) {
+                    self.think_more(panel, member, key, whole);
+                }
+                self.rt(panel, |r| r.think_wait.remove(&(member.to_string(), key.to_string())));
+                match self.think_card(panel, member) {
+                    Some(id) => id,
+                    None => return,
+                }
+            }
+            Some(id) => {
+                if let Some(whole) = whole {
+                    let has = self.with_ws(panel, |ws| matches!(ws.message_mut(&id).map(|m| &m.body), Some(Body::Think { steps, .. }) if steps.iter().any(|s| s.end.is_none() && s.key == key && !s.text.trim().is_empty())));
+                    if !has {
+                        self.think_more(panel, member, key, whole);
+                    }
+                }
+                self.rt(panel, |r| r.think_wait.remove(&(member.to_string(), key.to_string())));
+                id
+            }
+        };
+        let now = crate::workspace::now_ms();
+        self.update_msg(panel, &id, |m| {
+            if let Body::Think { steps, live } = &mut m.body {
+                for s in steps.iter_mut().filter(|s| s.end.is_none() && s.key == key) {
+                    s.end = Some(now);
+                }
+                steps.retain(|s| !s.text.trim().is_empty() || s.end.is_none());
+                *live = steps.iter().any(|s| s.end.is_none());
+            }
+        });
+    }
+
+    /// The member's thinking in this turn is over, however the turn went (ended, stopped,
+    /// killed): its card's stretches end, empty ones left out, and nothing of it is carried on.
+    fn think_over(&self, panel: &str, member: &str) {
+        let card = self.rt(panel, |r| {
+            r.think_wait.retain(|(m, _), _| m != member);
+            r.turn_think.remove(member)
+        });
+        let Some((id, _)) = card else { return };
+        let now = crate::workspace::now_ms();
+        let open = self.with_ws(panel, |ws| matches!(ws.message_mut(&id).map(|m| &m.body), Some(Body::Think { steps, live }) if *live || steps.iter().any(|s| s.end.is_none() || s.text.trim().is_empty())));
+        if open {
+            self.update_msg(panel, &id, |m| {
+                if let Body::Think { steps, live } = &mut m.body {
+                    end_steps(steps, now);
+                    steps.retain(|s| !s.text.trim().is_empty());
+                    *live = false;
+                }
+            });
         }
     }
 
@@ -2375,6 +2505,7 @@ impl Hub {
             }
             if busy && same {
                 hub.kill(&panel, &member).await;
+                hub.think_over(&panel, &member);
                 hub.update_member(&panel, &member, |m| m.status = MemberStatus::Idle);
                 // It never reported the end of its turn: hand it the next round now if one is waiting.
                 let (again, cwd) = hub.rt(&panel, |r| (r.pending.remove(&member), r.cwd.clone()));
@@ -2836,6 +2967,8 @@ impl Hub {
                 _ => None,
             })
         });
+        // What an earlier turn left (one stopped by force never reported its end).
+        self.think_over(panel, &m.id);
         self.rt(panel, |r| {
             r.turn_first.remove(&m.id);
             match debate_tag {
@@ -3070,7 +3203,13 @@ impl Hub {
         cmd.arg("--plugin-dir").arg(&plugin);
         let claude_dir = crate::library::claude_dir(crate::accounts::dir(&self.accounts.resolve(AgentKind::Claude, m.account.as_deref())));
         let off: serde_json::Map<String, Value> = crate::library::claude_own_skills(&claude_dir, cwd).into_iter().map(|n| (n, json!("off"))).collect();
-        cmd.args(["--settings", &json!({ "skillOverrides": off }).to_string()]);
+        // Its thinking summed up in the stream (else the stream's thinking is empty), for the
+        // turn's thinking card. A setting, not a flag: a CLI too old for it lets it be.
+        let mut settings = json!({ "skillOverrides": off });
+        if crate::agenttools::on("claude.thinking") {
+            settings["showThinkingSummaries"] = json!(true);
+        }
+        cmd.args(["--settings", &settings.to_string()]);
         if let Some(sid) = &m.cli_session_id {
             cmd.args(["--resume", sid]);
             // Rewound: its conversation goes on from this message of it.
@@ -3170,6 +3309,8 @@ struct ClaudeReader {
     calls: HashMap<String, (String, Value)>,
     /// A tool call's input as it streams in, by its block: (tool, the JSON so far), to see an edit's file before the edit runs.
     tool_json: HashMap<u64, (String, String)>,
+    /// Content blocks of the message streaming that are thinking (shown on the turn's thinking card).
+    thinking: HashSet<u64>,
     streamed_api_ids: HashSet<String>,
     turn_text: String,
     turn_text_ids: Vec<String>,
@@ -3179,9 +3320,19 @@ struct ClaudeReader {
     last_uuid: Option<String>,
 }
 
+/// How often a thinking card being written goes to the UI (ms).
+const THINK_EVERY: u64 = 150;
+
+/// Thinking steps still open are over (now).
+fn end_steps(steps: &mut [crate::workspace::ThinkStep], now: u64) {
+    for s in steps.iter_mut().filter(|s| s.end.is_none()) {
+        s.end = Some(now);
+    }
+}
+
 impl ClaudeReader {
     fn new(hub: Arc<Hub>, panel: String, member: String, generation: u64, cwd: String) -> Self {
-        Self { hub, panel, member, generation, cwd, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), sub_root: HashMap::new(), calls: HashMap::new(), tool_json: HashMap::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
+        Self { hub, panel, member, generation, cwd, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), sub_root: HashMap::new(), calls: HashMap::new(), tool_json: HashMap::new(), thinking: HashSet::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
     }
 
     fn new_msg(&mut self, body: Body, streaming: bool) -> String {
@@ -3276,7 +3427,10 @@ impl ClaudeReader {
                     self.streamed_api_ids.insert(id.to_string());
                 }
                 match ev["type"].as_str().unwrap_or("") {
-                    "message_start" => self.blocks.clear(),
+                    "message_start" => {
+                        self.blocks.clear();
+                        self.thinking.clear();
+                    }
                     "content_block_start" => {
                         let idx = ev["index"].as_u64().unwrap_or(0);
                         let block = &ev["content_block"];
@@ -3285,6 +3439,11 @@ impl ClaudeReader {
                                 let text = block["text"].as_str().unwrap_or("").to_string();
                                 let id = self.new_msg(Body::Text { text }, true);
                                 self.blocks.insert(idx, id);
+                            }
+                            "thinking" if crate::agenttools::on("claude.thinking") => {
+                                self.thinking.insert(idx);
+                                hub.think_start(&panel, &member, "");
+                                hub.think_more(&panel, &member, "", block["thinking"].as_str().unwrap_or(""));
                             }
                             "tool_use" => {
                                 let tid = block["id"].as_str().unwrap_or("").to_string();
@@ -3304,6 +3463,9 @@ impl ClaudeReader {
                                 j.push_str(part);
                             }
                         }
+                        if ev["delta"]["type"] == "thinking_delta" && self.thinking.contains(&idx) {
+                            hub.think_more(&panel, &member, "", ev["delta"]["thinking"].as_str().unwrap_or(""));
+                        }
                         if ev["delta"]["type"] == "text_delta" {
                             if let (Some(id), Some(t)) = (self.blocks.get(&idx).cloned(), ev["delta"]["text"].as_str()) {
                                 let t = t.to_string();
@@ -3319,6 +3481,9 @@ impl ClaudeReader {
                     }
                     "content_block_stop" => {
                         let idx = ev["index"].as_u64().unwrap_or(0);
+                        if self.thinking.remove(&idx) {
+                            hub.think_end(&panel, &member, "", None);
+                        }
                         // An edit's whole input is in: its file as it is now, before the CLI runs it.
                         if let Some((name, j)) = self.tool_json.remove(&idx) {
                             if matches!(name.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
@@ -4301,5 +4466,58 @@ mod media_owner_tests {
         assert!(super::media_owners(&ws, &[], &[r("a2")]).is_empty(), "a CSV isn't media");
         assert_eq!(super::media_owners(&ws, &["/p/x.png".into()], &[]), vec!["m1".to_string()]);
         let _ = RefKind::File;
+    }
+}
+
+#[cfg(test)]
+mod think_tests {
+    use super::*;
+
+    fn ev(e: Value) -> Value {
+        json!({ "type": "stream_event", "parent_tool_use_id": null, "event": e })
+    }
+
+    #[test]
+    fn a_turns_thinking_is_one_card_for_the_human_only() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let m: Member = serde_json::from_value(json!({"id":"a","alias":"claude","kind":"claude","status":"thinking"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(m));
+        let mut r = ClaudeReader::new(hub.clone(), panel.clone(), "a".into(), 1, "/tmp".into());
+        let think = |r: &mut ClaudeReader, idx: u64, words: &[&str]| {
+            r.handle(ev(json!({"type":"content_block_start","index":idx,"content_block":{"type":"thinking","thinking":""}})));
+            for w in words {
+                r.handle(ev(json!({"type":"content_block_delta","index":idx,"delta":{"type":"thinking_delta","thinking":w}})));
+            }
+            r.handle(ev(json!({"type":"content_block_stop","index":idx})));
+        };
+        r.handle(ev(json!({"type":"message_start","message":{}})));
+        think(&mut r, 0, &["Looking at ", "the stream."]);
+        r.handle(ev(json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":"Found it."}})));
+        r.handle(ev(json!({"type":"content_block_stop","index":1})));
+        r.handle(ev(json!({"type":"message_start","message":{}})));
+        think(&mut r, 0, &[]);
+        think(&mut r, 1, &["Thinking blocks ", "fall through."]);
+        let cards: Vec<Message> = hub.with_ws(&panel, |ws| ws.messages.iter().filter(|m| matches!(m.body, Body::Think { .. })).cloned().collect());
+        assert_eq!(cards.len(), 1, "one card for the turn");
+        let Body::Think { steps, live } = &cards[0].body else { unreachable!() };
+        assert!(!live);
+        assert_eq!(steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Looking at the stream.", "Thinking blocks fall through."], "an empty stretch left out");
+        assert!(steps.iter().all(|s| s.end.is_some()));
+        // It sits first: above the words that came after it.
+        assert!(hub.with_ws(&panel, |ws| ws.messages[0].id == cards[0].id));
+        // Not for the agents: not in chat_read.
+        let (read, _) = hub.chat_read_seen(&panel, &json!({})).unwrap();
+        assert!(read.contains("Found it.") && !read.contains("stream.") && !read.contains("fall through"), "{read}");
+        // Thinking with no summary makes no card: the turn starts with its words.
+        hub.finish_turn(&panel, "a", None);
+        let mut r = ClaudeReader::new(hub.clone(), panel.clone(), "a".into(), 1, "/tmp".into());
+        r.handle(ev(json!({"type":"message_start","message":{}})));
+        think(&mut r, 0, &[]);
+        r.handle(ev(json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":"Second."}})));
+        hub.finish_turn(&panel, "a", None);
+        assert_eq!(hub.with_ws(&panel, |ws| ws.messages.iter().filter(|m| matches!(m.body, Body::Think { .. })).count()), 1);
+        let last = hub.with_ws(&panel, |ws| ws.messages.last().cloned()).unwrap();
+        assert!(matches!(&last.body, Body::Text { text } if text == "Second.") && last.turn, "the words open the turn");
     }
 }

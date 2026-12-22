@@ -224,6 +224,25 @@ pub enum Body {
     /// What an agent means to do in its turn and how far it is (Claude's TodoWrite, Codex's plan,
     /// an ACP agent's plan): one per turn, updated in place as the agent ticks it off.
     Todo { todos: Vec<TodoStep> },
+    /// What an agent thought in its turn, as its CLI sums it up (Claude's thinking summaries,
+    /// Codex's reasoning summaries): one per turn, a step for each stretch of thinking, updated
+    /// in place. For the human to see only: never given to the agents, kept out of recaps and
+    /// memory. `live`: a stretch is still being thought.
+    Think { steps: Vec<ThinkStep>, #[serde(default, skip_serializing_if = "std::ops::Not::not")] live: bool },
+}
+
+/// One stretch of an agent's thinking: its summary, and when it started and ended (ms since
+/// epoch; the UI puts each next to the tool call that came after it).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ThinkStep {
+    pub text: String,
+    pub start: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<u64>,
+    /// Which stretch of the CLI's it is, while it streams (Codex's reasoning item: two may come
+    /// at once, their words interleaved). Not kept.
+    #[serde(skip)]
+    pub key: String,
 }
 
 /// One thing an agent means to do. `state`: "todo", "doing" or "done".

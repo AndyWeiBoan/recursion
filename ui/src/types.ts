@@ -507,6 +507,8 @@ export type Sub = { tools: number; report?: string; done: boolean };
 
 /** One thing an agent means to do in its turn. */
 export type TodoStep = { text: string; state: "todo" | "doing" | "done" };
+/** One stretch of an agent's thinking, summed up by its CLI (ms since epoch). */
+export type ThinkStep = { text: string; start: number; end?: number };
 
 /** A part of a message translated for the human (empty text: being made). */
 export type Translation = { quote: string; text: string; failed?: boolean };
@@ -522,6 +524,8 @@ export type Msg = { id: string; ts: number; from: string; seq: number; to?: stri
   | { kind: "changes"; changes: string; changed: ChangedFile[] }
   /** What the agent means to do in its turn, updated in place as it ticks it off. */
   | { kind: "todo"; todos: TodoStep[] }
+  /** What the agent thought in its turn (shown only, never given to the agents); `live`: thinking now. */
+  | { kind: "think"; steps: ThinkStep[]; live?: boolean }
   | { kind: "error"; text: string }
   | { kind: "guard"; text: string; resolved: boolean }
   | { kind: "relogin"; account: string; name: string; text: string; resolved: boolean }

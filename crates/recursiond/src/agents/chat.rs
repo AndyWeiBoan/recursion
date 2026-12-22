@@ -84,7 +84,7 @@ impl Hub {
             Some(w) => names.get(&m.from).is_some_and(|a| a.to_lowercase() == w),
         };
         let has = |m: &Message| query.as_ref().is_none_or(|q| searchable(m).to_lowercase().contains(q));
-        let picked: Vec<&Message> = msgs.iter().filter(|m| !m.streaming && by(m) && has(m)).collect();
+        let picked: Vec<&Message> = msgs.iter().filter(|m| !m.streaming && !matches!(m.body, Body::Think { .. }) && by(m) && has(m)).collect();
 
         // The range: by number, around one, or the latest.
         let (mut shown, more): (Vec<&Message>, Option<String>) = if let Some(at) = num("around") {

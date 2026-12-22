@@ -1013,6 +1013,19 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .m-todo-step.st-done { color: var(--faint, var(--dim)); text-decoration: line-through; }
 .m-todo-step.st-done .m-todo-mark { border-radius: 0; border-width: 0 0 1.4px 1.4px; width: 9px; height: 5px; transform: rotate(-45deg); margin: 0 1px 3px 0; }
 @keyframes todo-spin { to { transform: rotate(360deg); } }
+/* What an agent thought: one line under its name; open, each stretch with what came after it. */
+.m-think { display: grid; gap: 2px; padding: 2px; font-size: 13px; color: var(--dim); min-width: 0; }
+.m-think-head { all: unset; cursor: pointer; display: flex; align-items: center; gap: 6px; line-height: 24px; min-width: 0; max-width: 100%; }
+.m-think-head:hover { color: var(--fg); }
+.m-think-head > span { flex: none; }
+.m-think-head > .m-think-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: italic; opacity: .85; }
+.m-think-now { background: linear-gradient(90deg, var(--dim) 0%, var(--fg) 50%, var(--dim) 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: think-shine 1.8s linear infinite; }
+@keyframes think-shine { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .m-think-now { animation: none; color: var(--fg); } }
+.m-think-steps { display: grid; align-content: start; gap: 10px; margin: 2px 0 4px 6px; padding: 0 8px 0 12px; border-left: 2px solid var(--line, rgba(127,127,127,.25)); max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
+.m-think-step .md { font-style: italic; line-height: 1.6; }
+.m-think-step .md p { margin: 0 0 4px; }
+.m-think-then { font-size: 12px; margin-top: 2px; opacity: .9; }
 .ws-busy-now { color: var(--fg); }
 .m-tools-sum { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-tools-fail { color: var(--pk); }

@@ -1396,6 +1396,73 @@ function TodoPlan({ panel, m }: { panel: string; m: Msg & { kind: "todo" } }) {
   );
 }
 
+/** Its words without markdown's marks, on one line. */
+function plainLine(s: string) {
+  return s.replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim();
+}
+
+/** What an agent thought in its turn, as one line under its name. While it thinks: the newest
+ *  paragraph of its summary, the line refreshed as it comes. Between stretches, while the turn
+ *  goes on: the last one, dimmed. Once the turn is over: how many stretches and how long. A
+ *  click opens them all, each with the tool call that came after it. */
+function ThinkLine({ panel, m, tools }: { panel: string; m: Msg & { kind: "think" }; tools: ToolMsg[] }) {
+  const ws = useWorkspace(panel);
+  const who = ws?.members.find((x) => x.id === m.from);
+  const [open, setOpen] = useState(false);
+  const steps = m.steps.filter((s) => s.text.trim());
+  if (!steps.length) return null;
+  // Its turn still going: no newer turn of its after this card.
+  const going = !!ws && !!who && who.status !== "idle" && (() => {
+    for (let i = ws.messages.length - 1; i >= 0; i--) {
+      const x = ws.messages[i];
+      if (x.from !== m.from) continue;
+      if (x.id === m.id) return true;
+      if (x.turn) return false;
+    }
+    return false;
+  })();
+  const live = !!m.live && going;
+  const paras = steps[steps.length - 1].text.split(/\n\s*\n/).map(plainLine).filter(Boolean);
+  const now = paras[paras.length - 1] ?? "";
+  const secs = Math.max(1, Math.round(steps.reduce((n, s) => n + ((s.end ?? Date.now()) - s.start), 0) / 1000));
+  // The tool call that came after each stretch (before the next one began).
+  const after = (i: number) => {
+    const s = steps[i];
+    const until = steps[i + 1]?.start ?? Infinity;
+    return tools.find((t) => t.ts >= (s.end ?? s.start) && t.ts < until);
+  };
+  return (
+    <div className={`m-think${live ? " live" : ""}${open ? " open" : ""}`}>
+      <button className="m-think-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span className="tool-ic"><Icon name={open ? "dropdown" : "expand"} size={12} /></span>
+        {live ? (
+          <span className="m-think-now">{tr("think.now")}</span>
+        ) : (
+          <span>{tr("think.done", { n: steps.length, s: secs })}</span>
+        )}
+        {!open && (live || going) && now && <span className="m-think-text">{now}</span>}
+      </button>
+      {open && (
+        <div className="m-think-steps">
+          {steps.map((s, i) => {
+            const t = after(i);
+            return (
+              <div key={s.start} className="m-think-step">
+                <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(s.text, {}) }} />
+                {t && (
+                  <div className="m-think-then">
+                    → <b>{toolName(t.name)}</b> {t.summary && <span className="m-tool-sum">{t.summary}</span>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The parts of a message the human had translated, each under it: what was picked, its
  *  translation (or that it is being made, or why it failed), and ✕ to take it away. */
 function Translations({ panel, m }: { panel: string; m: Msg }) {
@@ -2201,7 +2268,7 @@ const Transcript = memo(function Transcript({
     const turns = new Map<string, Msg[]>();
     const inTurn = new Set<string>();
     const open = new Map<string, string>();
-    const own = new Set(["text", "tool", "doc", "permission", "error", "changes", "todo"]);
+    const own = new Set(["text", "tool", "doc", "permission", "error", "changes", "todo", "think"]);
     for (const m of messages) {
       if (m.from === "you" || m.from === "system" || !own.has(m.kind)) continue;
       // A debate's speech stands alone, and ends what its agent was saying before.
@@ -2442,9 +2509,12 @@ const Transcript = memo(function Transcript({
       const changes = turn.filter((x) => x.kind === "changes");
       // What it means to do: under its words, above the tool calls (the plan, then what it ran).
       const todos = turn.filter((x) => x.kind === "todo");
-      const rest = turn.filter((x) => x.kind !== "text" && x.kind !== "tool" && x.kind !== "changes" && x.kind !== "todo");
+      // What it thought: one line right under its name, whatever it said or ran first.
+      const thinks = turn.filter((x) => x.kind === "think" && x.steps.some((s) => s.text.trim()));
+      const rest = turn.filter((x) => x.kind !== "text" && x.kind !== "tool" && x.kind !== "changes" && x.kind !== "todo" && x.kind !== "think");
       // Its tool calls and what they changed: one folded line under its words.
       const blocks: { m: Msg; parts?: Msg[]; group?: Msg[]; changes?: Msg[] }[] = [
+        ...thinks.map((x) => ({ m: x, group: turn.filter((t) => t.kind === "tool") })),
         ...(texts.length ? [{ m: texts[0], parts: texts }] : []),
         ...todos.map((x) => ({ m: x })),
         ...(tools.length || changes.length ? [{ m: tools[0] ?? changes[0], group: tools, changes }] : []),
@@ -3029,6 +3099,9 @@ const MessageView = memo(function MessageView({
       break;
     case "todo":
       body = <TodoPlan panel={panel} m={m} />;
+      break;
+    case "think":
+      body = <ThinkLine panel={panel} m={m} tools={(group ?? []) as ToolMsg[]} />;
       break;
     case "tool":
     case "changes":

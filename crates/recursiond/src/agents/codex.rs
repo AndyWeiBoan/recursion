@@ -79,7 +79,12 @@ impl Rpc {
         let thread = self.thread_id.lock().unwrap().clone().ok_or("Codex thread not started yet")?;
         let mut input = vec![json!({ "type": "text", "text": text, "text_elements": [] })];
         input.extend(images.iter().map(|p| json!({ "type": "localImage", "path": p })));
-        let r = self.call(hub, panel, member, "turn/start", json!({ "threadId": thread, "input": input })).await?;
+        let mut params = json!({ "threadId": thread, "input": input });
+        // Its reasoning summed up, for the turn's thinking card.
+        if crate::agenttools::on("codex.reasoning") {
+            params["summary"] = json!("auto");
+        }
+        let r = self.call(hub, panel, member, "turn/start", params).await?;
         *self.turn_id.lock().unwrap() = r["turn"]["id"].as_str().map(|s| s.to_string());
         Ok(())
     }
@@ -250,6 +255,11 @@ impl Hub {
         }
         if let Some(effort) = &m.effort {
             params["config"]["model_reasoning_effort"] = json!(effort);
+        }
+        // Its reasoning summed up (asked for on each turn/start): a tool call doesn't wait for the
+        // summary, which comes a section at a time (as T3 Code runs it).
+        if crate::agenttools::on("codex.reasoning") {
+            params["config"]["features.concurrent_reasoning_summaries"] = json!(true);
         }
         let result = match &m.cli_session_id {
             Some(tid) => {
@@ -514,6 +524,17 @@ impl Reader {
 
         match method.as_str() {
             "item/started" | "item/completed" if matches!(params["item"]["type"].as_str(), Some("collabAgentToolCall" | "subAgentActivity")) => self.sub_item(params, method == "item/completed"),
+            "item/started" | "item/completed" | "item/reasoning/summaryTextDelta" | "item/reasoning/summaryPartAdded" if !crate::agenttools::on("codex.reasoning") && (method.starts_with("item/reasoning/") || params["item"]["type"] == "reasoning") => {}
+            // Each reasoning item its own stretch: with concurrent summaries, two may come at once.
+            "item/started" if params["item"]["type"] == "reasoning" => hub.think_start(&panel, &member, params["item"]["id"].as_str().unwrap_or("")),
+            "item/reasoning/summaryTextDelta" => hub.think_more(&panel, &member, params["itemId"].as_str().unwrap_or(""), params["delta"].as_str().unwrap_or("")),
+            // A new paragraph of the same stretch's summary.
+            "item/reasoning/summaryPartAdded" if params["summaryIndex"].as_i64().unwrap_or(0) > 0 => hub.think_more(&panel, &member, params["itemId"].as_str().unwrap_or(""), "\n\n"),
+            "item/reasoning/summaryPartAdded" => {}
+            "item/completed" if params["item"]["type"] == "reasoning" => {
+                let whole: Vec<&str> = params["item"]["summary"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).collect();
+                hub.think_end(&panel, &member, params["item"]["id"].as_str().unwrap_or(""), Some(&whole.join("\n\n")));
+            }
             "item/started" => {
                 let item = &params["item"];
                 let id = item["id"].as_str().unwrap_or("").to_string();
@@ -780,6 +801,43 @@ fn spawn_turn_ended(hub: Arc<Hub>, panel: String, member: String, text: String, 
 #[cfg(test)]
 mod issue_regressions {
     use super::*;
+
+    // Concurrent summaries: two reasoning items' words come interleaved; each stays its own.
+    #[tokio::test]
+    async fn interleaved_reasoning_summaries_stay_apart() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"cx","alias":"codex","kind":"codex","status":"thinking"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member.clone()));
+        let rpc = Arc::new(Rpc::new());
+        *rpc.thread_id.lock().unwrap() = Some("t".into());
+        let mut r = Reader::new(hub.clone(), panel.clone(), "cx".into(), "/tmp".into(), rpc);
+        let n = |method: &str, params: Value| json!({ "method": method, "params": params });
+        r.handle(n("item/started", json!({"threadId":"t","item":{"type":"reasoning","id":"A"}}))).await;
+        r.handle(n("item/started", json!({"threadId":"t","item":{"type":"reasoning","id":"B"}}))).await;
+        r.handle(n("item/reasoning/summaryTextDelta", json!({"threadId":"t","itemId":"A","delta":"A1","summaryIndex":0}))).await;
+        r.handle(n("item/reasoning/summaryTextDelta", json!({"threadId":"t","itemId":"B","delta":"B1","summaryIndex":0}))).await;
+        r.handle(n("item/reasoning/summaryTextDelta", json!({"threadId":"t","itemId":"A","delta":"A2","summaryIndex":0}))).await;
+        r.handle(n("item/completed", json!({"threadId":"t","item":{"type":"reasoning","id":"A","summary":["A1A2"]}}))).await;
+        r.handle(n("item/completed", json!({"threadId":"t","item":{"type":"reasoning","id":"B","summary":["B1"]}}))).await;
+        let steps = hub.with_ws(&panel, |ws| ws.messages.iter().find_map(|m| if let Body::Think { steps, live } = &m.body { assert!(!live); Some(steps.clone()) } else { None })).unwrap();
+        assert_eq!(steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["A1A2", "B1"]);
+    }
+
+    // A turn stopped by force never reports its end: the next turn starts with nothing of its thinking.
+    #[test]
+    fn a_turn_stopped_by_force_leaves_no_thinking_behind() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"cx","alias":"codex","kind":"codex","status":"thinking"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        hub.think_start(&panel, "cx", "A");
+        hub.think_more(&panel, "cx", "A", "half a thought");
+        hub.think_over(&panel, "cx");
+        hub.think_more(&panel, "cx", "B", "next turn");
+        let cards: Vec<Vec<String>> = hub.with_ws(&panel, |ws| ws.messages.iter().filter_map(|m| if let Body::Think { steps, .. } = &m.body { Some(steps.iter().map(|s| s.text.clone()).collect()) } else { None }).collect());
+        assert_eq!(cards, [vec!["half a thought".to_string()], vec!["next turn".to_string()]], "a new card for the new turn");
+    }
 
     #[tokio::test]
     async fn rejected_turn_does_not_consume_unseen_messages() {

@@ -1,6 +1,7 @@
 // Agents' own tools the human turned off in Settings > Agents (all on by default), by id:
 // "codex.update_plan" (Codex's plan, the to-do card), "recursion.todo_update" (Recursion's to-do
-// tool, for agents with no plan of their own).
+// tool, for agents with no plan of their own), "claude.thinking" and "codex.reasoning" (their
+// thinking summed up on the turn's thinking card).
 use std::sync::{OnceLock, RwLock};
 
 fn off() -> &'static RwLock<Vec<String>> {
