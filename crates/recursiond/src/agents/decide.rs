@@ -29,6 +29,41 @@ const CHAPTER_MAX: usize = 30;
 /// About this many decisions judged in one turn (whole chapters).
 const BATCH_MAX: usize = 25;
 
+/// The sweep across chapters, in turns of at most this many decisions looked from and this many
+/// looked at (each turn sets them all side by side: one prompt of a whole Wiki outgrew the model).
+const SWEEP_LATER: usize = 60;
+const SWEEP_EARLIER: usize = 200;
+
+/// The sweep's turns: `later` in runs of SWEEP_LATER, each with those of `earlier` made before its
+/// last (in runs of SWEEP_EARLIER), so every earlier-later pair is in some turn (two of one run
+/// are in all of its turns).
+fn sweep_batches<'a>(earlier: &[&'a Mark], later: &[&'a Mark]) -> Vec<(Vec<&'a Mark>, Vec<&'a Mark>)> {
+    let mut later: Vec<&Mark> = later.to_vec();
+    later.sort_by_key(|m| m.when);
+    let mut out = Vec::new();
+    for l in later.chunks(SWEEP_LATER) {
+        let last = l.last().map(|m| m.when).unwrap_or(0);
+        let before: Vec<&Mark> = earlier.iter().filter(|m| m.when < last && !l.iter().any(|x| x.id == m.id)).copied().collect();
+        // None before them: still a turn when they can replace one another.
+        if before.is_empty() {
+            if l.len() > 1 {
+                out.push((Vec::new(), l.to_vec()));
+            }
+            continue;
+        }
+        for e in before.chunks(SWEEP_EARLIER) {
+            out.push((e.to_vec(), l.to_vec()));
+        }
+    }
+    out
+}
+
+/// Whether a pair the sweep named is one to check: `b` one looked from, after `a`, in another
+/// chapter (the chapters judge their own), and `a` not set by the human.
+fn sweep_pair(a: &Mark, b: &Mark, b_later: bool, chapter_of: &dyn Fn(&Mark) -> String, human: &dyn Fn(&Mark) -> bool) -> bool {
+    b_later && b.when > a.when && chapter_of(a) != chapter_of(b) && !human(a)
+}
+
 /// Who sorts decisions out, on which model, where.
 pub(super) struct Writer {
     m: crate::workspace::Member,
@@ -188,10 +223,19 @@ impl Hub {
         // 2b. Across chapters: a later decision that drops or replaces a whole feature or way of
         // working is filed under its new subject, and the old one's decisions, in their own chapter,
         // were never set beside it ("no more board, a /Swarm spell" left the board's chapter standing).
+        // Its own step: one that fails is left out (warned), the rest of the sorting out goes on.
         let later: Vec<&Mark> = if kind == "all" { marks.iter().collect() } else { new.clone() };
-        if !later.is_empty() {
-            let earlier: Vec<&Mark> = marks.iter().filter(|m| kind == "all" || holds(m)).collect();
-            candidates.extend(self.decisions_sweep(&w, &labels, &earlier, &later, kind == "new", &chapter_of, &human, &run).await?);
+        let earlier: Vec<&Mark> = marks.iter().filter(|m| kind == "all" || holds(m)).collect();
+        let mut sweeps: Vec<Job> = Vec::new();
+        for (e, l) in sweep_batches(&earlier, &later) {
+            let (w, labels, run, chapter_of, human) = (&w, &labels, &run, &chapter_of, &human);
+            sweeps.push(Box::pin(async move { self.decisions_sweep(w, labels, &e, &l, chapter_of, human, run).await }));
+        }
+        for r in futures_util::stream::iter(sweeps).buffered(4).collect::<Vec<_>>().await {
+            match r {
+                Ok(c) => candidates.extend(c),
+                Err(e) => tracing::warn!(project, error = e, "decisions across chapters: a batch left out"),
+            }
         }
         // 3. Each pair it found, checked on its own against both messages: can the two hold at once?
         let verdicts = self.decisions_verify(&w, &labels, &marks, candidates, &said, &run, &|p| report(0.6 + 0.4 * p)).await?;
@@ -396,10 +440,10 @@ name the one right after it (by), not the last.
         .await
     }
 
-    /// Pairs across chapters: one of `earlier` that one of `later`, filed under another subject,
-    /// replaced. `marked`: `later` are the new ones (marked in the list); else all of them.
-    #[allow(clippy::too_many_arguments)]
-    async fn decisions_sweep(&self, w: &Writer, labels: &Labels, earlier: &[&Mark], later: &[&Mark], marked: bool, chapter_of: &(dyn Fn(&Mark) -> String + Sync), human: &(dyn Fn(&Mark) -> bool + Sync), run: &Mutex<Run>) -> Result<Vec<decisions::Verdict>, String> {
+    /// Pairs across chapters: one of `earlier` that one of `later` (marked in the list), filed under
+    /// another subject, replaced. Pairs that break the rules are left out, not sent back: a run
+    /// is not lost over this step.
+    async fn decisions_sweep(&self, w: &Writer, labels: &Labels, earlier: &[&Mark], later: &[&Mark], chapter_of: &(dyn Fn(&Mark) -> String + Sync), human: &(dyn Fn(&Mark) -> bool + Sync), run: &Mutex<Run>) -> Result<Vec<decisions::Verdict>, String> {
         let is_later = |id: &str| later.iter().any(|m| m.id == id);
         let mut all: Vec<&Mark> = earlier.to_vec();
         for m in later {
@@ -408,39 +452,29 @@ name the one right after it (by), not the last.
             }
         }
         all.sort_by_key(|m| m.when);
-        let line = |m: &Mark| format!("{}{}: [{}] {}", if marked && is_later(&m.id) { "* " } else { "" }, labels.of_id(&m.id), chapter_of(m), m.text);
+        let line = |m: &Mark| format!("{}{}: [{}] {}", if is_later(&m.id) { "* " } else { "" }, labels.of_id(&m.id), chapter_of(m), m.text);
         let prompt = format!(
             "These are a project's decisions (from its chats), in the order they were made, each with its label, its chapter (subject) \
-in brackets, and what it says.{}
+in brackets, and what it says. Those starting with * are the ones to look from.
 
-Find each one that a later decision{} in another chapter replaced: the later one dropped, stopped or took the place of a whole \
-feature, screen or way of working (\"remove X\", \"no more X, Y instead\", \"X becomes Y\"), so what the earlier one says no \
+Find each one that a later decision with * in another chapter replaced: the later one dropped, stopped or took the place of a \
+whole feature, screen or way of working (\"remove X\", \"no more X, Y instead\", \"X becomes Y\"), so what the earlier one says no \
 longer holds. When a whole feature goes, name every decision about it that goes with it. Pairs in the same chapter are found \
 elsewhere: name only pairs in different chapters. Each pair you name is checked again on its own against both messages. None \
 is a fine answer. Answer with only a JSON object, nothing around it:
 {{\"items\": [{{\"id\": \"#N\", \"by\": \"#M\", \"why\": \"…\"}}]}}
 
 Rules:
-- by comes after id{}.
+- by is one with * and comes after id.
 - why: one short sentence in the language of the decisions, saying what changed.
 
 {}",
-            if marked { " Those starting with * are new." } else { "" },
-            if marked { " (one with *)" } else { "" },
-            if marked { " and is one with *" } else { "" },
             all.iter().map(|m| line(m)).collect::<Vec<_>>().join("\n")
         );
-        let known: Vec<(String, u64)> = all.iter().map(|m| (m.id.clone(), m.when)).collect();
         let mark = |id: &str| all.iter().find(|m| m.id == id).copied();
         self.decisions_turn(w, &prompt, run, 1500, &|_| {}, |v| {
             let verdicts = labels.verdicts(v)?;
-            decisions::check(&verdicts, &known, &|id| labels.of_id(id))?;
-            let bad: Vec<String> = verdicts.iter().filter(|x| !is_later(&x.by)).map(|x| format!("{}: replaced by {}, which is not one with *", labels.of_id(&x.id), labels.of_id(&x.by))).collect();
-            if !bad.is_empty() {
-                return Err(bad.join("; "));
-            }
-            // Same-chapter pairs are the chapters' own to judge; the human's are as they set them.
-            Ok(verdicts.into_iter().filter(|x| mark(&x.id).zip(mark(&x.by)).is_some_and(|(a, b)| chapter_of(a) != chapter_of(b) && !human(a))).collect())
+            Ok(verdicts.into_iter().filter(|x| mark(&x.id).zip(mark(&x.by)).is_some_and(|(a, b)| sweep_pair(a, b, is_later(&b.id), &chapter_of, &human))).collect())
         })
         .await
     }
@@ -705,7 +739,7 @@ Rules:
         // A chapter all of whose decisions a later one may have changed: likely gone as a whole (said by its title).
         let gone = |c: &str| {
             let these: Vec<&Item> = all.iter().filter(|i| chapter_of(i) == c).collect();
-            !these.is_empty() && these.iter().all(|i| i.status == Status::Replaced)
+            these.len() >= GONE_MIN && these.iter().all(|i| i.status == Status::Replaced)
         };
         let gone_note = |c: &str| if gone(c) { " (every decision here may have been changed by a later one: likely dropped as a whole)" } else { "" };
         let low = |s: &str| s.to_lowercase();
@@ -1065,6 +1099,10 @@ fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collecti
     format!("- {} ({}{read}){maybe}", i.words(), place(i, here, names))
 }
 
+/// A chapter said to be likely dropped as a whole has at least this many decisions (one or two
+/// all changed is only those changed).
+const GONE_MIN: usize = 3;
+
 /// At most this many decisions found by `query` or `term`.
 const WIKI_FOUND: usize = 40;
 
@@ -1092,6 +1130,50 @@ are about to work on before you start.",
 
 #[cfg(test)]
 mod tests {
+    use crate::decisions::Mark;
+
+    fn mark(n: u64) -> Mark {
+        Mark { id: format!("d{n}"), at: n, recap: 1, chat: "c".into(), when: n, text: format!("decision {n}") }
+    }
+
+    #[test]
+    fn the_sweep_sets_every_earlier_later_pair_side_by_side_in_some_turn_and_no_turn_outgrows_its_bounds() {
+        let all: Vec<Mark> = (1..=520).map(mark).collect();
+        let refs: Vec<&Mark> = all.iter().collect();
+        // Sorting all again: every one is looked from.
+        let turns = super::sweep_batches(&refs, &refs);
+        assert!(turns.iter().all(|(e, l)| e.len() <= super::SWEEP_EARLIER && l.len() <= super::SWEEP_LATER), "a turn too big");
+        for (a, b) in [(1u64, 2u64), (1, 520), (100, 101), (300, 460), (519, 520)] {
+            assert!(
+                turns.iter().any(|(e, l)| (e.iter().chain(l.iter()).any(|m| m.when == a)) && l.iter().any(|m| m.when == b)),
+                "#{a} and #{b} never in one turn"
+            );
+        }
+        // A run on the new: the few new against all those before them, in turns of SWEEP_EARLIER.
+        let new: Vec<&Mark> = refs[515..].to_vec();
+        let turns = super::sweep_batches(&refs[..515], &new);
+        assert_eq!(turns.len(), 515usize.div_ceil(super::SWEEP_EARLIER));
+        assert!(turns.iter().all(|(_, l)| l.len() == 5));
+        // Nothing before the new: one turn, the new among themselves; one alone, none.
+        let turns = super::sweep_batches(&[], &new);
+        assert!(turns.len() == 1 && turns[0].0.is_empty() && turns[0].1.len() == 5);
+        assert!(super::sweep_batches(&[], &new[..1]).is_empty());
+    }
+
+    #[test]
+    fn a_pair_the_sweep_names_is_checked_only_across_chapters_forward_and_not_against_the_human() {
+        let (a, b) = (mark(1), mark(2));
+        let chapter = |m: &Mark| if m.when == 1 { "board".to_string() } else { "swarm".to_string() };
+        let same = |_: &Mark| "swarm".to_string();
+        let nobody = |_: &Mark| false;
+        let theirs = |m: &Mark| m.when == 1;
+        assert!(super::sweep_pair(&a, &b, true, &chapter, &nobody));
+        assert!(!super::sweep_pair(&b, &a, true, &chapter, &nobody), "an earlier one replaces nothing after it");
+        assert!(!super::sweep_pair(&a, &b, false, &chapter, &nobody), "only one looked from replaces");
+        assert!(!super::sweep_pair(&a, &b, true, &same, &nobody), "same chapter: the chapter's own judging");
+        assert!(!super::sweep_pair(&a, &b, true, &chapter, &theirs), "what the human set stays");
+    }
+
     #[test]
     fn a_text_cites_message_numbers_not_other_hashes() {
         assert_eq!(super::numbers_in("依 #10505 與 #9423，不是 a#12 也不是 #abc；#10505 再一次"), vec![9423, 10505]);
