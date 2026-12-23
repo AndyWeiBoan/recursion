@@ -2396,15 +2396,16 @@ const Transcript = memo(function Transcript({
   // Not sent with the chat yet (a long chat comes with its latest only): fetched, then drawn.
   const older = useOlder(panel);
   const fetching = useRef(false);
-  const wantEarlier = useRef(false);
+  const wantEarlier = useRef<"up" | "asked" | null>(null);
   const [, fetched] = useState(0);
   const earlier = () => {
     const el = box.current;
     if (from === 0 && older > 0 && !fetching.current) {
       fetching.current = true;
+      const up = !!el && !follow.reached(el);
       void loadOlder(panel, { limit: OLDER_BATCH }).then(() => {
         fetching.current = false;
-        wantEarlier.current = true;
+        wantEarlier.current = up ? "up" : "asked";
         fetched((n) => n + 1);
       });
     }
@@ -2414,10 +2415,13 @@ const Transcript = memo(function Transcript({
     setStart(back(from, SHOWN));
   };
   useEffect(() => {
-    if (wantEarlier.current && from > 0) {
-      wantEarlier.current = false;
-      earlier();
-    }
+    const want = wantEarlier.current;
+    if (!want || from === 0) return;
+    wantEarlier.current = null;
+    // Scrolled up for them, and back at the bottom before they came: there only the latest are
+    // drawn, and these would have stayed drawn above them, more each time.
+    if (want === "up" && box.current && follow.reached(box.current)) return;
+    earlier();
   });
   // What was drawn above pushes the view down by its height: take it back (WebKit doesn't).
   useLayoutEffect(() => {
