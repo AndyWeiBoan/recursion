@@ -164,6 +164,10 @@ struct PendingPerm {
     acp_options: Option<Value>,
 }
 
+/// How many of a chat's latest messages the UI is sent with it (the rest when wanted).
+const SNAPSHOT_MESSAGES: usize = 200;
+/// A slice asked for to show one message starts this many before it.
+const SLICE_BEFORE: usize = 20;
 /// Cap the initial conversation separately from later batches of unread messages.
 const JOIN_MSGS: usize = 20;
 const HISTORY_MSGS: usize = 60;
@@ -1212,9 +1216,38 @@ impl Hub {
         }
     }
 
+    /// The chat as the UI gets it: everything but its messages, of which only the latest
+    /// `SNAPSHOT_MESSAGES` (a long chat's whole was tens of MB, sent on every switch to it, of
+    /// which the UI draws the last few dozen). `older`: how many are kept before those, asked for
+    /// with `messages_slice` when wanted.
     pub fn snapshot(&self, panel: &str) -> Value {
         let round = self.round_state(panel);
-        self.with_ws(panel, |ws| json!({ "t": "ws_state", "panel": panel, "ws": ws, "round": { "active": round["active"], "waiting": round["waiting"] } }))
+        self.with_ws(panel, |ws| {
+            let messages = std::mem::take(&mut ws.messages);
+            let mut v = serde_json::to_value(&*ws).unwrap_or_else(|_| json!({}));
+            let cut = messages.len().saturating_sub(SNAPSHOT_MESSAGES);
+            v["messages"] = serde_json::to_value(&messages[cut..]).unwrap_or_else(|_| json!([]));
+            v["older"] = json!(cut);
+            v["first"] = json!(messages.first().map(|m| m.seq));
+            ws.messages = messages;
+            json!({ "t": "ws_state", "panel": panel, "ws": v, "round": { "active": round["active"], "waiting": round["waiting"] } })
+        })
+    }
+
+    /// Messages of a chat kept before #`before` (all of them before the first one sent when 0):
+    /// from #`from` on, or around the one with id `around`, else the last `limit` of them. With how
+    /// many are kept before the first one given.
+    pub fn messages_slice(&self, panel: &str, before: u64, from: Option<u64>, around: Option<&str>, limit: usize) -> Value {
+        self.with_ws(panel, |ws| {
+            let end = if before == 0 { ws.messages.len() } else { ws.messages.partition_point(|m| m.seq < before) };
+            let start = match (from, around) {
+                // Not in the chat (put away in a recap, or gone): nothing.
+                (_, Some(id)) => ws.messages[..end].iter().position(|m| m.id == id).map_or(end, |i| i.saturating_sub(SLICE_BEFORE)),
+                (Some(f), None) => ws.messages.partition_point(|m| m.seq < f).saturating_sub(SLICE_BEFORE).min(end),
+                (None, None) => end.saturating_sub(limit.max(1)),
+            };
+            json!({ "t": "ws_older", "panel": panel, "messages": &ws.messages[start..end], "older": start })
+        })
     }
 
     fn push_msg(&self, panel: &str, mut msg: Message) -> Message {

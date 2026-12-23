@@ -301,13 +301,32 @@ export async function connect() {
         case "ws_roster":
           for (const [panel, members] of Object.entries(m.panels)) rosterSet(panel, members as Member[]);
           break;
-        case "ws_state":
+        case "ws_state": {
           rosterSet(m.panel, m.ws.members);
-          workspaces.set(m.panel, { ...m.ws, round: m.round });
+          // Only the latest messages come: those fetched before them stay (unless put away since).
+          const was = workspaces.get(m.panel), next = m.ws as Workspace;
+          const first = next.messages[0]?.seq ?? Infinity;
+          // A recap takes the earliest away: of those, at most as many as are still kept before.
+          const before = (was?.messages ?? []).filter((x) => x.seq < first);
+          const kept = before.slice(Math.max(0, before.length - (next.older ?? 0)));
+          workspaces.set(m.panel, { ...next, messages: kept.length ? [...kept, ...next.messages] : next.messages, older: Math.max(0, (next.older ?? 0) - kept.length), round: m.round });
           wsChanged(m.panel);
+          break;
+        }
+        case "ws_older":
+          wsUpdate(m.panel, (w) => {
+            const have = new Set(w.messages.map((x) => x.id));
+            const first = w.messages[0]?.seq ?? Infinity;
+            const more = (m.messages as Msg[]).filter((x) => !have.has(x.id) && x.seq < first);
+            return { ...w, messages: [...more, ...w.messages], older: Math.min(w.older ?? 0, m.older) };
+          });
+          olderWaits.get(m.panel)?.forEach((f) => f());
+          olderWaits.delete(m.panel);
           break;
         case "ws_msg":
           wsUpdate(m.panel, (w) => {
+            // A change to one not fetched (kept before those sent): nothing to show.
+            if (w.older && w.messages.length && m.msg.seq < w.messages[0].seq) return w;
             const i = w.messages.findIndex((x) => x.id === m.msg.id);
             const messages = [...w.messages];
             if (i >= 0) messages[i] = m.msg as Msg;
@@ -739,8 +758,36 @@ function wsUpdate(panel: string, f: (w: Workspace) => Workspace) {
   wsChanged(panel);
 }
 
+const olderWaits = new Map<string, (() => void)[]>();
+
+/** Fetches messages of a chat kept before those it has: the `limit` before them, or back to
+ *  #`from`, or to a little before the one with id `around`. Resolves once they are in. */
+export function loadOlder(panel: string, ask: { from?: number; around?: string; limit?: number } = {}): Promise<void> {
+  const w = workspaces.get(panel);
+  if (!w?.older) return Promise.resolve();
+  return new Promise((done) => {
+    const waits = olderWaits.get(panel) ?? [];
+    waits.push(done);
+    olderWaits.set(panel, waits);
+    send({ t: "ws_messages", panel, before: w.messages[0]?.seq ?? 0, ...ask });
+  });
+}
+
 /** A chat's workspace as last received (outside React). */
 export const getWorkspace = (panel: string): Workspace | null => workspaces.get(panel) ?? null;
+
+/** How many of a chat's messages are kept before those fetched (see `loadOlder`). */
+export function useOlder(panel: string): number {
+  return useSyncExternalStore(
+    (f) => {
+      let set = wsSubs.get(panel);
+      if (!set) wsSubs.set(panel, (set = new Set()));
+      set.add(f);
+      return () => set!.delete(f);
+    },
+    () => workspaces.get(panel)?.older ?? 0,
+  );
+}
 
 export function useWorkspace(panel: string): Workspace | null {
   return useSyncExternalStore(

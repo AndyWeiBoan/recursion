@@ -184,6 +184,7 @@ export type Cmd =
   | { t: "term_resize"; panel: string; cols: number; rows: number }
   | { t: "term_restart"; panel: string; cols: number; rows: number }
   | { t: "ws_attach"; panel: string }
+  | { t: "ws_messages"; panel: string; before?: number; from?: number; around?: string; limit?: number }
   | { t: "ws_add_agent"; panel: string; kind: AgentKind; alias: string; model?: string | null; account?: string | null; mode: PermMode }
   | { t: "ws_set_mode"; panel: string; member: string; mode: PermMode }
   | { t: "set_lang"; lang: string | null }
@@ -767,7 +768,11 @@ export interface Workspace {
   /** Who lead a swarm in this chat now (`/Swarm @x`), several at once: each until its plans are over. */
   leads?: { member: string; plans: string[] }[];
   members: Member[];
+  /** The latest of its messages (all of those, once earlier ones are fetched with `loadOlder`). */
   messages: Msg[];
+  /** How many are kept before `messages[0]`, not sent yet; and the number of the first one kept. */
+  older?: number;
+  first?: number | null;
   threads?: Thread[];
   polls?: Poll[];
   /** Pictures and files attached to messages, taken off the 產出 list (`<message id>/<path>`). */

@@ -2,7 +2,7 @@
 // (closed ones too), and which questions it went on. Numbers from the daemon (usage.rs).
 import { useEffect, useRef, useState } from "react";
 import { t } from "./i18n";
-import { send, useAccounts, useHome, useSnapshot, type UsageReport, type Why } from "./client";
+import { getWorkspace, send, useAccounts, useHome, useSnapshot, type UsageReport, type Why } from "./client";
 import { BrandMark, Icon } from "./icons";
 import { ago, label, level, resetIn, UsageRefresh } from "./Usage";
 import { showInChat } from "./ThreadDrawer";
@@ -75,7 +75,8 @@ function goTo(panel: string, msg?: string) {
   if (!msg) return;
   const until = Date.now() + 5000;
   const look = () => {
-    if (showInChat(msg)) return;
+    // A long chat comes with its latest messages only: an earlier one is fetched (given the chat).
+    if (showInChat(msg, getWorkspace(panel)?.older ? panel : undefined)) return;
     if (Date.now() < until) setTimeout(look, 100);
   };
   look();

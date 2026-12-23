@@ -277,6 +277,8 @@ enum In {
     TermResize { panel: String, cols: u16, rows: u16 },
     TermRestart { panel: String, cols: u16, rows: u16 },
     WsAttach { panel: String },
+    /// Messages of a chat kept before those it was sent with (`Hub::messages_slice`).
+    WsMessages { panel: String, #[serde(default)] before: u64, #[serde(default)] from: Option<u64>, #[serde(default)] around: Option<String>, #[serde(default)] limit: Option<usize> },
     WsAddAgent { panel: String, kind: AgentKind, alias: String, model: Option<String>, account: Option<String>, #[serde(default)] mode: workspace::PermMode },
     WsSetMode { panel: String, member: String, mode: workspace::PermMode },
     /// The roles an agent holds in its chat (roles.rs ids).
@@ -1684,6 +1686,10 @@ impl App {
                 self.hub.adopt_docs(&panel, &docs);
                 reply = Some(self.hub.snapshot(&panel).to_string());
                 self.hub.recap_resend(&panel);
+                changed = false;
+            }
+            WsMessages { panel, before, from, around, limit } => {
+                reply = Some(self.hub.messages_slice(&panel, before, from, around.as_deref(), limit.unwrap_or(300)).to_string());
                 changed = false;
             }
             WsTranslate { panel, msg, quote } => {

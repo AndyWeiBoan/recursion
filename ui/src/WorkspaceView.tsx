@@ -37,7 +37,7 @@ import { outcome, PollCard, PollForm } from "./Polls";
 import { closeThreads, openRun, openThreads, useThreadsUI } from "./threadsUI";
 import { onGoTo, onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
-import { accountName, isMac, onChatRequest, requestChatSettings, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSelect, useSnapshot, useWorkspace, getWorkspace } from "./client";
+import { accountName, isMac, onChatRequest, requestChatSettings, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSelect, useSnapshot, useWorkspace, getWorkspace, loadOlder, useOlder } from "./client";
 import { askRecap, openRecap, recapOf, type RecapRef } from "./recaps";
 import { dropEditorSel, selWhere, toCodeSel, useEditorSel } from "./editorSel";
 import { ChangesCard, openDiff } from "./DiffView";
@@ -1630,6 +1630,8 @@ type CtxMenu = { x: number; y: number; msg: Msg; threadable: boolean; quote: str
 
 /** How many of a chat's latest blocks (a message, or an agent's whole turn) are drawn, and drawn more at a time scrolling up. */
 const SHOWN = 60;
+/** How many earlier messages are fetched at a time, scrolled up past those the chat came with. */
+const OLDER_BATCH = 300;
 
 // Memoized: a change elsewhere in the chat (Materials, a todo list) doesn't redraw the whole log.
 /** A debate, as one card: where it is, who is speaking or what it waits for, each speech a click
@@ -2371,7 +2373,11 @@ const Transcript = memo(function Transcript({
   // streamed reply and every change of the log's width laid out all of them, #40). Scrolled near
   // the top, earlier ones are drawn too, the view kept where it was. At the bottom it follows the
   // end; scrolled up it stays put. `start` null: follow the end.
-  const [start, setStart] = useState<number | null>(null);
+  // Kept as the message it starts at, so earlier ones fetched from the daemon (put before the
+  // rest) leave it where it was.
+  const [startId, setStartId] = useState<string | null>(null);
+  const start = startId === null ? null : Math.max(0, messages.findIndex((m) => m.id === startId));
+  const setStart = (i: number | null) => setStartId(i === null || !messages.length ? null : messages[Math.min(i, messages.length - 1)].id);
   // Never between an agent's turn and the messages folded into it.
   const align = (i: number) => {
     let j = Math.max(0, Math.min(i, messages.length));
@@ -2387,13 +2393,32 @@ const Transcript = memo(function Transcript({
   };
   const from = start === null ? back(messages.length, SHOWN) : align(start);
   const anchor = useRef<{ height: number; top: number } | null>(null);
+  // Not sent with the chat yet (a long chat comes with its latest only): fetched, then drawn.
+  const older = useOlder(panel);
+  const fetching = useRef(false);
+  const wantEarlier = useRef(false);
+  const [, fetched] = useState(0);
   const earlier = () => {
     const el = box.current;
+    if (from === 0 && older > 0 && !fetching.current) {
+      fetching.current = true;
+      void loadOlder(panel, { limit: OLDER_BATCH }).then(() => {
+        fetching.current = false;
+        wantEarlier.current = true;
+        fetched((n) => n + 1);
+      });
+    }
     if (!el || from === 0 || anchor.current) return;
     anchor.current = { height: el.scrollHeight, top: el.scrollTop };
     follow.stick = false;
     setStart(back(from, SHOWN));
   };
+  useEffect(() => {
+    if (wantEarlier.current && from > 0) {
+      wantEarlier.current = false;
+      earlier();
+    }
+  });
   // What was drawn above pushes the view down by its height: take it back (WebKit doesn't).
   useLayoutEffect(() => {
     const el = box.current, a = anchor.current;
@@ -2648,8 +2673,15 @@ const Transcript = memo(function Transcript({
         if (n) {
           e.preventDefault();
           const to = messages.find((x) => x.seq === Number(n));
+          const first = messages[0]?.seq ?? Infinity;
           if (to) showInChat(to.id);
-          else {
+          else if (older > 0 && Number(n) < first && !recapOf(getWorkspace(panel)?.recaps, Number(n))) {
+            // Kept in the chat but not fetched yet: fetched back to it, then shown.
+            void loadOlder(panel, { from: Number(n) }).then(() => {
+              const m = getWorkspace(panel)?.messages.find((x) => x.seq === Number(n));
+              if (m) requestAnimationFrame(() => showInChat(m.id, panel));
+            });
+          } else {
             // Put away in a recap: its read-only view, at that message.
             const r = recapOf(getWorkspace(panel)?.recaps, Number(n));
             if (r) openRecap(panel, r.id, Number(n));
@@ -2662,9 +2694,9 @@ const Transcript = memo(function Transcript({
         }
       }}
     >
-      {from > 0 && (
+      {(from > 0 || older > 0) && (
         <button className="log-earlier" onClick={earlier}>
-          {tr("chat.earlier", { n: from })}
+          {tr("chat.earlier", { n: from + older })}
         </button>
       )}
       {messages.slice(from).map((m, k) => {

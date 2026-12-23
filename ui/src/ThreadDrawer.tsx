@@ -9,7 +9,7 @@ import { KnowledgePane } from "./KnowledgePane";
 import { t as tr } from "./i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { send, useSelect, useSnapshot } from "./client";
+import { getWorkspace, loadOlder, send, useSelect, useSnapshot } from "./client";
 import { copyText } from "./clipboard";
 import { overlay } from "./browsers";
 import { closeThreads, drawerOpen, openThreads, setThreadSearch, setThreadView, toggleZoom, unzoom, useZoomed, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
@@ -63,11 +63,22 @@ export function showInChat(msg: string, panel?: string, reveal = true): boolean 
   const found = document.querySelector<HTMLElement>(`[data-msg="${msg}"]`);
   if (!found) {
     if (reveal && revealInChat(msg)) {
-      requestAnimationFrame(() => requestAnimationFrame(() => showInChat(msg, panel, false)));
+      // Drawing back to it can take more than a frame (hundreds of messages fetched at once).
+      const look = (frames: number) =>
+        requestAnimationFrame(() => (frames > 0 && !document.querySelector(`[data-msg="${msg}"]`) ? look(frames - 1) : showInChat(msg, panel, false)));
+      look(30);
       return true;
     }
-    // Not in the chat any more: put away in a recap, which opens there (or says it is gone).
     if (!panel) return false;
+    // Kept in the chat but not fetched yet (a long chat comes with its latest only): fetched, then
+    // shown; not there either, put away in a recap, which opens there (or says it is gone).
+    if (reveal && getWorkspace(panel)?.older) {
+      void loadOlder(panel, { around: msg }).then(() => {
+        if (getWorkspace(panel)?.messages.some((m) => m.id === msg)) requestAnimationFrame(() => showInChat(msg, panel, true));
+        else findInRecaps(panel, msg);
+      });
+      return true;
+    }
     findInRecaps(panel, msg);
     return true;
   }

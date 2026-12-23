@@ -42,9 +42,10 @@ function RecapAsk({ panel }: { panel: string }) {
   useEffect(() => setCompact(false), [a]);
   if (!a || !ws) return null;
   const to = a.upto ?? lastFinished(ws);
-  const from = ws.messages[0]?.seq;
+  // The chat's first kept message, fetched or not (a long chat comes with its latest only).
+  const from = ws.first ?? ws.messages[0]?.seq;
   if (to === undefined || from === undefined) return null;
-  const n = ws.messages.filter((m) => m.seq >= from && m.seq <= to).length;
+  const n = (ws.older ?? 0) + ws.messages.filter((m) => m.seq >= from && m.seq <= to).length;
   const ok = () => {
     unask(panel);
     clearChat(panel, to, a.summarize, a.summarize && compact);
