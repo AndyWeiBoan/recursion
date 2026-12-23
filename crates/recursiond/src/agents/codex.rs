@@ -901,6 +901,31 @@ mod issue_regressions {
         assert_eq!(hub.rt(&panel, |r| r.release(&members)), vec!["astra".to_string()]);
     }
 
+    // Told to stop in the middle of a turn, Codex never answers: the wait is counted from the
+    // stop, not from an answer (it was up to a minute more), and then its process goes.
+    #[tokio::test]
+    async fn one_that_never_answers_the_stop_is_stopped_all_the_same() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        for id in ["astra", "nova"] {
+            let member: Member = serde_json::from_value(json!({"id":id,"alias":id,"kind":"codex"})).unwrap();
+            hub.with_ws(&panel, |ws| ws.members.push(member.clone()));
+            let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
+            let stdin = child.stdin.take().unwrap();
+            let rpc = Arc::new(Rpc::new());
+            *rpc.thread_id.lock().unwrap() = Some("th".into());
+            *rpc.turn_id.lock().unwrap() = Some("t".into());
+            hub.procs.lock().unwrap().insert((panel.clone(), id.into()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: Some(rpc), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false });
+            hub.update_member(&panel, id, |m| m.status = MemberStatus::Thinking);
+        }
+        let wait = crate::agents::STOP_WAIT;
+        // Both at once: the second isn't kept going by the first.
+        tokio::time::timeout(wait * 3 / 2, hub.interrupt_all(&panel)).await.expect("the stop itself doesn't hang");
+        tokio::time::sleep(wait / 2).await;
+        assert!(hub.with_ws(&panel, |ws| ws.members.iter().all(|m| m.status == MemberStatus::Idle)));
+        assert!(hub.procs.lock().unwrap().is_empty(), "their processes went");
+    }
+
     // Stopped while compacting: the process goes, and with it the end of the compact that would
     // have handed it what it missed meanwhile. The compact ends here: idle, no longer
     // compacting, and what waited for it goes to it in a round of its own.

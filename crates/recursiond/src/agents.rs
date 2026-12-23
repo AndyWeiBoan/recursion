@@ -487,6 +487,9 @@ fn failed_exit(out: &str) -> bool {
     })
 }
 
+/// How long an agent told to stop has to do so before its process is killed.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 300 } else { 4000 });
+
 impl Hub {
     pub fn new() -> Arc<Self> {
         let (tx, _) = broadcast::channel(8192);
@@ -2419,9 +2422,8 @@ impl Hub {
 
     async fn interrupt_all(self: &Arc<Self>, panel: &str) {
         let members: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.status != MemberStatus::Idle || !m.bg_tasks.is_empty()).map(|m| m.id.clone()).collect());
-        for member in members {
-            self.interrupt(panel, &member).await;
-        }
+        // At once: one slow to answer doesn't keep the others going.
+        futures_util::future::join_all(members.iter().map(|m| self.interrupt(panel, m))).await;
     }
 
     /// Stop one agent's turn; the others keep going.
@@ -2474,39 +2476,29 @@ impl Hub {
         let turn = self.rt(panel, |r| r.turns_started.get(&member).copied().unwrap_or(0));
         let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), member.clone())).and_then(|p| p.codex.clone());
         let acp = self.procs.lock().unwrap().get(&(panel.to_string(), member.clone())).and_then(|p| p.acp.clone());
-        match (rpc, acp) {
-            (_, Some(acp)) => acp.interrupt(self, panel, &member).await,
-            // No turn id: between turns, or a turn just handed over that Codex hasn't given an id
-            // yet. There is nothing to interrupt: the process goes (the commands it left running
-            // in the background stop only with it). A turn just begun goes with it, and nothing
-            // will say it ended: it ends here, or the agent would stay answering, its lock held,
-            // and never hear the next message.
-            (Some(rpc), None) if rpc.turn_id.lock().unwrap().is_none() => {
-                self.kill(panel, &member).await;
-                if self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && m.status != MemberStatus::Idle)) {
-                    self.update_member(panel, &member, |m| m.status = MemberStatus::Idle);
-                    let (again, cwd) = self.rt(panel, |r| (r.pending.remove(&member), r.cwd.clone()));
-                    if again {
-                        spawn_trigger(self.clone(), panel.to_string(), member.clone(), cwd);
-                    } else {
-                        spawn_member_done(self.clone(), panel.to_string(), member.clone(), cwd);
-                    }
-                }
-                return;
-            }
-            (Some(rpc), None) => rpc.interrupt(self, panel, &member).await,
-            (None, None) => {
-                let _ = self.write(panel, &member, json!({ "type": "control_request", "request_id": mid(), "request": { "subtype": "interrupt" } })).await;
-                // Stopping it stops what it left running in the background too.
-                let tasks: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.bg_tasks.iter().map(|t| t.id.clone()).collect())).unwrap_or_default();
-                for id in tasks {
-                    let _ = self.write(panel, &member, json!({ "type": "control_request", "request_id": mid(), "request": { "subtype": "stop_task", "task_id": id } })).await;
+        // No turn id: between turns, or a turn just handed over that Codex hasn't given an id
+        // yet. There is nothing to interrupt: the process goes (the commands it left running
+        // in the background stop only with it). A turn just begun goes with it, and nothing
+        // will say it ended: it ends here, or the agent would stay answering, its lock held,
+        // and never hear the next message.
+        if acp.is_none() && rpc.as_ref().is_some_and(|rpc| rpc.turn_id.lock().unwrap().is_none()) {
+            self.kill(panel, &member).await;
+            if self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && m.status != MemberStatus::Idle)) {
+                self.update_member(panel, &member, |m| m.status = MemberStatus::Idle);
+                let (again, cwd) = self.rt(panel, |r| (r.pending.remove(&member), r.cwd.clone()));
+                if again {
+                    spawn_trigger(self.clone(), panel.to_string(), member.clone(), cwd);
+                } else {
+                    spawn_member_done(self.clone(), panel.to_string(), member.clone(), cwd);
                 }
             }
+            return;
         }
-        let (hub, panel, member) = (self.clone(), panel.to_string(), member.clone());
+        let watch = (self.clone(), panel.to_string(), member.clone());
+        // Counted from the stop, not from its answer: one that never answers is stopped as soon.
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            let (hub, panel, member) = watch;
+            tokio::time::sleep(STOP_WAIT).await;
             // Still in the turn it was told to stop: a turn begun since (what was waiting,
             // delivered once it stopped) is left alone.
             let same = hub.rt(&panel, |r| r.turns_started.get(&member).copied().unwrap_or(0) == turn);
@@ -2529,6 +2521,19 @@ impl Hub {
                 }
             }
         });
+        match (rpc, acp) {
+            (_, Some(acp)) => acp.interrupt(self, panel, &member).await,
+            // Its answer isn't waited for longer than that: what comes after the stop goes on.
+            (Some(rpc), None) => drop(tokio::time::timeout(STOP_WAIT, rpc.interrupt(self, panel, &member)).await),
+            (None, None) => {
+                let _ = self.write(panel, &member, json!({ "type": "control_request", "request_id": mid(), "request": { "subtype": "interrupt" } })).await;
+                // Stopping it stops what it left running in the background too.
+                let tasks: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.bg_tasks.iter().map(|t| t.id.clone()).collect())).unwrap_or_default();
+                for id in tasks {
+                    let _ = self.write(panel, &member, json!({ "type": "control_request", "request_id": mid(), "request": { "subtype": "stop_task", "task_id": id } })).await;
+                }
+            }
+        }
     }
 
     pub async fn decide(&self, request_id: &str, decision: &str) -> Result<(), String> {

@@ -753,7 +753,8 @@ Rules:
             return Ok("This project's recaps mark no decisions yet.".into());
         }
         let names = chat_labels(&project);
-        let line = |i: &Item| line(i, &all, chat, &project, &names);
+        let unsure = decisions::unconfirmed(&project);
+        let line = |i: &Item| line(i, &all, chat, &project, &names, &unsure);
         let chapters: Vec<String> = page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default();
         let chapter_of = |i: &Item| if chapters.contains(&i.chapter) { i.chapter.clone() } else { String::new() };
         // A chapter all of whose decisions a later one may have changed: likely gone as a whole (said by its title).
@@ -1063,7 +1064,8 @@ pub fn decisions_text(project: &str, chat: &str, cited: &dyn Fn(&[Item]) -> Cite
         return String::new();
     }
     let names = chat_labels(project);
-    let line = |i: &Item| line(i, &all, chat, project, &names);
+    let unsure = decisions::unconfirmed(project);
+    let line = |i: &Item| line(i, &all, chat, project, &names, &unsure);
     let stale = decisions::need(page.as_ref(), &marks, &reach) != Need::Nothing;
     let state = if page.is_some() && stale { " The latest recaps aren't sorted into chapters yet." } else { "" };
     let others = all.iter().any(|i| i.chat != chat);
@@ -1153,13 +1155,17 @@ pub(super) fn place(i: &Item, here: &str, names: &std::collections::HashMap<Stri
 }
 
 /// A decision as an agent is told it: its words, its message, and a guess that a later one changed it.
-fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collections::HashMap<String, String>) -> String {
+fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collections::HashMap<String, String>, unsure: &std::collections::HashSet<String>) -> String {
+    let unsure = if unsure.contains(&i.id) { UNSURE } else { "" };
     let maybe = (i.status == Status::Replaced).then(|| i.by.as_ref().and_then(|b| all.iter().find(|x| &x.id == b))).flatten().map(|b| format!(" — may have been changed by {}", place(b, here, names))).unwrap_or_default();
     let read = if i.chat != here && !i.chat.is_empty() && i.recap > 0 { format!("; its recap: knowledge_read \"{}\"", crate::knowledge::recap_id(project, i.recap)) } else { String::new() };
     let partly: Vec<String> = i.partly.iter().filter_map(|p| all.iter().find(|x| x.id == p.by)).map(|b| place(b, here, names)).collect();
     let partly = if partly.is_empty() { String::new() } else { format!(" — partly changed by {} (the rest holds)", partly.join(", ")) };
-    format!("- {} ({}{read}){maybe}{partly}", i.words(), place(i, here, names))
+    format!("- {} ({}{read}){unsure}{maybe}{partly}", i.words(), place(i, here, names))
 }
+
+/// Said of a decision whose recap found no yes of the human's for it.
+pub(super) const UNSURE: &str = " [unconfirmed: noted at an agent's message, no yes of the human's found; read it before relying on it]";
 
 /// A chapter said to be likely dropped as a whole has at least this many decisions (one or two
 /// all changed is only those changed).
@@ -1197,6 +1203,15 @@ mod tests {
 
     fn mark(n: u64) -> Mark {
         Mark { id: format!("d{n}"), at: n, recap: 1, chat: "c".into(), when: n, text: format!("decision {n}") }
+    }
+
+    #[test]
+    fn a_decision_without_the_humans_yes_says_so_in_the_wiki_too() {
+        let all = [Item::of(&mark(1)), Item::of(&mark(2))];
+        let unsure = std::collections::HashSet::from(["d2".to_string()]);
+        let told = |i: &Item| super::line(i, &all, "c", "p", &Default::default(), &unsure);
+        assert_eq!(told(&all[0]), "- decision 1 (#1)");
+        assert!(told(&all[1]).starts_with("- decision 2 (#2) [unconfirmed"));
     }
 
     #[test]

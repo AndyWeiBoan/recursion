@@ -134,7 +134,7 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
         }
         for d in &shown {
             let topic = if d.chapter.is_empty() { String::new() } else { format!(" [{}]", d.chapter) };
-            let unsure = if unconfirmed.contains(&d.id) { " [unconfirmed: noted at an agent's message, no yes of the human's found; read it before relying on it]" } else { "" };
+            let unsure = if unconfirmed.contains(&d.id) { super::decide::UNSURE } else { "" };
             out.push(format!("- {} ({}){topic}{unsure}", d.words(), place(d, chat, &names)));
             for h in history(d, &all) {
                 let why = if h.why.is_empty() { String::new() } else { format!(" — {}", h.why) };
