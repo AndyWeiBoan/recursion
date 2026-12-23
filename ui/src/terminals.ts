@@ -13,6 +13,9 @@ interface Entry {
   el: HTMLDivElement;
   attached: boolean;
   exited: boolean;
+  /** Stops listening for its output. Left listening, a closed terminal was held on to, its whole
+   *  scrollback with it: some 20 MB each, for good. */
+  off: () => void;
   onExitChange?: (exited: boolean) => void;
 }
 
@@ -76,7 +79,7 @@ export function getTerminal(id: string): Entry {
   term.open(el);
   // The box around the cells too, so a terminal darker than the panel has no light rim.
   el.style.background = colors().background ?? "";
-  const entry: Entry = { term, fit, el, attached: false, exited: false };
+  const entry: Entry = { term, fit, el, attached: false, exited: false, off: () => {} };
   e = entry;
   // Ctrl+Shift+C / Ctrl+Shift+V copy and paste, as in other Linux terminals (Ctrl+C stays ^C).
   // On macOS ⌘C / ⌘V already work through the Edit menu.
@@ -95,7 +98,7 @@ export function getTerminal(id: string): Entry {
   });
   term.onData((data) => send({ t: "term_input", panel: id, data }));
   term.onResize(({ cols, rows }) => entry.attached && send({ t: "term_resize", panel: id, cols, rows }));
-  onTerm(id, {
+  entry.off = onTerm(id, {
     onReplay(data) {
       term.reset();
       if (data.length) term.write(data);
@@ -171,18 +174,15 @@ export function restartTerminal(id: string) {
 export function disposeTerminal(id: string) {
   const e = entries.get(id);
   if (!e) return;
+  e.off();
   e.term.dispose();
   e.el.remove();
   entries.delete(id);
+  clearTimeout(fitTimers.get(id));
+  fitTimers.delete(id);
 }
 
 /** Drop terminals whose panels no longer exist. Setup terminals belong to no panel. */
 export function pruneTerminals(alive: Set<string>) {
-  entries.forEach((e, id) => {
-    if (!alive.has(id) && !id.startsWith("setup-")) {
-      e.term.dispose();
-      e.el.remove();
-      entries.delete(id);
-    }
-  });
+  for (const id of [...entries.keys()]) if (!alive.has(id) && !id.startsWith("setup-")) disposeTerminal(id);
 }
