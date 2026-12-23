@@ -313,8 +313,14 @@ enum In {
     MsgRedo { panel: String, msg: String },
     /// A chat's decisions in force (decisions.rs), with their states.
     Decisions { project: String, chat: String },
-    /// Sort a chat's decisions out again, all of them, in the background.
+    /// Tidy the project's Wiki, in the background (agents/decide.rs).
     DecisionsSort { project: String, chat: String },
+    /// A recap written again says a decision the human set otherwise: take its words, or leave them.
+    DecisionsOffer { project: String, chat: String, id: String, take: bool },
+    /// What a tidying would move out, answered: these go (none: nothing does).
+    DecisionsProposal { project: String, chat: String, ids: Vec<String> },
+    /// Undo a tidying whole.
+    DecisionsUndo { project: String, chat: String, batch: String },
     /// The human sets a decision's state (`status` none: back to the agent's judging).
     DecisionsSet { project: String, chat: String, id: String, #[serde(default)] status: Option<String>, #[serde(default)] by: Option<String> },
     /// The recaps of this chat's project, oldest first (Materials, the read-only view).
@@ -2079,6 +2085,18 @@ impl App {
             }
             DecisionsSort { project, chat } => {
                 self.hub.decisions_kick(&project, &chat, true);
+                changed = false;
+            }
+            DecisionsOffer { project, chat, id, take } => {
+                self.hub.decisions_offer(&project, &chat, &id, take)?;
+                changed = false;
+            }
+            DecisionsProposal { project, chat, ids } => {
+                self.hub.decisions_proposal(&project, &chat, &ids)?;
+                changed = false;
+            }
+            DecisionsUndo { project, chat, batch } => {
+                self.hub.decisions_undo(&project, &chat, &batch)?;
                 changed = false;
             }
             DecisionsSet { project, chat, id, status, by } => {

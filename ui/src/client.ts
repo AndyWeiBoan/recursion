@@ -363,6 +363,7 @@ export async function connect() {
         case "decisions_progress":
         case "decisions_error":
         case "decisions_doubts_changed":
+        case "decisions_undone":
         case "decisions_changed":
           onDecisionsEvent(m);
           if (m.t === "decisions_changed") onKnowledgeEvent({ t: "knowledge_changed" });

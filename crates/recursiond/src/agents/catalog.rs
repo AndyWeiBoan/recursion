@@ -114,13 +114,12 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
         let (marks, _) = decisions::marks(&project);
         let page = decisions::load(&project);
         let all: Vec<Item> = current_items(&project, &marks, page.as_ref());
-        let unconfirmed = decisions::unconfirmed(&project);
         let live: Vec<&Item> = all.iter().filter(|i| !(retired(i) && i.status != Status::Replaced)).collect();
         let docs: Vec<(String, String, u64)> = live.iter().map(|i| (i.words().to_string(), i.chapter.clone(), i.when)).collect();
         let mut shown: Vec<&Item> = Vec::new();
         for n in crate::memory::rank(query, &glossary, &docs) {
             let top = current(live[n], &all);
-            if top.status == Status::NotDecision || shown.iter().any(|s| s.id == top.id) {
+            if matches!(top.status, Status::NotDecision | Status::Out) || shown.iter().any(|s| s.id == top.id) {
                 continue;
             }
             shown.push(top);
@@ -134,7 +133,7 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
         }
         for d in &shown {
             let topic = if d.chapter.is_empty() { String::new() } else { format!(" [{}]", d.chapter) };
-            let unsure = if unconfirmed.contains(&d.id) { super::decide::UNSURE } else { "" };
+            let unsure = super::decide::unsure(d, &all, chat, &names);
             out.push(format!("- {} ({}){topic}{unsure}", d.words(), place(d, chat, &names)));
             for h in history(d, &all) {
                 let why = if h.why.is_empty() { String::new() } else { format!(" — {}", h.why) };
@@ -212,7 +211,7 @@ mod tests {
     use crate::decisions::Judged;
 
     fn item(id: &str, when: u64, status: Status, by: Option<&str>) -> Item {
-        Item { id: id.into(), at: when, recap: 1, chat: "c".into(), when, text: id.into(), status, by: by.map(str::to_string), why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None, partly: Vec::new() }
+        Item { id: id.into(), at: when, recap: 1, chat: "c".into(), when, text: id.into(), status, by: by.map(str::to_string), why: String::new(), judged: Judged::Llm, chapter: String::new(), important: false, rewritten: None, partly: Vec::new(), pending: None, history: Vec::new(), offer: None, checked: String::new() }
     }
 
     /// On a copy of real recaps: TMPDIR=<dir holding recursiond-test-recaps/<project>> SEARCH_PROJECT=<project> SEARCH_CHAT=<chat> SEARCH_Q=<keywords>

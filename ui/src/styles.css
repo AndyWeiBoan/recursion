@@ -3653,6 +3653,17 @@ textarea.rl-in { resize: vertical; min-height: 64px; }
 .doubt-result > .md { margin-top: 5px; padding-inline-start: 8px; border-inline-start: 1px solid var(--line-mid); }
 .td-msg.memory .td-who { color: var(--or); }
 .wiki-maybe.retired { color: var(--err); }
+.wiki-tidied button, .wiki-ask, .wiki-back, .wiki-offer button { border: 1px solid var(--line-mid); border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 12px; padding: 1px 8px; cursor: pointer; flex: none; }
+.wiki-tidied button { margin-left: 6px; }
+.wiki-back { margin-top: 5px; }
+.wiki-offer { margin: 0 0 8px 20px; padding: 6px 10px; border: 1px dashed var(--line-mid); border-radius: 8px; font-size: 12.5px; }
+.wiki-offer button { margin-left: 6px; }
+.wiki-proposal ol { list-style: none; margin: 10px 0; padding: 0; }
+.wiki-proposal li { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line-mid); }
+.wiki-proposal label { flex: 1; min-width: 0; display: flex; gap: 8px; cursor: pointer; }
+.wiki-proposal label input { margin-top: 3px; flex: none; }
+.wiki-proposal label .wiki-maybe { display: block; }
+.wiki-proposal-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .doubt-chip { color: var(--or); border-color: color-mix(in srgb, var(--or) 45%, transparent); }
 
 /* ---------- The Claude look (themes with look: "claude"): Claude's desktop app ----------

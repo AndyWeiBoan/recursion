@@ -1,13 +1,17 @@
-//! Sorting out a project's decisions in force (decisions.rs): which of its chats' recaps'
-//! decisions still hold. An agent, on the model recaps are written on, reads them in order (each with the message
-//! it was decided at) and says which a later one replaced and which aren't decisions; checked
-//! against the order they were made in, sent back until it fits. Started when a recap is saved,
-//! deleted or put back, and by the human.
+//! The project's Wiki (decisions.rs) worked on by an agent, on the model recaps are written on.
+//! Two things, apart:
+//! - A recap saved or written again: its new marks are taken in. Each is set against the decisions
+//!   made about there (is it one of them in other words?), then the new ones are put in chapters
+//!   and set beside the others for what a later one replaced. Nothing is taken away.
+//! - Tidying, only when the human asks: every decision not read yet is read against its messages,
+//!   and all set beside each other. What was used once, never agreed to or said twice is moved
+//!   out, with why; it can all be undone. More than a tenth at once is asked about first.
+//! Each answer is checked, and sent back until it fits.
 
 use super::recap::{model_name, writer_model, writer_pick, WRITE_TIMEOUT, WRITE_TRIES};
 use super::threads::Start;
 use super::Hub;
-use crate::decisions::{self, Answer, Item, Judged, Mark, Need, Page, Status};
+use crate::decisions::{self, Answer, Is, Item, Judged, Mark, Move, Need, Page, Pending, Status, Tidied, Unsure};
 use crate::recaps;
 use crate::workspace::{now_ms, AgentKind, Body};
 use crate::tr;
@@ -18,10 +22,19 @@ use std::sync::{Arc, Mutex};
 /// How much of the message a decision was made at goes along with it: when finding pairs, and when checking one.
 const SAID: usize = 200;
 const VERIFY_SAID: usize = 600;
+/// Of the message the human answered, when a decision is read against its messages: what they
+/// said yes to may be far down in it.
+const ANSWERED: usize = 2500;
 /// At most this many pairs checked in one turn (each with the messages around both).
 const VERIFY_MAX: usize = 12;
 /// Messages on each side of a decision's own shown when a pair is checked.
 const AROUND: u64 = 2;
+/// Of a chat's messages not put away, those this near a decision's own are looked at for it.
+const NEARBY: u64 = 60;
+/// At most this many decisions read against their messages in one turn of a tidying, and about
+/// this many new marks set against those made about there.
+const CHECK_MAX: usize = 16;
+const MATCH_MAX: usize = 16;
 /// Chapters (title, ids) and the ids judged important.
 type Chaptered = (Vec<(String, Vec<String>)>, Vec<String>);
 /// At most this many decisions in a chapter.
@@ -81,6 +94,19 @@ pub(super) struct Run {
     cost_usd: Option<f64>,
 }
 
+impl Run {
+    fn line(&self, kind: &str, added: usize, replaced: usize, skipped: usize, started: std::time::Instant) -> decisions::LogLine {
+        decisions::LogLine { time: now_ms(), kind: kind.into(), added, replaced, model: self.model.clone(), tokens_in: self.input, tokens_out: self.output, cost_usd: self.cost_usd, secs: started.elapsed().as_secs(), skipped, out: 0, unsure: 0, batch: String::new(), undone: false }
+    }
+}
+
+/// Decisions as those who judge them are shown them, in the order they were made.
+fn in_order<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<Mark> {
+    let mut out: Vec<Mark> = items.map(Mark::from).collect();
+    out.sort_by(|a, b| (a.when, &a.chat, a.at).cmp(&(b.when, &b.chat, b.at)));
+    out
+}
+
 /// Projects being sorted out now, and those asked again meanwhile (sorted out once more after).
 static BUSY: Mutex<Option<(HashSet<String>, HashSet<String>)>> = Mutex::new(None);
 
@@ -91,9 +117,9 @@ fn busy<T>(f: impl FnOnce(&mut HashSet<String>, &mut HashSet<String>) -> T) -> T
 }
 
 impl Hub {
-    /// Sort out the project's decisions if they need it, in the background (one at a time per
-    /// project: asked again meanwhile, once more after). `chat`: the one that asked (whose writer
-    /// it falls back on). `force`: all of them again, even if they don't.
+    /// Take in what the project's recaps mark that its Wiki doesn't have, in the background (one at
+    /// a time per project: asked again meanwhile, once more after). `chat`: the one that asked
+    /// (whose writer it falls back on). `force`: the human asked, so tidy it as well.
     pub fn decisions_kick(self: &Arc<Self>, project: &str, chat: &str, force: bool) {
         let key = project.to_string();
         if !busy(|on, again| {
@@ -134,66 +160,218 @@ impl Hub {
         });
     }
 
-    async fn decisions_sort(&self, project: &str, chat: &str, force: bool) -> Result<(), String> {
-        let (marks, reach) = decisions::marks(project);
-        let old = decisions::load(project);
-        let need = if force && !marks.is_empty() { Need::All } else { decisions::need(old.as_ref(), &marks, &reach) };
-        let need = judged_stay(need, old.as_ref(), &marks);
-        let kind = match need {
-            Need::Nothing => return Ok(()),
-            Need::All => "all",
-            Need::New(_) => "new",
-        };
-        // Only further on, nothing new to judge (a recap with no decisions): no writer to ask.
-        if matches!(&need, Need::New(new) if new.is_empty()) {
-            if let Some(mut page) = old {
-                page.reach = reach;
-                decisions::save(project, &page)?;
-            }
-            return Ok(());
+    async fn decisions_sort(&self, project: &str, chat: &str, tidy: bool) -> Result<(), String> {
+        self.decisions_take(project, chat).await?;
+        if tidy {
+            self.decisions_tidy(project, chat).await?;
         }
-        let human = |m: &Mark| old.as_ref().is_some_and(|p| p.items.iter().any(|i| i.id == m.id && i.text == m.text && i.judged == Judged::Human));
+        Ok(())
+    }
+
+    /// Take in what the recaps mark that the Wiki doesn't have.
+    async fn decisions_take(&self, project: &str, chat: &str) -> Result<(), String> {
+        let (all_marks, reach) = decisions::marks(project);
+        let old = decisions::try_load(project)?;
+        let Need::New(fresh) = decisions::need(old.as_ref(), &all_marks, &reach) else { return Ok(()) };
+        let further = |page: &mut Page| page.reach.extend(reach.iter().map(|(c, n)| (c.clone(), *n)));
+        // Only further on, nothing new to judge (a recap with no decisions): no writer to ask.
+        if fresh.is_empty() {
+            return decisions::update(project, "new", "", |page| {
+                further(page);
+                Ok(())
+            });
+        }
+        let first = old.as_ref().is_none_or(|p| p.items.is_empty());
+        let old = old.unwrap_or_default();
         let started = std::time::Instant::now();
         let w = self.decisions_writer(chat).await?;
         self.emit(json!({ "t": "decisions_working", "project": project, "chat": chat, "model": w.model }));
-        let said = self.decisions_said(project, &marks);
-        let labels = Labels::of(&marks);
         let run = Mutex::new(Run { model: w.model.clone(), ..Default::default() });
         let report = |pct: f64| self.emit(json!({ "t": "decisions_progress", "project": project, "chat": chat, "pct": pct }));
 
-        // 1. Chapters: all of them (a run on all), or where each new one goes.
-        let (new, (chapters, important)): (Vec<&Mark>, Chaptered) = match &need {
-            Need::New(new) => {
-                let new: Vec<&Mark> = marks.iter().filter(|m| new.contains(m)).collect();
-                let old = old.as_ref().unwrap();
-                let c = self.decisions_chapters_new(&w, &labels, &new, old, &run, &|p| report(p * 0.2)).await?;
-                (new, c)
+        // 1. Which are decisions there already, in other words.
+        let taken = self.decisions_match(project, &w, &old, &all_marks, &fresh, &run).await?;
+        report(0.1);
+        // The Wiki as it will be with them in: what the rest is judged on.
+        let mut next = old.clone();
+        decisions::take_in(&mut next, &taken, now_ms());
+        let own: HashSet<&String> = taken.iter().filter_map(|(_, is)| match is { Is::New(id) | Is::Maybe(id, _) => Some(id), Is::Same(_) | Is::Less(_) => None }).collect();
+        let marks: Vec<Mark> = in_order(next.items.iter().filter(|i| !matches!(i.status, Status::Out | Status::NotDecision)));
+        let new: Vec<&Mark> = marks.iter().filter(|m| own.contains(&m.id)).collect();
+        let mut answer = Answer::default();
+        let mut skipped = 0;
+        if !new.is_empty() {
+            let said = self.decisions_said(project, &marks);
+            let labels = Labels::of(&marks);
+            // 2. Chapters: all of them (the first time), or where each new one goes.
+            let (chapters, important) = if first {
+                self.decisions_chapters_all(&w, &labels, &marks, &run, &|p| report(0.1 + p * 0.2)).await?
+            } else {
+                self.decisions_chapters_new(&w, &labels, &new, &old, &run, &|p| report(0.1 + p * 0.2)).await?
+            };
+            answer.judged_importance = new.iter().map(|m| m.id.clone()).collect();
+            (answer.chapters, answer.important) = (chapters, important);
+            for (t, ids) in &answer.chapters {
+                next.items.iter_mut().filter(|i| ids.contains(&i.id)).for_each(|i| i.chapter = t.clone());
             }
-            _ => (Vec::new(), self.decisions_chapters_all(&w, &labels, &marks, &run, &|p| report(p * 0.2)).await?),
-        };
-        // 2. In each chapter (those a new one went to, in a run on the new), in the order they
-        // were made: what a later one replaced.
-        let chapter_of = |m: &Mark| -> String {
-            chapters.iter().find(|(_, ids)| ids.contains(&m.id)).map(|(t, _)| t.clone()).or_else(|| old.as_ref().and_then(|p| p.items.iter().find(|i| i.id == m.id)).map(|i| i.chapter.clone())).unwrap_or_default()
-        };
-        let holds = |m: &Mark| old.as_ref().and_then(|p| p.items.iter().find(|i| i.id == m.id)).is_none_or(|i| i.status == Status::InForce);
+            // 3. What a later one replaced, in each chapter a new one went to and across them.
+            let (verdicts, left) = self.decisions_replaced(project, &w, &next, &marks, &labels, &said, &own, Vec::new(), false, &run, &|p| report(0.3 + p * 0.7)).await?;
+            (answer.items, skipped) = (verdicts, left);
+        }
+        let run = run.into_inner().unwrap();
+        let (added, total) = decisions::update(project, "new", "", |page| {
+            let added = decisions::take_in(page, &taken, now_ms());
+            let replaced = decisions::apply(page, &answer);
+            further(page);
+            page.built = now_ms();
+            page.log.push(run.line(if first { "all" } else { "new" }, added, replaced, skipped, started));
+            Ok((added, page.items.len()))
+        })?;
+        tracing::info!(project, marks = fresh.len(), added, decisions = total, "recaps' decisions taken in");
+        Ok(())
+    }
+
+    /// Each mark not taken in yet: a decision there already, in other words, one of its own, or
+    /// maybe one there. Only against those made about the same messages.
+    async fn decisions_match(&self, project: &str, w: &Writer, page: &Page, marks: &[Mark], fresh: &[Mark], run: &Mutex<Run>) -> Result<Vec<(Mark, Is)>, String> {
+        let own = |m: &Mark| (m.clone(), Is::New(decisions::new_id()));
+        let mut out: Vec<(Mark, Is)> = Vec::new();
+        let mut ask: Vec<(&Mark, Vec<&Item>)> = Vec::new();
+        let mut used: HashSet<String> = HashSet::new();
+        for m in fresh {
+            let near: Vec<&Item> = decisions::near(page, marks, m);
+            // The same words: no one to ask.
+            if let Some(i) = near.iter().find(|i| !used.contains(&i.id) && (i.words() == m.text || i.text == m.text)) {
+                used.insert(i.id.clone());
+                out.push((m.clone(), Is::Same(i.id.clone())));
+            } else if near.is_empty() {
+                out.push(own(m));
+            } else {
+                ask.push((m, near));
+            }
+        }
+        for (_, near) in ask.iter_mut() {
+            near.retain(|i| !used.contains(&i.id));
+        }
+        let (ask, none): (Vec<_>, Vec<_>) = ask.into_iter().partition(|(_, near)| !near.is_empty());
+        out.extend(none.into_iter().map(|(m, _)| own(m)));
+        let there: Vec<Mark> = ask.iter().flat_map(|(m, near)| std::iter::once((*m).clone()).chain(near.iter().map(|i| Mark::from(i)))).collect();
+        let said = self.decisions_said(project, &there);
+        let batches: Vec<&[(&Mark, Vec<&Item>)]> = ask.chunks(MATCH_MAX).collect();
+        type Job<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<(Mark, Is)>, String>> + Send + 'a>>;
+        let mut jobs: Vec<Job> = Vec::new();
+        for batch in &batches {
+            let said = &said;
+            jobs.push(Box::pin(async move {
+                // Those there already, each with a label of its own; the messages once each.
+                let mut olds: Vec<&Item> = Vec::new();
+                let mut near: std::collections::BTreeSet<(&str, u64)> = Default::default();
+                for (m, items) in batch.iter() {
+                    near.extend((m.at.saturating_sub(AROUND)..=m.at + AROUND).map(|n| (m.chat.as_str(), n)));
+                    for i in items {
+                        near.extend((i.at.saturating_sub(1)..=i.at + 1).map(|n| (i.chat.as_str(), n)));
+                        if !olds.iter().any(|o| o.id == i.id) {
+                            olds.push(i);
+                        }
+                    }
+                }
+                let label = |id: &str| olds.iter().position(|o| o.id == id).map(|n| format!("K{}", n + 1)).unwrap_or_default();
+                let list: Vec<String> = batch.iter().enumerate().map(|(n, (m, items))| format!("N{}: (at #{}) {}\n    may be: {}", n + 1, m.at, m.text, items.iter().map(|i| label(&i.id)).collect::<Vec<_>>().join(", "))).collect();
+                let kept: Vec<String> = olds.iter().map(|i| format!("{}: (at #{}) {}", label(&i.id), i.at, i.words())).collect();
+                let msgs: Vec<String> = near.iter().filter_map(|(c, n)| said.get(&(c.to_string(), *n)).map(|s| format!("#{n} {}", cut(s, VERIFY_SAID)))).collect();
+                let prompt = format!(
+                    "A stretch of a project's chat was summed up again. Below are the decisions noted this time (N…), the ones already kept \
+from the same messages (K…), and those messages. For each N, say whether it is one of the K it may be, only said in other words.
+
+Answer with only a JSON object, nothing around it:
+{{\"items\": [{{\"n\": \"N1\", \"is\": \"same\", \"k\": \"K2\", \"words\": \"K\"}}]}}
+
+is, one of:
+- \"same\": the same decision, about the same thing, saying the same is to be done: someone following the one would do just what the \
+other says. k: which. words: \"N\" when N says it at least as fully as K and is as clear on its own, \"K\" when N leaves out anything \
+K says (a detail, a condition, what it is about).
+- \"different\": another decision, or one that changes that one, or that says more or less than it in a way that matters.
+- \"unsure\": the messages don't settle which. k: the one it may be.
+
+Rules:
+- One answer per N. Judge from the messages, not from how alike the words are; made at the same message doesn't make two the same.
+- One K is \"same\" for at most one N: if two N say parts of one K, both are \"unsure\".
+
+Noted now:
+{}
+
+Kept already:
+{}
+
+The messages:
+{}",
+                    list.join("\n"),
+                    kept.join("\n"),
+                    msgs.join("\n")
+                );
+                self.decisions_turn(w, &prompt, run, batch.len() * 25 + 30, &|_| {}, |v| {
+                    let answers = v["items"].as_array().ok_or("no \"items\" list")?;
+                    let mut out: Vec<(Mark, Is)> = Vec::new();
+                    let mut bad = Vec::new();
+                    let mut taken: HashSet<String> = HashSet::new();
+                    for (n, (m, items)) in batch.iter().enumerate() {
+                        let name = format!("N{}", n + 1);
+                        let Some(a) = answers.iter().find(|a| a["n"].as_str().map(str::trim) == Some(&name)) else {
+                            bad.push(format!("{name} has no answer"));
+                            continue;
+                        };
+                        let k = items.iter().find(|i| a["k"].as_str().map(str::trim) == Some(&label(&i.id)));
+                        out.push(((*m).clone(), match (a["is"].as_str(), k) {
+                            (Some("different"), _) => Is::New(decisions::new_id()),
+                            (Some("same"), Some(k)) if taken.insert(k.id.clone()) => if a["words"] == "N" { Is::Same(k.id.clone()) } else { Is::Less(k.id.clone()) },
+                            (Some("same"), Some(k)) => {
+                                bad.push(format!("{} is \"same\" for more than one", label(&k.id)));
+                                continue;
+                            }
+                            (Some("unsure"), Some(k)) => Is::Maybe(decisions::new_id(), k.id.clone()),
+                            _ => {
+                                bad.push(format!("{name}: \"same\" or \"unsure\" with a k it may be, or \"different\""));
+                                continue;
+                            }
+                        }));
+                    }
+                    if bad.is_empty() { Ok(out) } else { Err(bad.join("; ")) }
+                })
+                .await
+            }));
+        }
+        use futures_util::StreamExt;
+        for r in futures_util::stream::iter(jobs).buffered(4).collect::<Vec<_>>().await {
+            for (m, is) in r? {
+                // One decision taken by two marks of different turns: the second may be it, no more.
+                out.push(match is {
+                    Is::Same(id) | Is::Less(id) if !used.insert(id.clone()) => (m, Is::Maybe(decisions::new_id(), id)),
+                    is => (m, is),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// What a later decision replaced or changed in part, among `marks` (`page` as it stands):
+    /// only pairs with one of `from` in them. `tidying`: also pairs that say the same thing.
+    /// Returns them, and how many turns across chapters failed and were left out.
+    #[allow(clippy::too_many_arguments)]
+    async fn decisions_replaced(&self, project: &str, w: &Writer, page: &Page, marks: &[Mark], labels: &Labels, said: &Said, from: &HashSet<&String>, also: Vec<decisions::Verdict>, tidying: bool, run: &Mutex<Run>, report: &(dyn Fn(f64) + Send + Sync)) -> Result<(Vec<decisions::Verdict>, usize), String> {
+        let item = |m: &Mark| page.items.iter().find(|i| i.id == m.id);
+        let human = |m: &Mark| item(m).is_some_and(|i| i.judged == Judged::Human);
+        let chapter_of = |m: &Mark| -> String { item(m).map(|i| i.chapter.clone()).unwrap_or_default() };
+        let open = |m: &Mark| from.contains(&m.id) || item(m).is_some_and(|i| i.status == Status::InForce);
+        // In each chapter one of them is in, in the order they were made.
         let mut groups: Vec<(String, Vec<&Mark>)> = Vec::new();
-        for m in &marks {
+        for m in marks.iter().filter(|m| open(m)) {
             let c = chapter_of(m);
-            let wanted = kind == "all" || new.contains(&m) || holds(m);
-            if !wanted {
-                continue;
-            }
             match groups.iter_mut().find(|(t, _)| *t == c) {
                 Some((_, ms)) => ms.push(m),
                 None => groups.push((c, vec![m])),
             }
         }
-        // A run on the new: only the chapters they went to; nothing to judge in one alone.
-        if kind == "new" {
-            groups.retain(|(_, ms)| ms.iter().any(|m| new.contains(m)));
-        }
-        groups.retain(|(_, ms)| ms.len() > 1);
+        groups.retain(|(_, ms)| ms.len() > 1 && ms.iter().any(|m| from.contains(&m.id)));
         let done = std::sync::atomic::AtomicUsize::new(0);
         // Chapters packed into a few turns (each turn costs its instructions again), a few turns at a time.
         let mut batches: Vec<Vec<(String, Vec<&Mark>)>> = Vec::new();
@@ -208,29 +386,35 @@ impl Hub {
         type Job<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<decisions::Verdict>, String>> + Send + 'a>>;
         let mut jobs: Vec<Job> = Vec::new();
         for batch in &batches {
-            let (w, labels, said, run, done, old, human, report) = (&w, &labels, &said, &run, &done, old.as_ref(), &human, &report);
+            let (done, human) = (&done, &human);
             jobs.push(Box::pin(async move {
-                let r = self.decisions_judge(w, labels, batch, said, human, old, run).await;
+                let r = self.decisions_judge(w, labels, batch, said, human, Some(page), tidying, run).await;
                 let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                report(0.2 + 0.4 * n as f64 / total as f64);
+                report(0.5 * n as f64 / total as f64);
                 r
             }));
         }
-        let mut candidates = Vec::new();
+        let mut candidates = also;
         use futures_util::StreamExt;
         for r in futures_util::stream::iter(jobs).buffered(4).collect::<Vec<_>>().await {
             candidates.extend(r?);
         }
-        // 2b. Across chapters: a later decision that drops or replaces a whole feature or way of
+        // Across chapters: a later decision that drops or replaces a whole feature or way of
         // working is filed under its new subject, and the old one's decisions, in their own chapter,
         // were never set beside it ("no more board, a /Swarm spell" left the board's chapter standing).
+        // Looked for both ways: a new one made before others (a recap written again) may be what they replaced.
         // Its own step: one that fails is left out (warned), the rest of the sorting out goes on.
-        let later: Vec<&Mark> = if kind == "all" { marks.iter().collect() } else { new.clone() };
-        let earlier: Vec<&Mark> = marks.iter().filter(|m| kind == "all" || holds(m)).collect();
+        let every: Vec<&Mark> = marks.iter().filter(|m| open(m)).collect();
+        let (ours, theirs): (Vec<&Mark>, Vec<&Mark>) = every.iter().partition(|m| from.contains(&m.id));
+        let mut turns = sweep_batches(&every, &ours);
+        if let Some(first) = ours.iter().map(|m| m.when).min() {
+            let after: Vec<&Mark> = theirs.into_iter().filter(|m| m.when > first).collect();
+            turns.extend(sweep_batches(&ours, &after).into_iter().filter(|(e, _)| !e.is_empty()));
+        }
         let mut skipped = 0;
         let mut sweeps: Vec<Job> = Vec::new();
-        for (e, l) in sweep_batches(&earlier, &later) {
-            let (w, labels, run, chapter_of, human) = (&w, &labels, &run, &chapter_of, &human);
+        for (e, l) in turns {
+            let (chapter_of, human) = (&chapter_of, &human);
             sweeps.push(Box::pin(async move { self.decisions_sweep(w, labels, &e, &l, chapter_of, human, run).await }));
         }
         for r in futures_util::stream::iter(sweeps).buffered(4).collect::<Vec<_>>().await {
@@ -242,34 +426,147 @@ impl Hub {
                 }
             }
         }
-        // 3. Each pair it found, checked on its own against both messages: can the two hold at once?
-        let verdicts = self.decisions_verify(&w, &labels, &marks, candidates, &said, &run, &|p| report(0.6 + 0.4 * p)).await?;
-        let mut asked: Vec<String> = groups.iter().flat_map(|(_, ms)| ms.iter().filter(|m| !human(m)).map(|m| m.id.clone())).chain(new.iter().filter(|m| !human(m)).map(|m| m.id.clone())).collect();
-        // Those replaced from another chapter: asked about too (their chapter may not have been judged this run).
-        for v in &verdicts {
-            if !asked.contains(&v.id) && marks.iter().any(|m| m.id == v.id && !human(m)) {
-                asked.push(v.id.clone());
+        candidates.retain(|c| from.contains(&c.id) || from.contains(&c.by));
+        report(0.6);
+        // Each pair found, checked on its own against both messages: can the two hold at once?
+        let verdicts = self.decisions_verify(w, labels, marks, candidates, said, tidying, run, &|p| report(0.6 + 0.4 * p)).await?;
+        Ok((verdicts, skipped))
+    }
+
+    /// Tidy the Wiki (the human asked): each decision not read yet, or reworded since, against its
+    /// messages; then all beside each other. See `decisions::tidy` for what is done with it.
+    async fn decisions_tidy(&self, project: &str, chat: &str) -> Result<(), String> {
+        let Some(page) = decisions::try_load(project)? else { return Ok(()) };
+        let lost = |i: &Item| decisions::pending_of(i, &page.items).is_some_and(|p| p.kind == Unsure::ReplacerGone);
+        let live: Vec<&Item> = page.items.iter().filter(|i| i.status == Status::InForce || lost(i)).collect();
+        let open: Vec<&Item> = live.iter().filter(|i| !i.judged.settled() && (i.checked != i.version() || i.pending.is_some() || lost(i))).copied().collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let w = self.decisions_writer(chat).await?;
+        self.emit(json!({ "t": "decisions_working", "project": project, "chat": chat, "model": w.model }));
+        let run = Mutex::new(Run { model: w.model.clone(), ..Default::default() });
+        let report = |pct: f64| self.emit(json!({ "t": "decisions_progress", "project": project, "chat": chat, "pct": pct }));
+        let marks = in_order(live.iter().copied());
+        let said = self.decisions_said(project, &marks);
+        let labels = Labels::of(&marks);
+        let mut t = self.decisions_check(&w, &labels, &open, &said, &run, &|p| report(p * 0.4)).await?;
+        // Those to go are not set beside the others: they replace nothing.
+        let going: HashSet<&String> = t.moves.iter().map(|m| &m.id).collect();
+        let staying: Vec<Mark> = marks.iter().filter(|m| !going.contains(&m.id)).cloned().collect();
+        let from: HashSet<&String> = open.iter().map(|i| &i.id).filter(|id| !going.contains(id)).collect();
+        // One that may be another in other words: asked outright.
+        let maybe: Vec<(&Item, String)> = open.iter().filter_map(|i| i.pending.as_ref().filter(|p| p.kind == Unsure::MaybeSame).and_then(|p| p.other.clone()).map(|o| (*i, o))).filter(|(i, o)| from.contains(&i.id) && staying.iter().any(|m| m.id == *o)).collect();
+        let also = maybe.iter().map(|(i, o)| decisions::Verdict { id: o.clone(), by: i.id.clone(), ..Default::default() }).collect();
+        let (verdicts, skipped) = self.decisions_replaced(project, &w, &page, &staying, &labels, &said, &from, also, true, &run, &|p| report(0.4 + p * 0.6)).await?;
+        let version = |id: &str| page.items.iter().find(|i| i.id == id).map(Item::version).unwrap_or_default();
+        let mut gone: HashSet<String> = HashSet::new();
+        for v in verdicts.iter().filter(|v| v.same) {
+            // The one noted as maybe the other goes; else the earlier, the later says it as it is now.
+            let (out, stays) = if maybe.iter().any(|(i, o)| i.id == v.by && *o == v.id) { (&v.by, &v.id) } else { (&v.id, &v.by) };
+            // Only for one that is sure itself: else what both say would be left with no one to say it.
+            let sure = !t.unclear.iter().any(|(id, ..)| id == stays);
+            if sure && !gone.contains(stays) && gone.insert(out.clone()) {
+                t.moves.push(Move { id: out.clone(), why: v.why.clone(), by: Some(stays.clone()), v: version(out) });
             }
         }
-        // Importance judged for those placed in chapters this run (all, or the new ones).
-        let judged_importance: Vec<String> = chapters.iter().flat_map(|(_, ids)| ids.clone()).collect();
-        let answer = Answer { items: verdicts, chapters, important, judged_importance };
-        let mut page = decisions::apply(old.as_ref(), &marks, &reach, &asked, &answer, kind, now_ms());
+        t.apart = maybe.iter().filter(|(i, _)| !gone.contains(&i.id)).map(|(i, _)| i.id.clone()).collect();
+        // Out or replaced, not both: the pair that says it is the same wins.
+        let answer = Answer { items: verdicts.into_iter().filter(|v| !v.same && !gone.contains(&v.id) && !gone.contains(&v.by)).collect(), ..Default::default() };
+        let batch = decisions::new_id();
         let run = run.into_inner().unwrap();
-        if let Some(l) = page.log.last_mut() {
-            (l.model, l.tokens_in, l.tokens_out, l.cost_usd, l.secs, l.skipped) = (run.model, run.input, run.output, run.cost_usd, started.elapsed().as_secs(), skipped);
-        }
-        // What the human set while this ran stays as they set it.
-        if let Some(now) = decisions::load(project) {
-            for h in now.items.iter().filter(|i| i.judged == Judged::Human) {
-                if let Some(i) = page.items.iter_mut().find(|i| i.id == h.id && i.text == h.text) {
-                    *i = Item { chapter: i.chapter.clone(), ..h.clone() };
-                }
-            }
-        }
-        decisions::save(project, &page)?;
-        tracing::info!(project, kind, decisions = page.items.len(), in_force = page.items.iter().filter(|i| i.status == Status::InForce).count(), chapters = page.chapters.len(), "decisions sorted out");
+        let (replaced, out, unsure, asked) = decisions::update(project, "tidy", &batch, |page| {
+            let now = now_ms();
+            let (replaced, out, unsure) = decisions::tidy(page, &t, &answer, &batch, now);
+            page.built = now;
+            page.log.push(decisions::LogLine { out, unsure, batch: batch.clone(), ..run.line("tidy", 0, replaced, skipped, started) });
+            Ok((replaced, out, unsure, page.proposal.as_ref().map(|p| p.moves.len()).unwrap_or(0)))
+        })?;
+        tracing::info!(project, read = open.len(), replaced, out, unsure, asked, "Wiki tidied");
         Ok(())
+    }
+
+    /// Each decision read against the messages about it: does it hold from then on, was it for that
+    /// once, was it never agreed to? One whose message can't be read is left as it is.
+    async fn decisions_check(&self, w: &Writer, labels: &Labels, open: &[&Item], said: &Said, run: &Mutex<Run>, progress: &(dyn Fn(f64) + Send + Sync)) -> Result<Tidied, String> {
+        let readable: Vec<&Item> = open.iter().filter(|i| said.contains_key(&(i.chat.clone(), i.at))).copied().collect();
+        let words: std::collections::BTreeMap<(&str, u64), &String> = said.iter().map(|((c, n), s)| ((c.as_str(), *n), s)).collect();
+        let batches: Vec<&[&Item]> = readable.chunks(CHECK_MAX).collect();
+        let total = batches.len().max(1);
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        type Job<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Tidied, String>> + Send + 'a>>;
+        let mut jobs: Vec<Job> = Vec::new();
+        for batch in &batches {
+            let (done, words) = (&done, &words);
+            jobs.push(Box::pin(async move {
+                let list: Vec<String> = batch
+                    .iter()
+                    .map(|i| {
+                        let near: Vec<String> = about(words, &i.chat, i.at).into_iter().map(|(n, s)| format!("    {}#{n} {s}", if n == i.at { "▶ " } else { "" })).collect();
+                        format!("{}: {}\n{}", labels.of_id(&i.id), i.words(), near.join("\n"))
+                    })
+                    .collect();
+                let prompt = format!(
+                    "Below are decisions kept in a project's Wiki: what holds from then on for everyone who works on it. Each is given with the \
+messages around the one it was noted at (▶). Say of each whether it belongs there, judging only from those messages.
+
+Answer with only a JSON object, nothing around it:
+{{\"items\": [{{\"id\": \"#N\", \"is\": \"keep\", \"why\": \"…\"}}]}}
+
+is, one of:
+- \"keep\": the human decided it, asked for it or said yes to it, and it says how something is to be, work or be done from then on.
+- \"once\": it was only for that moment, and tells no one anything about later work: run this now, publish this version, answer that \
+question, try it again. What a feature does or looks like, and a rule for how to work, is never this, even if it is built already.
+- \"not_agreed\": the messages show the human didn't decide it: an agent put it forward and the human didn't take it up, only asked \
+about it, or turned it down.
+- \"unclear\": the messages shown don't settle it.
+
+Rules:
+- Being moved out by mistake costs more than staying: \"once\" and \"not_agreed\" only when the messages plainly show it. In doubt \
+between them and \"keep\", or when what the human answered to isn't shown, \"unclear\".
+- One answer for every decision.
+- why: one short sentence in the language of the decision, with the number of the message that shows it. Empty for \"keep\".
+
+{}",
+                    list.join("\n\n")
+                );
+                let r = self
+                    .decisions_turn(w, &prompt, run, batch.len() * 35, &|_| {}, |v| {
+                        let answers = v["items"].as_array().ok_or("no \"items\" list")?;
+                        let mut t = Tidied::default();
+                        let mut bad = Vec::new();
+                        for i in batch.iter() {
+                            let l = labels.of_id(&i.id);
+                            let Some(a) = answers.iter().find(|a| labels.id(&a["id"]).as_ref() == Ok(&i.id)) else {
+                                bad.push(format!("{l} has no answer"));
+                                continue;
+                            };
+                            let why = a["why"].as_str().unwrap_or("").trim().to_string();
+                            match a["is"].as_str() {
+                                Some("keep") => t.kept.push((i.id.clone(), i.version())),
+                                Some("unclear") => t.unclear.push((i.id.clone(), i.version(), why)),
+                                Some("once" | "not_agreed") if numbers_in(&why).iter().any(|n| about(words, &i.chat, i.at).iter().any(|(m, _)| m == n)) => t.moves.push(Move { id: i.id.clone(), why, by: None, v: i.version() }),
+                                Some("once" | "not_agreed") => bad.push(format!("{l}: why must name the message shown that says so, as #N")),
+                                _ => bad.push(format!("{l}: is must be keep, once, not_agreed or unclear")),
+                            }
+                        }
+                        if bad.is_empty() { Ok(t) } else { Err(bad.join("; ")) }
+                    })
+                    .await;
+                progress((done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1) as f64 / total as f64);
+                r
+            }));
+        }
+        let mut all = Tidied::default();
+        use futures_util::StreamExt;
+        for r in futures_util::stream::iter(jobs).buffered(4).collect::<Vec<_>>().await {
+            let t = r?;
+            all.kept.extend(t.kept);
+            all.unclear.extend(t.unclear);
+            all.moves.extend(t.moves);
+        }
+        Ok(all)
     }
 
     /// Who sorts decisions out: a Claude agent on the model recaps are written on (Sonnet unless
@@ -294,21 +591,27 @@ impl Hub {
         Ok(Writer { m, model, env: self.env().await, dir: dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() })
     }
 
-    /// The start of the message each decision was made at (by its chat and number), from its
-    /// recap's files (read once per recap).
+    /// The start of the messages about each decision (by chat and number): from the recaps that
+    /// hold them (read once each), and from the chat for those not put away.
     fn decisions_said(&self, project: &str, marks: &[Mark]) -> Said {
         let mut said = Said::new();
-        let mut names: std::collections::HashMap<String, std::collections::HashMap<String, String>> = std::collections::HashMap::new();
-        for (r, chat) in marks.iter().map(|m| (m.recap, m.chat.clone())).collect::<HashSet<_>>() {
-            let names = names.entry(chat.clone()).or_insert_with(|| self.with_ws(&chat, |ws| ws.names()));
-            if let Ok(msgs) = recaps::messages(project, r) {
-                for m in msgs.iter() {
-                    if let Body::Text { text } = &m.body {
-                        let who = if m.from == "you" { "human".to_string() } else { format!("@{}", names.get(&m.from).cloned().unwrap_or_default()) };
-                        said.insert((chat.clone(), m.seq), format!("{who}: {}", text.chars().take(VERIFY_SAID).collect::<String>().replace('\n', " ")));
-                    }
+        let index = recaps::index(project);
+        let chats: std::collections::BTreeSet<&str> = marks.iter().map(|m| m.chat.as_str()).collect();
+        for chat in chats {
+            let names = self.with_ws(chat, |ws| ws.names());
+            let mut add = |m: &crate::workspace::Message| {
+                if let Body::Text { text } = &m.body {
+                    let who = if m.from == "you" { "human".to_string() } else { format!("@{}", names.get(&m.from).cloned().unwrap_or_default()) };
+                    said.insert((chat.to_string(), m.seq), format!("{who}: {}", text.chars().take(ANSWERED).collect::<String>().replace('\n', " ")));
+                }
+            };
+            let at: Vec<u64> = marks.iter().filter(|m| m.chat == chat).map(|m| m.at).collect();
+            for r in index.iter().filter(|r| r.chat == chat && at.iter().any(|a| (r.from..=r.to).contains(a))) {
+                if let Ok(msgs) = recaps::messages(project, r.id) {
+                    msgs.iter().for_each(&mut add);
                 }
             }
+            self.with_ws(chat, |ws| ws.messages.iter().filter(|m| at.iter().any(|a| a.abs_diff(m.seq) <= NEARBY)).for_each(&mut add));
         }
         said
     }
@@ -394,7 +697,8 @@ The new decisions:
     /// Some chapters, each with its decisions in the order they were made: which a later one in
     /// the same chapter replaced.
     #[allow(clippy::too_many_arguments)]
-    async fn decisions_judge(&self, w: &Writer, labels: &Labels, batch: &[(String, Vec<&Mark>)], said: &Said, human: &(dyn Fn(&Mark) -> bool + Sync), old: Option<&Page>, run: &Mutex<Run>) -> Result<Vec<decisions::Verdict>, String> {
+    async fn decisions_judge(&self, w: &Writer, labels: &Labels, batch: &[(String, Vec<&Mark>)], said: &Said, human: &(dyn Fn(&Mark) -> bool + Sync), old: Option<&Page>, tidying: bool, run: &Mutex<Run>) -> Result<Vec<decisions::Verdict>, String> {
+        let twice = if tidying { "\n- Name also a pair where the later one only says the same thing again (why: that it does)." } else { "" };
         let line = |m: &Mark| {
             let fixed = if human(m) {
                 let s = old.and_then(|p| p.items.iter().find(|i| i.id == m.id)).map(|i| i.status).unwrap_or(Status::InForce);
@@ -421,7 +725,7 @@ Rules:
 name the one right after it (by), not the last.
 - by must be in the same chapter and come after it. Each was marked as a decision when its recap was written: don't judge whether it is one.
 - why: one short sentence in the language of the decisions, saying what changed.
-- Don't answer for one set by the human.
+- Don't answer for one set by the human.{twice}
 
 {}",
             sections.join("\n\n")
@@ -489,7 +793,8 @@ Rules:
     /// The pairs found (`candidates`: the earlier, the later), each checked against both messages
     /// whole: those that can't both hold are what was replaced. One replaced by several: by the first.
     #[allow(clippy::too_many_arguments)]
-    async fn decisions_verify(&self, w: &Writer, labels: &Labels, marks: &[Mark], candidates: Vec<decisions::Verdict>, said: &Said, run: &Mutex<Run>, progress: &(dyn Fn(f64) + Send + Sync)) -> Result<Vec<decisions::Verdict>, String> {
+    async fn decisions_verify(&self, w: &Writer, labels: &Labels, marks: &[Mark], candidates: Vec<decisions::Verdict>, said: &Said, tidying: bool, run: &Mutex<Run>, progress: &(dyn Fn(f64) + Send + Sync)) -> Result<Vec<decisions::Verdict>, String> {
+        let same = if tidying { "- \"same\": both say the same thing just as fully: whichever of the two is dropped, nothing is lost. When one has a detail the other leaves out, or only points to it (\"do number 2 first\"), it is \"none\".\n" } else { "" };
         let mark = |id: &str| marks.iter().find(|m| m.id == id);
         let mut pairs: Vec<decisions::Verdict> = Vec::new();
         for c in candidates {
@@ -499,7 +804,7 @@ Rules:
         }
         // Each with the messages around the one it was made at: a reply's "好" says nothing alone.
         let side = |m: &Mark| {
-            let near: Vec<String> = (m.at.saturating_sub(AROUND)..=m.at + AROUND).filter_map(|n| said.get(&(m.chat.clone(), n)).map(|s| format!("    {}#{n} {s}", if n == m.at { "▶ " } else { "" }))).collect();
+            let near: Vec<String> = (m.at.saturating_sub(AROUND)..=m.at + AROUND).filter_map(|n| said.get(&(m.chat.clone(), n)).map(|s| format!("    {}#{n} {}", if n == m.at { "▶ " } else { "" }, cut(s, VERIFY_SAID)))).collect();
             format!("{}: {}\n{}", labels.of_id(&m.id), m.text, if near.is_empty() { "    —".to_string() } else { near.join("\n") })
         };
         let batches: Vec<&[decisions::Verdict]> = pairs.chunks(VERIFY_MAX).collect();
@@ -520,7 +825,7 @@ For each pair, say how much of the earlier one the later changed (change), judgi
 - \"partial\": some part of the earlier no longer holds; the rest still does.
 - \"none\": both hold at once: the later only adds a detail, narrows it, gives another way to the same thing, or is about \
 another part or another thing.
-Be strict: \"full\" only when nothing of the earlier is left. Answer with only a JSON object, nothing around it:
+{same}Be strict: \"full\" only when nothing of the earlier is left. Answer with only a JSON object, nothing around it:
 {{\"pairs\": [{{\"n\": 1, \"change\": \"partial\", \"why\": \"…\"}}]}}
 
 Rules:
@@ -537,7 +842,7 @@ Rules:
                         let mut missing = Vec::new();
                         for (n, p) in batch.iter().enumerate() {
                             match answers.iter().find(|a| a["n"].as_u64() == Some(n as u64 + 1)) {
-                                Some(a) if matches!(a["change"].as_str(), Some("full" | "partial")) => out.push(decisions::Verdict { id: p.id.clone(), by: p.by.clone(), why: a["why"].as_str().unwrap_or(&p.why).to_string(), partial: a["change"] == "partial" }),
+                                Some(a) if matches!(a["change"].as_str(), Some("full" | "partial")) || (tidying && a["change"] == "same") => out.push(decisions::Verdict { id: p.id.clone(), by: p.by.clone(), why: a["why"].as_str().unwrap_or(&p.why).to_string(), partial: a["change"] == "partial", same: a["change"] == "same" }),
                                 Some(a) if a["change"] == "none" => {}
                                 _ => missing.push((n + 1).to_string()),
                             }
@@ -556,11 +861,11 @@ Rules:
             for v in r? {
                 // Replaced whole: by the first that did. Changed in part: by each that did.
                 let at = |id: &str| mark(id).map(|m| m.when).unwrap_or(u64::MAX);
-                if v.partial {
+                if v.partial || v.same {
                     out.push(v);
                     continue;
                 }
-                match out.iter_mut().find(|x| x.id == v.id && !x.partial) {
+                match out.iter_mut().find(|x| x.id == v.id && !x.partial && !x.same) {
                     Some(x) if at(&v.by) < at(&x.by) => *x = v,
                     Some(_) => {}
                     None => out.push(v),
@@ -615,13 +920,10 @@ Rules:
     /// before it was ever sorted out), whether that is out of date, and whether it is being done.
     pub fn decisions_view(&self, project: &str, chat: &str) -> Value {
         let (marks, reach) = decisions::marks(project);
-        let mut page = decisions::load(project);
-        // Recaps with no decisions since: nothing to judge, it only goes further (saved, no writer asked).
-        if let Some(p) = page.as_mut().filter(|p| matches!(decisions::need(Some(p), &marks, &reach), Need::New(ref n) if n.is_empty())) {
-            p.reach = reach.clone();
-            let _ = decisions::save(project, p);
-        }
-        let stale = decisions::need(page.as_ref(), &marks, &reach) != Need::Nothing;
+        let trouble = decisions::try_load(project).err();
+        let page = decisions::load(project);
+        // (Recaps with no decisions since: nothing to take in, it only goes further next time.)
+        let stale = !decisions::fresh(page.as_ref(), &marks).is_empty();
         let titles: std::collections::HashMap<u64, String> = recaps::index(project).into_iter().map(|r| (r.id, recaps_name(&r))).collect();
         let labels = chat_labels(project);
         let all = current_items(project, &marks, page.as_ref());
@@ -629,14 +931,15 @@ Rules:
         let cited = self.cited_all(project, &all);
         let counts = decisions::counts(&all, &evs, &cited);
         let sorted = page.is_some();
-        let unconfirmed = decisions::unconfirmed(project);
+        let gone = self.messages_gone(project, &all);
         let items: Vec<Value> = all
             .iter()
             .map(|i| {
                 json!({
                     "id": i.id, "at": i.at, "recap": i.recap, "recap_title": titles.get(&i.recap), "chat": i.chat, "chat_label": labels.get(&i.chat), "text": i.words(), "rewritten": i.rewritten.is_some(),
                     "status": sorted.then_some(i.status), "by": i.by, "why": i.why, "partly": i.partly, "judged": sorted.then_some(i.judged), "chapter": i.chapter,
-                    "important": i.important, "added": i.recap == 0, "stats": counts.get(&i.id), "unconfirmed": unconfirmed.contains(&i.id),
+                    "important": i.important, "added": i.id.starts_with("m.") || i.id.starts_with("p."), "stats": counts.get(&i.id),
+                    "pending": decisions::pending_of(i, &all), "history": i.history, "offer": i.offer, "gone": gone.contains(&(i.chat.clone(), i.at)),
                 })
             })
             .collect();
@@ -655,8 +958,46 @@ Rules:
             "chapters": page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default(), "terms": terms(project),
             "sorted_recaps": sorted_recaps(project, page.as_ref()),
             "week": { "found": recent(&["found"]), "opened": recent(&["opened"]), "used": used_week, "doubts": doubts_week, "fixed": decisions::fixes(project).iter().filter(|f| f.time >= week).count() },
+            // Not read against its messages by a tidying yet.
+            "unread": all.iter().filter(|i| i.status == Status::InForce && !i.judged.settled() && i.checked != i.version()).count(),
+            "proposal": page.as_ref().and_then(|p| p.proposal.clone()), "trouble": trouble,
             "log": page.map(|p| p.log).unwrap_or_default(),
         })
+    }
+
+    /// The messages (chat, number) of these decisions that are nowhere any more: their recap or
+    /// chat was deleted. The decisions stay.
+    fn messages_gone(&self, project: &str, items: &[Item]) -> HashSet<(String, u64)> {
+        let index = recaps::index(project);
+        let out: Vec<&Item> = items.iter().filter(|i| !index.iter().any(|r| r.chat == i.chat && (r.from..=r.to).contains(&i.at))).collect();
+        out.into_iter().filter(|i| !self.with_ws(&i.chat, |ws| ws.messages.iter().any(|m| m.seq == i.at))).map(|i| (i.chat.clone(), i.at)).collect()
+    }
+
+    /// The human changes the Wiki: `f` on it as it is, then it is shown again.
+    fn wiki_change<T>(self: &Arc<Self>, project: &str, chat: &str, batch: &str, f: impl FnOnce(&mut Page) -> Result<T, String>) -> Result<T, String> {
+        let out = decisions::update(project, "human", batch, f)?;
+        self.emit(json!({ "t": "decisions_changed", "project": project, "chat": chat }));
+        Ok(out)
+    }
+
+    /// Take or leave the words a recap written again has for a decision the human set.
+    pub fn decisions_offer(self: &Arc<Self>, project: &str, chat: &str, id: &str, take: bool) -> Result<(), String> {
+        self.wiki_change(project, chat, "", |page| decisions::answer_offer(page, id, take, now_ms()))
+    }
+
+    /// The human's answer to what a tidying would move out: those of `ids` go (none: none do).
+    pub fn decisions_proposal(self: &Arc<Self>, project: &str, chat: &str, ids: &[String]) -> Result<(), String> {
+        // With the tidying's own changes, so undoing it takes these back too.
+        let batch = decisions::try_load(project)?.and_then(|p| p.proposal).map(|p| p.batch).ok_or_else(|| tr!("wiki.err.noBatch"))?;
+        self.wiki_change(project, chat, &batch, |page| Ok(decisions::answer_proposal(page, ids))).map(|_| ())
+    }
+
+    /// Undo a tidying whole. What was changed again since stays, and is told.
+    pub fn decisions_undo(self: &Arc<Self>, project: &str, chat: &str, batch: &str) -> Result<(), String> {
+        let left = decisions::undo(project, batch)?;
+        self.emit(json!({ "t": "decisions_undone", "project": project, "chat": chat, "left": left }));
+        self.emit(json!({ "t": "decisions_changed", "project": project, "chat": chat }));
+        Ok(())
     }
 
     /// The agents' messages citing a message by its number: (the number, when), from the chat and
@@ -721,7 +1062,7 @@ Rules:
 
     pub(super) fn wiki_project(&self, chat: &str) -> Option<String> {
         self.with_ws(chat, |ws| ws.recaps.iter().find(|r| !r.deleted).map(|r| r.project.clone()))
-            .or_else(|| self.project_lookup.get().and_then(|f| f(chat)).map(|p| p.id).filter(|p| !p.is_empty() && !recaps::index(p).is_empty()))
+            .or_else(|| self.project_lookup.get().and_then(|f| f(chat)).map(|p| p.id).filter(|p| !p.is_empty() && (!recaps::index(p).is_empty() || decisions::load(p).is_some())))
     }
 
     /// `chat_read` gave back these messages of the chat (a few: looked up, not read through): the
@@ -753,8 +1094,7 @@ Rules:
             return Ok("This project's recaps mark no decisions yet.".into());
         }
         let names = chat_labels(&project);
-        let unsure = decisions::unconfirmed(&project);
-        let line = |i: &Item| line(i, &all, chat, &project, &names, &unsure);
+        let line = |i: &Item| line(i, &all, chat, &project, &names);
         let chapters: Vec<String> = page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default();
         let chapter_of = |i: &Item| if chapters.contains(&i.chapter) { i.chapter.clone() } else { String::new() };
         // A chapter all of whose decisions a later one may have changed: likely gone as a whole (said by its title).
@@ -834,22 +1174,15 @@ Rules:
 
     /// The human sets a decision's state (`status` None: back to the agent's judging).
     pub fn decisions_set(self: &Arc<Self>, project: &str, chat: &str, id: &str, status: Option<&str>, by: Option<String>) -> Result<(), String> {
-        let (marks, reach) = decisions::marks(project);
-        // Never sorted out: every decision in force until it is, this one as set.
-        let mut page = decisions::load(project).unwrap_or_else(|| {
-            let mut p = decisions::apply(None, &marks, &reach, &[], &Answer::default(), "all", now_ms());
-            p.basis = String::new();
-            p.log.clear();
-            p
-        });
+        let (marks, _) = decisions::marks(project);
         let status = match status {
             Some(s) => Some(Status::parse(s).ok_or("not a state")?),
             None => None,
         };
-        decisions::set(&mut page, id, status, by)?;
-        decisions::save(project, &page)?;
-        self.emit(json!({ "t": "decisions_changed", "project": project, "chat": chat }));
-        Ok(())
+        self.wiki_change(project, chat, "", |page| {
+            let id = decisions::adopt(page, &marks, id, now_ms())?;
+            decisions::set(page, &id, status, by)
+        })
     }
 }
 
@@ -858,6 +1191,24 @@ pub(super) type Cited = Vec<(String, u64, u64)>;
 
 /// The start of each decision's message, by its chat and number.
 type Said = std::collections::HashMap<(String, u64), String>;
+
+fn cut(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// The messages with words about #`at`: the three before it, it and the two after. (By their
+/// numbers alone, an agent's tool calls between leave nothing of what was answered.)
+fn about(said: &std::collections::BTreeMap<(&str, u64), &String>, chat: &str, at: u64) -> Vec<(u64, String)> {
+    let before: Vec<_> = said.range((chat, 0)..(chat, at)).rev().take(3).collect();
+    let mut out: Vec<(u64, String)> = Vec::new();
+    for (k, ((_, n), s)) in before.into_iter().enumerate() {
+        // The last of an agent's before it is what it answers.
+        out.push((*n, cut(s, if k == 0 { ANSWERED } else { VERIFY_SAID })));
+    }
+    out.reverse();
+    out.extend(said.range((chat, at)..=(chat, u64::MAX)).take(3).map(|((_, n), s)| (*n, cut(s, VERIFY_SAID))));
+    out
+}
 
 /// Each chat's name, as its latest recap has it.
 pub(super) fn chat_labels(project: &str) -> std::collections::HashMap<String, String> {
@@ -872,7 +1223,7 @@ fn sorted_recaps(project: &str, page: Option<&Page>) -> Vec<u64> {
     recaps::index(project)
         .into_iter()
         .filter(|r| r.summarized() && r.to <= page.reach.get(&r.chat).copied().unwrap_or(0))
-        .filter(|r| marks.iter().filter(|m| m.recap == r.id).all(|m| page.items.iter().any(|i| i.id == m.id && i.text == m.text)))
+        .filter(|r| marks.iter().filter(|m| m.recap == r.id).all(|m| page.seen.contains_key(&m.key())))
         .map(|r| r.id)
         .collect()
 }
@@ -913,17 +1264,6 @@ fn recaps_name(r: &recaps::Recap) -> String {
         format!("#{}–#{}", r.from, r.to)
     } else {
         r.draft.title.clone()
-    }
-}
-
-/// What was judged stays judged: sorting out all again (asked for, or an earlier recap changed)
-/// judges only those without a verdict yet, in the chapters there are. A model asked twice
-/// answers twice differently; the page would change each time it is sorted out. A page never
-/// sorted out as one is all again.
-fn judged_stay(need: Need, old: Option<&Page>, marks: &[Mark]) -> Need {
-    match (need, old) {
-        (Need::All, Some(p)) if !p.basis.is_empty() && !p.items.is_empty() => Need::New(marks.iter().filter(|m| !p.items.iter().any(|i| i.id == m.id && i.text == m.text)).cloned().collect()),
-        (n, _) => n,
     }
 }
 
@@ -986,30 +1326,35 @@ impl Labels {
     fn verdicts(&self, v: &Value) -> Result<Vec<decisions::Verdict>, String> {
         let mut out = Vec::new();
         for x in v["items"].as_array().map(|a| a.as_slice()).unwrap_or_default() {
-            out.push(decisions::Verdict { id: self.id(&x["id"])?, by: self.id(&x["by"])?, why: x["why"].as_str().unwrap_or("").to_string(), partial: false });
+            out.push(decisions::Verdict { id: self.id(&x["id"])?, by: self.id(&x["by"])?, why: x["why"].as_str().unwrap_or("").to_string(), ..Default::default() });
         }
         Ok(out)
     }
 }
 
-/// The project's decisions as they stand: each its recap marks, with what the page says of it (all
-/// in force before it was ever sorted out), and the corrections checked doubts made laid over them.
+/// The project's decisions as they stand: the Wiki's, each with the recap that holds its message
+/// now (0: none does); and the recaps' marks not taken in yet, in force meanwhile. One of those
+/// made where the Wiki has a decision no recap marks any more is likely that one in other words:
+/// not shown twice, it waits.
 pub(super) fn current_items(project: &str, marks: &[Mark], page: Option<&Page>) -> Vec<Item> {
-    let mut out: Vec<Item> = marks
+    let index = recaps::index(project);
+    let holds = |i: &Item| index.iter().find(|r| r.chat == i.chat && (r.from..=r.to).contains(&i.at)).map(|r| r.id).unwrap_or(0);
+    let mut out: Vec<Item> = page.map(|p| p.items.iter().map(|i| Item { recap: holds(i), ..i.clone() }).collect()).unwrap_or_default();
+    let waiting: Vec<Item> = decisions::fresh(page, marks)
         .iter()
-        .map(|m| match page.and_then(|p| p.items.iter().find(|i| i.id == m.id && i.text == m.text)) {
-            Some(i) => Item { chat: m.chat.clone(), when: m.when, at: m.at, recap: m.recap, ..i.clone() },
-            None => Item::of(m),
-        })
+        .filter(|m| page.is_none_or(|p| decisions::near(p, marks, m).is_empty()))
+        .map(|m| Item { id: format!("{}{}", decisions::WAITING, m.key()), ..Item::of(m) })
         .collect();
-    decisions::apply_fixes(&mut out, &decisions::fixes(project));
+    out.extend(waiting);
+    out.sort_by(|a, b| (a.when, &a.chat, a.at).cmp(&(b.when, &b.chat, b.at)));
     out
 }
 
-/// Taken out of what an agent is handed: set aside by the human, or found wrong or out of date
-/// on checking a doubt. (One the sorting out only guesses was replaced stays, marked so.)
+/// Taken out of what an agent is handed: moved out by a tidying, set aside by the human, or found
+/// wrong or out of date on checking a doubt. (One the sorting out only guesses was replaced stays, marked so.)
 pub(super) fn retired(i: &Item) -> bool {
     match i.status {
+        Status::Out => true,
         Status::NotDecision => i.judged == Judged::Human,
         Status::Replaced => i.judged.settled(),
         Status::InForce => false,
@@ -1031,8 +1376,7 @@ const JOIN_TOP: usize = 30;
 pub fn decisions_pointer(project: &str, chat: &str) -> String {
     let (marks, _) = decisions::marks(project);
     let page = decisions::load(project);
-    let unconfirmed = decisions::unconfirmed(project);
-    let all: Vec<Item> = current_items(project, &marks, page.as_ref()).into_iter().filter(|i| !retired(i) && i.status == Status::InForce && !unconfirmed.contains(&i.id)).collect();
+    let all: Vec<Item> = current_items(project, &marks, page.as_ref()).into_iter().filter(|i| i.status == Status::InForce && i.pending.is_none()).collect();
     if all.is_empty() {
         return String::new();
     }
@@ -1064,8 +1408,7 @@ pub fn decisions_text(project: &str, chat: &str, cited: &dyn Fn(&[Item]) -> Cite
         return String::new();
     }
     let names = chat_labels(project);
-    let unsure = decisions::unconfirmed(project);
-    let line = |i: &Item| line(i, &all, chat, project, &names, &unsure);
+    let line = |i: &Item| line(i, &all, chat, project, &names);
     let stale = decisions::need(page.as_ref(), &marks, &reach) != Need::Nothing;
     let state = if page.is_some() && stale { " The latest recaps aren't sorted into chapters yet." } else { "" };
     let others = all.iter().any(|i| i.chat != chat);
@@ -1155,8 +1498,8 @@ pub(super) fn place(i: &Item, here: &str, names: &std::collections::HashMap<Stri
 }
 
 /// A decision as an agent is told it: its words, its message, and a guess that a later one changed it.
-fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collections::HashMap<String, String>, unsure: &std::collections::HashSet<String>) -> String {
-    let unsure = if unsure.contains(&i.id) { UNSURE } else { "" };
+fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collections::HashMap<String, String>) -> String {
+    let unsure = unsure(i, all, here, names);
     let maybe = (i.status == Status::Replaced).then(|| i.by.as_ref().and_then(|b| all.iter().find(|x| &x.id == b))).flatten().map(|b| format!(" — may have been changed by {}", place(b, here, names))).unwrap_or_default();
     let read = if i.chat != here && !i.chat.is_empty() && i.recap > 0 { format!("; its recap: knowledge_read \"{}\"", crate::knowledge::recap_id(project, i.recap)) } else { String::new() };
     let partly: Vec<String> = i.partly.iter().filter_map(|p| all.iter().find(|x| x.id == p.by)).map(|b| place(b, here, names)).collect();
@@ -1164,8 +1507,19 @@ fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collecti
     format!("- {} ({}{read}){unsure}{maybe}{partly}", i.words(), place(i, here, names))
 }
 
-/// Said of a decision whose recap found no yes of the human's for it.
-pub(super) const UNSURE: &str = " [unconfirmed: noted at an agent's message, no yes of the human's found; read it before relying on it]";
+/// Said of a decision that isn't sure: why not. Nothing of one that is.
+pub(super) fn unsure(i: &Item, all: &[Item], here: &str, names: &std::collections::HashMap<String, String>) -> String {
+    let Some(Pending { kind, why, other }) = decisions::pending_of(i, all) else { return String::new() };
+    let other = other.and_then(|o| all.iter().find(|x| x.id == o)).map(|o| place(o, here, names));
+    let what = match kind {
+        Unsure::NoYes => "noted at an agent's message, no yes of the human's found".to_string(),
+        Unsure::MaybeSame => format!("it may be {} said in other words", other.unwrap_or_else(|| "another".into())),
+        Unsure::Unclear if why.is_empty() => "its messages don't settle it".into(),
+        Unsure::Unclear => format!("its messages don't settle it: {why}"),
+        Unsure::ReplacerGone => "what replaced it is itself out or unsure, so it may hold again".into(),
+    };
+    format!(" [unconfirmed: {what}; read it before relying on it]")
+}
 
 /// A chapter said to be likely dropped as a whole has at least this many decisions (one or two
 /// all changed is only those changed).
@@ -1198,18 +1552,16 @@ are about to work on before you start.",
 
 #[cfg(test)]
 mod tests {
-    use super::judged_stay;
-    use crate::decisions::{Item, Mark, Need, Page};
+    use crate::decisions::{Item, Mark};
 
     fn mark(n: u64) -> Mark {
-        Mark { id: format!("d{n}"), at: n, recap: 1, chat: "c".into(), when: n, text: format!("decision {n}") }
+        Mark { id: format!("d{n}"), at: n, recap: 1, chat: "c".into(), when: n, text: format!("decision {n}"), ..Default::default() }
     }
 
     #[test]
     fn a_decision_without_the_humans_yes_says_so_in_the_wiki_too() {
-        let all = [Item::of(&mark(1)), Item::of(&mark(2))];
-        let unsure = std::collections::HashSet::from(["d2".to_string()]);
-        let told = |i: &Item| super::line(i, &all, "c", "p", &Default::default(), &unsure);
+        let all = [Item::of(&mark(1)), Item::of(&Mark { unconfirmed: true, ..mark(2) })];
+        let told = |i: &Item| super::line(i, &all, "c", "p", &Default::default());
         assert_eq!(told(&all[0]), "- decision 1 (#1)");
         assert!(told(&all[1]).starts_with("- decision 2 (#2) [unconfirmed"));
     }
@@ -1253,20 +1605,10 @@ mod tests {
     }
 
     #[test]
-    fn sorting_out_again_judges_only_what_has_no_verdict() {
-        let m = |id: &str, text: &str| Mark { id: id.into(), at: 1, recap: 1, chat: "c".into(), when: 1, text: text.into() };
-        let marks = vec![m("1.1", "a"), m("1.2", "b changed"), m("1.3", "new")];
-        let mut page = Page { basis: "x".into(), ..Default::default() };
-        page.items = vec![Item::of(&m("1.1", "a")), Item::of(&m("1.2", "b"))];
-        let ids = |n: Need| match n {
-            Need::New(v) => v.into_iter().map(|m| m.id).collect::<Vec<_>>(),
-            other => panic!("{other:?}"),
-        };
-        // Its words changed: judged again; one never judged: judged.
-        assert_eq!(ids(judged_stay(Need::All, Some(&page), &marks)), vec!["1.2", "1.3"]);
-        assert_eq!(judged_stay(Need::All, None, &marks), Need::All);
-        page.basis.clear();
-        assert_eq!(judged_stay(Need::All, Some(&page), &marks), Need::All);
+    fn what_a_decision_answered_is_found_past_the_tool_calls_between() {
+        let said: super::Said = [(5, "old"), (90, "older"), (100, "the plan"), (160, "好"), (170, "done"), (171, "ok"), (172, "far")].into_iter().map(|(n, t)| (("c".to_string(), n), t.to_string())).chain([(("d".to_string(), 159), "another chat".to_string())]).collect();
+        let words = said.iter().map(|((c, n), s)| ((c.as_str(), *n), s)).collect();
+        assert_eq!(super::about(&words, "c", 160).iter().map(|x| x.0).collect::<Vec<_>>(), vec![5, 90, 100, 160, 170, 171]);
     }
 
     #[test]

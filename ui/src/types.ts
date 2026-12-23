@@ -258,6 +258,9 @@ export type Cmd =
   | { t: "doubt_clear"; panel: string; msg: string }
   | { t: "decisions"; project: string; chat: string }
   | { t: "decisions_sort"; project: string; chat: string }
+  | { t: "decisions_offer"; project: string; chat: string; id: string; take: boolean }
+  | { t: "decisions_proposal"; project: string; chat: string; ids: string[] }
+  | { t: "decisions_undo"; project: string; chat: string; batch: string }
   | { t: "decisions_set"; project: string; chat: string; id: string; status: string | null; by: string | null }
   | { t: "recap_messages"; panel: string; id: number }
   | { t: "knowledge_list" }

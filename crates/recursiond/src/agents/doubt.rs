@@ -4,8 +4,8 @@
 //! (decisions.rs) and the messages: the finding goes on the question that raised it and counts
 //! for the decisions it was about. When the messages plainly settle it, the Wiki is set right (a
 //! decision out of date retired, one that misled rewritten, one missing added): only with a
-//! message given as evidence, whose words are checked to be in it, and kept as a correction laid
-//! over the Wiki (decisions::Fix), which sorting the Wiki out again doesn't touch. The human only
+//! message given as evidence, whose words are checked to be in it, and kept as a correction
+//! (decisions::Fix), which tidying the Wiki doesn't touch. The human only
 //! marks; nothing is put to them.
 
 use super::Hub;
@@ -186,6 +186,7 @@ impl Hub {
                 let state = match i.status {
                     Status::Replaced => i.by.as_ref().and_then(|b| all.iter().find(|x| &x.id == b)).map(|b| format!(" [may have been changed by #{}]", b.at)).unwrap_or_default(),
                     Status::NotDecision => " [set aside by the human]".into(),
+                    Status::Out => " [moved out of the Wiki]".into(),
                     Status::InForce => String::new(),
                 };
                 format!("{}: {}{state}{}\n    said: {}", label(i), i.words(), if i.chapter.is_empty() { String::new() } else { format!(" (chapter \"{}\")", i.chapter) }, said.get(&i.at).map(String::as_str).unwrap_or("—"))
@@ -267,7 +268,7 @@ in that message word for word. Otherwise answer unverified, or leave fix out. wh
         // Kept, then told: a correction counts only once it is saved.
         let mut saved = None;
         if let Some(f) = &fix {
-            match decisions::log_fix(project, panel, f) {
+            match decisions::fix(project, panel, f, "doubt") {
                 Ok(()) => saved = Some(f.kind.clone()),
                 Err(e) => tracing::warn!(panel, error = e, "keeping a correction"),
             }

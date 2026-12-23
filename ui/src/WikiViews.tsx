@@ -9,7 +9,7 @@ import { FloatMenu } from "./SessionTree";
 import { QuoteButton, startRefDrag } from "./refs";
 import { openForeignRecap, openRecap, summarizeAll, useBatch, useMaking, useRecaps, type Recap } from "./recaps";
 import { ask } from "./ask";
-import { mss, rankDecisions, setDecision, sortDecisions, tokens, useDecisions, type Decision, type DecisionLog, type Decisions, type DecisionStatus } from "./decisions";
+import { answerOffer, answerProposal, mss, rankDecisions, setDecision, sortDecisions, tokens, undoTidy, useDecisions, type Decision, type DecisionLog, type Decisions, type DecisionStatus } from "./decisions";
 
 /** The Wiki open in a page: whose, at which chapter; `list` the recaps to open its messages in, when not the chat's own. */
 type Viewing = { project: string; chat: string; chapter?: string; list?: Recap[] };
@@ -36,6 +36,65 @@ function lastRun(l: DecisionLog | undefined) {
   return tr("dec.last", { when: when(l.time), used, t: mss(l.secs ?? 0) }) + (l.skipped ? " · " + tr("dec.lastSkipped", { n: l.skipped }) : "");
 }
 
+/** What the last tidying did, and the way back from it. */
+function LastTidy({ view, project, chat, left }: { view: Decisions; project: string; chat: string; left?: number }) {
+  const l = [...view.log].reverse().find((x) => x.kind === "tidy");
+  if (!l || !l.batch) return null;
+  if (l.undone) return <span className="dim dec-last">{tr("wiki.tidy.undone")}{left ? ` · ${tr("wiki.tidy.left", { n: left })}` : ""}</span>;
+  return (
+    <span className="dim dec-last wiki-tidied">
+      {tr("wiki.tidy.did", { when: when(l.time), out: l.out ?? 0, replaced: l.replaced, unsure: l.unsure ?? 0 })}
+      <button onClick={async () => (await ask(tr("wiki.tidy.undoAsk"))) && undoTidy(project, chat, l.batch!)}>{tr("wiki.tidy.undo")}</button>
+    </span>
+  );
+}
+
+/** What a tidying would move out, for the human to go through: ticked ones go. */
+function Proposed({ view, here, onAnswer, show }: { view: Decisions; here: string; onAnswer: (ids: string[]) => void; show: (d: Decision) => void }) {
+  const p = view.proposal!;
+  const moves = p.moves.flatMap((m) => ((d) => (d ? [{ ...m, d }] : []))(view.items.find((x) => x.id === m.id)));
+  const [off, setOff] = useState<Set<string>>(new Set());
+  useEffect(() => setOff(new Set()), [p.batch]);
+  const flip = (id: string) => setOff((s) => (s.has(id) ? (s.delete(id), new Set(s)) : new Set(s.add(id))));
+  const go = moves.filter((m) => !off.has(m.id)).map((m) => m.id);
+  return (
+    <div className="wiki-proposal">
+      <p>{tr("wiki.proposal.ask", { n: moves.length })}</p>
+      <ol>
+        {moves.map((m) => (
+          <li key={m.id}>
+            <label>
+              <input type="checkbox" checked={!off.has(m.id)} onChange={() => flip(m.id)} />
+              <span>
+                {m.d.text}
+                <span className="wiki-maybe">{m.why}</span>
+              </span>
+            </label>
+            <button className="dec-at" onClick={() => show(m.d)} title={tr("dec.openMsg")}>
+              {placeOf(m.d, here)}
+            </button>
+          </li>
+        ))}
+      </ol>
+      <div className="wiki-proposal-acts">
+        <button className="primary" disabled={!go.length} onClick={() => onAnswer(go)}>
+          {tr("wiki.proposal.go", { n: go.length })}
+        </button>
+        <button onClick={() => onAnswer([])}>{tr("wiki.proposal.none")}</button>
+        <span className="dim">{tr("wiki.proposal.hint")}</span>
+      </div>
+    </div>
+  );
+}
+
+/** Why a decision isn't sure, in words. */
+function pendingText(d: Decision, items: Decision[], here: string) {
+  const p = d.pending;
+  if (!p) return "";
+  const other = items.find((x) => x.id === p.other);
+  return tr(`wiki.pending.${p.kind}`, { n: other ? placeOf(other, here) : "?" }) + (p.why ? `：${p.why}` : "");
+}
+
 /** While it is sorted out: a bar for how far the answer has come (none yet: it is still reading). */
 function Progress({ progress, elapsed, model }: { progress: number | null; elapsed: string; model?: string }) {
   return (
@@ -54,9 +113,9 @@ function Progress({ progress, elapsed, model }: { progress: number | null; elaps
 const OTHER = "\u0000";
 
 /** The chapters in their order, each with its decisions in force (and those under none, last). */
-/** Every decision is listed, one the agent thinks was replaced too (marked so): only the human
- *  takes one off, by saying it isn't a decision. */
-const listed = (d: Decision) => !(d.status === "not_decision" && d.judged === "human");
+/** Every decision is listed, one the agent thinks was replaced too (marked so), but those a
+ *  tidying moved out and those the human says aren't decisions: each has a list of its own. */
+const listed = (d: Decision) => d.status !== "out" && !(d.status === "not_decision" && d.judged === "human");
 
 /** Its items come in the order they were made, across the project's chats. */
 function chaptersOf(view: Decisions) {
@@ -169,6 +228,11 @@ export function WikiCard({ panel, project }: { panel: string; project: string })
         {view.week && (view.week.found + view.week.opened + view.week.used + view.week.doubts > 0) && (
           <p className="dim dec-last">{tr("wiki.week", { looked: view.week.found + view.week.opened, used: view.week.used, doubts: view.week.doubts, fixed: view.week.fixed })}</p>
         )}
+        {!!view.proposal && !working && (
+          <p className="dec-last">
+            <button className="wiki-ask" onClick={() => show()}>{tr("wiki.proposal.wait", { n: view.proposal.moves.length })}</button>
+          </p>
+        )}
         {batch && <p className="dim dec-last">{tr("recap.redoing", { done: batch.done + 1, total: batch.total })}</p>}
         {working ? <Progress progress={progress} elapsed={elapsed} model={model} /> : view.log.length > 0 && <p className="dim dec-last">{lastRun(view.log[view.log.length - 1])}</p>}
       </div>
@@ -215,8 +279,8 @@ export function WikiSummary({ panel, project, chat, list }: { panel: string; pro
  *  picked, each unfolding into how it came to be, or the term picked and where it comes up. */
 export function WikiViewer({ panel }: { panel: string }) {
   const v = useWikiViewing(panel);
-  const { view, working, elapsed, progress, model, error } = useDecisions(v?.project, v?.chat);
-  const [pick, setPick] = useState<{ chapter: string } | { term: string } | { set: true } | null>(null);
+  const { view, working, elapsed, progress, model, error, left } = useDecisions(v?.project, v?.chat);
+  const [pick, setPick] = useState<{ chapter: string } | { term: string } | { set: true } | { out: true } | { ask: true } | null>(null);
   const [query, setQuery] = useState("");
   const [unfolded, setUnfolded] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<{ el: HTMLElement; d: Decision } | null>(null);
@@ -233,7 +297,8 @@ export function WikiViewer({ panel }: { panel: string }) {
     setPick(v.chapter ? { chapter: v.chapter } : null);
   }, [v?.project, v?.chat, v?.chapter]);
   // Nothing picked: the first chapter.
-  const chapter = pick && "chapter" in pick ? pick.chapter : !pick && chapters.length ? chapters[0].title : null;
+  const asking = !!view?.proposal && (pick ? "ask" in pick : true);
+  const chapter = asking ? null : pick && "chapter" in pick ? pick.chapter : (!pick || "ask" in pick) && chapters.length ? chapters[0].title : null;
   const q = query.trim().toLowerCase();
   const found = useMemo(() => {
     if (!seen || !q) return [];
@@ -245,8 +310,9 @@ export function WikiViewer({ panel }: { panel: string }) {
   const show = (recap: number, at: number) => (v.list ? openForeignRecap(panel, v.project, v.list, recap, at) : openRecap(panel, recap, at));
   const items = view?.items ?? [];
   const byHuman = (seen?.items ?? []).filter((d) => d.judged === "human" && d.status === "not_decision");
+  const out = (seen?.items ?? []).filter((d) => d.status === "out");
   const term = view && pick && "term" in pick ? view.terms.find((t) => t.name === pick.term) : undefined;
-  const shown = q ? found : chapter !== null ? (chapters.find((c) => c.title === chapter)?.items ?? []) : pick && "set" in pick ? byHuman : [];
+  const shown = q ? found : chapter !== null ? (chapters.find((c) => c.title === chapter)?.items ?? []) : pick && "set" in pick ? byHuman : pick && "out" in pick ? out : [];
   const set = (d: Decision, s: DecisionStatus | null) => (setDecision(v.project, v.chat, d.id, s, s === "replaced" ? d.by : null), setMenu(null));
   const fold = (id: string) => setUnfolded((u) => (u.has(id) ? (u.delete(id), new Set(u)) : new Set(u.add(id))));
   return (
@@ -270,7 +336,10 @@ export function WikiViewer({ panel }: { panel: string }) {
                   <Icon name="reload" size={13} /> {view.sorted ? tr("dec.sortAgain") : tr("dec.sort")}
                 </button>
               </div>
+              {!working && <LastTidy view={view} project={v.project} chat={v.chat} left={left} />}
+              {!working && (view.unread ?? 0) >= 20 && <span className="dim dec-last">{tr("wiki.tidy.unread", { n: view.unread ?? 0 })}</span>}
               {error && <p className="dec-error">{tr("dec.error", { why: error })}</p>}
+              {view.trouble && <p className="dec-error">{tr("wiki.trouble", { why: view.trouble })}</p>}
               {mixed && (
                 <label className="wiki-only">
                   <input type="checkbox" checked={onlyHere} onChange={(e) => setOnlyHere(e.target.checked)} /> {tr("wiki.onlyHere")}
@@ -280,6 +349,15 @@ export function WikiViewer({ panel }: { panel: string }) {
               <input className="rv-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tr("wiki.search")} spellCheck={false} />
               <div className="recap-section">{tr("wiki.chapters", { n: chapters.length })}</div>
               <ol className="rv-chapters">
+                {view.proposal && (
+                  <li className={asking && !q ? "on" : ""}>
+                    <button onClick={() => (setQuery(""), setPick({ ask: true }))}>
+                      <span className="rv-num">?</span>
+                      <span className="rv-ctitle">{tr("wiki.proposal.title")}</span>
+                      <span className="dim rv-cmeta">{tr("wiki.count", { n: view.proposal.moves.length })}</span>
+                    </button>
+                  </li>
+                )}
                 {chapters.map((c, i) => (
                   <li key={c.title} className={chapter === c.title && !q ? "on" : ""}>
                     <button onClick={() => (setQuery(""), setPick({ chapter: c.title }))}>
@@ -289,6 +367,15 @@ export function WikiViewer({ panel }: { panel: string }) {
                     </button>
                   </li>
                 ))}
+                {out.length > 0 && (
+                  <li className={pick && "out" in pick && !q ? "on" : ""}>
+                    <button onClick={() => (setQuery(""), setPick({ out: true }))}>
+                      <span className="rv-num">·</span>
+                      <span className="rv-ctitle dim">{tr("wiki.out")}</span>
+                      <span className="dim rv-cmeta">{tr("wiki.count", { n: out.length })}</span>
+                    </button>
+                  </li>
+                )}
                 {byHuman.length > 0 && (
                   <li className={pick && "set" in pick && !q ? "on" : ""}>
                     <button onClick={() => (setQuery(""), setPick({ set: true }))}>
@@ -314,7 +401,7 @@ export function WikiViewer({ panel }: { panel: string }) {
             </aside>
             <section className="rv-messages">
               <div className="rv-bar">
-                <span className="rv-where">{q ? tr("wiki.found", { n: found.length }) : term ? term.name : chapter !== null ? chapterName(chapter) : tr("wiki.notDecisions")}</span>
+                <span className="rv-where">{q ? tr("wiki.found", { n: found.length }) : term ? term.name : asking ? tr("wiki.proposal.title") : chapter !== null ? chapterName(chapter) : tr(pick && "out" in pick ? "wiki.out" : "wiki.notDecisions")}</span>
               </div>
               <div className="rv-list wiki-list">
                 {term && !q ? (
@@ -330,6 +417,8 @@ export function WikiViewer({ panel }: { panel: string }) {
                       ))}
                     </div>
                   </div>
+                ) : asking && !q ? (
+                  <Proposed view={view} here={here} show={(d) => show(d.recap, d.at)} onAnswer={(ids) => (answerProposal(v.project, v.chat, ids), setPick(null))} />
                 ) : !shown.length ? (
                   <p className="dim">{tr("dec.none")}</p>
                 ) : (
@@ -337,10 +426,12 @@ export function WikiViewer({ panel }: { panel: string }) {
                     {shown.map((d) => {
                       const past = historyOf(items, d.id);
                       const isOpen = unfolded.has(d.id);
+                      const was = d.history ?? [];
+                      const more = past.length + was.length > 0;
                       return (
                         <li key={d.id} className={`${isOpen ? "open" : ""}${d.status === "replaced" ? " maybe" : ""}`}>
                           <div className="wiki-dec">
-                            <button className="td-open wiki-fold" aria-expanded={past.length ? isOpen : undefined} disabled={!past.length} onClick={() => fold(d.id)}>
+                            <button className="td-open wiki-fold" aria-expanded={more ? isOpen : undefined} disabled={!more} onClick={() => fold(d.id)}>
                               <span>{d.text}</span>
                               {d.status === "replaced" && d.judged === "check" ? (
                                 <span className="wiki-maybe retired">
@@ -355,6 +446,13 @@ export function WikiViewer({ panel }: { panel: string }) {
                                   </span>
                                 )
                               )}
+                              {d.status === "out" && (
+                                <span className="wiki-maybe">
+                                  {d.by && `${tr("wiki.sameAs", { n: ((b) => (b ? placeOf(b, here) : "?"))(items.find((x) => x.id === d.by)) })}：`}
+                                  {d.why}
+                                </span>
+                              )}
+                              {d.pending && <span className="wiki-maybe">{pendingText(d, items, here)}</span>}
                               {d.status !== "replaced" &&
                                 (d.partly ?? []).map((p) => (
                                   <span key={p.by} className="wiki-maybe partly">
@@ -364,23 +462,41 @@ export function WikiViewer({ panel }: { panel: string }) {
                                 ))}
                               <span className="dim wiki-dec-meta">
                                 {d.chat !== here && d.chat_label ? `${d.chat_label} · ` : ""}
-                                {d.recap_title} · #{d.at}
+                                {d.recap_title ? `${d.recap_title} · ` : ""}#{d.at}
+                                {d.gone && ` · ${tr("wiki.gone")}`}
+                                {was.length > 0 && ` · ${tr("wiki.reworded", { n: was.length })}`}
                                 {past.length > 0 && ` · ${tr("wiki.changes", { n: past.length })}`}
                                 {d.judged === "human" && ` · ${tr("dec.byHuman")}`}
                                 {d.important && ` · ${tr("wiki.important")}`}
-                                {d.unconfirmed && ` · ${tr("wiki.unconfirmed")}`}
                                 {d.rewritten && ` · ${tr("wiki.rewritten")}`}
                                 {d.added && ` · ${tr("wiki.added")}`}
                                 {d.stats && d.stats.found + d.stats.opened + d.stats.used + d.stats.doubts > 0 && ` · ${tr("wiki.stats", { looked: d.stats.found + d.stats.opened, used: d.stats.used, doubts: d.stats.doubts, wrong: d.stats.wrong })}`}
                               </span>
                             </button>
-                            <button className="dec-at" onClick={() => show(d.recap, d.at)} title={tr("dec.openMsg")}>
+                            {d.status === "out" && (
+                              <button className="wiki-back" onClick={() => set(d, "in_force")}>
+                                {tr("wiki.putBack")}
+                              </button>
+                            )}
+                            {d.pending && (
+                              <button className="wiki-back" onClick={() => set(d, "in_force")}>
+                                {tr("wiki.confirm")}
+                              </button>
+                            )}
+                            <button className="dec-at" disabled={d.gone} onClick={() => show(d.recap, d.at)} title={tr(d.gone ? "wiki.gone" : "dec.openMsg")}>
                               {placeOf(d, here)}
                             </button>
                             <button className="dec-more" aria-label={tr("dec.menu")} onClick={(e) => setMenu({ el: e.currentTarget, d })}>
                               <Icon name="more" size={14} />
                             </button>
                           </div>
+                          {d.offer && (
+                            <div className="wiki-offer">
+                              <span className="dim">{tr("wiki.offer")}</span> {d.offer}
+                              <button onClick={() => answerOffer(v.project, v.chat, d.id, true)}>{tr("wiki.offerTake")}</button>
+                              <button onClick={() => answerOffer(v.project, v.chat, d.id, false)}>{tr("wiki.offerLeave")}</button>
+                            </div>
+                          )}
                           {isOpen && (
                             <ol className="wiki-history">
                               {past.map((p) => (
@@ -390,6 +506,14 @@ export function WikiViewer({ panel }: { panel: string }) {
                                   </span>
                                   <span className="wiki-was">{p.text}</span>
                                   {p.why && <span className="dim wiki-why">→ {p.why}</span>}
+                                </li>
+                              ))}
+                              {was.map((w, k) => (
+                                <li key={`w${k}`}>
+                                  <span className="wiki-when">
+                                    {tr("wiki.saidBefore", { when: when(w.until) })} · #{w.at}
+                                  </span>
+                                  <span className="wiki-was">{w.text}</span>
                                 </li>
                               ))}
                               <li className="now">

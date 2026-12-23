@@ -1,12 +1,12 @@
-// A project's decisions in force, its Wiki (the daemon's decisions.rs): each decision its chats'
-// recaps marked, with its state. Asked for (from a chat) while something shows them, again whenever
+// A project's Wiki (the daemon's decisions.rs): the decisions its chats' recaps brought to it,
+// each with its state. Asked for (from a chat) while something shows them, again whenever
 // they change; what happens to the project's Wiki goes to every chat of it watching.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { send } from "./client";
 
-export type DecisionStatus = "in_force" | "replaced" | "not_decision";
+export type DecisionStatus = "in_force" | "replaced" | "not_decision" | "out";
 export type Decision = {
-  /** "<recap>.<its place among that recap's decisions>": one message can hold several. */
+  /** Its own, for good: one message can hold several. */
   id: string;
   at: number;
   recap: number;
@@ -24,8 +24,14 @@ export type Decision = {
   judged: "llm" | "human" | "check" | null;
   /** Costly to miss: given to an agent as it joins. */
   important?: boolean;
-  /** Noted at an agent's message, with no yes of the human's found (older recaps). */
-  unconfirmed?: boolean;
+  /** Why it isn't sure, if it isn't; `other`: the one it may be in other words. */
+  pending?: { kind: "no_yes" | "maybe_same" | "unclear" | "replacer_gone"; why?: string; other?: string } | null;
+  /** Its earlier words, oldest first. */
+  history?: { text: string; at: number; until: number }[];
+  /** How a recap written again says it, when the human set it: theirs to take or leave. */
+  offer?: string | null;
+  /** Its message is nowhere any more (its recap or chat was deleted). */
+  gone?: boolean;
   /** Its words rewritten after a checked doubt; one added by a checked doubt (no recap). */
   rewritten?: boolean;
   added?: boolean;
@@ -62,7 +68,8 @@ export function rankDecisions<T extends { text: string }>(items: T[], query: str
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .map((x) => x.d);
 }
-export type DecisionLog = { time: number; kind: "all" | "new"; added: number; replaced: number; model?: string; tokens_in?: number; tokens_out?: number; cost_usd?: number | null; secs?: number; skipped?: number };
+/** `kind` "tidy": the human asked; `out` moved out, `unsure` marked so, `batch` to undo it by. */
+export type DecisionLog = { out?: number; unsure?: number; batch?: string; undone?: boolean; time: number; kind: "all" | "new" | "tidy"; added: number; replaced: number; model?: string; tokens_in?: number; tokens_out?: number; cost_usd?: number | null; secs?: number; skipped?: number };
 export type Decisions = {
   project: string;
   chat: string;
@@ -83,12 +90,20 @@ export type Decisions = {
   /** The last 7 days, all decisions together. */
   week?: { found: number; opened: number; used: number; doubts: number; fixed: number };
   log: DecisionLog[];
+  /** In force and not read against its messages by a tidying yet. */
+  unread?: number;
+  /** What a tidying would move out: too many to do without asking. */
+  proposal?: { time: number; batch: string; moves: { id: string; why: string; by?: string }[] } | null;
+  /** Why the Wiki's file can't be read or converted. */
+  trouble?: string | null;
 };
 
 const views = new Map<string, Decisions>();
 /** Being sorted out now: by which model, since when (as seen here); or why it last failed. */
 const working = new Map<string, { model: string; since: number; pct?: number }>();
 const errors = new Map<string, string>();
+/** The last undoing: how many decisions stayed, changed again since. */
+const undone = new Map<string, number>();
 const watched = new Map<string, number>();
 const subs = new Set<() => void>();
 const changed = () => subs.forEach((f) => f());
@@ -132,6 +147,9 @@ function one(m: { t: string; [k: string]: unknown }, project: string, chat: stri
       working.delete(k);
       if (watched.get(k)) ask(project, chat);
       break;
+    case "decisions_undone":
+      undone.set(k, (m.left as string[]).length);
+      break;
     case "decisions_doubts_changed":
       if (watched.get(k)) ask(project, chat);
       break;
@@ -149,6 +167,7 @@ export function useDecisions(project: string | undefined, chat: string | undefin
   const view = useSyncExternalStore(subscribe, () => views.get(k));
   const run = useSyncExternalStore(subscribe, () => working.get(k));
   const error = useSyncExternalStore(subscribe, () => errors.get(k));
+  const left = useSyncExternalStore(subscribe, () => undone.get(k));
   // How long it has been at it, a tick a second while it is.
   const [, tick] = useState(0);
   useEffect(() => {
@@ -160,11 +179,12 @@ export function useDecisions(project: string | undefined, chat: string | undefin
   const elapsed = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
   // How far it has come (chapters first, then each chapter judged): never quite done until it is.
   const progress = run?.pct ? Math.min(0.97, run.pct) : null;
-  return { view, working: !!run || !!view?.working, model: run?.model, elapsed, progress, error };
+  return { view, working: !!run || !!view?.working, model: run?.model, elapsed, progress, error, left };
 }
 
 export function sortDecisions(project: string, chat: string) {
   errors.delete(key(project, chat));
+  undone.delete(key(project, chat));
   working.set(key(project, chat), { model: "", since: Date.now() });
   changed();
   send({ t: "decisions_sort", project, chat });
@@ -174,6 +194,12 @@ export function sortDecisions(project: string, chat: string) {
 export function setDecision(project: string, chat: string, id: string, status: DecisionStatus | null, by?: string | null) {
   send({ t: "decisions_set", project, chat, id, status, by: by ?? null });
 }
+
+/** Take or leave the words a recap written again has for a decision the human set. */
+export const answerOffer = (project: string, chat: string, id: string, take: boolean) => send({ t: "decisions_offer", project, chat, id, take });
+/** What a tidying would move out: these go, the others stay as the human's (none: nothing changes). */
+export const answerProposal = (project: string, chat: string, ids: string[]) => send({ t: "decisions_proposal", project, chat, ids });
+export const undoTidy = (project: string, chat: string, batch: string) => send({ t: "decisions_undo", project, chat, batch });
 
 /** In force: so it was judged, or it hasn't been yet. */
 export const holds = (d: Decision) => d.status === null || d.status === "in_force";

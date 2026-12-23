@@ -186,7 +186,7 @@ the answer is in. A finding with no rule in it (\"QAT is clean\") is still one e
         for (k, (text, quote, at)) in entries.into_iter().enumerate() {
             let id = format!("p.{at}.{time}.{k}");
             let f = Fix { time, kind: "pin".into(), id: id.clone(), v: String::new(), text, chapter: String::new(), at, quote, why: String::new(), doubt: msg.into(), chat: panel.to_string(), when };
-            decisions::log_fix(&project, panel, &f)?;
+            decisions::fix(&project, panel, &f, "thumb")?;
             ids.push(id);
         }
         self.emit(json!({ "t": "decisions_changed", "project": project, "chat": panel }));
@@ -202,7 +202,7 @@ the answer is in. A finding with no rule in it (\"QAT is clean\") is still one e
         let time = now_ms();
         for id in ids {
             let f = Fix { time, kind: "unpin".into(), id: id.clone(), v: String::new(), text: String::new(), chapter: String::new(), at: 0, quote: String::new(), why: String::new(), doubt: String::new(), chat: panel.to_string(), when: 0 };
-            if let Err(e) = decisions::log_fix(&project, panel, &f) {
+            if let Err(e) = decisions::fix(&project, panel, &f, "thumb") {
                 tracing::warn!(panel, error = e, "taking a 👍 out of the Wiki");
             }
         }
