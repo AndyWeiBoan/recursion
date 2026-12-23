@@ -3093,8 +3093,21 @@ fn drop_appimage_mounts() {
     }
 }
 
+/// A chat is written whole at each save, tens of MB for a long one, from whichever thread does it:
+/// glibc keeps a heap per thread and holds on to what each freed, several times the chat itself.
+/// One heap, big pieces given straight back to the system. Before any thread starts.
+fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 1024 * 1024);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024);
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     drop_appimage_mounts();
+    give_memory_back();
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())
 }
 
