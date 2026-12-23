@@ -812,8 +812,32 @@
       const darkInk = ["#b5a6ff", "#c3cbd8", "#70d6ba", "#ffb187", "#82c5ff"],
         lightInk = ["#6444c6", "#3d4859", "#08745e", "#ab4b19", "#1267b4"],
         palette = darkInk;
+      // A color someone else picked (an agent's drawing) may be all but the box's own: it is
+      // moved toward white or black until it can be seen. The stored color stays.
+      function readable(c) {
+        if (!/^#[0-9a-f]{6}$/i.test(c)) return c;
+        const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+        const lum = (v) => {
+          let [r, g, b] = v.map((n) =>
+            (n /= 255) <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4,
+          );
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const back = lum(rgb(light ? "#ffffff" : "#242529"));
+        let v = rgb(c);
+        for (let i = 0; i < 20; i++) {
+          let l = lum(v);
+          if ((Math.max(l, back) + 0.05) / (Math.min(l, back) + 0.05) >= 3) break;
+          v = v.map((n) => Math.round(n + ((light ? 0 : 255) - n) * 0.12));
+        }
+        return "#" + v.map((n) => n.toString(16).padStart(2, "0")).join("");
+      }
       const tone = (c) =>
-        light && darkInk.includes(c) ? lightInk[darkInk.indexOf(c)] : c;
+        light && darkInk.includes(c)
+          ? lightInk[darkInk.indexOf(c)]
+          : darkInk.includes(c) || lightInk.includes(c)
+            ? c
+            : readable(c);
 
       let strings = {};
       const tr = key => strings[key] || "";
@@ -1340,7 +1364,12 @@
         }
         if (mode === 0 || mode === 2)
           for (let o of items)
-            if (o.kind === "box")
+            if (o.kind === "box") {
+              // Connection points shrink with a small box, so its middle stays for moving
+              // it; a tiny one shows them only once selected, or while a line is drawn.
+              let side = Math.min(o.w, o.h) * scale;
+              if (side < 28 && !mode && drag?.type !== "link" && sel !== o.id && !many.has(o.id))
+                continue;
               dirs.forEach((_, k) => {
                 let p = port(o, k),
                   hot = drag?.to === o.id && drag.end === k;
@@ -1351,7 +1380,7 @@
                 });
                 svg(
                   "circle",
-                  { cx: p.x, cy: p.y, r: 10 / scale, fill: "transparent" },
+                  { cx: p.x, cy: p.y, r: Math.min(10, side * 0.2) / scale, fill: "transparent" },
                   g,
                 );
                 svg(
@@ -1359,7 +1388,7 @@
                   {
                     cx: p.x,
                     cy: p.y,
-                    r: (hot ? 6 : 3.15) / scale,
+                    r: (hot ? 6 : Math.min(3.15, side * 0.14)) / scale,
                     stroke: tone(o.color),
                     "stroke-width": 1.4 / scale,
                     fill: hot ? tone(o.color) : light ? "#fff" : "#242529",
@@ -1367,6 +1396,7 @@
                   g,
                 );
               });
+            }
         let a = selected(),
           links = a.filter((o) => o.kind === "link");
         $("group").disabled =
