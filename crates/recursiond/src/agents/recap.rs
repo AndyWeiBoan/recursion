@@ -1295,6 +1295,7 @@ mod tests {
         let read = |a: Value| hub.chat_tool(&panel, &a).unwrap();
         assert!(read(json!({"around": 3, "radius": 0})).starts_with("#3 human: 第 3 則"));
         assert_eq!(read(json!({"from": 6, "to": 10})).lines().count(), 5, "across the recap's end");
+        assert!(hub.not_in_memory(&panel).unwrap().contains("from=1,"), "put away but not summed up: not in the memory yet");
         let (news, last) = hub.recap_news(&panel, "a").unwrap();
         assert!(news.contains("#1–#8") && news.contains("recap 1") && !news.contains("Chapters"), "{news}");
         hub.with_ws(&panel, |ws| ws.recaps_told.insert("a".into(), last));
@@ -1333,6 +1334,7 @@ mod tests {
         // On entry the Wiki is only an index line (numbers and when), never its decisions or chapters.
         let guide = hub.entry_guide(&panel, "new", Some(12));
         assert!(!guide.contains("Starlark") && !guide.contains("Other"), "{guide}");
+        assert!(guide.contains("up to #8") && guide.contains("from=9,"), "where the memory ends: {guide}");
         let index = hub.memory_index(&panel, &project).unwrap();
         assert!(index.starts_with("[Recursion] Memory index:") && index.contains("Wiki:") && index.contains("decisions (updated") && !index.contains("Starlark"), "{index}");
         assert!(hub.wiki_tool(&panel, "new", &json!({"chapter":"Other"})).unwrap().contains("Starlark"));

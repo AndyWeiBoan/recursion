@@ -2677,8 +2677,13 @@ impl Hub {
         done.map_err(|e| e.to_string())
     }
 
-    fn entry_guide(&self, _panel: &str, _member: &str, latest: Option<u64>) -> String {
-        let mut guide = String::from("[Recursion] Only recent messages follow. Before working on a topic, use memory_search (keywords) for what was decided about it. Verify sources with chat_read (message number or keyword, recaps=true for summaries) or knowledge_read for another chat's recap. Later messages take precedence. Use task_plans to list plans, task_read for tasks, doc_read for documents. Claim plan tasks with task_claim before starting, then task_done or task_fail. Only claim to have read what you actually opened.");
+    fn entry_guide(&self, panel: &str, _member: &str, latest: Option<u64>) -> String {
+        let mut guide = String::from("[Recursion] Only recent messages follow. Before working on a topic, use memory_search (keywords) for what was decided about it. Verify sources with chat_read (message number or keyword, recaps=true for summaries) or knowledge_read for another chat's recap. Use task_plans to list plans, task_read for tasks, doc_read for documents. Claim plan tasks with task_claim before starting, then task_done or task_fail. Only claim to have read what you actually opened.");
+        if self.with_ws(panel, |ws| !ws.recaps.is_empty()) {
+            if let Some(note) = self.not_in_memory(panel) {
+                guide.push_str(&format!(" {note}"));
+            }
+        }
         if let Some(n) = latest {
             guide.push_str(&format!(" The human's latest request to you is #{n}."));
         }

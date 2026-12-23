@@ -18,7 +18,8 @@ pub fn tools() -> Value {
         "description": "Search this project's memory: the decisions made in its chats (those in force, each with the earlier ones it replaced), \
 its recaps' chapters (what happened, with message ranges) and to-dos, and what agents learned (notes and lessons). Give a few short \
 keywords, any of which may match, in both languages and other ways of saying it (`發版 release macOS`); the glossary's other names \
-count too. Before you change how something works, search what was decided about it. Read the messages it points to with chat_read \
+count too. It covers what recaps put away: its first lines say from which message on the chat isn't in it yet, to be searched with \
+chat_read. Before you change how something works, search what was decided about it. Read the messages it points to with chat_read \
 (another chat's in its recap, with knowledge_read) before you rely on the details.",
         "inputSchema": {
             "type": "object",
@@ -65,8 +66,39 @@ fn history<'a>(i: &Item, all: &'a [Item]) -> Vec<&'a Item> {
 impl Hub {
     pub fn memory_search(&self, chat: &str, member: &str, args: &Value) -> Result<String, String> {
         let query = args["query"].as_str().map(str::trim).filter(|q| !q.is_empty()).ok_or("give `query`: a few keywords")?;
-        let Some(project) = self.wiki_project(chat) else { return Ok("This project has no memory yet: it is made from its chats' recaps and the agents' notes.".into()) };
-        Ok(search(&project, chat, member, query))
+        let Some(project) = self.wiki_project(chat) else { return Ok("This project has no memory yet: it is made from its chats' recaps and the agents' notes. Search this chat with chat_read(query=\"a few keywords\").".into()) };
+        let found = search(&project, chat, member, query);
+        Ok(match self.not_in_memory(chat) {
+            Some(note) => format!("{note}\n\n{found}"),
+            None => found,
+        })
+    }
+}
+
+impl Hub {
+    /// From which message on this chat isn't in the memory yet (its first recap without a summary,
+    /// or what no recap put away), how to look there, and what may change a decision. `None`
+    /// when there is nothing after it.
+    pub(super) fn not_in_memory(&self, chat: &str) -> Option<String> {
+        let (refs, latest) = self.with_ws(chat, |ws| (ws.recaps.clone(), ws.messages.last().map(|m| m.seq)));
+        let mut upto = 0;
+        let mut rest = latest;
+        for r in &refs {
+            if !r.deleted && !recaps::index(&r.project).iter().any(|x| x.id == r.id && x.summarized()) {
+                rest = rest.or(Some(r.to));
+                break;
+            }
+            upto = r.to;
+        }
+        if rest? <= upto {
+            return None;
+        }
+        let from = upto + 1;
+        let reach = if upto == 0 { "Nothing of this chat is in the memory yet".into() } else { format!("The memory covers this chat up to #{upto}") };
+        Some(format!(
+            "{reach}: messages from #{from} on are not in it and may hold newer decisions. Search them too: chat_read(from={from}, query=\"a few keywords\"). \
+Only a clear decision of the human's changes an earlier one; what an agent says, or a question of the human's, is a lead to check."
+        ))
     }
 }
 
@@ -169,7 +201,7 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
                 out.push(format!("- {} When: {} → {}{}", l.label(), l.when, l.worked.chars().take(200).collect::<String>(), if ev.is_empty() { String::new() } else { format!(" ({ev})") }));
             }
         }
-        out.push("\nThis covers what recaps put away; the chat since its last recap may have changed it: search it with chat_read (query). Read the messages it points to before relying on the details.".into());
+        out.push("\nRead the messages it points to before relying on the details.".into());
         out.join("\n")
     }
 }

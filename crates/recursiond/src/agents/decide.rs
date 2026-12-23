@@ -1041,8 +1041,7 @@ pub fn decisions_pointer(project: &str, chat: &str) -> String {
     let topics = if chapters.is_empty() { String::new() } else { format!(" on {}", chapters.join(", ")) };
     let head = format!(
         "This project has {} decisions of the human's in force, from its recaps{topics}. Before you change how something works, \
-search what was decided about it with memory_search (a few keywords, both languages); when two clash, the later holds, and the chat \
-since wins over both.\n",
+search what was decided about it with memory_search (a few keywords, both languages); when two clash, the later holds.\n",
         all.len()
     );
     if important.is_empty() {
@@ -1072,7 +1071,7 @@ pub fn decisions_text(project: &str, chat: &str, cited: &dyn Fn(&[Item]) -> Cite
         "Decisions made in this project{}, from its recaps (this chat's up to #{upto}), by subject and in the order they were made.{state} \
 A later decision can change an earlier one, in this chat or another: when two clash, the one decided later holds. \
 \"may have been changed by …\" is a guess: read both messages before you rely on either. Messages after #{upto} may \
-change them too: the chat wins over this list. Each points to the message it was made at: before you act on one, or \
+change them too: a clear decision of the human's there wins over this list. Each points to the message it was made at: before you act on one, or \
 answer about its details, read that message (one of this chat with chat_read; one of another chat in its recap, with knowledge_read).\n",
         if others { " (this chat and its other chats)" } else { "" }
     );
