@@ -22,6 +22,11 @@ mod knowledge;
 mod memory;
 /// Events the Knowledge page is given at most, the latest.
 const MEMORY_EVENTS_SHOWN: usize = 300;
+/// A chat not wanted for this long, with nothing running in it, is let go of from memory
+/// (`RECURSION_IDLE_SECS` to try it sooner).
+static IDLE_LET_GO: std::sync::LazyLock<std::time::Duration> = std::sync::LazyLock::new(|| {
+    std::time::Duration::from_secs(std::env::var("RECURSION_IDLE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(600))
+});
 mod workflows;
 mod roles;
 mod mcp;
@@ -3155,6 +3160,17 @@ async fn run() -> anyhow::Result<()> {
                 hub.save_notify.notified().await;
                 tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                 hub.flush();
+            }
+        });
+    }
+    // Chats nobody has wanted for ten minutes, with nothing running in them, let go of from memory.
+    {
+        let hub = app.hub.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let h = hub.clone();
+                let _ = tokio::task::spawn_blocking(move || h.let_go_idle(*IDLE_LET_GO)).await;
             }
         });
     }

@@ -1152,10 +1152,15 @@ impl Hub {
         self.with_ws(panel, |ws| ws.todo_lists.iter().any(|l| l.from.as_ref().is_some_and(|f| f.workflow == workflow) && l.auto.is_some() && !l.items.iter().all(|t| through(t) || t.archived)))
     }
 
-    /// Every plan of the chats open now, with its chat: for Home's 任務.
+    /// Every plan of the chats open now, with its chat: for Home's 任務. Those let go of from memory
+    /// (nothing running in them) count as open still.
     pub fn all_plans(&self) -> Vec<(String, Plan)> {
         let ws = self.workspaces.lock().unwrap();
-        ws.iter().flat_map(|(panel, w)| w.todo_lists.iter().map(|l| (panel.clone(), l.clone()))).collect()
+        let mut all: Vec<(String, Plan)> = ws.iter().flat_map(|(panel, w)| w.todo_lists.iter().map(|l| (panel.clone(), l.clone()))).collect();
+        for (panel, ls) in self.let_go_plans.lock().unwrap().iter().filter(|(p, _)| !ws.contains_key(*p)) {
+            all.extend(ls.iter().map(|l| (panel.clone(), l.clone())));
+        }
+        all
     }
 
 

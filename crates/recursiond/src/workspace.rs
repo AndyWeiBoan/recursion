@@ -1749,97 +1749,131 @@ impl Workspace {
             })
             .map(|mut w| {
                 crate::recaps::settle(panel, &mut w);
-                // Project mode froze a project's other chats; a swarm freezes nothing.
-                w.frozen = None;
-                w.old_swarm();
-                // Run lines kept the member they woke as `to` once: back where it belongs.
-                for m in w.messages.iter_mut() {
-                    if let Body::Run { woke, .. } = &mut m.body {
-                        if woke.is_none() && m.to.len() == 1 {
-                            *woke = m.to.pop();
-                        }
-                    }
-                }
-                // Older files had no seq: number messages in order.
-                if w.messages.iter().any(|m| m.seq == 0) {
-                    for (i, m) in w.messages.iter_mut().enumerate() {
-                        m.seq = i as u64 + 1;
-                    }
-                    w.next_seq = w.messages.len() as u64;
-                }
-                // A check interrupted by shutdown is retried the next time the Wiki is sorted.
-                for d in w.doubts.iter_mut().filter(|d| d.state == "checking") {
-                    d.state = "pending".into();
-                    d.error = None;
-                }
-                // Nothing is running right after a load: its processes, and their background work, are gone.
-                w.members.iter_mut().for_each(|m| {
-                    m.status = MemberStatus::Idle;
-                    m.lose_bg_tasks();
-                });
-                // So nobody is on a task either: what was being done goes back to be handed out
-                // again (as when an agent's process ends), or it would wait for a worker who isn't.
-                w.release_interrupted();
-                // From before replies were timed: its last message's time.
-                for m in w.members.iter_mut().filter(|m| m.replied_at == 0) {
-                    m.replied_at = w.messages.iter().rev().find(|x| x.from == m.id && matches!(x.body, Body::Text { .. })).map_or(0, |x| x.ts);
-                }
-                // The single list from before named lists.
-                if !w.todos.is_empty() && w.todo_lists.is_empty() {
-                    let items = std::mem::take(&mut w.todos);
-                    w.next_list = 1;
-                    w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms(), auto: None, from: None, vars: Default::default(), ended: None, lead: None });
-                }
-                for l in w.todo_lists.iter_mut() {
-                    // A list from before plans is a todo list (what was put away was done, and shows so).
-                    if l.v == 0 {
-                        l.kind = PlanKind::Todo;
-                        l.v = 1;
-                    }
-                    // No agent is connected yet: what they were on is free again.
-                    for t in l.items.iter_mut() {
-                        if t.state == TaskState::Doing && t.worker.as_deref() != Some("you") {
-                            let by = t.worker.take().unwrap_or_default();
-                            t.state = TaskState::Todo;
-                            t.log.push(TaskEvent { at: now_ms(), by, what: "interrupted".into(), msg: None });
-                        }
-                    }
-                }
-                // A thread reply in flight died with the daemon.
-                w.threads.iter_mut().filter(|t| t.status == ThreadStatus::Replying).for_each(|t| t.status = ThreadStatus::Waiting);
-                w.threads.iter_mut().for_each(|t| t.live = None);
-                // Threads saved before `whole` existed: a quote equal to its message meant the whole message.
-                for t in w.threads.iter_mut().filter(|t| !t.whole) {
-                    let text = w.messages.iter().find(|m| m.id == t.msg).and_then(|m| if let Body::Text { text } = &m.body { Some(text) } else { None });
-                    t.whole = text.is_some_and(|x| x.chars().take(1200).collect::<String>() == t.quote);
-                }
-                w.messages.iter_mut().for_each(|m| {
-                    m.streaming = false;
-                    if let Body::Permission { state, .. } = &mut m.body {
-                        if *state == PermState::Pending {
-                            *state = PermState::Denied;
-                        }
-                    }
-                    // A tool call still running died with the daemon (no agent is connected yet):
-                    // over, not running for good.
-                    if let Body::Tool { result: result @ None, ended: None, .. } = &mut m.body {
-                        *result = Some(tr!("tool.ended"));
-                    }
-                });
+                w.settle_loaded();
                 w
             })
             .unwrap_or_default()
     }
 
+    /// What a chat read in from its file is made into: older files brought up to date, and nothing
+    /// left running (its processes and their background work are gone after a load).
+    fn settle_loaded(&mut self) {
+        let w = self;
+        // Project mode froze a project's other chats; a swarm freezes nothing.
+        w.frozen = None;
+        w.old_swarm();
+        // Run lines kept the member they woke as `to` once: back where it belongs.
+        for m in w.messages.iter_mut() {
+            if let Body::Run { woke, .. } = &mut m.body {
+                if woke.is_none() && m.to.len() == 1 {
+                    *woke = m.to.pop();
+                }
+            }
+        }
+        // Older files had no seq: number messages in order.
+        if w.messages.iter().any(|m| m.seq == 0) {
+            for (i, m) in w.messages.iter_mut().enumerate() {
+                m.seq = i as u64 + 1;
+            }
+            w.next_seq = w.messages.len() as u64;
+        }
+        // A check interrupted by shutdown is retried the next time the Wiki is sorted.
+        for d in w.doubts.iter_mut().filter(|d| d.state == "checking") {
+            d.state = "pending".into();
+            d.error = None;
+        }
+        // Nothing is running right after a load: its processes, and their background work, are gone.
+        w.members.iter_mut().for_each(|m| {
+            m.status = MemberStatus::Idle;
+            m.lose_bg_tasks();
+        });
+        // So nobody is on a task either: what was being done goes back to be handed out
+        // again (as when an agent's process ends), or it would wait for a worker who isn't.
+        w.release_interrupted();
+        // From before replies were timed: its last message's time.
+        for m in w.members.iter_mut().filter(|m| m.replied_at == 0) {
+            m.replied_at = w.messages.iter().rev().find(|x| x.from == m.id && matches!(x.body, Body::Text { .. })).map_or(0, |x| x.ts);
+        }
+        // The single list from before named lists.
+        if !w.todos.is_empty() && w.todo_lists.is_empty() {
+            let items = std::mem::take(&mut w.todos);
+            w.next_list = 1;
+            w.todo_lists.push(Plan { id: crate::model::new_id(), num: 1, name: tr!("todo.defaultList"), next_item: items.iter().map(|t| t.num).max().unwrap_or(0), items, kind: PlanKind::Todo, next_group: 0, v: 0, created: now_ms(), auto: None, from: None, vars: Default::default(), ended: None, lead: None });
+        }
+        for l in w.todo_lists.iter_mut() {
+            // A list from before plans is a todo list (what was put away was done, and shows so).
+            if l.v == 0 {
+                l.kind = PlanKind::Todo;
+                l.v = 1;
+            }
+            // No agent is connected yet: what they were on is free again.
+            for t in l.items.iter_mut() {
+                if t.state == TaskState::Doing && t.worker.as_deref() != Some("you") {
+                    let by = t.worker.take().unwrap_or_default();
+                    t.state = TaskState::Todo;
+                    t.log.push(TaskEvent { at: now_ms(), by, what: "interrupted".into(), msg: None });
+                }
+            }
+        }
+        // A thread reply in flight died with the daemon.
+        w.threads.iter_mut().filter(|t| t.status == ThreadStatus::Replying).for_each(|t| t.status = ThreadStatus::Waiting);
+        w.threads.iter_mut().for_each(|t| t.live = None);
+        // Threads saved before `whole` existed: a quote equal to its message meant the whole message.
+        for t in w.threads.iter_mut().filter(|t| !t.whole) {
+            let text = w.messages.iter().find(|m| m.id == t.msg).and_then(|m| if let Body::Text { text } = &m.body { Some(text) } else { None });
+            t.whole = text.is_some_and(|x| x.chars().take(1200).collect::<String>() == t.quote);
+        }
+        w.messages.iter_mut().for_each(|m| {
+            m.streaming = false;
+            if let Body::Permission { state, .. } = &mut m.body {
+                if *state == PermState::Pending {
+                    *state = PermState::Denied;
+                }
+            }
+            // A tool call still running died with the daemon (no agent is connected yet):
+            // over, not running for good.
+            if let Body::Tool { result: result @ None, ended: None, .. } = &mut m.body {
+                *result = Some(tr!("tool.ended"));
+            }
+        });
+    }
+
     pub fn save(&self, panel: &str) {
+        if let Ok(b) = serde_json::to_vec(self) {
+            let _ = Self::write(panel, &b);
+        }
+    }
+
+    /// Its file written with these bytes (by way of a temporary one): whether it was.
+    fn write(panel: &str, b: &[u8]) -> bool {
         let _ = std::fs::create_dir_all(dir());
         let path = dir().join(format!("{panel}.json"));
         let tmp = path.with_extension("json.tmp");
-        if let Ok(b) = serde_json::to_vec(self) {
-            if std::fs::write(&tmp, b).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+        std::fs::write(&tmp, b).is_ok() && std::fs::rename(&tmp, &path).is_ok()
+    }
+
+    /// Saved, when reading it back in would give it as it is now (`unchanged_by_load`): then it may be
+    /// let go of, and read in again when next wanted. Whether it was saved.
+    pub fn save_to_let_go(&self, panel: &str) -> bool {
+        self.unchanged_by_load().is_some_and(|b| Self::write(panel, &b))
+    }
+
+    /// Its file's bytes, when reading them back in would give it as it is now: nothing running in it
+    /// (a load stops what was), no plan that runs by itself, no recap being written, no login card
+    /// waiting.
+    fn unchanged_by_load(&self) -> Option<Vec<u8>> {
+        let waiting = self.messages.iter().any(|m| matches!(&m.body, Body::Relogin { resolved: false, .. }));
+        if self.todo_lists.iter().any(|l| l.auto.is_some()) || !self.todos.is_empty() || !self.leads.is_empty() || self.recap_making.is_some() || self.frozen.is_some() || waiting {
+            return None;
         }
+        // Compared as values: maps write their keys in no set order.
+        let now = serde_json::to_value(self).ok()?;
+        let mut again = serde_json::from_value::<Workspace>(now.clone()).ok()?;
+        again.settle_loaded();
+        if serde_json::to_value(&again).ok()? != now {
+            return None;
+        }
+        serde_json::to_vec(&now).ok()
     }
 
     pub fn delete(panel: &str) {
@@ -2360,3 +2394,46 @@ pub struct SpellUse {
     pub name: String,
     pub prompt: String,
 }
+
+#[cfg(test)]
+mod let_go_tests {
+    use super::*;
+
+    fn chat() -> Workspace {
+        let mut ws = Workspace::default();
+        let mut m: Member = serde_json::from_value(serde_json::json!({ "id": "a", "kind": "claude", "alias": "claude" })).unwrap();
+        m.status = MemberStatus::Idle;
+        ws.members.push(m);
+        ws.push(serde_json::from_value(serde_json::json!({ "id": "m1", "from": "you", "ts": 1, "kind": "text", "text": "hi" })).unwrap());
+        ws
+    }
+
+    #[test]
+    fn a_chat_with_nothing_running_reads_back_as_it_is_so_it_may_be_let_go_of() {
+        let mut ws = chat();
+        ws.settle_loaded();
+        assert!(ws.unchanged_by_load().is_some());
+    }
+
+    #[test]
+    fn a_chat_with_an_agent_at_work_or_its_background_work_or_a_plan_is_kept() {
+        let mut ws = chat();
+        ws.settle_loaded();
+        ws.members[0].status = MemberStatus::Thinking;
+        assert!(ws.unchanged_by_load().is_none(), "a load would stop the agent's turn");
+
+        let mut ws = chat();
+        ws.settle_loaded();
+        ws.members[0].bg_tasks.push(serde_json::from_value(serde_json::json!({ "id": "t1" })).unwrap());
+        assert!(ws.unchanged_by_load().is_none(), "a load would lose its background work");
+
+        let mut ws = chat();
+        ws.settle_loaded();
+        ws.todo_lists.push(serde_json::from_value(serde_json::json!({ "id": "p", "num": 1, "name": "x", "items": [], "created": 0, "v": 1 })).unwrap());
+        assert!(ws.unchanged_by_load().is_some(), "a plan nobody runs goes with it");
+        ws.todo_lists[0].auto = Some(serde_json::from_value(serde_json::json!({ "started": 0 })).unwrap());
+        assert!(ws.unchanged_by_load().is_none(), "a plan that runs by itself is looked at in memory");
+    }
+}
+
+

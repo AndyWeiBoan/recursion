@@ -389,6 +389,10 @@ impl Batch {
 pub struct Hub {
     runtime: Mutex<HashMap<String, Runtime>>,
     workspaces: Mutex<HashMap<String, Workspace>>,
+    /// When each chat in `workspaces` was last wanted: one not wanted for a while is let go of.
+    used: Mutex<HashMap<String, std::time::Instant>>,
+    /// The plans of the chats let go of, so Home's 任務 still lists them (`all_plans`).
+    pub(crate) let_go_plans: Mutex<HashMap<String, Vec<crate::workspace::Plan>>>,
     procs: Mutex<HashMap<(String, String), Proc>>,
     perms: Mutex<HashMap<String, PendingPerm>>,
     dirty: Mutex<HashSet<String>>,
@@ -496,6 +500,8 @@ impl Hub {
         Arc::new(Hub {
             runtime: Mutex::new(HashMap::new()),
             workspaces: Mutex::new(HashMap::new()),
+            used: Mutex::new(HashMap::new()),
+            let_go_plans: Mutex::new(HashMap::new()),
             procs: Mutex::new(HashMap::new()),
             perms: Mutex::new(HashMap::new()),
             dirty: Mutex::new(HashSet::new()),
@@ -1011,7 +1017,11 @@ impl Hub {
 
     fn with_ws<R>(&self, panel: &str, f: impl FnOnce(&mut Workspace) -> R) -> R {
         let mut map = self.workspaces.lock().unwrap();
+        self.used.lock().unwrap().insert(panel.to_string(), std::time::Instant::now());
         let fresh = !map.contains_key(panel);
+        if fresh {
+            self.let_go_plans.lock().unwrap().remove(panel);
+        }
         let ws = map.entry(panel.to_string()).or_insert_with(|| Workspace::load(panel));
         // Read in now (after a restart): a plan running in it goes on at once, its tasks that were
         // being done handed out again, not at the next half-minute look.
@@ -1153,6 +1163,43 @@ impl Hub {
         if let Some(ws) = self.workspaces.lock().unwrap().get(panel) {
             ws.save(panel);
         }
+    }
+
+    /// Chats not wanted for `idle` let go of from memory, each saved first and only when reading it
+    /// back in would give it as it is (nothing running in it: see `Workspace::save_to_let_go`).
+    /// The next `with_ws` reads it in again. Returns how many were let go of.
+    pub fn let_go_idle(&self, idle: std::time::Duration) -> usize {
+        let old: Vec<String> = self.used.lock().unwrap().iter().filter(|(_, t)| t.elapsed() >= idle).map(|(p, _)| p.clone()).collect();
+        let mut n = 0;
+        for p in old {
+            let mut map = self.workspaces.lock().unwrap();
+            // Wanted again since it was listed: kept.
+            if self.used.lock().unwrap().get(&p).is_none_or(|t| t.elapsed() < idle) {
+                continue;
+            }
+            let Some(ws) = map.get(&p) else {
+                self.used.lock().unwrap().remove(&p);
+                continue;
+            };
+            if ws.save_to_let_go(&p) {
+                if !ws.todo_lists.is_empty() {
+                    self.let_go_plans.lock().unwrap().insert(p.clone(), ws.todo_lists.clone());
+                }
+                map.remove(&p);
+                self.dirty.lock().unwrap().remove(&p);
+                self.used.lock().unwrap().remove(&p);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            // Freed, but kept by the allocator for later unless handed back.
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            unsafe {
+                libc::malloc_trim(0);
+            }
+            tracing::info!(chats = n, "idle chats let go of from memory");
+        }
+        n
     }
 
     pub fn flush(&self) {
