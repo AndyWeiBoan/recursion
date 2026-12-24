@@ -978,7 +978,8 @@ mod tests {
         h.click(Role::Button, "重新啟動");
         until(&mut h, "again", &|w| !w.terms[&panel].exited);
         // Closed at once: nothing runs in it.
-        until(&mut h, "a shell", &|w| w.model.running.contains_key(&panel));
+        // What its prompt runs first is asked about, as anything else would be.
+        until(&mut h, "a shell", &|w| w.model.running.contains_key(&panel) && matches!(crate::side::close(&w.model, &panel, ""), Act::Send(_)));
         h.app.acts.push(crate::side::close(&h.app.model, &panel, "終端"));
         until(&mut h, "closed", &|w| !w.is_terminal(&panel) && !w.terms.contains_key(&panel));
         // Where a CLI logs in: a terminal over the settings, and Escape is the program's.

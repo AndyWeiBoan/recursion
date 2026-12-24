@@ -458,6 +458,14 @@ pub struct Entry {
     pub under: Option<String>,
 }
 
+impl Entry {
+    /// The sidebar lists chats alone (#12106; `.no-chat` in ui/src/look-claude.css): a terminal
+    /// has its tab.
+    pub fn listed(&self) -> bool {
+        self.under.is_none() && !self.terminal
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Project {
     pub id: String,

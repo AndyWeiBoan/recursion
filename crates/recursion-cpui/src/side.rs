@@ -153,7 +153,7 @@ fn home_chats(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, head
     let here = |ms: u64| (ms as i64 + zone() * 60_000) / DAY as i64;
     let today = here(now());
     let at = |c: &Entry| model.recent.get(&c.panel).copied().unwrap_or(0);
-    let mut all: Vec<&Entry> = model.projects.iter().filter(|p| p.home).flat_map(|p| &p.chats).filter(|c| c.under.is_none() && !c.terminal).collect();
+    let mut all: Vec<&Entry> = model.projects.iter().filter(|p| p.home).flat_map(|p| &p.chats).filter(|c| c.listed()).collect();
     all.sort_by_key(|c| std::cmp::Reverse(at(c)));
     let mut last = "";
     for c in all {
@@ -183,9 +183,6 @@ fn chat_row(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, c: &En
         let over = ui.local("over", || false);
         let row = ui.row().w_fill().h(36).mx(7).mb(2).pl(8).pr(4).gap(6).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.8)));
         let (_, r) = row.hover(|s| s.bg(l.lit(if on { 0.8 } else { 0.4 }))).children_with_response(|ui| {
-            if c.terminal {
-                ui.icon(icons::TERMINAL).size(15).text_color(l.dim);
-            }
             ui.text(&c.title).text_size(15).text_color(ink).truncate();
             ui.spacer();
             let waits = members.iter().any(Member::waits);
@@ -194,12 +191,12 @@ fn chat_row(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, c: &En
             }
             ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
                 let more = tool(ui, icons::MORE, "更多", false);
-                ui.dropdown_menu(&more).children(|ui| if c.terminal { term_menu(ui, acts, model, c) } else { chat_menu(ui, acts, c, members) });
+                ui.dropdown_menu(&more).children(|ui| chat_menu(ui, acts, c, members));
             });
         });
         let now = r.hovered();
         ui.local_mut("over", || false, |o| *o = now);
-        ui.context_menu(&r).children(|ui| if c.terminal { term_menu(ui, acts, model, c) } else { chat_menu(ui, acts, c, members) });
+        ui.context_menu(&r).children(|ui| chat_menu(ui, acts, c, members));
         if r.clicked() {
             acts.push(Act::Open(c.panel.clone()));
         }
@@ -264,7 +261,7 @@ impl Window {
         let head = self.open.as_ref().map(|o| self.head(o).to_string());
         let Window { model, prefs, acts, .. } = self;
         let on = head.as_deref() == Some(WELCOME);
-        let home = model.projects.iter().find(|p| p.home && !p.chats.is_empty()).filter(|_| !prefs.flat);
+        let home = model.projects.iter().find(|p| p.home && p.chats.iter().any(Entry::listed)).filter(|_| !prefs.flat);
         let folded = home.is_some_and(|h| prefs.folded.contains(&h.id));
         let mut turn = false;
         ui.key("歡迎", |ui| {
@@ -301,7 +298,7 @@ impl Window {
         if !folded {
             // Many of them scroll, so that the projects keep room.
             ui.scroll().w_fill().max_h(228).pl(12).pt(2).children(|ui| {
-                for c in home.chats.iter().filter(|c| c.under.is_none()) {
+                for c in home.chats.iter().filter(|c| c.listed()) {
                     chat_row(ui, l, acts, model, c, head.as_deref());
                 }
             });
@@ -439,7 +436,7 @@ impl Window {
                         }
                     }
                     ui.column().h(5).children(|_| {});
-                    for c in p.chats.iter().filter(|c| c.under.is_none()) {
+                    for c in p.chats.iter().filter(|c| c.listed()) {
                         chat_row(ui, l, acts, model, c, head.as_deref());
                     }
                 });

@@ -409,9 +409,22 @@ impl Window {
         }
         if self.open.as_ref().is_none_or(|o| !is(o)) {
             // A sub-window closed leaves its chat.
-            let next = self.over.as_ref().filter(|p| is(p)).or(self.tabs.last()).unwrap_or(chats[0]).clone();
+            let first = self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.listed()).map_or(chats[0], |c| &c.panel);
+            let next = self.over.as_ref().filter(|p| is(p)).or(self.tabs.last()).unwrap_or(first).clone();
             let next = self.head(&next).to_string();
             self.show_chat(&next);
+        }
+        // A terminal is in no list, so its tab is always there: beside its project's chats, or with
+        // no chat to go to it by, beside any.
+        let here = self.open.as_ref().and_then(|o| self.project_of(o)).map(|p| p.id.clone());
+        for p in &self.model.projects {
+            if here.as_ref() == Some(&p.id) || !p.chats.iter().any(Entry::listed) {
+                for c in p.chats.iter().filter(|c| c.terminal && c.under.is_none()) {
+                    if !self.tabs.contains(&c.panel) {
+                        self.tabs.push(c.panel.clone());
+                    }
+                }
+            }
         }
     }
 
@@ -604,20 +617,25 @@ impl Window {
             for panel in &self.tabs.clone() {
                 ui.key(panel, |ui| {
                     let on = head.as_ref() == Some(panel);
+                    let term = self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.terminal && c.panel == *panel).cloned();
                     let th = ui.theme();
                     let tab = ui.row().h(31).max_w(most).pl(11).pr(5).gap(5).items_center().rounded(8).border(1, if on { l.line } else { th.background.alpha(0.0) });
                     let tab = tab.when(on, |t| t.bg(l.raised)).hover(|s| s.bg(l.raised));
                     let (_, r) = tab.children_with_response(|ui| {
-                        ui.icon(if self.is_terminal(panel) { icons::TERMINAL } else { icons::CHAT }.bold(16.0)).size(16).text_color(if on { th.foreground } else { l.dim });
+                        ui.icon(if term.is_some() { icons::TERMINAL } else { icons::CHAT }.bold(16.0)).size(16).text_color(if on { th.foreground } else { l.dim });
                         ui.text(self.title_of(panel)).text_size(14).text_color(if on { th.foreground } else { l.dim }).truncate();
                         let mut small = th;
                         (small.control_height_sm, small.font_size_sm) = (20.0, 14.0);
                         ui.with_theme(small, |ui| {
-                            if ui.button(format_args!("收起 {}", self.title_of(panel))).icon(icons::CLOSE.bold(16.0)).icon_only().ghost().small().tooltip("從分頁收起，還在側欄裡").clicked() {
-                                self.acts.push(Act::PutAway(panel.clone()));
+                            let (name, tip) = if term.is_some() { ("關閉", "關閉這個終端") } else { ("收起", "從分頁收起，還在側欄裡") };
+                            if ui.button(format_args!("{name} {}", self.title_of(panel))).icon(icons::CLOSE.bold(16.0)).icon_only().ghost().small().tooltip(tip).clicked() {
+                                self.acts.push(if term.is_some() { crate::side::close(&self.model, panel, self.title_of(panel)) } else { Act::PutAway(panel.clone()) });
                             }
                         });
                     });
+                    if let Some(c) = &term {
+                        ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
+                    }
                     if r.clicked() {
                         self.acts.push(Act::Open(panel.clone()));
                     }
@@ -983,12 +1001,17 @@ mod tests {
         h.app.model.apply(with_sub(true));
         h.settle();
         let under = |h: &Harness<Window>| h.find(Role::Button, "關閉 under").is_some();
-        assert!(under(&h) && h.find(Role::Label, "alone").is_some(), "on its chat's row; the other is a window");
+        assert!(under(&h), "on its chat's row");
+        assert!(h.find(Role::Label, "alone").is_none(), "the sidebar lists chats alone");
+        h.app.follow();
+        h.settle();
+        assert_eq!(h.app.tabs, ["p", "alone"], "a window of its own has its tab");
+        assert!(h.find(Role::Label, "alone").is_some());
         assert_eq!(h.app.head("under"), "p");
         assert_eq!(h.app.head("alone"), "alone");
         h.app.open("under");
         h.settle();
-        assert_eq!(h.app.tabs, ["p"], "no tab of its own");
+        assert_eq!(h.app.tabs, ["p", "alone"], "no tab of its own");
         assert!(under(&h));
         h.app.open("alone");
         h.settle();
@@ -999,6 +1022,16 @@ mod tests {
         h.app.follow();
         assert_eq!(h.app.open.as_deref(), Some("p"));
         assert_eq!(h.app.tabs, ["p", "alone"]);
+        // Its ✕ closes it for good: put away, there would be no way back to it.
+        h.settle();
+        h.click(Role::Button, "關閉 alone");
+        h.frame();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "panel_close", "panel": "alone" }));
+        // Begun anew, a chat is shown first, though a terminal comes before it.
+        let mut w = Window::new(PathBuf::new(), true);
+        w.model.apply(json!({ "t": "state", "state": { "panels": { "t": { "kind": "terminal" }, "p": { "kind": "workspace" }, "u": { "kind": "terminal" }, "o": { "kind": "terminal" }, "q": { "kind": "workspace" } }, "sessions": [{ "id": "s", "windows": [{ "id": "1", "root": { "panel": "t" } }, { "id": "2", "root": { "panel": "p" } }] }, { "id": "bare", "windows": [{ "id": "3", "root": { "panel": "u" } }] }, { "id": "other", "windows": [{ "id": "4", "root": { "panel": "o" } }, { "id": "5", "root": { "panel": "q" } }] }] } }));
+        w.follow();
+        assert_eq!((w.open.as_deref(), &w.tabs), (Some("p"), &["p", "t", "u"].map(String::from).to_vec()));
     }
 
     #[test]
