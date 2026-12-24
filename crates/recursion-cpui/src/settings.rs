@@ -688,20 +688,6 @@ impl Window {
     /// A chat's own settings, where its messages were.
     pub fn chat_settings(&mut self, ui: &mut Ui<'_>, panel: &str, of: Of) {
         let l = look(ui);
-        ui.row().w_fill().h(35).px(8).items_center().children(|ui| {
-            ui.row().h(27).pl(10).pr(4).gap(6).items_center().rounded(8).border(1, l.line).bg(l.raised).children(|ui| {
-                ui.icon(icons::SETTINGS).size(14);
-                ui.text("設定").text_size(13);
-                let mut th = ui.theme();
-                th.control_height_sm = 20.0;
-                ui.with_theme(th, |ui| {
-                    if tool(ui, icons::CLOSE.at(14.0), "關閉設定，回到聊天", false).clicked() {
-                        self.set.chat = None;
-                    }
-                });
-            });
-        });
-        rule(ui, l);
         ui.key((panel, of as u8), |ui| {
             ui.scroll().fill().px(16).pt(48).pb(40).gap(14).items_center().children(|ui| {
                 ui.row().gap(2).children(|ui| {

@@ -345,6 +345,8 @@ pub struct Entry {
     pub title: String,
     /// A shell, not a chat.
     pub terminal: bool,
+    /// The chat it is a sub-window of (ui/src/windowGroups.ts).
+    pub under: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -560,14 +562,23 @@ impl Model {
                     own.retain(|p| ["workspace", "terminal"].iter().any(|k| state["panels"][p]["kind"] == *k));
                     ids.extend(own.into_iter().map(|p| (p, w["id"].as_str().unwrap_or_default().to_string())));
                 }
+                // A task's chat is no chat of its own: it goes with the one it came out of.
+                let heads: Vec<(String, String)> = ids.iter().filter(|(p, _)| state["panels"][p]["kind"] == "workspace" && state["panels"][p]["task"].is_null()).cloned().collect();
+                let under = |window: &str| {
+                    if heads.iter().any(|(_, w)| w == window) {
+                        return None;
+                    }
+                    ids.iter().filter(|(_, w)| w == window).find_map(|(p, _)| heads.iter().find(|(h, _)| state["panels"][p]["from"] == h.as_str())).map(|(h, _)| h.clone())
+                };
                 let mut i = 0;
                 let chats = ids
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|(panel, window)| {
                         let terminal = state["panels"][&panel]["kind"] == "terminal";
                         i += !terminal as usize;
                         let title = state["panels"][&panel]["title"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
-                        Entry { title: title.unwrap_or_else(|| if terminal { "終端".into() } else { format!("群聊 {i}") }), panel, window, terminal }
+                        Entry { title: title.unwrap_or_else(|| if terminal { "終端".into() } else { format!("群聊 {i}") }), panel, under: under(&window), window, terminal }
                     })
                     .collect();
                 let mut raw = s.clone();

@@ -41,7 +41,7 @@ pub fn close(model: &crate::model::Model, panel: &str, title: &str) -> Act {
     }
 }
 
-fn term_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, model: &crate::model::Model, c: &Entry) {
+pub fn term_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, model: &crate::model::Model, c: &Entry) {
     if ui.menu_item("重新命名").clicked() {
         acts.push(Act::Rename { panel: true, id: c.panel.clone(), name: c.title.clone() });
     }
@@ -248,7 +248,8 @@ impl Window {
     }
 
     fn projects(&mut self, ui: &mut Ui<'_>, l: Look) {
-        let Window { model, prefs, acts, open, .. } = self;
+        let head = self.open.as_ref().map(|o| self.head(o).to_string());
+        let Window { model, prefs, acts, .. } = self;
         let foreground = ui.theme().foreground;
         ui.scroll().fill().px(8).pt(2).pb(8).children(|ui| {
             ui.row().px(11).py(4).children(|ui| drop(ui.text(if prefs.flat { "聊天" } else { "專案" }).text_size(12).text_color(l.faint)));
@@ -264,7 +265,7 @@ impl Window {
                             // Their room is kept, so the name doesn't move.
                             ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
                                 if tool(ui, icons::ADD.bold(14.0), "新聊天", false).clicked() {
-                                    acts.push(Act::Create(p.id.clone(), "workspace"));
+                                    acts.push(Act::Create(p.id.clone(), "workspace", None));
                                 }
                                 let more = tool(ui, icons::MORE, "更多", false);
                                 ui.dropdown_menu(&more).children(|ui| project_menu(ui, acts, p));
@@ -284,9 +285,9 @@ impl Window {
                         ui.column().h(5).children(|_| {});
                     }
                     // Chats alone, when only those are listed.
-                    for c in p.chats.iter().filter(|c| !(prefs.flat && c.terminal)) {
+                    for c in p.chats.iter().filter(|c| c.under.is_none() && !(prefs.flat && c.terminal)) {
                         ui.key(&c.panel, |ui| {
-                            let on = open.as_ref() == Some(&c.panel);
+                            let on = head.as_ref() == Some(&c.panel);
                             let none = vec![];
                             let members = model.roster.get(&c.panel).unwrap_or(&none);
                             let over = ui.local("over", || false);

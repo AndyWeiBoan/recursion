@@ -7,8 +7,8 @@ use crate::settings::{step, Of};
 use crate::look::{look, tool};
 use crate::markdown::Block;
 use crate::materials::Tab;
-use crate::model::{Model, Spell};
-use cpui::{App, Appearance, Shortcut, Ui};
+use crate::model::{Entry, Model, Spell};
+use cpui::{App, Appearance, Response, Shortcut, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -26,8 +26,8 @@ pub enum Act {
     Send(Value),
     /// The same, with nothing said while the daemon is away: many a second.
     Quiet(Value),
-    /// A window of this project and kind, opened once it is there.
-    Create(String, &'static str),
+    /// A window of this project and kind, opened once it is there; given a chat, as its sub-window.
+    Create(String, &'static str, Option<String>),
     Open(String),
     /// Off the row of tabs; the chat stays.
     PutAway(String),
@@ -78,11 +78,14 @@ pub struct Prefs {
     pub zoom: f32,
     /// Those closed that were there when the list of them was last open.
     pub closed_seen: Option<Vec<String>>,
+    /// What the ＋ opened last: a window or a sub-window, and its kind.
+    pub sub: bool,
+    pub kind: String,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None }
+        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into() }
     }
 }
 
@@ -154,6 +157,8 @@ pub struct Window {
     pub setup: Option<(String, String, bool)>,
     /// The project a window was asked for in, and those there before it.
     coming: Option<(String, Vec<String>)>,
+    /// What has the tab of the window on screen: where closing a sub-window goes.
+    over: Option<String>,
     #[cfg(test)]
     pub sent: std::cell::RefCell<Vec<Value>>,
     sure: (String, String, String, Value),
@@ -198,6 +203,7 @@ impl Window {
             in_term: false,
             setup: None,
             coming: None,
+            over: None,
             #[cfg(test)]
             sent: Default::default(),
             sure: Default::default(),
@@ -219,9 +225,11 @@ impl Window {
         self.selected = None;
         self.set.chat = None;
         self.mat = Default::default();
-        if !self.tabs.iter().any(|p| p == panel) {
-            self.tabs.push(panel.into());
+        let head = self.head(panel).to_string();
+        if !self.tabs.contains(&head) {
+            self.tabs.push(head.clone());
         }
+        self.over = Some(head);
         if self.is_terminal(panel) {
             if let Some(t) = self.terms.get_mut(panel) {
                 t.focus = true;
@@ -238,6 +246,8 @@ impl Window {
 
     pub fn open(&mut self, panel: &str) {
         if self.open.as_deref() == Some(panel) {
+            // Its tab, pressed over its settings, goes back to it.
+            self.set.chat = None;
             return;
         }
         self.been.extend(self.open.take());
@@ -256,6 +266,11 @@ impl Window {
 
     pub fn is_terminal(&self, panel: &str) -> bool {
         self.model.projects.iter().flat_map(|p| &p.chats).any(|c| c.terminal && c.panel == panel)
+    }
+
+    /// The chat a sub-window is of, or the window itself: what has the tab.
+    pub fn head<'a>(&'a self, panel: &'a str) -> &'a str {
+        self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.panel == panel).and_then(|c| c.under.as_deref()).unwrap_or(panel)
     }
 
     pub fn title_of(&self, panel: &str) -> &str {
@@ -323,6 +338,14 @@ impl Window {
         }
         let is = |p: &String| chats.contains(&p);
         self.tabs.retain(is);
+        // One made a chat's sub-window elsewhere has no tab of its own any more.
+        let heads: Vec<String> = self.tabs.iter().map(|t| self.head(t).to_string()).collect();
+        self.tabs.clear();
+        for h in heads {
+            if !self.tabs.contains(&h) {
+                self.tabs.push(h);
+            }
+        }
         self.been.retain(is);
         self.ahead.retain(is);
         self.terms.retain(|p, _| is(p) || p.starts_with("setup-"));
@@ -333,7 +356,9 @@ impl Window {
             return self.open(&p);
         }
         if self.open.as_ref().is_none_or(|o| !is(o)) {
-            let next = self.tabs.last().unwrap_or(chats[0]).clone();
+            // A sub-window closed leaves its chat.
+            let next = self.over.as_ref().filter(|p| is(p)).or(self.tabs.last()).unwrap_or(chats[0]).clone();
+            let next = self.head(&next).to_string();
             self.show_chat(&next);
         }
     }
@@ -363,14 +388,14 @@ impl Window {
                     self.send(v);
                 }
             }
-            Act::Create(session, kind) => {
+            Act::Create(session, kind, from) => {
                 self.coming = Some((session.clone(), self.model.projects.iter().flat_map(|p| &p.chats).map(|c| c.panel.clone()).collect()));
-                self.act(ui, Act::Send(json!({ "t": "window_create", "session": session, "kind": kind })));
+                self.act(ui, Act::Send(json!({ "t": "window_create", "session": session, "kind": kind, "from": from })));
             }
             Act::Open(p) => self.open(&p),
             Act::PutAway(p) => {
                 self.tabs.retain(|x| *x != p);
-                if self.open.as_ref() == Some(&p) {
+                if self.open.as_ref().is_some_and(|o| self.head(o) == p) {
                     match self.tabs.last().cloned() {
                         Some(next) => self.open(&next),
                         // The last one stays: there is always a chat to look at.
@@ -507,9 +532,10 @@ impl Window {
             // Many tabs share what room there is.
             let room = ui.available_width() - 170.0 - if self.prefs.side_open { 0.0 } else { 120.0 };
             let most = (room / self.tabs.len().max(1) as f32 - 4.0).clamp(64.0, 220.0);
+            let head = self.open.as_ref().map(|o| self.head(o).to_string());
             for panel in &self.tabs.clone() {
                 ui.key(panel, |ui| {
-                    let on = self.open.as_ref() == Some(panel);
+                    let on = head.as_ref() == Some(panel);
                     let th = ui.theme();
                     let tab = ui.row().h(31).max_w(most).pl(11).pr(5).gap(5).items_center().rounded(8).border(1, if on { l.line } else { th.background.alpha(0.0) });
                     let tab = tab.when(on, |t| t.bg(l.raised)).hover(|s| s.bg(l.raised));
@@ -531,7 +557,8 @@ impl Window {
             }
             let plus = tool(ui, icons::ADD.thick(18.0), "新 window", false);
             if let Some(p) = self.open.as_ref().and_then(|o| self.project_of(o)).map(|p| p.id.clone()) {
-                ui.dropdown_menu(&plus).children(|ui| new_window(ui, &mut self.acts, &p));
+                let chat = head.filter(|h| !self.is_terminal(h));
+                kinds(ui, &plus, &mut self.acts, &mut self.prefs, &p, chat);
             }
             ui.spacer();
             if let Some(why) = &self.away {
@@ -551,6 +578,37 @@ impl Window {
                 if tool(ui, icons::CLOSE.bold(17.0), if self.is_terminal(p) { "關閉這個終端" } else { "關閉這個聊天" }, false).clicked() {
                     self.acts.push(crate::side::close(&self.model, p, self.title_of(p)));
                 }
+            }
+        });
+        ui.column().w_fill().h(1).bg(l.line).children(|_| {});
+    }
+
+    /// Under the tabs, a chat's own row: its settings while they are open, and its sub-windows
+    /// (ui/src/SubTabs.tsx).
+    fn sub_bar(&mut self, ui: &mut Ui<'_>) {
+        let Some(open) = self.open.clone() else { return };
+        let head = self.head(&open).to_string();
+        let subs: Vec<Entry> = self.model.projects.iter().flat_map(|p| &p.chats).filter(|c| c.under.as_ref() == Some(&head)).cloned().collect();
+        let set = self.set.chat.as_ref().is_some_and(|(of, _)| *of == open);
+        if subs.is_empty() && !set {
+            return;
+        }
+        let l = look(ui);
+        ui.row().w_fill().h(35).px(8).gap(4).items_center().overflow_hidden().children(|ui| {
+            if set && sub_tab(ui, icons::SETTINGS, "設定", "關閉設定，回到聊天", true).1 {
+                self.set.chat = None;
+            }
+            for c in &subs {
+                ui.key(&c.panel, |ui| {
+                    let on = !set && c.panel == open;
+                    let (r, close) = sub_tab(ui, if c.terminal { icons::TERMINAL } else { icons::CHAT }, &c.title, &format!("關閉 {}", c.title), on);
+                    ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
+                    if close {
+                        self.acts.push(crate::side::close(&self.model, &c.panel, &c.title));
+                    } else if r.clicked() {
+                        self.acts.push(Act::Open(c.panel.clone()));
+                    }
+                });
             }
         });
         ui.column().w_fill().h(1).bg(l.line).children(|_| {});
@@ -628,6 +686,7 @@ impl Window {
     fn main(&mut self, ui: &mut Ui<'_>) {
         ui.column().fill().overflow_hidden().children(|ui| {
             self.bar(ui);
+            self.sub_bar(ui);
             ui.stack().fill().children(|ui| {
                 ui.column().fill().children(|ui| match self.open.clone() {
                     Some(p) if self.is_terminal(&p) => self.terminal(ui, &p),
@@ -656,14 +715,90 @@ pub fn shortcut(name: &str) -> Shortcut {
     Shortcut::parse(name).expect("a key")
 }
 
+/// One of a chat's sub-windows on its row, and whether its × was pressed.
+fn sub_tab(ui: &mut Ui<'_>, icon: crate::look::Icon, name: &str, shut: &str, on: bool) -> (Response, bool) {
+    let l = look(ui);
+    let mut th = ui.theme();
+    let ink = if on { th.foreground } else { l.dim };
+    let row = ui.row().h(27).max_w(240).pl(10).pr(4).gap(6).items_center().rounded(8).border(1, if on { l.line } else { th.background.alpha(0.0) }).when(on, |r| r.bg(l.raised));
+    let (close, r) = row.children_with_response(|ui| {
+        ui.icon(icon).size(14).text_color(ink);
+        ui.text(name).text_size(13).text_color(ink).truncate();
+        th.control_height_sm = 20.0;
+        ui.with_theme(th, |ui| tool(ui, icons::CLOSE.at(14.0), shut, false).clicked())
+    });
+    (r, close)
+}
+
+/// The menu of the ＋ beside the tabs (ui/src/KindPicker.tsx): what to open, by a click or by its
+/// letter; from a chat, as a window or as one of its sub-windows.
+fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Prefs, session: &str, chat: Option<String>) {
+    let (l, th) = (look(ui), ui.theme());
+    let mut menu = th;
+    // Its edges are twice the spacing.
+    (menu.spacing, menu.row_height, menu.radius_sm, menu.font_size, menu.font_size_sm) = (2.5, 34.0, 7.0, 13.5, 12.0);
+    ui.with_theme(menu, |ui| {
+        ui.popover(plus).w(220).children(|ui| {
+            ui.column().w_fill().gap(2).children(|ui| {
+                let was = prefs.sub;
+                if chat.is_some() {
+                    if ui.take_key(cpui::Key::Tab) {
+                        prefs.sub = !prefs.sub;
+                    }
+                    ui.row().w_fill().p(3).mb(2).gap(2).rounded(8).bg(th.foreground.alpha(0.05)).children(|ui| {
+                        for (name, sub) in [("Window", false), ("Sub-window", true)] {
+                            ui.key(name, |ui| {
+                                let on = prefs.sub == sub;
+                                let half = ui.row().w_fill().h(24).center().rounded(6).when(on, |r| r.bg(th.foreground.alpha(0.10)));
+                                let (_, r) = half.children_with_response(|ui| drop(ui.text(name).text_size(12.5).text_color(if on { th.foreground } else { l.dim })));
+                                if r.clicked() {
+                                    prefs.sub = sub;
+                                }
+                            });
+                        }
+                    });
+                } else {
+                    ui.menu_label("新 window");
+                }
+                let under = chat.filter(|_| prefs.sub);
+                // Enter opens the same as last time.
+                let fresh = ui.local("fresh", || true) || prefs.sub != was;
+                let pick = if under.is_some() && prefs.kind == "workspace" { "terminal".into() } else { prefs.kind.clone() };
+                for (name, letter, kind, icon) in [("終端", 't', "terminal", icons::TERMINAL), ("群聊", 'g', "workspace", icons::CHAT), ("瀏覽器", 'b', "browser", icons::PAGE)] {
+                    if under.is_some() && kind == "workspace" {
+                        continue;
+                    }
+                    ui.key(kind, |ui| {
+                        let key = shortcut(&letter.to_string());
+                        let r = ui.menu_item(name).icon(icon.thick(16.0)).shortcut(key).response();
+                        if fresh && kind == pick {
+                            ui.focus(&r);
+                        }
+                        let typed = ui.shortcut_pressed(key);
+                        if r.clicked() || typed {
+                            prefs.kind = kind.into();
+                            acts.push(match kind {
+                                "browser" => Act::NotYet("瀏覽器"),
+                                _ => Act::Create(session.into(), kind, under.clone()),
+                            });
+                            ui.close_popover();
+                        }
+                    });
+                }
+                ui.local_mut("fresh", || true, |o| *o = false);
+            });
+        });
+    });
+}
+
 /// What a new tab can be.
 pub fn new_window(ui: &mut Ui<'_>, acts: &mut Vec<Act>, session: &str) {
     ui.menu_label("新 window");
     if ui.menu_item("終端").icon(icons::TERMINAL.thick(16.0)).clicked() {
-        acts.push(Act::Create(session.into(), "terminal"));
+        acts.push(Act::Create(session.into(), "terminal", None));
     }
     if ui.menu_item("群聊").icon(icons::CHAT.thick(16.0)).clicked() {
-        acts.push(Act::Create(session.into(), "workspace"));
+        acts.push(Act::Create(session.into(), "workspace", None));
     }
     if ui.menu_item("瀏覽器").icon(icons::PAGE.thick(16.0)).clicked() {
         acts.push(Act::NotYet("瀏覽器"));
@@ -754,6 +889,119 @@ mod tests {
         w.open = Some("p".into());
         w.tabs = vec!["p".into()];
         Harness::with(Setup::new().size(1100, 700).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), w)
+    }
+
+    /// The chat p with a terminal under it, and a terminal by itself.
+    fn with_sub(sub: bool) -> Value {
+        let mut windows = vec![json!({ "id": "w", "root": { "panel": "p" } }), json!({ "id": "x", "root": { "panel": "alone" } })];
+        if sub {
+            windows.push(json!({ "id": "y", "root": { "panel": "under" } }));
+        }
+        json!({ "t": "state", "state": { "panels": { "p": { "kind": "workspace", "title": "dev" }, "alone": { "kind": "terminal", "title": "alone", "from": "gone" }, "under": { "kind": "terminal", "title": "under", "from": "p" } }, "sessions": [{ "id": "s", "name": "Recursion", "windows": windows }] } })
+    }
+
+    #[test]
+    fn a_sub_window_goes_with_its_chat() {
+        let mut h = window(vec![]);
+        h.app.model.apply(with_sub(true));
+        h.settle();
+        let under = |h: &Harness<Window>| h.find(Role::Button, "關閉 under").is_some();
+        assert!(under(&h) && h.find(Role::Label, "alone").is_some(), "on its chat's row; the other is a window");
+        assert_eq!(h.app.head("under"), "p");
+        assert_eq!(h.app.head("alone"), "alone");
+        h.app.open("under");
+        h.settle();
+        assert_eq!(h.app.tabs, ["p"], "no tab of its own");
+        assert!(under(&h));
+        h.app.open("alone");
+        h.settle();
+        assert!(!under(&h));
+        // Closed, it leaves its chat, not the tab opened last.
+        h.app.open("under");
+        h.app.model.apply(with_sub(false));
+        h.app.follow();
+        assert_eq!(h.app.open.as_deref(), Some("p"));
+        assert_eq!(h.app.tabs, ["p", "alone"]);
+    }
+
+    #[test]
+    fn the_plus_opens_by_a_letter_beside_or_under_the_chat() {
+        let mut h = window(vec![]);
+        h.settle();
+        let made = |h: &Harness<Window>| h.app.sent.borrow().iter().filter(|m| m["t"] == "window_create").cloned().collect::<Vec<_>>();
+        h.click(Role::Button, "新 window");
+        h.settle();
+        assert!(h.find(Role::MenuItem, "群聊").is_some());
+        h.key(Key::Tab);
+        h.settle();
+        assert!(h.app.prefs.sub && h.find(Role::MenuItem, "群聊").is_none(), "no chat under a chat");
+        h.shortcut(shortcut("g"));
+        assert!(made(&h).is_empty());
+        h.shortcut(shortcut("t"));
+        h.settle();
+        assert_eq!(made(&h), [json!({ "t": "window_create", "session": "s", "kind": "terminal", "from": "p" })]);
+        assert!(h.find(Role::MenuItem, "終端").is_none(), "closed");
+        // As it was left; then back by a click.
+        h.click(Role::Button, "新 window");
+        h.settle();
+        h.click(Role::Label, "Window");
+        h.settle();
+        h.key(Key::Down);
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(made(&h)[1], json!({ "t": "window_create", "session": "s", "kind": "workspace", "from": null }));
+        h.click(Role::Button, "新 window");
+        h.settle();
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(made(&h)[2]["kind"], "workspace", "the kind opened last");
+    }
+
+    /// With a daemon of its own (JOIN: its home).
+    #[test]
+    #[ignore]
+    fn subs() {
+        let home = std::env::var("JOIN").unwrap();
+        assert!(home.contains("scratch"), "never one in use");
+        let mut fonts = cpui_test::fonts();
+        fonts.ui.insert(0, cpui::FontSpec::Name("PingFang TC".into()));
+        crate::term::fonts(&mut fonts);
+        crate::look::LOW.store(true, std::sync::atomic::Ordering::Relaxed);
+        let theme = crate::look::theme(crate::look::palette("default-dark").unwrap());
+        let mut h = Harness::with(Setup::new().size(1280, 820).scale(2.0).fonts(fonts).theme(theme), Window::new(home.into(), true));
+        let until = |h: &mut Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
+            for _ in 0..1000 {
+                h.frame();
+                if f(&h.app) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("{what}: {:?}", h.app.model.error);
+        };
+        until(&mut h, "projects", &|w| w.open.is_some());
+        let p = std::env::var("PANEL").unwrap();
+        h.app.open(&p);
+        until(&mut h, "chat open", &|w| w.model.chats.contains_key(&p));
+        h.settle();
+        h.click(Role::Button, "新 window");
+        h.settle();
+        h.assert_snapshot("plus");
+        h.key(Key::Tab);
+        h.settle();
+        h.assert_snapshot("plus-sub");
+        h.shortcut(shortcut("t"));
+        until(&mut h, "a terminal", &|w| w.open.as_ref().is_some_and(|o| w.is_terminal(o)));
+        let sub = h.app.open.clone().unwrap();
+        assert_eq!(h.app.head(&sub), p);
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        h.settle();
+        h.assert_snapshot("sub");
+        let title = format!("關閉 {}", h.app.title_of(&sub));
+        h.click(Role::Button, &title);
+        until(&mut h, "closed", &|w| w.open.as_ref() == Some(&p));
+        h.settle();
+        assert!(h.find(Role::Button, &title).is_none());
     }
 
     #[test]

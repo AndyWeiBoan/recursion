@@ -908,7 +908,7 @@ mod tests {
         };
         until(&mut h, "projects", &|w| !w.model.projects.is_empty());
         let p = h.app.model.projects[0].id.clone();
-        h.app.acts.push(Act::Create(p, "terminal"));
+        h.app.acts.push(Act::Create(p, "terminal", None));
         until(&mut h, "a terminal", &|w| w.open.as_ref().is_some_and(|o| w.is_terminal(o)));
         let panel = h.app.open.clone().unwrap();
         let has = |w: &Window, what: &str| w.terms.get(&w.open.clone().unwrap()).is_some_and(|t| t.text().contains(what));
