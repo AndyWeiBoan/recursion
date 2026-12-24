@@ -29,6 +29,21 @@ pub struct Msg {
     pub files: Vec<String>,
     /// Said while doing a run's step: kept out of the chat.
     pub run: Option<Value>,
+    /// A permission's: what to answer it by, for which tool, and how it stands ("pending", …).
+    pub request_id: String,
+    pub tool: String,
+    pub state: String,
+    /// A poll's, and a document's: which.
+    pub poll: String,
+    pub doc: String,
+    pub translations: Vec<Translation>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Translation {
+    pub text: String,
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -38,6 +53,138 @@ pub struct Member {
     pub alias: String,
     pub kind: String,
     pub status: String,
+    pub model: String,
+    pub running_model: String,
+    pub muted: bool,
+    pub waiting_for: String,
+    pub replied: u64,
+    pub replied_at: u64,
+    pub status_at: u64,
+    pub busy_at: u64,
+    pub context_used: u64,
+    pub context_window: u64,
+}
+
+impl Member {
+    pub fn runs(&self) -> &str {
+        if self.running_model.is_empty() { &self.model } else { &self.running_model }
+    }
+    pub fn waits(&self) -> bool {
+        self.status == "waiting_permission"
+    }
+    pub fn idle(&self) -> bool {
+        matches!(self.status.as_str(), "" | "idle")
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Vote {
+    pub voter: String,
+    pub option: usize,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Poll {
+    pub id: String,
+    pub num: u64,
+    pub question: String,
+    pub description: String,
+    pub options: Vec<String>,
+    pub voters: Vec<String>,
+    pub votes: Vec<Vote>,
+    pub status: String,
+    pub created: u64,
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Task {
+    pub id: String,
+    pub num: u64,
+    pub text: String,
+    pub state: String,
+    pub worker: String,
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Plan {
+    pub id: String,
+    pub num: u64,
+    pub name: String,
+    pub items: Vec<Task>,
+    pub auto: Option<Value>,
+}
+
+impl Plan {
+    pub fn done(&self) -> usize {
+        self.items.iter().filter(|t| t.state == "done").count()
+    }
+}
+
+/// A document, page or file made for the chat; `target`: the document's id, the page's address or
+/// the file's path.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Artifact {
+    pub id: String,
+    pub kind: String,
+    pub target: String,
+    pub title: String,
+    pub by: String,
+    pub updated: u64,
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ThreadMsg {
+    pub from: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Thread {
+    pub id: String,
+    pub num: u64,
+    pub quote: String,
+    pub agent: String,
+    pub messages: Vec<ThreadMsg>,
+    pub status: String,
+    pub updated: u64,
+    pub removed: bool,
+    pub live: Option<ThreadMsg>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Rating {
+    pub msg: String,
+    pub up: bool,
+}
+
+/// A prompt cast on a message, or a Skill the agents are told to answer with.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Spell {
+    pub name: String,
+    pub prompt: String,
+    pub description: String,
+    pub action: String,
+    pub hidden: bool,
+}
+
+/// A chat or project closed, to open again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Closed {
+    pub id: String,
+    pub what: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -49,6 +196,13 @@ pub struct Chat {
     /// How many messages are kept before the first one here.
     pub older: usize,
     pub loading_older: bool,
+    pub polls: Vec<Poll>,
+    pub plans: Vec<Plan>,
+    pub artifacts: Vec<Artifact>,
+    pub threads: Vec<Thread>,
+    pub ratings: Vec<Rating>,
+    /// An agent is answering.
+    pub active: bool,
     /// Counts the changes, for what is worked out from it (view.rs).
     pub rev: u64,
 }
@@ -63,8 +217,65 @@ impl Chat {
     }
 }
 
+/// The number a message is called by, and who wrote it, for `> ↩#12` in a text.
+pub fn quoted(text: &str) -> Vec<u64> {
+    text.lines()
+        .filter_map(|l| l.trim_start().strip_prefix('>')?.trim_start().strip_prefix("↩#"))
+        .filter_map(|n| n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+        .collect()
+}
+
+/// The names called with @ in a text, as the daemon reads them: not those in a quote or in code.
+pub fn named(text: &str) -> Vec<String> {
+    let (mut out, mut fenced) = (Vec::new(), false);
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced || line.trim_start().starts_with('>') {
+            continue;
+        }
+        // Every other piece between backticks is code.
+        for plain in line.split('`').step_by(2) {
+            let mut before = ' ';
+            for (i, c) in plain.char_indices() {
+                if c == '@' && !before.is_alphanumeric() {
+                    let rest = &plain[i + 1..];
+                    let end = rest.find(|c: char| !(c.is_alphanumeric() || "_-.".contains(c))).unwrap_or(rest.len());
+                    let name = rest[..end].trim_end_matches('.').to_lowercase();
+                    if !name.is_empty() {
+                        out.push(name);
+                    }
+                }
+                before = c;
+            }
+        }
+    }
+    out
+}
+
+impl Chat {
+    /// Who a text would go to (the daemon decides in the same way): those named, else those quoted,
+    /// else everyone. The flag: they were not picked, it is everyone.
+    pub fn to(&self, text: &str) -> (Vec<&Member>, bool) {
+        let names = named(text);
+        let all = |n: &String| ["all", "全部", "所有人"].contains(&n.as_str());
+        let picked: Vec<&Member> = if names.iter().any(all) {
+            vec![]
+        } else if names.is_empty() {
+            let from: Vec<&str> = quoted(text).iter().filter_map(|n| self.messages.iter().find(|m| m.seq == *n)).map(|m| m.from.as_str()).collect();
+            self.members.iter().filter(|m| from.contains(&m.id.as_str())).collect()
+        } else {
+            self.members.iter().filter(|m| names.contains(&m.alias.to_lowercase())).collect()
+        };
+        if picked.is_empty() { (self.members.iter().collect(), true) } else { (picked, false) }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
+    pub window: String,
     pub panel: String,
     pub title: String,
 }
@@ -73,6 +284,8 @@ pub struct Entry {
 pub struct Project {
     pub id: String,
     pub name: String,
+    pub cwd: String,
+    pub home: bool,
     pub chats: Vec<Entry>,
 }
 
@@ -80,7 +293,17 @@ pub struct Project {
 pub struct Model {
     pub projects: Vec<Project>,
     pub chats: HashMap<String, Chat>,
+    /// Why something asked of the daemon wasn't done, to be shown once.
     pub error: Option<String>,
+    /// Every chat's agents, opened here or not.
+    pub roster: HashMap<String, Vec<Member>>,
+    pub spells: Vec<Spell>,
+    pub skills: HashMap<String, Vec<Spell>>,
+    pub closed: Vec<Closed>,
+    /// Come for the window to take: documents asked for, files let in to a chat, a thread opened.
+    pub docs: Vec<(String, String)>,
+    pub granted: Vec<(String, Vec<String>)>,
+    pub thread: Option<(String, String)>,
 }
 
 fn panels(node: &Value, out: &mut Vec<String>) {
@@ -92,8 +315,35 @@ fn panels(node: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// The daemon writes null for what there isn't: left out, or serde refuses the whole for it.
+fn clean(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            o.retain(|_, v| !v.is_null());
+            o.values_mut().for_each(clean);
+        }
+        Value::Array(a) => a.iter_mut().for_each(clean),
+        _ => {}
+    }
+}
+
 fn read<T: for<'a> Deserialize<'a> + Default>(v: &mut Value) -> T {
+    clean(v);
     serde_json::from_value(v.take()).unwrap_or_default()
+}
+
+/// A list, but for what in it can't be read.
+fn list<T: for<'a> Deserialize<'a>>(v: &mut Value) -> Vec<T> {
+    clean(v);
+    let Value::Array(a) = v.take() else { return vec![] };
+    a.into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect()
+}
+
+fn put<T>(list: &mut Vec<T>, x: T, same: impl Fn(&T, &T) -> bool) {
+    match list.iter_mut().find(|y| same(y, &x)) {
+        Some(y) => *y = x,
+        None => list.push(x),
+    }
 }
 
 impl Model {
@@ -108,9 +358,43 @@ impl Model {
             self.error = Some(m["message"].as_str().or(m["error"].as_str()).unwrap_or("?").into());
             return;
         }
+        match kind.as_str() {
+            "ws_roster" => {
+                self.roster = m["panels"].as_object_mut().into_iter().flatten().map(|(p, v)| (p.clone(), list(v))).collect();
+                return;
+            }
+            "doc" => {
+                if let (Some(id), Some(html)) = (m["doc"].as_str(), m["html"].as_str()) {
+                    self.docs.push((id.into(), html.into()));
+                } else {
+                    self.error = Some("找不到這份文件".into());
+                }
+                return;
+            }
+            _ => {}
+        }
         let Some(panel) = m["panel"].as_str().map(str::to_string) else { return };
+        match kind.as_str() {
+            "ws_skills" => return drop(self.skills.insert(panel, list(&mut m["skills"]))),
+            "files_granted" => return self.granted.push((panel, list(&mut m["paths"]))),
+            "thread_opened" => {
+                self.thread = Some((panel, m["thread"].as_str().unwrap_or_default().into()));
+                return;
+            }
+            "ws_member" => {
+                let mut one = m["member"].clone();
+                put(self.roster.entry(panel.clone()).or_default(), read::<Member>(&mut one), |a, b| a.id == b.id);
+            }
+            "ws_member_removed" => {
+                if let Some(r) = self.roster.get_mut(&panel) {
+                    r.retain(|x| Some(x.id.as_str()) != m["member"].as_str());
+                }
+            }
+            _ => {}
+        }
         if kind == "ws_state" {
-            return self.open(panel, m["ws"].take());
+            let active = m["round"]["active"] == true;
+            return self.open(panel, m["ws"].take(), active);
         }
         let Some(chat) = self.chats.get_mut(&panel) else { return };
         match kind.as_str() {
@@ -130,7 +414,7 @@ impl Model {
             }
             "ws_older" => {
                 let first = chat.messages.first().map_or(u64::MAX, |x| x.seq);
-                let mut more: Vec<Msg> = read(&mut m["messages"]);
+                let mut more: Vec<Msg> = list(&mut m["messages"]);
                 more.retain(|x| x.seq < first);
                 chat.messages.splice(0..0, more);
                 chat.older = m["older"].as_u64().unwrap_or(0) as usize;
@@ -139,11 +423,13 @@ impl Model {
             "ws_msg_removed" => chat.messages.retain(|x| Some(x.id.as_str()) != m["id"].as_str()),
             "ws_member" => {
                 let member: Member = read(&mut m["member"]);
-                match chat.members.iter_mut().find(|x| x.id == member.id) {
-                    Some(x) => *x = member,
-                    None => chat.members.push(member),
-                }
+                put(&mut chat.members, member, |a, b| a.id == b.id);
             }
+            "ws_poll" => put(&mut chat.polls, read(&mut m["poll"]), |a: &Poll, b| a.id == b.id),
+            "ws_thread" => put(&mut chat.threads, read(&mut m["thread"]), |a: &Thread, b| a.id == b.id),
+            "ws_artifact" => put(&mut chat.artifacts, read(&mut m["artifact"]), |a: &Artifact, b| a.id == b.id),
+            "ws_todos" => chat.plans = list(&mut m["lists"]),
+            "ws_round" => chat.active = m["active"] == true,
             "ws_member_removed" => {
                 let id = m["member"].as_str().unwrap_or_default();
                 if let Some(i) = chat.members.iter().position(|x| x.id == id) {
@@ -163,27 +449,48 @@ impl Model {
             .flatten()
             .map(|s| {
                 let mut ids = Vec::new();
-                s["windows"].as_array().into_iter().flatten().for_each(|w| panels(&w["root"], &mut ids));
-                ids.retain(|p| state["panels"][p]["kind"] == "workspace");
+                for w in s["windows"].as_array().into_iter().flatten() {
+                    let mut own = Vec::new();
+                    panels(&w["root"], &mut own);
+                    own.retain(|p| state["panels"][p]["kind"] == "workspace");
+                    ids.extend(own.into_iter().map(|p| (p, w["id"].as_str().unwrap_or_default().to_string())));
+                }
                 let chats = ids
                     .into_iter()
                     .enumerate()
-                    .map(|(i, panel)| {
+                    .map(|(i, (panel, window))| {
                         let title = state["panels"][&panel]["title"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
-                        Entry { title: title.unwrap_or_else(|| format!("群聊 {}", i + 1)), panel }
+                        Entry { title: title.unwrap_or_else(|| format!("群聊 {}", i + 1)), panel, window }
                     })
                     .collect();
-                Project { id: s["id"].as_str().unwrap_or_default().into(), name: s["name"].as_str().unwrap_or_default().into(), chats }
+                Project { id: s["id"].as_str().unwrap_or_default().into(), name: s["name"].as_str().unwrap_or_default().into(), cwd: s["cwd"].as_str().unwrap_or_default().into(), chats, home: s["home"] == true }
             })
-            .filter(|p: &Project| !p.chats.is_empty())
+            // Home's own pages aren't drawn here.
+            .filter(|p: &Project| !p.home || !p.chats.is_empty())
+            .collect();
+        self.spells = list(&mut state["spells"].clone());
+        self.closed = state["closed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter_map(|c| {
+                let what = match c["kind"].as_str()? {
+                    "session" => format!("專案 {}", c["session"]["name"].as_str()?),
+                    "chat" => format!("{} › {}", c["session_name"].as_str()?, c["panel"]["title"].as_str().unwrap_or("群聊")),
+                    "agents" => format!("{} 的 agent", c["chat_name"].as_str().unwrap_or("群聊")),
+                    _ => return None,
+                };
+                Some(Closed { id: c["id"].as_str()?.into(), what })
+            })
             .collect();
     }
 
     /// A chat as sent whole: its latest messages. Those fetched before them stay, but for any
     /// put away since.
-    fn open(&mut self, panel: String, mut ws: Value) {
+    fn open(&mut self, panel: String, mut ws: Value, active: bool) {
         let was = self.chats.remove(&panel).unwrap_or_default();
-        let messages: Vec<Msg> = read(&mut ws["messages"]);
+        let messages: Vec<Msg> = list(&mut ws["messages"]);
         let older = ws["older"].as_u64().unwrap_or(0) as usize;
         let first = messages.first().map_or(u64::MAX, |m| m.seq);
         let mut kept: Vec<Msg> = was.messages.into_iter().filter(|m| m.seq < first).collect();
@@ -191,7 +498,14 @@ impl Model {
         let older = older - kept.len();
         kept.extend(messages);
         let former = ws["former"].as_object().into_iter().flatten().map(|(id, f)| (id.clone(), f["alias"].as_str().unwrap_or_default().to_string())).collect();
-        self.chats.insert(panel, Chat { messages: kept, members: read(&mut ws["members"]), former, older, loading_older: false, rev: was.rev + 1 });
+        let members: Vec<Member> = list(&mut ws["members"]);
+        self.roster.insert(panel.clone(), members.clone());
+        let polls = list(&mut ws["polls"]);
+        let plans = list(&mut ws["todo_lists"]);
+        let artifacts = list(&mut ws["artifacts"]);
+        let threads = list(&mut ws["threads"]);
+        let ratings = list(&mut ws["ratings"]);
+        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, active, former, older, loading_older: false, rev: was.rev + 1 });
     }
 
     /// What to ask the daemon for the messages before those of a chat: nothing while it is asked.
@@ -237,7 +551,31 @@ mod tests {
             "panels": { "a": { "kind": "workspace", "title": "dev" }, "b": { "kind": "terminal" }, "c": { "kind": "workspace" } },
             "sessions": [{ "id": "s", "name": "recursion", "windows": [{ "root": { "type": "split", "children": [{ "panel": "a" }, { "panel": "b" }] } }, { "root": { "panel": "c" } }] }, { "id": "t", "name": "empty", "windows": [] }]
         } }));
-        assert_eq!(m.projects.len(), 1);
+        assert_eq!(m.projects.len(), 2, "one without a chat is there too, to make one in");
         assert_eq!(m.projects[0].chats.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["dev", "群聊 2"]);
+    }
+
+    #[test]
+    fn null_and_what_cannot_be_read_do_not_lose_the_rest() {
+        let mut m = Model::default();
+        let (mut a, bad) = (msg("a", 1), json!({ "id": 7, "seq": "x" }));
+        a["result"] = Value::Null;
+        a["summary"] = Value::Null;
+        m.apply(json!({ "t": "ws_state", "panel": "p", "round": { "active": true }, "ws": { "messages": [a, bad, msg("c", 3)], "members": [{ "id": "x", "alias": "claude", "model": null }] } }));
+        assert_eq!(seqs(&m), [1, 3]);
+        assert_eq!((m.chats["p"].members[0].alias.as_str(), m.chats["p"].active), ("claude", true));
+        assert_eq!(m.roster["p"].len(), 1);
+    }
+
+    #[test]
+    fn a_text_goes_to_those_named_else_quoted_else_all() {
+        let mut m = Model::default();
+        m.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "messages": [msg("m", 204)], "members": [{ "id": "a", "alias": "Codex" }, { "id": "b", "alias": "claude" }] } }));
+        let to = |t: &str| m.chats["p"].to(t).0.iter().map(|m| m.alias.clone()).collect::<Vec<_>>().join(",");
+        assert_eq!(to("hi"), "Codex,claude");
+        assert_eq!(to("> ↩#204 @claude\n> x\n\n好"), "Codex", "the one quoted, not the name in the quote");
+        assert_eq!(to("> ↩#204 @Codex\n@claude 你看"), "claude");
+        assert_eq!(to("`@claude` a@claude.com"), "Codex,claude");
+        assert_eq!(to("@all"), "Codex,claude");
     }
 }

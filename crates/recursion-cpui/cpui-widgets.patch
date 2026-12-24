@@ -1,0 +1,421 @@
+diff -ruN a/src/context/text.rs b/src/context/text.rs
+--- a/src/context/text.rs	2026-12-24 21:57:36.986377379 +0800
++++ b/src/context/text.rs	2026-12-24 21:57:37.001062194 +0800
+@@ -349,6 +349,7 @@
+ 
+     /// Updates label selection and handles copy.
+     pub(super) fn select_text(&mut self, renderer: &Renderer) {
++        self.selected = None;
+         let node_of = |list: &[(Id, u32)], id| list.iter().find(|(i, _)| *i == id).map(|&(_, n)| n);
+         let hit = (self.hot)
+             .and_then(|id| Some((id, node_of(&self.selectables, id)?)))
+@@ -357,6 +358,7 @@
+         let text_menu = self.text_menu.is_some_and(|m| self.menus.contains_key(&m.target));
+         let on_menu = text_menu || self.hot.is_some_and(|id| self.touch.contains(id));
+         if self.input.pressed && !on_menu {
++            self.text_span = None;
+             self.text_selection = hit.map(|((id, node), at)| {
+                 let pos = self.text_offset(renderer, node, at);
+                 let s = self.text_of_node(node);
+@@ -420,6 +422,11 @@
+             && let Some(at) = self.input.pointer
+         {
+             cursor.move_to(self.text_offset(renderer, node, at), true);
++            // On into another text: all between them is selected too.
++            self.text_span = self
++                .selectable_near(at, node)
++                .filter(|&(other, _)| other != id)
++                .map(|(other, n)| (other, self.text_offset(renderer, n, at)));
+         }
+         cursor = cursor.clamp(self.text_of_node(node));
+         if self.touch.owner == Some(id)
+@@ -427,22 +434,32 @@
+         {
+             cursor = move_end(cursor, end, self.text_offset(renderer, node, at));
+         }
+-        if self.edit_command.take_if(|c| *c == (id, EditCommand::Copy)).is_some()
+-            && cursor.has_selection()
+-        {
+-            let text = &self.text_of_node(node)[cursor.selection()];
+-            self.clipboard = Some(text.to_owned());
+-            self.touch.owner = None;
+-        }
+         if self.input.keys.contains(&Key::Escape) {
+             cursor = Cursor::at(cursor.caret);
++            self.text_span = None;
+         }
+         let range = cursor.selection();
+-        if !range.is_empty() {
++        let parts = self.selected_parts(id, node, cursor);
++        let any = parts.iter().any(|(_, r)| !r.is_empty());
++        let text = || {
++            let texts: Vec<&str> = parts.iter().map(|(n, r)| &self.text_of_node(*n)[r.clone()]).collect();
++            texts.join("\n")
++        };
++        if any {
++            let ((first, a), (last, b)) = (&parts[0], &parts[parts.len() - 1]);
++            let (x, top, _) = self.text_point(renderer, *first, a.start, false);
++            let (end, _, bottom) = self.text_point(renderer, *last, b.end, true);
++            self.selected = Some((text(), (x, top), (end, bottom)));
++        }
++        if self.edit_command.take_if(|c| *c == (id, EditCommand::Copy)).is_some() && any {
++            self.clipboard = self.selected.as_ref().map(|s| s.0.clone());
++            self.touch.owner = None;
++        }
++        if any {
+             self.claim_keys(KeySet::of(&[Key::Escape, Key::Copy]));
+         }
+-        if self.input.keys.contains(&Key::Copy) && self.focus.is_none() && !range.is_empty() {
+-            self.clipboard = Some(self.text_of_node(node)[range.clone()].to_owned());
++        if self.input.keys.contains(&Key::Copy) && self.focus.is_none() && any {
++            self.clipboard = self.selected.as_ref().map(|s| s.0.clone());
+         }
+         if self.touch.owner == Some(id) && !range.is_empty() {
+             let ends = [(range.start, false), (range.end, true)]
+@@ -451,13 +468,56 @@
+             self.touch.write(theme, false, ends, false);
+         }
+         self.text_selection = Some((id, cursor));
+-        if let Content::Text { selection, .. } | Content::Rich { selection, .. } =
+-            &mut self.elements[node as usize]
+-        {
+-            *selection = range.start as u32..range.end as u32;
++        for (node, range) in parts {
++            if let Content::Text { selection, .. } | Content::Rich { selection, .. } =
++                &mut self.elements[node as usize]
++            {
++                *selection = range.start as u32..range.end as u32;
++            }
+         }
+     }
+ 
++    /// The selectable text nearest to a window point, of those on the layer of `node`.
++    fn selectable_near(&self, at: (f32, f32), node: u32) -> Option<(Id, u32)> {
++        let away = |from: f32, to: f32, x: f32| (from - x).max(x - to).max(0.0);
++        let far = |n: u32| {
++            let r = self.tree.window_rect(n as usize);
++            (away(r.y, r.bottom(), at.1), away(r.x, r.right(), at.0))
++        };
++        let layer = self.layers[node as usize];
++        (self.selectables.iter().copied())
++            .filter(|&(_, n)| self.layers[n as usize] == layer)
++            .min_by(|&(_, a), &(_, b)| far(a).partial_cmp(&far(b)).unwrap_or(std::cmp::Ordering::Equal))
++    }
++
++    /// The texts a selection covers in the order they stand, and how much of each.
++    fn selected_parts(&self, id: Id, node: u32, cursor: Cursor) -> Vec<(u32, std::ops::Range<usize>)> {
++        let place = |id: Id| self.selectables.iter().position(|(i, _)| *i == id);
++        let span = self.text_span.and_then(|(other, pos)| Some((place(id)?, place(other)?, pos)));
++        let Some((a, b, pos)) = span.filter(|(a, b, _)| a != b) else {
++            return vec![(node, cursor.selection())];
++        };
++        let layer = self.layers[node as usize];
++        (a.min(b)..=a.max(b))
++            .filter(|&i| self.layers[self.selectables[i].1 as usize] == layer)
++            .map(|i| {
++                let n = self.selectables[i].1;
++                let text = self.text_of_node(n);
++                let mut at = if i == a { cursor.anchor } else { pos }.min(text.len());
++                while !text.is_char_boundary(at) {
++                    at -= 1;
++                }
++                let range = match i {
++                    i if i != a && i != b => 0..text.len(),
++                    // The upper end's text from there on, the lower end's up to there.
++                    i if i == a.min(b) => at..text.len(),
++                    _ => 0..at,
++                };
++                (n, range)
++            })
++            .collect()
++    }
++
+     fn text_of_node(&self, node: u32) -> &str {
+         match &self.elements[node as usize] {
+             Content::Text { text, .. } | Content::Rich { text, .. } => {
+diff -ruN a/src/context.rs b/src/context.rs
+--- a/src/context.rs	2026-12-24 21:57:36.992280755 +0800
++++ b/src/context.rs	2026-12-24 21:57:37.000318147 +0800
+@@ -576,6 +576,10 @@
+     pub(crate) selectables: Vec<(Id, u32)>,
+     /// Selection in a label, in byte positions.
+     pub(crate) text_selection: Option<(Id, Cursor)>,
++    /// Where the selection ends when it was dragged on into another text: that text, and how far in.
++    pub(crate) text_span: Option<(Id, usize)>,
++    /// What is selected, and where it starts and ends in the window.
++    pub(crate) selected: Option<(String, (f32, f32), (f32, f32))>,
+     pub(crate) editables: Vec<Id>,
+     /// Touch selection handles and edit menu.
+     pub(crate) touch: touch::TouchSelection,
+@@ -973,6 +977,8 @@
+             node_widgets: Vec::new(),
+             selectables: Vec::new(),
+             text_selection: None,
++            text_span: None,
++            selected: None,
+             editables: Vec::new(),
+             edit_command: None,
+             text_menu: None,
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-24 21:57:36.987586930 +0800
++++ b/src/lib.rs	2026-12-24 22:22:14.037323015 +0800
+@@ -205,7 +205,7 @@
+     Canvas, Checkbox, Collapsible, ColorPicker, Combobox, Container, ContextMenu, CustomArea,
+     DatePicker, DateRangePicker, DescriptionItem, DescriptionList, DescriptionListUi, Dialog,
+     Drawer, DropTarget, DropdownMenu, Element, Empty, Field, FloatingPanel, Form, HoverCard, Icon,
+-    IconCategory, IconName, IconSource, Image, Ime, Kbd, KeyedList, List, Menu, MenuBar, MenuItem,
++    IconCategory, IconName, IconSource, IconStep, Image, Ime, Kbd, KeyedList, List, Menu, MenuBar, MenuItem,
+     Num, NumberInput, Pagination, Painter, Popover, Progress, Radio, RadioGroup, RadioGroupUi,
+     RadioItem, RangeSlider, Reorderable, Resizable, ResizableSecond, Response, Reveal, RichText,
+     RichTextUi, ScrollMetrics, Scrollbar, Segmented, SegmentedItem, SegmentedUi, Select, Sheet,
+diff -ruN a/src/style.rs b/src/style.rs
+--- a/src/style.rs	2026-12-24 21:57:36.989508152 +0800
++++ b/src/style.rs	2026-12-24 22:39:39.594989085 +0800
+@@ -2261,7 +2261,8 @@
+         invalid: bool,
+     ) -> Style {
+         if !invalid {
+-            let border = theme.border.mix(theme.border_strong, hover).mix(theme.accent, focus);
++            let border = theme.border.mix(theme.border_strong, hover).mix(theme.field_focus.unwrap_or(theme.accent), focus);
++            let ring = if theme.field_focus.is_some() { 0.0 } else { ring };
+             return self.border(1, border).focus_ring(theme, ring);
+         }
+         let style = self.border(1, theme.danger);
+diff -ruN a/src/theme.rs b/src/theme.rs
+--- a/src/theme.rs	2026-12-24 21:57:36.989585777 +0800
++++ b/src/theme.rs	2026-12-24 22:39:39.594123075 +0800
+@@ -71,6 +71,10 @@
+     pub warning_foreground: Color,
+     /// Focus ring.
+     pub ring: Color,
++    /// The ground of text inputs, when it isn't [`Theme::surface`].
++    pub field: Option<Color>,
++    /// The border of the control in use that takes a value, in place of the accent and the ring.
++    pub field_focus: Option<Color>,
+     /// Shadow.
+     pub shadow: Color,
+     /// Dims the window under a dialog.
+@@ -237,6 +241,8 @@
+             warning: none,
+             warning_foreground: none,
+             ring: none,
++            field: None,
++            field_focus: None,
+             shadow: none,
+             scrim: none,
+             tooltip: none,
+diff -ruN a/src/ui/icon.rs b/src/ui/icon.rs
+--- a/src/ui/icon.rs	2026-12-24 21:57:36.989992822 +0800
++++ b/src/ui/icon.rs	2026-12-24 22:22:14.036793125 +0800
+@@ -4,7 +4,7 @@
+ use std::collections::HashMap;
+ 
+ use cpui_icons::Placement;
+-use cpui_render::{Color, Rect, Stroke};
++use cpui_render::{Color, LineCap, LineJoin, Path, PathList, Rect, Stroke, StrokeStyle};
+ 
+ use super::{Bitmap, Element, Kind, Response, Ui, Widget};
+ use crate::element::{Cmd, Content};
+@@ -63,6 +63,40 @@
+     Named(IconName),
+     /// A bitmap.
+     Bitmap(Bitmap),
++    /// Lines and curves on a grid of 24 units, stroked `width` of them wide with round caps and
++    /// joins in the widget's text color.
++    Steps {
++        /// What is drawn.
++        steps: &'static [IconStep],
++        /// How wide the stroke is, in grid units.
++        width: f32,
++    },
++}
++
++/// A step of the path of an [`IconSource::Steps`], in grid units.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum IconStep {
++    /// Starts a line at a point.
++    Move(f32, f32),
++    /// A straight line to a point.
++    Line(f32, f32),
++    /// A curve by two control points to a point.
++    Cubic(f32, f32, f32, f32, f32, f32),
++    /// Back to where the line started.
++    Close,
++}
++
++impl IconStep {
++    fn scaled(self, k: f32) -> IconStep {
++        match self {
++            IconStep::Move(x, y) => IconStep::Move(x * k, y * k),
++            IconStep::Line(x, y) => IconStep::Line(x * k, y * k),
++            IconStep::Cubic(a, b, c, d, x, y) => {
++                IconStep::Cubic(a * k, b * k, c * k, d * k, x * k, y * k)
++            }
++            IconStep::Close => IconStep::Close,
++        }
++    }
+ }
+ 
+ impl From<IconName> for IconSource {
+@@ -88,9 +122,9 @@
+ /// ui.icon(IconName::Warning).size(20).text_color(danger);
+ /// # });
+ /// ```
+-#[derive(Debug, Clone, Copy)]
++#[derive(Debug, Clone)]
+ pub struct Icon {
+-    name: IconName,
++    source: IconSource,
+     size: f32,
+     color: Color,
+ }
+@@ -130,7 +164,7 @@
+     fn show(self, ui: &mut Ui<'_>) -> Response {
+         let id = ui.next_id(Kind::Icon);
+         let response = ui.respond(id);
+-        let node = ui.icon_leaf(self.name, self.size, self.color);
++        let node = ui.icon_slot(&self.source, self.size, self.color);
+         ui.decoration(id, node);
+         response
+     }
+@@ -151,10 +185,10 @@
+     /// ui.icon(IconName::Info).tooltip("Takes effect once saved");
+     /// # });
+     /// ```
+-    pub fn icon(&mut self, name: IconName) -> Element<'_, 'a, Icon> {
++    pub fn icon(&mut self, icon: impl Into<IconSource>) -> Element<'_, 'a, Icon> {
+         let theme = &self.ctx.theme;
+         let icon = Icon {
+-            name,
++            source: icon.into(),
+             size: self.text_size.unwrap_or(theme.font_size) + 2.0,
+             color: self.text_color.unwrap_or(theme.foreground),
+         };
+@@ -167,6 +201,29 @@
+         let bitmap = match icon {
+             IconSource::Named(name) => return self.icon_leaf(*name, size, color),
+             IconSource::Bitmap(bitmap) => bitmap,
++            IconSource::Steps { steps, width } => {
++                let unit = size / cpui_icons::GRID;
++                let mut path = Path::new();
++                for step in *steps {
++                    match step.scaled(unit) {
++                        IconStep::Move(x, y) => path.move_to(x, y),
++                        IconStep::Line(x, y) => path.line_to(x, y),
++                        IconStep::Cubic(a, b, c, d, x, y) => path.cubic_to(a, b, c, d, x, y),
++                        IconStep::Close => path.close(),
++                    };
++                }
++                let stroke = StrokeStyle::new(width * unit).cap(LineCap::Round).join(LineJoin::Round);
++                let (index, hash) = self.ctx.paths.stroke(&path, stroke, color);
++                self.ctx.replay_path = Some(PathList::draw);
++                let start = self.ctx.cmds.len() as u32;
++                let hash = [hash as u32, (hash >> 32) as u32];
++                self.ctx.cmds.push(Cmd::Path { index, hash });
++                let element = Content::Drawing {
++                    cmds: start..start + 1,
++                    size: (size, size),
++                };
++                return self.leaf(Style::default().w(size).h(size), (0.0, 0.0), element);
++            }
+         };
+         let (w, h) = bitmap.size();
+         let fit = size / (w.max(h).max(1) as f32);
+diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
+--- a/src/ui/popup.rs	2026-12-24 21:57:36.990323949 +0800
++++ b/src/ui/popup.rs	2026-12-24 22:39:39.596330894 +0800
+@@ -362,6 +362,7 @@
+             side: Side::Bottom,
+             align: Align::Start,
+             width: None,
++            over: None,
+         }
+     }
+ 
+@@ -1038,12 +1039,19 @@
+ pub struct Popover<'u, 'a> {
+     ui: &'u mut Ui<'a>,
+     trigger: Response,
++    over: Option<Response>,
+     side: Side,
+     align: Align,
+     width: Option<Sizing>,
+ }
+ 
+ impl<'a> Popover<'_, 'a> {
++    /// Appears by `widget` instead of by its trigger, such as the whole box a button is in.
++    pub fn by(mut self, widget: &Response) -> Self {
++        self.over = Some(*widget);
++        self
++    }
++
+     /// The side of the trigger to appear on, below it by default. Without room there, it
+     /// appears on the opposite side.
+     ///
+@@ -1158,12 +1166,13 @@
+             style = style.w(width);
+         }
+         let outer = (ui.popover.replace(id), std::mem::take(&mut ui.chosen));
++        let by = self.over.unwrap_or(self.trigger);
+         let place = Place::Anchored {
+-            anchor: self.trigger.last_rect,
++            anchor: by.last_rect,
+             side: self.side,
+             align: self.align,
+         }
+-        .following(self.trigger.id);
++        .following(by.id);
+         // Menu items in it can open submenus.
+         let panel = ui.peek_id(Kind::Overlay);
+         let ((result, panel, node), _) = ui.inert_unless(open, |ui| {
+diff -ruN a/src/ui/text_input.rs b/src/ui/text_input.rs
+--- a/src/ui/text_input.rs	2026-12-24 21:57:36.991651709 +0800
++++ b/src/ui/text_input.rs	2026-12-24 22:39:39.595477216 +0800
+@@ -987,7 +987,7 @@
+             let base = base.h(tall.unwrap_or(Sizing::Fixed(height + 2.0 * pad.1)));
+             let base = match unframed {
+                 true => base,
+-                false => (base.rounded(theme.radius).bg(theme.surface)).field_frame(
++                false => (base.rounded(theme.radius).bg(theme.field.unwrap_or(theme.surface))).field_frame(
+                     &theme,
+                     (hover, ring, ring),
+                     invalid,
+@@ -1040,7 +1040,8 @@
+         }
+         // Before its scrollbars, which lie over it and take their own presses.
+         ui.interactive(id, node);
+-        if multiline {
++        // One that shows all its lines has none, whatever the font's last line hangs over.
++        if multiline && !fits {
+             ui.scrollbar(id, state, corner, Scrollbar::Hover);
+         }
+         if let (Some(x), Some(x_state)) = (sideways, x_state) {
+diff -ruN a/src/ui/text.rs b/src/ui/text.rs
+--- a/src/ui/text.rs	2026-12-24 21:57:36.991155039 +0800
++++ b/src/ui/text.rs	2026-12-24 21:57:37.001300154 +0800
+@@ -48,6 +48,13 @@
+ }
+ 
+ impl<'a> Ui<'a> {
++    /// What is selected of the selectable texts, which can go over several of them, and where it
++    /// starts (top left) and ends (bottom right) in the window: for a menu beside it. `None` with
++    /// nothing selected.
++    pub fn selected_text(&self) -> Option<(&str, (f32, f32), (f32, f32))> {
++        self.ctx.selected.as_ref().map(|(text, from, to)| (text.as_str(), *from, *to))
++    }
++
+     /// A piece of text, wrapping to its container's width in the inherited color and size.
+     ///
+     /// # Examples
+diff -ruN a/src/ui.rs b/src/ui.rs
+--- a/src/ui.rs	2026-12-24 21:57:36.991972628 +0800
++++ b/src/ui.rs	2026-12-24 22:22:14.036957546 +0800
+@@ -72,7 +72,7 @@
+ pub use floating_panel::FloatingPanel;
+ pub use form::{Field, Form};
+ pub(crate) use icon::Shapes;
+-pub use icon::{Icon, IconCategory, IconName, IconSource};
++pub use icon::{Icon, IconCategory, IconName, IconSource, IconStep};
+ pub use image::ImageError;
+ #[cfg(windows)]
+ pub(crate) use image::png_rgba;

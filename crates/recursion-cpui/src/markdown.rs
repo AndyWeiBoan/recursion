@@ -1,5 +1,6 @@
 //! A message's Markdown as blocks to draw: read once per change of its text, drawn each frame.
 
+use crate::look::look;
 use cpui::{Color, FontWeight, Ui};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -147,7 +148,7 @@ pub fn parse(text: &str) -> Vec<Block> {
 }
 
 /// Words with their styles; the link clicked, if one was.
-fn words(ui: &mut Ui<'_>, runs: &[Run], size: Option<f32>, color: Option<Color>, bold: bool) -> Option<String> {
+fn words(ui: &mut Ui<'_>, runs: &[Run], size: f32, color: Option<Color>, bold: bool) -> Option<String> {
     let t = ui.rich_text(|t| {
         for r in runs {
             let x = match &r.link {
@@ -164,60 +165,90 @@ fn words(ui: &mut Ui<'_>, runs: &[Run], size: Option<f32>, color: Option<Color>,
     });
     let t = t.selectable().w_fill();
     let t = if let Some(c) = color { t.text_color(c) } else { t };
-    let t = if let Some(s) = size { t.text_size(s).line_height(s * 1.5) } else { t.line_height(22) };
-    t.clicked_key()
+    t.text_size(size).line_height((size * 1.6).round()).clicked_key()
 }
 
-/// Draws the blocks; the link clicked, if one was.
-pub fn show(ui: &mut Ui<'_>, blocks: &[Block]) -> Option<String> {
+/// About how wide a text is in one line: enough to share out a table's columns by.
+fn width(runs: &[Run], size: f32) -> f32 {
+    runs.iter().flat_map(|r| r.text.chars()).map(|c| if c as u32 >= 0x2e80 { 1.0 } else { 0.6 }).sum::<f32>() * size
+}
+
+/// A table's columns, as wide as what is in them, narrowed to the room there is.
+fn columns(rows: &[Vec<Vec<Run>>], size: f32, room: f32) -> Vec<f32> {
+    const PAD: f32 = 18.0;
+    let n = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut w: Vec<f32> = (0..n).map(|x| rows.iter().filter_map(|r| r.get(x)).map(|c| width(c, size)).fold(size, f32::max) + PAD + 2.0).collect();
+    // The wide ones give way first: all those over a common width are cut to it.
+    let room = room.max(n as f32 * (PAD + size * 2.0));
+    if w.iter().sum::<f32>() > room {
+        let mut sorted = w.clone();
+        sorted.sort_by(f32::total_cmp);
+        let (mut left, mut most) = (room, 0.0);
+        for (i, x) in sorted.iter().enumerate() {
+            most = left / (n - i) as f32;
+            if *x > most {
+                break;
+            }
+            left -= x;
+        }
+        w.iter_mut().for_each(|x| *x = x.min(most));
+    }
+    w
+}
+
+/// Draws the blocks, their text of `size`; the link clicked, if one was.
+pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32) -> Option<String> {
     let mut clicked = None;
-    let th = ui.theme();
+    let (th, l) = (ui.theme(), look(ui));
+    let line = (size * 1.6).round();
     for (i, b) in blocks.iter().enumerate() {
         ui.key(i, |ui| match b {
-            Block::Para(r) => clicked = clicked.take().or(words(ui, r, None, None, false)),
+            Block::Para(r) => clicked = clicked.take().or(words(ui, r, size, None, false)),
             Block::Head(level, r) => {
-                let size = [20.0, 17.0, 15.0][(*level as usize - 1).min(2)];
-                clicked = clicked.take().or(words(ui, r, Some(size), None, true));
+                let up = [5.0, 2.5, 0.5][(*level as usize - 1).min(2)];
+                clicked = clicked.take().or(words(ui, r, size + up, None, true));
             }
             Block::Item { depth, marker, runs } => {
                 ui.row().w_fill().gap(8).pl(*depth as f32 * 20.0 + 4.0).items_start().children(|ui| {
-                    ui.text(marker).muted().line_height(22);
-                    ui.column().w_fill().children(|ui| clicked = clicked.take().or(words(ui, runs, None, None, false)));
+                    ui.text(marker).text_size(size).text_color(l.dim).line_height(line);
+                    ui.column().w_fill().children(|ui| clicked = clicked.take().or(words(ui, runs, size, None, false)));
                 });
             }
             Block::Quote(r) => {
                 ui.row().w_fill().gap(10).items_stretch().children(|ui| {
-                    ui.column().w(3).bg(th.border_strong).rounded_full().children(|_| {});
-                    ui.column().w_fill().children(|ui| clicked = clicked.take().or(words(ui, r, None, Some(th.muted_foreground), false)));
+                    ui.column().w(2).bg(l.line_strong).rounded_full().children(|_| {});
+                    ui.column().w_fill().children(|ui| clicked = clicked.take().or(words(ui, r, size - 1.0, Some(l.dim), false)));
                 });
             }
             Block::Code { lang, text } => {
-                ui.column().w_fill().bg_muted().rounded_md().px(12).py(8).gap(4).children(|ui| {
+                ui.column().w_fill().bg(l.side.mix(th.background, 0.3)).border(1, l.line).rounded_md().px(12).py(8).gap(4).children(|ui| {
                     ui.row().w_fill().items_center().children(|ui| {
-                        ui.text(lang).text_sm().muted();
+                        ui.text(lang).text_size(12).text_color(l.dim);
                         ui.spacer();
                         if ui.button("複製").ghost().small().clicked() {
                             ui.copy_text(text);
                         }
                     });
-                    ui.text(text).mono().selectable().line_height(20);
+                    ui.text(text).mono().text_size(size - 2.0).selectable().line_height(20);
                 });
             }
             Block::Table(rows) => {
-                ui.column().w_fill().bordered().rounded_md().children(|ui| {
+                let wide = columns(rows, size - 1.0, ui.available_width());
+                ui.column().my(4).children(|ui| {
+                    let rule = |ui: &mut Ui<'_>| ui.column().w(wide.iter().sum::<f32>()).h(1).bg(l.line).children(|_| {});
+                    rule(ui);
                     for (y, row) in rows.iter().enumerate() {
-                        if y > 0 {
-                            ui.separator();
-                        }
                         ui.key(y, |ui| {
-                            ui.row().w_fill().px(12).py(6).gap(16).items_start().when(y == 0, |r| r.bg_muted()).children(|ui| {
+                            ui.row().py(5).items_start().children(|ui| {
                                 for (x, cell) in row.iter().enumerate() {
                                     ui.key(x, |ui| {
-                                        ui.column().w_fill().children(|ui| clicked = clicked.take().or(words(ui, cell, None, None, y == 0)));
+                                        let color = (y == 0).then_some(l.dim);
+                                        ui.column().w(wide[x]).px(9).children(|ui| clicked = clicked.take().or(words(ui, cell, size - 1.0, color, false)));
                                     });
                                 }
                             });
                         });
+                        rule(ui);
                     }
                 });
             }
@@ -261,5 +292,13 @@ mod tests {
     #[test]
     fn a_code_block_still_being_written_is_one_already() {
         assert_eq!(parse("```ts\nconst a"), [Block::Code { lang: "ts".into(), text: "const a".into() }]);
+    }
+
+    #[test]
+    fn a_table_too_wide_takes_from_its_wide_columns() {
+        let cell = |n: usize| vec![Run { text: "字".repeat(n), ..Run::default() }];
+        let w = columns(&[vec![cell(3), cell(100), cell(60)]], 10.0, 400.0);
+        assert_eq!(w[0], 50.0, "a narrow one as it is");
+        assert!(w[1] == w[2] && (w.iter().sum::<f32>() - 400.0).abs() < 0.1);
     }
 }

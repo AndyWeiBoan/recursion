@@ -1,106 +1,198 @@
-//! The window: the projects' chats on the left, the one open with its messages and the box to
-//! write in on the right.
+//! The window: what it keeps, what its parts ask it to do, and how they stand beside each other.
+//! The parts: side.rs, chat.rs, composer.rs, materials.rs.
 
 use crate::daemon::{Daemon, Event};
-use crate::markdown::{self, Block};
-use crate::model::{Chat, Model, Msg};
-use cpui::{App, IconName, Key, Ui};
+use crate::icons;
+use crate::look::{look, tool};
+use crate::markdown::Block;
+use crate::materials::Tab;
+use crate::model::{Model, Spell};
+use cpui::{App, Appearance, Shortcut, Ui};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Chats kept in memory besides the one open.
 const KEPT: usize = 3;
-/// Messages whose Markdown is kept read: those in view and around.
-const READ: usize = 300;
+/// The height of the bar at the top.
+pub const BAR: u32 = 40;
 
-/// A line of the log.
-#[derive(Debug, PartialEq)]
-enum Row {
-    /// A message in words, by its place; `head`: with its author's name above.
-    Text { at: usize, head: bool },
-    /// Tool calls one after another, folded into one line.
-    Tools { from: usize, to: usize },
-    Note(usize),
+/// What a click asks for, done once the frame's parts are drawn.
+#[derive(Debug, Clone)]
+pub enum Act {
+    Send(Value),
+    Open(String),
+    /// Off the row of tabs; the chat stays.
+    PutAway(String),
+    Back,
+    Forward,
+    Say(String),
+    /// Something of the design this window doesn't do yet.
+    NotYet(&'static str),
+    Rename { panel: bool, id: String, name: String },
+    /// What to ask first, and what is done on a yes.
+    Sure { title: String, text: String, yes: String, then: Value },
+    /// Words of a message into the box to write in.
+    Quote { panel: String, seq: u64, who: String, text: String },
+    /// A thread about words of a message.
+    Discuss { panel: String, msg: String, quote: String },
+    Doc { panel: String, id: String },
+    File { panel: String, path: String },
+    Materials(Tab),
+    PollForm,
 }
 
-/// The log's lines, out of a chat's messages; `more`: there are earlier ones, not fetched yet.
-fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
-    let mut out = Vec::new();
-    let mut last = "";
-    for (i, m) in messages.iter().enumerate().filter(|(_, m)| m.run.is_none()) {
-        match m.kind.as_str() {
-            "text" if m.text.is_empty() && !m.streaming => continue,
-            "text" => out.push(Row::Text { at: i, head: m.turn || m.from != last || m.from == "you" }),
-            "tool" => {
-                match out.last_mut() {
-                    Some(Row::Tools { to, .. }) if messages[*to].from == m.from => *to = i,
-                    _ => out.push(Row::Tools { from: i, to: i }),
-                }
-                continue;
-            }
-            "think" | "todo" | "changes" => continue,
-            _ => out.push(Row::Note(i)),
-        }
-        last = &m.from;
+/// What is written and picked for a chat, not sent yet.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Draft {
+    pub text: String,
+    pub files: Vec<String>,
+    pub spells: Vec<Spell>,
+    pub skill: Option<String>,
+}
+
+/// How the window was left, kept beside the daemon's data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    /// "claude-dark", "dark", "light", or as the system.
+    pub theme: String,
+    pub side: f32,
+    pub side_open: bool,
+    /// Chats alone, without their projects.
+    pub flat: bool,
+    pub agents: bool,
+    pub folded: Vec<String>,
+    pub materials: f32,
+    /// How large everything is drawn; 1: as the app at 100%.
+    pub zoom: f32,
+    /// Those closed that were there when the list of them was last open.
+    pub closed_seen: Option<Vec<String>>,
+}
+
+impl Default for Prefs {
+    fn default() -> Prefs {
+        Prefs { theme: "claude-dark".into(), side: 280.0, side_open: true, flat: false, agents: true, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None }
     }
-    // Tools the chat was cut in the middle of wait for the rest of theirs: their line would become
-    // another once it comes, and the list lose its place by it.
-    if more && out.len() > 1 && matches!(out[0], Row::Tools { .. }) {
-        out.remove(0);
-    }
-    out
+}
+
+/// Words selected in the chat, kept while the menu beside them is used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Selected {
+    pub msg: String,
+    pub text: String,
+    pub at: (f32, f32),
+    /// Where its menu is drawn: a press there is for it.
+    pub menu: cpui::Rect,
+}
+
+#[derive(Default)]
+pub struct PollForm {
+    pub question: String,
+    pub description: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Renaming {
+    pub panel: bool,
+    pub id: String,
+    pub name: String,
 }
 
 pub struct Window {
-    home: PathBuf,
+    pub home: PathBuf,
+    /// It draws the lights that close and minimize it.
+    bare: bool,
     daemon: Option<Daemon>,
     pub model: Model,
     /// Why the daemon isn't joined, while it isn't.
-    away: Option<String>,
-    open: Option<String>,
-    /// The chats opened, the latest last.
+    pub away: Option<String>,
+    pub open: Option<String>,
+    /// The chats opened, the latest last: those kept in memory.
     recent: Vec<String>,
-    drafts: HashMap<String, String>,
-    lines: (String, u64, Vec<Row>),
-    read: HashMap<String, (u64, Rc<Vec<Block>>)>,
-    unfolded: HashSet<String>,
-    /// The width of the sidebar.
-    side: f32,
+    /// The chats on the row of tabs.
+    pub tabs: Vec<String>,
+    /// Where one has been, and what of it was gone back from.
+    been: Vec<String>,
+    ahead: Vec<String>,
+    pub acts: Vec<Act>,
+    pub drafts: HashMap<String, Draft>,
+    pub lines: (String, u64, Vec<crate::chat::Row>),
+    pub read: HashMap<String, (u64, Rc<Vec<Block>>)>,
+    pub unfolded: HashSet<String>,
+    pub prefs: Prefs,
+    /// The theme set last.
+    themed: String,
+    saved: Prefs,
+    pub selected: Option<Selected>,
+    pub mention: crate::composer::Mention,
+    /// The box to write in made tall; its row of formats shown.
+    pub tall: bool,
+    pub formats: bool,
+    pub search: String,
+    pub materials: Option<Tab>,
+    pub mat: crate::materials::State,
+    pub poll: PollForm,
+    pub renaming: Renaming,
+    sure: (String, String, String, Value),
     /// Where the log is: how far down, and how far it goes.
     #[cfg(test)]
-    at: (f32, f32),
+    pub at: (f32, f32),
 }
 
 impl Window {
-    pub fn new(home: PathBuf) -> Window {
+    pub fn new(home: PathBuf, bare: bool) -> Window {
+        let prefs: Prefs = std::fs::read(home.join("cpui.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Window {
             home,
+            bare,
             daemon: None,
             model: Model::default(),
             away: Some("連線中…".into()),
             open: None,
             recent: vec![],
+            tabs: vec![],
+            been: vec![],
+            ahead: vec![],
+            acts: vec![],
             drafts: HashMap::new(),
             lines: Default::default(),
             read: HashMap::new(),
             unfolded: HashSet::new(),
-            side: 240.0,
+            saved: prefs.clone(),
+            prefs,
+            themed: String::new(),
+            selected: None,
+            mention: Default::default(),
+            tall: false,
+            formats: false,
+            search: String::new(),
+            materials: None,
+            mat: Default::default(),
+            poll: PollForm::default(),
+            renaming: Renaming::default(),
+            sure: Default::default(),
             #[cfg(test)]
             at: (0.0, 0.0),
         }
     }
 
-    fn send(&self, m: Value) {
+    pub fn send(&self, m: Value) {
         if let Some(d) = &self.daemon {
             d.send(m);
         }
     }
 
-    pub fn open(&mut self, panel: &str) {
+    fn show_chat(&mut self, panel: &str) {
         self.open = Some(panel.into());
+        self.selected = None;
+        self.mat = Default::default();
+        if !self.tabs.iter().any(|p| p == panel) {
+            self.tabs.push(panel.into());
+        }
         self.recent.retain(|p| p != panel);
         self.recent.push(panel.into());
         while self.recent.len() > KEPT + 1 {
@@ -109,12 +201,35 @@ impl Window {
         self.send(json!({ "t": "ws_attach", "panel": panel }));
     }
 
-    fn take_in(&mut self) {
+    pub fn open(&mut self, panel: &str) {
+        if self.open.as_deref() == Some(panel) {
+            return;
+        }
+        self.been.extend(self.open.take());
+        self.ahead.clear();
+        self.show_chat(panel);
+    }
+
+    pub fn can_go(&self) -> (bool, bool) {
+        (!self.been.is_empty(), !self.ahead.is_empty())
+    }
+
+    /// The project a chat is of.
+    pub fn project_of(&self, panel: &str) -> Option<&crate::model::Project> {
+        self.model.projects.iter().find(|p| p.chats.iter().any(|c| c.panel == panel))
+    }
+
+    pub fn title_of(&self, panel: &str) -> &str {
+        self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.panel == panel).map_or("", |c| c.title.as_str())
+    }
+
+    fn take_in(&mut self, ui: &mut Ui<'_>) {
         let Some(d) = self.daemon.take() else { return };
         while let Ok(e) = d.events.try_recv() {
             match e {
                 Event::Joined => {
                     self.away = None;
+                    d.send(json!({ "t": "ws_roster" }));
                     // What was missed while away comes with the chat.
                     if let Some(p) = &self.open {
                         d.send(json!({ "t": "ws_attach", "panel": p }));
@@ -131,250 +246,353 @@ impl Window {
             }
         }
         self.daemon = Some(d);
-        // Nothing open yet, or its chat was closed elsewhere.
-        let mut chats = self.model.projects.iter().flat_map(|p| &p.chats);
-        if self.open.as_ref().is_none_or(|o| !chats.clone().any(|c| c.panel == *o)) {
-            if let Some(first) = chats.next().map(|c| c.panel.clone()) {
-                self.open(&first);
+        self.follow();
+        if let Some(e) = self.model.error.take() {
+            ui.toast(e).key("error");
+        }
+        for (id, html) in std::mem::take(&mut self.model.docs) {
+            if let Err(e) = self.show_doc(&id, &html) {
+                ui.toast(format_args!("打不開文件：{e}"));
+            }
+        }
+        for (panel, paths) in std::mem::take(&mut self.model.granted) {
+            let files = &mut self.drafts.entry(panel).or_default().files;
+            for p in paths {
+                if !files.contains(&p) {
+                    files.push(p);
+                }
+            }
+        }
+        if let Some((panel, id)) = self.model.thread.take() {
+            if self.open.as_ref() == Some(&panel) {
+                self.materials = Some(Tab::Threads);
+                self.mat.thread = Some(id);
             }
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui<'_>) {
-        let mut pick = None;
-        ui.scroll().fill().p(10).gap(2).bg_muted().children(|ui| {
-            for p in &self.model.projects {
-                ui.key(&p.id, |ui| {
-                    ui.row().px(8).pt(10).pb(4).children(|ui| {
-                        ui.text(&p.name).font_bold().truncate();
-                    });
-                    for c in &p.chats {
-                        ui.key(&c.panel, |ui| {
-                            let mut at = self.open.clone().unwrap_or_default();
-                            if ui.sidebar_item(&mut at, c.panel.clone(), &c.title).icon(IconName::MessageSquare).clicked() {
-                                pick = Some(c.panel.clone());
+    /// What was closed elsewhere goes from here too; with nothing open, the first chat is.
+    pub fn follow(&mut self) {
+        let chats: Vec<&String> = self.model.projects.iter().flat_map(|p| &p.chats).map(|c| &c.panel).collect();
+        if chats.is_empty() {
+            return;
+        }
+        let is = |p: &String| chats.contains(&p);
+        self.tabs.retain(is);
+        self.been.retain(is);
+        self.ahead.retain(is);
+        if self.open.as_ref().is_none_or(|o| !is(o)) {
+            let next = self.tabs.last().unwrap_or(chats[0]).clone();
+            self.show_chat(&next);
+        }
+    }
+
+    /// A document's page, in the browser: what agents write is drawn by a web engine or not at all.
+    fn show_doc(&self, id: &str, html: &str) -> std::io::Result<()> {
+        // The name is the daemon's, but it becomes a path here.
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(std::io::Error::other("id"));
+        }
+        let dir = self.home.join("cpui-docs");
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{id}.html"));
+        std::fs::write(&file, html)?;
+        crate::chat::open_with_system(&file.to_string_lossy());
+        Ok(())
+    }
+
+    fn act(&mut self, ui: &mut Ui<'_>, act: Act) {
+        match act {
+            Act::Send(v) => match &self.away {
+                Some(_) => drop(ui.toast("還沒連上 daemon，這次沒有送出").key("away")),
+                None => self.send(v),
+            },
+            Act::Open(p) => self.open(&p),
+            Act::PutAway(p) => {
+                self.tabs.retain(|x| *x != p);
+                if self.open.as_ref() == Some(&p) {
+                    match self.tabs.last().cloned() {
+                        Some(next) => self.open(&next),
+                        // The last one stays: there is always a chat to look at.
+                        None => self.tabs.push(p),
+                    }
+                }
+            }
+            Act::Back => {
+                if let Some(p) = self.been.pop() {
+                    self.ahead.extend(self.open.take());
+                    self.show_chat(&p);
+                }
+            }
+            Act::Forward => {
+                if let Some(p) = self.ahead.pop() {
+                    self.been.extend(self.open.take());
+                    self.show_chat(&p);
+                }
+            }
+            Act::Say(s) => drop(ui.toast(s)),
+            Act::NotYet(what) => drop(ui.toast(format_args!("「{what}」在 CPUI 版還沒接上")).key("not yet")),
+            Act::Rename { panel, id, name } => {
+                self.renaming = Renaming { panel, id, name };
+                ui.open_dialog("rename");
+            }
+            Act::Sure { title, text, yes, then } => {
+                self.sure = (title, text, yes, then);
+                ui.open_dialog("sure");
+            }
+            Act::Quote { panel, seq, who, text } => {
+                let d = &mut self.drafts.entry(panel).or_default().text;
+                if !d.trim().is_empty() {
+                    d.truncate(d.trim_end().len());
+                    d.push_str("\n\n");
+                }
+                d.push_str(&format!("> ↩#{seq} @{who}\n"));
+                text.lines().for_each(|l| d.push_str(&format!("> {l}\n")));
+                self.mention.focus = true;
+            }
+            Act::Discuss { panel, msg, quote } => {
+                if self.open.as_ref() == Some(&panel) {
+                    self.materials = Some(Tab::Threads);
+                    self.mat.thread = None;
+                    self.mat.about = Some((msg, quote));
+                }
+            }
+            Act::Doc { panel, id } => {
+                if let Some(p) = self.project_of(&panel) {
+                    self.send(json!({ "t": "doc_get", "session": p.id, "doc": id }));
+                }
+            }
+            Act::File { panel, path } => {
+                // Looked at, never run: only kinds that a viewer opens.
+                const SEEN: [&str; 16] = ["md", "txt", "log", "csv", "json", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg", "mp4", "webm", "mp3", "wav"];
+                let file = std::path::Path::new(self.project_of(&panel).map_or("", |p| &p.cwd)).join(&path);
+                let kind = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if !SEEN.contains(&kind.as_str()) {
+                    ui.toast(format_args!("這種檔案不從這裡打開：{path}"));
+                } else if !file.is_file() {
+                    ui.toast(format_args!("檔案不在了：{path}"));
+                } else {
+                    crate::chat::open_with_system(&file.to_string_lossy());
+                }
+            }
+            Act::Materials(tab) => self.materials = Some(tab),
+            Act::PollForm => {
+                self.poll = PollForm { options: vec![String::new(); 2], ..Default::default() };
+                ui.open_dialog("poll");
+            }
+        }
+    }
+
+    /// The buttons macOS and other desktops draw, where nothing else does.
+    pub fn lights(&self, ui: &mut Ui<'_>) {
+        if !self.bare {
+            let left = ui.title_bar_insets().left;
+            ui.row().w(left.max(8.0)).children(|_| {});
+            return;
+        }
+        ui.row().w(82).h(BAR).pl(16).gap(8).children(|ui| {
+            let over = ui.local("lights", || false);
+            let mut any = false;
+            for (i, (color, name)) in [(0xff5f57, "關閉"), (0xfebc2e, "最小化"), (0x28c840, "最大化或還原")].into_iter().enumerate() {
+                let r = ui.key(i, |ui| {
+                    let area = ui.canvas(12, 12).aria_role(cpui::accesskit::Role::Button).aria_label(name).focusable();
+                    area.paint(|p| {
+                        let ink = cpui::Color::hex(0).alpha(0.6);
+                        p.rounded(cpui::Rect { x: 0.0, y: 0.0, w: 12.0, h: 12.0 }, 6.0, cpui::Color::hex(color));
+                        if over {
+                            match i {
+                                0 => {
+                                    p.line((4.0, 4.0), (8.0, 8.0), 1.2, ink);
+                                    p.line((8.0, 4.0), (4.0, 8.0), 1.2, ink);
+                                }
+                                n => {
+                                    p.line((3.5, 6.0), (8.5, 6.0), 1.2, ink);
+                                    if n == 2 {
+                                        p.line((6.0, 3.5), (6.0, 8.5), 1.2, ink);
+                                    }
+                                }
+                            }
+                        }
+                    })
+                });
+                any |= r.hovered();
+                if r.clicked() {
+                    match i {
+                        0 => ui.request_close(),
+                        1 => ui.minimize_window(),
+                        _ => {
+                            let max = ui.window_maximized();
+                            ui.set_window_maximized(!max);
+                        }
+                    }
+                }
+            }
+            ui.local_mut("lights", || false, |o| *o = any);
+        });
+    }
+
+    /// The row over the chat: the chats opened, and what stands beside them.
+    fn bar(&mut self, ui: &mut Ui<'_>) {
+        let l = look(ui);
+        ui.row().w_fill().h(BAR).pl(5).pr(14).gap(2).items_center().drag_window().children(|ui| {
+            if !self.prefs.side_open {
+                ui.row().ml(-8).children(|ui| self.lights(ui));
+                if tool(ui, icons::SIDEBAR.bold(18.0), "展開側欄（Ctrl+Shift+B）", false).clicked() {
+                    self.prefs.side_open = true;
+                }
+            }
+            // Many tabs share what room there is.
+            let room = ui.available_width() - 170.0 - if self.prefs.side_open { 0.0 } else { 120.0 };
+            let most = (room / self.tabs.len().max(1) as f32 - 4.0).clamp(64.0, 220.0);
+            for panel in &self.tabs.clone() {
+                ui.key(panel, |ui| {
+                    let on = self.open.as_ref() == Some(panel);
+                    let th = ui.theme();
+                    let tab = ui.row().h(31).max_w(most).pl(11).pr(5).gap(5).items_center().rounded(8).border(1, if on { l.line } else { th.background.alpha(0.0) });
+                    let tab = tab.when(on, |t| t.bg(l.raised)).hover(|s| s.bg(l.raised));
+                    let (_, r) = tab.children_with_response(|ui| {
+                        ui.icon(icons::CHAT.bold(16.0)).size(16).text_color(if on { th.foreground } else { l.dim });
+                        ui.text(self.title_of(panel)).text_size(14).text_color(if on { th.foreground } else { l.dim }).truncate();
+                        let mut small = th;
+                        (small.control_height_sm, small.font_size_sm) = (20.0, 14.0);
+                        ui.with_theme(small, |ui| {
+                            if ui.button(format_args!("收起 {}", self.title_of(panel))).icon(icons::CLOSE.bold(16.0)).icon_only().ghost().small().tooltip("從分頁收起，聊天還在側欄裡").clicked() {
+                                self.acts.push(Act::PutAway(panel.clone()));
                             }
                         });
+                    });
+                    if r.clicked() {
+                        self.acts.push(Act::Open(panel.clone()));
                     }
                 });
             }
-        });
-        if let Some(p) = pick {
-            self.open(&p);
-        }
-    }
-
-    fn chat(&mut self, ui: &mut Ui<'_>) {
-        let Some(panel) = self.open.clone() else {
-            ui.column().fill().center().children(|ui| {
-                ui.text("從左邊選一個聊天").muted();
-            });
-            return;
-        };
-        ui.column().fill().children(|ui| {
-            self.head(ui, &panel);
-            ui.separator();
-            if self.model.chats.contains_key(&panel) {
-                self.log(ui, &panel);
-            } else {
-                ui.column().fill().center().children(|ui| {
-                    ui.spinner();
-                });
-            }
-            self.composer(ui, &panel);
-        });
-    }
-
-    fn head(&self, ui: &mut Ui<'_>, panel: &str) {
-        let th = ui.theme();
-        let title = self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.panel == panel).map_or("", |c| c.title.as_str());
-        ui.row().w_fill().h(44).px(16).gap(14).items_center().children(|ui| {
-            ui.text(title).font_bold();
-            for m in self.model.chats.get(panel).iter().flat_map(|c| &c.members) {
-                ui.key(&m.id, |ui| {
-                    ui.row().gap(6).items_center().children(|ui| {
-                        let color = match m.status.as_str() {
-                            "" | "idle" => th.border_strong,
-                            "waiting_permission" => th.warning,
-                            _ => th.accent,
-                        };
-                        ui.column().size(8, 8).rounded_full().bg(color).children(|_| {});
-                        ui.text(format_args!("@{}", m.alias)).text_sm().muted();
-                    });
-                });
+            let plus = tool(ui, icons::ADD.thick(18.0), "新 window", false);
+            if let Some(p) = self.open.as_ref().and_then(|o| self.project_of(o)).map(|p| p.id.clone()) {
+                ui.dropdown_menu(&plus).children(|ui| new_window(ui, &mut self.acts, &p));
             }
             ui.spacer();
             if let Some(why) = &self.away {
                 ui.badge("未連線").tooltip(why);
             }
-        });
-    }
-
-    fn log(&mut self, ui: &mut Ui<'_>, panel: &str) {
-        let chat = &self.model.chats[panel];
-        if (self.lines.0.as_str(), self.lines.1) != (panel, chat.rev) {
-            self.lines = (panel.into(), chat.rev, rows(&chat.messages, chat.older > 0));
-        }
-        if self.read.len() > READ {
-            self.read.clear();
-        }
-        let (lines, read, unfolded) = (&self.lines.2, &mut self.read, &mut self.unfolded);
-        let mut link = None;
-        // Its own place for each chat: one goes back to where it was read.
-        let (top, away) = ui.key(panel, |ui| ui.column().fill().children(|ui| {
-            let log = ui.list(lines.len()).fill().estimated_row_height(90).stick_to_end().row_key(|i| match &lines[i] {
-                Row::Text { at, .. } | Row::Note(at) => &chat.messages[*at].id,
-                Row::Tools { from, .. } => &chat.messages[*from].id,
-            });
-            let log = log.show(|ui, i| {
-                ui.column().w_fill().px(24).py(5).children(|ui| match &lines[i] {
-                    Row::Text { at, head } => {
-                        let m = &chat.messages[*at];
-                        link = link.take().or(text(ui, chat, m, *head, read));
-                    }
-                    Row::Tools { from, to } => tools(ui, &chat.messages[*from..=*to], unfolded),
-                    Row::Note(at) => {
-                        let m = &chat.messages[*at];
-                        let what = [&m.text, &m.title, &m.summary].into_iter().find(|t| !t.is_empty()).map_or(m.kind.as_str(), |t| t);
-                        ui.text(format_args!("{} · {what}", chat.name(&m.from))).text_sm().muted().line_clamp(2);
-                    }
-                });
-            });
-            let away = !ui.is_scrolled_to_end(&log);
-            // Over the log, taking none of its room.
-            if away && ui.button("回到最新").icon(IconName::ArrowDown).small().absolute().bottom(12).self_center().clicked() {
-                ui.scroll_to_end(&log);
+            let mat = tool(ui, icons::OUTPUTS.bold(17.0), "素材：討論串、文件、任務、投票", self.materials.is_some());
+            if mat.clicked() {
+                self.materials = if self.materials.is_some() { None } else { Some(Tab::All) };
             }
-            #[cfg(test)]
-            if let Some(m) = ui.scroll_metrics(&log) {
-                self.at = (m.offset, m.max_offset());
+            if tool(ui, icons::SPLIT_RIGHT.bold(17.0), "左右分割", false).clicked() {
+                self.acts.push(Act::NotYet("左右分割"));
             }
-            (ui.top_row(&log).0, away)
-        }));
-        if let Some(url) = link {
-            // Only the web's: a message must not open whatever program a link names.
-            if url.starts_with("https://") || url.starts_with("http://") {
-                open_url(&url);
+            if tool(ui, icons::SPLIT_DOWN.bold(17.0), "上下分割", false).clicked() {
+                self.acts.push(Act::NotYet("上下分割"));
             }
-        }
-        // Near the first line: those before it, their place kept by `row_key`.
-        if away && top < 20 {
-            if let Some(ask) = self.model.ask_older(panel) {
-                self.send(ask);
-            }
-        }
-    }
-
-    fn composer(&mut self, ui: &mut Ui<'_>, panel: &str) {
-        let away = self.away.is_some();
-        let draft = self.drafts.entry(panel.into()).or_default();
-        let mut go = false;
-        // Enter sends, Shift+Enter starts a line; while a word is being composed (注音) Enter is
-        // the input method's and doesn't come here.
-        let enter = ui.input().keys.contains(&Key::Enter) && !ui.input().shift && ui.input().preedit.is_empty();
-        ui.row().w_fill().px(20).pb(16).pt(8).gap(8).items_end().children(|ui| {
-            let r = ui.text_input(draft).placeholder("輸入訊息，@ 指定對象，Enter 送出，Shift+Enter 換行").multiline(1).max_rows(10).w_fill().autofocus().response();
-            if enter && r.changed() {
-                if let Some(at) = ui.text_selection(&r).map(|s| s.range().start).filter(|&at| at > 0 && draft.as_bytes().get(at - 1) == Some(&b'\n')) {
-                    draft.remove(at - 1);
-                    go = true;
+            if let Some(p) = &self.open {
+                if tool(ui, icons::CLOSE.bold(17.0), "關閉這個聊天", false).clicked() {
+                    self.acts.push(crate::side::close_chat(p, self.title_of(p)));
                 }
             }
-            go |= ui.button("送出").icon(IconName::Send).primary().disabled(away || draft.trim().is_empty()).clicked();
         });
-        // Not joined: it stays in the box.
-        if go && !away && !draft.trim().is_empty() {
-            let text = std::mem::take(draft).trim().to_string();
-            self.send(json!({ "t": "ws_send", "panel": panel, "text": text }));
-        }
+        ui.column().w_fill().h(1).bg(l.line).children(|_| {});
     }
-}
 
-fn text(ui: &mut Ui<'_>, chat: &Chat, m: &Msg, head: bool, read: &mut HashMap<String, (u64, Rc<Vec<Block>>)>) -> Option<String> {
-    let mut h = DefaultHasher::new();
-    m.text.hash(&mut h);
-    let h = h.finish();
-    let blocks = match read.get(&m.id) {
-        Some((was, b)) if *was == h => b.clone(),
-        _ => {
-            let b = Rc::new(markdown::parse(&m.text));
-            read.insert(m.id.clone(), (h, b.clone()));
-            b
-        }
-    };
-    let mine = m.from == "you";
-    let mut link = None;
-    if head {
-        ui.row().w_fill().gap(8).pt(8).items_center().children(|ui| {
-            ui.text(chat.name(&m.from)).font_bold().text_sm();
-            ui.text(format_args!("#{}", m.seq)).text_sm().muted();
-            if m.streaming {
-                ui.spinner();
-            }
-            ui.spacer();
-            // Selecting stops at a paragraph's end in CPUI: the whole of it is copied from here.
-            if ui.button("複製").ghost().small().tooltip("複製整則訊息").clicked() {
-                ui.copy_text(&m.text);
-            }
+    fn dialogs(&mut self, ui: &mut Ui<'_>) {
+        ui.dialog("rename").title("重新命名").children(|ui| {
+            let enter = ui.text_input(&mut self.renaming.name).autofocus().submitted();
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("取消").ghost().clicked() {
+                    ui.close_dialog("rename");
+                }
+                let name = self.renaming.name.trim().to_string();
+                if (ui.button("改名").primary().disabled(name.is_empty()).clicked() || enter) && !name.is_empty() {
+                    let id = &self.renaming.id;
+                    self.acts.push(Act::Send(match self.renaming.panel {
+                        true => json!({ "t": "panel_rename", "panel": id, "name": name }),
+                        false => json!({ "t": "session_rename", "session": id, "name": name }),
+                    }));
+                    ui.close_dialog("rename");
+                }
+            });
         });
-    }
-    ui.column().w_fill().gap(8).when(mine, |c| c.bg_muted().rounded_lg().px(14).py(10)).children(|ui| {
-        link = markdown::show(ui, &blocks);
-        for f in &m.files {
-            ui.text(format_args!("📎 {f}")).text_sm().muted().truncate();
+        let (title, text, yes, then) = &self.sure;
+        if ui.alert_dialog("sure", title).description(text).cancel("取消").confirm(yes).danger().confirmed() {
+            self.acts.push(Act::Send(then.clone()));
         }
-    });
-    link
-}
+        self.poll_form(ui);
+    }
 
-/// `among`: the messages from the first call to the last; what isn't shown of an agent's turn (its
-/// thoughts, its steps) can stand between.
-fn tools(ui: &mut Ui<'_>, among: &[Msg], unfolded: &mut HashSet<String>) {
-    let calls: Vec<&Msg> = among.iter().filter(|m| m.kind == "tool").collect();
-    let id = &calls[0].id;
-    let open = unfolded.contains(id);
-    let running = calls.iter().any(|c| c.result.is_none() && c.ended.is_none());
-    let failed = calls.iter().filter(|c| c.is_error).count();
-    let label = match failed {
-        0 => format!("{} {} 個工具", if running { "正在跑" } else { "跑了" }, calls.len()),
-        n => format!("跑了 {} 個工具，{n} 個失敗", calls.len()),
-    };
-    let icon = if open { IconName::ChevronDown } else { IconName::ChevronRight };
-    if ui.button(label).ghost().small().icon(icon).loading(running).clicked() {
-        if open {
-            unfolded.remove(id);
-        } else {
-            unfolded.insert(id.clone());
-        }
-    }
-    if !open {
-        return;
-    }
-    let th = ui.theme();
-    ui.column().w_fill().pl(12).gap(6).children(|ui| {
-        for c in calls {
-            ui.key(&c.id, |ui| {
-                ui.column().w_fill().bordered().rounded_md().px(10).py(6).gap(4).children(|ui| {
-                    ui.row().w_fill().gap(8).children(|ui| {
-                        ui.text(&c.name).text_sm().font_bold();
-                        ui.text(&c.summary).text_sm().muted().truncate();
-                    });
-                    if let Some(r) = c.result.as_deref().filter(|r| !r.is_empty()) {
-                        let t = ui.text(r).mono().text_sm().selectable().line_clamp(12);
-                        if c.is_error {
-                            t.text_color(th.danger);
+    fn poll_form(&mut self, ui: &mut Ui<'_>) {
+        let l = look(ui);
+        let f = &mut self.poll;
+        ui.dialog("poll").title("發起投票").children(|ui| {
+            ui.text("每個 agent 都會選一個並附理由。全部投完才公開誰選了什麼。").text_size(12.5).text_color(l.dim);
+            ui.text("標題").text_size(12.5).text_color(l.fg2);
+            ui.text_input(&mut f.question).placeholder("例如：下一步先做哪個？").autofocus();
+            ui.text("描述（可不填）").text_size(12.5).text_color(l.fg2);
+            ui.text_input(&mut f.description).placeholder("背景、限制、希望大家考慮什麼…").multiline(3);
+            ui.text("選項").text_size(12.5).text_color(l.fg2);
+            let (mut gone, many) = (None, f.options.len() > 2);
+            for (i, o) in f.options.iter_mut().enumerate() {
+                ui.key(i, |ui| {
+                    let letter = (b'A' + i as u8) as char;
+                    ui.row().w_fill().gap(10).children(|ui| {
+                        ui.row().w(12).children(|ui| drop(ui.text(letter).font_bold().text_size(12.5)));
+                        ui.text_input(o).placeholder(format_args!("選項 {letter}"));
+                        if many && tool(ui, icons::CLOSE, &format!("刪除選項 {letter}"), false).clicked() {
+                            gone = Some(i);
                         }
+                    });
+                });
+            }
+            if let Some(i) = gone {
+                f.options.remove(i);
+            }
+            if f.options.len() < 8 && ui.button("加選項").icon(icons::ADD).ghost().small().clicked() {
+                f.options.push(String::new());
+            }
+            let options: Vec<&str> = f.options.iter().map(|o| o.trim()).filter(|o| !o.is_empty()).collect();
+            ui.row().w_fill().justify_end().children(|ui| {
+                let ready = !f.question.trim().is_empty() && options.len() >= 2;
+                if ui.button("發起投票").primary().disabled(!ready).clicked() {
+                    if let Some(p) = &self.open {
+                        self.acts.push(Act::Send(json!({ "t": "poll_create", "panel": p, "question": f.question.trim(), "description": f.description.trim(), "options": options })));
+                    }
+                    ui.close_dialog("poll");
+                }
+            });
+        });
+    }
+
+    fn main(&mut self, ui: &mut Ui<'_>) {
+        ui.column().fill().overflow_hidden().children(|ui| {
+            self.bar(ui);
+            ui.stack().fill().children(|ui| {
+                ui.column().fill().children(|ui| match self.open.clone() {
+                    Some(p) if self.model.chats.contains_key(&p) => {
+                        self.log(ui, &p);
+                        self.composer(ui, &p);
+                    }
+                    open => {
+                        ui.column().fill().center().children(|ui| match open {
+                            Some(_) => drop(ui.spinner()),
+                            None => drop(ui.text("從左邊選一個聊天，或在專案旁按 ＋ 開一個").muted()),
+                        });
                     }
                 });
+                self.materials(ui);
             });
-        }
-    });
+        });
+    }
 }
 
-fn open_url(url: &str) {
-    let with = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    if let Ok(mut child) = std::process::Command::new(with).arg(url).spawn() {
-        std::thread::spawn(move || child.wait());
+/// What a new tab can be.
+pub fn new_window(ui: &mut Ui<'_>, acts: &mut Vec<Act>, session: &str) {
+    ui.menu_label("新 window");
+    if ui.menu_item("終端").icon(icons::TERMINAL.thick(16.0)).clicked() {
+        acts.push(Act::NotYet("終端"));
+    }
+    if ui.menu_item("群聊").icon(icons::CHAT.thick(16.0)).clicked() {
+        acts.push(Act::Send(json!({ "t": "window_create", "session": session, "kind": "workspace" })));
+    }
+    if ui.menu_item("瀏覽器").icon(icons::PAGE.thick(16.0)).clicked() {
+        acts.push(Act::NotYet("瀏覽器"));
     }
 }
 
@@ -383,18 +601,66 @@ impl App for Window {
         if self.daemon.is_none() && !self.home.as_os_str().is_empty() {
             self.daemon = Some(Daemon::join(self.home.clone(), ui.waker()));
         }
-        self.take_in();
-        // The panes borrow the window one after the other.
-        let mut side = self.side;
-        let me = std::cell::RefCell::new(&mut *self);
-        ui.resizable(&mut side).min(160).max(420).first(|ui| me.borrow_mut().sidebar(ui)).second(|ui| me.borrow_mut().chat(ui));
-        self.side = side;
+        self.take_in(ui);
+        if self.themed != self.prefs.theme {
+            self.themed = self.prefs.theme.clone();
+            ui.set_themes(crate::look::theme("light"), crate::look::theme(&self.themed.replace("light", "dark")));
+        }
+        ui.set_appearance(match self.prefs.theme.as_str() {
+            "light" => Appearance::Light,
+            "dark" | "claude-dark" => Appearance::Dark,
+            _ => Appearance::System,
+        });
+        // The app's own steps (ui/src/zoom.ts).
+        const LEVELS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+        let was = self.prefs.zoom;
+        if [Shortcut::command('='), Shortcut::command('+'), Shortcut::command('=').shift(), Shortcut::command('+').shift()].iter().any(|&s| ui.shortcut_pressed(s)) {
+            self.prefs.zoom = LEVELS.into_iter().find(|&l| l > was).unwrap_or(was);
+        }
+        if ui.shortcut_pressed(Shortcut::command('-')) {
+            self.prefs.zoom = LEVELS.into_iter().rev().find(|&l| l < was).unwrap_or(was);
+        }
+        if ui.shortcut_pressed(Shortcut::command('0')) {
+            self.prefs.zoom = 1.0;
+        }
+        if self.prefs.zoom != was {
+            ui.toast(format_args!("縮放 {:.0}%", self.prefs.zoom * 100.0)).key("zoom");
+        }
+        if ui.zoom() != self.prefs.zoom {
+            ui.set_zoom(self.prefs.zoom);
+        }
+        if ui.shortcut_pressed(Shortcut::command('b').shift()) {
+            self.prefs.side_open = !self.prefs.side_open;
+        }
+        if self.prefs.side_open {
+            // The panes borrow the window one after the other.
+            let mut side = self.prefs.side;
+            let me = std::cell::RefCell::new(&mut *self);
+            ui.resizable(&mut side).min(220).max(440).first(|ui| me.borrow_mut().sidebar(ui)).second(|ui| me.borrow_mut().main(ui));
+            self.prefs.side = side;
+        } else {
+            self.main(ui);
+        }
+        self.dialogs(ui);
+        for a in std::mem::take(&mut self.acts) {
+            self.act(ui, a);
+        }
+        // Once the hand lets go of an edge, not at each step of it.
+        if self.prefs != self.saved && !ui.input().down && !self.home.as_os_str().is_empty() {
+            self.saved = self.prefs.clone();
+            if let Ok(b) = serde_json::to_vec_pretty(&self.prefs) {
+                let _ = std::fs::write(self.home.join("cpui.json"), b);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::{rows, Row};
+    use crate::model::Msg;
+    use cpui::Key;
     use cpui_test::{Harness, Role, Setup};
 
     fn msg(id: &str, seq: u64, from: &str, kind: &str, text: &str) -> Value {
@@ -402,18 +668,25 @@ mod tests {
     }
 
     fn window(messages: Vec<Value>) -> Harness<Window> {
-        let mut w = Window::new(PathBuf::new());
-        w.model.apply(json!({ "t": "state", "state": { "panels": { "p": { "kind": "workspace", "title": "dev" } }, "sessions": [{ "id": "s", "name": "recursion", "windows": [{ "root": { "panel": "p" } }] }] } }));
+        let mut w = Window::new(PathBuf::new(), true);
+        w.model.apply(json!({ "t": "state", "state": { "panels": { "p": { "kind": "workspace", "title": "dev" } }, "sessions": [{ "id": "s", "name": "Recursion", "windows": [{ "id": "w", "root": { "panel": "p" } }] }] } }));
         w.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": "idle" }], "messages": messages } }));
         w.away = None;
         w.open = Some("p".into());
-        Harness::with(Setup::new().size(1100, 700).theme(crate::dark()), w)
+        w.tabs = vec!["p".into()];
+        Harness::with(Setup::new().size(1100, 700).theme(crate::look::theme("dark")), w)
     }
 
     #[test]
     fn tools_between_words_fold_into_one_line() {
         let m: Vec<Msg> = [msg("1", 1, "you", "text", "hi"), msg("2", 2, "a", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "a", "text", "done")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
-        assert_eq!(rows(&m, false), [Row::Text { at: 0, head: true }, Row::Tools { from: 1, to: 2 }, Row::Text { at: 3, head: true }]);
+        assert_eq!(rows(&m, false), [Row::Text { at: 0, head: true, end: false }, Row::Tools { from: 1, to: 2 }, Row::Text { at: 3, head: true, end: true }]);
+    }
+
+    #[test]
+    fn two_agents_at_work_have_a_line_of_tools_each() {
+        let m: Vec<Msg> = [msg("1", 1, "a", "tool", ""), msg("2", 2, "b", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "b", "tool", "")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
+        assert_eq!(rows(&m, false), [Row::Tools { from: 0, to: 2 }, Row::Tools { from: 1, to: 3 }]);
     }
 
     #[test]
@@ -425,9 +698,9 @@ mod tests {
         h.key(Key::Enter);
         h.hold_shift(false);
         h.type_text("二");
-        assert_eq!(h.app.drafts["p"], "一\n二");
+        assert_eq!(h.app.drafts["p"].text, "一\n二");
         h.key(Key::Enter);
-        assert_eq!(h.app.drafts["p"], "", "sent, and nothing of the Enter left");
+        assert_eq!(h.app.drafts["p"].text, "", "sent, and nothing of the Enter left");
     }
 
     #[test]
@@ -437,7 +710,7 @@ mod tests {
         h.settle();
         h.type_text("wait");
         h.key(Key::Enter);
-        assert_eq!(h.app.drafts["p"], "wait");
+        assert_eq!(h.app.drafts["p"].text, "wait");
     }
 
     #[test]
@@ -475,7 +748,10 @@ mod tests {
         ws["messages"] = latest.into();
         ws["older"] = json!(0);
         h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": ws }));
-        h.settle();
+        // Not until it rests: an agent of it may be at work.
+        for _ in 0..10 {
+            h.frame();
+        }
         h.assert_snapshot("look");
     }
 
@@ -483,7 +759,7 @@ mod tests {
     #[test]
     #[ignore]
     fn joins() {
-        let mut h = Harness::with(Setup::new().size(1100, 700).theme(crate::dark()), Window::new(std::env::var("JOIN").unwrap().into()));
+        let mut h = Harness::with(Setup::new().size(1100, 700).theme(crate::look::theme("dark")), Window::new(std::env::var("JOIN").unwrap().into(), true));
         let until = |h: &mut Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
             let t = std::time::Instant::now();
             while !f(&h.app) {
@@ -511,6 +787,11 @@ mod tests {
         assert!(c.messages.len() > had && c.older < older, "scrolled up: earlier ones fetched");
         assert!(c.messages.windows(2).all(|m| m[0].seq < m[1].seq));
         eprintln!("{had} → {} messages, {} older", c.messages.len(), c.older);
+        h.resize(732.0, 861.0);
+        for _ in 0..20 {
+            h.frame();
+        }
+        h.assert_snapshot("joined");
     }
 
     /// A chat of messages of all heights, in a window drawn at 120 Hz.
@@ -523,12 +804,13 @@ mod tests {
 
     impl Drawn {
         fn new() -> Drawn {
-            let mut w = Window::new(PathBuf::new());
+            let mut w = Window::new(PathBuf::new(), true);
             w.away = None;
             w.open = Some("p".into());
+        w.tabs = vec!["p".into()];
             let messages: Vec<Value> = (200..400).map(tall).collect();
             w.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [], "messages": messages, "older": 200 } }));
-            let mut d = Drawn { w, ctx: cpui::Context::new(crate::dark()), target: cpui::Offscreen::new(1100.0, 700.0, 1.0).unwrap(), now: std::time::Instant::now() };
+            let mut d = Drawn { w, ctx: cpui::Context::new(crate::look::theme("dark")), target: cpui::Offscreen::new(1100.0, 700.0, 1.0).unwrap(), now: std::time::Instant::now() };
             d.ctx.input.pointer = Some((700.0, 300.0));
             for _ in 0..10 {
                 d.frame();
@@ -619,5 +901,245 @@ mod tests {
         }
         let moved = d.w.at.1 - d.w.at.0 - from_end;
         assert!(d.w.at.0 > 1000.0 && moved.abs() < 60.0, "{:?}, moved by {moved}", d.w.at);
+    }
+
+    /// The design's own sample, to be laid beside its pictures: `CPUI_UPDATE_SNAPSHOTS=1 cargo
+    /// test design -- --ignored`.
+    #[test]
+    #[ignore]
+    fn design() {
+        // As the window is on this machine: its font, two pixels to a point.
+        let mut fonts = cpui_test::fonts();
+        fonts.ui.insert(0, cpui::FontSpec::Name("PingFang TC".into()));
+        crate::look::LOW.store(true, std::sync::atomic::Ordering::Relaxed);
+        let setup = |id: &str| Setup::new().size(1280, 820).scale(2.0).fonts(fonts.clone()).theme(crate::look::theme(id));
+        let mut h = Harness::with(setup("claude-dark"), sample().app);
+        h.app.model.closed = (0..58).map(|i| crate::model::Closed { id: i.to_string(), what: "x".into() }).collect();
+        h.settle();
+        h.assert_snapshot("chat");
+        h.app.prefs.theme = "dark".into();
+        h.settle();
+        h.assert_snapshot("default-dark");
+        h.app.prefs.theme = "claude-dark".into();
+        for (tab, name) in [(Tab::All, "mat"), (Tab::Threads, "thread"), (Tab::Tasks, "tasks"), (Tab::Polls, "polls")] {
+            h.app.materials = Some(tab);
+            h.settle();
+            h.assert_snapshot(name);
+        }
+        h.app.materials = None;
+        h.settle();
+        h.click(Role::Button, "請 agent 用某個 Skill 回答");
+        h.settle();
+        h.assert_snapshot("skills");
+        h.key(Key::Escape);
+        h.settle();
+        h.click_at((1000.0, 779.0));
+        h.settle();
+        h.assert_snapshot("members");
+        h.key(Key::Escape);
+        h.settle();
+        h.click_at((500.0, 750.0));
+        h.type_text("@");
+        h.settle();
+        h.assert_snapshot("mention");
+        h.key(Key::Backspace);
+        let mut h = Harness::with(setup("light"), h.app);
+        h.app.prefs.theme = "light".into();
+        h.app.formats = true;
+        h.settle();
+        h.assert_snapshot("light");
+    }
+
+    fn sample() -> Harness<Window> {
+        let codex = "草稿跟著聊天走。從 dev 切到 release，再回來時，文字和引用都應該還在。\n\n| 操作 | 回來時看到 |\n|---|---|\n| 切換聊天 | 原本的草稿與引用 |\n| 閱讀舊訊息 | 停在原來的位置 |\n| 回到最新 | 繼續跟著新訊息捲動 |";
+        let t = |id: &str, seq: u64, from: &str, text: &str| json!({ "id": id, "seq": seq, "ts": 1_766_000_000_000u64, "from": from, "kind": "text", "text": text, "turn": true });
+        let messages = json!([
+            t("1", 1, "you", "聊天視窗先怎麼排？"),
+            t("2", 2, "a", "先保留大家熟悉的位置。左邊切換專案，中間看對話，右邊按需要打開素材。\n\n**同一個聊天**裡，兩位 agent 各自保留上下文。"),
+            t("3", 3, "you", "切換聊天時，未送出的文字要怎麼處理？"),
+            t("4", 4, "b", codex),
+            t("5", 5, "a", "我會再測一次中文輸入。選字時按 Enter 只確認候選字，選完後再按才送出。"),
+        ]);
+        let mut h = Harness::with(Setup::new().size(1280, 820).theme(crate::look::theme("dark")), window(vec![]).app);
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": {
+            "messages": messages,
+            "members": [{ "id": "a", "alias": "claude", "kind": "claude", "status": "idle", "model": "opus" }, { "id": "b", "alias": "codex", "kind": "codex", "status": "idle", "model": "gpt" }],
+            "artifacts": [{ "id": "x", "kind": "doc", "target": "d", "title": "聊天視窗設計規格", "by": "b", "updated": 1 }],
+            "threads": [{ "id": "th", "num": 1, "quote": "兩位 agent 各自保留上下文", "agent": "a", "status": "idle", "messages": [] }],
+            "todo_lists": [{ "id": "l", "num": 1, "name": "CPUI 介面驗收", "items": [{ "id": "i", "num": 1, "text": "核對聊天版面", "state": "done" }, { "id": "j", "num": 2, "text": "測試跨段選字", "state": "doing" }, { "id": "k", "num": 3, "text": "驗證注音輸入", "state": "todo" }] }],
+            "polls": [{ "id": "q", "num": 1, "question": "先做哪個？", "options": ["聊天", "素材"], "voters": ["a", "b"], "votes": [], "status": "open" }]
+        } }));
+        h
+    }
+
+    #[test]
+    fn words_over_two_paragraphs_are_quoted_whole() {
+        let mut h = sample();
+        h.settle();
+        let one = h.find(Role::Label, "先保留大家熟悉的位置。左邊切換專案，中間看對話，右邊按需要打開素材。").unwrap().rect();
+        let two = h.find(Role::Label, "草稿跟著聊天走。從 dev 切到 release，再回來時，文字和引用都應該還在。").unwrap().rect();
+        assert!(two.y > one.y);
+        h.press_at((one.x + 1.0, one.y + 8.0));
+        h.move_to((one.x + 60.0, one.y + 20.0));
+        h.move_to((one.x + 400.0, one.y + 44.0));
+        assert!(h.app.selected.is_none(), "no menu while it is dragged");
+        h.release_at((one.x + 400.0, one.y + 44.0));
+        h.settle();
+        let s = h.app.selected.clone().expect("selected");
+        if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
+            h.assert_snapshot("select");
+        }
+        assert_eq!((s.msg.as_str(), s.text.starts_with("先保留") && s.text.contains("同一個聊天")), ("2", true), "{s:?}");
+        h.click(Role::Label, "引用回覆");
+        h.settle();
+        assert!(h.app.drafts["p"].text.starts_with("> ↩#2 @claude\n> 先保留"), "{}", h.app.drafts["p"].text);
+        assert!(h.app.selected.is_none());
+    }
+
+    #[test]
+    fn a_name_is_picked_after_an_at() {
+        let mut h = sample();
+        h.settle();
+        h.type_text("問 @co");
+        h.settle();
+        assert_eq!(h.app.mention.names, ["codex"]);
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(h.app.drafts["p"].text, "問 @codex ");
+        h.type_text("@");
+        h.settle();
+        assert_eq!(h.app.mention.names, ["claude", "codex", "all"]);
+        h.key(Key::Escape);
+        h.settle();
+        assert!(h.app.mention.names.is_empty());
+    }
+
+    #[test]
+    fn the_panel_is_as_wide_as_its_edge_is_dragged() {
+        let mut h = sample();
+        h.app.materials = Some(Tab::All);
+        h.settle();
+        h.drag_at((897.5, 400.0), (797.5, 400.0));
+        h.settle();
+        assert!((478.0..486.0).contains(&h.app.prefs.materials), "{}", h.app.prefs.materials);
+    }
+
+    #[test]
+    fn enter_that_ends_a_word_of_the_input_method_sends_nothing() {
+        let mut h = sample();
+        h.settle();
+        h.type_text("好");
+        h.compose("ㄋㄧ");
+        h.key(Key::Enter);
+        assert_eq!(h.app.drafts["p"].text, "好");
+        h.compose("");
+        h.type_text("你");
+        assert_eq!(h.app.drafts["p"].text, "好你");
+    }
+
+    #[test]
+    fn what_an_agent_asks_for_is_shown_and_then_how_it_was_answered() {
+        let mut h = sample();
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "9", "seq": 9, "from": "a", "kind": "permission", "request_id": "r", "tool": "Bash", "detail": "cargo test", "state": "pending" } }));
+        h.settle();
+        assert!(h.find(Role::Label, "cargo test").is_some(), "what is allowed is shown");
+        h.click(Role::Button, "允許");
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "9", "seq": 9, "from": "a", "kind": "permission", "request_id": "r", "tool": "Bash", "summary": "cargo test", "state": "allowed" } }));
+        h.settle();
+        assert!(h.find(Role::Button, "允許").is_none() && h.find(Role::Label, "已允許").is_some());
+    }
+
+    #[test]
+    fn the_members_and_the_other_menus_open() {
+        let mut h = sample();
+        h.settle();
+        h.click_at((1040.0, 779.0));
+        h.settle();
+        assert!(h.all(Role::Button).iter().any(|b| b.name() == Some("靜音")));
+        h.key(Key::Escape);
+        h.settle();
+        h.click(Role::Button, "發起投票：每個 agent 選一個並附理由");
+        h.settle();
+        assert!(h.find(Role::Button, "發起投票").is_some());
+        if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
+            h.assert_snapshot("poll");
+        }
+    }
+
+    #[test]
+    fn the_whole_is_drawn_larger_and_smaller_by_the_apps_steps() {
+        let mut h = sample();
+        h.settle();
+        h.shortcut(Shortcut::command('='));
+        h.settle();
+        assert_eq!(h.app.prefs.zoom, 1.1);
+        h.shortcut(Shortcut::command('0'));
+        h.shortcut(Shortcut::command('-'));
+        h.settle();
+        assert_eq!(h.app.prefs.zoom, 0.9);
+        assert!(h.find(Role::Label, "同一個聊天裡，兩位 agent 各自保留上下文。").is_some());
+    }
+
+    #[test]
+    fn the_sidebar_lists_chats_alone_and_counts_what_was_closed() {
+        let mut h = sample();
+        h.app.model.closed = (0..58).map(|i| crate::model::Closed { id: i.to_string(), what: "x".into() }).collect();
+        h.settle();
+        assert!(h.find(Role::Label, "58").is_some());
+        assert!(h.find(Role::Label, "專案").is_some());
+        h.click_at((224.0, 20.0));
+        h.settle();
+        assert!(h.app.prefs.flat);
+        h.app.model.closed.push(crate::model::Closed { id: "new".into(), what: "x".into() });
+        h.settle();
+        assert_eq!(h.app.prefs.closed_seen.as_ref().unwrap().len(), 58, "the new one isn't seen yet");
+        h.click(Role::Button, "最近關閉");
+        h.settle();
+        assert_eq!(h.app.prefs.closed_seen.as_ref().unwrap().len(), 59);
+    }
+
+    #[test]
+    fn a_plan_opens_and_goes_back_and_a_marked_word_is_bold() {
+        let mut h = sample();
+        h.app.materials = Some(Tab::Tasks);
+        h.settle();
+        h.click(Role::Label, "CPUI 介面驗收");
+        h.settle();
+        assert!(h.find(Role::Label, "等 2").is_some(), "the third waits for the second");
+        if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
+            h.assert_snapshot("detail");
+        }
+        h.click(Role::Button, "所有計畫");
+        h.settle();
+        assert!(h.find(Role::Label, "等 2").is_none());
+        h.app.materials = None;
+        h.app.formats = true;
+        h.settle();
+        h.click_at((500.0, 750.0));
+        h.type_text("ab");
+        h.shortcut(cpui::Shortcut::command('a'));
+        h.click(Role::Button, "粗體");
+        h.settle();
+        assert_eq!(h.app.drafts["p"].text, "**ab**");
+        h.click(Role::Button, "粗體");
+        h.settle();
+        assert_eq!(h.app.drafts["p"].text, "ab");
+    }
+
+    #[test]
+    fn a_click_on_the_panel_does_not_reach_the_chat_below_it() {
+        let mut h = sample();
+        h.app.materials = Some(Tab::Tasks);
+        h.settle();
+        h.click_at((1000.0, 780.0));
+        h.click_at((1100.0, 400.0));
+        h.settle();
+        assert!(h.app.materials.is_some() && h.app.selected.is_none());
+        assert!(h.find(Role::Label, "@claude（靜音）").is_none() && h.find(Role::Button, "靜音").is_none(), "the members' button lies under it");
+        // Beside it the chat is still used.
+        h.click_at((500.0, 750.0));
+        h.settle();
+        h.type_text("x");
+        assert_eq!(h.app.drafts["p"].text, "x");
     }
 }

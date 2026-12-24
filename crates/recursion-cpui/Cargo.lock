@@ -2032,6 +2032,7 @@ dependencies = [
  "cpui",
  "cpui-test",
  "futures-util",
+ "libc",
  "pulldown-cmark",
  "serde",
  "serde_json",
