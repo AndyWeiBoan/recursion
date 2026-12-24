@@ -404,8 +404,8 @@ diff -ruN a/src/ui/icon.rs b/src/ui/icon.rs
          let fit = size / (w.max(h).max(1) as f32);
 diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
 --- a/src/ui/popup.rs	2026-12-24 21:57:36.990323949 +0800
-+++ b/src/ui/popup.rs	2026-12-24 22:53:45.452277327 +0800
-@@ -362,6 +362,7 @@
++++ b/src/ui/popup.rs	2026-12-25 00:02:56.078507477 +0800
+@@ -362,10 +362,11 @@
              side: Side::Bottom,
              align: Align::Start,
              width: None,
@@ -413,7 +413,21 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
          }
      }
  
-@@ -624,6 +625,7 @@
+-    /// Closes the popover being declared.
++    /// Closes the popover or menu being declared.
+     ///
+     /// # Examples
+     ///
+@@ -381,6 +382,8 @@
+     /// # });
+     /// ```
+     pub fn close_popover(&mut self) {
++        // A menu closes as it does when one of its items is chosen.
++        self.chosen = true;
+         if let Some(id) = self.popover {
+             self.ctx.popups.remove(&id);
+         }
+@@ -624,6 +627,7 @@
              ui: self,
              id: dialog_id(key),
              title: None,
@@ -421,7 +435,7 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
          }
      }
  
-@@ -1038,12 +1040,19 @@
+@@ -1038,12 +1042,19 @@
  pub struct Popover<'u, 'a> {
      ui: &'u mut Ui<'a>,
      trigger: Response,
@@ -441,7 +455,7 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
      /// The side of the trigger to appear on, below it by default. Without room there, it
      /// appears on the opposite side.
      ///
-@@ -1158,12 +1167,13 @@
+@@ -1158,12 +1169,13 @@
              style = style.w(width);
          }
          let outer = (ui.popover.replace(id), std::mem::take(&mut ui.chosen));
@@ -457,7 +471,7 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
          // Menu items in it can open submenus.
          let panel = ui.peek_id(Kind::Overlay);
          let ((result, panel, node), _) = ui.inert_unless(open, |ui| {
-@@ -1710,9 +1720,17 @@
+@@ -1710,9 +1722,17 @@
      ui: &'u mut Ui<'a>,
      id: Id,
      title: Option<Range<u32>>,
@@ -475,7 +489,7 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
      /// The title, which also names the dialog for assistive technology.
      ///
      /// # Examples
-@@ -1783,7 +1801,12 @@
+@@ -1783,7 +1803,12 @@
          if shown <= 0.0 {
              return None;
          }

@@ -177,7 +177,7 @@ impl Window {
                 });
                 ui.tooltip(&r, "設定（Ctrl+,）");
                 if r.clicked() {
-                    self.acts.push(Act::Settings);
+                    self.acts.push(Act::Settings(crate::settings::Page::General));
                 }
             });
         });

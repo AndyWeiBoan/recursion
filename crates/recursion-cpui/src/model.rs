@@ -243,6 +243,65 @@ pub struct Info {
     pub started: u64,
 }
 
+/// An MCP server of Recursion's or a CLI's, and how its last test went. The values of what it is
+/// given aren't told.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Server {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Value,
+    pub url: String,
+    pub headers: Value,
+    pub sse: bool,
+    pub from: String,
+    #[serde(skip)]
+    pub state: String,
+    #[serde(skip)]
+    pub tools: u64,
+    #[serde(skip)]
+    pub error: String,
+}
+
+impl Server {
+    /// Names alone are kept of what has values: read before the nulls in them are cleaned away.
+    fn read(v: &Value) -> Server {
+        let mut rest = v.clone();
+        let mut s: Server = read(&mut rest);
+        (s.env, s.headers) = (v["env"].clone(), v["headers"].clone());
+        s
+    }
+
+    pub fn what(&self) -> String {
+        if self.command.is_empty() { self.url.clone() } else { std::iter::once(&self.command).chain(&self.args).map(String::as_str).collect::<Vec<_>>().join(" ") }
+    }
+}
+
+/// A Skill or a rule: Recursion's own copy, or one found on this computer.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Piece {
+    pub name: String,
+    pub description: String,
+    pub paths: Vec<String>,
+    pub from: String,
+    pub changed: bool,
+    pub missing: bool,
+    pub repo: String,
+    pub own: bool,
+    /// One found: where, whose, and "new", "same" or "changed".
+    pub path: String,
+    pub vendor: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Guide {
+    pub path: String,
+    pub lines: u64,
+}
+
 /// A chat or project closed, to open again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Closed {
@@ -376,6 +435,17 @@ pub struct Model {
     pub tools_off: Vec<String>,
     pub offers: HashMap<String, Vec<Offer>>,
     pub accounts: Option<Vec<Account>>,
+    pub servers: Option<std::collections::BTreeMap<String, Server>>,
+    /// Those the CLIs have, each "new", "same" or "changed" against ours.
+    pub found_servers: Vec<(String, Server, String)>,
+    /// Ours and those found, of "skill" and "rule".
+    pub library: HashMap<String, (Vec<Piece>, Vec<Piece>)>,
+    /// A project's guidance files, and those on.
+    pub guides: HashMap<String, (Vec<Guide>, Vec<String>)>,
+    /// Texts asked for: "<project>/<path>" or "<kind>/<name>/<path>".
+    pub texts: HashMap<String, String>,
+    /// A local server's models, and whether each is loaded; none yet while it is asked.
+    pub served: HashMap<String, Option<Vec<(String, bool)>>>,
     pub info: Option<Info>,
     /// What each terminal runs.
     pub running: HashMap<String, String>,
@@ -452,6 +522,32 @@ impl Model {
             "models" => {
                 self.offers.insert(m["kind"].as_str().unwrap_or_default().into(), list(&mut m["models"]));
                 return;
+            }
+            "mcp_state" => {
+                let status = m["status"].take();
+                let one = |(n, v): (&String, &Value)| {
+                    let (mut s, at) = (Server::read(v), &status[n.as_str()]);
+                    let text = |k: &str| at[k].as_str().unwrap_or_default().to_string();
+                    (s.state, s.error, s.tools) = (text("state"), text("error"), at["tools"].as_u64().unwrap_or(0));
+                    (n.clone(), s)
+                };
+                self.servers = Some(m["servers"].as_object().into_iter().flatten().map(one).collect());
+                self.found_servers = m["found"].as_array().into_iter().flatten().map(|f| (f["name"].as_str().unwrap_or_default().into(), Server { from: f["from"].as_str().unwrap_or_default().into(), ..Server::read(&f["server"]) }, f["state"].as_str().unwrap_or_default().into())).collect();
+                return;
+            }
+            "library" => return drop(self.library.insert(m["kind"].as_str().unwrap_or_default().into(), (list(&mut m["items"]), list(&mut m["found"])))),
+            "library_text" => {
+                let of = |k: &str| m[k].as_str().unwrap_or_default();
+                return drop(self.texts.insert(format!("{}/{}/{}", of("kind"), of("name"), of("path")), of("text").into()));
+            }
+            "guides" => return drop(self.guides.insert(m["session"].as_str().unwrap_or_default().into(), (list(&mut m["found"]), list(&mut m["picks"])))),
+            "guide" => {
+                let of = |k: &str| m[k].as_str().unwrap_or_default();
+                return drop(self.texts.insert(format!("{}/{}", of("session"), of("path")), of("text").into()));
+            }
+            "server_models" => {
+                let all = m["models"].as_array().into_iter().flatten().filter_map(|x| Some((x["id"].as_str()?.to_string(), x["loaded"] == true))).collect();
+                return drop(self.served.insert(m["account"].as_str().unwrap_or_default().into(), Some(all)));
             }
             "accounts" => return self.accounts = Some(list(&mut m["accounts"])),
             "setup_panel" => return self.setup = Some((m["panel"].as_str().unwrap_or_default().into(), m["title"].as_str().unwrap_or_default().into())),

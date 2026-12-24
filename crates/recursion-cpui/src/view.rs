@@ -3,7 +3,7 @@
 
 use crate::daemon::{Daemon, Event};
 use crate::icons;
-use crate::settings::{step, Of};
+use crate::settings::{step, Of, Page};
 use crate::look::{look, tool};
 use crate::markdown::Block;
 use crate::materials::Tab;
@@ -36,7 +36,9 @@ pub enum Act {
     Say(String),
     /// Something of the design this window doesn't do yet.
     NotYet(&'static str),
-    Settings,
+    Settings(Page),
+    /// A text asked for, over all else.
+    Read(crate::extras::Reading),
     ChatSettings(String, Of),
     Rename { panel: bool, id: String, name: String },
     /// What to ask first, and what is done on a yes.
@@ -81,11 +83,12 @@ pub struct Prefs {
     /// What the ＋ opened last: a window or a sub-window, and its kind.
     pub sub: bool,
     pub kind: String,
+    pub last_agent: crate::join::Last,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into() }
+        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default() }
     }
 }
 
@@ -421,7 +424,12 @@ impl Window {
             }
             Act::Say(s) => drop(ui.toast(s)),
             Act::NotYet(what) => drop(ui.toast(format_args!("「{what}」在 CPUI 版還沒接上")).key("not yet")),
-            Act::Settings => self.open_settings(ui, Default::default()),
+            Act::Settings(page) => self.open_settings(ui, page),
+            Act::Read(what) => {
+                self.set.extras.reading = Some(what);
+                ui.open_dialog("reading");
+                ui.request_repaint();
+            }
             Act::ChatSettings(panel, of) => self.open_chat_settings(&panel, of),
             Act::Rename { panel, id, name } => {
                 self.renaming = Renaming { panel, id, name };
@@ -644,6 +652,7 @@ impl Window {
         }
         self.poll_form(ui);
         self.settings(ui);
+        self.reading(ui);
         self.setup(ui);
     }
 
@@ -846,7 +855,7 @@ impl App for Window {
             ui.set_zoom(self.prefs.zoom);
         }
         if ui.shortcut_pressed(Shortcut::command(',')) && !ui.is_dialog_open("settings") {
-            self.acts.push(Act::Settings);
+            self.acts.push(Act::Settings(Page::General));
         }
         if ui.shortcut_pressed(Shortcut::command('b').shift()) {
             self.prefs.side_open = !self.prefs.side_open;
@@ -1361,10 +1370,19 @@ mod tests {
             h.settle();
             h.assert_snapshot(name);
         }
+        h.app.open_chat_settings("p", Of::Extras);
+        h.app.set.extras.open = Some(crate::extras::Kind::Skills);
+        h.settle();
+        h.assert_snapshot("set-extras");
+        h.app.open_chat_settings("p", Of::Agents);
+        h.settle();
+        h.click(Role::Label, "加入 agent");
+        h.settle();
+        h.assert_snapshot("set-join");
         h.app.set.chat = None;
         h.shortcut(Shortcut::command(','));
         h.settle();
-        for (page, name) in [("一般", "app-general"), ("Agents", "app-agents"), ("帳號", "app-accounts"), ("咒語", "app-spells"), ("快捷鍵", "app-keys"), ("軟體資訊", "app-about")] {
+        for (page, name) in [("一般", "app-general"), ("Agents", "app-agents"), ("帳號", "app-accounts"), ("擴充功能", "app-extras"), ("咒語", "app-spells"), ("快捷鍵", "app-keys"), ("軟體資訊", "app-about")] {
             h.app.page(page);
             h.settle();
             h.assert_snapshot(name);
@@ -1392,10 +1410,85 @@ mod tests {
                 "panels": { "p": { "kind": "workspace", "title": "dev" } }, "sessions": [{ "id": "s", "name": "Recursion", "cwd": "/src/recursion", "prompt": "Rust", "mcp": ["m"], "windows": [{ "id": "w", "root": { "panel": "p" } }] }] } }),
             json!({ "t": "models", "kind": "claude", "models": [{ "value": "", "label": "預設模型", "efforts": [] }, { "value": "opus", "label": "Opus 5.6", "description": "最強", "efforts": ["low", "high"], "default_effort": "high" }] }),
             json!({ "t": "accounts", "accounts": [{ "id": "x", "kind": "claude", "name": "工作", "email": "a@example.com", "plan": "Max", "logged_in": true, "usage": { "five_hour": 0.32, "seven_day": 0.81 } }, { "id": "y", "kind": "codex", "logged_in": false }] }),
+            json!({ "t": "models", "kind": "codex", "models": [{ "value": "gpt", "label": "GPT-6.3", "efforts": [] }] }),
+            json!({ "t": "library", "kind": "skill", "items": [{ "name": "code-review", "description": "看一個 PR 哪裡有問題", "from": "/a", "changed": true }, { "name": "dataviz", "description": "畫圖表之前先讀", "own": true }], "found": [{ "name": "archify", "path": "/x/archify", "vendor": "claude", "description": "畫架構圖", "state": "new" }] }),
+            json!({ "t": "library", "kind": "rule", "items": [], "found": [] }),
+            json!({ "t": "mcp_state", "servers": { "gh": { "command": "npx", "args": ["-y", "server-github"], "env": { "KEY": null } }, "m": { "url": "https://example.com/mcp", "from": "codex" } }, "status": { "gh": { "state": "failed", "error": "程式結束了，沒有回應", "at": 1 }, "m": { "state": "ok", "tools": 12, "at": 1 } }, "found": [{ "name": "files", "from": "claude", "server": { "command": "files-mcp" }, "state": "new" }] }),
+            json!({ "t": "guides", "session": "s", "found": [{ "path": "CLAUDE.md", "lines": 42 }, { "path": "docs/AGENTS.md", "lines": 9 }], "picks": ["CLAUDE.md"] }),
             json!({ "t": "daemon_info", "version": "0.1.39", "protocol": 7, "pid": 42, "home": "/home/me/.recursion", "exe": "/usr/bin/recursiond", "started": 1_766_000_000_000u64 }),
         ] {
             h.app.model.apply(m);
         }
+    }
+
+    #[test]
+    fn an_agent_is_added_from_a_form_in_the_settings() {
+        let mut h = sample();
+        with_settings(&mut h);
+        h.app.open_chat_settings("p", Of::Agents);
+        h.settle();
+        h.click(Role::Label, "加入 agent");
+        h.settle();
+        assert!(h.find(Role::Button, "加入 @claude2").is_some(), "a name no one has");
+        h.click(Role::Label, "Codex");
+        h.settle();
+        assert!(h.find(Role::Button, "加入 @codex2").is_some());
+        // No local server: that kind can't be picked.
+        h.click(Role::Label, "本機模型");
+        h.settle();
+        h.click(Role::Label, "權限");
+        h.settle();
+        h.click(Role::MenuItemCheckBox, "每次都問");
+        h.settle();
+        assert!(h.all(Role::MenuItemCheckBox).is_empty(), "one pick closes the menu");
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Button, "加入 @codex2");
+        h.settle();
+        assert_eq!(*h.app.sent.borrow(), [json!({ "t": "ws_add_agent", "panel": "p", "kind": "codex", "alias": "codex2", "model": null, "account": "y", "mode": "ask" })]);
+        assert!(h.app.set.join.is_none());
+        h.click(Role::Label, "加入 agent");
+        h.settle();
+        assert!(h.find(Role::Button, "加入 @codex2").is_some(), "starts from the last one");
+    }
+
+    #[test]
+    fn a_chat_and_an_agent_have_their_say_on_the_extras() {
+        let mut h = sample();
+        with_settings(&mut h);
+        h.app.open_chat_settings("p", Of::Extras);
+        h.settle();
+        assert_eq!(h.all(Role::Label).iter().filter(|x| x.name() == Some("開了 1 個")).count(), 2, "the project's server and file");
+        h.click(Role::Label, "MCP");
+        h.settle();
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Switch, "m");
+        h.click(Role::Switch, "gh");
+        h.settle();
+        assert_eq!(h.app.sent.borrow()[0]["settings"]["mcp"], json!({ "m": false }));
+        assert_eq!(h.app.sent.borrow()[1]["settings"]["mcp"], json!({ "gh": true }));
+        h.app.model.apply(json!({ "t": "ws_settings", "panel": "p", "settings": { "name": "dev", "rules": "", "mcp": { "m": false } } }));
+        // Its agent follows it, and says otherwise for itself.
+        h.app.open_chat_settings("p", Of::Agents);
+        h.app.set.member = Some("a".into());
+        h.settle();
+        h.click(Role::Label, "MCP");
+        h.settle();
+        assert!(h.find(Role::Label, "群聊").is_some());
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Switch, "m");
+        h.settle();
+        assert_eq!((&h.app.sent.borrow()[0]["t"], &h.app.sent.borrow()[0]["mcp"]), (&json!("ws_agent_settings"), &json!({ "m": true })));
+        // A file is read over it all.
+        h.app.model.apply(json!({ "t": "guide", "session": "s", "path": "CLAUDE.md", "text": "old" }));
+        h.click(Role::Label, "指示");
+        h.settle();
+        h.click(Role::Button, "預覽 CLAUDE.md");
+        for _ in 0..20 {
+            h.frame();
+        }
+        h.app.model.apply(json!({ "t": "guide", "session": "s", "path": "CLAUDE.md", "text": "用中文回答" }));
+        h.settle();
+        assert!(h.find(Role::Label, "用中文回答").is_some());
     }
 
     #[test]

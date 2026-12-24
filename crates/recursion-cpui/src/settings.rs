@@ -1,6 +1,7 @@
 //! The settings: the app's in a window over the rest (ui/src/Settings.tsx), and a chat's in place
 //! of its messages (ui/src/SettingsWindow.tsx). A change is saved as it is made.
 
+use crate::extras::{layered, Kind};
 use crate::icons;
 use crate::look::{ago, avatar, chosen, dot, flick, look, palette, tool, Icon, Look};
 use crate::model::{Member, Project, Spell};
@@ -119,6 +120,11 @@ pub struct State {
     pub chat: Option<(String, Of)>,
     /// The agent whose settings are folded out.
     pub member: Option<String>,
+    /// Asked whether it is to leave.
+    leaving: bool,
+    /// One more being added.
+    pub join: Option<crate::join::Join>,
+    pub extras: crate::extras::State,
     pub fields: Fields,
     spell: Option<Writing>,
     restart: bool,
@@ -140,9 +146,9 @@ fn fonts() -> &'static [&'static str] {
     &THERE
 }
 
-const MODES: [(&str, &str, &str); 3] = [("ask", "每次都問", "改檔案、跑指令都先問你"), ("edits", "自動改檔", "改檔案不用問，跑指令先問你"), ("auto", "全自動", "什麼都不問直接做：能跑任何指令、改專案外的檔案")];
+pub const MODES: [(&str, &str, &str); 3] = [("ask", "每次都問", "改檔案、跑指令都先問你"), ("edits", "自動改檔", "改檔案不用問，跑指令先問你"), ("auto", "全自動", "什麼都不問直接做：能跑任何指令、改專案外的檔案")];
 
-fn mode_icon(mode: &str) -> Icon {
+pub fn mode_icon(mode: &str) -> Icon {
     match mode {
         "ask" => icons::ASK,
         "auto" => icons::AUTO,
@@ -150,21 +156,21 @@ fn mode_icon(mode: &str) -> Icon {
     }
 }
 
-fn hint(ui: &mut Ui<'_>, l: Look, text: &str) {
+pub fn hint(ui: &mut Ui<'_>, l: Look, text: &str) {
     ui.text(text).text_size(12.5).line_height(19).text_color(l.dim).w_fill();
 }
 
-fn label(ui: &mut Ui<'_>, text: &str) {
+pub fn label(ui: &mut Ui<'_>, text: &str) {
     ui.text(text).text_size(13).font_medium();
 }
 
 /// A button with a line around it, of a mark or word.
-fn small(ui: &mut Ui<'_>, text: &str, can: bool) -> bool {
+pub fn small(ui: &mut Ui<'_>, text: &str, can: bool) -> bool {
     ui.button(text).outline().small().disabled(!can).clicked()
 }
 
 /// One of a few, in a menu under `r`: the one picked.
-fn choose<'o>(ui: &mut Ui<'_>, r: &Response, cur: &str, of: impl IntoIterator<Item = (&'o str, &'o str, &'o str)>) -> Option<String> {
+pub fn choose<'o>(ui: &mut Ui<'_>, r: &Response, cur: &str, of: impl IntoIterator<Item = (&'o str, &'o str, &'o str)>) -> Option<String> {
     let mut picked = None;
     ui.dropdown_menu(r).align(Align::End).children(|ui| {
         for (value, name, note) in of {
@@ -175,12 +181,16 @@ fn choose<'o>(ui: &mut Ui<'_>, r: &Response, cur: &str, of: impl IntoIterator<It
                 }
             });
         }
+        // A checked item leaves its menu open, for several to be switched; here one is picked.
+        if picked.is_some() {
+            ui.close_popover();
+        }
     });
     picked
 }
 
 /// A row of a card: what it is, and at its right what it is now. It answers as a whole.
-fn row(ui: &mut Ui<'_>, l: Look, deep: bool, icon: impl FnOnce(&mut Ui<'_>), name: &str, value: impl FnOnce(&mut Ui<'_>)) -> Response {
+pub fn row(ui: &mut Ui<'_>, l: Look, deep: bool, icon: impl FnOnce(&mut Ui<'_>), name: &str, value: impl FnOnce(&mut Ui<'_>)) -> Response {
     let row = ui.row().w_fill().min_h(if deep { 42 } else { 46 }).pl(if deep { 38 } else { 14 }).pr(14).gap(10).items_center();
     let (_, r) = row.hover(|s| s.bg(l.lit(0.35))).children_with_response(|ui| {
         ui.row().w(20).center().children(icon);
@@ -191,17 +201,17 @@ fn row(ui: &mut Ui<'_>, l: Look, deep: bool, icon: impl FnOnce(&mut Ui<'_>), nam
     r
 }
 
-fn mark(icon: Icon, l: Look) -> impl FnOnce(&mut Ui<'_>) {
+pub fn mark(icon: Icon, l: Look) -> impl FnOnce(&mut Ui<'_>) {
     move |ui| drop(ui.icon(icon).size(17).text_color(l.dim))
 }
 
 /// What a row is now, and that there is more to pick from.
-fn value(ui: &mut Ui<'_>, l: Look, text: &str, open: bool) {
+pub fn value(ui: &mut Ui<'_>, l: Look, text: &str, open: bool) {
     ui.row().max_w(240).children(|ui| drop(ui.text(text).text_size(13.5).text_color(l.dim).truncate()));
     ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(14).text_color(l.dim);
 }
 
-fn rule(ui: &mut Ui<'_>, l: Look) {
+pub fn rule(ui: &mut Ui<'_>, l: Look) {
     ui.column().w_fill().h(1).bg(l.line).children(|_| {});
 }
 
@@ -279,6 +289,7 @@ impl Window {
         self.set.spell = None;
         self.send(json!({ "t": "accounts_list" }));
         self.send(json!({ "t": "daemon_info" }));
+        self.ask_extras(None);
         ui.open_dialog("settings");
     }
 
@@ -291,6 +302,11 @@ impl Window {
         self.open(panel);
         self.set.chat = Some((panel.into(), of));
         self.set.member = None;
+        self.set.join = None;
+        self.set.extras.open = None;
+        let session = self.project_of(panel).map(|p| p.id.clone());
+        self.ask_extras(session.as_deref());
+        self.send(json!({ "t": "accounts_list" }));
         for kind in ["claude", "codex"] {
             self.send(json!({ "t": "models_list", "kind": kind }));
         }
@@ -337,7 +353,7 @@ impl Window {
                             Page::Spells => self.spells(ui, l),
                             Page::Keys => keys(ui, l),
                             Page::About => self.about(ui, l),
-                            Page::Extras => hint(ui, l, "Repos、MCP、Skills 和規則的管理在 CPUI 版還沒接上，先在 Recursion 裡設定。這裡的 agent 一樣用得到。"),
+                            Page::Extras => self.resources(ui, l),
                             Page::Remote => hint(ui, l, "遠端主機在 CPUI 版還沒接上，先在 Recursion 裡設定。"),
                         });
                     });
@@ -698,6 +714,7 @@ impl Window {
                             let (_, r) = ui.row().h(30).px(12).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.6))).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| drop(ui.text(name).text_size(13.5).text_color(ink)));
                             if r.clicked() {
                                 self.set.chat = Some((panel.into(), o));
+                                self.set.extras.open = None;
                             }
                         });
                     }
@@ -706,7 +723,7 @@ impl Window {
                     Of::Chat => self.of_chat(ui, panel, l),
                     Of::Agents => self.of_agents(ui, panel, l),
                     Of::Project => self.of_project(ui, panel, l),
-                    Of::Extras => hint(ui, l, "Skills、MCP、指示檔和規則的開關在 CPUI 版還沒接上，先在 Recursion 裡設定。已經開的照樣有效。"),
+                    Of::Extras => self.of_extras(ui, panel, l),
                 });
             });
         });
@@ -756,6 +773,9 @@ impl Window {
                     let r = row(ui, l, false, |ui| avatar(ui, &m.kind, 20), &format!("@{}", m.alias), |ui| value(ui, l, &format!("{model}{}", if m.muted { " · 靜音" } else { "" }), open));
                     if r.clicked() {
                         self.set.member = if open { None } else { Some(m.id.clone()) };
+                        self.set.join = None;
+                        self.set.leaving = false;
+                        self.set.extras.open = None;
                     }
                     rule(ui, l);
                     if open {
@@ -764,8 +784,18 @@ impl Window {
                     }
                 });
             }
-            let r = row(ui, l, false, mark(icons::ADD, l), "加入 agent", |ui| value(ui, l, "", false));
-            ui.dropdown_menu(&r).align(Align::End).children(|ui| crate::side::add_agent(ui, &mut self.acts, panel, &members));
+            let open = self.set.join.is_some();
+            if row(ui, l, false, mark(icons::ADD, l), "加入 agent", |ui| value(ui, l, "", open)).clicked() {
+                self.set.member = None;
+                self.set.join = None;
+                if !open {
+                    self.begin_join(panel);
+                }
+            }
+            if self.set.join.is_some() {
+                rule(ui, l);
+                ui.key("join", |ui| self.join(ui, l, panel));
+            }
         });
     }
 
@@ -826,11 +856,39 @@ impl Window {
             }
         });
         rule(ui, l);
+        let own = json!({ "skills": m.skills, "mcp": m.mcp, "guides": m.guides, "rule_picks": m.rule_picks });
+        let above = self.model.chats[panel].settings.clone();
+        let base = |w: &Window, k: Kind| layered(&w.of_project_on(panel, k), &above[k.field()]);
+        self.extras(ui, l, true, panel, &own, base, |k, id| if above[k.field()][id].is_boolean() { "群聊" } else { "專案" }, |k, own| save(json!({ k.field(): own })));
+        rule(ui, l);
         self.rules(ui, l, true, &format!("{}/prompt", m.id), "Agent 規則", "只給它的規則，例如：你負責寫測試，不改正式程式碼", &m.prompt, |v| Some(agent(panel, m, json!({ "prompt": v }))));
         rule(ui, l);
-        if row(ui, l, true, mark(icons::CLOSE, l), &format!("移除 @{}", m.alias), |_| {}).clicked() {
-            self.acts.push(crate::side::remove_agent(panel, m));
+        let leaving = self.set.leaving;
+        if row(ui, l, true, mark(icons::CLOSE, l), &format!("移除 @{}", m.alias), |ui| value(ui, l, "", leaving)).clicked() {
+            self.set.leaving = !leaving;
         }
+        if leaving {
+            ui.row().w_fill().pl(68).pr(14).pb(10).gap(8).items_center().children(|ui| {
+                hint(ui, l, &format!("要把 @{} 移出這個群聊嗎？它說過的話會留著，正在做的事會停下。", m.alias));
+                if ui.button("取消").ghost().small().clicked() {
+                    self.set.leaving = false;
+                }
+                if ui.button("移除").danger().small().clicked() {
+                    self.set.leaving = false;
+                    self.set.member = None;
+                    self.acts.push(Act::Send(json!({ "t": "ws_remove_agent", "panel": panel, "member": m.id })));
+                }
+            });
+        }
+    }
+
+    /// What its agents may use, on top of the project's.
+    fn of_extras(&mut self, ui: &mut Ui<'_>, panel: &str, l: Look) {
+        let now = self.model.chats[panel].settings.clone();
+        let title = self.title_of(panel).to_string();
+        card(ui, l, |ui| {
+            self.extras(ui, l, false, panel, &now, |w, k| w.of_project_on(panel, k), |_, _| "專案", |k, own| Act::Send(chat(panel, &now, &title, json!({ k.field(): own }))));
+        });
     }
 
     fn of_project(&mut self, ui: &mut Ui<'_>, panel: &str, l: Look) {
@@ -966,6 +1024,19 @@ mod tests {
         until(&mut h, "project prompt", &|w| w.project_of(p).unwrap().raw["prompt"] == "專案的");
         h.app.send(json!({ "t": "project_limits_set", "session": of.id, "limits": { "workers": 5, "per_goal": 5, "quota_left": 10, "kinds": [], "worker_mode": "ask" } }));
         until(&mut h, "limits", &|w| w.project_of(p).unwrap().raw["limits"]["workers"] == 5);
+        // Its extras: a chat's and an agent's say, a server of ours, and what there is to copy in.
+        let now = h.app.model.chats[p].settings.clone();
+        h.app.send(chat(p, &now, "改名", json!({ "skills": { "x": true } })));
+        until(&mut h, "a chat's extras", &|w| w.model.chats[p].settings["skills"]["x"] == true && w.model.chats[p].settings["usage_limit"] == 80);
+        let m = h.app.model.chats[p].members[0].clone();
+        h.app.send(agent(p, &m, json!({ "mcp": { "gh": false }, "rule_picks": { "r": true } })));
+        until(&mut h, "an agent's extras", &|w| w.model.chats[p].members[0].mcp["gh"] == false && w.model.chats[p].members[0].rule_picks["r"] == true && w.model.chats[p].members[0].prompt == "寫測試");
+        h.app.ask_extras(Some(&of.id));
+        until(&mut h, "what there is", &|w| w.model.servers.is_some() && w.model.library.len() == 2 && w.model.guides.contains_key(&of.id));
+        h.app.send(json!({ "t": "mcp_save", "name": "gh", "old": null, "server": { "command": "true", "args": ["a"], "env": { "KEY": "secret" } } }));
+        until(&mut h, "a server", &|w| w.model.servers.as_ref().unwrap().get("gh").is_some_and(|s| s.what() == "true a" && s.env["KEY"].is_null() && s.env.as_object().unwrap().contains_key("KEY")));
+        h.app.send(json!({ "t": "mcp_remove", "name": "gh" }));
+        until(&mut h, "no server", &|w| w.model.servers.as_ref().unwrap().is_empty());
         h.app.send(json!({ "t": "set_tools_off", "off": ["claude.thinking"] }));
         until(&mut h, "tools", &|w| w.model.tools_off == ["claude.thinking"]);
         let mut raw = h.app.model.raw_spells.clone();
