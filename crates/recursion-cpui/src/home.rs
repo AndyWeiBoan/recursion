@@ -66,22 +66,23 @@ fn agents(accounts: &[Account]) -> Vec<(&Account, String)> {
 }
 
 /// An agent's mark in a ring of how much is used of its account's 5 hours.
-fn ring(ui: &mut Ui<'_>, l: Look, kind: &str, used: Option<f32>) {
-    let ink = ui.theme().foreground;
-    ui.stack().size(30, 30).children(|ui| {
-        ui.canvas(30, 30).pointer_events_none().paint(|p| {
-            p.circle((15.0, 15.0), 13.5, 1.5, l.line_strong.alpha(l.line_strong.a * 0.6));
+pub fn ring(ui: &mut Ui<'_>, l: Look, kind: &str, used: Option<f32>, size: f32, mark: u32) {
+    let (ink, c) = (ui.theme().foreground, size / 2.0);
+    let r = c - 1.5;
+    ui.stack().size(size, size).children(|ui| {
+        ui.canvas(size, size).pointer_events_none().paint(|p| {
+            p.circle((c, c), r, 1.5, l.line_strong.alpha(l.line_strong.a * 0.6));
             // An arc of short strokes.
             let steps = (used.unwrap_or(0.0).clamp(0.0, 1.0) * 60.0).round() as usize;
             let at = |i: usize| {
                 let a = i as f32 / 60.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-                (15.0 + 13.5 * a.cos(), 15.0 + 13.5 * a.sin())
+                (c + r * a.cos(), c + r * a.sin())
             };
             for i in 0..steps {
                 p.line(at(i), at(i + 1), 1.5, ink);
             }
         });
-        ui.row().size(30, 30).center().children(|ui| avatar(ui, kind, 18));
+        ui.row().size(size, size).center().children(|ui| avatar(ui, kind, mark));
     });
 }
 
@@ -215,7 +216,7 @@ fn pick(ui: &mut Ui<'_>, l: Look, who: &cpui::Response, all: &[(&Account, String
                     let on = !off.contains(&a.id);
                     let used = a.usage.get("five_hour").copied();
                     let (_, r) = ui.row().w_fill().h(46).px(8).gap(10).items_center().rounded(8).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
-                        ring(ui, l, &a.kind, used);
+                        ring(ui, l, &a.kind, used, 30.0, 18);
                         ui.column().w(Sizing::FILL).children(|ui| {
                             ui.text(format_args!("@{alias}")).text_size(13).font_semibold().truncate();
                             if !a.name.is_empty() {

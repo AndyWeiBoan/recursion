@@ -332,6 +332,18 @@ pub fn ago(ms: u64) -> String {
     }
 }
 
+/// When a window of an account's starts anew: soon, how long until then; later, the day and time.
+pub fn anew(at: f64) -> String {
+    let ms = (at * 1000.0) as u64;
+    match ((at * 1000.0 - now() as f64) / 60_000.0).round() as i64 {
+        ..=0 => "已重置".into(),
+        m @ 1..60 => format!("{m} 分後"),
+        m @ 60..1440 => format!("{} 小時 {} 分後", m / 60, m % 60),
+        // 1970 began on a Thursday.
+        _ => format!("週{} {}", ["四", "五", "六", "日", "一", "二", "三"][((ms as i64 / 60_000 + zone()) / 1440).rem_euclid(7) as usize], clock(ms)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

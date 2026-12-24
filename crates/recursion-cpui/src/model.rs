@@ -247,6 +247,13 @@ pub struct Account {
     pub error: String,
 }
 
+impl Account {
+    /// Two of one login have the same limits.
+    pub fn same_login(&self, b: &Account) -> bool {
+        self.kind == b.kind && !self.email.is_empty() && self.email == b.email && self.logged_in && b.logged_in
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Info {
@@ -487,6 +494,8 @@ pub struct Model {
     pub tools_off: Vec<String>,
     pub offers: HashMap<String, Vec<Offer>>,
     pub accounts: Option<Vec<Account>>,
+    /// When they last came.
+    pub accounts_at: u64,
     pub servers: Option<std::collections::BTreeMap<String, Server>>,
     /// Those the CLIs have, each "new", "same" or "changed" against ours.
     pub found_servers: Vec<(String, Server, String)>,
@@ -616,7 +625,10 @@ impl Model {
                 let all = m["models"].as_array().into_iter().flatten().filter_map(|x| Some((x["id"].as_str()?.to_string(), x["loaded"] == true))).collect();
                 return drop(self.served.insert(m["account"].as_str().unwrap_or_default().into(), Some(all)));
             }
-            "accounts" => return self.accounts = Some(list(&mut m["accounts"])),
+            "accounts" => {
+                self.accounts_at = crate::look::now();
+                return self.accounts = Some(list(&mut m["accounts"]));
+            }
             "setup_panel" => return self.setup = Some((m["panel"].as_str().unwrap_or_default().into(), m["title"].as_str().unwrap_or_default().into())),
             "replay" | "out" | "exit" => {
                 use crate::term::News;

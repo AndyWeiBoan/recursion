@@ -1,12 +1,12 @@
 //! The sidebar: where to go, the projects with their chats, and every agent by what it is doing.
 
-use crate::home::{DASHBOARD, WELCOME};
+use crate::home::{ring, DASHBOARD, WELCOME};
 use crate::icons;
-use crate::look::{ago, avatar, beside, look, now, tool, tool_if, zone, Icon, Look};
+use crate::look::{ago, anew, avatar, beside, dot, look, now, tool, tool_if, zone, Icon, Look};
 use crate::model::{Entry, Member, Model, Project};
 use crate::settings::Of;
 use crate::view::{new_window, Act, Window, BAR};
-use cpui::Ui;
+use cpui::{Sizing, Ui};
 use serde_json::json;
 
 fn go(ui: &mut Ui<'_>, icon: Icon, name: &str, on: bool) -> bool {
@@ -237,14 +237,21 @@ impl Window {
             }
             self.projects(ui, l);
             self.agents(ui, l);
-            ui.column().w_fill().h(1).bg(l.line).children(|_| {});
+            self.usage(ui, l);
+            ui.column().w_fill().h(1).mx(8).bg(l.line).children(|_| {});
             ui.column().w_fill().px(8).pt(4).pb(6).children(|ui| {
+                // The CLIs' own may be left out; one added is meant to be used.
+                let out = self.model.accounts.iter().flatten().filter(|a| !a.logged_in && !a.id.ends_with("-default")).count();
                 let row = ui.row().w_fill().h(29).px(8).gap(11).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5)));
                 let (_, r) = row.children_with_response(|ui| {
                     ui.icon(icons::SETTINGS).size(16);
                     beside(ui, |ui| drop(ui.text("設定").text_size(12.5)));
+                    if out > 0 {
+                        ui.spacer();
+                        dot(ui, 7.0, l.warn);
+                    }
                 });
-                ui.tooltip(&r, "設定（Ctrl+,）");
+                if out > 0 { ui.tooltip(&r, format_args!("設定（Ctrl+,）· {out} 個帳號還沒登入")) } else { ui.tooltip(&r, "設定（Ctrl+,）") };
                 if r.clicked() {
                     self.acts.push(Act::Settings(crate::settings::Page::General));
                 }
@@ -438,6 +445,97 @@ impl Window {
                 });
             }
         });
+    }
+
+    /// Each login's 5-hour and weekly limits, folded to a line.
+    fn usage(&mut self, ui: &mut Ui<'_>, l: Look) {
+        let mut all: Vec<_> = self.model.accounts.iter().flatten().collect();
+        if all.is_empty() {
+            return;
+        }
+        all.sort_by_key(|a| a.kind != "claude");
+        let ink = ui.theme().foreground;
+        // Turns until the new numbers are here, a moment at least, not for good.
+        let since = now().saturating_sub(self.asked_usage);
+        let asking = since < 800 || self.model.accounts_at < self.asked_usage && since < 15_000;
+        let (mut fold, mut again) = (false, false);
+        ui.column().w_fill().h(1).mx(8).bg(l.line).children(|_| {});
+        ui.column().w_fill().px(8).py(4).children(|ui| {
+            ui.row().w_fill().h(29).items_center().children(|ui| {
+                let row = ui.row().w(Sizing::FILL).h(29).px(8).gap(11).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5)));
+                let (_, head) = row.children_with_response(|ui| {
+                    ui.icon(icons::USAGE).size(16);
+                    beside(ui, |ui| drop(ui.text("用量").text_size(12.5)));
+                });
+                ui.tooltip(&head, if self.prefs.usage { "收起用量" } else { "展開用量" });
+                fold = head.clicked();
+                if self.prefs.usage {
+                    ui.row().size(28, 28).center().children(|ui| {
+                        if asking { drop(ui.spinner()) } else { again = tool(ui, icons::RELOAD.at(14.0), "重新讀取所有帳號的用量", false).clicked() }
+                    });
+                }
+            });
+            if !self.prefs.usage {
+                return;
+            }
+            // "3 分鐘前" goes on.
+            ui.request_repaint_after(std::time::Duration::from_secs(30));
+            let tall = ui.window_size().1 * 0.36;
+            ui.scroll().w_fill().max_h(tall).children(|ui| {
+                for (i, a) in all.iter().enumerate() {
+                    if all[..i].iter().any(|b| a.same_login(b)) {
+                        continue;
+                    }
+                    ui.key(&a.id, |ui| {
+                        let known: Vec<_> = [("five_hour", "5h"), ("seven_day", "週")].into_iter().filter_map(|(k, name)| Some((name, *a.usage.get(k)?, a.resets.get(k).copied().filter(|t| *t > 0.0)))).collect();
+                        let row = ui.row().w_fill().pl(4).pr(8).py(7).gap(4).rounded(8).hover(|s| s.bg(l.lit(0.5)));
+                        let (_, r) = row.children_with_response(|ui| {
+                            ring(ui, l, &a.kind, a.usage.get("five_hour").copied(), 24.0, 16);
+                            ui.column().w(Sizing::FILL).gap(1).children(|ui| {
+                                let kind = match a.kind.as_str() { "claude" => "Claude", "codex" => "Codex", _ => "ACP" };
+                                let who = if a.name.is_empty() { &a.email } else { &a.name };
+                                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                    ui.text(format_args!("{kind} · {who}")).text_size(12.5).font_semibold().truncate();
+                                    if a.usage_at > 0 && now().saturating_sub(a.usage_at) > 3_600_000 {
+                                        ui.text(ago(a.usage_at)).text_size(11).text_color(l.dim);
+                                    }
+                                });
+                                let mut line = |text: &str, color| drop(ui.text(text).text_size(11).text_color(color).truncate());
+                                if !a.email.is_empty() && a.email != a.name {
+                                    line(&a.email, l.dim);
+                                }
+                                let n = all.iter().filter(|b| a.same_login(b)).count();
+                                if n > 1 {
+                                    line(&format!("{n} 個帳號共用這個登入"), l.dim);
+                                }
+                                if known.is_empty() {
+                                    return line(if a.logged_in { "讀不到用量" } else { "還沒登入" }, l.dim);
+                                }
+                                if a.logged_in && a.expired.is_some() {
+                                    line("已過時，重新登入後才會更新", l.dim);
+                                }
+                                line(&known.iter().map(|(name, v, _)| format!("{name} {:.0}%", v.min(1.0) * 100.0)).collect::<Vec<_>>().join(" · "), if asking { l.dim } else { ink.mix(l.side, 0.15) });
+                                let anews: Vec<_> = known.iter().filter_map(|(name, _, t)| Some(format!("{name} {}", anew((*t)?)))).collect();
+                                if !anews.is_empty() {
+                                    line(&anews.join(" · "), l.dim);
+                                }
+                            });
+                        });
+                        ui.tooltip(&r, format_args!("{}　點一下打開帳號設定", if a.email.is_empty() { &a.name } else { &a.email }));
+                        if r.clicked() {
+                            self.acts.push(Act::Settings(crate::settings::Page::Accounts));
+                        }
+                    });
+                }
+            });
+        });
+        if fold {
+            self.prefs.usage = !self.prefs.usage;
+        }
+        if again || fold && self.prefs.usage {
+            self.asked_usage = now();
+            self.acts.push(Act::Quiet(json!({ "t": "accounts_refresh" })));
+        }
     }
 
     fn agents(&mut self, ui: &mut Ui<'_>, l: Look) {

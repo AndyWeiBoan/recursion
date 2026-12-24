@@ -910,10 +910,8 @@ impl Window {
             if all.is_empty() {
                 ui.text("還沒有登入的帳號").text_size(12.5).text_color(l.dim);
             }
-            // One per login: two accounts of the same one have the same limits.
-            let same = |a: &crate::model::Account, b: &crate::model::Account| a.kind == b.kind && !a.email.is_empty() && a.email == b.email;
             for (i, a) in all.iter().enumerate() {
-                if all[..i].iter().any(|b| same(a, b)) {
+                if all[..i].iter().any(|b| a.same_login(b)) {
                     continue;
                 }
                 ui.key(&a.id, |ui| {
@@ -923,7 +921,7 @@ impl Window {
                             let kind = match a.kind.as_str() { "claude" => "Claude", "codex" => "Codex", _ => "本機模型" };
                             let who = or(&a.name, or(&a.email, "")).to_string();
                             ui.text(if who.is_empty() { kind.into() } else { format!("{kind} · {who}") }).text_size(12.5).truncate();
-                            let n = all.iter().filter(|b| same(a, b)).count();
+                            let n = all.iter().filter(|b| a.same_login(b)).count();
                             if n > 1 {
                                 ui.text(format_args!("{n} 個帳號共用")).text_size(11).text_color(l.dim);
                             }

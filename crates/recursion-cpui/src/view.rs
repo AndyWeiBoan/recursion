@@ -76,6 +76,8 @@ pub struct Prefs {
     /// Chats alone, without their projects.
     pub flat: bool,
     pub agents: bool,
+    /// The accounts' limits under it, unfolded.
+    pub usage: bool,
     pub folded: Vec<String>,
     pub materials: f32,
     /// How large everything is drawn; 1: as the app at 100%.
@@ -93,7 +95,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default() }
     }
 }
 
@@ -162,6 +164,8 @@ pub struct Window {
     pub ask: crate::home::Ask,
     pub dash: crate::dash::State,
     pub asked_accounts: bool,
+    /// When their numbers were last asked for again.
+    pub asked_usage: u64,
     /// The terminals shown, each with its screen.
     pub terms: HashMap<String, crate::term::Term>,
     /// One has the keyboard.
@@ -217,6 +221,7 @@ impl Window {
             ask: Default::default(),
             dash: Default::default(),
             asked_accounts: false,
+            asked_usage: 0,
             terms: HashMap::new(),
             in_term: false,
             setup: None,
@@ -309,7 +314,8 @@ impl Window {
             match e {
                 Event::Joined => {
                     self.away = None;
-                    self.asked_accounts = false;
+                    self.asked_accounts = true;
+                    d.send(json!({ "t": if self.prefs.usage { "accounts_refresh" } else { "accounts_list" } }));
                     self.dash.again();
                     d.send(json!({ "t": "ws_roster" }));
                     d.send(json!({ "t": "recent_chats" }));
@@ -1522,6 +1528,50 @@ mod tests {
         assert!(there(&h, "@claude、@codex 思考中…"));
     }
 
+    #[test]
+    fn the_limits_unfold_under_the_agents_and_are_asked_for_anew() {
+        let mut h = sample();
+        h.settle();
+        let there = |h: &Harness<Window>, t: &str| h.find(Role::Label, t).is_some();
+        assert!(!there(&h, "用量"), "no accounts yet");
+        let now = crate::look::now();
+        let of = |id: &str, kind: &str, name: &str, email: &str| json!({ "id": id, "kind": kind, "name": name, "email": email, "logged_in": true, "usage": { "five_hour": 0.07, "seven_day": 0.19 }, "resets": { "five_hour": now / 1000 + 7530, "seven_day": now / 1000 - 60 }, "usage_at": now });
+        let (mut old, mut out) = (of("c", "codex", "個人", ""), of("d", "claude", "新的", ""));
+        old["usage_at"] = json!(now - 7_500_000);
+        (out["logged_in"], out["usage"]) = (json!(false), json!({}));
+        let all = json!({ "t": "accounts", "accounts": [old, of("a", "claude", "工作", "a@example.com"), of("b", "claude", "同一個", "a@example.com"), out] });
+        h.app.model.apply(all.clone());
+        h.settle();
+        assert!(there(&h, "用量") && !there(&h, "Claude · 工作"), "folded at first");
+        let asked = |h: &Harness<Window>| h.app.sent.borrow().iter().filter(|m| m["t"] == "accounts_refresh").count();
+        h.click(Role::Label, "用量");
+        h.frame();
+        assert_eq!(asked(&h), 1);
+        // The numbers come: it stops turning.
+        h.app.asked_usage = 0;
+        h.app.model.apply(all);
+        h.settle();
+        assert!(there(&h, "Claude · 工作") && there(&h, "a@example.com") && there(&h, "2 個帳號共用這個登入") && !there(&h, "Claude · 同一個"));
+        assert!(there(&h, "Codex · 個人") && there(&h, "2 小時前") && there(&h, "還沒登入"));
+        let count = |t: &str| h.all(Role::Label).iter().filter(|e| e.name() == Some(t)).count();
+        assert_eq!((count("5h 7% · 週 19%"), count("5h 2 小時 5 分後 · 週 已重置") + count("5h 2 小時 6 分後 · 週 已重置")), (2, 2));
+        if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
+            h.assert_snapshot("usage");
+        }
+        h.click(Role::Button, "重新讀取所有帳號的用量");
+        assert_eq!(asked(&h), 2);
+        h.app.asked_usage = 0;
+        h.click(Role::Label, "Codex · 個人");
+        h.settle();
+        assert!(h.all(Role::Button).iter().any(|e| e.name() == Some("移除帳號")), "the accounts' page");
+        h.key(Key::Escape);
+        h.settle();
+        h.click(Role::Label, "用量");
+        h.settle();
+        assert!(!there(&h, "Claude · 工作"));
+        assert_eq!(asked(&h), 2, "folding asks nothing");
+    }
+
     /// What the daemon says for the Dashboard, with something of everything.
     fn with_reports(h: &mut Harness<Window>) {
         let now = crate::look::now();
@@ -1657,7 +1707,9 @@ mod tests {
         h.settle();
         assert_eq!(h.app.sent.borrow().iter().map(|m| (m["t"].as_str().unwrap().to_string(), m["path"].as_str().unwrap_or("").to_string())).collect::<Vec<_>>(), [("worktree_release".into(), "/src/wt/free".into()), ("git_report".into(), String::new())]);
         // A chat of the list opens.
-        h.click(Role::Label, "用量");
+        // Not the sidebar's.
+        let tab = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("用量")).map(|e| e.center()).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        h.click_at(tab);
         h.settle();
         h.click(Role::Label, "400k");
         h.settle();
