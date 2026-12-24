@@ -273,7 +273,7 @@ impl Window {
                 self.mat.about = None;
             }
             quote_of(ui, quote, l);
-            ui.text(format_args!("和 @{who} 另開一串討論這段。聊天裡的其他人看不到，也不會被打斷。")).text_size(12.5).text_color(l.dim);
+            ui.text(format_args!("和 @{who} 另開一串討論。聊天裡的其他人看不到，也不會被打斷。")).text_size(12.5).text_color(l.dim);
             if let Some(text) = self.say_box(ui, "想問什麼？Enter 送出") {
                 self.acts.push(Act::Send(json!({ "t": "thread_open", "panel": panel, "msg": msg, "quote": quote, "text": text })));
                 self.mat.about = None;
@@ -319,6 +319,7 @@ impl Window {
 }
 
 fn quote_of(ui: &mut Ui<'_>, quote: &str, l: Look) {
+    let quote = if quote.trim().is_empty() { "整則回覆" } else { quote };
     ui.row().w_fill().gap(10).items_stretch().children(|ui| {
         ui.column().w(3).rounded_full().bg(l.line_strong).children(|_| {});
         ui.text(quote.trim()).text_size(13).text_color(l.fg2).line_clamp(5).w_fill();

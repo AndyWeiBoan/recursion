@@ -404,7 +404,7 @@ diff -ruN a/src/ui/icon.rs b/src/ui/icon.rs
          let fit = size / (w.max(h).max(1) as f32);
 diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
 --- a/src/ui/popup.rs	2026-12-24 21:57:36.990323949 +0800
-+++ b/src/ui/popup.rs	2026-12-25 00:02:56.078507477 +0800
++++ b/src/ui/popup.rs	2026-12-25 02:31:31.667833031 +0800
 @@ -362,10 +362,11 @@
              side: Side::Bottom,
              align: Align::Start,
@@ -427,7 +427,15 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
          if let Some(id) = self.popover {
              self.ctx.popups.remove(&id);
          }
-@@ -624,6 +627,7 @@
+@@ -472,6 +475,7 @@
+         ContextMenu {
+             ui: self,
+             target: *target,
++            over_text: false,
+         }
+     }
+ 
+@@ -624,6 +628,7 @@
              ui: self,
              id: dialog_id(key),
              title: None,
@@ -435,7 +443,7 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
          }
      }
  
-@@ -1038,12 +1042,19 @@
+@@ -1038,12 +1043,19 @@
  pub struct Popover<'u, 'a> {
      ui: &'u mut Ui<'a>,
      trigger: Response,
@@ -455,7 +463,7 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
      /// The side of the trigger to appear on, below it by default. Without room there, it
      /// appears on the opposite side.
      ///
-@@ -1158,12 +1169,13 @@
+@@ -1158,12 +1170,13 @@
              style = style.w(width);
          }
          let outer = (ui.popover.replace(id), std::mem::take(&mut ui.chosen));
@@ -471,7 +479,40 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
          // Menu items in it can open submenus.
          let panel = ui.peek_id(Kind::Overlay);
          let ((result, panel, node), _) = ui.inert_unless(open, |ui| {
-@@ -1710,9 +1722,17 @@
+@@ -1510,9 +1523,16 @@
+ pub struct ContextMenu<'u, 'a> {
+     ui: &'u mut Ui<'a>,
+     target: Response,
++    over_text: bool,
+ }
+ 
+ impl<'a> ContextMenu<'_, 'a> {
++    /// Opens on anything inside its target too: on selectable text in place of that text's own menu.
++    pub fn over_text(mut self) -> Self {
++        self.over_text = true;
++        self
++    }
++
+     /// Declares the items with `f` while open.
+     ///
+     /// Returns the result of `f`, or `None` when closed. Once closed, it fades out: `f` still
+@@ -1542,7 +1562,14 @@
+         // Text inside that the click was on opens its own edit menu instead.
+         let ctx = &*ui.ctx;
+         let text = ctx.text_menu.is_some_and(|m| ctx.secondary == Some(m.target));
+-        let opening = target.secondary_clicked && !(text && ctx.secondary != Some(target.id));
++        let opening = if self.over_text {
++            ctx.secondary.is_some() && (target.hovered || target.secondary_clicked)
++        } else {
++            target.secondary_clicked && !(text && ctx.secondary != Some(target.id))
++        };
++        if opening && self.over_text && text {
++            ui.ctx.text_menu = None;
++        }
+         if opening && let Some(at) = ui.ctx.input.pointer {
+             ui.ctx.menus.insert(target.id, (at, frame));
+         }
+@@ -1710,9 +1737,17 @@
      ui: &'u mut Ui<'a>,
      id: Id,
      title: Option<Range<u32>>,
@@ -489,7 +530,7 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
      /// The title, which also names the dialog for assistive technology.
      ///
      /// # Examples
-@@ -1783,7 +1803,12 @@
+@@ -1783,7 +1818,12 @@
          if shown <= 0.0 {
              return None;
          }

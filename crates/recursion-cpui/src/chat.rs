@@ -20,11 +20,14 @@ const IN: u32 = 38;
 /// A line of the log.
 #[derive(Debug, PartialEq)]
 pub enum Row {
-    /// A message in words, by its place; `head`: with its author's name above; `end`: the last an
-    /// agent said before someone else spoke, with what can be done with it below.
-    Text { at: usize, head: bool, end: bool },
-    /// Tool calls one after another, folded into one line: those of the first one's agent.
-    Tools { from: usize, to: usize },
+    /// Whose turn it is, over one that begins with no words.
+    Name(usize),
+    /// A message in words, by its place; `head`: with its author's name above.
+    Text { at: usize, head: bool },
+    /// A turn's tool calls, folded into one line under its words.
+    Tools(Vec<usize>),
+    /// What can be done with an agent's turn, below it: with its last words.
+    End(usize),
     /// An agent asks whether it may.
     Ask(usize),
     Poll(usize),
@@ -32,52 +35,88 @@ pub enum Row {
     Note(usize),
 }
 
-/// The log's lines, out of a chat's messages; `more`: there are earlier ones, not fetched yet.
-pub fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
-    let mut out = Vec::new();
-    let mut last = "";
-    for (i, m) in messages.iter().enumerate().filter(|(_, m)| m.run.is_none()) {
-        match m.kind.as_str() {
-            "text" if m.text.is_empty() && !m.streaming => continue,
-            "text" => out.push(Row::Text { at: i, head: m.turn || m.from != last || m.from == "you", end: false }),
-            "tool" => {
-                // Agents at work at once take turns: each has one line of them.
-                let own = out.iter_mut().rev().take_while(|r| matches!(r, Row::Tools { .. })).find_map(|r| match r {
-                    Row::Tools { from, to } if messages[*from].from == m.from => Some(to),
-                    _ => None,
-                });
-                match own {
-                    Some(to) => *to = i,
-                    None => out.push(Row::Tools { from: i, to: i }),
-                }
-                continue;
-            }
-            "think" | "todo" | "changes" => continue,
-            "permission" => out.push(Row::Ask(i)),
-            "poll" => out.push(Row::Poll(i)),
-            "doc" => out.push(Row::Doc(i)),
-            _ => out.push(Row::Note(i)),
+impl Row {
+    /// The message it is of, and which of that one's rows.
+    fn at(&self) -> (usize, u8) {
+        match self {
+            Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) => (*at, 0),
+            Row::Tools(calls) => (calls[0], 0),
+            Row::Name(at) => (*at, 1),
+            Row::End(at) => (*at, 2),
         }
-        last = &m.from;
     }
+}
+
+/// The log's lines, out of a chat's messages; `more`: there are earlier ones, not fetched yet.
+/// An agent's turn stands together though others speak in between (Transcript in
+/// ui/src/WorkspaceView.tsx): its words, its tool calls on a line, then its cards.
+pub fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
+    const OWN: [&str; 8] = ["text", "tool", "doc", "permission", "error", "changes", "todo", "think"];
+    let mut turns: Vec<Vec<usize>> = Vec::new();
+    let mut open: HashMap<&str, usize> = HashMap::new();
+    let mut asks = Vec::new();
     // Tools the chat was cut in the middle of wait for the rest of theirs: their line would become
     // another once it comes, and the list lose its place by it.
-    if more && out.len() > 1 && matches!(out[0], Row::Tools { .. }) {
-        out.remove(0);
-    }
-    let mut after = "";
-    for r in out.iter_mut().rev() {
-        match r {
-            Row::Text { at, head, end } => {
-                let m = &messages[*at];
-                *end = m.from != "you" && m.from != after && !m.streaming;
-                // Above its first words another turn of the same agent ends.
-                after = if *head { "" } else { &m.from };
+    let mut cut = Vec::new();
+    for (i, m) in messages.iter().enumerate().filter(|(_, m)| m.run.is_none()) {
+        if m.from == "you" || m.from == "system" || !OWN.contains(&m.kind.as_str()) {
+            turns.push(vec![i]);
+            continue;
+        }
+        // Whoever is asked now is asked at the end, not up in a turn out of sight.
+        if m.kind == "permission" && m.state == "pending" {
+            asks.push(Row::Ask(i));
+            continue;
+        }
+        match open.get(m.from.as_str()) {
+            Some(&t) if (!m.turn || m.kind == "changes") && !(m.kind == "text" && m.from_thread.is_some()) => turns[t].push(i),
+            was => {
+                if more && was.is_none() && !m.turn {
+                    cut.push(turns.len());
+                }
+                open.insert(&m.from, turns.len());
+                turns.push(vec![i]);
             }
-            Row::Tools { from, .. } => after = &messages[*from].from,
-            _ => {}
         }
     }
+    let mut out = Vec::new();
+    let all = turns.len();
+    for (n, t) in turns.into_iter().enumerate() {
+        let m = &messages[t[0]];
+        if m.from == "you" || m.from == "system" || !OWN.contains(&m.kind.as_str()) {
+            match m.kind.as_str() {
+                "text" if m.text.is_empty() => {}
+                "text" => out.push(Row::Text { at: t[0], head: true }),
+                "poll" => out.push(Row::Poll(t[0])),
+                _ => out.push(Row::Note(t[0])),
+            }
+            continue;
+        }
+        let of = |kind: &str| t.iter().copied().filter(|&i| messages[i].kind == kind).collect::<Vec<_>>();
+        let words: Vec<usize> = of("text").into_iter().filter(|&i| !messages[i].text.is_empty() || messages[i].streaming).collect();
+        let calls = of("tool");
+        let cards: Vec<Row> = t.iter().filter_map(|&i| match messages[i].kind.as_str() {
+            "permission" => Some(Row::Ask(i)),
+            "doc" => Some(Row::Doc(i)),
+            "error" => Some(Row::Note(i)),
+            _ => None,
+        }).collect();
+        if words.is_empty() && (calls.is_empty() && cards.is_empty() || all > 1 && cut.contains(&n)) {
+            continue;
+        }
+        if words.is_empty() {
+            out.push(Row::Name(t[0]));
+        }
+        out.extend(words.iter().enumerate().map(|(k, &at)| Row::Text { at, head: k == 0 }));
+        if !calls.is_empty() {
+            out.push(Row::Tools(calls));
+        }
+        out.extend(cards);
+        if let Some(&last) = words.last() {
+            out.push(Row::End(last));
+        }
+    }
+    out.extend(asks);
     out
 }
 
@@ -100,41 +139,71 @@ impl Window {
             self.read.clear();
         }
         let (lines, read, unfolded, acts) = (&self.lines.2, &mut self.read, &mut self.unfolded, &mut self.acts);
-        // The last words of each agent are marked: its latest.
+        // Each agent's latest turn is marked, by where its name is.
         let mut newest: HashMap<&str, usize> = HashMap::new();
+        // Of these, the row that ends it: shown once it is done.
+        let mut last: HashMap<&str, usize> = HashMap::new();
         for r in lines {
-            if let Row::Text { at, head: true, .. } = r {
-                newest.insert(&chat.messages[*at].from, *at);
+            match r {
+                Row::Text { at, head: true } | Row::Name(at) => drop(newest.insert(&chat.messages[*at].from, *at)),
+                Row::End(at) => drop(last.insert(&chat.messages[*at].from, *at)),
+                _ => {}
             }
         }
+        let at_work = |from: &str| chat.members.iter().any(|m| m.id == from && !m.idle());
+        // A press of the other button: what is selected then is what its menu is about.
+        if ui.input().secondary {
+            self.menu_quote = self.selected.take().map(|s| (s.msg, s.text));
+            self.hushed = ui.selected_text().map(|(t, ..)| t.trim().to_string());
+        }
+        let picked = self.menu_quote.clone();
+        let cut = self.rewinding.as_ref().filter(|r| r.0 == panel).and_then(|r| chat.messages.iter().position(|m| m.id == r.1));
         // Where each message drawn is, for whose words are selected.
         let mut places: Vec<(usize, Rect)> = Vec::new();
         let mut link = None;
         // Its own place for each chat: one goes back to where it was read.
         let (top, away) = ui.key(panel, |ui| ui.column().fill().children(|ui| {
-            let log = ui.list(lines.len()).fill().estimated_row_height(90).stick_to_end().row_key(|i| match &lines[i] {
-                Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) => &chat.messages[*at].id,
-                Row::Tools { from, .. } => &chat.messages[*from].id,
+            let log = ui.list(lines.len()).fill().estimated_row_height(90).stick_to_end().row_key(|i| {
+                let (at, part) = lines[i].at();
+                (&chat.messages[at].id, part)
             });
             let log = log.show(|ui, i| {
-                ui.row().w_fill().px(20).justify_center().when(i + 1 == lines.len(), |r| r.pb(56)).children(|ui| {
+                let doomed = cut.is_some_and(|c| lines[i].at().0 >= c);
+                let first = doomed && (i == 0 || cut.is_some_and(|c| lines[i - 1].at().0 < c));
+                ui.column().w_fill().children(|ui| {
+                if first {
+                    ui.column().w_fill().px(20).pt(10).gap(6).items_center().children(|ui| {
+                        ui.column().w_fill().max_w(WIDE).h(1).bg(l.err.alpha(0.7)).children(|_| {});
+                        ui.text("送出後，從這裡開始的訊息都會被刪除").text_size(12).text_color(l.err);
+                    });
+                }
+                ui.row().w_fill().px(20).justify_center().opacity(if doomed { 0.35 } else { 1.0 }).when(i + 1 == lines.len(), |r| r.pb(56)).children(|ui| {
                     ui.column().w_fill().max_w(WIDE).children(|ui| match &lines[i] {
-                        Row::Text { at, head, end } => {
+                        Row::Name(at) => {
+                            let m = &chat.messages[*at];
+                            Say { chat, m, read, acts, panel }.named(ui, newest.get(m.from.as_str()) == Some(at));
+                        }
+                        Row::Text { at, head } => {
                             let m = &chat.messages[*at];
                             let mut say = Say { chat, m, read, acts, panel };
-                            let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, *end, newest.get(m.from.as_str()) == Some(at)) };
+                            let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at)) };
                             link = link.take().or(clicked);
                             places.push((*at, r.rect()));
+                            let quote = picked.as_ref().filter(|p| p.0 == m.id).map_or("", |p| &p.1);
+                            ui.context_menu(&r).over_text().children(|ui| menu(ui, acts, chat, m, quote, panel));
                         }
-                        Row::Tools { from, to } => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
-                            // Under another's words it is said whose they are.
-                            let above = i.checked_sub(1).map(|i| match &lines[i] {
-                                Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) => *at,
-                                Row::Tools { from, .. } => *from,
-                            });
-                            let own = &chat.messages[*from].from;
-                            let who = above.filter(|a| chat.messages[*a].from != *own).map(|_| chat.name(own));
-                            tools(ui, &chat.messages[*from..=*to], who, unfolded)
+                        Row::End(at) => {
+                            let m = &chat.messages[*at];
+                            // Its room is kept while it works: all above it would jump.
+                            if m.streaming || at_work(&m.from) && last.get(m.from.as_str()) == Some(at) {
+                                ui.column().h(34).children(|_| {});
+                            } else {
+                                Say { chat, m, read, acts, panel }.actions(ui);
+                            }
+                        }
+                        Row::Tools(calls) => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
+                            let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
+                            tools(ui, &calls, at_work(&calls[0].from), unfolded)
                         }),
                         Row::Ask(at) => ui.column().w_fill().pl(IN).py(6).children(|ui| ask(ui, acts, chat, &chat.messages[*at])),
                         Row::Poll(at) => ui.column().w_fill().pl(IN).py(8).children(|ui| match chat.polls.iter().find(|p| p.id == chat.messages[*at].poll) {
@@ -151,6 +220,7 @@ impl Window {
                                     ui.text(format_args!("@{} 的文件 · 用瀏覽器打開", chat.name(&m.from))).text_size(11.5).text_color(l.dim);
                                 });
                             });
+                            ui.context_menu(&r).over_text().children(|ui| menu(ui, acts, chat, m, "", panel));
                             if r.clicked() {
                                 acts.push(Act::Doc { panel: panel.into(), id: m.doc.clone() });
                             }
@@ -165,6 +235,7 @@ impl Window {
                             });
                         }
                     });
+                });
                 });
             });
             let away = !ui.is_scrolled_to_end(&log);
@@ -202,7 +273,11 @@ impl Window {
         let now = ui.selected_text().map(|(text, from, to)| (text.trim().to_string(), from, to));
         let held = ui.input().down;
         let on_menu = self.selected.as_ref().is_some_and(|s| ui.input().pointer.is_some_and(|(x, y)| (s.menu.x..s.menu.x + s.menu.w).contains(&x) && (s.menu.y..s.menu.bottom()).contains(&y)));
-        match now.filter(|(t, ..)| !t.is_empty()) {
+        // Those the other menu was opened on have it, not this one too.
+        if self.hushed.is_some() && self.hushed != now.as_ref().map(|n| n.0.clone()) {
+            self.hushed = None;
+        }
+        match now.filter(|(t, ..)| !t.is_empty() && self.hushed.is_none()) {
             Some((text, from, to)) if !held && !on_menu => {
                 // Whose it is: the message it begins in.
                 let msg = places.iter().find(|(_, r)| r.y - 2.0 <= from.1 && from.1 <= r.bottom()).map(|(at, _)| chat.messages[*at].id.clone());
@@ -242,7 +317,7 @@ impl Window {
                         done = true;
                         self.acts.push(match hint {
                             "" => Act::Discuss { panel: panel.into(), msg: s.msg.clone(), quote: s.text.clone() },
-                            _ => Act::Quote { panel: panel.into(), seq: m.seq, who: chat.name(&m.from).into(), text: s.text.clone() },
+                            _ => Act::Quote { panel: panel.into(), seq: m.seq, who: said_by(chat, m), text: s.text.clone(), doubt: false },
                         });
                     }
                 });
@@ -322,35 +397,43 @@ impl Say<'_> {
         })
     }
 
-    fn theirs(&mut self, ui: &mut Ui<'_>, head: bool, end: bool, newest: bool) -> (Option<String>, Response) {
+    /// Over an agent's turn: its face and name, and while the pointer is there what ran it, and when.
+    fn title(&mut self, ui: &mut Ui<'_>, newest: bool, over: bool) {
         let (l, m) = (look(ui), self.m);
+        let who = self.chat.members.iter().find(|x| x.id == m.from);
+        let color = color_of(&m.from);
+        ui.row().w_fill().h(24).gap(12).items_center().children(|ui| {
+            ui.row().w(IN - 12).pl(2).children(|ui| avatar(ui, who.map_or("acp", |w| &w.kind), 22));
+            ui.row().gap(7).items_center().children(|ui| {
+                ui.text(format_args!("@{}", self.chat.name(&m.from))).text_size(13).font_semibold().text_color(color);
+                if newest {
+                    ui.stack().size(12, 12).children(|ui| {
+                        ui.column().size(12, 12).rounded_full().bg(color.alpha(0.16)).children(|_| {});
+                        ui.column().size(6, 6).rounded_full().bg(color).self_center().justify_self_center().children(|_| {});
+                    });
+                }
+                if m.streaming {
+                    ui.spinner();
+                }
+                ui.text(format_args!("#{} · {} · {}", m.seq, who.map_or("", |w| w.runs()), clock(m.ts))).text_size(12).text_color(if over { l.dim } else { l.dim.alpha(0.0) });
+            });
+        });
+    }
+
+    fn named(&mut self, ui: &mut Ui<'_>, newest: bool) {
+        let over = ui.local("over", || false);
+        let (_, r) = ui.column().w_fill().pt(22).pb(2).children_with_response(|ui| self.title(ui, newest, over));
+        let now = r.hovered();
+        ui.local_mut("over", || false, |o| *o = now);
+    }
+
+    fn theirs(&mut self, ui: &mut Ui<'_>, head: bool, newest: bool) -> (Option<String>, Response) {
         ui.column().w_fill().pt(if head { 22 } else { 6 }).children_with_response(|ui| {
             let over = ui.local("over", || false);
-            let who = self.chat.members.iter().find(|x| x.id == m.from);
             if head {
-                let color = color_of(&m.from);
-                ui.row().w_fill().h(24).gap(12).items_center().children(|ui| {
-                    ui.row().w(IN - 12).pl(2).children(|ui| avatar(ui, who.map_or("acp", |w| &w.kind), 22));
-                    ui.row().gap(7).items_center().children(|ui| {
-                        ui.text(format_args!("@{}", self.chat.name(&m.from))).text_size(13).font_semibold().text_color(color);
-                        if newest {
-                            ui.stack().size(12, 12).children(|ui| {
-                                ui.column().size(12, 12).rounded_full().bg(color.alpha(0.16)).children(|_| {});
-                                ui.column().size(6, 6).rounded_full().bg(color).self_center().justify_self_center().children(|_| {});
-                            });
-                        }
-                        if m.streaming {
-                            ui.spinner();
-                        }
-                        ui.text(format_args!("#{} · {} · {}", m.seq, who.map_or("", |w| w.runs()), clock(m.ts))).text_size(12).text_color(if over { l.dim } else { l.dim.alpha(0.0) });
-                    });
-                });
+                self.title(ui, newest, over);
             }
-            let link = ui.column().w_fill().pl(IN).pt(if head { 5 } else { 0 }).gap(9).children(|ui| self.words(ui, 15.0));
-            if end {
-                self.actions(ui);
-            }
-            link
+            ui.column().w_fill().pl(IN).pt(if head { 5 } else { 0 }).gap(9).children(|ui| self.words(ui, 15.0))
         })
         .also(ui, |ui, r| {
             let now = r.hovered();
@@ -397,20 +480,93 @@ impl<T> Also for (T, Response) {
     }
 }
 
-/// `among`: the messages from the first call to the last; what isn't shown of an agent's turn (its
-/// thoughts, its steps) can stand between.
-fn tools(ui: &mut Ui<'_>, among: &[Msg], who: Option<&str>, unfolded: &mut HashSet<String>) {
+/// Whose words, as a quote of them says it.
+fn said_by(chat: &Chat, m: &Msg) -> String {
+    match m.kind.as_str() {
+        "doc" => format!("文件「{}」", m.title),
+        _ if m.from == "you" => "你".into(),
+        _ => format!("@{}", chat.name(&m.from)),
+    }
+}
+
+/// What a message's menu offers (MessageMenu in ui/src/WorkspaceView.tsx); `quote`: the words of it
+/// that were selected.
+fn menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, quote: &str, panel: &str) {
+    let (theirs, words) = (m.from != "you", m.kind == "text");
+    let answer = |text: &str, doubt| Act::Quote { panel: panel.into(), seq: m.seq, who: said_by(chat, m), text: text.into(), doubt };
+    if ui.menu_item("引用回覆").icon(icons::REPLY).clicked() {
+        acts.push(answer("", false));
+    }
+    if !quote.is_empty() && ui.menu_item("引用選取的這段").icon(icons::REPLY).clicked() {
+        acts.push(answer(quote, false));
+    }
+    if !theirs && ui.menu_item("從這則重新開始（Rewind）").icon(icons::REWIND).clicked() {
+        acts.push(Act::Rewind(Some((panel.into(), m.id.clone()))));
+    }
+    if theirs && words && !m.streaming {
+        if chat.doubts.iter().any(|d| d.msg == m.id && d.ask.is_empty() && d.state != "checking") {
+            if ui.menu_item("取消疑慮").icon(icons::FLAG).clicked() {
+                acts.push(Act::Send(json!({ "t": "doubt_clear", "panel": panel, "msg": m.id })));
+            }
+        } else if ui.menu_item(if quote.is_empty() { "標記有疑慮" } else { "對選取的部分標記疑慮" }).icon(icons::FLAG).clicked() {
+            acts.push(answer(quote, true));
+        }
+        let whole = chat.threads.iter().filter(|t| t.msg == m.id && t.whole && !t.removed).max_by_key(|t| t.updated);
+        if ui.menu_item(if whole.is_some() { "打開整則的討論串" } else { "討論整則" }).icon(icons::THREAD).clicked() {
+            acts.push(match whole {
+                Some(t) => Act::Thread(t.id.clone()),
+                None => Act::Discuss { panel: panel.into(), msg: m.id.clone(), quote: String::new() },
+            });
+        }
+        if !quote.is_empty() && ui.menu_item("討論選取的這段").icon(icons::THREAD).clicked() {
+            acts.push(Act::Discuss { panel: panel.into(), msg: m.id.clone(), quote: quote.into() });
+        }
+    }
+    if words && ui.menu_item(if quote.is_empty() { "複製整則" } else { "複製選取的字" }).icon(icons::COPY).clicked() {
+        ui.copy_text(if quote.is_empty() { &m.text } else { quote });
+        acts.push(Act::Say("已複製".into()));
+    }
+    if m.streaming {
+        return;
+    }
+    ui.menu_separator();
+    // Not under an agent's hands.
+    let busy: Vec<String> = chat.members.iter().filter(|m| !m.idle()).map(|m| format!("@{}", m.alias)).collect();
+    if !busy.is_empty() {
+        ui.menu_item(format_args!("封存到這裡（等 {} 做完）", busy.join(" "))).icon(icons::RECAP).disabled(true);
+    } else if ui.menu_item("封存到這裡").icon(icons::RECAP).clicked() {
+        let from = chat.first.or(chat.messages.first().map(|m| m.seq)).unwrap_or(m.seq);
+        let n = chat.older + chat.messages.iter().filter(|x| x.seq >= from && x.seq <= m.seq).count();
+        acts.push(Act::Sure {
+            title: format!("封存 #{from}–#{}（{n} 則）？", m.seq),
+            text: "訊息會從聊天移到回顧卡片，之後可以在卡片上總結。".into(),
+            yes: "封存".into(),
+            then: json!({ "t": "recap_clear", "panel": panel, "upto": m.seq, "summarize": false, "compact": false }),
+        });
+    }
+}
+
+/// `busy`: their agent is at work; one that was stopped leaves calls with no end.
+fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<String>) {
     let l = look(ui);
-    let calls: Vec<&Msg> = among.iter().filter(|m| m.kind == "tool" && m.from == among[0].from).collect();
     let id = &calls[0].id;
     let open = unfolded.contains(id);
-    let running = calls.iter().any(|c| c.result.is_none() && c.ended.is_none());
+    let now = calls.iter().position(|c| busy && c.result.is_none() && c.ended.is_none());
+    let running = now.is_some();
     let failed = calls.iter().filter(|c| c.is_error).count();
-    let label = match failed {
-        0 => format!("{} {} 個工具", if running { "正在跑" } else { "跑了" }, calls.len()),
-        n => format!("跑了 {} 個工具，{n} 個失敗", calls.len()),
+    let label = match (now, failed) {
+        // Which, and what for.
+        (Some(i), _) => {
+            let c = calls[i];
+            let said = c.detail.split_once("\n\n").filter(|_| c.name == "Bash").map_or(c.summary.as_str(), |d| d.0);
+            let line = said.lines().next().unwrap_or("").trim();
+            let short: String = line.chars().take(48).collect();
+            let more = if short.len() < line.len() { "…" } else { "" };
+            format!("{}{}{short}{more}{}", c.name, if short.is_empty() { "" } else { " · " }, if calls.len() > 1 { format!(" · 第 {} 個", i + 1) } else { String::new() })
+        }
+        (None, 0) => format!("跑了 {} 個工具", calls.len()),
+        (None, n) => format!("跑了 {} 個工具（{n} 個失敗）", calls.len()),
     };
-    let label = who.map_or(label.clone(), |w| format!("@{w} {label}"));
     let icon = if open { icons::DROPDOWN } else { icons::EXPAND };
     let mut th = ui.theme();
     th.foreground = l.dim;

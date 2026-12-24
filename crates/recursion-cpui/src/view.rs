@@ -45,8 +45,13 @@ pub enum Act {
     Rename { panel: bool, id: String, name: String },
     /// What to ask first, and what is sent on a yes: one thing, or a list of them.
     Sure { title: String, text: String, yes: String, then: Value },
-    /// Words of a message into the box to write in.
-    Quote { panel: String, seq: u64, who: String, text: String },
+    /// Words of a message into the box to write in, or a line that says which one; `doubt`: what is
+    /// asked under it is a doubt of it.
+    Quote { panel: String, seq: u64, who: String, text: String, doubt: bool },
+    /// The chat goes on from this message of the human's, once what is in the box is sent; none: no more.
+    Rewind(Option<(String, String)>),
+    /// A thread there is.
+    Thread(String),
     /// A thread about words of a message.
     Discuss { panel: String, msg: String, quote: String },
     Doc { panel: String, id: String },
@@ -62,6 +67,8 @@ pub struct Draft {
     pub files: Vec<String>,
     pub spells: Vec<Spell>,
     pub skill: Option<String>,
+    /// Messages quoted as doubted.
+    pub doubts: Vec<u64>,
 }
 
 /// How the window was left, kept beside the daemon's data.
@@ -151,6 +158,13 @@ pub struct Window {
     themed: String,
     saved: Prefs,
     pub selected: Option<Selected>,
+    /// The message and the words the other button's menu was opened on, and these words again,
+    /// until others are selected: no menu beside them.
+    pub menu_quote: Option<(String, String)>,
+    pub hushed: Option<String>,
+    /// The chat and its message to begin again from, and what the box held before.
+    pub rewinding: Option<(String, String)>,
+    pub held: Option<Draft>,
     pub mention: crate::composer::Mention,
     /// The box to write in made tall; its row of formats shown.
     pub tall: bool,
@@ -209,6 +223,10 @@ impl Window {
             prefs,
             themed: String::new(),
             selected: None,
+            menu_quote: None,
+            hushed: None,
+            rewinding: None,
+            held: None,
             mention: Default::default(),
             tall: false,
             formats: false,
@@ -498,13 +516,38 @@ impl Window {
                 self.sure = (title, text, yes, then);
                 ui.open_dialog("sure");
             }
-            Act::Quote { panel, seq, who, text } => {
-                let d = &mut self.drafts.entry(panel).or_default().text;
+            Act::Rewind(to) => {
+                // What the box held comes back, unless another message of the same chat is next.
+                if let Some((panel, _)) = self.rewinding.take() {
+                    if to.as_ref().is_none_or(|t| t.0 != panel) {
+                        self.drafts.insert(panel, self.held.take().unwrap_or_default());
+                    }
+                }
+                self.mention.focus = true;
+                let Some((panel, msg)) = to else { return };
+                let Some(m) = self.model.chats.get(&panel).and_then(|c| c.messages.iter().find(|m| m.id == msg)) else { return };
+                let again = Draft { text: m.text.clone(), files: m.files.clone(), spells: m.spells.clone(), skill: m.skill.clone(), doubts: vec![] };
+                let was = self.drafts.insert(panel.clone(), again);
+                self.held.get_or_insert_with(|| was.unwrap_or_default());
+                self.rewinding = Some((panel, msg));
+            }
+            Act::Thread(id) => {
+                self.materials = Some(Tab::Threads);
+                (self.mat.thread, self.mat.about) = (Some(id), None);
+            }
+            Act::Quote { panel, seq, who, text, doubt } => {
+                let d = self.drafts.entry(panel).or_default();
+                if doubt && !d.doubts.contains(&seq) {
+                    d.doubts.push(seq);
+                }
+                let d = &mut d.text;
                 if !d.trim().is_empty() {
                     d.truncate(d.trim_end().len());
                     d.push_str("\n\n");
                 }
-                d.push_str(&format!("> ↩#{seq} @{who}\n"));
+                d.push_str(&format!("> ↩#{seq} {who}\n"));
+                // Enough of a long one to know it by.
+                let text = if text.chars().count() > 300 { text.chars().take(299).chain(['…']).collect() } else { text };
                 text.lines().for_each(|l| d.push_str(&format!("> {l}\n")));
                 self.mention.focus = true;
             }
@@ -1117,13 +1160,13 @@ mod tests {
     #[test]
     fn tools_between_words_fold_into_one_line() {
         let m: Vec<Msg> = [msg("1", 1, "you", "text", "hi"), msg("2", 2, "a", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "a", "text", "done")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
-        assert_eq!(rows(&m, false), [Row::Text { at: 0, head: true, end: false }, Row::Tools { from: 1, to: 2 }, Row::Text { at: 3, head: true, end: true }]);
+        assert_eq!(rows(&m, false), [Row::Text { at: 0, head: true }, Row::Text { at: 3, head: true }, Row::Tools(vec![1, 2]), Row::End(3)]);
     }
 
     #[test]
     fn two_agents_at_work_have_a_line_of_tools_each() {
         let m: Vec<Msg> = [msg("1", 1, "a", "tool", ""), msg("2", 2, "b", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "b", "tool", "")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
-        assert_eq!(rows(&m, false), [Row::Tools { from: 0, to: 2 }, Row::Tools { from: 1, to: 3 }]);
+        assert_eq!(rows(&m, false), [Row::Name(0), Row::Tools(vec![0, 2]), Row::Name(1), Row::Tools(vec![1, 3])]);
     }
 
     #[test]
@@ -1603,6 +1646,131 @@ mod tests {
         h.settle();
         assert!(!there(&h, "Claude · 工作"));
         assert_eq!(asked(&h), 2, "folding asks nothing");
+    }
+
+    #[test]
+    fn a_turn_that_begins_with_a_tool_says_whose_it_is() {
+        let mut h = sample();
+        let say = |h: &mut Harness<Window>, m: Value| h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": m }));
+        for m in h.app.model.chats.get_mut("p").unwrap().members.iter_mut() {
+            m.status = "tool".into();
+        }
+        say(&mut h, json!({ "id": "q", "seq": 20, "from": "you", "kind": "text", "text": "隨便給我一個 html" }));
+        say(&mut h, json!({ "id": "w", "seq": 21, "from": "a", "kind": "tool", "turn": true, "name": "Write document", "summary": "「港口的一天」", "result": null, "ended": null }));
+        say(&mut h, json!({ "id": "c", "seq": 22, "from": "b", "kind": "text", "turn": true, "text": "我會做一張明信片。" }));
+        h.frame();
+        let at = |h: &Harness<Window>, role, t: &str| h.all(role).iter().filter(|e| e.name() == Some(t) && e.rect().x > 300.0).map(|e| e.rect().y).fold(f32::MIN, f32::max);
+        let (name, line, other) = (at(&h, Role::Label, "@claude"), at(&h, Role::Button, "Write document · 「港口的一天」"), at(&h, Role::Label, "我會做一張明信片。"));
+        assert!(name < line && line < other && line - name < 60.0, "{name} {line} {other}");
+        if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
+            h.assert_snapshot("turn");
+        }
+        // What it says next stays with it, over the other's.
+        say(&mut h, json!({ "id": "w", "seq": 21, "from": "a", "kind": "tool", "turn": true, "name": "Write document", "result": "ok", "ended": 2 }));
+        say(&mut h, json!({ "id": "x", "seq": 23, "from": "a", "kind": "text", "text": "做好了" }));
+        h.frame();
+        assert!(at(&h, Role::Label, "做好了") < at(&h, Role::Button, "跑了 1 個工具") && at(&h, Role::Button, "跑了 1 個工具") < at(&h, Role::Label, "我會做一張明信片。"));
+        // A question of its is at the end, wherever its turn is.
+        say(&mut h, json!({ "id": "y", "seq": 24, "from": "a", "kind": "permission", "state": "pending", "tool": "Bash", "summary": "ls" }));
+        h.frame();
+        assert!(at(&h, Role::Label, "@claude 想要使用 Bash") > at(&h, Role::Label, "我會做一張明信片。"));
+    }
+
+    #[test]
+    fn a_message_has_its_menu() {
+        let mut h = sample();
+        h.settle();
+        let on = |h: &mut Harness<Window>, words: &str| {
+            let r = h.find(Role::Label, words).unwrap().rect();
+            h.secondary_click_at((r.x + 20.0, r.y + 6.0));
+            h.settle();
+        };
+        let theirs = "我會再測一次中文輸入。選字時按 Enter 只確認候選字，選完後再按才送出。";
+        on(&mut h, theirs);
+        if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
+            h.assert_snapshot("menu");
+        }
+        assert!(h.find(Role::MenuItem, "從這則重新開始（Rewind）").is_none(), "an agent's is not to begin from");
+        h.click(Role::MenuItem, "引用回覆");
+        h.settle();
+        assert_eq!(h.app.drafts["p"].text, "> ↩#5 @claude\n");
+        on(&mut h, theirs);
+        h.click(Role::MenuItem, "標記有疑慮");
+        h.settle();
+        h.type_text("真的嗎");
+        let d = h.app.drafts["p"].clone();
+        assert_eq!(crate::composer::message("p", &d)["doubts"], json!([5]));
+        assert_eq!(crate::composer::message("p", &Draft { text: "> ↩#51 @claude\n真的嗎".into(), ..d })["doubts"], Value::Null, "no longer quoted");
+        on(&mut h, theirs);
+        h.click(Role::MenuItem, "討論整則");
+        h.settle();
+        assert_eq!(h.app.mat.about, Some(("5".into(), String::new())));
+        assert!(h.find(Role::Label, "整則回覆").is_some());
+        h.app.materials = None;
+        h.settle();
+        on(&mut h, theirs);
+        assert_eq!(h.click(Role::MenuItem, "複製整則").clipboard.as_deref(), Some(theirs));
+        h.settle();
+        on(&mut h, theirs);
+        h.click(Role::MenuItem, "封存到這裡");
+        h.settle();
+        assert_eq!(h.app.sure.0, "封存 #1–#5（5 則）？");
+        assert!(h.find(Role::Button, "封存").is_some());
+        assert!(!h.app.sent.borrow().iter().any(|m| m["t"] == "recap_clear"), "asked first");
+        h.click(Role::Button, "取消");
+        h.settle();
+        // Not under an agent's hands.
+        h.app.model.chats.get_mut("p").unwrap().members[0].status = "thinking".into();
+        h.settle();
+        on(&mut h, theirs);
+        assert!(h.find(Role::MenuItem, "封存到這裡（等 @claude 做完）").is_some());
+    }
+
+    #[test]
+    fn words_selected_are_what_the_menu_is_about() {
+        let mut h = sample();
+        h.settle();
+        let r = h.find(Role::Label, "我會再測一次中文輸入。選字時按 Enter 只確認候選字，選完後再按才送出。").unwrap().rect();
+        h.double_click(Role::Label, "我會再測一次中文輸入。選字時按 Enter 只確認候選字，選完後再按才送出。");
+        h.settle();
+        let word = h.app.selected.clone().expect("selected").text;
+        h.secondary_click_at((r.x + 20.0, r.y + 6.0));
+        h.settle();
+        assert!(h.app.selected.is_none(), "one menu, not two");
+        h.click(Role::MenuItem, "引用選取的這段");
+        h.settle();
+        assert_eq!(h.app.drafts["p"].text, format!("> ↩#5 @claude\n> {word}\n"));
+    }
+
+    #[test]
+    fn a_chat_begins_again_from_a_message_once_it_is_sent() {
+        let mut h = sample();
+        h.settle();
+        h.type_text("寫到一半");
+        h.settle();
+        let again = |h: &mut Harness<Window>| {
+            let r = h.find(Role::Label, "切換聊天時，未送出的文字要怎麼處理？").unwrap().rect();
+            h.secondary_click_at((r.x + 20.0, r.y + 6.0));
+            h.settle();
+            h.click(Role::MenuItem, "從這則重新開始（Rewind）");
+            h.settle();
+        };
+        again(&mut h);
+        assert_eq!(h.app.drafts["p"].text, "切換聊天時，未送出的文字要怎麼處理？");
+        assert!(h.find(Role::Label, "送出後，從這裡開始的訊息都會被刪除").is_some() && h.find(Role::Label, "這則和之後的 2 則訊息會被刪除 · 檔案變更不會復原").is_some());
+        if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
+            h.assert_snapshot("rewind");
+        }
+        h.key(Key::Escape);
+        h.settle();
+        assert_eq!((h.app.drafts["p"].text.as_str(), h.app.rewinding.is_none()), ("寫到一半", true), "what was written is back");
+        again(&mut h);
+        h.type_text("！");
+        h.key(Key::Enter);
+        h.settle();
+        let sent = h.app.sent.borrow().iter().find(|m| m["t"] == "ws_rewind").cloned().unwrap();
+        assert_eq!((sent["msg"].as_str(), sent["text"].as_str()), (Some("3"), Some("切換聊天時，未送出的文字要怎麼處理？！")));
+        assert!(h.app.rewinding.is_none() && !h.app.sent.borrow().iter().any(|m| m["t"] == "ws_send"));
     }
 
     /// What the daemon says for the Dashboard, with something of everything.

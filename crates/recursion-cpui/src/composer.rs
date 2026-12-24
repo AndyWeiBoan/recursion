@@ -66,6 +66,11 @@ pub fn message(panel: &str, d: &Draft) -> Value {
     if let Some(s) = &d.skill {
         m["skill"] = json!(s);
     }
+    // Only the doubts still quoted in what is sent.
+    let doubts: Vec<u64> = d.doubts.iter().copied().filter(|n| d.text.lines().any(|l| l.trim_start().strip_prefix('>').and_then(|l| l.trim_start().strip_prefix("↩#")).is_some_and(|l| l.split(|c: char| !c.is_ascii_digit()).next() == Some(&n.to_string())))).collect();
+    if !doubts.is_empty() {
+        m["doubts"] = json!(doubts);
+    }
     m
 }
 
@@ -127,12 +132,30 @@ impl Window {
                 self.mention.not = Some(self.mention.at.start);
             }
         }
+        // Where it begins again from; gone from the chat meanwhile, there is nothing to go back to.
+        let back = self.rewinding.as_ref().filter(|r| r.0 == panel).map(|r| chat.messages.iter().position(|m| m.id == r.1));
+        if back == Some(None) {
+            self.acts.push(Act::Rewind(None));
+        }
+        let back = back.flatten();
         let enter = ui.input().keys.contains(&Key::Enter) && !ui.input().shift && !composing;
         let mut go = false;
         let tall = if self.tall { (ui.window_size().1 * 0.6).max(160.0) } else { 0.0 };
         ui.column().w_fill().px(20).pb(18).items_center().children(|ui| {
             ui.column().w_fill().max_w(WIDE).gap(6).children(|ui| {
                 busy_line(ui, l, &chat);
+                if let Some(at) = back {
+                    let n = chat.messages[at + 1..].iter().filter(|m| m.kind == "text").count();
+                    ui.row().w_fill().h(30).px(10).gap(8).items_center().rounded(8).border(1, l.err.alpha(0.5)).children(|ui| {
+                        ui.icon(icons::REWIND).size(13).text_color(l.err);
+                        ui.text("從這則訊息重新開始").text_size(12.5).font_semibold();
+                        ui.text(format_args!("這則和之後的 {n} 則訊息會被刪除 · 檔案變更不會復原")).text_size(12).text_color(l.dim).truncate();
+                        ui.spacer();
+                        if tool(ui, icons::CLOSE, "取消 rewind（Esc）", false).clicked() {
+                            self.acts.push(Act::Rewind(None));
+                        }
+                    });
+                }
                 let (to, all) = chat.to(&draft.text);
                 if !all && !draft.text.trim().is_empty() {
                     let who: Vec<String> = to.iter().map(|m| format!("@{}", m.alias)).collect();
@@ -156,6 +179,9 @@ impl Window {
                     self.with_it(ui, &mut draft, l);
                     // As the line above says; not the one that ends a word of an input method. Before
                     // the box, which would let go of the keyboard with it.
+                    if self.typing && !composing && back.is_some() && ui.take_key(Key::Escape) {
+                        self.acts.push(Act::Rewind(None));
+                    }
                     if self.typing && !composing && !away && chat.members.iter().any(|m| !m.idle()) && ui.take_key(Key::Escape) {
                         self.acts.push(Act::Send(json!({ "t": "ws_stop", "panel": panel })));
                     }
@@ -223,7 +249,12 @@ impl Window {
             });
         });
         if go && !away && !(draft.text.trim().is_empty() && draft.files.is_empty()) {
-            self.send(message(panel, &draft));
+            let mut m = message(panel, &draft);
+            if back.is_some() {
+                (m["t"], m["msg"]) = (json!("ws_rewind"), json!(self.rewinding.take().map(|r| r.1)));
+                self.held = None;
+            }
+            self.send(m);
             draft = Draft::default();
         }
         self.drafts.insert(panel.into(), draft);

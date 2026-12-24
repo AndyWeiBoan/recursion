@@ -28,6 +28,8 @@ pub struct Msg {
     pub is_error: bool,
     pub ended: Option<u64>,
     pub files: Vec<String>,
+    /// Brought over from a thread: stands alone.
+    pub from_thread: Option<Value>,
     /// Said while doing a run's step: kept out of the chat.
     pub run: Option<Value>,
     /// A permission's: what to answer it by, for which tool, and how it stands ("pending", …).
@@ -40,6 +42,9 @@ pub struct Msg {
     pub translations: Vec<Translation>,
     /// What an agent means to do in its turn.
     pub todos: Vec<Step>,
+    /// What the human's was sent with.
+    pub spells: Vec<Spell>,
+    pub skill: Option<String>,
 }
 
 /// `state`: "todo", "doing" or "done".
@@ -176,6 +181,9 @@ pub struct ThreadMsg {
 pub struct Thread {
     pub id: String,
     pub num: u64,
+    pub msg: String,
+    /// About all of it, not some words.
+    pub whole: bool,
     pub quote: String,
     pub agent: String,
     pub messages: Vec<ThreadMsg>,
@@ -183,6 +191,15 @@ pub struct Thread {
     pub updated: u64,
     pub removed: bool,
     pub live: Option<ThreadMsg>,
+}
+
+/// An agent's message the human doubted; `ask`: the message that asks about it, if one does.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Doubt {
+    pub msg: String,
+    pub ask: String,
+    pub state: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -345,6 +362,9 @@ pub struct Chat {
     pub artifacts: Vec<Artifact>,
     pub threads: Vec<Thread>,
     pub ratings: Vec<Rating>,
+    pub doubts: Vec<Doubt>,
+    /// The number of the first message still in the chat, fetched or not.
+    pub first: Option<u64>,
     /// Its settings as the daemon has them: sent back whole with any change.
     pub settings: Value,
     /// An agent is answering.
@@ -814,8 +834,9 @@ impl Model {
         let artifacts = list(&mut ws["artifacts"]);
         let threads = list(&mut ws["threads"]);
         let ratings = list(&mut ws["ratings"]);
+        let (doubts, first) = (list(&mut ws["doubts"]), ws["first"].as_u64());
         let settings = ws["settings"].take();
-        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, settings, active, former, older, loading_older: false, rev: was.rev + 1 });
+        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, doubts, first, settings, active, former, older, loading_older: false, rev: was.rev + 1 });
     }
 
     /// What to ask the daemon for the messages before those of a chat: nothing while it is asked.
