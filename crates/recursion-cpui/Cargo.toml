@@ -21,7 +21,9 @@ tokio-tungstenite = "0.27"
 [dev-dependencies]
 cpui-test = "=0.4.3"
 
-# CPUI as published, but for the clipboard under Wayland (cpui-wayland-clipboard.patch).
+# CPUI as published, but for the clipboard under Wayland (cpui-wayland-clipboard.patch), and scrolling
+# (cpui-scroll.patch): a trackpad's goes on after the fingers lift on Linux, and a scrollbar held
+# follows the hand however rows turn out, from anywhere along its edge.
 [patch.crates-io]
 cpui = { path = "vendor/cpui" }
 

@@ -26,8 +26,8 @@ enum Row {
     Note(usize),
 }
 
-/// The log's lines, out of a chat's messages.
-fn rows(messages: &[Msg]) -> Vec<Row> {
+/// The log's lines, out of a chat's messages; `more`: there are earlier ones, not fetched yet.
+fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
     let mut out = Vec::new();
     let mut last = "";
     for (i, m) in messages.iter().enumerate().filter(|(_, m)| m.run.is_none()) {
@@ -45,6 +45,11 @@ fn rows(messages: &[Msg]) -> Vec<Row> {
             _ => out.push(Row::Note(i)),
         }
         last = &m.from;
+    }
+    // Tools the chat was cut in the middle of wait for the rest of theirs: their line would become
+    // another once it comes, and the list lose its place by it.
+    if more && out.len() > 1 && matches!(out[0], Row::Tools { .. }) {
+        out.remove(0);
     }
     out
 }
@@ -64,6 +69,9 @@ pub struct Window {
     unfolded: HashSet<String>,
     /// The width of the sidebar.
     side: f32,
+    /// Where the log is: how far down, and how far it goes.
+    #[cfg(test)]
+    at: (f32, f32),
 }
 
 impl Window {
@@ -80,6 +88,8 @@ impl Window {
             read: HashMap::new(),
             unfolded: HashSet::new(),
             side: 240.0,
+            #[cfg(test)]
+            at: (0.0, 0.0),
         }
     }
 
@@ -203,7 +213,7 @@ impl Window {
     fn log(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let chat = &self.model.chats[panel];
         if (self.lines.0.as_str(), self.lines.1) != (panel, chat.rev) {
-            self.lines = (panel.into(), chat.rev, rows(&chat.messages));
+            self.lines = (panel.into(), chat.rev, rows(&chat.messages, chat.older > 0));
         }
         if self.read.len() > READ {
             self.read.clear();
@@ -235,6 +245,10 @@ impl Window {
             if away && ui.button("回到最新").icon(IconName::ArrowDown).small().absolute().bottom(12).self_center().clicked() {
                 ui.scroll_to_end(&log);
             }
+            #[cfg(test)]
+            if let Some(m) = ui.scroll_metrics(&log) {
+                self.at = (m.offset, m.max_offset());
+            }
             (ui.top_row(&log).0, away)
         }));
         if let Some(url) = link {
@@ -244,7 +258,7 @@ impl Window {
             }
         }
         // Near the first line: those before it, their place kept by `row_key`.
-        if away && top < 5 {
+        if away && top < 20 {
             if let Some(ask) = self.model.ask_older(panel) {
                 self.send(ask);
             }
@@ -399,7 +413,7 @@ mod tests {
     #[test]
     fn tools_between_words_fold_into_one_line() {
         let m: Vec<Msg> = [msg("1", 1, "you", "text", "hi"), msg("2", 2, "a", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "a", "text", "done")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
-        assert_eq!(rows(&m), [Row::Text { at: 0, head: true }, Row::Tools { from: 1, to: 2 }, Row::Text { at: 3, head: true }]);
+        assert_eq!(rows(&m, false), [Row::Text { at: 0, head: true }, Row::Tools { from: 1, to: 2 }, Row::Text { at: 3, head: true }]);
     }
 
     #[test]
@@ -470,7 +484,7 @@ mod tests {
     #[ignore]
     fn joins() {
         let mut h = Harness::with(Setup::new().size(1100, 700).theme(crate::dark()), Window::new(std::env::var("JOIN").unwrap().into()));
-        let mut until = |h: &mut Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
+        let until = |h: &mut Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
             let t = std::time::Instant::now();
             while !f(&h.app) {
                 assert!(t.elapsed().as_secs() < 20, "{what}");
@@ -497,5 +511,113 @@ mod tests {
         assert!(c.messages.len() > had && c.older < older, "scrolled up: earlier ones fetched");
         assert!(c.messages.windows(2).all(|m| m[0].seq < m[1].seq));
         eprintln!("{had} → {} messages, {} older", c.messages.len(), c.older);
+    }
+
+    /// A chat of messages of all heights, in a window drawn at 120 Hz.
+    struct Drawn {
+        w: Window,
+        ctx: cpui::Context,
+        target: cpui::Offscreen,
+        now: std::time::Instant,
+    }
+
+    impl Drawn {
+        fn new() -> Drawn {
+            let mut w = Window::new(PathBuf::new());
+            w.away = None;
+            w.open = Some("p".into());
+            let messages: Vec<Value> = (200..400).map(tall).collect();
+            w.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [], "messages": messages, "older": 200 } }));
+            let mut d = Drawn { w, ctx: cpui::Context::new(crate::dark()), target: cpui::Offscreen::new(1100.0, 700.0, 1.0).unwrap(), now: std::time::Instant::now() };
+            d.ctx.input.pointer = Some((700.0, 300.0));
+            for _ in 0..10 {
+                d.frame();
+            }
+            d
+        }
+
+        /// Whether more is to be drawn, and how far the view moved against what it shows.
+        fn frame(&mut self) -> (bool, f32) {
+            self.now += std::time::Duration::from_micros(8333);
+            self.ctx.input.time = Some(self.now);
+            let was = self.w.at.0 - self.w.at.1;
+            let more = self.ctx.frame(&mut self.target, &mut self.w).repaint;
+            (more, self.w.at.0 - self.w.at.1 - was)
+        }
+    }
+
+    fn tall(i: u64) -> Value {
+        msg(&format!("m{i}"), i, "a", if i % 200 < 3 { "tool" } else { "text" }, &"line\n\n".repeat(1 + (i * 7 % 5) as usize))
+    }
+
+    #[test]
+    fn a_swipe_goes_on_after_the_fingers_lift_and_comes_to_rest() {
+        let mut d = Drawn::new();
+        for i in 0..12 {
+            d.ctx.input.scroll_began = i == 0;
+            d.ctx.input.scroll = -20.0;
+            d.frame();
+        }
+        d.ctx.input.scroll_ended = true;
+        let (mut gone, mut frames, mut before) = (0.0, 0, f32::INFINITY);
+        loop {
+            let (more, by) = d.frame();
+            assert!(by <= 0.0 && frames < 300, "on the same way, and not forever");
+            if frames > 2 {
+                assert!(-by <= before + 1.5, "slower and slower");
+                before = -by;
+            }
+            gone -= by;
+            frames += 1;
+            if !more {
+                break;
+            }
+        }
+        assert!((300.0..900.0).contains(&gone), "{gone}");
+    }
+
+    #[test]
+    fn the_scrollbar_follows_the_hand_while_rows_are_measured() {
+        let mut d = Drawn::new();
+        // At the window's very edge.
+        let mut y = 590.0;
+        d.ctx.input.pointer = Some((1099.0, y));
+        d.frame();
+        (d.ctx.input.pressed, d.ctx.input.down) = (true, true);
+        d.frame();
+        for i in 0..650 {
+            let rests = i % 10 == 9;
+            y -= if rests { 0.0 } else { 1.0 };
+            d.ctx.input.pointer = Some((1099.0, y));
+            let by = d.frame().1;
+            assert!(by <= 1.0 && by > -60.0 && (!rests || by > -1.0), "{i}: moved by {by}");
+        }
+        assert_eq!(d.w.at.0, 0.0, "the top of the bar is the top of the chat");
+        for _ in 0..700 {
+            y += 1.0;
+            d.ctx.input.pointer = Some((1099.0, y));
+            assert!(d.frame().1 >= -1.0);
+        }
+        assert_eq!(d.w.at.0, d.w.at.1, "and its end the end");
+    }
+
+    #[test]
+    fn earlier_messages_leave_the_view_where_it_is() {
+        let mut d = Drawn::new();
+        for _ in 0..100 {
+            d.ctx.input.scroll = -1000.0;
+            d.frame();
+        }
+        assert_eq!(d.w.at.0, 0.0);
+        let from_end = d.w.at.1;
+        // The tools it began with are the end of a longer run of them.
+        let mut older: Vec<Value> = (1..200).map(tall).collect();
+        older.push(msg("m199b", 199, "a", "tool", ""));
+        d.w.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": older, "older": 0 }));
+        for _ in 0..3 {
+            d.frame();
+        }
+        let moved = d.w.at.1 - d.w.at.0 - from_end;
+        assert!(d.w.at.0 > 1000.0 && moved.abs() < 60.0, "{:?}, moved by {moved}", d.w.at);
     }
 }

@@ -1,0 +1,263 @@
+diff -ru a/src/context/pointer.rs b/src/context/pointer.rs
+--- a/src/context/pointer.rs	2006-07-24 09:21:28.000000000 +0800
++++ b/src/context/pointer.rs	2026-12-24 21:32:25.178726213 +0800
+@@ -420,6 +420,7 @@
+             }
+             if glides {
+                 let at = self.input.scroll_at.unwrap_or(now);
++                self.inertia[axis].catch();
+                 self.inertia[axis].notch(id, delta, at, now, self.dt);
+                 continue;
+             }
+@@ -427,7 +428,7 @@
+                 state.offset += delta;
+                 state.moved_at = Some(now);
+             }
+-            if touch {
++            if touch || (continuous && super::COASTS) {
+                 self.inertia[axis].drag(id, delta, now);
+             }
+         }
+diff -ru a/src/context.rs b/src/context.rs
+--- a/src/context.rs	2006-07-24 09:21:28.000000000 +0800
++++ b/src/context.rs	2026-12-24 21:34:42.390843688 +0800
+@@ -93,6 +93,12 @@
+ 
+ /// Momentum that starts this soon after a finger lifts from a trackpad goes on with its gesture.
+ pub(crate) const MOMENTUM_HANDOFF: Duration = Duration::from_millis(50);
++/// Whether a trackpad's scroll must go on by itself once the fingers lift: Wayland and X11 leave
++/// that to the program, where macOS and Windows send the momentum.
++pub(crate) const COASTS: bool = cfg!(all(
++    unix,
++    not(any(target_vendor = "apple", target_os = "android"))
++));
+ 
+ /// A trackpad gesture whose phases the platform reports: it keeps to the area it began in, down
+ /// and across, through the momentum that follows the fingers lifting.
+@@ -194,6 +200,8 @@
+     pub(crate) viewport_query: Option<Id>,
+     /// While dragging the scrollbar: press position relative to the thumb start.
+     pub(crate) grab: f32,
++    /// Meanwhile: the thumb's start and length as the pointer has them, whatever the content's.
++    pub(crate) bar: Option<(f32, f32)>,
+     pub(crate) horizontal: bool,
+     /// The row height of a virtual list with rows of one height, else 0.
+     pub(crate) row: f32,
+@@ -1513,7 +1521,15 @@
+         }
+         self.settle |= self.apply_access_request();
+         self.route_pinch(top);
++        if COASTS && self.input.scroll_began && !self.input.scroll_notches {
++            for inertia in &mut self.inertia {
++                inertia.catch();
++            }
++        }
+         self.route_scroll(top, now);
++        if COASTS && self.input.scroll_ended && !self.input.scroll_notches {
++            self.inertia.iter_mut().for_each(|i| i.lift(now));
++        }
+         let scroll_motion = self.theme.motion_enabled(MotionEffect::Scroll);
+         for inertia in &mut self.inertia {
+             if self.input.released {
+@@ -1952,6 +1968,7 @@
+                 viewport_reader,
+                 viewport_query: None,
+                 grab: state.grab,
++                bar: state.bar,
+                 horizontal,
+                 row: state.row,
+                 parent,
+diff -ru a/src/inertia.rs b/src/inertia.rs
+--- a/src/inertia.rs	2006-07-24 09:21:28.000000000 +0800
++++ b/src/inertia.rs	2026-12-24 21:32:25.179671551 +0800
+@@ -6,6 +6,8 @@
+ 
+ /// Fraction of the speed kept per millisecond.
+ const DECELERATION: f32 = 0.998;
++/// The same after a trackpad's scroll: GTK's friction of 4 a second.
++const TRACKPAD: f32 = 0.996;
+ /// Window for estimating the release speed, in seconds.
+ const HORIZON: f32 = 0.1;
+ /// Resting this long before lifting (seconds) cancels the fling.
+@@ -71,6 +73,8 @@
+ pub(crate) struct Inertia {
+     drag: Option<Drag>,
+     fling: Option<(Id, f32)>,
++    /// The fling is of a trackpad.
++    trackpad: bool,
+     /// The fling was aimed at a snap point, and the distance left to it, which it stops at.
+     aimed: bool,
+     left: Option<f32>,
+@@ -103,10 +107,28 @@
+         let speed = speed(&drag, now);
+         if speed.abs() >= MIN_SPEED {
+             self.fling = Some((drag.id, speed.clamp(-MAX_SPEED, MAX_SPEED)));
+-            (self.aimed, self.left) = (false, None);
++            (self.aimed, self.left, self.trackpad) = (false, None, false);
+         }
+     }
+ 
++    /// The same as the fingers lift from a trackpad.
++    pub(crate) fn lift(&mut self, now: Instant) {
++        if self.drag.is_some() {
++            self.release(now);
++            self.trackpad = true;
++        }
++    }
++
++    /// Fraction of the fling's speed kept per millisecond.
++    fn keeps(&self) -> f32 {
++        if self.trackpad { TRACKPAD } else { DECELERATION }
++    }
++
++    /// How fast the fling's speed decays, per second: it goes on for its speed over this.
++    fn decay(&self) -> f32 {
++        -self.keeps().ln() * 1000.0
++    }
++
+     /// Stops on a new press. `true` means it stopped a fling, so the press is not a click.
+     pub(crate) fn catch(&mut self) -> bool {
+         self.drag = None;
+@@ -208,13 +230,14 @@
+     /// The scroll area flinging and how far it will go, if one is and it was not aimed yet.
+     pub(crate) fn unaimed_fling(&self) -> Option<(Id, f32)> {
+         let (id, speed) = self.fling.filter(|_| !self.aimed)?;
+-        Some((id, speed.signum() * (speed.abs() - MIN_SPEED) / decay()))
++        Some((id, speed.signum() * (speed.abs() - MIN_SPEED) / self.decay()))
+     }
+ 
+     /// Sets the fling's speed to go `distance` before it stops. One too short for a fling, or
+     /// back the other way, stops instead, so that a glide takes it there.
+     pub(crate) fn aim(&mut self, distance: f32) {
+         (self.aimed, self.left) = (true, Some(distance));
++        let decay = self.decay();
+         let Some((_, speed)) = &mut self.fling else {
+             return;
+         };
+@@ -222,7 +245,7 @@
+             (self.fling, self.left) = (None, None);
+             return;
+         }
+-        let wanted = distance.abs() * decay() + MIN_SPEED;
++        let wanted = distance.abs() * decay + MIN_SPEED;
+         *speed = distance.signum() * wanted.min(MAX_SPEED);
+     }
+ 
+@@ -237,10 +260,11 @@
+ 
+     /// Advances `dt` seconds and returns the flinging area and its scroll distance.
+     pub(crate) fn step(&mut self, dt: f32) -> Option<(Id, f32)> {
++        let keeps = self.keeps();
+         let (id, speed) = self.fling.as_mut()?;
+         let id = *id;
+         let mut delta = *speed * dt;
+-        *speed *= DECELERATION.powf(dt * 1000.0);
++        *speed *= keeps.powf(dt * 1000.0);
+         let mut done = speed.abs() < MIN_SPEED;
+         if let Some(left) = &mut self.left {
+             // Steps of a frame go a little further than the speed's decay says: stop there.
+@@ -270,11 +294,6 @@
+     }
+ }
+ 
+-/// How fast a fling's speed decays, per second: it goes on for its speed over this.
+-fn decay() -> f32 {
+-    -DECELERATION.ln() * 1000.0
+-}
+-
+ /// From `start` times the average speed to a stop with no jolt: `t` from 0 to 1, clamped. A
+ /// quintic that never overshoots for a start from 0 to [`START`]: at [`START`] it slows only
+ /// gradually at first; from a slower start it speeds up first.
+diff -ru a/src/ui/scroll.rs b/src/ui/scroll.rs
+--- a/src/ui/scroll.rs	2006-07-24 09:21:28.000000000 +0800
++++ b/src/ui/scroll.rs	2026-12-24 21:32:25.179884760 +0800
+@@ -26,7 +26,9 @@
+ const BAR: f32 = 6.0;
+ const BAR_WIDE: f32 = 10.0;
+ const BAR_INSET: f32 = 2.0;
+-const BAR_MIN: f32 = 24.0;
++const BAR_MIN: f32 = 40.0;
++/// A vertical area at least this tall takes a press beside its thumb, too: the thumb goes there.
++const TRACK_MIN: f32 = 200.0;
+ /// The space a gutter keeps for the bar at its widest.
+ const GUTTER: f32 = BAR_WIDE + 2.0 * BAR_INSET;
+ /// How long a scrollbar stays after what showed it stops.
+@@ -538,22 +540,48 @@
+             y - state.frame.y - BAR_INSET
+         };
+         if ctx.input.pressed && ctx.hot == Some(thumb) {
+-            state.grab = at - start;
+-        } else if ctx.active == Some(thumb) && track > len {
+-            let t = ((at - state.grab) / (track - len)).clamp(0.0, 1.0);
+-            state.offset = t * (state.extent - state.viewport);
+-            state.moved_at = Some(now);
++            let room = track - len;
++            let mut top = start;
++            if !(start..=start + len).contains(&at) && room > 0.0 {
++                top = (at - len / 2.0).clamp(0.0, room);
++                state.offset = top / room * (state.extent - state.viewport);
++                state.moved_at = Some(now);
++            }
++            state.grab = at - top;
++            state.bar = Some((top, len));
++            let pressed = *state;
++            ctx.stop_scrolling(id);
++            return pressed;
++        } else if ctx.active == Some(thumb)
++            && let Some((was, len)) = state.bar
++        {
++            // As far through what is left that way as the thumb through its own way: rows measured
++            // or added meanwhile change how long the content is, and never where it shows, and
++            // the thumb's end is still the content's.
++            let room = (track - len).max(0.0);
++            let (was, to) = (was.min(room), (at - state.grab).clamp(0.0, room));
++            let max = state.extent - state.viewport;
++            if to != was {
++                state.offset = if to < was {
++                    state.offset * (to / was)
++                } else {
++                    max - (max - state.offset) * ((room - to) / (room - was))
++                };
++                state.bar = Some((to, len));
++                state.moved_at = Some(now);
++            }
+             let dragged = *state;
+             ctx.stop_scrolling(id);
+             return dragged;
+         }
++        state.bar = None;
+         *state
+     }
+ 
+     /// Places the scrollbar of the open area `id` on overflow, shown as `show` says and while
+     /// dragged or scrolled, and for [`HIDE_DELAY`] after; wider under the pointer.
+     pub(super) fn scrollbar(&mut self, id: Id, state: ScrollState, corner: bool, show: Scrollbar) {
+-        let Some((start, len, _)) = thumb_of(&state, corner) else {
++        let Some((start, len, track)) = thumb_of(&state, corner) else {
+             return;
+         };
+         let thumb = thumb_id(id);
+@@ -563,6 +591,7 @@
+         let over_area = ctx.hot_scroll.contains(&Some(id));
+         let on_edge = ctx.hot_edge.contains(&Some(id));
+         let pressed = ctx.active == Some(thumb);
++        let (start, len) = state.bar.filter(|_| pressed).unwrap_or((start, len));
+         // Pressing a scrollbar leaves the focus where it is.
+         ctx.focus_claimed |= pressed && ctx.input.pressed;
+         let wanted = show != Scrollbar::Never
+@@ -612,8 +641,14 @@
+             };
+             ((width, len), pin)
+         };
+-        let node = self.ctx.tree.pinned(style, size, pin);
++        let mut node = self.ctx.tree.pinned(style, size, pin);
+         self.ctx.elements.push(Content::Box);
++        // Taken hold of up to the window's edge, not only where it is drawn.
++        if !state.horizontal && track >= TRACK_MIN {
++            let pin = Pin::Right { right: 0.0, top: BAR_INSET };
++            node = self.ctx.tree.pinned(Style::default(), (GUTTER, track), pin);
++            self.ctx.elements.push(Content::Box);
++        }
+         self.ctx.widgets.push((thumb, node));
+         self.ctx.grabbers.push(thumb);
+     }
