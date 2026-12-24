@@ -50,6 +50,7 @@ import { markSeen } from "./seen";
 import { Follow, following } from "./follow";
 import { piecesOf, useShownTranslation } from "./bilingual";
 import { splitOpenUI } from "./openuiSplit";
+import { liveParts } from "./liveParts";
 import { takeVoice, useVoice, WAVE_BARS, voiceAvailable, voiceCancel, voiceDownload, voiceStop, voiceToggle } from "./voice";
 const OpenUIBlock = lazy(() => import("./OpenUI"));
 const ImageWall = lazy(() => import("./ImageWall"));
@@ -129,8 +130,8 @@ const heldHtml = (html: string) => html.replace(/<p>\uE000held<\/p>/, () => `<p 
 /** HTML that grows as an agent writes it: each new version changes only the nodes that differ,
  *  so what was already drawn stays the same elements. Set whole (innerHTML), every code block was
  *  a new scroll box on every few words, and the WebView flashed it. */
-function morph(to: Node, from: Node) {
-  const have = Array.from(to.childNodes);
+function morph(to: Node, from: Node, skip = 0) {
+  const have = Array.from(to.childNodes).slice(skip);
   const want = Array.from(from.childNodes);
   want.forEach((y, i) => {
     const x = have[i];
@@ -147,16 +148,34 @@ function morph(to: Node, from: Node) {
   for (const x of have.slice(want.length)) to.removeChild(x);
 }
 
-const LiveHtml = memo(function LiveHtml({ html, className }: { html: string; className: string }) {
+const LiveHtml = memo(function LiveHtml({ html, className, done = "" }: { html: string; className: string; /** The blocks before, finished: not looked at again. */ done?: string }) {
   const ref = useRef<HTMLDivElement>(null);
+  const was = useRef({ done: "", n: 0 });
   useLayoutEffect(() => {
     if (!ref.current) return;
     const t = document.createElement("template");
-    t.innerHTML = html;
-    morph(ref.current, t.content);
-  }, [html]);
+    if (done !== was.current.done) {
+      t.innerHTML = done;
+      const n = t.content.childNodes.length;
+      t.innerHTML = done + html;
+      morph(ref.current, t.content);
+      was.current = { done, n };
+    } else {
+      t.innerHTML = html;
+      morph(ref.current, t.content, was.current.n);
+    }
+  }, [html, done]);
   return <div ref={ref} className={className} />;
 });
+
+/** What `LiveHtml` draws of a reply being written: its finished blocks rendered once each. */
+function liveProps(text: string, aliases: Record<string, string>): { html: string; done: string } {
+  const [done, last] = liveParts(text.replace(/^\s*↩\s*#\d+\s*/, ""));
+  return { done: done.map((x) => renderMarkdown(x, aliases, false, true)).join(""), html: heldHtml(renderUncached(holdTable(last), aliases, false, true)) };
+}
+const withCaret = (x: { html: string; done: string }) => ({ ...x, html: x.html + '<span class="caret"></span>' });
+/** Markdown still being written (a thread's reply). */
+export const LiveMd = ({ text }: { text: string }) => <LiveHtml className="md" {...liveProps(text, {})} />;
 
 /** What of the selection is in `el` (a message): all of it, or the part inside when it starts or
  *  ends beyond (a line selected to its end ends in what follows). */
@@ -247,6 +266,9 @@ export function colorFor(id: string) {
 // always gives the same HTML.
 const rendered = new Map<string, string>();
 const RENDERED_MAX = 3000;
+/** Characters kept in it, text and HTML together (two bytes each at worst). */
+const RENDERED_CHARS = 8_000_000;
+let renderedChars = 0;
 
 /** `breaks`: a single newline is a line break too (what the human typed, Shift+Enter and all);
  *  otherwise Markdown's own rule, a blank line between paragraphs (what agents write). */
@@ -257,8 +279,13 @@ export function renderMarkdown(text: string, mentions: Record<string, string>, b
   let html = rendered.get(key);
   if (html === undefined) {
     html = renderUncached(text, mentions, breaks, quotes);
-    if (rendered.size >= RENDERED_MAX) rendered.delete(rendered.keys().next().value!);
     rendered.set(key, html);
+    renderedChars += key.length + html.length;
+    for (const [k, h] of rendered) {
+      if (rendered.size <= RENDERED_MAX && renderedChars <= RENDERED_CHARS) break;
+      rendered.delete(k);
+      renderedChars -= k.length + h.length;
+    }
   }
   return html;
 }
@@ -3297,17 +3324,17 @@ function TextPart({ panel, m, who, byId, aliases, showNumber, threads }: { panel
         <div className="md md-bi" dangerouslySetInnerHTML={{ __html: bilingualHtml(m.text, m.bilingual?.find((b) => b.to === lang), aliases) }} />
       ) : m.text.includes("```openui") ? (
         // OpenUI blocks drawn as components between the markdown around them.
-        splitOpenUI(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text).map((x, i) =>
+        splitOpenUI(m.streaming ? m.text.replace(/^\s*↩\s*#\d+\s*/, "") : m.text).map((x, i, all) =>
           x.ui !== undefined ? (
             <Suspense key={i} fallback={<pre className="oui-raw">{x.ui}</pre>}>
               <OpenUIBlock src={x.ui} done={!!x.done || !m.streaming} panel={panel} msg={m.id} alias={who?.alias} whole={m.text} />
             </Suspense>
           ) : (
-            <LiveHtml key={i} className="md" html={renderMarkdown(x.md ?? "", aliases, false, true)} />
+            <LiveHtml key={i} className="md" {...(m.streaming && i === all.length - 1 ? liveProps(x.md ?? "", aliases) : { html: renderMarkdown(x.md ?? "", aliases, false, true) })} />
           ),
         )
       ) : (
-        <LiveHtml className="md" html={(m.streaming ? heldHtml(renderMarkdown(holdTable(m.text.replace(/^\s*↩\s*#\d+\s*/, "")), aliases, false, true)) : renderMarkdown(m.text, aliases, false, true)) + (m.streaming ? '<span class="caret"></span>' : "")} />
+        <LiveHtml className="md" {...(m.streaming ? withCaret(liveProps(m.text, aliases)) : { html: renderMarkdown(m.text, aliases, false, true) })} />
       )}
       {!m.streaming && who && threads > 0 && (
         <button

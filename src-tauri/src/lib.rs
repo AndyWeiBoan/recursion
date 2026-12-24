@@ -97,7 +97,7 @@ fn healthy(info: &DaemonInfo) -> bool {
     let Ok(mut s) = TcpStream::connect_timeout(&([127, 0, 0, 1], info.port).into(), Duration::from_millis(400)) else {
         return false;
     };
-    let _ = s.set_read_timeout(Some(Duration::from_millis(600)));
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
     let req = format!("GET /health?token={} HTTP/1.0\r\nHost: localhost\r\n\r\n", info.token);
     if s.write_all(req.as_bytes()).is_err() {
         return false;
@@ -323,32 +323,98 @@ async fn daemon_info() -> Result<DaemonInfo, String> {
     tauri::async_runtime::spawn_blocking(find_or_start_daemon).await.map_err(|e| e.to_string())?
 }
 
+/// How long a daemon that runs but doesn't answer is waited for: a computer short of memory
+/// answers late, and one taken for gone after half a second got a second daemon beside it, both
+/// writing the same files.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Whether the daemon's process is there still (its number may have gone to another program).
+fn runs(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        if pid == 0 || unsafe { libc::kill(pid as i32, 0) } != 0 {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+        #[cfg(target_os = "macos")]
+        let exe = {
+            let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+            let n = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+            (n > 0).then(|| PathBuf::from(String::from_utf8_lossy(&buf[..n as usize]).into_owned()))
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let exe: Option<PathBuf> = None;
+        exe.and_then(|p| p.file_name().map(|n| n.to_string_lossy().starts_with("recursiond"))).unwrap_or(true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Waits until process `pid` has ended, `most` at most: whether it has.
+fn ended(pid: u32, most: Duration) -> bool {
+    let start = Instant::now();
+    while runs(pid) {
+        if start.elapsed() > most {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// Asks the daemon to stop, and waits until it has: its agents get up to 3 seconds each (in
+/// parallel), then it writes its state, which the next one reads. One that hangs is ended.
+#[cfg(unix)]
+fn stop_daemon(pid: u32) {
+    if !runs(pid) {
+        return;
+    }
+    unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    if !ended(pid, Duration::from_secs(15)) {
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        ended(pid, Duration::from_secs(3));
+    }
+}
+#[cfg(not(unix))]
+fn stop_daemon(_: u32) {}
+
 fn find_or_start_daemon() -> Result<DaemonInfo, String> {
-    if let Some(info) = read_discovery().filter(healthy) {
-        if reusable(&info) {
+    // One at a time: a page that lost its connection asks again every few seconds, each window for itself.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let start = Instant::now();
+    while let Some(info) = read_discovery() {
+        if !reusable(&info) {
+            // Outdated daemon (app upgraded, or its binary rebuilt), or in dev one this app didn't
+            // start: stop it; layout is persisted, so nothing is lost but running shells.
+            stop_daemon(info.pid);
+            break;
+        }
+        if healthy(&info) {
             return Ok(info);
         }
-        // Outdated daemon (app upgraded, or its binary rebuilt), or in dev one this app didn't
-        // start: stop it; layout is persisted, so nothing is lost but running shells.
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(info.pid as i32, libc::SIGTERM);
+        if !runs(info.pid) {
+            break;
         }
-        let start = Instant::now();
-        // Its agents get up to 3 seconds each (in parallel) to stop before it does.
-        while healthy(&info) && start.elapsed() < Duration::from_secs(6) {
-            std::thread::sleep(Duration::from_millis(100));
+        if start.elapsed() > PATIENCE {
+            stop_daemon(info.pid);
+            break;
         }
+        std::thread::sleep(Duration::from_millis(200));
     }
     spawn_daemon().map_err(|e| format!("Couldn't start recursiond: {e}"))?;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(8) {
+    while start.elapsed() < PATIENCE {
         std::thread::sleep(Duration::from_millis(150));
         if let Some(info) = read_discovery().filter(reusable).filter(healthy) {
             return Ok(info);
         }
     }
-    Err(format!("recursiond did not start within 8 seconds; see {}", home().join("daemon.log").display()))
+    Err(format!("recursiond did not start within {} seconds; see {}", PATIENCE.as_secs(), home().join("daemon.log").display()))
 }
 
 /// Linux under a tiling compositor (niri, Hyprland, sway…): the window has no title bar of the
@@ -361,6 +427,31 @@ fn bare_window() -> bool {
             .iter()
             .filter_map(|k| std::env::var(k).ok())
             .any(|v| v.to_lowercase().split(':').any(|d| TILING.contains(&d)))
+}
+
+/// Has the WebView free what the page no longer uses (ui/src/pageMemory.ts says when). Left to
+/// itself it held on to it for hours, some 340 MB of 720 in one look.
+#[tauri::command]
+fn page_gc(window: tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    let _ = window.with_webview(|p| {
+        use objc2::{msg_send, runtime::AnyObject, sel};
+        // No public call does this: only when this macOS has it.
+        // SAFETY: the pointer is the window's WKWebView, on the main thread; the selector is asked for first.
+        unsafe {
+            let view: &AnyObject = &*p.inner().cast();
+            let conf: *mut AnyObject = msg_send![view, configuration];
+            let pool: *mut AnyObject = msg_send![conf, processPool];
+            let gc = sel!(_garbageCollectJavaScriptObjectsForTesting);
+            let has: bool = msg_send![pool, respondsToSelector: gc];
+            if has {
+                let _: () = msg_send![pool, _garbageCollectJavaScriptObjectsForTesting];
+            }
+        }
+    });
+    // WebKitGTK offers no such call.
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
 }
 
 /// Dev builds only: `RECURSION_TOUR=<project folder>` makes the UI play the scripted walkthrough
@@ -563,6 +654,7 @@ pub fn run() {
             daemon_info,
             dev_tour,
             bare_window,
+            page_gc,
             save_bytes,
             update_check,
             update_install,

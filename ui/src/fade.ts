@@ -88,7 +88,8 @@ function words(root: HTMLElement): Text[] {
 }
 
 /** Wraps `[from, to)` of the words in spans of `cls` (fading for `delay` ms already, or held:
- *  those carry where they start, for the reveal to find). `ranges` in order. */
+ *  those carry where they start, for the reveal to find). `ranges` in order. Words in such a span
+ *  already (a reply's finished blocks aren't drawn anew) keep it. */
 function wrap(nodes: Text[], ranges: { from: number; to: number; cls: string; delay: number }[]) {
   if (!ranges.length) return;
   const first = ranges[0].from;
@@ -96,7 +97,7 @@ function wrap(nodes: Text[], ranges: { from: number; to: number; cls: string; de
   for (const n of nodes) {
     const start = at;
     at += n.data.length;
-    if (at <= first) continue;
+    if (at <= first || n.parentElement?.closest(".fade-in, .fade-held")) continue;
     // Back to front within a node, so the offsets before stay right as it is split.
     for (let k = ranges.length - 1; k >= 0; k--) {
       const r = ranges[k];
@@ -216,24 +217,28 @@ export function fadeIn(root: HTMLElement | null, id: string, live: boolean) {
   st.runs = st.runs.filter((r) => now - r.at < FADE_MS && r.from < len).map((r) => ({ ...r, to: Math.min(r.to, len) }));
   // Far behind, or nothing to move: shown as it is.
   if (still() || document.hidden || len - st.shown > CATCH_UP) (st.shown = len), (st.runs = []);
-  // Already wrapped (a render that didn't redraw the HTML): the spans are kept as they are.
-  if (!root.querySelector(".fade-in, .fade-held")) {
-    let text = "";
-    const from = Math.floor(st.shown);
-    if (from < len) {
-      let at = 0;
-      for (const n of nodes) {
-        const a = Math.max(from - at, 0);
-        if (a < n.data.length) text += n.data.slice(a);
-        at += n.data.length;
-      }
-    }
-    wrap(nodes, [
-      ...st.runs.map((r) => ({ from: r.from, to: r.to, cls: "fade-in", delay: now - r.at })),
-      ...byRow(chunks(text, from), rows(nodes)).map(([f, t]) => ({ from: f, to: t, cls: "fade-held", delay: 0 })),
-    ]);
-    hideEmpty(root);
+  // Nothing held any more, what is still wrapped from before included (the reveal won't pass it again).
+  if (st.shown >= len) {
+    for (const s of root.querySelectorAll(".fade-held")) s.className = "";
+    for (const e of root.querySelectorAll(".fade-block")) e.classList.remove("fade-block");
   }
+  // What is wrapped already stays as it is: only what was drawn anew is wrapped. (Looked at as a
+  // whole, a reply whose finished blocks still faded let the new words after them show at once.)
+  let text = "";
+  const from = Math.floor(st.shown);
+  if (from < len) {
+    let at = 0;
+    for (const n of nodes) {
+      const a = Math.max(from - at, 0);
+      if (a < n.data.length) text += n.data.slice(a);
+      at += n.data.length;
+    }
+  }
+  wrap(nodes, [
+    ...st.runs.map((r) => ({ from: r.from, to: r.to, cls: "fade-in", delay: now - r.at })),
+    ...byRow(chunks(text, from), rows(nodes)).map(([f, t]) => ({ from: f, to: t, cls: "fade-held", delay: 0 })),
+  ]);
+  hideEmpty(root);
   if (st.shown < len && !st.raf) {
     st.last = now;
     st.raf = requestAnimationFrame(() => tick(id));

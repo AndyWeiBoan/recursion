@@ -20,6 +20,9 @@ function Root() {
   return <App key={useLang()} />;
 }
 
+if ("__TAURI_INTERNALS__" in window)
+  void Promise.all([import("@tauri-apps/api/core"), import("./pageMemory")]).then(([{ invoke }, m]) => m.keepPageSmall(() => invoke("page_gc")));
+
 createRoot(document.getElementById("root")!).render(<RenderBoundary><Root /></RenderBoundary>);
 
 // Dev only: the scripted walkthrough for the how-to video (`RECURSION_TOUR=1` on a debug app).

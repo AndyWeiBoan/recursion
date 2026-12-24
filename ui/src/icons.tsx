@@ -1,3 +1,4 @@
+import { memo } from "react";
 // Every icon in the app, from one set (Lucide, ISC licence, lucide.dev) with one stroke, so they
 // read as one family. Use them by name; Claude's and Codex's own marks are not icons and stay
 // as they are (see KIND in WorkspaceView).
@@ -258,12 +259,12 @@ const ICONS = {
 export type IconName = keyof typeof ICONS;
 
 /** `busy` spins (the `.spin` of the old ✳). A size in px, or "1em" to follow the text it sits in. */
-export function Icon({ name, size = 16, className }: { name: IconName; size?: number | string; className?: string }) {
+export const Icon = memo(function Icon({ name, size = 16, className }: { name: IconName; size?: number | string; className?: string }) {
   const C = ICONS[name];
   // A name this build doesn't know (a view newer than its icons, mid-reload) draws nothing rather than taking the view down.
   if (!C) return null;
   return <C size={size} strokeWidth={2} aria-hidden="true" className={`ic${name === "busy" ? " spin" : ""}${className ? ` ${className}` : ""}`} />;
-}
+});
 
 /** The agents' makers' marks as round badges: Claude's, and OpenAI's for Codex (paths from Lobe
  * Icons, MIT, lobehub.com/icons; colours from the badges the human picked). The mark is its own

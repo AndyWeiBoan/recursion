@@ -13,7 +13,7 @@ import { getWorkspace, loadOlder, send, useSelect, useSnapshot } from "./client"
 import { copyText } from "./clipboard";
 import { overlay } from "./browsers";
 import { closeThreads, drawerOpen, openThreads, setThreadSearch, setThreadView, toggleZoom, unzoom, useZoomed, type ArtifactFilter, type ThreadsUI } from "./threadsUI";
-import { Avatar, colorFor, needsYou, RunCard, renderMarkdown, ToolGroup } from "./WorkspaceView";
+import { Avatar, colorFor, LiveMd, needsYou, RunCard, renderMarkdown, ToolGroup } from "./WorkspaceView";
 import { PollRow, PollView } from "./Polls";
 import { ImageThumb, isImagePath } from "./Files";
 import { TodoPane } from "./Todos";
@@ -1179,7 +1179,7 @@ export function ThreadView({ panel, t, byId, onBack, onClose, inline }: { panel:
             <span className="td-who">
               <Avatar m={who} size={16} /> @{who?.alias ?? "agent"} <Icon name="busy" size={12} />
             </span>
-            {t.live.text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(t.live.text, {}) }} />}
+            {t.live.text && <LiveMd text={t.live.text} />}
             <ThreadTools tools={t.live.tools} from={t.agent} />
           </div>
         ) : busy ? (

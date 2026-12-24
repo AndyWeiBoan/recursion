@@ -34,6 +34,7 @@ mod model;
 mod nvimsel;
 mod pty;
 mod recaps;
+mod single;
 mod decisions;
 mod gitstats;
 mod gitbase;
@@ -127,6 +128,8 @@ struct App {
     /// Fires after every model change: broadcasts a snapshot and schedules a save.
     changed: broadcast::Sender<()>,
     save: Notify,
+    /// `state.json` as last written.
+    saved: Mutex<Vec<u8>>,
     term_infos: Mutex<HashMap<String, TermInfo>>,
     hub: Arc<agents::Hub>,
     /// Last time each doc page sent a message (rate limit).
@@ -1146,10 +1149,15 @@ impl App {
 
     fn save_now(&self) {
         let json = serde_json::to_vec_pretty(&*self.state.lock().unwrap()).unwrap();
+        // Told of a change that isn't in it (a terminal's running program): nothing to write.
+        let mut last = self.saved.lock().unwrap();
         let path = home().join("state.json");
+        if *last == json && path.exists() {
+            return;
+        }
         let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            *last = json;
         }
     }
 
@@ -2827,7 +2835,10 @@ struct Auth {
 }
 
 async fn health(AxState(app): AxState<Arc<App>>, Query(q): Query<Auth>) -> impl IntoResponse {
-    if webui::same(&q.token, &app.token) {
+    if single::STOPPING.load(std::sync::atomic::Ordering::Relaxed) {
+        // Still here for its last writes, but no one to join any more.
+        (StatusCode::SERVICE_UNAVAILABLE, "stopping")
+    } else if webui::same(&q.token, &app.token) {
         (StatusCode::OK, "ok")
     } else {
         (StatusCode::UNAUTHORIZED, "bad token")
@@ -3044,33 +3055,6 @@ fn load_state() -> State {
     st
 }
 
-/// Is another daemon already serving? (discovery file + live health check)
-async fn existing_daemon() -> bool {
-    let Ok(raw) = std::fs::read(home().join("daemon.json")) else { return false };
-    let Ok(d) = serde_json::from_slice::<Discovery>(&raw) else { return false };
-    if d.protocol != PROTOCOL {
-        // Older daemon still running: ask it to exit so this one can take over.
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(d.pid as i32, libc::SIGTERM);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-        return false;
-    }
-    let url = format!("127.0.0.1:{}", d.port);
-    let Ok(Ok(mut s)) = tokio::time::timeout(std::time::Duration::from_millis(500), tokio::net::TcpStream::connect(&url)).await else {
-        return false;
-    };
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let req = format!("GET /health?token={} HTTP/1.0\r\nHost: localhost\r\n\r\n", d.token);
-    if s.write_all(req.as_bytes()).await.is_err() {
-        return false;
-    }
-    let mut buf = vec![0u8; 256];
-    let n = tokio::time::timeout(std::time::Duration::from_millis(500), s.read(&mut buf)).await.ok().and_then(|r| r.ok()).unwrap_or(0);
-    String::from_utf8_lossy(&buf[..n]).contains(" 200 ")
-}
-
 /// Folders of an AppImage that is gone (or isn't us) left in a list of paths: an older Recursion
 /// AppImage started this daemon, and its PATH-like variables (GST_PLUGIN_SYSTEM_PATH, …) still name
 /// where it was mounted. Every agent and terminal inherited them, and a WebKit started from one
@@ -3115,10 +3099,11 @@ async fn run() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
     std::fs::create_dir_all(home())?;
     let parent = parent_arg();
-    if existing_daemon().await {
+    // Held till this process ends, before anything of the folder is read.
+    let Some(_only) = single::take().await? else {
         tracing::info!("recursiond already running");
         return Ok(());
-    }
+    };
 
     // Recaps' decisions from before they named the human's yes: given it, before anyone reads them.
     recaps::migrate_all();
@@ -3131,6 +3116,7 @@ async fn run() -> anyhow::Result<()> {
         token: token.clone(),
         changed,
         save: Notify::new(),
+        saved: Default::default(),
         term_infos: Mutex::new(HashMap::new()),
         hub: agents::Hub::new(),
         doc_last: Default::default(),
@@ -3178,7 +3164,12 @@ async fn run() -> anyhow::Result<()> {
             loop {
                 hub.save_notify.notified().await;
                 tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                hub.flush();
+                // Some kept for a moment, their agents still at it: looked at again then, or at the
+                // next change.
+                while let Some(wait) = hub.flush_due() {
+                    let _ = tokio::time::timeout(wait, hub.save_notify.notified()).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                }
             }
         });
     }
@@ -3297,10 +3288,17 @@ async fn run() -> anyhow::Result<()> {
             }
             #[cfg(not(unix))]
             tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = parent_gone(parent) => {} }
-            app.save_now();
+            single::STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Another took over all the same (one from before `daemon.lock`): what is on disk is its.
+            let replaced = single::replaced();
+            if !replaced {
+                app.save_now();
+            }
             app.terms.kill_all();
-            app.hub.shutdown().await;
-            let _ = std::fs::remove_file(home().join("daemon.json"));
+            app.hub.shutdown(!replaced).await;
+            if !single::replaced() {
+                let _ = std::fs::remove_file(home().join("daemon.json"));
+            }
         }
     };
     axum::serve(listener, router).with_graceful_shutdown(shutdown).await?;

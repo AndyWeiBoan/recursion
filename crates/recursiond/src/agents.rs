@@ -68,6 +68,9 @@ time: when you plan the steps, and again as each one starts or ends. state: todo
 pub use models::ModelOption;
 
 /// PATH and binaries resolved from the user's login shell (GUI apps start with a bare PATH).
+/// How often a chat is written at most while its agents work.
+const SAVE_BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Clone, Debug, Default)]
 pub struct AgentEnv {
     pub path: String,
@@ -400,6 +403,10 @@ pub struct Hub {
     procs: Mutex<HashMap<(String, String), Proc>>,
     perms: Mutex<HashMap<String, PendingPerm>>,
     dirty: Mutex<HashSet<String>>,
+    /// Of those, the ones to save without waiting for their agents (see `flush_due`).
+    pressing: Mutex<HashSet<String>>,
+    /// When each chat was last written.
+    saved: Mutex<HashMap<String, std::time::Instant>>,
     pub save_notify: tokio::sync::Notify,
     pub tx: broadcast::Sender<String>,
     /// The CLIs found and when we looked.
@@ -509,6 +516,8 @@ impl Hub {
             procs: Mutex::new(HashMap::new()),
             perms: Mutex::new(HashMap::new()),
             dirty: Mutex::new(HashSet::new()),
+            pressing: Mutex::new(HashSet::new()),
+            saved: Mutex::new(HashMap::new()),
             save_notify: tokio::sync::Notify::new(),
             tx,
             env: tokio::sync::RwLock::new(None),
@@ -1206,6 +1215,35 @@ impl Hub {
         n
     }
 
+    /// Saves the chats changed, but for one whose agents are at work not more than every
+    /// `SAVE_BUSY`: the whole chat is written each time (MBs), and it was twice a second for as long
+    /// as an agent wrote, each one looked through by Spotlight and the virus scanner. At once when
+    /// they are done, or for what mustn't be lost (`pressing`). How long until the next is due, when
+    /// some were kept.
+    pub fn flush_due(&self) -> Option<std::time::Duration> {
+        let dirty: Vec<String> = self.dirty.lock().unwrap().iter().cloned().collect();
+        let map = self.workspaces.lock().unwrap();
+        let mut next: Option<std::time::Duration> = None;
+        for p in dirty {
+            let ws = map.get(&p);
+            let busy = ws.is_some_and(|ws| ws.members.iter().any(|m| m.status != MemberStatus::Idle));
+            let since = self.saved.lock().unwrap().get(&p).map(|t| t.elapsed());
+            if let Some(left) = since.and_then(|s| SAVE_BUSY.checked_sub(s)).filter(|d| busy && !d.is_zero()) {
+                if !self.pressing.lock().unwrap().contains(&p) {
+                    next = Some(next.map_or(left, |n| n.min(left)));
+                    continue;
+                }
+            }
+            self.dirty.lock().unwrap().remove(&p);
+            self.pressing.lock().unwrap().remove(&p);
+            if let Some(ws) = ws {
+                ws.save(&p);
+                self.saved.lock().unwrap().insert(p, std::time::Instant::now());
+            }
+        }
+        next
+    }
+
     pub fn flush(&self) {
         let dirty: Vec<String> = self.dirty.lock().unwrap().drain().collect();
         let map = self.workspaces.lock().unwrap();
@@ -1284,6 +1322,10 @@ impl Hub {
         }
         let m = self.with_ws(panel, |ws| ws.push(msg));
         self.emit(json!({ "t": "ws_msg", "panel": panel, "msg": &m }));
+        // What the human said, and what isn't said again when lost (a document, a question): saved at once.
+        if m.from == "you" || !matches!(m.body, Body::Text { .. } | Body::Tool { .. } | Body::Todo { .. } | Body::Think { .. }) {
+            self.pressing.lock().unwrap().insert(panel.to_string());
+        }
         self.mark_dirty(panel);
         m
     }
@@ -2694,11 +2736,14 @@ impl Hub {
         }
     }
 
-    pub async fn shutdown(&self) {
+    /// `save`: not when another daemon has the chats now.
+    pub async fn shutdown(&self, save: bool) {
         let keys: Vec<(String, String)> = self.procs.lock().unwrap().keys().cloned().collect();
         // All at once: each may take a few seconds to end its background work.
         futures_util::future::join_all(keys.iter().map(|(p, m)| self.kill(p, m))).await;
-        self.flush();
+        if save {
+            self.flush();
+        }
     }
 
     // ---------- process plumbing ----------
@@ -4633,5 +4678,32 @@ mod think_tests {
         assert_eq!(hub.with_ws(&panel, |ws| ws.messages.iter().filter(|m| matches!(m.body, Body::Think { .. })).count()), 1);
         let last = hub.with_ws(&panel, |ws| ws.messages.last().cloned()).unwrap();
         assert!(matches!(&last.body, Body::Text { text } if text == "Second.") && last.turn, "the words open the turn");
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn a_chat_at_work_is_saved_now_and_then_but_what_matters_at_once() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let m: Member = serde_json::from_value(json!({"id":"a","alias":"claude","kind":"claude","status":"thinking"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(m));
+        let kept = |hub: &Hub| hub.dirty.lock().unwrap().contains(&panel);
+        let say = |from: &str| hub.push_msg(&panel, msg(from, Body::Text { text: "x".into() }, false));
+        say("a");
+        assert!(hub.flush_due().is_none() && !kept(&hub), "the first change: written");
+        say("a");
+        let wait = hub.flush_due().expect("written a moment ago: later");
+        assert!(kept(&hub) && wait <= SAVE_BUSY);
+        say("you");
+        assert!(hub.flush_due().is_none() && !kept(&hub), "the human's words don't wait");
+        say("a");
+        assert!(hub.flush_due().is_some());
+        hub.update_member(&panel, "a", |m| m.status = MemberStatus::Idle);
+        assert!(hub.flush_due().is_none() && !kept(&hub), "nor does a finished turn");
+        Workspace::delete(&panel);
     }
 }
