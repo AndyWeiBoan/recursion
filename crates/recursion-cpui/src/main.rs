@@ -8,7 +8,9 @@ mod look;
 mod markdown;
 mod materials;
 mod model;
+mod settings;
 mod side;
+mod themes;
 mod view;
 
 use cpui::{FontSpec, Options};
@@ -36,14 +38,19 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let window = view::Window::new(home, bare());
+    let [light, dark] = look::pair(look::chosen(Some(&window.prefs.theme)));
     let title = if live { "Recursion (CPUI)" } else { "[DEV] Recursion (CPUI)" };
-    let options = Options::new(title).app_id("recursion-cpui").size(1280, 820).min_size(560, 400).themes(look::theme("light"), look::theme("claude-dark")).integrated_title_bar(true).decorations(!bare());
+    let options = Options::new(title).app_id("recursion-cpui").size(1280, 820).min_size(560, 400).themes(look::theme(light), look::theme(dark)).integrated_title_bar(true).decorations(!bare());
     // The font the app writes in, where there is one; else the system's.
-    let font = FontSpec::Name("PingFang TC".into());
+    let own = Some(&window.prefs.font).filter(|f| !f.is_empty() && FontSpec::Name((*f).clone()).check().is_ok());
+    let name = own.map_or("PingFang TC", |f| f.as_str()).to_string();
+    let pingfang = name == "PingFang TC";
+    let font = FontSpec::Name(name);
     let there = font.check().is_ok();
-    look::LOW.store(there, std::sync::atomic::Ordering::Relaxed);
+    look::LOW.store(there && pingfang, std::sync::atomic::Ordering::Relaxed);
     let options = if there { options.font(font) } else { options };
-    if let Err(e) = cpui::run(options, view::Window::new(home, bare())) {
+    if let Err(e) = cpui::run(options, window) {
         eprintln!("{e}");
         std::process::exit(1);
     }

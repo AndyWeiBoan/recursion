@@ -63,6 +63,16 @@ pub struct Member {
     pub busy_at: u64,
     pub context_used: u64,
     pub context_window: u64,
+    pub mode: String,
+    pub effort: String,
+    pub running_effort: String,
+    /// The human's rules for it alone, and its own changes to what its chat may use: sent back
+    /// as they came with any change to the rest.
+    pub prompt: String,
+    pub guides: Value,
+    pub mcp: Value,
+    pub skills: Value,
+    pub rule_picks: Value,
 }
 
 impl Member {
@@ -173,11 +183,63 @@ pub struct Rating {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Spell {
+    pub id: String,
     pub name: String,
     pub prompt: String,
+    #[serde(alias = "desc")]
     pub description: String,
     pub action: String,
     pub hidden: bool,
+}
+
+impl Spell {
+    /// Out of the app's menus (ui/src/retired.ts).
+    pub fn retired(&self) -> bool {
+        self.action == "debate" || self.id == "workflow"
+    }
+
+    pub fn what(&self) -> &str {
+        if self.description.is_empty() { &self.prompt } else { &self.description }
+    }
+}
+
+/// A model an agent's CLI offers.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Offer {
+    pub value: String,
+    pub label: String,
+    pub description: String,
+    /// How hard it can think, in its CLI's words.
+    pub efforts: Vec<String>,
+    pub default_effort: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Account {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub email: String,
+    pub plan: String,
+    pub logged_in: bool,
+    /// How much of each window is used, 0 to 1.
+    pub usage: HashMap<String, f32>,
+    pub expired: Option<Value>,
+    pub url: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Info {
+    pub version: String,
+    pub protocol: u64,
+    pub pid: u64,
+    pub home: String,
+    pub exe: String,
+    pub started: u64,
 }
 
 /// A chat or project closed, to open again.
@@ -201,6 +263,8 @@ pub struct Chat {
     pub artifacts: Vec<Artifact>,
     pub threads: Vec<Thread>,
     pub ratings: Vec<Rating>,
+    /// Its settings as the daemon has them: sent back whole with any change.
+    pub settings: Value,
     /// An agent is answering.
     pub active: bool,
     /// Counts the changes, for what is worked out from it (view.rs).
@@ -287,6 +351,8 @@ pub struct Project {
     pub cwd: String,
     pub home: bool,
     pub chats: Vec<Entry>,
+    /// As the daemon has it, without its windows: what its settings are read from.
+    pub raw: Value,
 }
 
 #[derive(Default)]
@@ -298,6 +364,14 @@ pub struct Model {
     /// Every chat's agents, opened here or not.
     pub roster: HashMap<String, Vec<Member>>,
     pub spells: Vec<Spell>,
+    /// The spells as the daemon has them, sent back whole with any change.
+    pub raw_spells: Vec<Value>,
+    /// The theme chosen; none yet while nothing has come from the daemon.
+    pub theme: Option<Option<String>>,
+    pub tools_off: Vec<String>,
+    pub offers: HashMap<String, Vec<Offer>>,
+    pub accounts: Option<Vec<Account>>,
+    pub info: Option<Info>,
     pub skills: HashMap<String, Vec<Spell>>,
     pub closed: Vec<Closed>,
     /// Come for the window to take: documents asked for, files let in to a chat, a thread opened.
@@ -355,7 +429,7 @@ impl Model {
             return self.state(&state);
         }
         if kind == "error" {
-            self.error = Some(m["message"].as_str().or(m["error"].as_str()).unwrap_or("?").into());
+            self.error = Some(m["msg"].as_str().unwrap_or("?").into());
             return;
         }
         match kind.as_str() {
@@ -363,6 +437,12 @@ impl Model {
                 self.roster = m["panels"].as_object_mut().into_iter().flatten().map(|(p, v)| (p.clone(), list(v))).collect();
                 return;
             }
+            "models" => {
+                self.offers.insert(m["kind"].as_str().unwrap_or_default().into(), list(&mut m["models"]));
+                return;
+            }
+            "accounts" => return self.accounts = Some(list(&mut m["accounts"])),
+            "daemon_info" => return self.info = Some(read(&mut m)),
             "doc" => {
                 if let (Some(id), Some(html)) = (m["doc"].as_str(), m["html"].as_str()) {
                     self.docs.push((id.into(), html.into()));
@@ -429,6 +509,7 @@ impl Model {
             "ws_thread" => put(&mut chat.threads, read(&mut m["thread"]), |a: &Thread, b| a.id == b.id),
             "ws_artifact" => put(&mut chat.artifacts, read(&mut m["artifact"]), |a: &Artifact, b| a.id == b.id),
             "ws_todos" => chat.plans = list(&mut m["lists"]),
+            "ws_settings" => chat.settings = m["settings"].take(),
             "ws_round" => chat.active = m["active"] == true,
             "ws_member_removed" => {
                 let id = m["member"].as_str().unwrap_or_default();
@@ -463,12 +544,19 @@ impl Model {
                         Entry { title: title.unwrap_or_else(|| format!("群聊 {}", i + 1)), panel, window }
                     })
                     .collect();
-                Project { id: s["id"].as_str().unwrap_or_default().into(), name: s["name"].as_str().unwrap_or_default().into(), cwd: s["cwd"].as_str().unwrap_or_default().into(), chats, home: s["home"] == true }
+                let mut raw = s.clone();
+                if let Some(o) = raw.as_object_mut() {
+                    o.retain(|k, _| k != "windows" && k != "docs");
+                }
+                Project { id: s["id"].as_str().unwrap_or_default().into(), name: s["name"].as_str().unwrap_or_default().into(), cwd: s["cwd"].as_str().unwrap_or_default().into(), chats, home: s["home"] == true, raw }
             })
             // Home's own pages aren't drawn here.
             .filter(|p: &Project| !p.home || !p.chats.is_empty())
             .collect();
         self.spells = list(&mut state["spells"].clone());
+        self.raw_spells = state["spells"].as_array().cloned().unwrap_or_default();
+        self.theme = Some(state["theme"].as_str().map(str::to_string));
+        self.tools_off = list(&mut state["tools_off"].clone());
         self.closed = state["closed"]
             .as_array()
             .into_iter()
@@ -505,7 +593,8 @@ impl Model {
         let artifacts = list(&mut ws["artifacts"]);
         let threads = list(&mut ws["threads"]);
         let ratings = list(&mut ws["ratings"]);
-        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, active, former, older, loading_older: false, rev: was.rev + 1 });
+        let settings = ws["settings"].take();
+        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, settings, active, former, older, loading_older: false, rev: was.rev + 1 });
     }
 
     /// What to ask the daemon for the messages before those of a chat: nothing while it is asked.
@@ -525,6 +614,13 @@ mod tests {
     }
     fn seqs(m: &Model) -> Vec<u64> {
         m.chats["p"].messages.iter().map(|m| m.seq).collect()
+    }
+
+    #[test]
+    fn what_the_daemon_refuses_is_said_in_its_words() {
+        let mut m = Model::default();
+        m.apply(json!({ "t": "error", "msg": "no such chat" }));
+        assert_eq!(m.error.as_deref(), Some("no such chat"));
     }
 
     #[test]

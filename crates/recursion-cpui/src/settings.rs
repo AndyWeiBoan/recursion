@@ -1,0 +1,984 @@
+//! The settings: the app's in a window over the rest (ui/src/Settings.tsx), and a chat's in place
+//! of its messages (ui/src/SettingsWindow.tsx). A change is saved as it is made.
+
+use crate::icons;
+use crate::look::{ago, avatar, chosen, dot, flick, look, palette, tool, Icon, Look};
+use crate::model::{Member, Project, Spell};
+use crate::themes::{Palette, FAMILIES, THEMES};
+use crate::view::{Act, Window};
+use cpui::{Align, Color, Rect, Response, Ui};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Page {
+    #[default]
+    General,
+    Agents,
+    Accounts,
+    Extras,
+    Spells,
+    Remote,
+    Keys,
+    About,
+}
+
+const PAGES: [(Page, &str, Icon); 8] = [
+    (Page::General, "一般", icons::SETTINGS),
+    (Page::Agents, "Agents", icons::AGENTS),
+    (Page::Accounts, "帳號", icons::USER),
+    (Page::Extras, "擴充功能", icons::PLUG),
+    (Page::Spells, "咒語", icons::ASKS),
+    (Page::Remote, "遠端主機", icons::CONN),
+    (Page::Keys, "快捷鍵", icons::KEYBOARD),
+    (Page::About, "軟體資訊", icons::INFO),
+];
+
+/// Which of a chat's settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Of {
+    Chat,
+    Agents,
+    Project,
+    Extras,
+}
+
+/// A text being changed, sent once it is left.
+#[derive(Debug, Default)]
+struct Field {
+    text: String,
+    focused: bool,
+    seen: bool,
+    /// Sent, and not come back from the daemon yet.
+    sent: Option<String>,
+    /// What would be sent of it now.
+    due: Option<Value>,
+}
+
+#[derive(Debug, Default)]
+pub struct Fields(HashMap<String, Field>);
+
+impl Fields {
+    /// The field `key`, whose text is `now` as the daemon has it. `send`: what saves a new one;
+    /// nothing when it can't be that, and the old one comes back.
+    fn show(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, key: &str, now: &str, send: impl Fn(&str) -> Option<Value>, input: impl FnOnce(&mut Ui<'_>, &mut String) -> Response) {
+        let f = self.0.entry(key.into()).or_insert_with(|| Field { text: now.into(), ..Field::default() });
+        if f.sent.as_deref().is_some_and(|s| s == now.trim()) {
+            f.sent = None;
+        }
+        if !f.focused && f.sent.is_none() {
+            f.text = now.into();
+        }
+        let r = ui.key(key, |ui| input(ui, &mut f.text));
+        let text = f.text.trim().to_string();
+        let new = text != now.trim() && f.sent.as_ref() != Some(&text);
+        f.due = new.then(|| send(&text)).flatten();
+        if r.lost_focus() || r.submitted() {
+            match f.due.take() {
+                Some(m) => {
+                    acts.push(Act::Send(m));
+                    f.sent = Some(text);
+                }
+                None if new => f.text = now.into(),
+                None => {}
+            }
+        }
+        (f.focused, f.seen) = (r.focused(), true);
+    }
+
+    /// Once all that is shown was: what went from view while it was written in is saved too.
+    pub fn sweep(&mut self, acts: &mut Vec<Act>) {
+        self.0.retain(|_, f| {
+            if !f.seen {
+                acts.extend(f.due.take().map(Act::Send));
+            }
+            std::mem::take(&mut f.seen)
+        });
+    }
+
+    /// Something wasn't taken: back to what the daemon has.
+    pub fn refused(&mut self) {
+        self.0.values_mut().for_each(|f| f.sent = None);
+    }
+}
+
+/// A spell being written: where it stands among them, or at the end.
+#[derive(Debug, Default)]
+struct Writing {
+    at: Option<usize>,
+    builtin: bool,
+    name: String,
+    desc: String,
+    prompt: String,
+}
+
+#[derive(Default)]
+pub struct State {
+    page: Page,
+    /// The chat whose settings are in place of its messages.
+    pub chat: Option<(String, Of)>,
+    /// The agent whose settings are folded out.
+    pub member: Option<String>,
+    pub fields: Fields,
+    spell: Option<Writing>,
+    restart: bool,
+}
+
+/// The app's own steps of zoom (ui/src/zoom.ts).
+pub const LEVELS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+pub fn step(from: f32, up: bool) -> f32 {
+    if up { LEVELS.into_iter().find(|&l| l > from) } else { LEVELS.into_iter().rev().find(|&l| l < from) }.unwrap_or(from)
+}
+
+/// Fonts to pick from, of those installed (ui/src/Settings.tsx); found once.
+fn fonts() -> &'static [&'static str] {
+    static THERE: std::sync::LazyLock<Vec<&str>> = std::sync::LazyLock::new(|| {
+        let all = ["Inter", "Noto Sans TC", "PingFang TC", "Source Han Sans TC", "Roboto", "Ubuntu"];
+        all.into_iter().filter(|f| cpui::FontSpec::Name((*f).into()).check().is_ok()).collect()
+    });
+    &THERE
+}
+
+const MODES: [(&str, &str, &str); 3] = [("ask", "每次都問", "改檔案、跑指令都先問你"), ("edits", "自動改檔", "改檔案不用問，跑指令先問你"), ("auto", "全自動", "什麼都不問直接做：能跑任何指令、改專案外的檔案")];
+
+fn mode_icon(mode: &str) -> Icon {
+    match mode {
+        "ask" => icons::ASK,
+        "auto" => icons::AUTO,
+        _ => icons::EDITS,
+    }
+}
+
+fn hint(ui: &mut Ui<'_>, l: Look, text: &str) {
+    ui.text(text).text_size(12.5).line_height(19).text_color(l.dim).w_fill();
+}
+
+fn label(ui: &mut Ui<'_>, text: &str) {
+    ui.text(text).text_size(13).font_medium();
+}
+
+/// A button with a line around it, of a mark or word.
+fn small(ui: &mut Ui<'_>, text: &str, can: bool) -> bool {
+    ui.button(text).outline().small().disabled(!can).clicked()
+}
+
+/// One of a few, in a menu under `r`: the one picked.
+fn choose<'o>(ui: &mut Ui<'_>, r: &Response, cur: &str, of: impl IntoIterator<Item = (&'o str, &'o str, &'o str)>) -> Option<String> {
+    let mut picked = None;
+    ui.dropdown_menu(r).align(Align::End).children(|ui| {
+        for (value, name, note) in of {
+            ui.key(value, |ui| {
+                let item = ui.menu_item(name).checked(value == cur);
+                if if note.is_empty() { item.clicked() } else { item.description(note).clicked() } {
+                    picked = Some(value.to_string());
+                }
+            });
+        }
+    });
+    picked
+}
+
+/// A row of a card: what it is, and at its right what it is now. It answers as a whole.
+fn row(ui: &mut Ui<'_>, l: Look, deep: bool, icon: impl FnOnce(&mut Ui<'_>), name: &str, value: impl FnOnce(&mut Ui<'_>)) -> Response {
+    let row = ui.row().w_fill().min_h(if deep { 42 } else { 46 }).pl(if deep { 38 } else { 14 }).pr(14).gap(10).items_center();
+    let (_, r) = row.hover(|s| s.bg(l.lit(0.35))).children_with_response(|ui| {
+        ui.row().w(20).center().children(icon);
+        ui.text(name).text_size(14);
+        ui.spacer();
+        value(ui);
+    });
+    r
+}
+
+fn mark(icon: Icon, l: Look) -> impl FnOnce(&mut Ui<'_>) {
+    move |ui| drop(ui.icon(icon).size(17).text_color(l.dim))
+}
+
+/// What a row is now, and that there is more to pick from.
+fn value(ui: &mut Ui<'_>, l: Look, text: &str, open: bool) {
+    ui.row().max_w(240).children(|ui| drop(ui.text(text).text_size(13.5).text_color(l.dim).truncate()));
+    ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(14).text_color(l.dim);
+}
+
+fn rule(ui: &mut Ui<'_>, l: Look) {
+    ui.column().w_fill().h(1).bg(l.line).children(|_| {});
+}
+
+fn card(ui: &mut Ui<'_>, l: Look, f: impl FnOnce(&mut Ui<'_>)) {
+    ui.column().w_fill().rounded(12).border(1, l.line_strong.alpha(l.line_strong.a * 0.6)).max_h(10_000).overflow_hidden().children(f);
+}
+
+/// A name, at the right of its row.
+fn name_input(hint: &'static str) -> impl FnOnce(&mut Ui<'_>, &mut String) -> Response {
+    move |ui, text| ui.row().w(200).children(|ui| ui.text_input(text).placeholder(hint).small().w_fill().response())
+}
+
+/// A theme in small, as in the app: the sidebar, a message, a button in its accent, a terminal.
+fn thumb(ui: &mut Ui<'_>, of: [&Palette; 2]) {
+    let c = |p: &Palette| (p.bg, p.side, p.fg, p.raised, p.accent, p.term);
+    let sides = [c(of[1]), c(of[0])];
+    ui.canvas(64, 40).rounded(5).paint(move |p| {
+        for (i, (bg, side, fg, raised, accent, term)) in sides.into_iter().enumerate() {
+            // The dark one whole, then the right half of the light one over it.
+            let from = 32.0 * i as f32;
+            let mut bar = |x: f32, y: f32, w: f32, h: f32, color: Color| {
+                let left = x.max(from);
+                if x + w > left {
+                    p.rect(Rect::new(left, y, x + w - left, h), color);
+                }
+            };
+            bar(0.0, 0.0, 64.0, 40.0, bg);
+            bar(0.0, 0.0, 16.0, 40.0, side);
+            bar(3.0, 5.0, 9.0, 2.5, fg.alpha(0.55));
+            bar(3.0, 10.0, 7.0, 2.5, fg.alpha(0.35));
+            bar(21.0, 5.0, 26.0, 7.0, raised);
+            bar(24.0, 7.5, 18.0, 2.0, fg.alpha(0.7));
+            bar(46.0, 16.0, 13.0, 6.0, accent);
+            bar(21.0, 27.0, 38.0, 9.0, term[0]);
+            bar(24.0, 30.5, 12.0, 2.0, term[1]);
+            bar(38.0, 30.5, 9.0, 2.0, term[2].alpha(0.7));
+        }
+    });
+}
+
+/// What saves an agent's settings: all of them, with `patch` in place of what it has.
+fn agent(panel: &str, m: &Member, patch: Value) -> Value {
+    let some = |s: &String| if s.is_empty() { Value::Null } else { json!(s) };
+    let map = |v: &Value| if v.is_object() { v.clone() } else { json!({}) };
+    let mut all = json!({
+        "t": "ws_agent_settings", "panel": panel, "member": m.id, "alias": m.alias, "model": some(&m.model), "effort": some(&m.effort),
+        "prompt": m.prompt, "mode": if m.mode.is_empty() { "edits" } else { &m.mode },
+        "guides": map(&m.guides), "mcp": map(&m.mcp), "skills": map(&m.skills), "rule_picks": map(&m.rule_picks)
+    });
+    for (k, v) in patch.as_object().into_iter().flatten() {
+        all[k] = v.clone();
+    }
+    all
+}
+
+/// What saves a chat's settings, in the same way.
+fn chat(panel: &str, now: &Value, title: &str, patch: Value) -> Value {
+    let mut all = if now.is_object() { now.clone() } else { json!({ "rules": "" }) };
+    all["name"] = json!(title);
+    for (k, v) in patch.as_object().into_iter().flatten() {
+        all[k] = v.clone();
+    }
+    json!({ "t": "ws_settings", "panel": panel, "settings": all })
+}
+
+fn project(p: &Project, prompt: &str) -> Value {
+    let list = |k: &str| if p.raw[k].is_array() { p.raw[k].clone() } else { json!([]) };
+    json!({ "t": "session_settings", "session": p.id, "cwd": p.cwd, "defaults": {}, "mcp": list("mcp"), "skills": list("skills"), "rules": list("rules"), "prompt": prompt })
+}
+
+impl Window {
+    pub fn open_settings(&mut self, ui: &mut Ui<'_>, page: Page) {
+        self.set.page = page;
+        self.set.restart = false;
+        self.set.spell = None;
+        self.send(json!({ "t": "accounts_list" }));
+        self.send(json!({ "t": "daemon_info" }));
+        ui.open_dialog("settings");
+    }
+
+    #[cfg(test)]
+    pub fn page(&mut self, name: &str) {
+        self.set.page = PAGES.iter().find(|p| p.1 == name).unwrap().0;
+    }
+
+    pub fn open_chat_settings(&mut self, panel: &str, of: Of) {
+        self.open(panel);
+        self.set.chat = Some((panel.into(), of));
+        self.set.member = None;
+        for kind in ["claude", "codex"] {
+            self.send(json!({ "t": "models_list", "kind": kind }));
+        }
+    }
+
+    /// The app's settings, over everything.
+    pub fn settings(&mut self, ui: &mut Ui<'_>) {
+        let l = look(ui);
+        let page = self.set.page;
+        ui.dialog("settings").pane(860.0, 620.0).children(|ui| {
+            ui.row().fill().items_stretch().children(|ui| {
+                ui.column().w(190).h_fill().px(10).py(22).gap(2).children(|ui| {
+                    ui.row().px(10).pb(12).children(|ui| drop(ui.text("設定").text_size(15).font_bold()));
+                    for (p, name, icon) in PAGES {
+                        ui.key(name, |ui| {
+                            let (on, th) = (p == page, ui.theme());
+                            let ink = if on { th.foreground } else { l.dim };
+                            let row = ui.row().w_fill().h(33).px(10).gap(10).items_center().rounded(8).when(on, |r| r.bg(l.sel)).hover(|s| s.bg(l.lit(if on { 1.0 } else { 0.5 })));
+                            let (_, r) = row.children_with_response(|ui| {
+                                ui.icon(icon).size(15).text_color(ink);
+                                ui.text(name).text_size(13.5).text_color(ink);
+                            });
+                            if r.clicked() {
+                                self.set.page = p;
+                                self.set.spell = None;
+                            }
+                        });
+                    }
+                });
+                ui.column().w(1).h_fill().bg(l.line).children(|_| {});
+                ui.column().fill().children(|ui| {
+                    ui.row().w_fill().pl(30).pr(18).pt(18).pb(8).items_center().children(|ui| {
+                        ui.text(PAGES.iter().find(|p| p.0 == page).map_or("", |p| p.1)).text_size(17).font_bold();
+                        ui.spacer();
+                        if tool(ui, icons::CLOSE, "關閉設定", false).clicked() {
+                            ui.close_dialog("settings");
+                        }
+                    });
+                    ui.key(page as u8, |ui| {
+                        ui.scroll().fill().pl(30).pr(30).pb(26).gap(22).children(|ui| match page {
+                            Page::General => self.general(ui, l),
+                            Page::Agents => self.agent_tools(ui, l),
+                            Page::Accounts => self.accounts(ui, l),
+                            Page::Spells => self.spells(ui, l),
+                            Page::Keys => keys(ui, l),
+                            Page::About => self.about(ui, l),
+                            Page::Extras => hint(ui, l, "Repos、MCP、Skills 和規則的管理在 CPUI 版還沒接上，先在 Recursion 裡設定。這裡的 agent 一樣用得到。"),
+                            Page::Remote => hint(ui, l, "遠端主機在 CPUI 版還沒接上，先在 Recursion 裡設定。"),
+                        });
+                    });
+                });
+            });
+        });
+    }
+
+    fn general(&mut self, ui: &mut Ui<'_>, l: Look) {
+        ui.column().w_fill().gap(7).children(|ui| {
+            label(ui, "語言");
+            hint(ui, l, "CPUI 版目前只有中文。");
+        });
+        ui.column().w_fill().gap(7).children(|ui| {
+            label(ui, "配色");
+            self.theme_pick(ui, l);
+        });
+        ui.column().w_fill().gap(7).children(|ui| {
+            label(ui, "縮放");
+            let now = self.prefs.zoom;
+            ui.row().gap(4).items_center().children(|ui| {
+                if small(ui, "−", now > LEVELS[0]) {
+                    self.prefs.zoom = step(now, false);
+                }
+                ui.row().w(56).center().children(|ui| drop(ui.text(format_args!("{:.0}%", now * 100.0)).mono().text_size(12.5)));
+                if small(ui, "＋", now < LEVELS[10]) {
+                    self.prefs.zoom = step(now, true);
+                }
+                if now != 1.0 && ui.button("還原").ghost().small().clicked() {
+                    self.prefs.zoom = 1.0;
+                }
+            });
+            hint(ui, l, "整個視窗一起放大縮小。也可以按 Ctrl + = / - / 0。");
+        });
+        ui.column().w_fill().gap(7).children(|ui| {
+            label(ui, "介面字型");
+            let mut font = self.prefs.font.clone();
+            let mut of = vec![(String::new(), "預設")];
+            of.extend(fonts().iter().map(|f| (f.to_string(), *f)));
+            if ui.select(&mut font, &of).w(240).changed() {
+                self.prefs.font = font;
+            }
+            hint(ui, l, "選單、按鈕、對話。沒有的字會用預設的補上。重開這個視窗後生效。");
+        });
+    }
+
+    fn theme_pick(&mut self, ui: &mut Ui<'_>, l: Look) {
+        let choice = chosen(Some(&self.prefs.theme)).to_string();
+        let family = FAMILIES.iter().find(|f| f.id == choice);
+        let shown = crate::look::pair(&choice)[ui.theme().is_dark() as usize];
+        let edge = l.line_strong;
+        let two = |ui: &mut Ui<'_>, name: &str, sub: &str| {
+            ui.column().w_fill().children(|ui| {
+                ui.text(name).text_size(13).font_medium().truncate();
+                if !sub.is_empty() {
+                    ui.text(sub).text_size(11.5).text_color(l.dim).truncate();
+                }
+            });
+        };
+        let (_, r) = ui.row().w(380).h(54).px(10).gap(10).items_center().rounded(9).border(1, edge).hover(|s| s.bg(l.lit(0.4))).children_with_response(|ui| {
+            thumb(ui, crate::look::pair(&choice));
+            match family {
+                Some(f) => two(ui, f.name, &format!("跟隨系統 · 現在是 {}", shown.name)),
+                None => two(ui, shown.name, if shown.dark { "深色，不跟系統" } else { "淺色，不跟系統" }),
+            }
+            ui.icon(icons::DROPDOWN).size(14).text_color(l.dim);
+        });
+        let mut th = ui.theme();
+        th.spacing = 3.0;
+        let mut picked = None;
+        ui.with_theme(th, |ui| {
+            ui.popover(&r).w(340).children(|ui| {
+                ui.scroll().w_fill().max_h(420).gap(1).children(|ui| {
+                    let mut one = |ui: &mut Ui<'_>, id: &'static str, name: &str, sub: &str| {
+                        ui.key(id, |ui| {
+                            let on = id == choice;
+                            let row = ui.row().w_fill().h(50).px(8).gap(12).items_center().rounded(7).when(on, |r| r.bg(l.sel)).hover(|s| s.bg(l.lit(if on { 1.0 } else { 0.6 })));
+                            let (_, r) = row.children_with_response(|ui| {
+                                thumb(ui, crate::look::pair(id));
+                                two(ui, name, sub);
+                                if on {
+                                    ui.icon(icons::CHECK).size(14);
+                                }
+                            });
+                            if r.clicked() {
+                                picked = Some(id);
+                            }
+                        });
+                    };
+                    let head = |ui: &mut Ui<'_>, text: &str| ui.row().px(8).pt(8).pb(4).children(|ui| drop(ui.text(text).text_size(11).font_semibold().text_color(l.dim)));
+                    head(ui, "跟隨系統");
+                    FAMILIES.iter().for_each(|f| one(ui, f.id, f.name, f.sub));
+                    head(ui, "深色");
+                    THEMES.iter().filter(|t| t.dark).for_each(|t| one(ui, t.id, t.name, ""));
+                    head(ui, "淺色");
+                    THEMES.iter().filter(|t| !t.dark).for_each(|t| one(ui, t.id, t.name, ""));
+                });
+                if picked.is_some() {
+                    ui.close_popover();
+                }
+            });
+        });
+        if let Some(id) = picked {
+            self.prefs.theme = id.into();
+            // Kept until the daemon says what it has, or its last word would undo it.
+            self.model.theme = None;
+            self.acts.push(Act::Send(json!({ "t": "set_theme", "theme": if id == "fam:default" { Value::Null } else { json!(id) } })));
+        }
+        let name = |id| palette(id).map_or("", |p| p.name);
+        match family {
+            Some(f) => hint(ui, l, &format!("系統深色時用 {}，淺色時用 {}。換了馬上生效。", name(f.dark), name(f.light))),
+            None => hint(ui, l, "不管系統怎麼設，一直用這個。換了馬上生效。"),
+        }
+    }
+
+    fn agent_tools(&mut self, ui: &mut Ui<'_>, l: Look) {
+        hint(ui, l, "Recursion 幫各家 agent 開的工具，預設全開；改了之後，agent 下次啟動才生效。");
+        const TOOLS: [(&str, &[(&str, &str, &str)]); 3] = [
+            ("Codex", &[("codex.update_plan", "update_plan", "Codex 的計畫：工作時在聊天裡顯示待辦清單"), ("codex.reasoning", "reasoning summary", "Codex 的思考摘要：工作時在聊天裡顯示一行（只給你看，不給 agent）")]),
+            ("Claude · Gemini · ACP", &[("recursion.todo_update", "todo_update", "Recursion 提供的待辦工具，給沒有內建計畫的 agent 用")]),
+            ("Claude", &[("claude.thinking", "thinking", "Claude 的思考摘要：工作時在聊天裡顯示一行（只給你看，不給 agent）")]),
+        ];
+        for (kind, tools) in TOOLS {
+            ui.column().w_fill().gap(6).children(|ui| {
+                label(ui, kind);
+                for (id, name, what) in tools {
+                    ui.key(id, |ui| {
+                        ui.row().w_fill().py(6).gap(12).items_center().children(|ui| {
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.text(name).mono().text_size(13);
+                                hint(ui, l, what);
+                            });
+                            let on = !self.model.tools_off.iter().any(|x| x == id);
+                            if flick(ui, on, name) {
+                                let mut off = self.model.tools_off.clone();
+                                off.retain(|x| x != id);
+                                if on {
+                                    off.push(id.to_string());
+                                }
+                                self.acts.push(Act::Send(json!({ "t": "set_tools_off", "off": off })));
+                            }
+                        });
+                    });
+                }
+            });
+        }
+    }
+
+    fn accounts(&mut self, ui: &mut Ui<'_>, l: Look) {
+        hint(ui, l, "每個 agent 用加入時選的帳號。新增帳號和登入要用終端，在 CPUI 版還沒接上，先在 Recursion 裡做。");
+        let Some(all) = &self.model.accounts else {
+            ui.spinner();
+            return;
+        };
+        for (kind, name) in [("claude", "Claude"), ("codex", "Codex"), ("acp", "本機模型")] {
+            let of: Vec<_> = all.iter().filter(|a| a.kind == kind).collect();
+            if of.is_empty() {
+                continue;
+            }
+            ui.column().w_fill().gap(6).children(|ui| {
+                ui.text(name).text_size(12).font_semibold().text_color(l.dim);
+                for a in of {
+                    ui.key(&a.id, |ui| {
+                        ui.row().w_fill().px(12).py(10).gap(10).items_center().rounded(10).border(1, l.line).children(|ui| {
+                            let stale = a.logged_in && a.expired.is_some();
+                            dot(ui, 8.0, if stale { l.warn } else if a.logged_in { l.ok } else { l.dim2 });
+                            ui.column().w_fill().gap(4).children(|ui| {
+                                let own = [&a.name, &a.email, &a.url].into_iter().find(|s| !s.is_empty()).map_or("新帳號", |s| s.as_str());
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.text(own).text_size(13.5).font_semibold().truncate();
+                                    let state = if stale { "需要重新登入" } else if a.logged_in { "" } else { "還沒登入" };
+                                    ui.text(state).text_size(12).text_color(l.warn);
+                                });
+                                let more: Vec<&str> = [a.email.as_str(), a.plan.as_str(), a.error.as_str()].into_iter().filter(|s| !s.is_empty() && *s != own).collect();
+                                if !more.is_empty() {
+                                    ui.text(more.join(" · ")).text_size(12).text_color(l.dim).truncate();
+                                }
+                                ui.row().gap(16).children(|ui| {
+                                    for (k, name) in [("five_hour", "5 小時"), ("seven_day", "7 天")] {
+                                        if let Some(v) = a.usage.get(k).map(|v| v.clamp(0.0, 1.0)) {
+                                            ui.row().gap(6).items_center().children(|ui| {
+                                                ui.text(name).text_size(11).text_color(l.dim);
+                                                ui.row().w(70).h(4).rounded_full().bg(l.sel).children(|ui| ui.column().w(70.0 * v).h(4).rounded_full().bg(if v > 0.9 { l.err } else if v > 0.7 { l.warn } else { l.ok }).children(|_| {}));
+                                                ui.text(format_args!("{:.0}%", v * 100.0)).text_size(11).text_color(l.dim);
+                                            });
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                    });
+                }
+            });
+        }
+        if ui.button("重新讀取用量").icon(icons::RELOAD).ghost().small().clicked() {
+            self.acts.push(Act::Send(json!({ "t": "accounts_refresh" })));
+        }
+    }
+
+    /// All the spells sent, those not read here as they came.
+    fn save_spells(&mut self, all: Vec<Value>) {
+        self.acts.push(Act::Send(json!({ "t": "set_spells", "spells": all })));
+    }
+
+    fn spells(&mut self, ui: &mut Ui<'_>, l: Look) {
+        hint(ui, l, "所有 chat 共用。在輸入框的選單點一個，它的提示詞會接在你的訊息後面交給 agent。");
+        let mut raw = self.model.raw_spells.clone();
+        let read: Vec<Spell> = raw.iter().map(|v| serde_json::from_value(v.clone()).unwrap_or_default()).collect();
+        ui.column().w_fill().gap(6).children(|ui| {
+            for (i, s) in read.iter().enumerate().filter(|(_, s)| !s.retired()) {
+                if self.set.spell.as_ref().is_some_and(|w| w.at == Some(i)) {
+                    self.write_spell(ui, l, &read);
+                    continue;
+                }
+                ui.key((i, &s.name), |ui| {
+                    ui.row().w_fill().h(42).pr(12).gap(8).items_center().rounded(9).border(1, l.line).children(|ui| {
+                        let (_, r) = ui.row().fill().px(12).gap(10).items_center().rounded(9).hover(|x| x.bg(l.lit(0.4))).children_with_response(|ui| {
+                            let ink = if s.hidden { l.dim } else { ui.theme().foreground };
+                            ui.text(format_args!("/{}", s.name)).text_size(13).font_semibold().text_color(ink);
+                            ui.text(s.what().lines().next().unwrap_or_default()).text_size(12).text_color(l.dim).truncate().w_fill();
+                            if !s.action.is_empty() {
+                                ui.text("內建").text_size(11).text_color(l.dim);
+                            }
+                        });
+                        if flick(ui, !s.hidden, &format!("在選單顯示 /{}", s.name)) {
+                            raw[i]["hidden"] = json!(!s.hidden);
+                            self.save_spells(raw.clone());
+                        }
+                        if r.clicked() {
+                            self.set.spell = Some(Writing { at: Some(i), builtin: !s.action.is_empty(), name: s.name.clone(), desc: s.description.clone(), prompt: s.prompt.clone() });
+                        }
+                    });
+                });
+            }
+            match &self.set.spell {
+                Some(w) if w.at.is_none() => self.write_spell(ui, l, &read),
+                _ => {
+                    if ui.button("新增咒語").icon(icons::ADD).ghost().small().clicked() {
+                        self.set.spell = Some(Writing::default());
+                    }
+                }
+            }
+        });
+    }
+
+    fn write_spell(&mut self, ui: &mut Ui<'_>, l: Look, all: &[Spell]) {
+        let Some(w) = &mut self.set.spell else { return };
+        let (mut done, mut save, mut gone) = (false, false, false);
+        ui.column().w_fill().p(14).gap(8).rounded(10).border(1, l.line_strong).children(|ui| {
+            label(ui, "名稱（也是 / 指令，不能有空白）");
+            ui.text_input(&mut w.name).w_fill().autofocus();
+            let name = w.name.trim().trim_start_matches('/').to_lowercase();
+            let twin = all.iter().enumerate().any(|(i, s)| Some(i) != w.at && s.name.to_lowercase() == name);
+            let bad = if name.contains(char::is_whitespace) { "要有名稱，不能有空白" } else if twin { "已經有同名的咒語" } else { "" };
+            if !bad.is_empty() {
+                ui.text(bad).text_size(12).text_color(l.err);
+            }
+            label(ui, "一句說明（列表上顯示這個）");
+            ui.text_input(&mut w.desc).w_fill();
+            if !w.builtin {
+                label(ui, "提示詞");
+                ui.text_input(&mut w.prompt).multiline(5).max_rows(14).w_fill();
+            }
+            ui.row().w_fill().gap(8).children(|ui| {
+                if w.at.is_some() && !w.builtin {
+                    gone = ui.button("刪除這個咒語").ghost().small().clicked();
+                }
+                ui.spacer();
+                done = ui.button("取消").ghost().small().clicked();
+                let ready = bad.is_empty() && !name.is_empty() && (w.builtin || !w.prompt.trim().is_empty());
+                save = ui.button("儲存").primary().small().disabled(!ready).clicked();
+            });
+        });
+        if !(done || save || gone) {
+            return;
+        }
+        let w = self.set.spell.take().unwrap_or_default();
+        let mut raw = self.model.raw_spells.clone();
+        if gone {
+            let mut rest = raw;
+            rest.remove(w.at.unwrap_or_default());
+            self.acts.push(Act::Sure { title: format!("刪除咒語「{}」？", w.name.trim()), text: "用過它的訊息不受影響。".into(), yes: "刪除".into(), then: json!({ "t": "set_spells", "spells": rest }) });
+        } else if save {
+            let at = w.at.unwrap_or_else(|| {
+                raw.push(json!({ "id": format!("{:x}", crate::look::now()) }));
+                raw.len() - 1
+            });
+            raw[at]["name"] = json!(w.name.trim().trim_start_matches('/'));
+            raw[at]["desc"] = if w.desc.trim().is_empty() { Value::Null } else { json!(w.desc.trim()) };
+            raw[at]["prompt"] = json!(w.prompt.trim());
+            self.save_spells(raw);
+        }
+    }
+
+    fn about(&mut self, ui: &mut Ui<'_>, l: Look) {
+        let Some(i) = &self.model.info else {
+            ui.spinner();
+            return;
+        };
+        let rows = [
+            ("視窗", "CPUI 版（開發中）".into()),
+            ("背景服務", format!("{}（協定 {}）", i.version, i.protocol)),
+            ("", format!("執行中，pid {}，{}啟動", i.pid, ago(i.started))),
+            ("資料資料夾", i.home.clone()),
+            ("執行檔", if i.exe.is_empty() { "—".into() } else { i.exe.clone() }),
+        ];
+        ui.column().w_fill().gap(12).children(|ui| {
+            for (n, (k, v)) in rows.iter().enumerate() {
+                ui.key(n, |ui| {
+                    ui.row().w_fill().items_start().children(|ui| {
+                        ui.row().w(110).children(|ui| drop(ui.text(k).text_size(13).text_color(l.dim)));
+                        ui.text(v).mono().text_size(12).selectable().w_fill();
+                    });
+                });
+            }
+        });
+        ui.row().w_fill().px(16).py(14).gap(16).items_center().rounded(10).border(1, l.line).children(|ui| {
+            ui.column().w_fill().gap(4).children(|ui| {
+                ui.text("重啟背景服務").text_size(13).font_semibold();
+                hint(ui, l, "版面和對話都會保留，但正在回覆的 agent 會中斷。");
+            });
+            if !self.set.restart {
+                self.set.restart = small(ui, "重啟", true);
+            } else if ui.button("確定重啟？").danger().small().clicked() {
+                self.set.restart = false;
+                self.acts.push(Act::Send(json!({ "t": "daemon_restart" })));
+                ui.close_dialog("settings");
+            }
+        });
+    }
+
+    /// A chat's own settings, where its messages were.
+    pub fn chat_settings(&mut self, ui: &mut Ui<'_>, panel: &str, of: Of) {
+        let l = look(ui);
+        ui.row().w_fill().h(35).px(8).items_center().children(|ui| {
+            ui.row().h(27).pl(10).pr(4).gap(6).items_center().rounded(8).border(1, l.line).bg(l.raised).children(|ui| {
+                ui.icon(icons::SETTINGS).size(14);
+                ui.text("設定").text_size(13);
+                let mut th = ui.theme();
+                th.control_height_sm = 20.0;
+                ui.with_theme(th, |ui| {
+                    if tool(ui, icons::CLOSE.at(14.0), "關閉設定，回到聊天", false).clicked() {
+                        self.set.chat = None;
+                    }
+                });
+            });
+        });
+        rule(ui, l);
+        ui.key((panel, of as u8), |ui| {
+            ui.scroll().fill().px(16).pt(48).pb(40).gap(14).items_center().children(|ui| {
+                ui.row().gap(2).children(|ui| {
+                    for (o, name) in [(Of::Chat, "這個聊天"), (Of::Agents, "Agents"), (Of::Project, "專案"), (Of::Extras, "擴充")] {
+                        ui.key(name, |ui| {
+                            let on = o == of;
+                            let ink = if on { ui.theme().foreground } else { l.dim };
+                            let (_, r) = ui.row().h(30).px(12).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.6))).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| drop(ui.text(name).text_size(13.5).text_color(ink)));
+                            if r.clicked() {
+                                self.set.chat = Some((panel.into(), o));
+                            }
+                        });
+                    }
+                });
+                ui.column().w_fill().max_w(460).gap(14).children(|ui| match of {
+                    Of::Chat => self.of_chat(ui, panel, l),
+                    Of::Agents => self.of_agents(ui, panel, l),
+                    Of::Project => self.of_project(ui, panel, l),
+                    Of::Extras => hint(ui, l, "Skills、MCP、指示檔和規則的開關在 CPUI 版還沒接上，先在 Recursion 裡設定。已經開的照樣有效。"),
+                });
+            });
+        });
+    }
+
+    /// Words of a few lines under their name, in a card.
+    #[allow(clippy::too_many_arguments)]
+    fn rules(&mut self, ui: &mut Ui<'_>, l: Look, deep: bool, key: &str, name: &str, hint: &str, now: &str, send: impl Fn(&str) -> Option<Value>) {
+        ui.column().w_fill().pl(if deep { 38 } else { 14 }).pr(14).py(12).gap(8).children(|ui| {
+            ui.row().gap(10).items_center().children(|ui| {
+                ui.row().w(20).center().children(mark(icons::NOTE, l));
+                ui.text(name).text_size(14);
+            });
+            self.set.fields.show(ui, &mut self.acts, key, now, send, |ui, text| ui.row().w_fill().pl(30).children(|ui| ui.text_input(text).placeholder(hint).multiline(4).max_rows(16).w_fill().unframed().response()));
+        });
+    }
+
+    fn of_chat(&mut self, ui: &mut Ui<'_>, panel: &str, l: Look) {
+        let now = self.model.chats[panel].settings.clone();
+        let title = self.title_of(panel).to_string();
+        card(ui, l, |ui| {
+            row(ui, l, false, mark(icons::CHAT, l), "名字", |ui| {
+                let send = |v: &str| (!v.is_empty()).then(|| chat(panel, &now, v, json!({})));
+                self.set.fields.show(ui, &mut self.acts, &format!("{panel}/name"), &title, send, name_input("群聊"));
+            });
+            rule(ui, l);
+            let limit = now["usage_limit"].as_u64();
+            let r = row(ui, l, false, mark(icons::USAGE, l), "用量上限", |ui| value(ui, l, &limit.map_or("不設上限".into(), |n| format!("{n}%")), false));
+            ui.tooltip(&r, "agent 的帳號 5 小時或每週額度用到這裡，那個 agent 就先不回答，其他 agent 照常");
+            let of = [("", "不設上限", ""), ("50", "50%", ""), ("70", "70%", ""), ("80", "80%", ""), ("90", "90%", "")];
+            if let Some(v) = choose(ui, &r, &limit.map_or(String::new(), |n| n.to_string()), of) {
+                self.acts.push(Act::Send(chat(panel, &now, &title, json!({ "usage_limit": v.parse::<u64>().ok() }))));
+            }
+            rule(ui, l);
+            let rules = now["rules"].as_str().unwrap_or_default().to_string();
+            self.rules(ui, l, false, &format!("{panel}/rules"), "群聊規則", "例如：一律用繁體中文回答；回答簡短；改程式之前先問我", &rules, |v| Some(chat(panel, &now, &title, json!({ "rules": v }))));
+        });
+    }
+
+    fn of_agents(&mut self, ui: &mut Ui<'_>, panel: &str, l: Look) {
+        let members = self.model.chats[panel].members.clone();
+        card(ui, l, |ui| {
+            for m in &members {
+                ui.key(&m.id, |ui| {
+                    let open = self.set.member.as_ref() == Some(&m.id);
+                    let model = self.model_name(m);
+                    let r = row(ui, l, false, |ui| avatar(ui, &m.kind, 20), &format!("@{}", m.alias), |ui| value(ui, l, &format!("{model}{}", if m.muted { " · 靜音" } else { "" }), open));
+                    if r.clicked() {
+                        self.set.member = if open { None } else { Some(m.id.clone()) };
+                    }
+                    rule(ui, l);
+                    if open {
+                        self.of_agent(ui, panel, m, l);
+                        rule(ui, l);
+                    }
+                });
+            }
+            let r = row(ui, l, false, mark(icons::ADD, l), "加入 agent", |ui| value(ui, l, "", false));
+            ui.dropdown_menu(&r).align(Align::End).children(|ui| crate::side::add_agent(ui, &mut self.acts, panel, &members));
+        });
+    }
+
+    fn model_name(&self, m: &Member) -> String {
+        let of = self.model.offers.get(&m.kind).and_then(|o| o.iter().find(|x| x.value == m.model));
+        match of {
+            Some(o) => o.label.clone(),
+            None if m.model.is_empty() => "預設模型".into(),
+            None => m.model.clone(),
+        }
+    }
+
+    fn of_agent(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member, l: Look) {
+        let save = |patch: Value| Act::Send(agent(panel, m, patch));
+        row(ui, l, true, mark(icons::USER, l), "別名", |ui| {
+            let send = |v: &str| Some(v.trim_start_matches('@')).filter(|v| !v.is_empty()).map(|v| agent(panel, m, json!({ "alias": v })));
+            self.set.fields.show(ui, &mut self.acts, &format!("{}/alias", m.id), &m.alias, send, name_input(""));
+        });
+        rule(ui, l);
+        let offers = self.model.offers.get(&m.kind).cloned().unwrap_or_default();
+        let r = row(ui, l, true, mark(icons::SKILL, l), "模型", |ui| value(ui, l, &self.model_name(m), true));
+        // Asked for again when it opens: a model may have come out since.
+        if r.clicked() {
+            self.acts.push(Act::Send(json!({ "t": "models_list", "kind": m.kind })));
+        }
+        if let Some(v) = choose(ui, &r, &m.model, offers.iter().map(|o| (o.value.as_str(), o.label.as_str(), o.description.as_str()))) {
+            let keeps = offers.iter().any(|o| o.value == v && o.efforts.contains(&m.effort));
+            let mut patch = json!({ "model": if v.is_empty() { Value::Null } else { json!(v) } });
+            if !keeps {
+                patch["effort"] = Value::Null;
+            }
+            self.acts.push(save(patch));
+        }
+        if let Some(o) = offers.iter().find(|o| o.value == m.model && !o.efforts.is_empty()) {
+            rule(ui, l);
+            let own = [&m.effort, &m.running_effort, &o.default_effort].into_iter().find(|e| !e.is_empty()).cloned().unwrap_or_default();
+            let r = row(ui, l, true, mark(icons::CLOCK, l), "思考程度", |ui| value(ui, l, if own.is_empty() { "預設" } else { &own }, true));
+            let of = std::iter::once(("", "預設", "")).chain(o.efforts.iter().map(|e| (e.as_str(), e.as_str(), "")));
+            if let Some(v) = choose(ui, &r, &m.effort, of) {
+                self.acts.push(save(json!({ "effort": if v.is_empty() { Value::Null } else { json!(v) } })));
+            }
+        }
+        rule(ui, l);
+        let mode = MODES.iter().find(|x| x.0 == m.mode).unwrap_or(&MODES[1]);
+        let r = row(ui, l, true, mark(mode_icon(mode.0), l), "權限", |ui| {
+            if mode.0 == "auto" {
+                ui.icon(icons::WARN).size(13).text_color(l.warn);
+            }
+            value(ui, l, mode.1, true);
+        });
+        if let Some(v) = choose(ui, &r, mode.0, MODES) {
+            self.acts.push(save(json!({ "mode": v })));
+        }
+        rule(ui, l);
+        row(ui, l, true, mark(if m.muted { icons::MUTED } else { icons::UNMUTED }, l), "靜音", |ui| {
+            if flick(ui, m.muted, "靜音") {
+                self.acts.push(Act::Send(json!({ "t": "ws_mute", "panel": panel, "member": m.id, "on": !m.muted })));
+            }
+        });
+        rule(ui, l);
+        self.rules(ui, l, true, &format!("{}/prompt", m.id), "Agent 規則", "只給它的規則，例如：你負責寫測試，不改正式程式碼", &m.prompt, |v| Some(agent(panel, m, json!({ "prompt": v }))));
+        rule(ui, l);
+        if row(ui, l, true, mark(icons::CLOSE, l), &format!("移除 @{}", m.alias), |_| {}).clicked() {
+            self.acts.push(crate::side::remove_agent(panel, m));
+        }
+    }
+
+    fn of_project(&mut self, ui: &mut Ui<'_>, panel: &str, l: Look) {
+        let Some(p) = self.project_of(panel).cloned() else { return };
+        card(ui, l, |ui| {
+            row(ui, l, false, mark(icons::FOLDER, l), "名稱", |ui| {
+                let send = |v: &str| (!v.is_empty()).then(|| json!({ "t": "session_rename", "session": p.id, "name": v }));
+                self.set.fields.show(ui, &mut self.acts, &format!("{}/name", p.id), &p.name, send, name_input(""));
+            });
+            rule(ui, l);
+            let home = std::env::home_dir().unwrap_or_default();
+            let short = std::path::Path::new(&p.cwd).strip_prefix(&home).map_or(p.cwd.clone(), |rest| format!("~/{}", rest.display()));
+            let r = row(ui, l, false, mark(icons::COPY, l), "資料夾", |ui| ui.row().max_w(280).children(|ui| drop(ui.text(&short).text_size(13.5).text_color(l.dim).truncate())));
+            ui.tooltip(&r, "點一下複製路徑");
+            if r.clicked() {
+                ui.copy_text(&p.cwd);
+                self.acts.push(Act::Say("已複製路徑".into()));
+            }
+            rule(ui, l);
+            let prompt = p.raw["prompt"].as_str().unwrap_or_default().to_string();
+            self.rules(ui, l, false, &format!("{}/prompt", p.id), "專案 prompt", "例如：這是 Rust 專案，測試用 cargo test；回答用中文；改動前先說明計畫。", &prompt, |v| Some(project(&p, v)));
+        });
+        if !p.home {
+            self.swarm(ui, &p, l);
+        }
+    }
+
+    /// How a swarm's workers go.
+    fn swarm(&mut self, ui: &mut Ui<'_>, p: &Project, l: Look) {
+        let mut now = json!({ "workers": 3, "per_goal": 3, "quota_left": 10, "kinds": [] });
+        for (k, v) in p.raw["limits"].as_object().into_iter().flatten() {
+            now[k] = v.clone();
+        }
+        let send = |patch: Value| {
+            let mut all = now.clone();
+            for (k, v) in patch.as_object().into_iter().flatten() {
+                all[k] = v.clone();
+            }
+            Act::Send(json!({ "t": "project_limits_set", "session": p.id, "limits": all }))
+        };
+        ui.column().w_fill().gap(8).children(|ui| {
+            ui.text("Swarm").text_size(13).text_color(l.dim);
+            card(ui, l, |ui| {
+                let like = ("", "跟帶頭的一樣", "worker 能做的事跟帶頭的 agent 一樣");
+                let own = now["worker_mode"].as_str().unwrap_or_default();
+                let mode = MODES.iter().find(|m| m.0 == own).unwrap_or(&like);
+                let r = row(ui, l, false, mark(mode_icon(mode.0), l), "worker 權限", |ui| value(ui, l, mode.1, true));
+                if let Some(v) = choose(ui, &r, mode.0, std::iter::once(like).chain(MODES)) {
+                    self.acts.push(send(json!({ "worker_mode": if v.is_empty() { Value::Null } else { json!(v) } })));
+                }
+                rule(ui, l);
+                let n = now["workers"].as_u64().unwrap_or(3).to_string();
+                let r = row(ui, l, false, mark(icons::WORKFLOW, l), "這個專案最多同時", |ui| value(ui, l, &format!("{n} 個"), false));
+                if let Some(v) = choose(ui, &r, &n, ["1", "2", "3", "4", "5", "6", "8"].map(|n| (n, n, ""))).and_then(|v| v.parse::<u64>().ok()) {
+                    self.acts.push(send(json!({ "workers": v, "per_goal": v })));
+                }
+            });
+            hint(ui, l, "用 /Swarm 點名一位 agent 帶頭時，它派出的 worker 照這裡跑。");
+        });
+    }
+}
+
+/// The keys this window answers to.
+fn keys(ui: &mut Ui<'_>, l: Look) {
+    const KEYS: [(&str, &[(&[&str], &str)]); 2] = [
+        ("版面", &[(&["Ctrl+Shift+B"], "顯示或隱藏側欄"), (&["Ctrl+,"], "設定"), (&["Ctrl+=", "Ctrl+-", "Ctrl+0"], "放大、縮小、回到 100%")]),
+        ("群聊", &[(&["Enter"], "送出"), (&["Shift+Enter"], "換行"), (&["@"], "指定要問哪個 agent（沒有 @ 就問全部）"), (&["反白一段字"], "引用、針對那段開討論串、複製"), (&["R"], "反白時：引用那段")]),
+    ];
+    for (group, rows) in KEYS {
+        ui.column().w_fill().children(|ui| {
+            ui.row().pb(6).children(|ui| drop(ui.text(group).text_size(13).font_semibold().text_color(l.dim)));
+            for (keys, what) in rows {
+                ui.key(what, |ui| {
+                    ui.row().w_fill().h(34).items_center().children(|ui| {
+                        ui.row().w(250).gap(6).children(|ui| keys.iter().for_each(|k| drop(ui.kbd(k))));
+                        ui.text(what).text_size(13);
+                    });
+                    rule(ui, l);
+                });
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_to_one_setting_sends_the_others_as_they_were() {
+        let m: Member = serde_json::from_value(json!({ "id": "a", "alias": "claude", "kind": "claude", "model": "opus", "effort": "high", "mode": "auto", "prompt": "p", "mcp": { "x": false }, "skills": { "s": true } })).unwrap();
+        let v = agent("p", &m, json!({ "mode": "ask" }));
+        assert_eq!((&v["mode"], &v["model"], &v["effort"], &v["prompt"], &v["mcp"], &v["skills"], &v["guides"]), (&json!("ask"), &json!("opus"), &json!("high"), &json!("p"), &json!({ "x": false }), &json!({ "s": true }), &json!({})));
+        let v = chat("p", &json!({ "name": "old", "rules": "r", "usage_limit": 80, "mcp": { "x": true } }), "new", json!({ "usage_limit": null }));
+        assert_eq!(v["settings"], json!({ "name": "new", "rules": "r", "usage_limit": null, "mcp": { "x": true } }));
+    }
+
+    /// With a daemon of its own (JOIN: its home, PANEL: a chat of it with an agent): each kind of change is
+    /// taken, and comes back as it was sent.
+    #[test]
+    #[ignore]
+    fn saves() {
+        let home = std::env::var("JOIN").unwrap();
+        assert!(home.contains("scratch"), "never one in use");
+        let panel = std::env::var("PANEL").unwrap();
+        let p = panel.as_str();
+        let mut h = cpui_test::Harness::new(Window::new(home.into(), true));
+        let until = |h: &mut cpui_test::Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
+            for _ in 0..1500 {
+                h.frame();
+                if f(&h.app) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("{what}: {:?}", h.app.model.error);
+        };
+        until(&mut h, "projects", &|w| !w.model.projects.is_empty());
+        h.app.open(p);
+        until(&mut h, "chat", &|w| w.model.chats.contains_key(p));
+        let now = h.app.model.chats[p].settings.clone();
+        h.app.send(chat(p, &now, "改名", json!({ "rules": "短一點", "usage_limit": 80 })));
+        until(&mut h, "chat settings", &|w| w.model.chats[p].settings["usage_limit"] == 80 && w.model.chats[p].settings["rules"] == "短一點" && w.title_of(p) == "改名");
+        let m = h.app.model.chats[p].members[0].clone();
+        h.app.send(agent(p, &m, json!({ "alias": "小克", "mode": "ask", "prompt": "寫測試", "model": "opus", "effort": "high" })));
+        until(&mut h, "agent settings", &|w| {
+            let m = &w.model.chats[p].members[0];
+            (m.alias.as_str(), m.mode.as_str(), m.prompt.as_str(), m.model.as_str(), m.effort.as_str()) == ("小克", "ask", "寫測試", "opus", "high")
+        });
+        let of = h.app.project_of(p).unwrap().clone();
+        h.app.send(project(&of, "專案的"));
+        until(&mut h, "project prompt", &|w| w.project_of(p).unwrap().raw["prompt"] == "專案的");
+        h.app.send(json!({ "t": "project_limits_set", "session": of.id, "limits": { "workers": 5, "per_goal": 5, "quota_left": 10, "kinds": [], "worker_mode": "ask" } }));
+        until(&mut h, "limits", &|w| w.project_of(p).unwrap().raw["limits"]["workers"] == 5);
+        h.app.send(json!({ "t": "set_tools_off", "off": ["claude.thinking"] }));
+        until(&mut h, "tools", &|w| w.model.tools_off == ["claude.thinking"]);
+        let mut raw = h.app.model.raw_spells.clone();
+        raw.push(json!({ "id": "zz", "name": "Mine", "desc": "d", "prompt": "p", "hidden": true }));
+        h.app.send(json!({ "t": "set_spells", "spells": raw }));
+        until(&mut h, "spells", &|w| w.model.spells.last().is_some_and(|s| s.name == "Mine" && s.description == "d" && s.hidden));
+        h.app.send(json!({ "t": "set_theme", "theme": "tokyo-night" }));
+        until(&mut h, "theme", &|w| w.model.theme == Some(Some("tokyo-night".into())));
+        assert_eq!(h.app.prefs.theme, "tokyo-night");
+        h.app.send(json!({ "t": "set_theme", "theme": null }));
+        until(&mut h, "theme of the system", &|w| w.model.theme == Some(None));
+        h.app.send(json!({ "t": "accounts_list" }));
+        h.app.send(json!({ "t": "daemon_info" }));
+        h.app.send(json!({ "t": "models_list", "kind": "claude" }));
+        until(&mut h, "accounts", &|w| w.model.accounts.is_some());
+        until(&mut h, "info", &|w| w.model.info.as_ref().is_some_and(|i| i.pid > 0 && !i.version.is_empty()));
+        until(&mut h, "models", &|w| w.model.offers.get("claude").is_some_and(|o| !o.is_empty()));
+    }
+}

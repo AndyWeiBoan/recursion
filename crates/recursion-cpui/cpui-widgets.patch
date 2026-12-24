@@ -323,7 +323,7 @@ diff -ruN a/src/ui/icon.rs b/src/ui/icon.rs
          let fit = size / (w.max(h).max(1) as f32);
 diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
 --- a/src/ui/popup.rs	2026-12-24 21:57:36.990323949 +0800
-+++ b/src/ui/popup.rs	2026-12-24 22:39:39.596330894 +0800
++++ b/src/ui/popup.rs	2026-12-24 22:53:45.452277327 +0800
 @@ -362,6 +362,7 @@
              side: Side::Bottom,
              align: Align::Start,
@@ -332,7 +332,15 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
          }
      }
  
-@@ -1038,12 +1039,19 @@
+@@ -624,6 +625,7 @@
+             ui: self,
+             id: dialog_id(key),
+             title: None,
++            size: None,
+         }
+     }
+ 
+@@ -1038,12 +1040,19 @@
  pub struct Popover<'u, 'a> {
      ui: &'u mut Ui<'a>,
      trigger: Response,
@@ -352,7 +360,7 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
      /// The side of the trigger to appear on, below it by default. Without room there, it
      /// appears on the opposite side.
      ///
-@@ -1158,12 +1166,13 @@
+@@ -1158,12 +1167,13 @@
              style = style.w(width);
          }
          let outer = (ui.popover.replace(id), std::mem::take(&mut ui.chosen));
@@ -368,6 +376,38 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
          // Menu items in it can open submenus.
          let panel = ui.peek_id(Kind::Overlay);
          let ((result, panel, node), _) = ui.inert_unless(open, |ui| {
+@@ -1710,9 +1720,17 @@
+     ui: &'u mut Ui<'a>,
+     id: Id,
+     title: Option<Range<u32>>,
++    size: Option<(f32, f32)>,
+ }
+ 
+ impl<'a> Dialog<'_, 'a> {
++    /// A window in the window: of this size, less where there is no room, and nothing of its
++    /// own around what it holds, which scrolls by itself.
++    pub fn pane(mut self, width: f32, height: f32) -> Self {
++        self.size = Some((width, height));
++        self
++    }
++
+     /// The title, which also names the dialog for assistive technology.
+     ///
+     /// # Examples
+@@ -1783,7 +1801,12 @@
+         if shown <= 0.0 {
+             return None;
+         }
+-        let panel = ui.dialog_panel(ui.ctx.theme.wider(DIALOG_WIDTH), shown);
++        let mut panel = ui.dialog_panel(ui.ctx.theme.wider(self.size.map_or(DIALOG_WIDTH, |s| s.0)), shown);
++        if let Some((_, height)) = self.size {
++            let room = ui.renderer.logical_size().1 - 2.0 * DIALOG_MARGIN;
++            panel.1 = panel.1.p(0).gap(0).h(height.min(room).max(0.0)).overflow_hidden();
++            panel.2 = None;
++        }
+         let opening = if open && !ui.inert {
+             ui.ctx.dialogs.get_mut(&self.id).and_then(|state| state.opening.take())
+         } else {
 diff -ruN a/src/ui/text_input.rs b/src/ui/text_input.rs
 --- a/src/ui/text_input.rs	2026-12-24 21:57:36.991651709 +0800
 +++ b/src/ui/text_input.rs	2026-12-24 22:39:39.595477216 +0800

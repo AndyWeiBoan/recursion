@@ -3,6 +3,7 @@
 use crate::icons;
 use crate::look::{ago, avatar, beside, look, tool, tool_if, Icon, Look};
 use crate::model::{Entry, Member, Project};
+use crate::settings::Of;
 use crate::view::{new_window, Act, Window, BAR};
 use cpui::Ui;
 use serde_json::json;
@@ -26,13 +27,30 @@ pub fn close_chat(panel: &str, title: &str) -> Act {
     }
 }
 
+/// A project's settings are beside those of a chat of it.
+fn of_project(acts: &mut Vec<Act>, p: &Project, of: Of) {
+    acts.push(match p.chats.first() {
+        Some(c) => Act::ChatSettings(c.panel.clone(), of),
+        None => Act::Say("這個專案還沒有聊天，先開一個才能設定".into()),
+    });
+}
+
+pub fn remove_agent(panel: &str, m: &Member) -> Act {
+    Act::Sure {
+        title: format!("把 @{} 移出這個聊天？", m.alias),
+        text: "它正在做的事會停下。之後可以從左上角的「最近關閉」放回來。".into(),
+        yes: "移出".into(),
+        then: json!({ "t": "ws_remove_agent", "panel": panel, "member": m.id }),
+    }
+}
+
 fn chat_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, c: &Entry, members: &[Member]) {
     let p = &c.panel;
     ui.menu_label("加入 agent");
     add_agent(ui, acts, p, members);
     ui.menu_separator();
     if ui.menu_item("群聊設定…").clicked() {
-        acts.push(Act::NotYet("群聊設定"));
+        acts.push(Act::ChatSettings(p.clone(), Of::Chat));
     }
     if ui.menu_item("重新命名").clicked() {
         acts.push(Act::Rename { panel: true, id: p.clone(), name: c.title.clone() });
@@ -85,10 +103,10 @@ fn project_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, p: &Project) {
         acts.push(Act::Rename { panel: false, id: p.id.clone(), name: p.name.clone() });
     }
     if ui.menu_item("設定…").clicked() {
-        acts.push(Act::NotYet("專案設定"));
+        of_project(acts, p, Of::Project);
     }
     if ui.menu_item("擴充…").clicked() {
-        acts.push(Act::NotYet("專案擴充"));
+        of_project(acts, p, Of::Extras);
     }
     if ui.menu_item("複製絕對路徑").clicked() {
         ui.copy_text(&p.cwd);
@@ -134,18 +152,10 @@ impl Window {
                     ui.icon(icons::SETTINGS).size(16);
                     beside(ui, |ui| drop(ui.text("設定").text_size(12.5)));
                 });
-                ui.dropdown_menu(&r).side(cpui::Side::Top).children(|ui| {
-                    ui.menu_label("外觀");
-                    for (id, name) in [("claude-dark", "Claude Dark"), ("dark", "Default Dark"), ("light", "Default Light"), ("system", "跟隨系統")] {
-                        if ui.menu_item(name).checked(self.prefs.theme == id).clicked() {
-                            self.prefs.theme = id.into();
-                        }
-                    }
-                    ui.menu_separator();
-                    if ui.menu_item("全部設定…").clicked() {
-                        self.acts.push(Act::NotYet("設定頁"));
-                    }
-                });
+                ui.tooltip(&r, "設定（Ctrl+,）");
+                if r.clicked() {
+                    self.acts.push(Act::Settings);
+                }
             });
         });
     }

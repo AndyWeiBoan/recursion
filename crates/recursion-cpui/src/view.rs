@@ -3,6 +3,7 @@
 
 use crate::daemon::{Daemon, Event};
 use crate::icons;
+use crate::settings::{step, Of};
 use crate::look::{look, tool};
 use crate::markdown::Block;
 use crate::materials::Tab;
@@ -31,6 +32,8 @@ pub enum Act {
     Say(String),
     /// Something of the design this window doesn't do yet.
     NotYet(&'static str),
+    Settings,
+    ChatSettings(String, Of),
     Rename { panel: bool, id: String, name: String },
     /// What to ask first, and what is done on a yes.
     Sure { title: String, text: String, yes: String, then: Value },
@@ -57,8 +60,9 @@ pub struct Draft {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
-    /// "claude-dark", "dark", "light", or as the system.
+    /// A theme, or a family of them (look.rs); the font it writes in, if not its own.
     pub theme: String,
+    pub font: String,
     pub side: f32,
     pub side_open: bool,
     /// Chats alone, without their projects.
@@ -74,7 +78,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "claude-dark".into(), side: 280.0, side_open: true, flat: false, agents: true, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None }
+        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None }
     }
 }
 
@@ -137,6 +141,9 @@ pub struct Window {
     pub mat: crate::materials::State,
     pub poll: PollForm,
     pub renaming: Renaming,
+    pub set: crate::settings::State,
+    #[cfg(test)]
+    pub sent: std::cell::RefCell<Vec<Value>>,
     sure: (String, String, String, Value),
     /// Where the log is: how far down, and how far it goes.
     #[cfg(test)]
@@ -174,6 +181,9 @@ impl Window {
             mat: Default::default(),
             poll: PollForm::default(),
             renaming: Renaming::default(),
+            set: Default::default(),
+            #[cfg(test)]
+            sent: Default::default(),
             sure: Default::default(),
             #[cfg(test)]
             at: (0.0, 0.0),
@@ -181,6 +191,8 @@ impl Window {
     }
 
     pub fn send(&self, m: Value) {
+        #[cfg(test)]
+        self.sent.borrow_mut().push(m.clone());
         if let Some(d) = &self.daemon {
             d.send(m);
         }
@@ -189,6 +201,7 @@ impl Window {
     fn show_chat(&mut self, panel: &str) {
         self.open = Some(panel.into());
         self.selected = None;
+        self.set.chat = None;
         self.mat = Default::default();
         if !self.tabs.iter().any(|p| p == panel) {
             self.tabs.push(panel.into());
@@ -211,7 +224,7 @@ impl Window {
     }
 
     pub fn can_go(&self) -> (bool, bool) {
-        (!self.been.is_empty(), !self.ahead.is_empty())
+        (!self.been.is_empty() || self.set.chat.is_some(), !self.ahead.is_empty())
     }
 
     /// The project a chat is of.
@@ -248,6 +261,7 @@ impl Window {
         self.daemon = Some(d);
         self.follow();
         if let Some(e) = self.model.error.take() {
+            self.set.fields.refused();
             ui.toast(e).key("error");
         }
         for (id, html) in std::mem::take(&mut self.model.docs) {
@@ -318,6 +332,7 @@ impl Window {
                     }
                 }
             }
+            Act::Back if self.set.chat.is_some() => self.set.chat = None,
             Act::Back => {
                 if let Some(p) = self.been.pop() {
                     self.ahead.extend(self.open.take());
@@ -332,6 +347,8 @@ impl Window {
             }
             Act::Say(s) => drop(ui.toast(s)),
             Act::NotYet(what) => drop(ui.toast(format_args!("「{what}」在 CPUI 版還沒接上")).key("not yet")),
+            Act::Settings => self.open_settings(ui, Default::default()),
+            Act::ChatSettings(panel, of) => self.open_chat_settings(&panel, of),
             Act::Rename { panel, id, name } => {
                 self.renaming = Renaming { panel, id, name };
                 ui.open_dialog("rename");
@@ -516,6 +533,7 @@ impl Window {
             self.acts.push(Act::Send(then.clone()));
         }
         self.poll_form(ui);
+        self.settings(ui);
     }
 
     fn poll_form(&mut self, ui: &mut Ui<'_>) {
@@ -566,6 +584,9 @@ impl Window {
             ui.stack().fill().children(|ui| {
                 ui.column().fill().children(|ui| match self.open.clone() {
                     Some(p) if self.model.chats.contains_key(&p) => {
+                        if let Some((_, of)) = self.set.chat.clone().filter(|(of, _)| *of == p) {
+                            return self.chat_settings(ui, &p, of);
+                        }
                         self.log(ui, &p);
                         self.composer(ui, &p);
                     }
@@ -602,23 +623,23 @@ impl App for Window {
             self.daemon = Some(Daemon::join(self.home.clone(), ui.waker()));
         }
         self.take_in(ui);
+        // The daemon keeps the choice for every window; here it is for the next start.
+        if let Some(t) = &self.model.theme {
+            self.prefs.theme = crate::look::chosen(t.as_deref()).into();
+        }
         if self.themed != self.prefs.theme {
             self.themed = self.prefs.theme.clone();
-            ui.set_themes(crate::look::theme("light"), crate::look::theme(&self.themed.replace("light", "dark")));
+            let [light, dark] = crate::look::pair(crate::look::chosen(Some(&self.themed)));
+            ui.set_themes(crate::look::theme(light), crate::look::theme(dark));
+            // One theme always is both, whatever the system.
+            ui.set_appearance(Appearance::System);
         }
-        ui.set_appearance(match self.prefs.theme.as_str() {
-            "light" => Appearance::Light,
-            "dark" | "claude-dark" => Appearance::Dark,
-            _ => Appearance::System,
-        });
-        // The app's own steps (ui/src/zoom.ts).
-        const LEVELS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
         let was = self.prefs.zoom;
         if [Shortcut::command('='), Shortcut::command('+'), Shortcut::command('=').shift(), Shortcut::command('+').shift()].iter().any(|&s| ui.shortcut_pressed(s)) {
-            self.prefs.zoom = LEVELS.into_iter().find(|&l| l > was).unwrap_or(was);
+            self.prefs.zoom = step(was, true);
         }
         if ui.shortcut_pressed(Shortcut::command('-')) {
-            self.prefs.zoom = LEVELS.into_iter().rev().find(|&l| l < was).unwrap_or(was);
+            self.prefs.zoom = step(was, false);
         }
         if ui.shortcut_pressed(Shortcut::command('0')) {
             self.prefs.zoom = 1.0;
@@ -628,6 +649,9 @@ impl App for Window {
         }
         if ui.zoom() != self.prefs.zoom {
             ui.set_zoom(self.prefs.zoom);
+        }
+        if ui.shortcut_pressed(Shortcut::command(',')) && !ui.is_dialog_open("settings") {
+            self.acts.push(Act::Settings);
         }
         if ui.shortcut_pressed(Shortcut::command('b').shift()) {
             self.prefs.side_open = !self.prefs.side_open;
@@ -642,6 +666,7 @@ impl App for Window {
             self.main(ui);
         }
         self.dialogs(ui);
+        self.set.fields.sweep(&mut self.acts);
         for a in std::mem::take(&mut self.acts) {
             self.act(ui, a);
         }
@@ -674,7 +699,7 @@ mod tests {
         w.away = None;
         w.open = Some("p".into());
         w.tabs = vec!["p".into()];
-        Harness::with(Setup::new().size(1100, 700).theme(crate::look::theme("dark")), w)
+        Harness::with(Setup::new().size(1100, 700).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), w)
     }
 
     #[test]
@@ -759,7 +784,7 @@ mod tests {
     #[test]
     #[ignore]
     fn joins() {
-        let mut h = Harness::with(Setup::new().size(1100, 700).theme(crate::look::theme("dark")), Window::new(std::env::var("JOIN").unwrap().into(), true));
+        let mut h = Harness::with(Setup::new().size(1100, 700).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), Window::new(std::env::var("JOIN").unwrap().into(), true));
         let until = |h: &mut Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
             let t = std::time::Instant::now();
             while !f(&h.app) {
@@ -810,7 +835,7 @@ mod tests {
         w.tabs = vec!["p".into()];
             let messages: Vec<Value> = (200..400).map(tall).collect();
             w.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [], "messages": messages, "older": 200 } }));
-            let mut d = Drawn { w, ctx: cpui::Context::new(crate::look::theme("dark")), target: cpui::Offscreen::new(1100.0, 700.0, 1.0).unwrap(), now: std::time::Instant::now() };
+            let mut d = Drawn { w, ctx: cpui::Context::new(crate::look::theme(crate::look::palette("default-dark").unwrap())), target: cpui::Offscreen::new(1100.0, 700.0, 1.0).unwrap(), now: std::time::Instant::now() };
             d.ctx.input.pointer = Some((700.0, 300.0));
             for _ in 0..10 {
                 d.frame();
@@ -912,12 +937,12 @@ mod tests {
         let mut fonts = cpui_test::fonts();
         fonts.ui.insert(0, cpui::FontSpec::Name("PingFang TC".into()));
         crate::look::LOW.store(true, std::sync::atomic::Ordering::Relaxed);
-        let setup = |id: &str| Setup::new().size(1280, 820).scale(2.0).fonts(fonts.clone()).theme(crate::look::theme(id));
+        let setup = |id: &str| Setup::new().size(1280, 820).scale(2.0).fonts(fonts.clone()).theme(crate::look::theme(crate::look::palette(id).unwrap()));
         let mut h = Harness::with(setup("claude-dark"), sample().app);
         h.app.model.closed = (0..58).map(|i| crate::model::Closed { id: i.to_string(), what: "x".into() }).collect();
         h.settle();
         h.assert_snapshot("chat");
-        h.app.prefs.theme = "dark".into();
+        h.app.prefs.theme = "default-dark".into();
         h.settle();
         h.assert_snapshot("default-dark");
         h.app.prefs.theme = "claude-dark".into();
@@ -943,11 +968,113 @@ mod tests {
         h.settle();
         h.assert_snapshot("mention");
         h.key(Key::Backspace);
-        let mut h = Harness::with(setup("light"), h.app);
-        h.app.prefs.theme = "light".into();
+        with_settings(&mut h);
+        for (of, name) in [(Of::Chat, "set-chat"), (Of::Agents, "set-agents"), (Of::Project, "set-project")] {
+            h.app.open_chat_settings("p", of);
+            h.app.set.member = Some("a".into());
+            h.settle();
+            h.assert_snapshot(name);
+        }
+        h.app.set.chat = None;
+        h.shortcut(Shortcut::command(','));
+        h.settle();
+        for (page, name) in [("一般", "app-general"), ("Agents", "app-agents"), ("帳號", "app-accounts"), ("咒語", "app-spells"), ("快捷鍵", "app-keys"), ("軟體資訊", "app-about")] {
+            h.app.page(page);
+            h.settle();
+            h.assert_snapshot(name);
+        }
+        h.app.page("一般");
+        h.settle();
+        h.click_at((620.0, 274.0));
+        h.settle();
+        h.assert_snapshot("app-themes");
+        h.key(Key::Escape);
+        h.settle();
+        h.key(Key::Escape);
+        h.settle();
+        let mut h = Harness::with(setup("default-light"), h.app);
+        h.app.prefs.theme = "default-light".into();
         h.app.formats = true;
         h.settle();
         h.assert_snapshot("light");
+    }
+
+    fn with_settings(h: &mut Harness<Window>) {
+        for m in [
+            json!({ "t": "state", "state": { "theme": "claude-dark", "tools_off": ["codex.reasoning"], "future": 1,
+                "spells": [{ "id": "doc", "name": "Doc", "prompt": "Write this as a document", "later": true }, { "id": "debate", "name": "Debate", "prompt": "", "action": "debate" }, { "id": "swarm", "name": "Swarm", "prompt": "Lead this as a swarm", "action": "swarm", "hidden": true }],
+                "panels": { "p": { "kind": "workspace", "title": "dev" } }, "sessions": [{ "id": "s", "name": "Recursion", "cwd": "/src/recursion", "prompt": "Rust", "mcp": ["m"], "windows": [{ "id": "w", "root": { "panel": "p" } }] }] } }),
+            json!({ "t": "models", "kind": "claude", "models": [{ "value": "", "label": "預設模型", "efforts": [] }, { "value": "opus", "label": "Opus 5.6", "description": "最強", "efforts": ["low", "high"], "default_effort": "high" }] }),
+            json!({ "t": "accounts", "accounts": [{ "id": "x", "kind": "claude", "name": "工作", "email": "a@example.com", "plan": "Max", "logged_in": true, "usage": { "five_hour": 0.32, "seven_day": 0.81 } }, { "id": "y", "kind": "codex", "logged_in": false }] }),
+            json!({ "t": "daemon_info", "version": "0.1.39", "protocol": 7, "pid": 42, "home": "/home/me/.recursion", "exe": "/usr/bin/recursiond", "started": 1_766_000_000_000u64 }),
+        ] {
+            h.app.model.apply(m);
+        }
+    }
+
+    #[test]
+    fn a_chat_is_named_and_an_agent_set_where_its_messages_were() {
+        let mut h = sample();
+        with_settings(&mut h);
+        h.app.model.apply(json!({ "t": "ws_settings", "panel": "p", "settings": { "name": "dev", "rules": "r", "mcp": { "m": true } } }));
+        h.app.open_chat_settings("p", Of::Chat);
+        h.settle();
+        assert!(h.find(Role::Label, "切換聊天時，未送出的文字要怎麼處理？").is_none(), "the messages give way");
+        h.app.sent.borrow_mut().clear();
+        let field = h.all(Role::TextInput).into_iter().next().expect("the name");
+        let (x, y) = field.center();
+        h.click_at((x, y));
+        h.shortcut(Shortcut::command('a'));
+        h.type_text("新名字");
+        h.settle();
+        assert!(h.app.sent.borrow().is_empty(), "not while it is written");
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(*h.app.sent.borrow(), [json!({ "t": "ws_settings", "panel": "p", "settings": { "name": "新名字", "rules": "r", "mcp": { "m": true } } })]);
+        // Left while something is written in it: that is kept too, and once.
+        h.app.sent.borrow_mut().clear();
+        h.app.model.apply(json!({ "t": "ws_settings", "panel": "p", "settings": { "name": "新名字", "rules": "r" } }));
+        h.shortcut(Shortcut::command('a'));
+        h.type_text("再一個");
+        h.app.set.chat = None;
+        h.settle();
+        assert_eq!(h.app.sent.borrow().len(), 1);
+        assert_eq!(h.app.sent.borrow()[0]["settings"]["name"], "再一個");
+        h.app.sent.borrow_mut().clear();
+        h.app.open_chat_settings("p", Of::Agents);
+        h.app.set.member = Some("a".into());
+        h.settle();
+        h.click(Role::Switch, "靜音");
+        h.settle();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_mute", "panel": "p", "member": "a", "on": true }));
+    }
+
+    #[test]
+    fn the_settings_open_by_their_key_and_keep_what_they_do_not_know() {
+        let mut h = sample();
+        with_settings(&mut h);
+        h.shortcut(Shortcut::command(','));
+        h.settle();
+        assert!(h.find(Role::Label, "配色").is_some());
+        assert_eq!(h.app.prefs.theme, "claude-dark", "as the daemon has it");
+        h.app.sent.borrow_mut().clear();
+        h.app.page("Agents");
+        h.settle();
+        h.click(Role::Switch, "reasoning summary");
+        h.click(Role::Switch, "thinking");
+        h.app.page("咒語");
+        h.settle();
+        assert!(h.find(Role::Label, "/Debate").is_none());
+        h.click(Role::Switch, "在選單顯示 /Doc");
+        h.settle();
+        let sent = h.app.sent.borrow().clone();
+        assert_eq!(sent[0], json!({ "t": "set_tools_off", "off": [] }));
+        assert_eq!(sent[1]["off"], json!(["codex.reasoning", "claude.thinking"]));
+        assert_eq!(sent[2]["spells"][0], json!({ "id": "doc", "name": "Doc", "prompt": "Write this as a document", "later": true, "hidden": true }));
+        assert_eq!(sent[2]["spells"].as_array().unwrap().len(), 3);
+        h.key(Key::Escape);
+        h.settle();
+        assert!(h.find(Role::Label, "軟體資訊").is_none());
     }
 
     fn sample() -> Harness<Window> {
@@ -960,7 +1087,7 @@ mod tests {
             t("4", 4, "b", codex),
             t("5", 5, "a", "我會再測一次中文輸入。選字時按 Enter 只確認候選字，選完後再按才送出。"),
         ]);
-        let mut h = Harness::with(Setup::new().size(1280, 820).theme(crate::look::theme("dark")), window(vec![]).app);
+        let mut h = Harness::with(Setup::new().size(1280, 820).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), window(vec![]).app);
         h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": {
             "messages": messages,
             "members": [{ "id": "a", "alias": "claude", "kind": "claude", "status": "idle", "model": "opus" }, { "id": "b", "alias": "codex", "kind": "codex", "status": "idle", "model": "gpt" }],

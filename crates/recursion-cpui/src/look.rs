@@ -1,5 +1,6 @@
 //! What the window's parts have in common: its colours (ui/src/styles.css) and small controls.
 
+use crate::themes::{Palette, FAMILIES, THEMES};
 use cpui::{Bitmap, Color, IconSource, IconStep, Response, Theme, Ui};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,10 +20,12 @@ pub struct Look {
     pub dim2: Color,
     pub faint: Color,
     pub accent: Color,
+    pub ok: Color,
     pub warn: Color,
     pub err: Color,
 }
 
+/// The app's own two have colours of their own (ui/src/styles.css).
 const DARK: Look = Look {
     side: Color::hex(0x26272c),
     raised: Color::hex(0x2b2c32),
@@ -37,32 +40,10 @@ const DARK: Look = Look {
     dim2: Color::hex(0x6b6d76),
     faint: Color::hex(0x55575f),
     accent: Color::hex(0xe8714a),
+    ok: Color::hex(0x4fae7a),
     warn: Color::hex(0xf6c177),
-   
     err: Color::hex(0xe05a4f),
 };
-
-const PAPER: Color = Color::hex(0xece9e4);
-
-/// Claude Dark, worked out as `tokens` in ui/src/themes.ts does.
-const CLAUDE: Look = Look {
-    side: Color::hex(0x252220),
-    raised: Color::hex(0x2b2b2a),
-    menu: CLAUDE_BG,
-    field: Color::hex(0x2c2c2b),
-    bubble: Color::hex(0x2b2b2a),
-    sel: PAPER.alpha(0.13),
-    line: PAPER.alpha(0.11),
-    line_strong: PAPER.alpha(0.28),
-    fg2: Color::hex(0xcccac6),
-    dim: Color::hex(0x9e9a94),
-    dim2: Color::hex(0x83807b),
-    faint: Color::hex(0x636260),
-    accent: Color::hex(0xd97757),
-    warn: Color::hex(0xe0a55c),
-    err: Color::hex(0xe0705f),
-};
-const CLAUDE_BG: Color = Color::hex(0x191919);
 
 const LIGHT: Look = Look {
     side: Color::hex(0xe5e5e5),
@@ -78,8 +59,8 @@ const LIGHT: Look = Look {
     dim2: Color::hex(0x6b6c74),
     faint: Color::hex(0xa1a1aa),
     accent: Color::hex(0xc2501f),
+    ok: Color::hex(0x1a7f4b),
     warn: Color::hex(0xa15c00),
-   
     err: Color::hex(0xcc3439),
 };
 
@@ -88,40 +69,88 @@ impl Look {
     pub fn lit(&self, part: f32) -> Color {
         self.sel.alpha(self.sel.a * part)
     }
+
+    /// A theme's, worked out of its few colours as `tokens` in ui/src/themes.ts does.
+    fn of(p: &Palette) -> Look {
+        match p.id {
+            "default-dark" => return DARK,
+            "default-light" => return LIGHT,
+            _ => {}
+        }
+        let (d, white) = (p.dark, Color::hex(0xffffff));
+        let paper = p.bg.mix(white, 0.7);
+        Look {
+            side: p.side,
+            raised: p.raised,
+            menu: if d { p.bg } else { paper },
+            field: if d { p.bg.mix(p.fg, 0.09) } else { paper },
+            bubble: p.raised,
+            sel: p.fg.alpha(if d { 0.13 } else { 0.08 }),
+            line: p.fg.alpha(if d { 0.11 } else { 0.09 }),
+            line_strong: p.fg.alpha(if d { 0.28 } else { 0.26 }),
+            fg2: p.bg.mix(p.fg, 0.85),
+            dim: p.dim,
+            dim2: p.bg.mix(p.dim, 0.8),
+            faint: p.bg.mix(p.fg, if d { 0.35 } else { 0.38 }),
+            accent: p.accent,
+            ok: p.ok,
+            warn: p.warn,
+            err: p.err,
+        }
+    }
 }
 
+/// The colours that go with the theme shown, known by its ground and accent.
 pub fn look(ui: &Ui<'_>) -> Look {
+    static ALL: std::sync::LazyLock<Vec<(Color, Color, Look)>> = std::sync::LazyLock::new(|| THEMES.iter().map(|p| (p.bg, p.accent, Look::of(p))).collect());
     let t = ui.theme();
-    match t.is_dark() {
-        true if t.background == CLAUDE_BG => CLAUDE,
-        true => DARK,
-        false => LIGHT,
+    ALL.iter().find(|(bg, accent, _)| *bg == t.background && *accent == t.accent).map_or(if t.is_dark() { DARK } else { LIGHT }, |x| x.2)
+}
+
+pub fn palette(id: &str) -> Option<&'static Palette> {
+    THEMES.iter().find(|p| p.id == id)
+}
+
+/// What is chosen, as the daemon keeps it: a family following the system, or one theme always.
+/// Nothing, or one there no longer is, is the app's own family; "light" and "dark" are from
+/// before there were themes.
+pub fn chosen(saved: Option<&str>) -> &str {
+    match saved {
+        Some("light") => "default-light",
+        Some("dark") => "default-dark",
+        Some(id) if palette(id).is_some() || FAMILIES.iter().any(|f| f.id == id) => id,
+        _ => "fam:default",
     }
 }
 
-/// The app's own (ui/src/themes.ts): "claude-dark", "light" (Default Light), else Default Dark.
-pub fn theme(id: &str) -> Theme {
-    let (claude, dark) = (id == "claude-dark", id != "light");
-    let l = if claude { CLAUDE } else if dark { DARK } else { LIGHT };
+/// The light and the dark one of a choice; both the same for one theme always.
+pub fn pair(choice: &str) -> [&'static Palette; 2] {
+    let of = |id| palette(id).unwrap_or(&THEMES[0]);
+    match FAMILIES.iter().find(|f| f.id == choice) {
+        Some(f) => [of(f.light), of(f.dark)],
+        None => [of(choice); 2],
+    }
+}
+
+pub fn theme(p: &Palette) -> Theme {
+    let (l, dark) = (Look::of(p), p.dark);
     let mut t = if dark { Theme::dark() } else { Theme::light() };
-    t.background = Color::hex(if dark { 0x1d1e22 } else { 0xffffff });
-    t.foreground = Color::hex(if dark { 0xe8e8ea } else { 0x18181b });
-    if claude {
-        (t.background, t.foreground) = (CLAUDE_BG, PAPER);
-    }
+    t.background = p.bg;
+    t.foreground = p.fg;
     t.surface = l.menu;
-    t.muted = if dark { Color::hex(0x2f3036) } else { Color::hex(0xefeff0) };
-    if claude {
-        t.muted = PAPER.alpha(0.07);
-    }
+    t.muted = match p.id {
+        "default-dark" => Color::hex(0x2f3036),
+        "default-light" => Color::hex(0xefeff0),
+        _ => p.fg.alpha(if dark { 0.07 } else { 0.05 }),
+    };
     t.muted_foreground = l.dim;
     t.border = l.line;
     t.border_strong = l.line_strong;
     t.secondary = l.sel;
     t.danger = l.err;
     let mut t = t.with_accent(l.accent).with_font_size(14);
-    // White on it, as the app writes.
-    t.accent_foreground = Color::hex(0xffffff);
+    // On it, as the app writes: white, but on a light one the ground's colour.
+    t.accent_foreground = if luminance(p.accent) > 0.4 { p.bg } else { Color::hex(0xffffff) };
     // What is written in: the ground and border of the box under the chat.
     (t.field, t.field_focus) = (Some(l.field), Some(l.line_strong));
     t.radius_lg = 12.0;
@@ -132,6 +161,19 @@ pub fn theme(id: &str) -> Theme {
         t.selection = Color::hex(0xffffff).alpha(0.25);
     }
     t
+}
+
+fn luminance(c: Color) -> f32 {
+    let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+}
+
+/// A switch, on in the words' colour as the app's are; true once it is flicked.
+pub fn flick(ui: &mut Ui<'_>, on: bool, label: &str) -> bool {
+    let mut t = ui.theme();
+    (t.accent, t.accent_foreground) = (t.foreground, t.background);
+    let mut now = on;
+    ui.with_theme(t, |ui| ui.switch(&mut now, "").aria_label(label).changed())
 }
 
 /// The colour an agent's name is written in (colorFor in ui/src/WorkspaceView.tsx).
@@ -261,13 +303,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claude_dark_is_the_apps() {
-        // --box, --fg-2, --dim-2 and --faint: mixes of its few colors.
-        let near = |a: Color, b: Color| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) < 0.004;
-        assert!(near(CLAUDE.field, CLAUDE_BG.mix(PAPER, 0.09)));
-        assert!(near(CLAUDE.fg2, CLAUDE_BG.mix(PAPER, 0.85)));
-        assert!(near(CLAUDE.dim2, CLAUDE_BG.mix(CLAUDE.dim, 0.8)));
-        assert!(near(CLAUDE.faint, CLAUDE_BG.mix(PAPER, 0.35)));
+    fn a_theme_is_worked_out_as_the_app_does() {
+        let l = Look::of(palette("claude-dark").unwrap());
+        let near = |a: Color, b: u32| {
+            let b = Color::hex(b);
+            assert!((a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) < 0.004, "{a:?} {b:?}");
+        };
+        // As the app drew them: --box, --fg-2, --dim-2 and --faint.
+        near(l.field, 0x2c2c2b);
+        near(l.fg2, 0xccc9c5);
+        near(l.dim2, 0x83807b);
+        near(l.faint, 0x636260);
+    }
+
+    #[test]
+    fn a_choice_kept_from_before_or_unknown_is_still_a_theme() {
+        assert_eq!([Some("dark"), Some("nord"), Some("fam:claude"), Some("gone"), None].map(chosen), ["default-dark", "nord", "fam:claude", "fam:default", "fam:default"]);
+        assert_eq!(pair("fam:claude").map(|p| p.id), ["claude-light", "claude-dark"]);
+        assert_eq!(pair("nord").map(|p| p.id), ["nord", "nord"]);
     }
 
     #[test]

@@ -258,7 +258,7 @@ impl Window {
 
     fn lists(&mut self, ui: &mut Ui<'_>, [ask, skill]: [Response; 2], whole: &Response, panel: &str, d: &mut Draft, l: Look) {
         // A debate or a swarm needs more than a prompt: not from here yet.
-        let spells: Vec<Spell> = self.model.spells.iter().filter(|s| s.action.is_empty() && !s.hidden).cloned().collect();
+        let spells: Vec<Spell> = self.model.spells.iter().filter(|s| s.action.is_empty() && !s.hidden && !s.retired()).cloned().collect();
         if let Some(s) = pick(ui, &ask, whole, &mut self.search, &spells, "搜尋指令…", "沒有符合的指令", l) {
             match d.spells.iter().position(|x| x.name == s.name) {
                 Some(i) => drop(d.spells.remove(i)),
@@ -315,12 +315,7 @@ impl Window {
                         }
                         if tool(ui, icons::CLOSE.at(15.0), "移出聊天", false).clicked() {
                             ui.close_popover();
-                            self.acts.push(Act::Sure {
-                                title: format!("把 @{} 移出這個聊天？", m.alias),
-                                text: "它正在做的事會停下。之後可以從左上角的「最近關閉」放回來。".into(),
-                                yes: "移出".into(),
-                                then: json!({ "t": "ws_remove_agent", "panel": panel, "member": m.id }),
-                            });
+                            self.acts.push(crate::side::remove_agent(panel, m));
                         }
                     });
                 });
@@ -329,7 +324,8 @@ impl Window {
             ui.column().w_fill().mx(-8).mb(-8).children(|ui| {
                 add_agent(ui, &mut self.acts, panel, &chat.members);
                 if ui.menu_item("設定").icon(icons::SETTINGS).clicked() {
-                    self.acts.push(Act::NotYet("群聊設定"));
+                    ui.close_popover();
+                    self.acts.push(Act::ChatSettings(panel.into(), crate::settings::Of::Chat));
                 }
             });
         });
@@ -430,7 +426,7 @@ fn pick(ui: &mut Ui<'_>, by: &Response, whole: &Response, search: &mut String, o
                 ui.key(&s.name, |ui| {
                     let (_, r) = ui.row().w_fill().h(29).px(6).gap(8).items_center().rounded(7).hover(|x| x.bg(l.sel)).children_with_response(|ui| {
                         ui.text(&s.name).text_size(13).font_semibold();
-                        let what = if s.description.is_empty() { &s.prompt } else { &s.description };
+                        let what = s.what();
                         ui.text(what.lines().next().unwrap_or_default()).text_size(12).text_color(l.dim).truncate();
                     });
                     if r.clicked() {
