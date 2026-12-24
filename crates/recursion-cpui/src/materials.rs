@@ -24,6 +24,8 @@ pub struct State {
     /// The thread and the plan open in it.
     pub thread: Option<String>,
     plan: Option<String>,
+    /// The document looked at in it.
+    pub doc: Option<String>,
     /// The words a thread is to be begun about: the message, and what of it.
     pub about: Option<(String, String)>,
     pub search: String,
@@ -79,6 +81,9 @@ impl Window {
         let threads: Vec<&Thread> = chat.threads.iter().filter(|t| !t.removed).collect();
         let polls: Vec<&Poll> = chat.polls.iter().filter(|p| !p.removed).collect();
         let all = docs.len() + threads.len() + polls.len();
+        if let Some(id) = self.mat.doc.clone() {
+            return self.doc_here(ui, panel, &id, l);
+        }
         ui.row().w_fill().h(35).px(12).gap(8).items_center().children(|ui| {
             ui.text("素材").text_size(13).font_semibold();
             ui.text(all).text_size(12).text_color(l.dim);
@@ -148,10 +153,11 @@ impl Window {
                     };
                     if ui.key(&a.id, |ui| line(ui, icon, &a.title, kind, &format!("@{} · {}", chat.name(&a.by), ago(a.updated)), l)) {
                         match a.kind.as_str() {
-                            "page" if a.target.starts_with("http://") || a.target.starts_with("https://") => crate::chat::open_with_system(&a.target),
+                            "page" => self.acts.push(Act::Page { panel: panel.into(), id: a.id.clone(), url: a.target.clone() }),
                             "doc" => self.acts.push(Act::Doc { panel: panel.into(), id: a.target.clone() }),
                             "file" => self.acts.push(Act::File { panel: panel.into(), path: a.target.clone() }),
-                            _ => self.acts.push(Act::NotYet("看圖")),
+                            "diagram" => self.acts.push(Act::Doc { panel: panel.into(), id: a.target.clone() }),
+                            _ => {}
                         }
                     }
                 }

@@ -1,0 +1,640 @@
+//! Pages for the window, drawn by WebKit out of sight: a process of its own, so a page that goes
+//! wrong takes nothing with it and a window that shows none pays nothing. It is told what to do in
+//! JSON on stdin, a line each, and answers on stdout; a picture's bytes follow its line.
+//!
+//! A page is drawn at the size it has on screen in pixels, enlarged by the screen's scale: GTK gives
+//! windows out of sight no scale of their own.
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("recursion-web: only on Linux so far");
+    std::process::exit(2);
+}
+
+#[cfg(target_os = "linux")]
+fn main() {
+    linux::main()
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use gtk::prelude::*;
+    use gtk::{cairo, gdk, glib};
+    use serde_json::{json, Value};
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::io::{BufRead, Write};
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+    use webkit2gtk::{
+        CookieManagerExt, DownloadExt, HardwareAccelerationPolicy, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, OptionMenu, OptionMenuExt, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt, URIRequestExt, UserContentManager, UserContentManagerExt, WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager,
+    };
+
+    /// Pictures are no closer together than this: 30 a second.
+    const APART: Duration = Duration::from_millis(33);
+    const BRIDGE: &str = include_str!("bridge.html");
+    /// Around a document: its own page in a sandbox, as the app has it (DocBody in
+    /// ui/src/Layout.tsx), whose messages are passed on.
+    const AROUND: &str = r#"<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#fff}iframe{border:0;width:100%;height:100%;display:block}</style>
+<iframe id="f" sandbox="allow-scripts allow-forms allow-modals"></iframe><script>
+const say = (m) => webkit.messageHandlers.recursion.postMessage(JSON.stringify(m));
+addEventListener("message", (e) => {
+  const f = document.getElementById("f"), d = e.data;
+  if (e.source !== f.contentWindow || !d || d.recursion !== 1) return;
+  if (d.action === "download" && d.data instanceof ArrayBuffer) {
+    const r = new FileReader();
+    r.onload = () => say({ action: "download", name: String(d.name), data: String(r.result).split(",")[1] || "" });
+    return r.readAsDataURL(new Blob([d.data]));
+  }
+  say({ action: String(d.action), data: typeof d.data === "string" ? d.data : null, x: d.x, y: d.y, text: d.text, image: d.image });
+});
+document.getElementById("f").srcdoc = SRC;
+</script>"#;
+
+    struct Page {
+        window: gtk::OffscreenWindow,
+        view: WebView,
+        /// What of it is newer than the last picture sent.
+        dirty: Cell<Option<(i32, i32, i32, i32)>>,
+        /// The last picture was taken in: another may go.
+        ready: Cell<bool>,
+        sent: Cell<Instant>,
+        waiting: Cell<bool>,
+        shown: Cell<bool>,
+        size: Cell<(i32, i32)>,
+        scale: Cell<f64>,
+        zoom: Cell<f64>,
+        menu: RefCell<Option<OptionMenu>>,
+        asks: RefCell<Option<ScriptDialog>>,
+        held: Cell<u32>,
+        /// The last picture sent, to find what really changed: WebKit says "all of it" for a caret.
+        last: RefCell<Vec<u8>>,
+    }
+
+    type Pages = Rc<RefCell<HashMap<u64, Rc<Page>>>>;
+
+    fn say(m: Value) {
+        let mut out = std::io::stdout().lock();
+        // The window is gone, and with it any reason to go on.
+        if writeln!(out, "{m}").and_then(|_| out.flush()).is_err() {
+            std::process::exit(0);
+        }
+    }
+
+    /// The bridge first in its <head>, a doctype before it kept (withBridge in ui/src/Layout.tsx).
+    fn bridged(html: &str) -> String {
+        let low = html.to_ascii_lowercase();
+        let after = |tag: &str| {
+            let at = low.find(tag)?;
+            let next = low.as_bytes().get(at + tag.len())?;
+            (*next == b'>' || next.is_ascii_whitespace()).then(|| low[at..].find('>').map(|e| at + e + 1))?
+        };
+        let at = after("<head").or_else(|| after("<!doctype").filter(|_| low.trim_start().starts_with("<!doctype"))).unwrap_or(0);
+        format!("{}{BRIDGE}{}", &html[..at], &html[at..])
+    }
+
+    fn around(html: &str) -> String {
+        // In a script: nothing of it may end that.
+        let src = json!(bridged(html)).to_string().replace("</", "<\\/").replace("<!--", "<\\!--");
+        AROUND.replace("SRC", &src)
+    }
+
+    /// A new file in the Downloads folder, under a name not taken.
+    fn room(name: &str) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
+        let name = std::path::Path::new(name).file_name().and_then(|n| n.to_str()).filter(|n| !n.starts_with('.')).unwrap_or("download");
+        let dir = glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(glib::home_dir);
+        let (stem, end) = name.rsplit_once('.').map_or((name, String::new()), |(a, b)| (a, format!(".{b}")));
+        for n in 0..1000 {
+            let to = dir.join(if n == 0 { name.to_string() } else { format!("{stem} ({n}){end}") });
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&to) {
+                Ok(f) => return Ok((f, to)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
+
+    fn save(name: &str, data: &[u8]) -> std::io::Result<String> {
+        let (mut file, to) = room(name)?;
+        file.write_all(data)?;
+        Ok(to.to_string_lossy().into_owned())
+    }
+
+    /// What a page has to be kept rather than shown goes to the same folder.
+    fn downloads(web: &WebContext) {
+        web.connect_download_started(|_, d| {
+            d.set_allow_overwrite(true);
+            let to = Rc::new(RefCell::new(std::path::PathBuf::new()));
+            let at = to.clone();
+            d.connect_decide_destination(move |d, name| {
+                match room(name) {
+                    Ok((_, path)) => {
+                        d.set_destination(&gtk::gio::File::for_path(&path).uri());
+                        *at.borrow_mut() = path;
+                    }
+                    Err(e) => {
+                        say(json!({ "t": "saved", "error": e.to_string() }));
+                        d.cancel();
+                    }
+                }
+                true
+            });
+            let (at, failed) = (to.clone(), Rc::new(Cell::new(false)));
+            let bad = failed.clone();
+            d.connect_failed(move |_, e| {
+                bad.set(true);
+                // Half of it, or nothing at all.
+                if !to.borrow().as_os_str().is_empty() {
+                    let _ = std::fs::remove_file(&*to.borrow());
+                    say(json!({ "t": "saved", "error": e.message() }));
+                }
+            });
+            d.connect_finished(move |_| {
+                if !failed.get() {
+                    say(json!({ "t": "saved", "path": at.borrow().to_string_lossy() }));
+                }
+            });
+        });
+    }
+
+    fn told(id: u64, m: &str) {
+        let Ok(m) = serde_json::from_str::<Value>(m) else { return };
+        if m["action"] == "download" {
+            let data = glib::base64_decode(m["data"].as_str().unwrap_or_default());
+            return match save(m["name"].as_str().unwrap_or_default(), &data) {
+                Ok(path) => say(json!({ "t": "saved", "id": id, "path": path })),
+                Err(e) => say(json!({ "t": "saved", "id": id, "error": e.to_string() })),
+            };
+        }
+        say(json!({ "t": "said", "id": id, "what": m }));
+    }
+
+    impl Page {
+        /// Sends what is new of it, once the last was taken in and not too soon after it.
+        fn draw(self: &Rc<Page>, id: u64) {
+            if !self.ready.get() || self.waiting.get() || !self.shown.get() || self.dirty.get().is_none() {
+                return;
+            }
+            let left = APART.saturating_sub(self.sent.get().elapsed());
+            if !left.is_zero() {
+                self.waiting.set(true);
+                let page = self.clone();
+                glib::timeout_add_local_once(left, move || {
+                    page.waiting.set(false);
+                    page.draw(id);
+                });
+                return;
+            }
+            let Some(surface) = self.window.surface() else { return };
+            let (w, h) = self.size.get();
+            let Some((x0, y0, x1, y1)) = self.dirty.take() else { return };
+            let (x0, y0, x1, y1) = (x0.clamp(0, w), y0.clamp(0, h), x1.clamp(0, w), y1.clamp(0, h));
+            let (dw, dh) = (x1 - x0, y1 - y0);
+            if dw <= 0 || dh <= 0 {
+                return;
+            }
+            let Ok(mut img) = cairo::ImageSurface::create(cairo::Format::Rgb24, dw, dh) else { return };
+            {
+                let Ok(cr) = cairo::Context::new(&img) else { return };
+                let _ = cr.set_source_surface(&surface, -x0 as f64, -y0 as f64);
+                let _ = cr.paint();
+            }
+            img.flush();
+            let row = img.stride() as usize;
+            let Ok(data) = img.data() else { return };
+            // Against what the window has of it.
+            let mut last = self.last.borrow_mut();
+            let all = w as usize * 4;
+            let whole = last.len() != all * h as usize;
+            if whole {
+                if (dw, dh) != (w, h) {
+                    drop((last, data));
+                    self.dirty.set(Some((0, 0, w, h)));
+                    return self.draw(id);
+                }
+                *last = vec![0; all * h as usize];
+            }
+            let (mut top, mut end, mut left, mut right) = (usize::MAX, 0, usize::MAX, 0);
+            for (y, line) in data.chunks_exact(row).take(dh as usize).enumerate() {
+                let line = &line[..dw as usize * 4];
+                let at = (y0 as usize + y) * all + x0 as usize * 4;
+                let had = &mut last[at..at + line.len()];
+                if whole || had != line {
+                    let a = if whole { 0 } else { had.iter().zip(line).position(|(a, b)| a != b).unwrap_or(0) / 4 };
+                    let b = if whole { dw as usize } else { had.iter().zip(line).rposition(|(a, b)| a != b).unwrap_or(0) / 4 + 1 };
+                    (top, end, left, right) = (top.min(y), y + 1, left.min(a), right.max(b));
+                    had.copy_from_slice(line);
+                }
+            }
+            if end == 0 {
+                return;
+            }
+            let (x0, y0, dw, dh) = (x0 as usize + left, y0 as usize + top, right - left, end - top);
+            let mut bytes = Vec::with_capacity(dw * dh * 4);
+            for line in data.chunks_exact(row).take(end).skip(top) {
+                for p in line[left * 4..right * 4].chunks_exact(4) {
+                    let p = u32::from_ne_bytes([p[0], p[1], p[2], p[3]]);
+                    bytes.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
+                }
+            }
+            self.ready.set(false);
+            self.sent.set(Instant::now());
+            let mut out = std::io::stdout().lock();
+            let head = json!({ "t": "frame", "id": id, "w": w, "h": h, "x": x0, "y": y0, "dw": dw, "dh": dh, "len": bytes.len() });
+            if writeln!(out, "{head}").and_then(|_| out.write_all(&bytes)).and_then(|_| out.flush()).is_err() {
+                std::process::exit(0);
+            }
+        }
+
+        fn resize(&self, m: &Value) {
+            let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
+            let scale = n("scale").clamp(0.5, 8.0);
+            let to = ((n("w") as i32).clamp(16, 8192), (n("h") as i32).clamp(16, 8192));
+            if scale != self.scale.get() {
+                self.scale.set(scale);
+                self.view.set_zoom_level(scale * self.zoom.get());
+            }
+            if to != self.size.get() {
+                self.size.set(to);
+                self.last.borrow_mut().clear();
+                self.view.set_size_request(to.0, to.1);
+                self.window.set_default_size(to.0, to.1);
+                self.window.resize(to.0, to.1);
+                self.dirty.set(Some((0, 0, to.0, to.1)));
+            }
+        }
+
+        fn info(&self, id: u64) {
+            say(json!({ "t": "info", "id": id, "title": self.view.title().map(|t| t.to_string()), "url": self.view.uri().map(|t| t.to_string()), "loading": self.view.is_loading(), "back": self.view.can_go_back(), "on": self.view.can_go_forward() }));
+        }
+
+        /// An event of the hand's, put together by hand: there is no window of the system's for one
+        /// to come from.
+        fn event(&self, kind: gdk::EventType, fill: impl FnOnce(*mut gdk::ffi::GdkEvent, *mut gdk::ffi::GdkWindow)) {
+            let Some(window) = self.view.window() else { return };
+            let mut e = gdk::Event::new(kind);
+            use glib::translate::{ToGlibPtr, ToGlibPtrMut};
+            let raw: *mut gdk::ffi::GdkEvent = e.to_glib_none_mut().0;
+            // SAFETY: an event of `kind`, whose fields `fill` sets are that kind's; the window is
+            // given a reference, which the event lets go of.
+            unsafe {
+                let w: *mut gdk::ffi::GdkWindow = window.to_glib_full();
+                (*raw).any.window = w;
+                fill(raw, w);
+                if let Some(seat) = gdk::Display::default().and_then(|d| d.default_seat()) {
+                    let from = if matches!(kind, gdk::EventType::KeyPress | gdk::EventType::KeyRelease) { seat.keyboard() } else { seat.pointer() };
+                    if let Some(d) = from {
+                        gdk::ffi::gdk_event_set_device(raw, d.to_glib_none().0);
+                    }
+                }
+            }
+            self.view.event(&e);
+        }
+
+        fn mouse(&self, m: &Value) {
+            let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
+            let (x, y, b) = (n("x"), n("y"), n("b") as u32);
+            let mods = n("mods") as u32;
+            let mask = |b: u32| match b {
+                1 => gdk::ffi::GDK_BUTTON1_MASK,
+                2 => gdk::ffi::GDK_BUTTON2_MASK,
+                3 => gdk::ffi::GDK_BUTTON3_MASK,
+                _ => 0,
+            };
+            let state = mods | self.held.get();
+            let time = (glib::monotonic_time() / 1000) as u32;
+            match m["k"].as_str().unwrap_or_default() {
+                "move" => self.event(gdk::EventType::MotionNotify, |e, _| unsafe {
+                    let e = &mut (*e).motion;
+                    (e.x, e.y, e.x_root, e.y_root, e.state, e.time) = (x, y, x, y, state, time);
+                }),
+                k @ ("down" | "up") => {
+                    let down = k == "down";
+                    self.event(if down { gdk::EventType::ButtonPress } else { gdk::EventType::ButtonRelease }, |e, _| unsafe {
+                        let e = &mut (*e).button;
+                        (e.x, e.y, e.x_root, e.y_root, e.state, e.time, e.button) = (x, y, x, y, state, time, b);
+                    });
+                    self.held.set(if down { self.held.get() | mask(b) } else { self.held.get() & !mask(b) });
+                }
+                "scroll" => self.event(gdk::EventType::Scroll, |e, _| unsafe {
+                    let e = &mut (*e).scroll;
+                    (e.x, e.y, e.x_root, e.y_root, e.state, e.time) = (x, y, x, y, state, time);
+                    (e.direction, e.delta_x, e.delta_y) = (gdk::ffi::GDK_SCROLL_SMOOTH, n("dx"), n("dy"));
+                }),
+                "leave" => self.event(gdk::EventType::LeaveNotify, |e, _| unsafe {
+                    let e = &mut (*e).crossing;
+                    (e.x, e.y, e.state, e.time) = (-1.0, -1.0, state, time);
+                }),
+                _ => {}
+            }
+        }
+
+        fn key(&self, m: &Value) {
+            let mods = m["mods"].as_u64().unwrap_or(0) as u32;
+            let name = m["key"].as_str().unwrap_or_default();
+            let one = name.chars().next().filter(|c| c.len_utf8() == name.len());
+            // SAFETY: `name` ends in a zero, and the keymap's list is freed as it asks.
+            let (val, code) = unsafe {
+                let c = std::ffi::CString::new(name).unwrap_or_default();
+                let val = one.map_or_else(|| gdk::ffi::gdk_keyval_from_name(c.as_ptr()), |c| gdk::ffi::gdk_unicode_to_keyval(c as u32));
+                let (mut keys, mut n) = (std::ptr::null_mut(), 0);
+                let map = gdk::ffi::gdk_keymap_get_for_display(gdk::ffi::gdk_display_get_default());
+                let mut code = 0;
+                if gdk::ffi::gdk_keymap_get_entries_for_keyval(map, val, &mut keys, &mut n) != 0 {
+                    code = if n > 0 { (*keys).keycode as u16 } else { 0 };
+                    glib::ffi::g_free(keys as *mut _);
+                }
+                (val, code)
+            };
+            if val == 0 || val == 0xff_ffff {
+                return;
+            }
+            for kind in [gdk::EventType::KeyPress, gdk::EventType::KeyRelease] {
+                self.event(kind, |e, _| unsafe {
+                    let e = &mut (*e).key;
+                    (e.keyval, e.hardware_keycode, e.state, e.time) = (val, code, mods, (glib::monotonic_time() / 1000) as u32);
+                });
+            }
+        }
+
+        fn focus(&self, on: bool) {
+            if on {
+                self.view.grab_focus();
+            }
+            for w in [self.window.upcast_ref::<gtk::Widget>(), self.view.upcast_ref()] {
+                let Some(window) = w.window() else { continue };
+                let mut e = gdk::Event::new(gdk::EventType::FocusChange);
+                use glib::translate::{ToGlibPtr, ToGlibPtrMut};
+                // SAFETY: a focus event, its window given a reference of its own.
+                unsafe {
+                    let raw: *mut gdk::ffi::GdkEvent = e.to_glib_none_mut().0;
+                    (*raw).focus_change.window = window.to_glib_full();
+                    (*raw).focus_change.in_ = on as i16;
+                }
+                w.event(&e);
+            }
+        }
+    }
+
+    fn open(id: u64, m: &Value, pages: &Pages, web: &WebContext, docs: &WebContext) {
+        let html = m["html"].as_str();
+        let content = UserContentManager::new();
+        if html.is_some() {
+            content.connect_script_message_received(Some("recursion"), move |_, r| told(id, &r.js_value().map(|v| v.to_string()).unwrap_or_default()));
+            content.register_script_message_handler("recursion");
+        }
+        let view = WebView::builder().web_context(if html.is_some() { docs } else { web }).user_content_manager(&content).build();
+        if let Some(s) = WebViewExt::settings(&view) {
+            s.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+            s.set_enable_developer_extras(false);
+        }
+        let window = gtk::OffscreenWindow::new();
+        window.add(&view);
+        let page = Rc::new(Page { window, view, dirty: Cell::new(None), ready: Cell::new(true), sent: Cell::new(Instant::now() - APART), waiting: Cell::new(false), shown: Cell::new(true), size: Cell::new((0, 0)), scale: Cell::new(0.0), zoom: Cell::new(1.0), menu: RefCell::new(None), asks: RefCell::new(None), held: Cell::new(0), last: RefCell::default() });
+        page.resize(m);
+        page.window.show_all();
+        let weak = Rc::downgrade(&page);
+        page.window.connect_damage_event(move |_, e| {
+            if let Some(p) = weak.upgrade() {
+                let a = e.area();
+                let (x0, y0, x1, y1) = (a.x(), a.y(), a.x() + a.width(), a.y() + a.height());
+                let d = p.dirty.get().map_or((x0, y0, x1, y1), |d| (d.0.min(x0), d.1.min(y0), d.2.max(x1), d.3.max(y1)));
+                p.dirty.set(Some(d));
+                p.draw(id);
+            }
+            false
+        });
+        let v = &page.view;
+        let tell = move |weak: &std::rc::Weak<Page>| weak.upgrade().map(|p| p.info(id));
+        for what in ["title", "uri", "is-loading"] {
+            let weak = Rc::downgrade(&page);
+            v.connect_notify_local(Some(what), move |_, _| {
+                tell(&weak);
+            });
+        }
+        v.connect_load_changed(move |_, e| {
+            if e == LoadEvent::Finished {
+                say(json!({ "t": "loaded", "id": id }));
+            }
+        });
+        v.connect_load_failed(move |_, _, url, e| {
+            // One given up for another is no failure.
+            if !e.matches(webkit2gtk::NetworkError::Cancelled) && !e.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange) {
+                say(json!({ "t": "failed", "id": id, "url": url, "why": e.message() }));
+            }
+            true
+        });
+        v.connect_web_process_terminated(move |_, _| say(json!({ "t": "failed", "id": id, "url": "", "why": "gone" })));
+        v.connect_context_menu(|_, _, _, _| true);
+        v.connect_mouse_target_changed(move |_, hit, _| {
+            use webkit2gtk::HitTestResultExt;
+            let c = if hit.context_is_link() { "link" } else if hit.context_is_editable() || hit.context_is_selection() { "text" } else { "" };
+            say(json!({ "t": "over", "id": id, "what": c }));
+        });
+        let weak = Rc::downgrade(&page);
+        v.connect_show_option_menu(move |_, menu, _, at| {
+            let Some(p) = weak.upgrade() else { return false };
+            let all: Vec<Value> = (0..menu.n_items()).filter_map(|i| menu.item(i)).map(|mut i| json!({ "name": i.label().map(|l| l.to_string()), "group": i.is_group_label(), "on": i.is_enabled(), "now": i.is_selected() })).collect();
+            say(json!({ "t": "options", "id": id, "x": at.x(), "y": at.y(), "w": at.width(), "h": at.height(), "all": all }));
+            *p.menu.borrow_mut() = Some(menu.clone());
+            true
+        });
+        // Asked in the window: WebKit's own box is out of the hand's reach, and the page waits for it.
+        let weak = Rc::downgrade(&page);
+        v.connect_script_dialog(move |_, d| {
+            let Some(p) = weak.upgrade() else { return false };
+            let kind = match d.dialog_type() {
+                ScriptDialogType::Alert => "alert",
+                ScriptDialogType::Prompt => "prompt",
+                ScriptDialogType::BeforeUnloadConfirm => "leave",
+                _ => "confirm",
+            };
+            let text = if kind == "prompt" { d.prompt_get_default_text() } else { None };
+            say(json!({ "t": "asks", "id": id, "kind": kind, "text": d.message().map(|t| t.to_string()), "had": text.map(|t| t.to_string()) }));
+            *p.asks.borrow_mut() = Some(d.clone());
+            true
+        });
+        v.connect_authenticate(|_, r| {
+            webkit2gtk::AuthenticationRequestExt::cancel(r);
+            true
+        });
+        // A window of its own: in the same one, where the page is a browser's.
+        v.connect_create(move |v, a| {
+            let url = a.clone().request().and_then(|r| r.uri());
+            match url {
+                Some(u) if html_free(v) => v.load_uri(&u),
+                Some(u) => say(json!({ "t": "link", "id": id, "url": u.as_str() })),
+                None => {}
+            }
+            None
+        });
+        let doc = html.is_some();
+        v.connect_decide_policy(move |_, d, kind| {
+            let nav = d.downcast_ref::<NavigationPolicyDecision>();
+            let url = nav.and_then(|n| n.navigation_action()).and_then(|a| a.request()).and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
+            if kind == PolicyDecisionType::Response {
+                let r = d.downcast_ref::<webkit2gtk::ResponsePolicyDecision>();
+                if r.is_some_and(|r| !r.is_mime_type_supported()) && !doc {
+                    d.download();
+                    return true;
+                }
+                return false;
+            }
+            let own = url.is_empty() || url.starts_with("about:");
+            let web = url.starts_with("http://") || url.starts_with("https://");
+            if doc && !own {
+                // A document stays what it is: its links open elsewhere.
+                d.ignore();
+                let by_hand = nav.and_then(|n| n.navigation_action()).is_some_and(|a| a.is_user_gesture());
+                if web && by_hand {
+                    say(json!({ "t": "link", "id": id, "url": url }));
+                }
+                return true;
+            }
+            if !doc && !own && !web && !["blob:", "data:", "file:"].iter().any(|s| url.starts_with(s)) {
+                d.ignore();
+                return true;
+            }
+            false
+        });
+        match html {
+            Some(h) => {
+                v.load_html(&around(h), None);
+            }
+            None => v.load_uri(m["url"].as_str().unwrap_or("about:blank")),
+        }
+        pages.borrow_mut().insert(id, page);
+    }
+
+    /// A browser's page, which goes where it likes; a document has no address.
+    fn html_free(v: &WebView) -> bool {
+        v.uri().is_some_and(|u| !u.starts_with("about:"))
+    }
+
+    fn act(m: &Value, pages: &Pages, web: &WebContext, docs: &WebContext) {
+        let id = m["id"].as_u64().unwrap_or(0);
+        let what = m["t"].as_str().unwrap_or_default();
+        if what == "open" {
+            if let Some(p) = pages.borrow_mut().remove(&id) {
+                // SAFETY: nothing holds it but what goes with it.
+                unsafe { p.window.destroy() };
+            }
+            return open(id, m, pages, web, docs);
+        }
+        let Some(p) = pages.borrow().get(&id).cloned() else { return };
+        match what {
+            "close" => {
+                pages.borrow_mut().remove(&id);
+                // SAFETY: as above.
+                unsafe { p.window.destroy() };
+            }
+            "size" => p.resize(m),
+            "got" => {
+                p.ready.set(true);
+                p.draw(id);
+            }
+            "show" => {
+                // Out of sight it stands still.
+                let on = m["on"] == true;
+                p.shown.set(on);
+                p.view.set_visible(on);
+                if on {
+                    let (w, h) = p.size.get();
+                    p.dirty.set(Some((0, 0, w, h)));
+                    p.draw(id);
+                }
+            }
+            "mouse" => p.mouse(m),
+            "key" => p.key(m),
+            "focus" => p.focus(m["on"] == true),
+            "text" => p.view.execute_editing_command_with_argument("InsertText", m["text"].as_str().unwrap_or_default()),
+            "edit" => p.view.execute_editing_command(m["what"].as_str().unwrap_or_default()),
+            "zoom" => {
+                p.zoom.set(m["to"].as_f64().unwrap_or(1.0).clamp(0.25, 5.0));
+                p.view.set_zoom_level(p.scale.get() * p.zoom.get());
+            }
+            "copy" => p.view.evaluate_javascript("String(getSelection())", None, None, gtk::gio::Cancellable::NONE, move |r| {
+                if let Some(text) = r.ok().map(|v| v.to_string()).filter(|t| !t.is_empty()) {
+                    say(json!({ "t": "said", "id": id, "what": { "action": "copy", "data": text } }));
+                }
+            }),
+            "choose" => {
+                if let Some(menu) = p.menu.take() {
+                    if let Some(i) = m["at"].as_u64() {
+                        menu.activate_item(i as u32);
+                    }
+                    menu.close();
+                }
+            }
+            "answer" => {
+                if let Some(d) = p.asks.take() {
+                    match d.dialog_type() {
+                        ScriptDialogType::Alert => {}
+                        ScriptDialogType::Prompt => {
+                            if let Some(t) = m["text"].as_str().filter(|_| m["yes"] == true) {
+                                d.prompt_set_text(t);
+                            }
+                        }
+                        _ => d.confirm_set_confirmed(m["yes"] == true),
+                    }
+                    d.close();
+                }
+            }
+            "go" => match m["to"].as_str().unwrap_or_default() {
+                "back" => p.view.go_back(),
+                "on" => p.view.go_forward(),
+                "again" => p.view.reload(),
+                "stop" => p.view.stop_loading(),
+                url => p.view.load_uri(url),
+            },
+            _ => {}
+        }
+    }
+
+    pub fn main() {
+        // No scale but the one told, no input method but the window's, and what is said on stdout is
+        // for the window alone.
+        std::env::set_var("GDK_SCALE", "1");
+        std::env::set_var("GDK_DPI_SCALE", "1");
+        std::env::set_var("GTK_IM_MODULE", "gtk-im-context-simple");
+        if let Err(e) = gtk::init() {
+            eprintln!("recursion-web: {e}");
+            std::process::exit(1);
+        }
+        let kept = std::env::args().nth(1).unwrap_or_default();
+        let docs = WebContext::new_ephemeral();
+        let web = if kept.is_empty() {
+            WebContext::new_ephemeral()
+        } else {
+            let data = WebsiteDataManager::builder().base_data_directory(format!("{kept}/data")).base_cache_directory(format!("{kept}/cache")).build();
+            let web = WebContext::with_website_data_manager(&data);
+            if let Some(c) = web.cookie_manager() {
+                c.set_persistent_storage(&format!("{kept}/data/cookies.sqlite"), webkit2gtk::CookiePersistentStorage::Sqlite);
+            }
+            web
+        };
+        downloads(&web);
+        let pages: Pages = Default::default();
+        #[allow(deprecated)] // One channel is no reason for a crate more.
+        let (tx, rx) = glib::MainContext::channel::<Option<Value>>(glib::Priority::DEFAULT);
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if let Ok(m) = serde_json::from_str(&line) {
+                    let _ = tx.send(Some(m));
+                }
+            }
+            let _ = tx.send(None);
+        });
+        rx.attach(None, move |m| {
+            match m {
+                Some(m) => act(&m, &pages, &web, &docs),
+                // The window is gone.
+                None => gtk::main_quit(),
+            }
+            glib::ControlFlow::Continue
+        });
+        say(json!({ "t": "here" }));
+        gtk::main();
+    }
+}

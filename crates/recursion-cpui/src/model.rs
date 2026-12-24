@@ -467,23 +467,70 @@ impl Chat {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Chat,
+    Terminal,
+    Browser,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub window: String,
     pub panel: String,
     pub title: String,
-    /// A shell, not a chat.
-    pub terminal: bool,
+    pub kind: Kind,
+    /// What a browser is at: an address, or `doc:<id>`, a document.
+    pub url: String,
     /// The chat it is a sub-window of (ui/src/windowGroups.ts).
     pub under: Option<String>,
 }
 
 impl Entry {
     /// The sidebar lists chats alone (#12106; `.no-chat` in ui/src/look-claude.css): a terminal
-    /// has its tab.
+    /// or a browser has its tab.
     pub fn listed(&self) -> bool {
-        self.under.is_none() && !self.terminal
+        self.under.is_none() && self.kind == Kind::Chat
     }
+
+    /// The document it shows.
+    pub fn doc(&self) -> Option<&str> {
+        self.url.strip_prefix("doc:")
+    }
+
+    pub fn icon(&self) -> crate::look::Icon {
+        match self.kind {
+            Kind::Chat => crate::icons::CHAT,
+            Kind::Terminal => crate::icons::TERMINAL,
+            Kind::Browser if self.doc().is_some() => crate::icons::DOC,
+            Kind::Browser if path(&self.url).is_some() => crate::icons::FILE,
+            Kind::Browser => crate::icons::BROWSER,
+        }
+    }
+}
+
+/// The project's file a browser shows (`file:<path>`); a `file://` address is a page.
+pub fn path(url: &str) -> Option<&str> {
+    url.strip_prefix("file:").filter(|p| !p.starts_with("//"))
+}
+
+/// The host of an address.
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |u| u.1);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
+/// A document of a project's, without its text.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Doc {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    pub author: String,
+    /// Counts up as it is written anew.
+    pub rev: u64,
+    pub chat: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -493,6 +540,7 @@ pub struct Project {
     pub cwd: String,
     pub home: bool,
     pub chats: Vec<Entry>,
+    pub docs: Vec<Doc>,
     /// As the daemon has it, without its windows: what its settings are read from.
     pub raw: Value,
 }
@@ -545,7 +593,7 @@ pub struct Model {
     pub skills: HashMap<String, Vec<Spell>>,
     pub closed: Vec<Closed>,
     /// Come for the window to take: documents asked for, files let in to a chat, a thread opened.
-    pub docs: Vec<(String, String)>,
+    pub docs: Vec<(String, Option<String>)>,
     pub granted: Vec<(String, Vec<String>)>,
     pub thread: Option<(String, String)>,
 }
@@ -673,10 +721,8 @@ impl Model {
             }
             "daemon_info" => return self.info = Some(read(&mut m)),
             "doc" => {
-                if let (Some(id), Some(html)) = (m["doc"].as_str(), m["html"].as_str()) {
-                    self.docs.push((id.into(), html.into()));
-                } else {
-                    self.error = Some("找不到這份文件".into());
+                if let Some(id) = m["doc"].as_str() {
+                    self.docs.push((id.into(), m["html"].as_str().map(str::to_string)));
                 }
                 return;
             }
@@ -763,7 +809,9 @@ impl Model {
                 for w in s["windows"].as_array().into_iter().flatten() {
                     let mut own = Vec::new();
                     panels(&w["root"], &mut own);
-                    own.retain(|p| ["workspace", "terminal"].iter().any(|k| state["panels"][p]["kind"] == *k));
+                    // A chat's settings are beside the chat here, no window of their own.
+                    let ours = |p: &Value| p["kind"] == "browser" && !p["url"].as_str().is_some_and(|u| u.starts_with("settings:"));
+                    own.retain(|p| ["workspace", "terminal"].iter().any(|k| state["panels"][p]["kind"] == *k) || ours(&state["panels"][p]));
                     ids.extend(own.into_iter().map(|p| (p, w["id"].as_str().unwrap_or_default().to_string())));
                 }
                 // A task's chat is no chat of its own: it goes with the one it came out of.
@@ -774,22 +822,38 @@ impl Model {
                     }
                     ids.iter().filter(|(_, w)| w == window).find_map(|(p, _)| heads.iter().find(|(h, _)| state["panels"][p]["from"] == h.as_str())).map(|(h, _)| h.clone())
                 };
+                let docs: Vec<Doc> = list(&mut s["docs"].clone());
                 let mut i = 0;
                 let chats = ids
                     .iter()
                     .cloned()
                     .map(|(panel, window)| {
-                        let terminal = state["panels"][&panel]["kind"] == "terminal";
-                        i += !terminal as usize;
-                        let title = state["panels"][&panel]["title"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
-                        Entry { title: title.unwrap_or_else(|| if terminal { "終端".into() } else { format!("群聊 {i}") }), panel, under: under(&window), window, terminal }
+                        let p = &state["panels"][&panel];
+                        let kind = match p["kind"].as_str() {
+                            Some("terminal") => Kind::Terminal,
+                            Some("browser") => Kind::Browser,
+                            _ => Kind::Chat,
+                        };
+                        i += (kind == Kind::Chat) as usize;
+                        let url = p["url"].as_str().unwrap_or_default().to_string();
+                        let title = p["title"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+                        let named = || match kind {
+                            Kind::Terminal => "終端".into(),
+                            Kind::Chat => format!("群聊 {i}"),
+                            Kind::Browser => match (url.strip_prefix("doc:"), path(&url)) {
+                                (Some(id), _) => docs.iter().find(|d| d.id == id).map_or("文件".into(), |d| d.title.clone()),
+                                (_, Some(f)) => f.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("檔案").into(),
+                                _ => Some(host(&url)).filter(|h| !h.is_empty()).unwrap_or("瀏覽器").into(),
+                            },
+                        };
+                        Entry { title: title.unwrap_or_else(named), under: under(&window), panel, window, kind, url }
                     })
                     .collect();
                 let mut raw = s.clone();
                 if let Some(o) = raw.as_object_mut() {
                     o.retain(|k, _| k != "windows" && k != "docs");
                 }
-                Project { id: s["id"].as_str().unwrap_or_default().into(), name: s["name"].as_str().unwrap_or_default().into(), cwd: s["cwd"].as_str().unwrap_or_default().into(), chats, home: s["home"] == true, raw }
+                Project { id: s["id"].as_str().unwrap_or_default().into(), name: s["name"].as_str().unwrap_or_default().into(), cwd: s["cwd"].as_str().unwrap_or_default().into(), chats, docs, home: s["home"] == true, raw }
             })
             // Home's own pages aren't drawn here.
             .filter(|p: &Project| !p.home || !p.chats.is_empty())

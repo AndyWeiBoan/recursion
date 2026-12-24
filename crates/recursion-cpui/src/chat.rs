@@ -217,7 +217,7 @@ impl Window {
                                 ui.icon(icons::DOC).size(16).text_color(l.dim);
                                 ui.column().w_fill().children(|ui| {
                                     ui.text(&m.title).text_size(13.5).font_semibold().truncate();
-                                    ui.text(format_args!("@{} 的文件 · 用瀏覽器打開", chat.name(&m.from))).text_size(11.5).text_color(l.dim);
+                                    ui.text(format_args!("@{} 的文件{}", chat.name(&m.from), if crate::web::there() { "" } else { " · 用瀏覽器打開" })).text_size(11.5).text_color(l.dim);
                                 });
                             });
                             ui.context_menu(&r).over_text().children(|ui| menu(ui, acts, chat, m, "", panel));
@@ -481,7 +481,7 @@ impl<T> Also for (T, Response) {
 }
 
 /// Whose words, as a quote of them says it.
-fn said_by(chat: &Chat, m: &Msg) -> String {
+pub fn said_by(chat: &Chat, m: &Msg) -> String {
     match m.kind.as_str() {
         "doc" => format!("文件「{}」", m.title),
         _ if m.from == "you" => "你".into(),
@@ -499,6 +499,12 @@ fn menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, quote: &str,
     }
     if !quote.is_empty() && ui.menu_item("引用選取的這段").icon(icons::REPLY).clicked() {
         acts.push(answer(quote, false));
+    }
+    if m.kind == "doc" && ui.menu_item("在新視窗打開").icon(icons::OPEN).clicked() {
+        acts.push(Act::DocWindow { panel: panel.into(), id: m.doc.clone() });
+    }
+    if m.kind == "doc" && ui.menu_item("用系統瀏覽器打開").icon(icons::BROWSER).clicked() {
+        acts.push(Act::DocOutside { panel: panel.into(), id: m.doc.clone() });
     }
     if !theirs && ui.menu_item("從這則重新開始（Rewind）").icon(icons::REWIND).clicked() {
         acts.push(Act::Rewind(Some((panel.into(), m.id.clone()))));

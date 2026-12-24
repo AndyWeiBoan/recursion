@@ -7,7 +7,7 @@ use crate::settings::{step, Of, Page};
 use crate::look::{look, tool};
 use crate::markdown::Block;
 use crate::materials::Tab;
-use crate::model::{Entry, Model, Spell};
+use crate::model::{Entry, Kind, Model, Spell};
 use cpui::{App, Appearance, Motion, Response, Shortcut, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -48,13 +48,20 @@ pub enum Act {
     /// Words of a message into the box to write in, or a line that says which one; `doubt`: what is
     /// asked under it is a doubt of it.
     Quote { panel: String, seq: u64, who: String, text: String, doubt: bool },
+    /// Words of a document, as an answer to the card it has in its chat.
+    QuoteDoc { project: String, id: String, text: String },
     /// The chat goes on from this message of the human's, once what is in the box is sent; none: no more.
     Rewind(Option<(String, String)>),
     /// A thread there is.
     Thread(String),
     /// A thread about words of a message.
     Discuss { panel: String, msg: String, quote: String },
+    /// A document beside its chat; in a window of its own; in the system's browser.
     Doc { panel: String, id: String },
+    DocWindow { panel: String, id: String },
+    DocOutside { panel: String, id: String },
+    /// A page an agent has open, in its browser: the output's id, and its address.
+    Page { panel: String, id: String, url: String },
     File { panel: String, path: String },
     Materials(Tab),
     PollForm,
@@ -98,11 +105,13 @@ pub struct Prefs {
     /// Accounts whose agents a question on Welcome doesn't go to.
     pub welcome_off: Vec<String>,
     pub dash: crate::dash::Pick,
+    /// How large each browser's page is drawn, where not at 100%.
+    pub web_zoom: std::collections::BTreeMap<String, f32>,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), web_zoom: Default::default() }
     }
 }
 
@@ -182,8 +191,11 @@ pub struct Window {
     pub asked_usage: u64,
     /// The terminals shown, each with its screen.
     pub terms: HashMap<String, crate::term::Term>,
-    /// One has the keyboard.
+    /// One has the keyboard, or a page.
     pub in_term: bool,
+    pub web: crate::web::Web,
+    /// Each browser's address as written: its text, whether it has the keyboard, whether it is to.
+    pub web_bars: HashMap<String, (String, bool, bool)>,
     /// The terminal a CLI logs in with, its title, and whether it was logged in before.
     pub setup: Option<(String, String, bool)>,
     /// The project a window was asked for in, and those there before it.
@@ -242,6 +254,8 @@ impl Window {
             asked_usage: 0,
             terms: HashMap::new(),
             in_term: false,
+            web: Default::default(),
+            web_bars: HashMap::new(),
             setup: None,
             coming: None,
             over: None,
@@ -279,7 +293,7 @@ impl Window {
             self.tabs.push(head.clone());
         }
         self.over = Some(head);
-        if self.is_terminal(panel) {
+        if !self.is_chat(panel) {
             if let Some(t) = self.terms.get_mut(panel) {
                 t.focus = true;
             }
@@ -313,17 +327,25 @@ impl Window {
         self.model.projects.iter().find(|p| p.chats.iter().any(|c| c.panel == panel))
     }
 
+    pub fn entry(&self, panel: &str) -> Option<&Entry> {
+        self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.panel == panel)
+    }
+
+    pub fn is_chat(&self, panel: &str) -> bool {
+        self.entry(panel).is_none_or(|c| c.kind == Kind::Chat)
+    }
+
     pub fn is_terminal(&self, panel: &str) -> bool {
-        self.model.projects.iter().flat_map(|p| &p.chats).any(|c| c.terminal && c.panel == panel)
+        self.entry(panel).is_some_and(|c| c.kind == Kind::Terminal)
     }
 
     /// The chat a sub-window is of, or the window itself: what has the tab.
     pub fn head<'a>(&'a self, panel: &'a str) -> &'a str {
-        self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.panel == panel).and_then(|c| c.under.as_deref()).unwrap_or(panel)
+        self.entry(panel).and_then(|c| c.under.as_deref()).unwrap_or(panel)
     }
 
     pub fn title_of(&self, panel: &str) -> &str {
-        self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.panel == panel).map_or("", |c| c.title.as_str())
+        self.entry(panel).map_or("", |c| c.title.as_str())
     }
 
     fn take_in(&mut self, ui: &mut Ui<'_>) {
@@ -338,7 +360,7 @@ impl Window {
                     d.send(json!({ "t": "ws_roster" }));
                     d.send(json!({ "t": "recent_chats" }));
                     // What was missed while away comes with the chat.
-                    if let Some(p) = self.open.as_ref().filter(|p| !self.is_terminal(p) && !is_page(p)) {
+                    if let Some(p) = self.open.as_ref().filter(|p| self.is_chat(p) && !is_page(p)) {
                         d.send(json!({ "t": "ws_attach", "panel": p }));
                     }
                 }
@@ -346,6 +368,7 @@ impl Window {
                     self.away = Some(why);
                     self.ask.sending = false;
                     self.terms.values_mut().for_each(crate::term::Term::lost);
+                    self.web.lost();
                 }
                 Event::Got(m) => {
                     // The daemon says things of chats let go of, too: not taken back in for that.
@@ -366,11 +389,6 @@ impl Window {
         }
         for s in std::mem::take(&mut self.model.said) {
             ui.toast(s);
-        }
-        for (id, html) in std::mem::take(&mut self.model.docs) {
-            if let Err(e) = self.show_doc(&id, &html) {
-                ui.toast(format_args!("打不開文件：{e}"));
-            }
         }
         for (panel, paths) in std::mem::take(&mut self.model.granted) {
             let files = &mut self.drafts.entry(panel).or_default().files;
@@ -419,6 +437,9 @@ impl Window {
         self.been.retain(is);
         self.ahead.retain(is);
         self.terms.retain(|p, _| is(p) || p.starts_with("setup-"));
+        self.prefs.web_zoom.retain(|p, _| is(p));
+        self.web_bars.retain(|p, _| is(p));
+        self.web.keep(|p| is(&p.to_string()));
         // The window asked for a moment ago: shown now that it is there.
         let new = self.coming.as_ref().and_then(|(s, had)| self.model.projects.iter().find(|p| p.id == *s)?.chats.iter().find(|c| !had.contains(&c.panel)));
         if let Some(p) = new.map(|c| c.panel.clone()) {
@@ -432,12 +453,12 @@ impl Window {
             let next = self.head(&next).to_string();
             self.show_chat(&next);
         }
-        // A terminal is in no list, so its tab is always there: beside its project's chats, or with
+        // A terminal or a browser is in no list, so its tab is always there: beside its project's chats, or with
         // no chat to go to it by, beside any.
         let here = self.open.as_ref().and_then(|o| self.project_of(o)).map(|p| p.id.clone());
         for p in &self.model.projects {
             if here.as_ref() == Some(&p.id) || !p.chats.iter().any(Entry::listed) {
-                for c in p.chats.iter().filter(|c| c.terminal && c.under.is_none()) {
+                for c in p.chats.iter().filter(|c| c.kind != Kind::Chat && c.under.is_none()) {
                     if !self.tabs.contains(&c.panel) {
                         self.tabs.push(c.panel.clone());
                     }
@@ -446,8 +467,8 @@ impl Window {
         }
     }
 
-    /// A document's page, in the browser: what agents write is drawn by a web engine or not at all.
-    fn show_doc(&self, id: &str, html: &str) -> std::io::Result<()> {
+    /// A document's page, in the system's browser.
+    pub fn show_doc(&self, id: &str, html: &str) -> std::io::Result<()> {
         // The name is the daemon's, but it becomes a path here.
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err(std::io::Error::other("id"));
@@ -551,6 +572,21 @@ impl Window {
                 text.lines().for_each(|l| d.push_str(&format!("> {l}\n")));
                 self.mention.focus = true;
             }
+            Act::QuoteDoc { project, id, text } => {
+                // The chat open, else the one it is under or was written in.
+                let own = self.model.projects.iter().find(|p| p.id == project).and_then(|p| p.docs.iter().find(|d| d.id == id)?.chat.clone());
+                let open = self.open.as_ref().map(|o| self.head(o).to_string());
+                let card = open.into_iter().chain(own).find_map(|c| {
+                    let chat = self.model.chats.get(&c)?;
+                    let m = chat.messages.iter().rev().find(|m| m.doc == id)?;
+                    Some((m.seq, crate::chat::said_by(chat, m), c))
+                });
+                let Some((seq, who, panel)) = card else {
+                    return self.act(ui, Act::Say("這份文件不在這個聊天裡，沒辦法回覆它".into()));
+                };
+                self.act(ui, Act::Quote { panel: panel.clone(), seq, who, text, doubt: false });
+                self.open(&panel);
+            }
             Act::Discuss { panel, msg, quote } => {
                 if self.open.as_ref() == Some(&panel) {
                     self.materials = Some(Tab::Threads);
@@ -559,9 +595,37 @@ impl Window {
                 }
             }
             Act::Doc { panel, id } => {
-                if let Some(p) = self.project_of(&panel) {
-                    self.send(json!({ "t": "doc_get", "session": p.id, "doc": id }));
+                if !crate::web::there() {
+                    return self.act(ui, Act::DocOutside { panel, id });
                 }
+                if self.open.as_ref() == Some(&panel) {
+                    self.materials.get_or_insert(Tab::Docs);
+                    self.mat.doc = Some(id);
+                }
+            }
+            Act::DocWindow { panel, id } => {
+                let Some(p) = self.project_of(&panel) else { return };
+                if let Some(c) = p.chats.iter().find(|c| c.doc() == Some(id.as_str())) {
+                    let to = c.panel.clone();
+                    return self.open(&to);
+                }
+                self.coming = Some((p.id.clone(), self.model.projects.iter().flat_map(|p| &p.chats).map(|c| c.panel.clone()).collect()));
+                self.act(ui, Act::Send(json!({ "t": "doc_open_window", "panel": panel, "doc": id })));
+            }
+            Act::DocOutside { panel, id } => {
+                let Some(p) = self.project_of(&panel).map(|p| p.id.clone()) else { return };
+                self.web.outside.insert(id.clone());
+                self.act(ui, Act::Send(json!({ "t": "doc_get", "session": p, "doc": id })));
+            }
+            Act::Page { panel, id, url } => {
+                if !crate::web::there() {
+                    if url.starts_with("http://") || url.starts_with("https://") {
+                        crate::chat::open_with_system(&url);
+                    }
+                    return;
+                }
+                self.web.page_of = Some(url);
+                self.act(ui, Act::Send(json!({ "t": "artifact_open", "panel": panel, "artifact": id })));
             }
             Act::File { panel, path } => {
                 // Looked at, never run: only kinds that a viewer opens.
@@ -660,23 +724,26 @@ impl Window {
             for panel in &self.tabs.clone() {
                 ui.key(panel, |ui| {
                     let on = head.as_ref() == Some(panel);
-                    let term = self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.terminal && c.panel == *panel).cloned();
+                    let own = self.entry(panel).filter(|c| c.kind != Kind::Chat).cloned();
                     let th = ui.theme();
                     let tab = ui.row().h(31).max_w(most).pl(11).pr(5).gap(5).items_center().rounded(8).border(1, if on { l.line } else { th.background.alpha(0.0) });
                     let tab = tab.when(on, |t| t.bg(l.raised)).hover(|s| s.bg(l.raised));
                     let (_, r) = tab.children_with_response(|ui| {
-                        ui.icon(if term.is_some() { icons::TERMINAL } else { icons::CHAT }.bold(16.0)).size(16).text_color(if on { th.foreground } else { l.dim });
+                        ui.icon(own.as_ref().map_or(icons::CHAT, Entry::icon).bold(16.0)).size(16).text_color(if on { th.foreground } else { l.dim });
                         ui.text(self.title_of(panel)).text_size(14).text_color(if on { th.foreground } else { l.dim }).truncate();
                         let mut small = th;
                         (small.control_height_sm, small.font_size_sm) = (20.0, 14.0);
                         ui.with_theme(small, |ui| {
-                            let (name, tip) = if term.is_some() { ("關閉", "關閉這個終端") } else { ("收起", "從分頁收起，還在側欄裡") };
+                            let (name, tip) = match own.as_ref().map(|c| c.kind) {
+                                None | Some(Kind::Chat) => ("收起", "從分頁收起，還在側欄裡"),
+                                Some(k) => ("關閉", shut(k)),
+                            };
                             if ui.button(format_args!("{name} {}", self.title_of(panel))).icon(icons::CLOSE.bold(16.0)).icon_only().ghost().small().tooltip(tip).clicked() {
-                                self.acts.push(if term.is_some() { crate::side::close(&self.model, panel, self.title_of(panel)) } else { Act::PutAway(panel.clone()) });
+                                self.acts.push(if own.is_some() { crate::side::close(&self.model, panel, self.title_of(panel)) } else { Act::PutAway(panel.clone()) });
                             }
                         });
                     });
-                    if let Some(c) = &term {
+                    if let Some(c) = &own {
                         ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
                     }
                     if r.clicked() {
@@ -686,7 +753,7 @@ impl Window {
             }
             let plus = tool(ui, icons::ADD.thick(18.0), "新 window", false);
             if let Some(p) = self.open.as_ref().and_then(|o| self.project_of(o)).map(|p| p.id.clone()) {
-                let chat = head.filter(|h| !self.is_terminal(h));
+                let chat = head.filter(|h| self.is_chat(h));
                 kinds(ui, &plus, &mut self.acts, &mut self.prefs, &p, chat);
             }
             ui.spacer();
@@ -704,7 +771,7 @@ impl Window {
                 self.acts.push(Act::NotYet("上下分割"));
             }
             if let Some(p) = &self.open {
-                if tool(ui, icons::CLOSE.bold(17.0), if self.is_terminal(p) { "關閉這個終端" } else { "關閉這個聊天" }, false).clicked() {
+                if tool(ui, icons::CLOSE.bold(17.0), shut(self.entry(p).map_or(Kind::Chat, |c| c.kind)), false).clicked() {
                     self.acts.push(crate::side::close(&self.model, p, self.title_of(p)));
                 }
             }
@@ -730,7 +797,7 @@ impl Window {
             for c in &subs {
                 ui.key(&c.panel, |ui| {
                     let on = !set && c.panel == open;
-                    let (r, close) = sub_tab(ui, if c.terminal { icons::TERMINAL } else { icons::CHAT }, &c.title, &format!("關閉 {}", c.title), on);
+                    let (r, close) = sub_tab(ui, c.icon(), &c.title, &format!("關閉 {}", c.title), on);
                     ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
                     if close {
                         self.acts.push(crate::side::close(&self.model, &c.panel, &c.title));
@@ -826,6 +893,7 @@ impl Window {
             ui.stack().fill().children(|ui| {
                 ui.column().fill().children(|ui| match self.open.clone() {
                     Some(p) if self.is_terminal(&p) => self.terminal(ui, &p),
+                    Some(p) if !self.is_chat(&p) => self.browser(ui, &p),
                     Some(p) if self.model.chats.contains_key(&p) => {
                         if let Some((_, of)) = self.set.chat.clone().filter(|(of, _)| *of == p) {
                             return self.chat_settings(ui, &p, of);
@@ -843,6 +911,14 @@ impl Window {
                 self.materials(ui);
             });
         });
+    }
+}
+
+fn shut(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Chat => "關閉這個聊天",
+        Kind::Terminal => "關閉這個終端",
+        Kind::Browser => "關閉這個瀏覽器",
     }
 }
 
@@ -913,10 +989,7 @@ fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Pref
                         let typed = ui.shortcut_pressed(key);
                         if r.clicked() || typed {
                             prefs.kind = kind.into();
-                            acts.push(match kind {
-                                "browser" => Act::NotYet("瀏覽器"),
-                                _ => Act::Create(session.into(), kind, under.clone()),
-                            });
+                            acts.push(Act::Create(session.into(), kind, under.clone()));
                             ui.close_popover();
                         }
                     });
@@ -937,7 +1010,7 @@ pub fn new_window(ui: &mut Ui<'_>, acts: &mut Vec<Act>, session: &str) {
         acts.push(Act::Create(session.into(), "workspace", None));
     }
     if ui.menu_item("瀏覽器").icon(icons::PAGE.thick(16.0)).clicked() {
-        acts.push(Act::NotYet("瀏覽器"));
+        acts.push(Act::Create(session.into(), "browser", None));
     }
 }
 
@@ -948,6 +1021,8 @@ impl App for Window {
         }
         self.term_keys(ui);
         self.take_in(ui);
+        self.take_docs(ui);
+        self.web_news(ui);
         // The daemon keeps the choice for every window; here it is for the next start.
         if let Some(t) = &self.model.theme {
             self.prefs.theme = crate::look::chosen(t.as_deref()).into();
@@ -993,6 +1068,7 @@ impl App for Window {
             self.corner(ui);
         });
         self.dialogs(ui);
+        self.web_rest();
         self.set.fields.sweep(&mut self.acts);
         for a in std::mem::take(&mut self.acts) {
             self.act(ui, a);
@@ -1155,6 +1231,22 @@ mod tests {
         until(&mut h, "closed", &|w| w.open.as_ref() == Some(&p));
         h.settle();
         assert!(h.find(Role::Button, &title).is_none());
+        // A browser under it, whose address the daemon keeps.
+        h.click(Role::Button, "新 window");
+        h.settle();
+        h.shortcut(shortcut("b"));
+        until(&mut h, "a browser", &|w| w.open.as_ref().and_then(|o| w.entry(o)).is_some_and(|c| c.kind == Kind::Browser));
+        let sub = h.app.open.clone().unwrap();
+        assert_eq!(h.app.head(&sub), p);
+        h.settle();
+        h.type_text("about:blank");
+        h.key(Key::Enter);
+        until(&mut h, "its address", &|w| w.entry(&sub).is_some_and(|c| c.url == "about:blank"));
+        h.frame();
+        let close = h.all(Role::Button).into_iter().find(|b| b.name() == Some("關閉這個瀏覽器")).unwrap().center();
+        h.click_at(close);
+        until(&mut h, "closed without asking", &|w| w.open.as_ref() == Some(&p));
+        assert!(!h.app.web.runs());
     }
 
     #[test]

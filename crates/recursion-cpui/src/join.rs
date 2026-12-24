@@ -72,7 +72,7 @@ impl Window {
         if !j.named {
             j.alias = self.free(&j.to, &j.kind);
         }
-        let chats: Vec<(String, String)> = self.project_of(panel).into_iter().flat_map(|p| &p.chats).filter(|c| !c.terminal).map(|c| (c.panel.clone(), c.title.clone())).collect();
+        let chats: Vec<(String, String)> = self.project_of(panel).into_iter().flat_map(|p| &p.chats).filter(|c| c.kind == crate::model::Kind::Chat).map(|c| (c.panel.clone(), c.title.clone())).collect();
         if chats.len() > 1 {
             let now = self.title_of(&j.to).to_string();
             let r = row(ui, l, true, mark(icons::CHAT, l), "加到哪個群聊", |ui| value(ui, l, &now, true));

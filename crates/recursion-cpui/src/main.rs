@@ -17,6 +17,7 @@ mod side;
 mod term;
 mod themes;
 mod view;
+mod web;
 
 use cpui::{FontSpec, Options};
 use std::path::PathBuf;

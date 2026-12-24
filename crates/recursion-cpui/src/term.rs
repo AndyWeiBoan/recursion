@@ -700,7 +700,7 @@ impl Term {
                             out.push_str(&self.paste(&t));
                         }
                         // The window's own.
-                        _ if m.cmd || OWN.iter().any(|o| crate::view::shortcut(o) == s) => {}
+                        _ if m.cmd || own(s) => {}
                         KeyCode::Named(k @ (Key::PageUp | Key::PageDown | Key::Home | Key::End)) if m.shift && !m.ctrl && !m.alt && !self.mode().contains(TermMode::ALT_SCREEN) => {
                             self.emu.scroll_display(match k {
                                 Key::PageUp => Scroll::Delta(page - 1),
@@ -729,10 +729,14 @@ impl Term {
     }
 }
 
-/// The window's keys, that a terminal doesn't get.
+/// The window's keys, that a terminal or a page doesn't get.
 const OWN: [&str; 7] = ["mod-,", "mod-=", "mod-shift-=", "mod-+", "mod--", "mod-0", "mod-shift-b"];
 
-const KEYS: [Key; 29] = [
+pub fn own(s: Shortcut) -> bool {
+    OWN.iter().any(|o| crate::view::shortcut(o) == s)
+}
+
+pub const KEYS: [Key; 29] = [
     Key::Backspace, Key::Delete, Key::Insert, Key::Left, Key::Right, Key::Up, Key::Down, Key::WordLeft, Key::WordRight, Key::Home, Key::End, Key::Enter, Key::Tab, Key::Space, Key::Escape, Key::PageUp, Key::PageDown, Key::F1, Key::F2,
     Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12,
 ];

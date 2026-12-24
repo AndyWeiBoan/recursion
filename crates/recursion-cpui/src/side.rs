@@ -3,7 +3,7 @@
 use crate::home::{ring, DASHBOARD, WELCOME};
 use crate::icons;
 use crate::look::{ago, anew, avatar, beside, dot, look, now, tool, tool_if, zone, Icon, Look};
-use crate::model::{Entry, Member, Model, Project};
+use crate::model::{Entry, Kind, Member, Model, Project};
 use crate::settings::Of;
 use crate::view::{new_window, Act, Window, BAR};
 use cpui::{Sizing, Ui};
@@ -32,10 +32,13 @@ pub fn close_chat(panel: &str, title: &str) -> Act {
 /// (ui/src/closing.ts).
 pub fn close(model: &crate::model::Model, panel: &str, title: &str) -> Act {
     const SHELLS: [&str; 8] = ["bash", "zsh", "fish", "sh", "dash", "nu", "shell", "login"];
-    if !model.projects.iter().flat_map(|p| &p.chats).any(|c| c.terminal && c.panel == panel) {
-        return close_chat(panel, title);
-    }
+    let kind = model.projects.iter().flat_map(|p| &p.chats).find(|c| c.panel == panel).map_or(Kind::Chat, |c| c.kind);
     let then = json!({ "t": "panel_close", "panel": panel });
+    match kind {
+        Kind::Chat => return close_chat(panel, title),
+        Kind::Browser => return Act::Send(then),
+        Kind::Terminal => {}
+    }
     match model.running.get(panel).filter(|fg| !SHELLS.contains(&fg.as_str())) {
         Some(fg) => Act::Sure { title: format!("關閉「{title}」？"), text: format!("{fg} 還在裡面跑，會一起停掉。"), yes: "關閉".into(), then },
         None => Act::Send(then),
@@ -53,7 +56,7 @@ pub fn term_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, model: &crate::model::Mod
 
 /// A project's settings are beside those of a chat of it.
 fn of_project(acts: &mut Vec<Act>, p: &Project, of: Of) {
-    acts.push(match p.chats.iter().find(|c| !c.terminal) {
+    acts.push(match p.chats.iter().find(|c| c.kind == Kind::Chat) {
         Some(c) => Act::ChatSettings(c.panel.clone(), of),
         None => Act::Say("這個專案還沒有聊天，先開一個才能設定".into()),
     });
