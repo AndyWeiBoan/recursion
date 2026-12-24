@@ -216,7 +216,7 @@ fn name_input(hint: &'static str) -> impl FnOnce(&mut Ui<'_>, &mut String) -> Re
 
 /// A theme in small, as in the app: the sidebar, a message, a button in its accent, a terminal.
 fn thumb(ui: &mut Ui<'_>, of: [&Palette; 2]) {
-    let c = |p: &Palette| (p.bg, p.side, p.fg, p.raised, p.accent, p.term);
+    let c = |p: &Palette| (p.bg, p.side, p.fg, p.raised, p.accent, [p.screen.bg, p.screen.ansi[4], p.screen.fg]);
     let sides = [c(of[1]), c(of[0])];
     ui.canvas(64, 40).rounded(5).paint(move |p| {
         for (i, (bg, side, fg, raised, accent, term)) in sides.into_iter().enumerate() {
@@ -487,14 +487,15 @@ impl Window {
     }
 
     fn accounts(&mut self, ui: &mut Ui<'_>, l: Look) {
-        hint(ui, l, "每個 agent 用加入時選的帳號。新增帳號和登入要用終端，在 CPUI 版還沒接上，先在 Recursion 裡做。");
+        hint(ui, l, "每個 agent 用加入時選的帳號。登入會開一個終端，跑那家 CLI 自己的登入。");
         let Some(all) = &self.model.accounts else {
             ui.spinner();
             return;
         };
+        let mut acts = vec![];
         for (kind, name) in [("claude", "Claude"), ("codex", "Codex"), ("acp", "本機模型")] {
             let of: Vec<_> = all.iter().filter(|a| a.kind == kind).collect();
-            if of.is_empty() {
+            if of.is_empty() && kind == "acp" {
                 continue;
             }
             ui.column().w_fill().gap(6).children(|ui| {
@@ -527,11 +528,26 @@ impl Window {
                                     }
                                 });
                             });
+                            if kind == "acp" {
+                                return;
+                            }
+                            if small(ui, if a.logged_in { "重新登入" } else { "登入" }, true) {
+                                acts.push(Act::Send(json!({ "t": "account_login", "account": a.id })));
+                            }
+                            // The CLI's own login is its own, and stays.
+                            let text = if a.id.ends_with("-default") { "只從這裡拿掉，CLI 自己的登入還在。" } else { "這個帳號的登入會一起刪掉。" };
+                            if tool(ui, icons::CLOSE, "移除帳號", false).clicked() {
+                                acts.push(Act::Sure { title: format!("移除帳號「{own}」？", own = [&a.name, &a.email].into_iter().find(|s| !s.is_empty()).map_or("新帳號", |s| s.as_str())), text: text.into(), yes: "移除".into(), then: json!({ "t": "account_remove", "account": a.id }) });
+                            }
                         });
                     });
                 }
+                if kind != "acp" && ui.button(format_args!("新增 {name} 帳號")).icon(icons::ADD).ghost().small().clicked() {
+                    acts.push(Act::Send(json!({ "t": "account_create", "kind": kind })));
+                }
             });
         }
+        self.acts.extend(acts);
         if ui.button("重新讀取用量").icon(icons::RELOAD).ghost().small().clicked() {
             self.acts.push(Act::Send(json!({ "t": "accounts_refresh" })));
         }
@@ -893,9 +909,10 @@ impl Window {
 
 /// The keys this window answers to.
 fn keys(ui: &mut Ui<'_>, l: Look) {
-    const KEYS: [(&str, &[(&[&str], &str)]); 2] = [
+    const KEYS: [(&str, &[(&[&str], &str)]); 3] = [
         ("版面", &[(&["Ctrl+Shift+B"], "顯示或隱藏側欄"), (&["Ctrl+,"], "設定"), (&["Ctrl+=", "Ctrl+-", "Ctrl+0"], "放大、縮小、回到 100%")]),
         ("群聊", &[(&["Enter"], "送出"), (&["Shift+Enter"], "換行"), (&["@"], "指定要問哪個 agent（沒有 @ 就問全部）"), (&["反白一段字"], "引用、針對那段開討論串、複製"), (&["R"], "反白時：引用那段")]),
+        ("終端", &[(&["Ctrl+Shift+C", "Ctrl+Shift+V"], "複製、貼上"), (&["Shift+PageUp", "Shift+PageDown"], "往前、往後翻一頁"), (&["Shift+拖曳"], "程式接管滑鼠時，照樣選字")]),
     ];
     for (group, rows) in KEYS {
         ui.column().w_fill().children(|ui| {

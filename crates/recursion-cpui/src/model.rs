@@ -1,6 +1,7 @@
 //! What the window knows: the projects and their chats, and each chat opened, as the daemon says
 //! (the messages of ui/src/client.ts, only those a chat needs).
 
+use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -342,6 +343,8 @@ pub struct Entry {
     pub window: String,
     pub panel: String,
     pub title: String,
+    /// A shell, not a chat.
+    pub terminal: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -372,6 +375,12 @@ pub struct Model {
     pub offers: HashMap<String, Vec<Offer>>,
     pub accounts: Option<Vec<Account>>,
     pub info: Option<Info>,
+    /// What each terminal runs.
+    pub running: HashMap<String, String>,
+    /// What the daemon said of terminals, for those that keep them (term.rs).
+    pub news: Vec<(String, crate::term::News)>,
+    /// A terminal to log in with, just begun: its panel and title.
+    pub setup: Option<(String, String)>,
     pub skills: HashMap<String, Vec<Spell>>,
     pub closed: Vec<Closed>,
     /// Come for the window to take: documents asked for, files let in to a chat, a thread opened.
@@ -425,6 +434,7 @@ impl Model {
     pub fn apply(&mut self, mut m: Value) {
         let kind = m["t"].as_str().unwrap_or_default().to_string();
         if kind == "state" {
+            self.running = m["terms"].as_object().into_iter().flatten().filter_map(|(id, t)| Some((id.clone(), t["fg"].as_str()?.to_string()))).collect();
             let state = if m["state"].is_object() { m["state"].take() } else { m };
             return self.state(&state);
         }
@@ -442,6 +452,20 @@ impl Model {
                 return;
             }
             "accounts" => return self.accounts = Some(list(&mut m["accounts"])),
+            "setup_panel" => return self.setup = Some((m["panel"].as_str().unwrap_or_default().into(), m["title"].as_str().unwrap_or_default().into())),
+            "replay" | "out" | "exit" => {
+                use crate::term::News;
+                let data = base64::engine::general_purpose::STANDARD.decode(m["data"].as_str().unwrap_or_default()).unwrap_or_default();
+                self.news.push((
+                    m["panel"].as_str().unwrap_or_default().into(),
+                    match kind.as_str() {
+                        "replay" => News::Replay(data),
+                        "out" => News::Out(data),
+                        _ => News::Exit,
+                    },
+                ));
+                return;
+            }
             "daemon_info" => return self.info = Some(read(&mut m)),
             "doc" => {
                 if let (Some(id), Some(html)) = (m["doc"].as_str(), m["html"].as_str()) {
@@ -533,15 +557,17 @@ impl Model {
                 for w in s["windows"].as_array().into_iter().flatten() {
                     let mut own = Vec::new();
                     panels(&w["root"], &mut own);
-                    own.retain(|p| state["panels"][p]["kind"] == "workspace");
+                    own.retain(|p| ["workspace", "terminal"].iter().any(|k| state["panels"][p]["kind"] == *k));
                     ids.extend(own.into_iter().map(|p| (p, w["id"].as_str().unwrap_or_default().to_string())));
                 }
+                let mut i = 0;
                 let chats = ids
                     .into_iter()
-                    .enumerate()
-                    .map(|(i, (panel, window))| {
+                    .map(|(panel, window)| {
+                        let terminal = state["panels"][&panel]["kind"] == "terminal";
+                        i += !terminal as usize;
                         let title = state["panels"][&panel]["title"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
-                        Entry { title: title.unwrap_or_else(|| format!("群聊 {}", i + 1)), panel, window }
+                        Entry { title: title.unwrap_or_else(|| if terminal { "終端".into() } else { format!("群聊 {i}") }), panel, window, terminal }
                     })
                     .collect();
                 let mut raw = s.clone();
@@ -648,7 +674,7 @@ mod tests {
             "sessions": [{ "id": "s", "name": "recursion", "windows": [{ "root": { "type": "split", "children": [{ "panel": "a" }, { "panel": "b" }] } }, { "root": { "panel": "c" } }] }, { "id": "t", "name": "empty", "windows": [] }]
         } }));
         assert_eq!(m.projects.len(), 2, "one without a chat is there too, to make one in");
-        assert_eq!(m.projects[0].chats.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["dev", "群聊 2"]);
+        assert_eq!(m.projects[0].chats.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["dev", "終端", "群聊 2"]);
     }
 
     #[test]

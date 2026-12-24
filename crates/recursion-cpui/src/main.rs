@@ -10,6 +10,7 @@ mod materials;
 mod model;
 mod settings;
 mod side;
+mod term;
 mod themes;
 mod view;
 
@@ -49,6 +50,9 @@ fn main() {
     let font = FontSpec::Name(name);
     let there = font.check().is_ok();
     look::LOW.store(there && pingfang, std::sync::atomic::Ordering::Relaxed);
+    let mut fonts = cpui::FontSet::default();
+    term::fonts(&mut fonts);
+    let options = options.fonts(fonts);
     let options = if there { options.font(font) } else { options };
     if let Err(e) = cpui::run(options, window) {
         eprintln!("{e}");

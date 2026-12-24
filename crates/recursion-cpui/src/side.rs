@@ -27,9 +27,32 @@ pub fn close_chat(panel: &str, title: &str) -> Act {
     }
 }
 
+/// Closing a terminal asks only when it would stop something: a bare shell has nothing to lose
+/// (ui/src/closing.ts).
+pub fn close(model: &crate::model::Model, panel: &str, title: &str) -> Act {
+    const SHELLS: [&str; 8] = ["bash", "zsh", "fish", "sh", "dash", "nu", "shell", "login"];
+    if !model.projects.iter().flat_map(|p| &p.chats).any(|c| c.terminal && c.panel == panel) {
+        return close_chat(panel, title);
+    }
+    let then = json!({ "t": "panel_close", "panel": panel });
+    match model.running.get(panel).filter(|fg| !SHELLS.contains(&fg.as_str())) {
+        Some(fg) => Act::Sure { title: format!("關閉「{title}」？"), text: format!("{fg} 還在裡面跑，會一起停掉。"), yes: "關閉".into(), then },
+        None => Act::Send(then),
+    }
+}
+
+fn term_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, model: &crate::model::Model, c: &Entry) {
+    if ui.menu_item("重新命名").clicked() {
+        acts.push(Act::Rename { panel: true, id: c.panel.clone(), name: c.title.clone() });
+    }
+    if ui.menu_item("關閉").danger().clicked() {
+        acts.push(close(model, &c.panel, &c.title));
+    }
+}
+
 /// A project's settings are beside those of a chat of it.
 fn of_project(acts: &mut Vec<Act>, p: &Project, of: Of) {
-    acts.push(match p.chats.first() {
+    acts.push(match p.chats.iter().find(|c| !c.terminal) {
         Some(c) => Act::ChatSettings(c.panel.clone(), of),
         None => Act::Say("這個專案還沒有聊天，先開一個才能設定".into()),
     });
@@ -241,7 +264,7 @@ impl Window {
                             // Their room is kept, so the name doesn't move.
                             ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
                                 if tool(ui, icons::ADD.bold(14.0), "新聊天", false).clicked() {
-                                    acts.push(Act::Send(json!({ "t": "window_create", "session": p.id, "kind": "workspace" })));
+                                    acts.push(Act::Create(p.id.clone(), "workspace"));
                                 }
                                 let more = tool(ui, icons::MORE, "更多", false);
                                 ui.dropdown_menu(&more).children(|ui| project_menu(ui, acts, p));
@@ -260,7 +283,8 @@ impl Window {
                     if !prefs.flat {
                         ui.column().h(5).children(|_| {});
                     }
-                    for c in &p.chats {
+                    // Chats alone, when only those are listed.
+                    for c in p.chats.iter().filter(|c| !(prefs.flat && c.terminal)) {
                         ui.key(&c.panel, |ui| {
                             let on = open.as_ref() == Some(&c.panel);
                             let none = vec![];
@@ -268,6 +292,9 @@ impl Window {
                             let over = ui.local("over", || false);
                             let row = ui.row().w_fill().h(36).mx(7).mb(2).pl(8).pr(4).gap(6).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.8)));
                             let (_, r) = row.hover(|s| s.bg(l.lit(if on { 0.8 } else { 0.4 }))).children_with_response(|ui| {
+                                if c.terminal {
+                                    ui.icon(icons::TERMINAL).size(15).text_color(l.dim);
+                                }
                                 ui.text(&c.title).text_size(15).text_color(foreground).truncate();
                                 ui.spacer();
                                 let waits = members.iter().any(Member::waits);
@@ -276,12 +303,12 @@ impl Window {
                                 }
                                 ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
                                     let more = tool(ui, icons::MORE, "更多", false);
-                                    ui.dropdown_menu(&more).children(|ui| chat_menu(ui, acts, c, members));
+                                    ui.dropdown_menu(&more).children(|ui| if c.terminal { term_menu(ui, acts, model, c) } else { chat_menu(ui, acts, c, members) });
                                 });
                             });
                             let now = r.hovered();
                             ui.local_mut("over", || false, |o| *o = now);
-                            ui.context_menu(&r).children(|ui| chat_menu(ui, acts, c, members));
+                            ui.context_menu(&r).children(|ui| if c.terminal { term_menu(ui, acts, model, c) } else { chat_menu(ui, acts, c, members) });
                             if r.clicked() {
                                 acts.push(Act::Open(c.panel.clone()));
                             }
@@ -296,10 +323,7 @@ impl Window {
         let Window { model, prefs, acts, .. } = self;
         let mut all = Vec::new();
         for p in &model.projects {
-            if !prefs.flat {
-                        ui.column().h(5).children(|_| {});
-                    }
-                    for c in &p.chats {
+            for c in &p.chats {
                 all.extend(model.roster.get(&c.panel).into_iter().flatten().map(|m| (m, p, c)));
             }
         }

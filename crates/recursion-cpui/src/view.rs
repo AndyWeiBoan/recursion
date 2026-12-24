@@ -24,6 +24,10 @@ pub const BAR: u32 = 40;
 #[derive(Debug, Clone)]
 pub enum Act {
     Send(Value),
+    /// The same, with nothing said while the daemon is away: many a second.
+    Quiet(Value),
+    /// A window of this project and kind, opened once it is there.
+    Create(String, &'static str),
     Open(String),
     /// Off the row of tabs; the chat stays.
     PutAway(String),
@@ -142,6 +146,14 @@ pub struct Window {
     pub poll: PollForm,
     pub renaming: Renaming,
     pub set: crate::settings::State,
+    /// The terminals shown, each with its screen.
+    pub terms: HashMap<String, crate::term::Term>,
+    /// One has the keyboard.
+    pub in_term: bool,
+    /// The terminal a CLI logs in with, its title, and whether it was logged in before.
+    pub setup: Option<(String, String, bool)>,
+    /// The project a window was asked for in, and those there before it.
+    coming: Option<(String, Vec<String>)>,
     #[cfg(test)]
     pub sent: std::cell::RefCell<Vec<Value>>,
     sure: (String, String, String, Value),
@@ -182,6 +194,10 @@ impl Window {
             poll: PollForm::default(),
             renaming: Renaming::default(),
             set: Default::default(),
+            terms: HashMap::new(),
+            in_term: false,
+            setup: None,
+            coming: None,
             #[cfg(test)]
             sent: Default::default(),
             sure: Default::default(),
@@ -205,6 +221,12 @@ impl Window {
         self.mat = Default::default();
         if !self.tabs.iter().any(|p| p == panel) {
             self.tabs.push(panel.into());
+        }
+        if self.is_terminal(panel) {
+            if let Some(t) = self.terms.get_mut(panel) {
+                t.focus = true;
+            }
+            return;
         }
         self.recent.retain(|p| p != panel);
         self.recent.push(panel.into());
@@ -232,6 +254,10 @@ impl Window {
         self.model.projects.iter().find(|p| p.chats.iter().any(|c| c.panel == panel))
     }
 
+    pub fn is_terminal(&self, panel: &str) -> bool {
+        self.model.projects.iter().flat_map(|p| &p.chats).any(|c| c.terminal && c.panel == panel)
+    }
+
     pub fn title_of(&self, panel: &str) -> &str {
         self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.panel == panel).map_or("", |c| c.title.as_str())
     }
@@ -244,11 +270,14 @@ impl Window {
                     self.away = None;
                     d.send(json!({ "t": "ws_roster" }));
                     // What was missed while away comes with the chat.
-                    if let Some(p) = &self.open {
+                    if let Some(p) = self.open.as_ref().filter(|p| !self.is_terminal(p)) {
                         d.send(json!({ "t": "ws_attach", "panel": p }));
                     }
                 }
-                Event::Dropped(why) => self.away = Some(why),
+                Event::Dropped(why) => {
+                    self.away = Some(why);
+                    self.terms.values_mut().for_each(crate::term::Term::lost);
+                }
                 Event::Got(m) => {
                     // The daemon says things of chats let go of, too: not taken back in for that.
                     let other = m["t"] == "ws_state" && !self.recent.iter().any(|p| m["panel"] == p.as_str());
@@ -259,6 +288,7 @@ impl Window {
             }
         }
         self.daemon = Some(d);
+        self.term_news(ui);
         self.follow();
         if let Some(e) = self.model.error.take() {
             self.set.fields.refused();
@@ -295,6 +325,13 @@ impl Window {
         self.tabs.retain(is);
         self.been.retain(is);
         self.ahead.retain(is);
+        self.terms.retain(|p, _| is(p) || p.starts_with("setup-"));
+        // The window asked for a moment ago: shown now that it is there.
+        let new = self.coming.as_ref().and_then(|(s, had)| self.model.projects.iter().find(|p| p.id == *s)?.chats.iter().find(|c| !had.contains(&c.panel)));
+        if let Some(p) = new.map(|c| c.panel.clone()) {
+            self.coming = None;
+            return self.open(&p);
+        }
         if self.open.as_ref().is_none_or(|o| !is(o)) {
             let next = self.tabs.last().unwrap_or(chats[0]).clone();
             self.show_chat(&next);
@@ -321,6 +358,15 @@ impl Window {
                 Some(_) => drop(ui.toast("還沒連上 daemon，這次沒有送出").key("away")),
                 None => self.send(v),
             },
+            Act::Quiet(v) => {
+                if self.away.is_none() {
+                    self.send(v);
+                }
+            }
+            Act::Create(session, kind) => {
+                self.coming = Some((session.clone(), self.model.projects.iter().flat_map(|p| &p.chats).map(|c| c.panel.clone()).collect()));
+                self.act(ui, Act::Send(json!({ "t": "window_create", "session": session, "kind": kind })));
+            }
             Act::Open(p) => self.open(&p),
             Act::PutAway(p) => {
                 self.tabs.retain(|x| *x != p);
@@ -468,12 +514,12 @@ impl Window {
                     let tab = ui.row().h(31).max_w(most).pl(11).pr(5).gap(5).items_center().rounded(8).border(1, if on { l.line } else { th.background.alpha(0.0) });
                     let tab = tab.when(on, |t| t.bg(l.raised)).hover(|s| s.bg(l.raised));
                     let (_, r) = tab.children_with_response(|ui| {
-                        ui.icon(icons::CHAT.bold(16.0)).size(16).text_color(if on { th.foreground } else { l.dim });
+                        ui.icon(if self.is_terminal(panel) { icons::TERMINAL } else { icons::CHAT }.bold(16.0)).size(16).text_color(if on { th.foreground } else { l.dim });
                         ui.text(self.title_of(panel)).text_size(14).text_color(if on { th.foreground } else { l.dim }).truncate();
                         let mut small = th;
                         (small.control_height_sm, small.font_size_sm) = (20.0, 14.0);
                         ui.with_theme(small, |ui| {
-                            if ui.button(format_args!("收起 {}", self.title_of(panel))).icon(icons::CLOSE.bold(16.0)).icon_only().ghost().small().tooltip("從分頁收起，聊天還在側欄裡").clicked() {
+                            if ui.button(format_args!("收起 {}", self.title_of(panel))).icon(icons::CLOSE.bold(16.0)).icon_only().ghost().small().tooltip("從分頁收起，還在側欄裡").clicked() {
                                 self.acts.push(Act::PutAway(panel.clone()));
                             }
                         });
@@ -502,8 +548,8 @@ impl Window {
                 self.acts.push(Act::NotYet("上下分割"));
             }
             if let Some(p) = &self.open {
-                if tool(ui, icons::CLOSE.bold(17.0), "關閉這個聊天", false).clicked() {
-                    self.acts.push(crate::side::close_chat(p, self.title_of(p)));
+                if tool(ui, icons::CLOSE.bold(17.0), if self.is_terminal(p) { "關閉這個終端" } else { "關閉這個聊天" }, false).clicked() {
+                    self.acts.push(crate::side::close(&self.model, p, self.title_of(p)));
                 }
             }
         });
@@ -534,6 +580,7 @@ impl Window {
         }
         self.poll_form(ui);
         self.settings(ui);
+        self.setup(ui);
     }
 
     fn poll_form(&mut self, ui: &mut Ui<'_>) {
@@ -583,6 +630,7 @@ impl Window {
             self.bar(ui);
             ui.stack().fill().children(|ui| {
                 ui.column().fill().children(|ui| match self.open.clone() {
+                    Some(p) if self.is_terminal(&p) => self.terminal(ui, &p),
                     Some(p) if self.model.chats.contains_key(&p) => {
                         if let Some((_, of)) = self.set.chat.clone().filter(|(of, _)| *of == p) {
                             return self.chat_settings(ui, &p, of);
@@ -603,14 +651,19 @@ impl Window {
     }
 }
 
+/// A key of the window's own, by its name.
+pub fn shortcut(name: &str) -> Shortcut {
+    Shortcut::parse(name).expect("a key")
+}
+
 /// What a new tab can be.
 pub fn new_window(ui: &mut Ui<'_>, acts: &mut Vec<Act>, session: &str) {
     ui.menu_label("新 window");
     if ui.menu_item("終端").icon(icons::TERMINAL.thick(16.0)).clicked() {
-        acts.push(Act::NotYet("終端"));
+        acts.push(Act::Create(session.into(), "terminal"));
     }
     if ui.menu_item("群聊").icon(icons::CHAT.thick(16.0)).clicked() {
-        acts.push(Act::Send(json!({ "t": "window_create", "session": session, "kind": "workspace" })));
+        acts.push(Act::Create(session.into(), "workspace"));
     }
     if ui.menu_item("瀏覽器").icon(icons::PAGE.thick(16.0)).clicked() {
         acts.push(Act::NotYet("瀏覽器"));
@@ -622,6 +675,7 @@ impl App for Window {
         if self.daemon.is_none() && !self.home.as_os_str().is_empty() {
             self.daemon = Some(Daemon::join(self.home.clone(), ui.waker()));
         }
+        self.term_keys(ui);
         self.take_in(ui);
         // The daemon keeps the choice for every window; here it is for the next start.
         if let Some(t) = &self.model.theme {
@@ -1010,6 +1064,27 @@ mod tests {
         ] {
             h.app.model.apply(m);
         }
+    }
+
+    #[test]
+    fn a_login_has_a_terminal_over_the_settings() {
+        let mut h = sample();
+        with_settings(&mut h);
+        h.shortcut(Shortcut::command(','));
+        h.settle();
+        h.app.page("帳號");
+        h.app.model.apply(json!({ "t": "setup_panel", "panel": "setup-login-y", "title": "登入 Codex" }));
+        h.settle();
+        assert!(h.app.terms.contains_key("setup-login-y"));
+        assert!(h.app.sent.borrow().iter().any(|m| m["t"] == "term_attach" && m["panel"] == "setup-login-y"));
+        h.key(Key::Escape);
+        h.settle();
+        assert!(h.app.setup.is_some(), "Escape is the program's");
+        h.click(Role::Button, "關閉");
+        h.settle();
+        assert!(h.app.setup.is_none() && h.app.terms.is_empty());
+        assert!(h.app.sent.borrow().contains(&json!({ "t": "setup_close", "panel": "setup-login-y" })));
+        assert!(h.find(Role::Label, "軟體資訊").is_some(), "the settings are still there");
     }
 
     #[test]
