@@ -38,6 +38,16 @@ pub struct Msg {
     pub poll: String,
     pub doc: String,
     pub translations: Vec<Translation>,
+    /// What an agent means to do in its turn.
+    pub todos: Vec<Step>,
+}
+
+/// `state`: "todo", "doing" or "done".
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub text: String,
+    pub state: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -58,6 +68,8 @@ pub struct Member {
     pub running_model: String,
     pub muted: bool,
     pub waiting_for: String,
+    /// What it left running between its turns.
+    pub bg_tasks: Vec<Value>,
     pub replied: u64,
     pub replied_at: u64,
     pub status_at: u64,
@@ -335,6 +347,34 @@ pub struct Chat {
 }
 
 impl Chat {
+    /// What each agent still at work is on, those doing the same together (BusyLine in
+    /// ui/src/WorkspaceView.tsx): who, the words, and whether it is a step of its own list.
+    pub fn doing(&self) -> Vec<(Vec<&Member>, String, bool)> {
+        let (mut steps, mut rest): (Vec<(Vec<&Member>, String, bool)>, Vec<(Vec<&Member>, String, bool)>) = Default::default();
+        for m in self.members.iter().filter(|m| !m.idle() || !m.bg_tasks.is_empty()) {
+            // The list it wrote in this turn, if it did.
+            let mut own = self.messages.iter().rev().filter(|x| x.from == m.id);
+            let list = own.find(|x| x.kind == "todo" || x.turn).filter(|x| x.kind == "todo" && !m.idle());
+            if let Some((i, s, of)) = list.and_then(|x| x.todos.iter().position(|t| t.state == "doing").map(|i| (i, &x.todos[i], x.todos.len()))) {
+                steps.push((vec![m], format!("正在：{}（{} / {of}）", s.text, i + 1), true));
+                continue;
+            }
+            let what = match m.status.as_str() {
+                _ if m.idle() => "背景工作中…",
+                "starting" => "啟動中…",
+                "compacting" => "壓縮中…",
+                "waiting_permission" => "等你核准…",
+                _ => "思考中…",
+            };
+            match rest.iter_mut().find(|r| r.1 == what) {
+                Some(r) => r.0.push(m),
+                None => rest.push((vec![m], what.into(), false)),
+            }
+        }
+        steps.extend(rest);
+        steps
+    }
+
     pub fn name<'a>(&'a self, from: &'a str) -> &'a str {
         match from {
             "you" => "你",

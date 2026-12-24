@@ -69,6 +69,33 @@ pub fn message(panel: &str, d: &Draft) -> Value {
     m
 }
 
+/// Everyone still at work, on one line over the box: scrolling up never hides it.
+fn busy_line(ui: &mut Ui<'_>, l: Look, chat: &Chat) {
+    let all = chat.doing();
+    if all.is_empty() {
+        return;
+    }
+    let ground = ui.theme().background;
+    ui.row().w_fill().h(24).px(2).gap(8).items_center().children(|ui| {
+        ui.row().children(|ui| {
+            for (i, m) in all.iter().flat_map(|x| &x.0).enumerate() {
+                ui.key(&m.id, |ui| ui.row().size(20, 20).ml(if i > 0 { -5 } else { 0 }).center().rounded_full().bg(ground).children(|ui| avatar(ui, &m.kind, 18)));
+            }
+        });
+        let ink = ui.theme().foreground;
+        for (i, (who, what, step)) in all.iter().enumerate() {
+            ui.key(i, |ui| {
+                let names: Vec<String> = who.iter().map(|m| format!("@{}", m.alias)).collect();
+                let dot = if i > 0 { "· " } else { "" };
+                ui.text(format_args!("{dot}{} {what}", names.join("、"))).text_size(12.5).text_color(if *step { ink } else { l.dim }).truncate();
+            });
+        }
+        if chat.members.iter().any(|m| !m.idle()) {
+            ui.text("esc 全部停止").text_size(12.5).text_color(l.dim);
+        }
+    });
+}
+
 impl Window {
     pub fn composer(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let l = look(ui);
@@ -105,6 +132,7 @@ impl Window {
         let tall = if self.tall { (ui.window_size().1 * 0.6).max(160.0) } else { 0.0 };
         ui.column().w_fill().px(20).pb(18).items_center().children(|ui| {
             ui.column().w_fill().max_w(WIDE).gap(6).children(|ui| {
+                busy_line(ui, l, &chat);
                 let (to, all) = chat.to(&draft.text);
                 if !all && !draft.text.trim().is_empty() {
                     let who: Vec<String> = to.iter().map(|m| format!("@{}", m.alias)).collect();
@@ -126,6 +154,11 @@ impl Window {
                         ui.column().w_fill().h(1).bg(l.line).children(|_| {});
                     }
                     self.with_it(ui, &mut draft, l);
+                    // As the line above says; not the one that ends a word of an input method. Before
+                    // the box, which would let go of the keyboard with it.
+                    if self.typing && !composing && !away && chat.members.iter().any(|m| !m.idle()) && ui.take_key(Key::Escape) {
+                        self.acts.push(Act::Send(json!({ "t": "ws_stop", "panel": panel })));
+                    }
                     let input = ui.row().w_fill().px(7).children(|ui| {
                         let mut th = ui.theme().with_font_size(15);
                         th.muted_foreground = l.dim2;
@@ -139,6 +172,7 @@ impl Window {
                         let to = self.mention.caret.take().unwrap_or(draft.text.len());
                         ui.select_text(&input, to..to);
                     }
+                    self.typing = input.focused();
                     if enter && input.changed() {
                         if let Some(at) = ui.text_selection(&input).map(|s| s.range().start).filter(|&at| at > 0 && draft.text.as_bytes().get(at - 1) == Some(&b'\n')) {
                             draft.text.remove(at - 1);

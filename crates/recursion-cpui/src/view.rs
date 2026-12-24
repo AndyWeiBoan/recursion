@@ -122,6 +122,8 @@ pub struct Renaming {
 }
 
 pub struct Window {
+    /// The keyboard was the input box's in the last frame.
+    pub typing: bool,
     pub home: PathBuf,
     /// It draws the lights that close and minimize it.
     bare: bool,
@@ -220,6 +222,7 @@ impl Window {
             setup: None,
             coming: None,
             over: None,
+            typing: false,
             #[cfg(test)]
             sent: Default::default(),
             sure: Default::default(),
@@ -1475,6 +1478,48 @@ mod tests {
         h.app.formats = true;
         h.settle();
         h.assert_snapshot("light");
+    }
+
+    #[test]
+    fn who_is_at_work_is_said_over_the_box_and_escape_there_stops_them() {
+        let mut h = sample();
+        h.settle();
+        let there = |h: &Harness<Window>, t: &str| h.find(Role::Label, t).is_some();
+        assert!(!there(&h, "esc 全部停止"));
+        let stops = |h: &Harness<Window>| h.app.sent.borrow().iter().filter(|m| m["t"] == "ws_stop").count();
+        h.key(Key::Escape);
+        assert_eq!(stops(&h), 0, "nothing to stop");
+        let chat = h.app.model.chats.get_mut("p").unwrap();
+        (chat.members[0].status, chat.members[1].status) = ("thinking".into(), "thinking".into());
+        h.settle();
+        assert!(there(&h, "@claude、@codex 思考中…"));
+        for (seq, state) in [(20, "doing"), (21, "done")] {
+            h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "todo", "seq": 20, "from": "a", "kind": "todo", "todos": [{ "text": "看原版", "state": state }, { "text": "補提示", "state": if seq == 20 { "todo" } else { "doing" } }] } }));
+            h.settle();
+            assert!(there(&h, if seq == 20 { "@claude 正在：看原版（1 / 2）" } else { "@claude 正在：補提示（2 / 2）" }));
+        }
+        assert!(there(&h, "· @codex 思考中…") && there(&h, "esc 全部停止"));
+        if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
+            h.assert_snapshot("busy");
+        }
+        // Escape closes a menu first, and ends a word of an input method.
+        h.click_at((1040.0, 779.0));
+        h.settle();
+        h.key(Key::Escape);
+        h.settle();
+        assert_eq!(stops(&h), 0, "the menu's");
+        h.click_at((500.0, 750.0));
+        h.compose("ㄋㄧ");
+        h.key(Key::Escape);
+        assert_eq!(stops(&h), 0, "the word's");
+        h.compose("");
+        h.settle();
+        h.key(Key::Escape);
+        assert_eq!(stops(&h), 1);
+        // Another turn has no list yet.
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "next", "seq": 30, "from": "a", "kind": "text", "turn": true, "text": "好" } }));
+        h.settle();
+        assert!(there(&h, "@claude、@codex 思考中…"));
     }
 
     /// What the daemon says for the Dashboard, with something of everything.

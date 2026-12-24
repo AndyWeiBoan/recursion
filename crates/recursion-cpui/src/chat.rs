@@ -117,7 +117,7 @@ impl Window {
                 Row::Tools { from, .. } => &chat.messages[*from].id,
             });
             let log = log.show(|ui, i| {
-                ui.row().w_fill().px(20).justify_center().when(i + 1 == lines.len(), |r| r.pb(28)).children(|ui| {
+                ui.row().w_fill().px(20).justify_center().when(i + 1 == lines.len(), |r| r.pb(56)).children(|ui| {
                     ui.column().w_fill().max_w(WIDE).children(|ui| match &lines[i] {
                         Row::Text { at, head, end } => {
                             let m = &chat.messages[*at];
