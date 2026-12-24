@@ -853,7 +853,7 @@ impl App for Window {
         }
         // Softer at its start than the app's (ui/src/styles.css, .side-slot), which is most of the way
         // there within three frames; the chat goes along.
-        self.sight = ui.animate_with("side", if self.prefs.side_open { 1.0 } else { 0.0 }, Motion::new(0.25).cubic_bezier(0.4, 0.0, 0.2, 1.0));
+        self.sight = ui.animate_with("side", if self.prefs.side_open { 1.0 } else { 0.0 }, Motion::new(0.18).cubic_bezier(0.4, 0.0, 0.2, 1.0));
         ui.stack().fill().children(|ui| {
             // The panes borrow the window one after the other.
             let (mut side, sight) = (self.prefs.side, self.sight);
@@ -1178,7 +1178,7 @@ mod tests {
                 seen.push(d.w.sight);
                 from_end.push(d.w.at.1 - d.w.at.0);
             }
-            assert!((20..40).contains(&seen.len()), "0.25 s at 120 Hz, then at rest: {seen:?}");
+            assert!((16..30).contains(&seen.len()), "0.18 s at 120 Hz, then at rest: {seen:?}");
             assert!(seen.windows(2).all(|w| if open { w[0] <= w[1] } else { w[0] >= w[1] }));
             assert_eq!(d.w.sight, open as u8 as f32);
             assert!(from_end.iter().all(|e| *e < 1.0), "the latest message stays in sight: {from_end:?}");
