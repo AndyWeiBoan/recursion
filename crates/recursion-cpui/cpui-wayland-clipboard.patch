@@ -1,0 +1,71 @@
+diff --git i/Cargo.toml w/Cargo.toml
+index ef6d23c..eb760bf 100644
+--- i/Cargo.toml
++++ w/Cargo.toml
+@@ -195,6 +195,9 @@ features = [
+ ]
+ default-features = false
+ 
++[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))'.dependencies.wl-clipboard-rs]
++version = "0.9"
++
+ [target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))'.dependencies.x11rb]
+ version = "0.13"
+ default-features = false
+diff --git i/src/platform/linux.rs w/src/platform/linux.rs
+index f4775e0..eb330ab 100644
+--- i/src/platform/linux.rs
++++ w/src/platform/linux.rs
+@@ -545,7 +545,42 @@ fn request(x: &X11, target: Atom) -> Option<Vec<u8>> {
+     }
+ }
+ 
++/// Under Wayland the X11 clipboard is another one, and refused to a program with no X11 window in
++/// front: Wayland's own, by the data-control protocol. `Err` where the compositor lacks it.
++mod wayland_clipboard {
++    use wl_clipboard_rs::{copy, paste};
++
++    fn here() -> bool {
++        std::env::var_os("WAYLAND_DISPLAY").is_some()
++    }
++
++    pub(super) fn text() -> Result<Option<String>, ()> {
++        if !here() {
++            return Err(());
++        }
++        match paste::get_contents(paste::ClipboardType::Regular, paste::Seat::Unspecified, paste::MimeType::Text) {
++            Ok((mut from, _)) => {
++                let mut bytes = Vec::new();
++                std::io::Read::read_to_end(&mut from, &mut bytes).map_err(|_| ())?;
++                Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
++            }
++            Err(paste::Error::ClipboardEmpty | paste::Error::NoMimeType | paste::Error::NoSeats) => Ok(None),
++            Err(_) => Err(()),
++        }
++    }
++
++    pub(super) fn set_text(text: &str) -> Result<(), ()> {
++        if !here() {
++            return Err(());
++        }
++        copy::Options::new().copy(copy::Source::Bytes(text.as_bytes().into()), copy::MimeType::Text).map_err(|_| ())
++    }
++}
++
+ pub(crate) fn text() -> Option<String> {
++    if let Ok(text) = wayland_clipboard::text() {
++        return text;
++    }
+     let x = (*X.get_or_init(connect))?;
+     match x.owned.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+         Some(Owned::Text(text)) => return Some(String::from_utf8_lossy(&text).into_owned()),
+@@ -567,6 +602,9 @@ pub(crate) fn image() -> Option<Vec<u8>> {
+ }
+ 
+ pub(crate) fn set_text(text: &str) {
++    if wayland_clipboard::set_text(text).is_ok() {
++        return;
++    }
+     own(Owned::Text(Arc::from(text.as_bytes())));
+ }
+ 

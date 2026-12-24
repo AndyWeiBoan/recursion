@@ -1,0 +1,6 @@
+vendor/
+target/
+*.new.png
+*.diff.png
+
+/tests/

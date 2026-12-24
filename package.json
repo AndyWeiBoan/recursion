@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tauri dev",
     "dev:isolated": "bash scripts/dev-isolated.sh",
+    "dev:cpui": "bash scripts/dev-cpui.sh",
     "vite": "vite",
     "build:ui": "vite build",
     "tauri": "tauri",
