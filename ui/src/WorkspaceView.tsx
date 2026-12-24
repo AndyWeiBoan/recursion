@@ -14,7 +14,7 @@ import { AgentMenuItems, AgentsPop, agentState, FloatMenu } from "./SessionTree"
 import { accountLabel, accountTag } from "./Setup";
 import { FileChip, FilePicker, isImagePath } from "./Files";
 import { audiosOf, picturesOf, videosOf } from "./pictures";
-import { fadeIn, forget, revealing, still } from "./fade";
+import { fadeIn, forget, onGrown, revealing, still } from "./fade";
 import { useDragWidth } from "./Layout";
 import { useTheme } from "./theme";
 import { openAgentSettings } from "./AgentSettings";
@@ -2095,6 +2095,23 @@ const Transcript = memo(function Transcript({
   // code setting it); following the end at once hid that, gliding showed it: the reply trembled.
   // Following, the view is put back there at once.
   const placed = useRef<number | null>(null);
+  // Following with several agents writing: what one above adds pushed the replies under it down, and
+  // the glide brought them back up, over and over: they shook. Only what the last turn adds is
+  // glided after; what is added above it is made up for at once, before it is drawn. (`at`: how far
+  // down the log's content the last turn begins, whatever the scroll.)
+  const foot = useRef<{ row: Element; at: number } | null>(null);
+  const holdFoot = (el: HTMLElement) => {
+    const at = (row: Element) => row.getBoundingClientRect().top + el.scrollTop;
+    const f = foot.current;
+    if (f?.row.isConnected && follow.stick && !follow.jumping) {
+      const d = at(f.row) - f.at;
+      if (d >= 1) scrollTo(el, el.scrollTop + d);
+    }
+    const end = room.current?.previousElementSibling;
+    // A turn's wrapper has no box of its own (display: contents): its first row.
+    const row = end?.classList.contains("turn") ? end.firstElementChild : end;
+    foot.current = row ? { row, at: at(row) } : null;
+  };
   const glideTo = (el: HTMLElement) => {
     glideUntil.current = performance.now() + 300;
     if (glide.current) return;
@@ -2117,6 +2134,7 @@ const Transcript = memo(function Transcript({
     const back = placed.current;
     if (!follow.stick || follow.jumping) placed.current = null;
     else if (back !== null && el.scrollTop < back - 0.5 && back <= el.scrollHeight - el.clientHeight + 0.5) scrollTo(el, back);
+    if (!resized) holdFoot(el);
     const to = follow.layout(el);
     if (to?.smooth) el.scrollTo({ top: to.top, behavior: "smooth" });
     else if (to && (resized || to.top < el.scrollTop || to.top - el.scrollTop > el.clientHeight / 2 || still())) el.scrollTop = to.top;
@@ -2217,6 +2235,15 @@ const Transcript = memo(function Transcript({
     released.current.clear();
     look(true);
   });
+  // A reply above grows between renders too, as its words are revealed: what is read is put back in
+  // the same frame. (Left till the next render, it went down a line and back, over and over: it shook.)
+  const grown = () => {
+    keepPin();
+    if (box.current && follow.stick) holdFoot(box.current);
+  };
+  const keep = useRef(grown);
+  keep.current = grown;
+  useEffect(() => onGrown(() => keep.current()), []);
   // What the human has seen and what not, by where messages are on screen: new messages under the
   // view (counted on "↓"), and at the bottom, what an agent wrote above it (its turn begun before
   // others' messages: "↑", problem G). Only what came after the log opened.
