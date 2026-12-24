@@ -2100,24 +2100,68 @@ const Transcript = memo(function Transcript({
   // glided after; what is added above it is made up for at once, before it is drawn. (`at`: how far
   // down the log's content the last turn begins, whatever the scroll.)
   const foot = useRef<{ row: Element; at: number } | null>(null);
+  // Made up for at once, what is above the last turn stepped up a line at a time. Each row there is
+  // drawn where it was (`lag` px down) and slides the way left as the glide does; nothing under moves.
+  // Each its own: with two replies growing over the last, the upper one has further to go.
+  // (`translate`, not `transform`: a turn's entrance keeps hold of that one.)
+  const upper = useRef(new Map<HTMLElement, { at: number; lag: number }>());
+  const setLag = (row: HTMLElement, lag: number) => {
+    const to = lag ? `0 ${lag}px` : "";
+    if (row.style.translate !== to) row.style.translate = to;
+  };
+  const dropLag = () => {
+    for (const [row, r] of upper.current) if (r.lag) setLag(row, (r.lag = 0));
+  };
   const holdFoot = (el: HTMLElement) => {
     const at = (row: Element) => row.getBoundingClientRect().top + el.scrollTop;
-    const f = foot.current;
-    if (f?.row.isConnected && follow.stick && !follow.jumping) {
-      const d = at(f.row) - f.at;
-      if (d >= 1) scrollTo(el, el.scrollTop + d);
-    }
+    const was = foot.current, rows = upper.current;
     const end = room.current?.previousElementSibling;
     // A turn's wrapper has no box of its own (display: contents): its first row.
     const row = end?.classList.contains("turn") ? end.firstElementChild : end;
+    const following = follow.stick && !follow.jumping;
+    const d = following && was?.row.isConnected ? at(was.row) - was.at : 0;
+    if (d >= 1) scrollTo(el, el.scrollTop + d);
     foot.current = row ? { row, at: at(row) } : null;
+    if (!following || was?.row !== row) dropLag();
+    // Another turn begun last, a big step (a long block): at once.
+    const slide = d >= 1 && was?.row === row && d <= el.clientHeight / 2 && !still();
+    const next: typeof rows = new Map();
+    const top = el.getBoundingClientRect().top - el.clientHeight / 2;
+    const up = (r: Element | null | undefined): boolean => {
+      for (; r; r = r.previousElementSibling) {
+        if (r.classList.contains("turn")) {
+          if (!up(r.lastElementChild)) return false;
+          continue;
+        }
+        const old = rows.get(r as HTMLElement);
+        let lag = old?.lag ?? 0;
+        const now = at(r) - lag;
+        if (now - el.scrollTop + r.clientHeight < top) return false;
+        if (old && d >= 1) lag = slide ? Math.max(0, Math.round(lag + d - (now - old.at))) : 0;
+        next.set(r as HTMLElement, { at: now, lag });
+      }
+      return true;
+    };
+    if (following) up(end?.previousElementSibling);
+    for (const [r, o] of rows) if (o.lag && !next.has(r)) setLag(r, 0);
+    for (const [r, n] of next) setLag(r, n.lag);
+    upper.current = next;
+    if (slide) glideTo(el);
   };
   const glideTo = (el: HTMLElement) => {
     glideUntil.current = performance.now() + 300;
     if (glide.current) return;
     const step = () => {
       const left = el.scrollHeight - el.clientHeight - el.scrollTop;
-      if (!follow.stick || follow.jumping || (left < 1 && performance.now() > glideUntil.current && !revealing())) return void (glide.current = 0);
+      let sliding = false;
+      if (!follow.stick || follow.jumping) dropLag();
+      else
+        for (const [row, r] of upper.current) {
+          if (!r.lag) continue;
+          setLag(row, (r.lag = Math.max(0, r.lag - Math.max(1, Math.ceil(r.lag * GLIDE)))));
+          if (r.lag) sliding = true;
+        }
+      if (!follow.stick || follow.jumping || (left < 1 && !sliding && performance.now() > glideUntil.current && !revealing())) return void (glide.current = 0);
       // A share of the way left each frame: a line in ~150ms, slowing as it gets there.
       if (left >= 1) scrollTo(el, el.scrollTop + Math.max(1, Math.ceil(left * GLIDE)));
       placed.current = el.scrollTop;
