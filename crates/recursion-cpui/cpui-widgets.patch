@@ -489,6 +489,84 @@ diff -ruN a/src/ui/popup.rs b/src/ui/popup.rs
          let opening = if open && !ui.inert {
              ui.ctx.dialogs.get_mut(&self.id).and_then(|state| state.opening.take())
          } else {
+diff -ruN a/src/ui/resizable.rs b/src/ui/resizable.rs
+--- a/src/ui/resizable.rs	2026-12-24 21:57:36.990323949 +0800
++++ b/src/ui/resizable.rs	2026-12-24 23:45:55.985950235 +0800
+@@ -43,6 +43,7 @@
+     max: f32,
+     min_rest: Option<f32>,
+     sized_second: bool,
++    unfolded: f32,
+ }
+ 
+ /// A [`Resizable`] whose first pane is declared.
+@@ -102,11 +103,21 @@
+             max: f32::INFINITY,
+             min_rest: None,
+             sized_second: false,
++            unfolded: 1.0,
+         }
+     }
+ }
+ 
+ impl<'u, 'a> Resizable<'u, 'a> {
++    /// How much of the first pane, being the one with the size, is in sight: from 1, all of it, to
++    /// 0, folded away with the divider and its content no longer declared. In between it stands
++    /// past the start at its own size, so that nothing in it is laid out anew while it slides, and
++    /// the divider can't be dragged. The second pane keeps its state throughout.
++    pub fn unfolded(mut self, part: f32) -> Self {
++        self.unfolded = part.clamp(0.0, 1.0);
++        self
++    }
++
+     /// Stacks the panes, first on top. `size` is then a height.
+     ///
+     /// # Examples
+@@ -224,10 +235,11 @@
+             max,
+             min_rest,
+             sized_second,
++            unfolded,
+         } = self;
+         let id = ui.next_id(Kind::Container);
+         let handle = id.with("handle");
+-        let disabled = ui.disabled;
++        let disabled = ui.disabled || unfolded < 1.0;
+         let whole = ui.ctx.local_rect_of(id);
+         // The maximum also leaves the other pane its minimum.
+         let extent = whole.map(|r| if vertical { r.h } else { r.w });
+@@ -299,19 +311,27 @@
+         let node = ui.open(outer.fill(), Content::Box);
+         ui.ctx.widgets.push((id, node));
+         ui.open(
+-            pane(vertical, (!sized_second).then_some(shown)),
++            pane(vertical, (!sized_second).then_some(shown * unfolded)),
+             Content::Box,
+         );
+-        ui.nested(id.with("first"), f);
++        if unfolded >= 1.0 || sized_second {
++            ui.nested(id.with("first"), f);
++        } else if unfolded > 0.0 {
++            let whole = pane(vertical, Some(shown));
++            let past = (unfolded - 1.0) * shown;
++            ui.open(if vertical { whole.mt(past) } else { whole.ml(past) }, Content::Box);
++            ui.nested(id.with("first"), f);
++            ui.ctx.tree.close();
++        }
+         ui.ctx.tree.close();
+ 
+         let theme = ui.ctx.theme;
+         let active = response.hovered || response.pressed || ring > 0.0;
+         let glow = ui.ctx.animate(handle, 0, if active { 1.0 } else { 0.0 });
+         let bar = if vertical {
+-            Style::column().w_fill().h(HANDLE).py(2)
++            Style::column().w_fill().h(HANDLE * unfolded).py(2.0 * unfolded)
+         } else {
+-            Style::row().h_fill().w(HANDLE).px(2)
++            Style::row().h_fill().w(HANDLE * unfolded).px(2.0 * unfolded)
+         };
+         let bar_node = ui.open(bar, Content::Box);
+         ui.interactive(handle, bar_node);
 diff -ruN a/src/ui/text_input.rs b/src/ui/text_input.rs
 --- a/src/ui/text_input.rs	2026-12-24 21:57:36.991651709 +0800
 +++ b/src/ui/text_input.rs	2026-12-24 22:39:39.595477216 +0800

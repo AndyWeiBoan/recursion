@@ -8,7 +8,7 @@ use crate::look::{look, tool};
 use crate::markdown::Block;
 use crate::materials::Tab;
 use crate::model::{Entry, Model, Spell};
-use cpui::{App, Appearance, Response, Shortcut, Ui};
+use cpui::{App, Appearance, Motion, Response, Shortcut, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -162,6 +162,8 @@ pub struct Window {
     #[cfg(test)]
     pub sent: std::cell::RefCell<Vec<Value>>,
     sure: (String, String, String, Value),
+    /// How much of the sidebar is in sight, 0 to 1.
+    pub sight: f32,
     /// Where the log is: how far down, and how far it goes.
     #[cfg(test)]
     pub at: (f32, f32),
@@ -207,6 +209,7 @@ impl Window {
             #[cfg(test)]
             sent: Default::default(),
             sure: Default::default(),
+            sight: 1.0,
             #[cfg(test)]
             at: (0.0, 0.0),
         }
@@ -471,14 +474,18 @@ impl Window {
         }
     }
 
+    pub fn lights_width(&self, ui: &Ui<'_>) -> f32 {
+        if self.bare { 82.0 } else { ui.title_bar_insets().left.max(8.0) }
+    }
+
     /// The buttons macOS and other desktops draw, where nothing else does.
     pub fn lights(&self, ui: &mut Ui<'_>) {
+        let width = self.lights_width(ui);
         if !self.bare {
-            let left = ui.title_bar_insets().left;
-            ui.row().w(left.max(8.0)).children(|_| {});
+            ui.row().w(width).children(|_| {});
             return;
         }
-        ui.row().w(82).h(BAR).pl(16).gap(8).children(|ui| {
+        ui.row().w(width).h(BAR).pl(16).gap(8).children(|ui| {
             let over = ui.local("lights", || false);
             let mut any = false;
             for (i, (color, name)) in [(0xff5f57, "關閉"), (0xfebc2e, "最小化"), (0x28c840, "最大化或還原")].into_iter().enumerate() {
@@ -523,14 +530,13 @@ impl Window {
     fn bar(&mut self, ui: &mut Ui<'_>) {
         let l = look(ui);
         ui.row().w_fill().h(BAR).pl(5).pr(14).gap(2).items_center().drag_window().children(|ui| {
-            if !self.prefs.side_open {
-                ui.row().ml(-8).children(|ui| self.lights(ui));
-                if tool(ui, icons::SIDEBAR.bold(18.0), "展開側欄（Ctrl+Shift+B）", false).clicked() {
-                    self.prefs.side_open = true;
-                }
+            // Clear of the window's corner, as far as the sidebar no longer keeps them so.
+            let corner = (self.corner_width(ui) - self.sight * self.prefs.side - 3.0).max(0.0);
+            if corner > 0.0 {
+                ui.row().w(corner).children(|_| {});
             }
             // Many tabs share what room there is.
-            let room = ui.available_width() - 170.0 - if self.prefs.side_open { 0.0 } else { 120.0 };
+            let room = ui.available_width() - 170.0 - corner;
             let most = (room / self.tabs.len().max(1) as f32 - 4.0).clamp(64.0, 220.0);
             let head = self.open.as_ref().map(|o| self.head(o).to_string());
             for panel in &self.tabs.clone() {
@@ -845,15 +851,17 @@ impl App for Window {
         if ui.shortcut_pressed(Shortcut::command('b').shift()) {
             self.prefs.side_open = !self.prefs.side_open;
         }
-        if self.prefs.side_open {
+        // Softer at its start than the app's (ui/src/styles.css, .side-slot), which is most of the way
+        // there within three frames; the chat goes along.
+        self.sight = ui.animate_with("side", if self.prefs.side_open { 1.0 } else { 0.0 }, Motion::new(0.25).cubic_bezier(0.4, 0.0, 0.2, 1.0));
+        ui.stack().fill().children(|ui| {
             // The panes borrow the window one after the other.
-            let mut side = self.prefs.side;
+            let (mut side, sight) = (self.prefs.side, self.sight);
             let me = std::cell::RefCell::new(&mut *self);
-            ui.resizable(&mut side).min(220).max(440).first(|ui| me.borrow_mut().sidebar(ui)).second(|ui| me.borrow_mut().main(ui));
+            ui.resizable(&mut side).min(220).max(440).unfolded(sight).first(|ui| me.borrow_mut().sidebar(ui)).second(|ui| me.borrow_mut().main(ui));
             self.prefs.side = side;
-        } else {
-            self.main(ui);
-        }
+            self.corner(ui);
+        });
         self.dialogs(ui);
         self.set.fields.sweep(&mut self.acts);
         for a in std::mem::take(&mut self.acts) {
@@ -1160,6 +1168,77 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_slides_and_the_chat_goes_along() {
+        let mut d = Drawn::new();
+        d.ctx.input.pointer = None;
+        for open in [false, true] {
+            d.w.prefs.side_open = open;
+            let (mut seen, mut from_end) = (vec![], vec![]);
+            while d.frame().0 && seen.len() < 60 {
+                seen.push(d.w.sight);
+                from_end.push(d.w.at.1 - d.w.at.0);
+            }
+            assert!((20..40).contains(&seen.len()), "0.25 s at 120 Hz, then at rest: {seen:?}");
+            assert!(seen.windows(2).all(|w| if open { w[0] <= w[1] } else { w[0] >= w[1] }));
+            assert_eq!(d.w.sight, open as u8 as f32);
+            assert!(from_end.iter().all(|e| *e < 1.0), "the latest message stays in sight: {from_end:?}");
+        }
+    }
+
+    #[test]
+    fn folding_the_sidebar_keeps_the_keyboard_where_it_was() {
+        let mut h = window(vec![msg("1", 1, "a", "text", "hello")]);
+        h.settle();
+        h.type_text("一");
+        h.app.prefs.side_open = false;
+        h.settle();
+        h.type_text("二");
+        assert!(h.find(Role::Button, "設定").is_none() && h.find(Role::Button, "上一頁").is_some());
+        h.click(Role::Button, "展開側欄（Ctrl+Shift+B）");
+        h.settle();
+        assert!(h.app.prefs.side_open);
+        assert_eq!(h.app.drafts["p"].text, "一二");
+    }
+
+    /// The slide frame by frame, to look at, and what it costs: `CHAT=<workspaces/….json> cargo
+    /// test slide -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn slide() {
+        let mut ws: Value = serde_json::from_slice(&std::fs::read(std::env::var("CHAT").unwrap()).unwrap()).unwrap();
+        let all = ws["messages"].as_array_mut().unwrap();
+        let latest: Vec<Value> = all.drain(all.len().saturating_sub(200)..).collect();
+        ws["messages"] = latest.into();
+        ws["older"] = json!(0);
+        let mut d = Drawn::new();
+        d.target = cpui::Offscreen::new(1280.0, 820.0, 2.0).unwrap();
+        d.ctx.input.pointer = None;
+        d.w.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": ws }));
+        for _ in 0..30 {
+            d.frame();
+        }
+        if let Ok(dir) = std::env::var("SHOTS") {
+            for i in 0..64 {
+                d.w.prefs.side_open = i >= 32;
+                d.frame();
+                std::fs::write(format!("{dir}/{i:02}.raw"), d.target.snapshot().pixels.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+            }
+        }
+        for open in [false, true, false, true] {
+            d.w.prefs.side_open = open;
+            let mut took: Vec<f64> = (0..32)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    d.frame();
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            took.sort_by(f64::total_cmp);
+            println!("open {open}: median {:.1} ms, most {:.1}, all {:.0}", took[16], took[31], took.iter().sum::<f64>());
+        }
+    }
+
+    #[test]
     fn a_swipe_goes_on_after_the_fingers_lift_and_comes_to_rest() {
         let mut d = Drawn::new();
         for i in 0..12 {
@@ -1247,6 +1326,11 @@ mod tests {
         h.app.prefs.theme = "default-dark".into();
         h.settle();
         h.assert_snapshot("default-dark");
+        h.app.prefs.side_open = false;
+        h.settle();
+        h.assert_snapshot("folded");
+        h.app.prefs.side_open = true;
+        h.settle();
         h.app.prefs.theme = "claude-dark".into();
         for (tab, name) in [(Tab::All, "mat"), (Tab::Threads, "thread"), (Tab::Tasks, "tasks"), (Tab::Polls, "polls")] {
             h.app.materials = Some(tab);

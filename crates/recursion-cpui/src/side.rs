@@ -183,11 +183,20 @@ impl Window {
         });
     }
 
-    fn side_top(&mut self, ui: &mut Ui<'_>, l: Look) {
-        ui.row().w_fill().h(BAR).pr(10).gap(2).items_center().drag_window().children(|ui| {
+    /// Room for what stays at the window's corner while the sidebar slides.
+    pub fn corner_width(&self, ui: &Ui<'_>) -> f32 {
+        self.lights_width(ui) + 60.0 + 60.0 * (1.0 - self.sight)
+    }
+
+    /// Over the sidebar and the tabs, at the same place with either: the window's lights, the
+    /// sidebar's button, what was closed last, and with the sidebar away the ways back and on.
+    pub fn corner(&mut self, ui: &mut Ui<'_>) {
+        let l = look(ui);
+        ui.row().absolute().top(0).left(0).h(BAR).gap(2).items_center().drag_window().children(|ui| {
             self.lights(ui);
-            if tool(ui, icons::SIDEBAR.bold(18.0), "收起側欄（Ctrl+Shift+B）", false).clicked() {
-                self.prefs.side_open = false;
+            let tip = if self.prefs.side_open { "收起側欄（Ctrl+Shift+B）" } else { "展開側欄（Ctrl+Shift+B）" };
+            if ui.key("side", |ui| tool(ui, icons::SIDEBAR.bold(18.0), tip, false).clicked()) {
+                self.prefs.side_open = !self.prefs.side_open;
             }
             // How many, in the accent colour while one of them hasn't been looked at.
             let n = self.model.closed.len();
@@ -224,13 +233,31 @@ impl Window {
                     ui.menu_item("沒有").disabled(true);
                 }
             });
-            ui.spacer();
-            let (back, ahead) = self.can_go();
-            for (icon, tip, can, act) in [(icons::PREV.bold(20.0), "上一頁", back, Act::Back), (icons::EXPAND.bold(20.0), "下一頁", ahead, Act::Forward)] {
-                if ui.key(tip, |ui| tool_if(ui, icon, tip, false, can).clicked()) {
-                    self.acts.push(act);
-                }
+            if self.sight == 0.0 {
+                self.arrows(ui);
             }
+        });
+    }
+
+    fn arrows(&mut self, ui: &mut Ui<'_>) {
+        let (back, ahead) = self.can_go();
+        for (icon, tip, can, act) in [(icons::PREV.bold(20.0), "上一頁", back, Act::Back), (icons::EXPAND.bold(20.0), "下一頁", ahead, Act::Forward)] {
+            if ui.key(tip, |ui| tool_if(ui, icon, tip, false, can).clicked()) {
+                self.acts.push(act);
+            }
+        }
+    }
+
+    fn side_top(&mut self, ui: &mut Ui<'_>, l: Look) {
+        ui.row().w_fill().h(BAR).pr(10).gap(2).items_center().drag_window().children(|ui| {
+            let corner = self.corner_width(ui);
+            ui.row().w(corner).children(|_| {});
+            ui.spacer();
+            // Sliding, they would go under the corner's.
+            if self.sight < 1.0 {
+                return;
+            }
+            self.arrows(ui);
             ui.row().h(27).px(2).gap(2).items_center().rounded(8).border(1, l.line).children(|ui| {
                 for (icon, tip, flat) in [(icons::CHAT, "只列聊天", true), (icons::FOLDER, "依專案列出", false)] {
                     ui.key(tip, |ui| {
