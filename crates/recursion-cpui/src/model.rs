@@ -227,6 +227,9 @@ pub struct Account {
     pub logged_in: bool,
     /// How much of each window is used, 0 to 1.
     pub usage: HashMap<String, f32>,
+    /// When each starts anew, in seconds since 1970, and when they were read.
+    pub resets: HashMap<String, f64>,
+    pub usage_at: u64,
     pub expired: Option<Value>,
     pub url: String,
     pub error: String,
@@ -422,6 +425,15 @@ pub struct Project {
 #[derive(Default)]
 pub struct Model {
     pub projects: Vec<Project>,
+    /// Home's own id, there with no chat in it too.
+    pub home: Option<String>,
+    /// When each chat was last talked in.
+    pub recent: HashMap<String, u64>,
+    /// The chat a question on Welcome made.
+    pub answered: Option<String>,
+    /// Done as asked, to be said once.
+    pub said: Vec<String>,
+    pub reports: crate::dash::Reports,
     pub chats: HashMap<String, Chat>,
     /// Why something asked of the daemon wasn't done, to be shown once.
     pub error: Option<String>,
@@ -515,6 +527,21 @@ impl Model {
             return;
         }
         match kind.as_str() {
+            "home_chat" => return self.answered = m["panel"].as_str().map(str::to_string),
+            "recent_chats" => {
+                self.recent = m["chats"].as_array().into_iter().flatten().filter_map(|c| Some((c["panel"].as_str()?.into(), c["ts"].as_u64()?))).collect();
+                return;
+            }
+            "usage_report" => return self.reports.usage = Some((crate::look::now(), read(&mut m))),
+            "stats_report" => return self.reports.stats = Some((crate::look::now(), read(&mut m))),
+            "git_report" => return self.reports.git = Some((crate::look::now(), read(&mut m))),
+            "memory_stats" => return self.reports.mistakes = Some((crate::look::now(), read(&mut m))),
+            "worktree_cleaned" => {
+                let freed = m["freed"].as_f64().unwrap_or(0.0);
+                let freed = if freed < 1e9 { format!("{:.0} MB", freed / 1e6) } else { format!("{:.1} GB", freed / 1e9) };
+                return self.said.push(format!("已清掉編譯產物，約 {freed}"));
+            }
+            "worktree_released" => return self.said.push(format!("已釋放，分支 {} 保留著", m["branch"].as_str().unwrap_or_default())),
             "ws_roster" => {
                 self.roster = m["panels"].as_object_mut().into_iter().flatten().map(|(p, v)| (p.clone(), list(v))).collect();
                 return;
@@ -646,6 +673,7 @@ impl Model {
     }
 
     fn state(&mut self, state: &Value) {
+        self.home = state["sessions"].as_array().into_iter().flatten().find(|s| s["home"] == true).and_then(|s| s["id"].as_str()).map(str::to_string);
         self.projects = state["sessions"]
             .as_array()
             .into_iter()

@@ -272,17 +272,51 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// A time of day here, of milliseconds since 1970.
 #[cfg(unix)]
-pub fn clock(ms: u64) -> String {
+fn local(ms: u64) -> libc::tm {
     let t = (ms / 1000) as libc::time_t;
     // SAFETY: both point to values of this function's own.
-    let tm = unsafe {
+    unsafe {
         let mut tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
         tm
-    };
-    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+    }
+}
+
+/// The month, day, hour and minute it is here, of milliseconds since 1970.
+#[cfg(unix)]
+pub fn date(ms: u64) -> (i32, i32, i32, i32) {
+    let tm = local(ms);
+    (tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
+}
+
+/// How many minutes ahead of UTC it is here now.
+#[cfg(unix)]
+pub fn zone() -> i64 {
+    local(now()).tm_gmtoff as i64 / 60
+}
+#[cfg(not(unix))]
+pub fn zone() -> i64 {
+    0
+}
+
+/// UTC, from the days since 1970 (Howard Hinnant's `civil_from_days`).
+#[cfg(not(unix))]
+pub fn date(ms: u64) -> (i32, i32, i32, i32) {
+    let z = (ms / 86_400_000) as i64 + 719_468;
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (month as i32, (doy - (153 * mp + 2) / 5 + 1) as i32, (ms / 3_600_000 % 24) as i32, (ms / 60_000 % 60) as i32)
+}
+
+/// A time of day here, of milliseconds since 1970.
+#[cfg(unix)]
+pub fn clock(ms: u64) -> String {
+    let (_, _, h, m) = date(ms);
+    format!("{h:02}:{m:02}")
 }
 #[cfg(not(unix))]
 pub fn clock(ms: u64) -> String {

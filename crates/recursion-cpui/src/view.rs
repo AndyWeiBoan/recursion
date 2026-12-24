@@ -17,6 +17,8 @@ use std::rc::Rc;
 
 /// Chats kept in memory besides the one open.
 const KEPT: usize = 3;
+use crate::home::{is_page, WELCOME};
+
 /// The height of the bar at the top.
 pub const BAR: u32 = 40;
 
@@ -41,7 +43,7 @@ pub enum Act {
     Read(crate::extras::Reading),
     ChatSettings(String, Of),
     Rename { panel: bool, id: String, name: String },
-    /// What to ask first, and what is done on a yes.
+    /// What to ask first, and what is sent on a yes: one thing, or a list of them.
     Sure { title: String, text: String, yes: String, then: Value },
     /// Words of a message into the box to write in.
     Quote { panel: String, seq: u64, who: String, text: String },
@@ -84,11 +86,14 @@ pub struct Prefs {
     pub sub: bool,
     pub kind: String,
     pub last_agent: crate::join::Last,
+    /// Accounts whose agents a question on Welcome doesn't go to.
+    pub welcome_off: Vec<String>,
+    pub dash: crate::dash::Pick,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default() }
     }
 }
 
@@ -152,6 +157,9 @@ pub struct Window {
     pub poll: PollForm,
     pub renaming: Renaming,
     pub set: crate::settings::State,
+    pub ask: crate::home::Ask,
+    pub dash: crate::dash::State,
+    pub asked_accounts: bool,
     /// The terminals shown, each with its screen.
     pub terms: HashMap<String, crate::term::Term>,
     /// One has the keyboard.
@@ -204,6 +212,9 @@ impl Window {
             poll: PollForm::default(),
             renaming: Renaming::default(),
             set: Default::default(),
+            ask: Default::default(),
+            dash: Default::default(),
+            asked_accounts: false,
             terms: HashMap::new(),
             in_term: false,
             setup: None,
@@ -231,6 +242,12 @@ impl Window {
         self.selected = None;
         self.set.chat = None;
         self.mat = Default::default();
+        if is_page(panel) {
+            // Its numbers and its box as new.
+            self.dash.again();
+            self.ask.focus = true;
+            return;
+        }
         let head = self.head(panel).to_string();
         if !self.tabs.contains(&head) {
             self.tabs.push(head.clone());
@@ -289,14 +306,18 @@ impl Window {
             match e {
                 Event::Joined => {
                     self.away = None;
+                    self.asked_accounts = false;
+                    self.dash.again();
                     d.send(json!({ "t": "ws_roster" }));
+                    d.send(json!({ "t": "recent_chats" }));
                     // What was missed while away comes with the chat.
-                    if let Some(p) = self.open.as_ref().filter(|p| !self.is_terminal(p)) {
+                    if let Some(p) = self.open.as_ref().filter(|p| !self.is_terminal(p) && !is_page(p)) {
                         d.send(json!({ "t": "ws_attach", "panel": p }));
                     }
                 }
                 Event::Dropped(why) => {
                     self.away = Some(why);
+                    self.ask.sending = false;
                     self.terms.values_mut().for_each(crate::term::Term::lost);
                 }
                 Event::Got(m) => {
@@ -313,7 +334,11 @@ impl Window {
         self.follow();
         if let Some(e) = self.model.error.take() {
             self.set.fields.refused();
+            self.ask.sending = false;
             ui.toast(e).key("error");
+        }
+        for s in std::mem::take(&mut self.model.said) {
+            ui.toast(s);
         }
         for (id, html) in std::mem::take(&mut self.model.docs) {
             if let Err(e) = self.show_doc(&id, &html) {
@@ -340,9 +365,21 @@ impl Window {
     pub fn follow(&mut self) {
         let chats: Vec<&String> = self.model.projects.iter().flat_map(|p| &p.chats).map(|c| &c.panel).collect();
         if chats.is_empty() {
+            // With none at all, Welcome is where to begin.
+            if self.model.theme.is_some() && !self.open.as_ref().is_some_and(|o| is_page(o)) {
+                self.tabs.clear();
+                (self.been, self.ahead) = Default::default();
+                self.show_chat(WELCOME);
+            }
             return;
         }
-        let is = |p: &String| chats.contains(&p);
+        let is = |p: &String| chats.contains(&p) || is_page(p);
+        // The question asked on Welcome has its chat.
+        if let Some(p) = self.model.answered.as_ref().filter(|p| chats.contains(p)).cloned() {
+            self.model.answered = None;
+            self.ask.done();
+            return self.open(&p);
+        }
         self.tabs.retain(is);
         // One made a chat's sub-window elsewhere has no tab of its own any more.
         let heads: Vec<String> = self.tabs.iter().map(|t| self.head(t).to_string()).collect();
@@ -543,6 +580,14 @@ impl Window {
             if corner > 0.0 {
                 ui.row().w(corner).children(|_| {});
             }
+            // Home's pages have no tabs.
+            if self.open.as_ref().is_some_and(|o| is_page(o)) {
+                ui.spacer();
+                if let Some(why) = &self.away {
+                    ui.badge("未連線").tooltip(why);
+                }
+                return;
+            }
             // Many tabs share what room there is.
             let room = ui.available_width() - 170.0 - corner;
             let most = (room / self.tabs.len().max(1) as f32 - 4.0).clamp(64.0, 220.0);
@@ -648,7 +693,10 @@ impl Window {
         });
         let (title, text, yes, then) = &self.sure;
         if ui.alert_dialog("sure", title).description(text).cancel("取消").confirm(yes).danger().confirmed() {
-            self.acts.push(Act::Send(then.clone()));
+            match then {
+                Value::Array(all) => self.acts.extend(all.iter().cloned().map(Act::Send)),
+                one => self.acts.push(Act::Send(one.clone())),
+            }
         }
         self.poll_form(ui);
         self.settings(ui);
@@ -701,6 +749,9 @@ impl Window {
     fn main(&mut self, ui: &mut Ui<'_>) {
         ui.column().fill().overflow_hidden().children(|ui| {
             self.bar(ui);
+            if let Some(page) = self.open.clone().filter(|o| is_page(o)) {
+                return self.home_page(ui, &page);
+            }
             self.sub_bar(ui);
             ui.stack().fill().children(|ui| {
                 ui.column().fill().children(|ui| match self.open.clone() {
@@ -1380,6 +1431,29 @@ mod tests {
         h.settle();
         h.assert_snapshot("set-join");
         h.app.set.chat = None;
+        with_reports(&mut h);
+        h.app.model.apply(with_home());
+        h.app.open(WELCOME);
+        h.settle();
+        h.assert_snapshot("welcome");
+        h.app.open(crate::home::DASHBOARD);
+        h.app.prefs.dash.tab = "usage".into();
+        h.settle();
+        h.assert_snapshot("dash-usage");
+        for (tab, open) in [("工具與資料", "cargo"), ("專案活動", "CPUI window: add an agent"), ("錯誤", "驗證")] {
+            h.click(Role::Label, tab);
+            h.settle();
+            if tab == "專案活動" {
+                h.click(Role::Label, "⎇ main");
+                h.settle();
+            }
+            // The first by that name is a card's; the list's comes after it.
+            let of = h.all(Role::Label).iter().filter(|x| x.name() == Some(open)).map(|x| x.rect()).nth((tab == "錯誤") as usize).unwrap();
+            h.click_at((of.x + 5.0, of.y + 5.0));
+            h.settle();
+            h.assert_snapshot(match tab { "工具與資料" => "dash-tools", "專案活動" => "dash-git", _ => "dash-errors" });
+        }
+        h.app.open("p");
         h.shortcut(Shortcut::command(','));
         h.settle();
         for (page, name) in [("一般", "app-general"), ("Agents", "app-agents"), ("帳號", "app-accounts"), ("擴充功能", "app-extras"), ("咒語", "app-spells"), ("快捷鍵", "app-keys"), ("軟體資訊", "app-about")] {
@@ -1401,6 +1475,181 @@ mod tests {
         h.app.formats = true;
         h.settle();
         h.assert_snapshot("light");
+    }
+
+    /// What the daemon says for the Dashboard, with something of everything.
+    fn with_reports(h: &mut Harness<Window>) {
+        let now = crate::look::now();
+        let day = 86_400_000u64;
+        let sum = |t: u64, c: f64| json!({ "tokens": t, "cost": c, "unpriced": t / 2, "turns": 41, "cache_rate": 0.83 });
+        let used = |key: &str, srv: &str, calls: u64, fails: u64| json!({ "key": key, "name": key, "srv": srv, "calls": calls, "fails": fails, "refused": 2, "rate": if calls > 0 { Some(1.0 - fails as f64 / calls as f64) } else { None }, "views": 3, "refs": 4, "hits": 5, "tok": calls * 240, "last": now - day, "cats": if fails > 0 { json!({ "exit": fails, "timeout": 1 }) } else { json!({}) }, "errs": if fails > 0 { json!([{ "at": now - 9_000_000, "err": "error: test failed", "cat": "exit", "who": "claude", "chat": "p", "chat_title": "dev", "msg": "2" }]) } else { json!([]) }, "who": [["claude", 30], ["you", 4]], "daily": [[4, 1], [9, 0], [0, 0], [12, 3], [6, 0], [2, 0], [7, 1]] });
+        let tree = |path: &str, state: &str, why: &str| json!({ "path": path, "branch": if state == "gone" { None } else { Some("feat/x") }, "head": "abc1234", "used": now - 9 * day, "bytes": 2_300_000_000u64, "build": 1_900_000_000u64, "merged": state == "free", "state": state, "why": why });
+        let mistake = |id: u64, group: &str, category: &str, model: &str, lesson: &str| json!({ "project": "s", "project_name": "Recursion", "id": id.to_string(), "at": now - id * day / 2, "chat": "p", "chat_title": "dev", "chat_open": true, "alias": "claude", "kind": "task_back", "text": "沒有先跑測試就說完成", "model": model, "lesson": lesson, "group": group, "category": category, "msgs": [12] });
+        for m in [
+            json!({ "t": "accounts", "accounts": [{ "id": "x", "kind": "claude", "name": "工作", "email": "a@example.com", "logged_in": true, "usage": { "five_hour": 0.32, "seven_day": 0.81 }, "resets": { "five_hour": now / 1000 + 8000, "seven_day": now / 1000 - 60 }, "usage_at": now - 120_000 }, { "id": "y", "kind": "codex", "name": "個人", "email": null, "logged_in": true, "usage": { "five_hour": 0.55 } }] }),
+            json!({ "t": "usage_report", "days": 7, "session": null, "now": now, "bucket": "day", "total": sum(12_400_000, 3.2), "prev": sum(9_000_000, 2.0), "asked": 24, "per_msg": 516_000,
+                "series": (0..7).map(|i| json!({ "at": now - (6 - i) * day, "by": { "claude": 900_000 * (i + 1), "codex": 400_000 * (7 - i) } })).collect::<Vec<_>>(),
+                "chats": [{ "panel": "p", "title": "dev", "place": "Recursion", "open": true, "asked": 20, "per_msg": 400_000, "context": 0.62, "why": ["context", "everyone"], "sum": sum(9_000_000, 3.2) }, { "panel": "gone", "title": "舊的聊天", "place": "", "open": false, "asked": 4, "per_msg": null, "context": null, "why": [], "sum": { "tokens": 120, "cost": 0.0, "unpriced": 0, "turns": 1, "cache_rate": 0.2 } }],
+                "models": [{ "model": "opus-5.6", "turns": 30, "avg_in": 300_000, "avg_out": 2400, "avg_ms": 42_000, "cost_per_turn": 0.1, "priced": 12, "sum": sum(1, 0.0) }, { "model": "?codex", "turns": 11, "avg_in": 90_000, "avg_out": 900, "avg_ms": null, "cost_per_turn": null, "priced": 0, "sum": sum(1, 0.0) }],
+                "top": [{ "panel": "p", "msg": "m", "text": "把設定頁缺的補上，然後跑一次全部的測試", "title": "dev", "place": "Recursion", "open": true, "to": [], "turns": 6, "tokens": 2_100_000, "cost": 0.0, "unpriced": 1, "why": [{ "k": "everyone" }, { "k": "relay", "n": 3 }, { "k": "tools", "n": 41 }] }] }),
+            json!({ "t": "stats_report", "days": 7, "session": null, "runs": "all", "kinds": { "cli": [used("cargo", "", 120, 31), used("git", "", 80, 0)], "mcp": [used("chat_read", "recursion", 40, 1)], "skill": [used("dataviz", "", 3, 0)], "know": [used("架構筆記", "", 6, 0)] } }),
+            json!({ "t": "git_report", "days": 7, "projects": [{ "id": "s", "name": "Recursion", "git": true, "repo": "/src/recursion", "trunk": "main", "commits": 34, "agent": 28, "files": 120, "add": 8210, "del": 1402, "daily": [[4, 3, 900, 100, 12], [0, 0, 0, 0, 0], [8, 8, 2000, 300, 30], [6, 5, 1200, 400, 20], [3, 3, 700, 100, 9], [9, 6, 3000, 402, 40], [4, 3, 410, 100, 9]], "top": [["ui/src/App.tsx", 9, 300, 120]], "recent": [{ "hash": "3e8bad2", "at": now - 3_600_000, "subject": "CPUI window: add an agent", "agent": true, "add": 900, "del": 120, "n": 9, "files": [["src/join.rs", 206, 0]] }, { "hash": "603fb76", "at": now - day, "subject": "Release 0.1.39", "agent": false, "add": 4, "del": 4, "n": 2, "files": [["package.json", 1, 1]] }], "trees": [tree("/src/wt/free", "free", ""), tree("/src/wt/dirty", "dirty", "{\"changed\":3,\"untracked\":1}"), tree("/src/wt/gone", "gone", "")] }, { "id": "t", "name": "筆記", "git": false }] }),
+            json!({ "t": "memory_stats", "project": null, "mistakes": [mistake(1, "驗證", "沒跑測試", "opus-5.6", ""), mistake(2, "驗證", "沒看畫面", "opus-5.6", "L"), mistake(3, "驗證", "沒跑測試", "gpt-6.3", ""), mistake(5, "範圍", "改太多", "opus-5.6", ""), mistake(7, "", "", "", "")], "lessons": [{ "project": "s", "id": "L", "label": "L7", "at": now - 4 * day, "when": "說完成之前", "off": false, "group": "驗證", "category": "沒跑測試" }] }),
+        ] {
+            h.app.model.apply(m);
+        }
+    }
+
+    #[test]
+    fn a_question_on_welcome_goes_to_those_ticked_and_opens_its_chat() {
+        let mut h = sample();
+        with_reports(&mut h);
+        h.settle();
+        h.click(Role::Label, "歡迎");
+        h.settle();
+        assert_eq!(h.app.open.as_deref(), Some(WELCOME));
+        assert!(h.find(Role::Button, "新 window").is_none(), "a page has no tabs");
+        h.type_text("比較一下");
+        h.settle();
+        h.click(Role::Label, "everyone（2 位）");
+        h.settle();
+        let codex = h.all(Role::Label).iter().filter(|x| x.name() == Some("@codex")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        h.click_at((codex.x + 5.0, codex.y + 5.0));
+        h.settle();
+        assert_eq!(h.app.prefs.welcome_off, ["y"]);
+        h.key(Key::Escape);
+        h.settle();
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Button, "送出");
+        h.frame();
+        let sent = h.app.sent.borrow()[0].clone();
+        assert_eq!((&sent["t"], &sent["text"], &sent["agents"]), (&json!("home_chat"), &json!("比較一下"), &json!([{ "kind": "claude", "alias": "claude", "account": "x" }])));
+        assert!(h.app.ask.sending);
+        // Its answer can come before the chat is listed.
+        h.app.model.apply(json!({ "t": "home_chat", "panel": "q" }));
+        h.app.follow();
+        assert_eq!(h.app.open.as_deref(), Some(WELCOME));
+        h.app.model.apply(with_home());
+        h.app.follow();
+        assert_eq!((h.app.open.as_deref(), h.app.ask.text.as_str(), h.app.ask.sending), (Some("q"), "", false));
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "q", "ws": { "messages": [], "members": [] } }));
+        h.settle();
+        h.click(Role::Button, "上一頁");
+        h.settle();
+        assert_eq!(h.app.open.as_deref(), Some(WELCOME));
+    }
+
+    /// The chat p, and one of Home's.
+    fn with_home() -> Value {
+        json!({ "t": "state", "state": { "theme": "claude-dark", "panels": { "p": { "kind": "workspace", "title": "dev" }, "q": { "kind": "workspace", "title": "比較一下" }, "w": { "kind": "welcome" } }, "sessions": [{ "id": "home", "name": "Home", "home": true, "windows": [{ "id": "hw", "root": { "panel": "w" } }, { "id": "hq", "root": { "panel": "q" } }] }, { "id": "s", "name": "Recursion", "windows": [{ "id": "w", "root": { "panel": "p" } }] }] } })
+    }
+
+    #[test]
+    fn homes_chats_are_under_welcome_or_alone_in_chat_mode() {
+        let mut h = sample();
+        h.app.model.apply(with_home());
+        h.settle();
+        let there = |h: &Harness<Window>, name: &str| h.find(Role::Label, name).is_some();
+        assert!(there(&h, "比較一下") && !there(&h, "Home"), "not a project of its own");
+        h.click(Role::Button, "收合 Home 的聊天");
+        h.settle();
+        assert!(!there(&h, "比較一下") && h.app.open.as_deref() == Some("p"), "folding opens nothing");
+        h.app.prefs.flat = true;
+        h.app.model.apply(json!({ "t": "recent_chats", "chats": [{ "panel": "q", "ts": crate::look::now() }] }));
+        h.settle();
+        assert!(there(&h, "今天") && there(&h, "比較一下") && !there(&h, "新增專案"));
+        h.app.prefs.flat = false;
+        h.app.sent.borrow_mut().clear();
+        h.settle();
+        h.click(Role::Button, "Home 的更多");
+        h.settle();
+        h.click(Role::MenuItem, "新聊天");
+        h.settle();
+        assert_eq!(*h.app.sent.borrow(), [json!({ "t": "window_create", "session": "home", "kind": "workspace", "from": null })]);
+    }
+
+    #[test]
+    fn with_no_chat_at_all_welcome_is_shown() {
+        let mut w = Window::new(PathBuf::new(), true);
+        w.follow();
+        assert!(w.open.is_none(), "nothing known yet");
+        w.model.apply(json!({ "t": "state", "state": { "panels": {}, "sessions": [] } }));
+        w.follow();
+        assert_eq!(w.open.as_deref(), Some(WELCOME));
+    }
+
+    #[test]
+    fn the_dashboard_asks_for_each_pick_and_acts_only_on_a_yes() {
+        let mut h = sample();
+        h.settle();
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Label, "總覽");
+        h.settle();
+        let asked = |h: &Harness<Window>| h.app.sent.borrow().iter().filter(|m| m["t"] != "accounts_list").map(|m| (m["t"].as_str().unwrap().to_string(), m["days"].as_u64().unwrap_or(0))).collect::<Vec<_>>();
+        assert_eq!(asked(&h), [("usage_report".into(), 7)]);
+        with_reports(&mut h);
+        h.settle();
+        assert!(h.find(Role::Label, "12.4M").is_some());
+        assert_eq!(asked(&h).len(), 1, "once");
+        h.click(Role::Label, "30 天");
+        h.settle();
+        assert_eq!(asked(&h)[1], ("usage_report".into(), 30));
+        assert!(h.find(Role::Label, "計算中…").is_some(), "not the week's numbers");
+        h.click(Role::Label, "7 天");
+        h.click(Role::Label, "專案活動");
+        h.settle();
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Button, "釋放");
+        h.settle();
+        assert!(h.app.sent.borrow().is_empty(), "asks first");
+        h.click(Role::Button, "取消");
+        h.settle();
+        assert!(h.app.sent.borrow().is_empty());
+        h.click(Role::Button, "釋放");
+        h.settle();
+        let yes = h.all(Role::Button).iter().filter(|b| b.name() == Some("釋放")).map(|b| b.rect()).last().unwrap();
+        h.click_at((yes.x + yes.w / 2.0, yes.y + yes.h / 2.0));
+        h.settle();
+        assert_eq!(h.app.sent.borrow().iter().map(|m| (m["t"].as_str().unwrap().to_string(), m["path"].as_str().unwrap_or("").to_string())).collect::<Vec<_>>(), [("worktree_release".into(), "/src/wt/free".into()), ("git_report".into(), String::new())]);
+        // A chat of the list opens.
+        h.click(Role::Label, "用量");
+        h.settle();
+        h.click(Role::Label, "400k");
+        h.settle();
+        assert_eq!(h.app.open.as_deref(), Some("p"));
+    }
+
+    /// The Dashboard's numbers from a daemon of its own (JOIN: its home).
+    #[test]
+    #[ignore]
+    fn pages() {
+        let home = std::env::var("JOIN").unwrap();
+        assert!(home.contains("scratch"), "never one in use");
+        let mut h = Harness::with(Setup::new().size(1280, 820).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), Window::new(home.into(), true));
+        let until = |h: &mut Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
+            for _ in 0..3000 {
+                h.frame();
+                if f(&h.app) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("{what}: {:?}", h.app.model.error);
+        };
+        until(&mut h, "projects", &|w| w.open.is_some());
+        assert!(h.app.model.home.is_some(), "Home is known");
+        h.app.open(crate::home::DASHBOARD);
+        until(&mut h, "usage", &|w| w.model.reports.usage.is_some());
+        h.settle();
+        h.assert_snapshot("real-usage");
+        for (tab, name) in [("工具與資料", "real-tools"), ("專案活動", "real-git"), ("錯誤", "real-errors")] {
+            h.click(Role::Label, tab);
+            until(&mut h, tab, &|w| match name { "real-tools" => w.model.reports.stats.is_some(), "real-git" => w.model.reports.git.is_some(), _ => w.model.reports.mistakes.is_some() });
+            h.settle();
+            h.assert_snapshot(name);
+            assert!(h.find(Role::Label, "計算中…").is_none(), "{tab} could be read");
+        }
+        assert!(h.app.model.error.is_none());
     }
 
     fn with_settings(h: &mut Harness<Window>) {

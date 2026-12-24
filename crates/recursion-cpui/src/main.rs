@@ -3,7 +3,9 @@
 mod chat;
 mod composer;
 mod daemon;
+mod dash;
 mod extras;
+mod home;
 mod icons;
 mod join;
 mod look;

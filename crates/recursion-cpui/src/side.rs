@@ -1,16 +1,17 @@
 //! The sidebar: where to go, the projects with their chats, and every agent by what it is doing.
 
+use crate::home::{DASHBOARD, WELCOME};
 use crate::icons;
-use crate::look::{ago, avatar, beside, look, tool, tool_if, Icon, Look};
-use crate::model::{Entry, Member, Project};
+use crate::look::{ago, avatar, beside, look, now, tool, tool_if, zone, Icon, Look};
+use crate::model::{Entry, Member, Model, Project};
 use crate::settings::Of;
 use crate::view::{new_window, Act, Window, BAR};
 use cpui::Ui;
 use serde_json::json;
 
-fn go(ui: &mut Ui<'_>, icon: Icon, name: &str) -> bool {
+fn go(ui: &mut Ui<'_>, icon: Icon, name: &str, on: bool) -> bool {
     let (l, th) = (look(ui), ui.theme());
-    let row = ui.row().w_fill().h(34).px(7).gap(10).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5)));
+    let row = ui.row().w_fill().h(34).px(7).gap(10).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.8))).when(!on, |r| r.hover(|s| s.bg(l.lit(0.5))));
     let (_, r) = row.children_with_response(|ui| {
         ui.icon(icon).size(18).text_color(th.foreground);
         beside(ui, |ui| drop(ui.text(name).text_size(13.5)));
@@ -146,19 +147,87 @@ fn project_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, p: &Project) {
     }
 }
 
+/// Chat mode's list: Home's chats, the latest first, by the day (ChatModeList in ui/src/App.tsx).
+fn home_chats(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, head: Option<&str>) {
+    const DAY: u64 = 86_400_000;
+    let here = |ms: u64| (ms as i64 + zone() * 60_000) / DAY as i64;
+    let today = here(now());
+    let at = |c: &Entry| model.recent.get(&c.panel).copied().unwrap_or(0);
+    let mut all: Vec<&Entry> = model.projects.iter().filter(|p| p.home).flat_map(|p| &p.chats).filter(|c| c.under.is_none() && !c.terminal).collect();
+    all.sort_by_key(|c| std::cmp::Reverse(at(c)));
+    let mut last = "";
+    for c in all {
+        let day = match today - here(at(c)) {
+            ..=0 => "今天",
+            1 => "昨天",
+            2..=7 => "過去 7 天",
+            _ => "更早",
+        };
+        if day != std::mem::replace(&mut last, day) {
+            ui.key(day, |ui| ui.row().px(11).pt(8).pb(4).children(|ui| drop(ui.text(day).text_size(12).text_color(l.faint))));
+        }
+        chat_row(ui, l, acts, model, c, head);
+    }
+    if last.is_empty() {
+        ui.row().px(11).py(8).children(|ui| drop(ui.text("Home 還沒有聊天：到「歡迎」問第一個問題").text_size(12.5).text_color(l.dim)));
+    }
+}
+
+/// A chat or a terminal in the list.
+fn chat_row(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, c: &Entry, head: Option<&str>) {
+    let ink = ui.theme().foreground;
+    ui.key(&c.panel, |ui| {
+        let on = head == Some(c.panel.as_str());
+        let none = vec![];
+        let members = model.roster.get(&c.panel).unwrap_or(&none);
+        let over = ui.local("over", || false);
+        let row = ui.row().w_fill().h(36).mx(7).mb(2).pl(8).pr(4).gap(6).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.8)));
+        let (_, r) = row.hover(|s| s.bg(l.lit(if on { 0.8 } else { 0.4 }))).children_with_response(|ui| {
+            if c.terminal {
+                ui.icon(icons::TERMINAL).size(15).text_color(l.dim);
+            }
+            ui.text(&c.title).text_size(15).text_color(ink).truncate();
+            ui.spacer();
+            let waits = members.iter().any(Member::waits);
+            if waits || members.iter().any(|m| !m.idle()) {
+                crate::look::dot(ui, 6.0, if waits { l.warn } else { l.accent });
+            }
+            ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
+                let more = tool(ui, icons::MORE, "更多", false);
+                ui.dropdown_menu(&more).children(|ui| if c.terminal { term_menu(ui, acts, model, c) } else { chat_menu(ui, acts, c, members) });
+            });
+        });
+        let now = r.hovered();
+        ui.local_mut("over", || false, |o| *o = now);
+        ui.context_menu(&r).children(|ui| if c.terminal { term_menu(ui, acts, model, c) } else { chat_menu(ui, acts, c, members) });
+        if r.clicked() {
+            acts.push(Act::Open(c.panel.clone()));
+        }
+    });
+}
+
 impl Window {
     pub fn sidebar(&mut self, ui: &mut Ui<'_>) {
         let l = look(ui);
         ui.column().fill().bg(l.side).children(|ui| {
             self.side_top(ui, l);
             ui.column().w_fill().px(8).children(|ui| {
-                for (icon, name) in [(icons::WELCOME.bold(18.0), "歡迎"), (icons::USAGE.bold(18.0), "總覽"), (icons::KNOWLEDGE.bold(18.0), "知識"), (icons::TODO_LIST.bold(18.0), "任務")] {
-                    if ui.key(name, |ui| go(ui, icon, name)) {
+                self.welcome_row(ui, l);
+                let page = self.open.clone().unwrap_or_default();
+                if ui.key("總覽", |ui| go(ui, icons::USAGE.bold(18.0), "總覽", page == DASHBOARD)) {
+                    self.acts.push(Act::Open(DASHBOARD.into()));
+                }
+                for (icon, name) in [(icons::KNOWLEDGE.bold(18.0), "知識"), (icons::TODO_LIST.bold(18.0), "任務")] {
+                    if ui.key(name, |ui| go(ui, icon, name, false)) {
                         self.acts.push(Act::NotYet(name));
                     }
                 }
+                // Chats alone have no projects to add to.
+                if self.prefs.flat {
+                    return;
+                }
                 ui.column().w_fill().h(1).mx(8).mt(7).mb(8).bg(l.line).children(|_| {});
-                if go(ui, icons::FOLDER_ADD.bold(18.0), "新增專案") {
+                if go(ui, icons::FOLDER_ADD.bold(18.0), "新增專案", false) {
                     ui.show_file_dialog("project", cpui::FileDialog::open_folder().title("選擇專案資料夾"));
                 }
             });
@@ -181,6 +250,55 @@ impl Window {
                 }
             });
         });
+    }
+
+    /// Welcome is Home: its ⋯ starts a chat there, and its chats fold under it.
+    fn welcome_row(&mut self, ui: &mut Ui<'_>, l: Look) {
+        let head = self.open.as_ref().map(|o| self.head(o).to_string());
+        let Window { model, prefs, acts, .. } = self;
+        let on = head.as_deref() == Some(WELCOME);
+        let home = model.projects.iter().find(|p| p.home && !p.chats.is_empty()).filter(|_| !prefs.flat);
+        let folded = home.is_some_and(|h| prefs.folded.contains(&h.id));
+        let mut turn = false;
+        ui.key("歡迎", |ui| {
+            let (over, ink) = (ui.local("over", || false), ui.theme().foreground);
+            let row = ui.row().w_fill().h(34).pl(7).pr(4).gap(10).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.8))).when(!on, |r| r.hover(|s| s.bg(l.lit(0.5))));
+            let (_, r) = row.children_with_response(|ui| {
+                ui.icon(icons::WELCOME.bold(18.0)).size(18).text_color(ink);
+                beside(ui, |ui| drop(ui.text("歡迎").text_size(13.5)));
+                if home.is_some() {
+                    turn = tool(ui, if folded { icons::EXPAND.at(13.0) } else { icons::DROPDOWN.at(13.0) }, if folded { "展開 Home 的聊天" } else { "收合 Home 的聊天" }, false).clicked();
+                }
+                ui.spacer();
+                if let Some(id) = &model.home {
+                    ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
+                        let more = tool(ui, icons::MORE, "Home 的更多", false);
+                        ui.dropdown_menu(&more).children(|ui| {
+                            if ui.menu_item("新聊天").icon(icons::ADD).clicked() {
+                                acts.push(Act::Create(id.clone(), "workspace", None));
+                            }
+                        });
+                    });
+                }
+            });
+            let now = r.hovered();
+            ui.local_mut("over", || false, |o| *o = now);
+            if r.clicked() {
+                acts.push(Act::Open(WELCOME.into()));
+            }
+        });
+        let Some(home) = home else { return };
+        if turn {
+            if folded { prefs.folded.retain(|f| *f != home.id) } else { prefs.folded.push(home.id.clone()) }
+        }
+        if !folded {
+            // Many of them scroll, so that the projects keep room.
+            ui.scroll().w_fill().max_h(228).pl(12).pt(2).children(|ui| {
+                for c in home.chats.iter().filter(|c| c.under.is_none()) {
+                    chat_row(ui, l, acts, model, c, head.as_deref());
+                }
+            });
+        }
     }
 
     /// Room for what stays at the window's corner while the sidebar slides.
@@ -259,7 +377,7 @@ impl Window {
             }
             self.arrows(ui);
             ui.row().h(27).px(2).gap(2).items_center().rounded(8).border(1, l.line).children(|ui| {
-                for (icon, tip, flat) in [(icons::CHAT, "只列聊天", true), (icons::FOLDER, "依專案列出", false)] {
+                for (icon, tip, flat) in [(icons::CHAT, "Chat mode：只有聊天，沒有專案", true), (icons::FOLDER, "Project mode：專案、代理人和任務", false)] {
                     ui.key(tip, |ui| {
                         let (on, th) = (self.prefs.flat == flat, ui.theme());
                         let half = ui.row().size(28, 22).center().rounded(6).when(on, |r| r.bg(l.lit(0.6))).hover(|s| s.bg(l.lit(0.6)));
@@ -267,6 +385,8 @@ impl Window {
                         ui.tooltip(&r, tip);
                         if r.clicked() {
                             self.prefs.flat = flat;
+                            // What orders them.
+                            self.acts.push(Act::Quiet(json!({ "t": "recent_chats" })));
                         }
                     });
                 }
@@ -277,13 +397,16 @@ impl Window {
     fn projects(&mut self, ui: &mut Ui<'_>, l: Look) {
         let head = self.open.as_ref().map(|o| self.head(o).to_string());
         let Window { model, prefs, acts, .. } = self;
-        let foreground = ui.theme().foreground;
         ui.scroll().fill().px(8).pt(2).pb(8).children(|ui| {
-            ui.row().px(11).py(4).children(|ui| drop(ui.text(if prefs.flat { "聊天" } else { "專案" }).text_size(12).text_color(l.faint)));
-            for p in &model.projects {
+            if prefs.flat {
+                return home_chats(ui, l, acts, model, head.as_deref());
+            }
+            ui.row().px(11).py(4).children(|ui| drop(ui.text("專案").text_size(12).text_color(l.faint)));
+            // Home's are under Welcome.
+            for p in model.projects.iter().filter(|p| !p.home) {
                 ui.key(&p.id, |ui| {
                     let folded = prefs.folded.contains(&p.id);
-                    if !prefs.flat {
+                    {
                         let over = ui.local("over", || false);
                         let (_, r) = ui.row().w_fill().h(32).pl(7).pr(2).gap(6).mt(4).items_center().children_with_response(|ui| {
                             ui.text(&p.name).text_size(15).text_color(l.dim).truncate();
@@ -308,39 +431,9 @@ impl Window {
                             return;
                         }
                     }
-                    if !prefs.flat {
-                        ui.column().h(5).children(|_| {});
-                    }
-                    // Chats alone, when only those are listed.
-                    for c in p.chats.iter().filter(|c| c.under.is_none() && !(prefs.flat && c.terminal)) {
-                        ui.key(&c.panel, |ui| {
-                            let on = head.as_ref() == Some(&c.panel);
-                            let none = vec![];
-                            let members = model.roster.get(&c.panel).unwrap_or(&none);
-                            let over = ui.local("over", || false);
-                            let row = ui.row().w_fill().h(36).mx(7).mb(2).pl(8).pr(4).gap(6).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.8)));
-                            let (_, r) = row.hover(|s| s.bg(l.lit(if on { 0.8 } else { 0.4 }))).children_with_response(|ui| {
-                                if c.terminal {
-                                    ui.icon(icons::TERMINAL).size(15).text_color(l.dim);
-                                }
-                                ui.text(&c.title).text_size(15).text_color(foreground).truncate();
-                                ui.spacer();
-                                let waits = members.iter().any(Member::waits);
-                                if waits || members.iter().any(|m| !m.idle()) {
-                                    crate::look::dot(ui, 6.0, if waits { l.warn } else { l.accent });
-                                }
-                                ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
-                                    let more = tool(ui, icons::MORE, "更多", false);
-                                    ui.dropdown_menu(&more).children(|ui| if c.terminal { term_menu(ui, acts, model, c) } else { chat_menu(ui, acts, c, members) });
-                                });
-                            });
-                            let now = r.hovered();
-                            ui.local_mut("over", || false, |o| *o = now);
-                            ui.context_menu(&r).children(|ui| if c.terminal { term_menu(ui, acts, model, c) } else { chat_menu(ui, acts, c, members) });
-                            if r.clicked() {
-                                acts.push(Act::Open(c.panel.clone()));
-                            }
-                        });
+                    ui.column().h(5).children(|_| {});
+                    for c in p.chats.iter().filter(|c| c.under.is_none()) {
+                        chat_row(ui, l, acts, model, c, head.as_deref());
                     }
                 });
             }
