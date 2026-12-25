@@ -105,10 +105,7 @@ impl Window {
                         }
                     });
                     if r.clicked() {
-                        self.acts.push(match t {
-                            Tab::Know => Act::NotYet("知識"),
-                            t => Act::Materials(t),
-                        });
+                        self.acts.push(Act::Materials(t));
                         (self.mat.thread, self.mat.plan, self.mat.about) = (None, None, None);
                     }
                 });
@@ -123,11 +120,14 @@ impl Window {
             }
         }
         ui.column().w_fill().px(12).pt(10).pb(8).children(|ui| {
-            let hint = if tab == Tab::Tasks { "搜尋計畫和任務…" } else { "搜尋：#3、@claude、或任何字" };
+            let hint = if tab == Tab::Tasks { "搜尋計畫和任務…" } else if tab == Tab::Know { "搜尋這個聊天看得到的知識…" } else { "搜尋：#3、@claude、或任何字" };
             ui.text_input(&mut self.mat.search).placeholder(hint).small().w_fill();
         });
         let q = self.mat.search.clone();
         ui.key((panel, tab as u8, self.mat.plan.is_some()), |ui| ui.scroll().fill().px(12).pb(16).gap(6).children(|ui| {
+            if tab == Tab::Know {
+                return self.know_pane(ui, panel, chat, &q);
+            }
             if tab == Tab::Tasks {
                 return self.tasks(ui, panel, chat, &q, l);
             }

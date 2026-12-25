@@ -42,18 +42,23 @@ pub enum Row {
     Poll(usize),
     Doc(usize),
     Note(usize),
+    /// An agent's change to Knowledge, or its wish to.
+    Change(usize),
+    /// Where the last stretch put away was, before this message: which of the chat's recaps.
+    Away { at: usize, recap: usize },
 }
 
 impl Row {
     /// The message it is of, and which of that one's rows.
     fn at(&self) -> (usize, u8) {
         match self {
-            Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) => (*at, 0),
+            Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) | Row::Change(at) => (*at, 0),
             Row::Tools(calls) => (calls[0], 0),
             Row::Name(at) => (*at, 1),
             Row::Todo(at) | Row::Earlier(at) | Row::Redo(at) => (*at, 4),
             Row::End(at) => (*at, 2),
             Row::Media { at, .. } => (*at, 3),
+            Row::Away { at, .. } => (*at, 5),
         }
     }
 }
@@ -103,6 +108,9 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>) -> Vec<Row
                 "text" if redo(m) => out.push(Row::Redo(t[0])),
                 "text" => out.push(Row::Text { at: t[0], head: true }),
                 "poll" => out.push(Row::Poll(t[0])),
+                // How it ended is for the agents: its card shows it.
+                "knowledge" if m.change.as_ref().is_some_and(|c| !c.outcome.is_empty()) => {}
+                "knowledge" if m.change.is_some() => out.push(Row::Change(t[0])),
                 _ => out.push(Row::Note(t[0])),
             }
             continue;
@@ -145,6 +153,17 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>) -> Vec<Row
     out
 }
 
+/// The line that says where the last stretch put away was; not while what is before it isn't fetched.
+fn put_away(lines: &mut Vec<Row>, chat: &Chat) {
+    let Some((recap, r)) = chat.recaps.iter().enumerate().max_by_key(|(_, r)| r.to) else { return };
+    let at = chat.messages.iter().position(|m| m.seq > r.to).unwrap_or(chat.messages.len());
+    if at == 0 && chat.older > 0 {
+        return;
+    }
+    let before = lines.iter().position(|l| l.at().0 >= at).unwrap_or(lines.len());
+    lines.insert(before, Row::Away { at, recap });
+}
+
 fn redo(m: &Msg) -> bool {
     m.from == "you" && m.asks.iter().any(|a| a == "redo")
 }
@@ -167,13 +186,16 @@ impl Window {
         let l = look(ui);
         let chat = &self.model.chats[panel];
         if (self.lines.0.as_str(), self.lines.1) != (panel, chat.rev) {
-            self.lines = (panel.into(), chat.rev, rows(&chat.messages, chat.older > 0, &self.unfolded));
+            let mut lines = rows(&chat.messages, chat.older > 0, &self.unfolded);
+            put_away(&mut lines, chat);
+            self.lines = (panel.into(), chat.rev, lines);
         }
         if self.read.len() > READ {
             self.read.clear();
         }
         let root = std::path::PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
         let (lines, read, unfolded, acts, shown) = (&self.lines.2, &mut self.read, &mut self.unfolded, &mut self.acts, &mut self.media);
+        let (books, chip) = (&mut self.model.books, &mut self.know.chip);
         // Each agent's latest turn is marked, by where its name is.
         let mut newest: HashMap<&str, usize> = HashMap::new();
         // Of these, the row that ends it: shown once it is done.
@@ -201,7 +223,7 @@ impl Window {
         let (top, away) = ui.key(panel, |ui| ui.column().fill().children(|ui| {
             let log = ui.list(lines.len()).fill().estimated_row_height(90).stick_to_end().row_key(|i| {
                 let (at, part) = lines[i].at();
-                (&chat.messages[at].id, part)
+                (chat.messages.get(at).map_or("", |m| m.id.as_str()), part)
             });
             let log = log.show(|ui, i| {
                 let doomed = cut.is_some_and(|c| lines[i].at().0 >= c);
@@ -281,6 +303,28 @@ impl Window {
                             ui.context_menu(&r).over_text().children(|ui| menu(ui, acts, chat, m, "", panel));
                             if r.clicked() {
                                 acts.push(Act::Doc { panel: panel.into(), id: m.doc.clone() });
+                            }
+                        }),
+                        Row::Change(at) => ui.column().w_fill().pl(IN).py(6).children(|ui| {
+                            let m = &chat.messages[*at];
+                            if let Some(c) = &m.change {
+                                crate::know::change(ui, l, acts, books, m, c, panel, unfolded);
+                            }
+                        }),
+                        Row::Away { recap, .. } => ui.row().w_fill().py(8).gap(6).items_center().justify_center().children(|ui| {
+                            let r = &chat.recaps[*recap];
+                            ui.icon(if r.deleted { icons::TRASH } else { icons::RECAP }).size(13).text_color(l.dim);
+                            let words = if r.deleted { format!("封存的聊天訊息 #{}–#{} 已永久刪除", r.from, r.to) } else { format!("聊天訊息已封存 #{}–#{}", r.from, r.to) };
+                            ui.text(words).text_size(12.5).text_color(l.dim);
+                            if !r.deleted && ui.button("打開").ghost().small().clicked() {
+                                acts.push(Act::Recap { panel: panel.into(), id: r.id, at: None });
+                            }
+                            if chat.recaps.len() > 1 {
+                                ui.text(format_args!("還有 {} 份更早的", chat.recaps.len() - 1)).text_size(12.5).text_color(l.dim);
+                                if ui.button("全部").ghost().small().clicked() {
+                                    *chip = "recap".into();
+                                    acts.push(Act::Materials(crate::materials::Tab::Know));
+                                }
                             }
                         }),
                         Row::Note(at) => {
@@ -647,14 +691,7 @@ fn menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, quote: &str,
     if !busy.is_empty() {
         ui.menu_item(format_args!("封存到這裡（等 {} 做完）", busy.join(" "))).icon(icons::RECAP).disabled(true);
     } else if ui.menu_item("封存到這裡").icon(icons::RECAP).clicked() {
-        let from = chat.first.or(chat.messages.first().map(|m| m.seq)).unwrap_or(m.seq);
-        let n = chat.older + chat.messages.iter().filter(|x| x.seq >= from && x.seq <= m.seq).count();
-        acts.push(Act::Sure {
-            title: format!("封存 #{from}–#{}（{n} 則）？", m.seq),
-            text: "訊息會從聊天移到回顧卡片，之後可以在卡片上總結。".into(),
-            yes: "封存".into(),
-            then: json!({ "t": "recap_clear", "panel": panel, "upto": m.seq, "summarize": false, "compact": false }),
-        });
+        acts.push(Act::Archive { panel: panel.into(), upto: Some(m.seq) });
     }
 }
 

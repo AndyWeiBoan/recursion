@@ -1,6 +1,6 @@
 //! The sidebar: where to go, the projects with their chats, and every agent by what it is doing.
 
-use crate::home::{ring, DASHBOARD, WELCOME};
+use crate::home::{ring, DASHBOARD, KNOWLEDGE, WELCOME};
 use crate::icons;
 use crate::look::{ago, anew, avatar, beside, dot, look, now, tool, tool_if, zone, Icon, Look};
 use crate::model::{Entry, Kind, Member, Model, Project};
@@ -83,8 +83,8 @@ fn chat_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, c: &Entry, members: &[Member]
         acts.push(Act::Rename { panel: true, id: p.clone(), name: c.title.clone() });
     }
     ui.menu_separator();
-    if ui.menu_item("封存聊天").clicked() {
-        acts.push(Act::NotYet("封存聊天"));
+    if ui.menu_item("封存聊天").disabled(members.iter().any(|m| !m.idle())).clicked() {
+        acts.push(Act::Archive { panel: p.clone(), upto: None });
     }
     if ui.menu_item("只壓縮 agent 的記憶").disabled(!members.iter().any(Member::idle)).clicked() {
         for m in members.iter().filter(|m| m.idle()) {
@@ -217,10 +217,11 @@ impl Window {
                 if ui.key("總覽", |ui| go(ui, icons::USAGE.bold(18.0), "總覽", page == DASHBOARD)) {
                     self.acts.push(Act::Open(DASHBOARD.into()));
                 }
-                for (icon, name) in [(icons::KNOWLEDGE.bold(18.0), "知識"), (icons::TODO_LIST.bold(18.0), "任務")] {
-                    if ui.key(name, |ui| go(ui, icon, name, false)) {
-                        self.acts.push(Act::NotYet(name));
-                    }
+                if ui.key("知識", |ui| go(ui, icons::KNOWLEDGE.bold(18.0), "知識", page == KNOWLEDGE)) {
+                    self.acts.push(Act::Open(KNOWLEDGE.into()));
+                }
+                if ui.key("任務", |ui| go(ui, icons::TODO_LIST.bold(18.0), "任務", false)) {
+                    self.acts.push(Act::NotYet("任務"));
                 }
                 // Chats alone have no projects to add to.
                 if self.prefs.flat {

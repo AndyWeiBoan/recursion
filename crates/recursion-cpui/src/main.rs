@@ -1,6 +1,7 @@
 //! Recursion's chats in a native window drawn with CPUI (issue #73), joined to the daemon there is.
 
 mod board;
+mod books;
 mod scene;
 mod chat;
 mod composer;
@@ -10,18 +11,21 @@ mod extras;
 mod home;
 mod icons;
 mod join;
+mod know;
 mod look;
 mod markdown;
 mod materials;
 mod media;
 mod model;
 mod play;
+mod recaps;
 mod settings;
 mod side;
 mod term;
 mod themes;
 mod view;
 mod web;
+mod wiki;
 
 use cpui::{FontSpec, Options};
 use std::path::PathBuf;

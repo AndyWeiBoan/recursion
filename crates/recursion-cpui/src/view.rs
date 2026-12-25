@@ -36,6 +36,14 @@ pub enum Act {
     Back,
     Forward,
     Say(String),
+    /// A chat put away up to a message, or as far as it goes: asked first.
+    Archive { panel: String, upto: Option<u64> },
+    /// A recap to read, at a message of it.
+    Recap { panel: String, id: u64, at: Option<u64> },
+    /// Something on Knowledge's page; "": the page.
+    Know(String),
+    /// An agent's proposal, to be changed before the yes.
+    Propose { panel: String, msg: String, by: String, item: Box<crate::books::Item> },
     /// Something of the design this window doesn't do yet.
     NotYet(&'static str),
     Settings(Page),
@@ -197,6 +205,11 @@ pub struct Window {
     pub in_term: bool,
     pub web: crate::web::Web,
     pub media: crate::media::Media,
+    pub recaps: crate::recaps::State,
+    pub wiki: crate::wiki::State,
+    pub know: crate::know::State,
+    /// The chat to go to once it is there.
+    going: Option<String>,
     /// The chats whose whiteboard is open; over all of the window; where it was taken hold of.
     pub boards: HashSet<String>,
     pub sheets: HashMap<String, crate::board::Sheet>,
@@ -262,6 +275,10 @@ impl Window {
             in_term: false,
             web: Default::default(),
             media: Default::default(),
+            recaps: Default::default(),
+            wiki: Default::default(),
+            know: Default::default(),
+            going: None,
             boards: HashSet::new(),
             sheets: HashMap::new(),
             board_full: false,
@@ -367,6 +384,7 @@ impl Window {
                     self.asked_accounts = true;
                     d.send(json!({ "t": if self.prefs.usage { "accounts_refresh" } else { "accounts_list" } }));
                     self.dash.again();
+                    self.model.books.again();
                     d.send(json!({ "t": "ws_roster" }));
                     d.send(json!({ "t": "recent_chats" }));
                     // What was missed while away comes with the chat.
@@ -433,6 +451,10 @@ impl Window {
         if let Some(p) = self.model.answered.as_ref().filter(|p| chats.contains(p)).cloned() {
             self.model.answered = None;
             self.ask.done();
+            return self.open(&p);
+        }
+        if let Some(p) = self.going.as_ref().filter(|p| chats.contains(p)).cloned() {
+            self.going = None;
             return self.open(&p);
         }
         self.tabs.retain(is);
@@ -530,6 +552,16 @@ impl Window {
                     self.show_chat(&p);
                 }
             }
+            Act::Archive { panel, upto } => {
+                if !self.model.chats.contains_key(&panel) {
+                    self.open(&panel);
+                }
+                self.recaps.asking = Some(crate::recaps::Asking { panel, upto, shown: false });
+                ui.request_repaint();
+            }
+            Act::Recap { panel, id, at } => self.read_recap(ui, crate::recaps::Of::Chat(panel), id, at),
+            Act::Know(key) => self.show_known(key),
+            Act::Propose { panel, msg, by, item } => self.propose(ui, panel, msg, &by, *item),
             Act::Say(s) => drop(ui.toast(s)),
             Act::NotYet(what) => drop(ui.toast(format_args!("「{what}」在 CPUI 版還沒接上")).key("not yet")),
             Act::Settings(page) => self.open_settings(ui, page),
@@ -771,6 +803,9 @@ impl Window {
             if let Some(why) = &self.away {
                 ui.badge("未連線").tooltip(why);
             }
+            if let Some(p) = self.open.clone().filter(|p| self.is_chat(p)) {
+                self.recap_status(ui, &p);
+            }
             let mat = tool(ui, icons::OUTPUTS.bold(17.0), "素材：討論串、文件、任務、投票", self.materials.is_some());
             if mat.clicked() {
                 self.materials = if self.materials.is_some() { None } else { Some(Tab::All) };
@@ -841,6 +876,9 @@ impl Window {
         });
         let (title, text, yes, then) = &self.sure;
         if ui.alert_dialog("sure", title).description(text).cancel("取消").confirm(yes).danger().confirmed() {
+            // Messages put back are gone to.
+            let all = then.as_array().map_or(std::slice::from_ref(then), Vec::as_slice);
+            self.going = all.iter().find(|m| m["t"] == "recap_restore").and_then(|m| m["panel"].as_str()).map(str::to_string);
             match then {
                 Value::Array(all) => self.acts.extend(all.iter().cloned().map(Act::Send)),
                 one => self.acts.push(Act::Send(one.clone())),
@@ -850,6 +888,10 @@ impl Window {
         self.settings(ui);
         self.reading(ui);
         self.setup(ui);
+        self.archive_dialog(ui);
+        self.know_dialogs(ui);
+        self.wiki_reader(ui);
+        self.recap_reader(ui);
     }
 
     fn poll_form(&mut self, ui: &mut Ui<'_>) {
@@ -1037,6 +1079,7 @@ impl App for Window {
         self.take_docs(ui);
         self.web_news(ui);
         self.board_news(ui);
+        self.know_news(ui);
         // The daemon keeps the choice for every window; here it is for the next start.
         if let Some(t) = &self.model.theme {
             self.prefs.theme = crate::look::chosen(t.as_deref()).into();
@@ -1088,7 +1131,12 @@ impl App for Window {
         self.media_over(ui);
         self.web_rest();
         self.set.fields.sweep(&mut self.acts);
+        self.model.books.sweep();
         for a in std::mem::take(&mut self.acts) {
+            if !matches!(a, Act::Quiet(_)) {
+                // What it changed is drawn at once.
+                ui.request_repaint();
+            }
             self.act(ui, a);
         }
         // Once the hand lets go of an edge, not at each step of it.
@@ -1111,6 +1159,13 @@ mod tests {
 
     fn msg(id: &str, seq: u64, from: &str, kind: &str, text: &str) -> Value {
         json!({ "id": id, "seq": seq, "from": from, "kind": kind, "text": text, "name": "Bash", "summary": "ls", "result": "ok", "ended": 1 })
+    }
+
+    /// A picture to look at, when they are drawn anew: they aren't kept with the code.
+    fn picture(h: &mut Harness<Window>, name: &str) {
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            h.assert_snapshot(name);
+        }
     }
 
     fn window(messages: Vec<Value>) -> Harness<Window> {
@@ -1182,7 +1237,7 @@ mod tests {
                 h.hover(Role::MenuItem, name);
                 h.advance(std::time::Duration::from_millis(400));
                 h.settle();
-                h.assert_snapshot("plus-pointed");
+                picture(&mut h, "plus-pointed");
             }
             // The arrows go on from there, whatever the pointer rests on.
             for _ in 0..keys {
@@ -1887,7 +1942,7 @@ mod tests {
         on(&mut h, theirs);
         h.click(Role::MenuItem, "封存到這裡");
         h.settle();
-        assert_eq!(h.app.sure.0, "封存 #1–#5（5 則）？");
+        assert_eq!(h.app.recaps.asking.as_ref().unwrap().upto, Some(5));
         assert!(h.find(Role::Button, "封存").is_some());
         assert!(!h.app.sent.borrow().iter().any(|m| m["t"] == "recap_clear"), "asked first");
         h.click(Role::Button, "取消");
@@ -2120,6 +2175,94 @@ mod tests {
             h.assert_snapshot(name);
             assert!(h.find(Role::Label, "計算中…").is_none(), "{tab} could be read");
         }
+        assert!(h.app.model.error.is_none());
+    }
+
+    /// Knowledge with a daemon and copies of real recaps (run-scratch.sh).
+    #[test]
+    #[ignore = "needs a scratch daemon"]
+    fn books_for_real() {
+        let (home, p) = (std::env::var("JOIN").unwrap(), std::env::var("PANEL").unwrap());
+        assert!(home.contains("scratch"), "never one in use");
+        let mut h = Harness::with(Setup::new().size(1440, 860).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), Window::new(home.into(), true));
+        let until = |h: &mut Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
+            for _ in 0..2000 {
+                h.frame();
+                if f(&h.app) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("{what}: {:?}", h.app.model.error);
+        };
+        until(&mut h, "projects", &|w| w.open.is_some());
+        h.app.open(&p);
+        until(&mut h, "chat", &|w| w.model.chats.get(&p).is_some_and(|c| c.messages.len() == 6));
+        // Put away up to a message, read, and put back.
+        h.app.acts.push(Act::Archive { panel: p.clone(), upto: Some(4) });
+        h.settle();
+        h.click(Role::Button, "封存");
+        until(&mut h, "put away", &|w| w.model.chats[&p].recaps.len() == 1);
+        assert_eq!(h.app.model.chats[&p].messages.first().map(|m| m.seq), Some(5));
+        until(&mut h, "recaps", &|w| w.model.books.recaps.there(&p).is_some_and(|r| r.iter().any(|r| r.chat == p)));
+        h.settle();
+        h.assert_snapshot("real-recaps");
+        let id = h.app.model.chats[&p].recaps[0].id;
+        h.app.acts.push(Act::Recap { panel: p.clone(), id, at: Some(2) });
+        let name = format!("{p}/{id}");
+        until(&mut h, "its messages", &|w| w.model.books.messages.there(&name).is_some_and(|m| m.len() == 4));
+        h.settle();
+        h.assert_snapshot("real-read");
+        h.click(Role::Button, "關閉回顧");
+        h.settle();
+        h.click(Role::Button, "還原到聊天：卡片會拿掉，總結也一起拿掉");
+        until(&mut h, "put back", &|w| w.model.chats[&p].messages.len() == 6 && w.model.chats[&p].recaps.is_empty());
+        // A long one of another chat, and the Wiki.
+        let long = h.app.model.books.recaps.there(&p).unwrap().iter().max_by_key(|r| r.count).map(|r| r.id).unwrap();
+        h.app.acts.push(Act::Recap { panel: p.clone(), id: long, at: None });
+        let name = format!("{p}/{long}");
+        until(&mut h, "a long one", &|w| w.model.books.messages.there(&name).is_some_and(|m| m.len() > 1000));
+        h.settle();
+        let t = std::time::Instant::now();
+        (0..20).for_each(|_| drop(h.frame()));
+        println!("a frame of the reader: {:?}", t.elapsed() / 20);
+        h.assert_snapshot("real-reader");
+        let (r, w) = (h.find(Role::Button, "關閉回顧").unwrap().rect(), 1440.0);
+        assert!(r.x + r.w < (w + 1100.0) / 2.0, "long commands leave the pane as wide as it is: {r:?}");
+        h.click(Role::Button, "關閉回顧");
+        h.settle();
+        h.app.know.chip = "decisions".into();
+        let wiki = format!("{}/{p}", h.app.project_of(&p).unwrap().id);
+        until(&mut h, "the Wiki", &|w| w.model.books.wikis.there(&wiki).is_some_and(|w| w.items.len() > 50));
+        h.settle();
+        h.click(Role::Button, "打開 Wiki");
+        h.settle();
+        h.assert_snapshot("real-wiki");
+        h.click(Role::Button, "關閉 Wiki");
+        h.settle();
+        // The page: a note made, changed, thrown away and gone.
+        h.app.open(crate::home::KNOWLEDGE);
+        until(&mut h, "knowledge", &|w| w.model.books.knowledge.there("").is_some());
+        h.settle();
+        h.assert_snapshot("real-knowledge");
+        h.click(Role::Button, "新增");
+        h.settle();
+        h.click(Role::Label, "一段 Markdown");
+        h.settle();
+        h.type_text("發版");
+        h.click(Role::Button, "儲存");
+        let note = |w: &Window| w.model.books.knowledge.there("").and_then(|k| k.items.iter().find(|i| i.name == "發版").cloned());
+        until(&mut h, "kept", &|w| note(w).is_some());
+        h.settle();
+        assert!(h.find(Role::Button, "儲存").is_none());
+        h.click(Role::Button, "刪除");
+        until(&mut h, "thrown away", &|w| note(w).is_some_and(|i| i.deleted > 0));
+        h.settle();
+        h.click(Role::Button, "永久刪除");
+        h.settle();
+        let r = h.all(Role::Button).into_iter().rfind(|b| b.name() == Some("永久刪除")).unwrap().rect();
+        h.click_at((r.x + 8.0, r.y + 8.0));
+        until(&mut h, "gone", &|w| note(w).is_none());
         assert!(h.app.model.error.is_none());
     }
 
@@ -2488,5 +2631,230 @@ mod tests {
         h.settle();
         h.type_text("x");
         assert_eq!(h.app.drafts["p"].text, "x");
+    }
+
+    fn sent(h: &Harness<Window>, t: &str) -> Vec<Value> {
+        h.app.sent.borrow().iter().filter(|m| m["t"] == t).cloned().collect()
+    }
+
+    fn recap(id: u64, chat: &str, from: u64, to: u64, title: &str) -> Value {
+        let chapters = if title.is_empty() { json!([]) } else { json!([{ "title": "決定改用 CPUI", "desc": "不再用 WebKit，記憶體要壓在 300 MB [3]。", "from": from, "to": from + 5, "marks": [{ "kind": "decision", "text": "只用 CPUI 加 Blitz", "at": 3 }, { "kind": "todo", "text": "補上知識頁", "at": 4 }] }, { "title": "白板接上", "desc": "", "from": from + 6, "to": to, "marks": [] }]) };
+        json!({ "id": id, "project": "s", "chat": chat, "chat_label": "dev", "from": from, "to": to, "count": to - from + 1, "start": 1_790_000_000_000u64, "end": 1_790_003_600_000u64, "created": 1_790_003_700_000u64, "by": "claude", "opening": "先弄出一版？", "closing": "好了", "title": title, "summary": if title.is_empty() { "" } else { "把原本的網頁介面換成原生視窗，記憶體少了一半以上。" }, "chapters": chapters, "glossary": if title.is_empty() { json!([]) } else { json!([{ "name": "CPUI", "desc": "原生介面的工具箱", "aliases": [], "sources": ["p:3"] }]) } })
+    }
+
+    /// The chat with two stretches put away, a third one of another chat, and its Wiki.
+    fn with_recaps(h: &mut Harness<Window>) {
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "first": 21, "members": [{ "id": "a", "alias": "claude", "status": "idle" }], "recaps": [{ "id": 1, "from": 1, "to": 12 }, { "id": 2, "from": 13, "to": 20 }], "messages": [msg("m21", 21, "you", "text", "繼續"), msg("m22", 22, "a", "text", "好的，接著做。")] } }));
+        h.settle();
+    }
+
+    fn answer(h: &mut Harness<Window>) {
+        h.app.model.apply(json!({ "t": "recap_index", "panel": "p", "recaps": [recap(1, "p", 1, 12, "換成原生視窗"), recap(2, "p", 13, 20, ""), recap(3, "other", 1, 9, "另一個聊天的事")] }));
+        h.app.model.apply(json!({ "t": "decisions", "project": "s", "chat": "p", "sorted": true, "upto": 12, "sorted_recaps": [1], "chapters": ["介面", "儲存"], "terms": [{ "name": "CPUI", "desc": "原生介面", "aliases": ["原生 UI"], "sources": [{ "recap": 1, "at": 3 }], "recaps": [1] }], "unread": 0, "items": [
+            { "id": "d1", "at": 3, "recap": 1, "recap_title": "換成原生視窗", "chat": "p", "text": "視窗用 CPUI 畫，不用 WebKit", "status": "in_force", "chapter": "介面", "important": true },
+            { "id": "d2", "at": 2, "recap": 1, "recap_title": "換成原生視窗", "chat": "p", "text": "文件用 WebKit 顯示", "status": "replaced", "by": "d1", "why": "改用 Blitz", "chapter": "介面" },
+            { "id": "d3", "at": 5, "recap": 1, "recap_title": "換成原生視窗", "chat": "p", "text": "偏好存在 cpui.json", "status": "in_force", "chapter": "儲存", "pending": { "kind": "no_yes", "why": "" } }] }));
+        h.app.model.apply(json!({ "t": "knowledge", "scopes": { "s": ["BBU"] }, "refs": { "p": [{ "id": "i1", "v": 1 }] }, "rules": { "create": "ask", "update": "ask", "delete": "auto" }, "chats": { "p": { "state": "open", "name": "dev" }, "other": { "state": "closed", "name": "舊聊天", "closed": "c9" } },
+            "items": [
+                { "id": "i1", "kind": "conn", "name": "訂單資料庫", "group": "", "tags": ["prod"], "fields": [{ "key": "engine", "label": "種類", "type": "select", "value": "Postgres" }, { "key": "host", "label": "主機:port", "type": "text", "value": "db.local:5432" }, { "key": "password", "label": "密碼", "type": "secret", "value": "", "kept": true }], "body": "psql -h db.local orders", "version": 3, "created": 1, "updated": 1_790_000_000_000u64, "by": "claude", "verified": 0 },
+                { "id": "i2", "kind": "note", "name": "發版步驟", "group": "BBU/流程", "tags": [], "fields": [], "body": "## 步驟\n\n1. 先**測試**\n2. 再打包\n\n| 步驟 | 說明 |\n|---|---|\n| 測試 | 這一格寫得很長，長到抽屜裡一行放不下，所以要換行，不能把整個抽屜撐寬 |", "version": 1, "created": 1, "updated": 1_790_000_000_000u64, "by": "", "verified": 0 },
+                { "id": "i3", "kind": "source", "name": "日報表", "group": "BBU", "tags": ["報表"], "fields": [], "body": "", "version": 2, "created": 1, "updated": 1_600_000_000_000u64, "by": "", "verified": 0 },
+                { "id": "i4", "kind": "note", "name": "丟掉的", "group": "", "tags": [], "fields": [], "body": "x", "version": 1, "created": 1, "updated": 1_790_000_000_000u64, "by": "", "verified": 0, "deleted": 1_790_000_000_000u64, "deleted_by": "claude" }],
+            "recaps": [{ "key": "r:s/1", "project": "s", "project_name": "Recursion", "group": "Recursion", "recap": recap(1, "p", 1, 12, "換成原生視窗") }, { "key": "r:s/3", "project": "s", "project_name": "Recursion", "group": "Recursion", "recap": recap(3, "other", 1, 9, "") }],
+            "decisions": [{ "key": "w:s", "project": "s", "project_name": "Recursion", "chat": "p", "group": "Recursion", "in_force": 2, "replaced": 1, "built": 1_790_000_000_000u64, "sorted": true }],
+            "memory": [{ "key": "m:s", "project": "s", "project_name": "Recursion", "group": "Recursion", "updated": 1_790_000_000_000u64, "lessons": 1, "notes": 0, "events": 1 }] }));
+        h.settle();
+    }
+
+    #[test]
+    fn a_chat_is_put_away_only_on_a_yes() {
+        let mut h = window(vec![msg("a", 4, "you", "text", "hi"), msg("b", 5, "a", "text", "yo")]);
+        let ask = |h: &mut Harness<Window>, upto| {
+            h.app.acts.push(Act::Archive { panel: "p".into(), upto });
+            h.settle();
+        };
+        ask(&mut h, Some(4));
+        picture(&mut h, "know_archive");
+        assert!(h.app.recaps.asking.is_some());
+        h.click(Role::Button, "取消");
+        h.settle();
+        assert!(sent(&h, "recap_clear").is_empty());
+        ask(&mut h, None);
+        h.click(Role::Button, "封存");
+        h.settle();
+        assert_eq!(sent(&h, "recap_clear"), [json!({ "t": "recap_clear", "panel": "p", "upto": 5, "summarize": false, "compact": false })]);
+        assert_eq!(h.app.materials, Some(Tab::Know), "its card is shown");
+        // Not under an agent's hands.
+        h.app.model.apply(json!({ "t": "ws_member", "panel": "p", "member": { "id": "a", "alias": "claude", "status": "working" } }));
+        ask(&mut h, None);
+        h.click(Role::Button, "知道了");
+        h.settle();
+        assert_eq!(sent(&h, "recap_clear").len(), 1);
+    }
+
+    #[test]
+    fn recaps_are_read_summed_up_and_saved_beside_the_chat() {
+        let mut h = window(vec![]);
+        with_recaps(&mut h);
+        assert!(h.find(Role::Label, "聊天訊息已封存 #13–#20").is_some(), "where the last was");
+        h.click(Role::Button, "全部");
+        h.settle();
+        assert_eq!(sent(&h, "recap_index").len(), 1, "asked for once");
+        answer(&mut h);
+        picture(&mut h, "know_recaps");
+        h.click(Role::Button, "總結");
+        h.settle();
+        assert_eq!(sent(&h, "recap_summarize"), [json!({ "t": "recap_summarize", "panel": "p", "id": 2 })]);
+        h.app.model.apply(json!({ "t": "recap_pending", "panel": "p", "id": 2, "from": 13, "to": 20 }));
+        let d = recap(2, "p", 13, 20, "白板與知識");
+        h.app.model.apply(json!({ "t": "recap_draft", "panel": "p", "id": 2, "from": 13, "to": 20, "by": "claude", "draft": { "title": d["title"], "summary": d["summary"], "chapters": d["chapters"], "glossary": d["glossary"] } }));
+        h.app.model.books.making.get_mut("p").unwrap().open = true;
+        h.settle();
+        picture(&mut h, "know_draft");
+        h.app.model.books.making.get_mut("p").unwrap().open = false;
+        h.settle();
+        h.click(Role::Button, "存檔");
+        h.settle();
+        let saved = sent(&h, "recap_save");
+        assert_eq!((saved.len(), saved[0]["draft"]["title"].as_str()), (1, Some("白板與知識")));
+    }
+
+    #[test]
+    fn a_recap_and_the_wiki_open_over_the_chat() {
+        let mut h = window(vec![]);
+        with_recaps(&mut h);
+        h.app.acts.push(Act::Recap { panel: "p".into(), id: 1, at: Some(3) });
+        h.settle();
+        answer(&mut h);
+        h.app.model.apply(json!({ "t": "recap_messages", "panel": "p", "id": 1, "messages": [msg("r1", 1, "you", "text", "先弄出一版？"), msg("r2", 2, "a", "text", "好，**先做聊天**。"), msg("r3", 3, "a", "tool", ""), msg("r4", 8, "you", "text", "白板呢")] }));
+        h.settle();
+        picture(&mut h, "know_reader");
+        h.app.materials = Some(Tab::Know);
+        h.app.know.chip = "decisions".into();
+        h.app.recaps.reading = None;
+        h.settle();
+        let mut h = window(vec![]);
+        with_recaps(&mut h);
+        h.app.materials = Some(Tab::Know);
+        h.app.know.chip = "decisions".into();
+        h.settle();
+        answer(&mut h);
+        picture(&mut h, "know_wiki_card");
+        h.click(Role::Button, "打開 Wiki");
+        h.settle();
+        picture(&mut h, "know_wiki");
+        h.click(Role::Label, "儲存");
+        h.settle();
+        h.click(Role::Button, "確認有效");
+        h.settle();
+        assert_eq!(sent(&h, "decisions_set"), [json!({ "t": "decisions_set", "project": "s", "chat": "p", "id": "d3", "status": "in_force", "by": null })]);
+    }
+
+    #[test]
+    fn knowledge_has_its_page() {
+        let mut h = window(vec![]);
+        h.click(Role::Label, "知識");
+        h.settle();
+        assert_eq!(sent(&h, "knowledge_list").len(), 1);
+        answer(&mut h);
+        picture(&mut h, "know_page");
+        assert!(h.find(Role::Label, "丟掉的").is_none(), "what was deleted is in the trash");
+        h.click(Role::Label, "發版步驟");
+        h.settle();
+        picture(&mut h, "know_note");
+        h.click(Role::Button, "關閉詳情");
+        h.settle();
+        h.click(Role::Label, "訂單資料庫");
+        h.settle();
+        picture(&mut h, "know_item");
+        h.resize(1500, 800);
+        h.settle();
+        picture(&mut h, "know_item_wide");
+        h.resize(1100, 700);
+        h.settle();
+        h.click(Role::Button, "顯示");
+        h.settle();
+        h.app.model.apply(json!({ "t": "knowledge_secret", "id": "i1", "key": "password", "value": "hunter2" }));
+        h.settle();
+        assert!(h.find(Role::Label, "hunter2").is_some());
+        h.click(Role::Button, "關閉詳情");
+        h.settle();
+        h.click(Role::Label, "訂單資料庫");
+        h.settle();
+        assert!(h.find(Role::Label, "hunter2").is_none(), "hidden again once it was closed");
+        h.click(Role::Button, "編輯");
+        h.settle();
+        picture(&mut h, "know_form");
+        h.click(Role::Button, "儲存");
+        h.settle();
+        let saved = sent(&h, "knowledge_save");
+        assert_eq!((saved.len(), &saved[0]["secrets"], &saved[0]["item"]["fields"][2]["kept"]), (1, &json!({}), &json!(true)));
+        h.app.model.apply(json!({ "t": "knowledge_saved", "item": saved[0]["item"] }));
+        h.settle();
+        assert!(h.find(Role::Button, "儲存").is_none(), "closed once it is kept");
+    }
+
+    #[test]
+    fn a_recap_of_a_closed_chat_goes_back_only_on_a_yes_and_one_deleted_too() {
+        let mut h = window(vec![]);
+        h.app.acts.push(Act::Know("r:s/3".into()));
+        h.settle();
+        answer(&mut h);
+        h.click(Role::Button, "還原到聊天");
+        h.settle();
+        assert!(sent(&h, "closed_reopen").is_empty());
+        h.click(Role::Button, "還原");
+        h.settle();
+        assert_eq!((sent(&h, "closed_reopen")[0]["id"].as_str(), sent(&h, "recap_restore")[0]["panel"].as_str()), (Some("c9"), Some("other")));
+        h.click(Role::Button, "刪除");
+        h.settle();
+        assert!(sent(&h, "knowledge_delete").is_empty(), "a recap goes for good");
+    }
+
+    #[test]
+    fn a_memory_and_a_chats_part_of_knowledge() {
+        let mut h = window(vec![]);
+        h.app.acts.push(Act::Know("m:s".into()));
+        h.settle();
+        answer(&mut h);
+        h.app.model.apply(json!({ "t": "memory", "project": "s", "lessons": [{ "id": "l1", "num": 4, "at": 1_790_000_000_000u64, "by": "claude", "when": "量 CPU 的基準", "tried": "拿改過的版本當基準", "worked": "基準要比那次改動更舊", "evidence": [24760], "events": ["e1"], "group": "判斷", "category": "量測" }], "events": [{ "id": "e1", "at": 1_790_000_000_000u64, "alias": "claude", "kind": "doubt", "text": "你沒找到 root cause", "outcome": "找到了" }], "terms": [{ "name": "推送", "aliases": ["push"] }] }));
+        h.settle();
+        picture(&mut h, "know_memory");
+        h.click(Role::Button, "停用");
+        h.settle();
+        assert_eq!(sent(&h, "lesson_set")[0]["off"], "你停用的");
+        let mut h = window(vec![]);
+        with_recaps(&mut h);
+        h.app.materials = Some(Tab::Know);
+        h.settle();
+        answer(&mut h);
+        picture(&mut h, "know_pane");
+        h.click(Role::Button, "引用");
+        h.settle();
+        picture(&mut h, "know_refs");
+        h.click(Role::Button, "取消");
+        h.settle();
+        h.click(Role::Button, "取消引用");
+        h.settle();
+        assert_eq!(sent(&h, "knowledge_refs"), [json!({ "t": "knowledge_refs", "panel": "p", "remove": ["i1"] })]);
+    }
+
+    #[test]
+    fn an_agents_proposal_waits_for_a_yes() {
+        let mut m = msg("k", 1, "a", "knowledge", "");
+        m["change"] = json!({ "action": "update", "by": "claude", "item": "i1", "name": "訂單資料庫", "reason": "換主機了", "state": "pending", "changed": ["host"], "proposed": { "id": "i1", "kind": "conn", "name": "訂單資料庫", "fields": [{ "key": "host", "label": "主機:port", "type": "text", "value": "db2.local:5432" }], "version": 3 } });
+        let mut over = msg("o", 2, "system", "knowledge", "outcome");
+        over["change"] = json!({ "action": "update", "outcome": "ok", "state": "done" });
+        let mut done = msg("d", 3, "a", "knowledge", "");
+        done["change"] = json!({ "action": "create", "by": "claude", "item": "i2", "name": "發版步驟", "state": "done" });
+        let mut h = window(vec![m, over, done]);
+        answer(&mut h);
+        picture(&mut h, "know_change");
+        h.click(Role::Button, "同意");
+        h.settle();
+        assert_eq!(sent(&h, "knowledge_decide"), [json!({ "t": "knowledge_decide", "panel": "p", "msg": "k", "approve": true })]);
+        h.click(Role::Button, "改一下再同意");
+        h.settle();
+        assert!(h.find(Role::Label, "修改 @claude 的提案後同意").is_some());
     }
 }

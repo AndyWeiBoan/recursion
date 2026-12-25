@@ -14,9 +14,10 @@ use serde_json::{json, Value};
 /// What `Window::open` holds while a page is on screen.
 pub const WELCOME: &str = "page:welcome";
 pub const DASHBOARD: &str = "page:dashboard";
+pub const KNOWLEDGE: &str = "page:knowledge";
 
 pub fn is_page(panel: &str) -> bool {
-    panel == WELCOME || panel == DASHBOARD
+    [WELCOME, DASHBOARD, KNOWLEDGE].contains(&panel)
 }
 
 /// The question being written.
@@ -92,7 +93,11 @@ impl Window {
         if self.away.is_none() && self.model.accounts.is_none() && !std::mem::replace(&mut self.asked_accounts, true) {
             self.send(json!({ "t": "accounts_list" }));
         }
-        if page == WELCOME { self.welcome(ui) } else { self.dashboard(ui) }
+        match page {
+            WELCOME => self.welcome(ui),
+            KNOWLEDGE => self.know_page(ui),
+            _ => self.dashboard(ui),
+        }
     }
 
     fn welcome(&mut self, ui: &mut Ui<'_>) {

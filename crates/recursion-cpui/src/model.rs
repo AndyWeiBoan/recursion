@@ -50,6 +50,8 @@ pub struct Msg {
     pub to: Vec<String>,
     /// The message it answers.
     pub reply_to: Option<ReplyTo>,
+    /// What an agent would change of Knowledge, or did.
+    pub change: Option<crate::books::Change>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -382,6 +384,8 @@ pub struct Chat {
     pub threads: Vec<Thread>,
     pub ratings: Vec<Rating>,
     pub doubts: Vec<Doubt>,
+    /// The stretches of it put away.
+    pub recaps: Vec<crate::books::RecapRef>,
     /// The number of the first message still in the chat, fetched or not.
     pub first: Option<u64>,
     /// Its settings as the daemon has them: sent back whole with any change.
@@ -576,6 +580,8 @@ pub struct Model {
     /// Done as asked, to be said once.
     pub said: Vec<String>,
     pub reports: crate::dash::Reports,
+    /// Knowledge, recaps and what goes with them.
+    pub books: crate::books::Books,
     pub chats: HashMap<String, Chat>,
     /// Why something asked of the daemon wasn't done, to be shown once.
     pub error: Option<String>,
@@ -640,13 +646,13 @@ fn clean(v: &mut Value) {
     }
 }
 
-fn read<T: for<'a> Deserialize<'a> + Default>(v: &mut Value) -> T {
+pub(crate) fn read<T: for<'a> Deserialize<'a> + Default>(v: &mut Value) -> T {
     clean(v);
     serde_json::from_value(v.take()).unwrap_or_default()
 }
 
 /// A list, but for what in it can't be read.
-fn list<T: for<'a> Deserialize<'a>>(v: &mut Value) -> Vec<T> {
+pub(crate) fn list<T: for<'a> Deserialize<'a>>(v: &mut Value) -> Vec<T> {
     clean(v);
     let Value::Array(a) = v.take() else { return vec![] };
     a.into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect()
@@ -670,6 +676,9 @@ impl Model {
         }
         if kind == "error" {
             self.error = Some(m["msg"].as_str().unwrap_or("?").into());
+            return;
+        }
+        if self.books.apply(&kind, &mut m) {
             return;
         }
         match kind.as_str() {
@@ -921,8 +930,9 @@ impl Model {
         let threads = list(&mut ws["threads"]);
         let ratings = list(&mut ws["ratings"]);
         let (doubts, first) = (list(&mut ws["doubts"]), ws["first"].as_u64());
+        let recaps = list(&mut ws["recaps"]);
         let settings = ws["settings"].take();
-        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, doubts, first, settings, active, former, older, loading_older: false, rev: was.rev + 1 });
+        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, doubts, recaps, first, settings, active, former, older, loading_older: false, rev: was.rev + 1 });
     }
 
     /// What to ask the daemon for the messages before those of a chat: nothing while it is asked.

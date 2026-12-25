@@ -279,7 +279,7 @@ const TABS: [(&str, &str); 4] = [("usage", "用量"), ("tools", "工具與資料
 /// Below this a rate is marked.
 const LOW: f64 = 0.8;
 
-fn tokens(n: u64) -> String {
+pub fn tokens(n: u64) -> String {
     match n {
         0..1000 => n.to_string(),
         1000..10_000 => format!("{:.1}k", n as f64 / 1e3),
@@ -301,7 +301,7 @@ fn pct(n: Option<f64>) -> String {
 }
 
 /// 12345 as 12,345.
-fn num(n: i64) -> String {
+pub fn num(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -330,7 +330,7 @@ fn or<'a>(s: &'a str, other: &'a str) -> &'a str {
 }
 
 /// A row of words, one of them picked; true once another is.
-fn segments(ui: &mut Ui<'_>, l: Look, names: &[&str], at: &mut usize) -> bool {
+pub fn segments(ui: &mut Ui<'_>, l: Look, names: &[&str], at: &mut usize) -> bool {
     let was = *at;
     ui.row().p(2).rounded(8).border(1, l.line).bg(l.raised).children(|ui| {
         for (i, name) in names.iter().enumerate() {
@@ -348,7 +348,7 @@ fn segments(ui: &mut Ui<'_>, l: Look, names: &[&str], at: &mut usize) -> bool {
 }
 
 /// A box that shows what is picked of a list, and opens it.
-fn picker(ui: &mut Ui<'_>, l: Look, cur: &str, all: &[(String, String)]) -> Option<String> {
+pub fn picker(ui: &mut Ui<'_>, l: Look, cur: &str, all: &[(String, String)]) -> Option<String> {
     let name = all.iter().find(|(id, _)| id == cur).or(all.first()).map_or("", |x| x.1.as_str());
     let (_, r) = ui.row().h(30).px(10).gap(6).items_center().rounded(8).border(1, l.line).bg(l.raised).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
         ui.row().max_w(200).children(|ui| drop(ui.text(name).text_size(13).truncate()));
