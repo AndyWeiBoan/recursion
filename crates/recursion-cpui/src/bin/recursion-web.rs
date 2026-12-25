@@ -21,7 +21,7 @@ mod linux {
     use gtk::prelude::*;
     use gtk::{cairo, gdk, glib};
     use serde_json::{json, Value};
-    use std::cell::{Cell, RefCell};
+    use std::cell::{OnceCell, Cell, RefCell};
     use std::collections::HashMap;
     use std::io::{BufRead, Write};
     use std::rc::Rc;
@@ -68,6 +68,9 @@ document.getElementById("f").srcdoc = SRC;
         /// Nothing worth seeing is drawn yet: what is there is black, or blank.
         blank: Cell<bool>,
         size: Cell<(i32, i32)>,
+        /// Dots of the picture to one of GTK's: WebKit draws for the screen it finds, however small
+        /// its window, and what it draws is taken as it is.
+        deep: Cell<i32>,
         scale: Cell<f64>,
         zoom: Cell<f64>,
         menu: RefCell<Option<OptionMenu>>,
@@ -195,7 +198,6 @@ document.getElementById("f").srcdoc = SRC;
                 });
                 return;
             }
-            let Some(surface) = self.window.surface() else { return };
             let (w, h) = self.size.get();
             let Some((x0, y0, x1, y1)) = self.dirty.take() else { return };
             let (x0, y0, x1, y1) = (x0.clamp(0, w), y0.clamp(0, h), x1.clamp(0, w), y1.clamp(0, h));
@@ -206,8 +208,12 @@ document.getElementById("f").srcdoc = SRC;
             let Ok(mut img) = cairo::ImageSurface::create(cairo::Format::Rgb24, dw, dh) else { return };
             {
                 let Ok(cr) = cairo::Context::new(&img) else { return };
-                let _ = cr.set_source_surface(&surface, -x0 as f64, -y0 as f64);
+                cr.set_source_rgb(UNDER[2] as f64 / 255.0, UNDER[1] as f64 / 255.0, UNDER[0] as f64 / 255.0);
                 let _ = cr.paint();
+                cr.translate(-x0 as f64, -y0 as f64);
+                let deep = self.deep.get() as f64;
+                cr.scale(deep, deep);
+                self.view.draw(&cr);
             }
             img.flush();
             let row = img.stride() as usize;
@@ -269,7 +275,8 @@ document.getElementById("f").srcdoc = SRC;
                 self.last.borrow_mut().clear();
                 // What was drawn until now isn't sent, what comes next is.
                 self.dirty.set(None);
-                self.view.queue_draw_area(0, 0, w, h);
+                let _ = (w, h);
+                self.view.queue_draw();
             }
         }
 
@@ -279,16 +286,22 @@ document.getElementById("f").srcdoc = SRC;
             let to = ((n("w") as i32).clamp(16, 8192), (n("h") as i32).clamp(16, 8192));
             if scale != self.scale.get() {
                 self.scale.set(scale);
-                self.view.set_zoom_level(scale * self.zoom.get());
+                self.larger();
             }
             if to != self.size.get() {
                 self.size.set(to);
                 self.last.borrow_mut().clear();
-                self.view.set_size_request(to.0, to.1);
-                self.window.set_default_size(to.0, to.1);
-                self.window.resize(to.0, to.1);
+                let deep = self.deep.get();
+                let (w, h) = ((to.0 + deep - 1) / deep, (to.1 + deep - 1) / deep);
+                self.view.set_size_request(w, h);
+                self.window.set_default_size(w, h);
+                self.window.resize(w, h);
                 self.dirty.set(Some((0, 0, to.0, to.1)));
             }
+        }
+
+        fn larger(&self) {
+            self.view.set_zoom_level(self.scale.get() * self.zoom.get() / self.deep.get() as f64);
         }
 
         fn info(&self, id: u64) {
@@ -320,7 +333,8 @@ document.getElementById("f").srcdoc = SRC;
 
         fn mouse(&self, m: &Value) {
             let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
-            let (x, y, b) = (n("x"), n("y"), n("b") as u32);
+            let deep = self.deep.get() as f64;
+            let (x, y, b) = (n("x") / deep, n("y") / deep, n("b") as u32);
             let mods = n("mods") as u32;
             let mask = |b: u32| match b {
                 1 => gdk::ffi::GDK_BUTTON1_MASK,
@@ -420,7 +434,7 @@ document.getElementById("f").srcdoc = SRC;
         addEventListener('beforeunload', last);
     })()";
 
-    fn open(id: u64, m: &Value, pages: &Pages, web: &WebContext, docs: &WebContext) {
+    fn open(id: u64, m: &Value, pages: &Pages, web: &WebContext, docs: &OnceCell<WebContext>) {
         let html = m["html"].as_str().map(around);
         let content = UserContentManager::new();
         content.add_script(&UserScript::new(NO_FADES, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
@@ -428,14 +442,15 @@ document.getElementById("f").srcdoc = SRC;
             content.connect_script_message_received(Some("recursion"), move |_, r| told(id, &r.js_value().map(|v| v.to_string()).unwrap_or_default()));
             content.register_script_message_handler("recursion");
         }
-        let view = WebView::builder().web_context(if html.is_some() { docs } else { web }).user_content_manager(&content).build();
+        let view = WebView::builder().web_context(if html.is_some() { docs.get_or_init(|| context(&WebsiteDataManager::new_ephemeral())) } else { web }).user_content_manager(&content).build();
         if let Some(s) = WebViewExt::settings(&view) {
             s.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
             s.set_enable_developer_extras(false);
         }
         let window = gtk::OffscreenWindow::new();
         window.add(&view);
-        let page = Rc::new(Page { window, view, dirty: Cell::new(None), ready: Cell::new(true), sent: Cell::new(Instant::now() - APART), waiting: Cell::new(false), shown: Cell::new(true), blank: Cell::new(true), size: Cell::new((0, 0)), scale: Cell::new(0.0), zoom: Cell::new(1.0), menu: RefCell::new(None), asks: RefCell::new(None), held: Cell::new(0), last: RefCell::default() });
+        let deep = Cell::new(view.scale_factor().max(1));
+        let page = Rc::new(Page { deep, window, view, dirty: Cell::new(None), ready: Cell::new(true), sent: Cell::new(Instant::now() - APART), waiting: Cell::new(false), shown: Cell::new(true), blank: Cell::new(true), size: Cell::new((0, 0)), scale: Cell::new(0.0), zoom: Cell::new(1.0), menu: RefCell::new(None), asks: RefCell::new(None), held: Cell::new(0), last: RefCell::default() });
         page.resize(m);
         page.window.set_app_paintable(true);
         page.window.connect_draw(|_, cr| {
@@ -449,7 +464,8 @@ document.getElementById("f").srcdoc = SRC;
         page.window.connect_damage_event(move |_, e| {
             if let Some(p) = weak.upgrade() {
                 let a = e.area();
-                let (x0, y0, x1, y1) = (a.x(), a.y(), a.x() + a.width(), a.y() + a.height());
+                let k = p.deep.get();
+                let (x0, y0, x1, y1) = (a.x() * k, a.y() * k, (a.x() + a.width()) * k, (a.y() + a.height()) * k);
                 let d = p.dirty.get().map_or((x0, y0, x1, y1), |d| (d.0.min(x0), d.1.min(y0), d.2.max(x1), d.3.max(y1)));
                 p.dirty.set(Some(d));
                 p.draw(id);
@@ -495,8 +511,9 @@ document.getElementById("f").srcdoc = SRC;
         let weak = Rc::downgrade(&page);
         v.connect_show_option_menu(move |_, menu, _, at| {
             let Some(p) = weak.upgrade() else { return false };
+            let k = p.deep.get();
             let all: Vec<Value> = (0..menu.n_items()).filter_map(|i| menu.item(i)).map(|mut i| json!({ "name": i.label().map(|l| l.to_string()), "group": i.is_group_label(), "on": i.is_enabled(), "now": i.is_selected() })).collect();
-            say(json!({ "t": "options", "id": id, "x": at.x(), "y": at.y(), "w": at.width(), "h": at.height(), "all": all }));
+            say(json!({ "t": "options", "id": id, "x": at.x() * k, "y": at.y() * k, "w": at.width() * k, "h": at.height() * k, "all": all }));
             *p.menu.borrow_mut() = Some(menu.clone());
             true
         });
@@ -572,7 +589,7 @@ document.getElementById("f").srcdoc = SRC;
         v.uri().is_some_and(|u| !u.starts_with("about:"))
     }
 
-    fn act(m: &Value, pages: &Pages, web: &WebContext, docs: &WebContext) {
+    fn act(m: &Value, pages: &Pages, web: &WebContext, docs: &OnceCell<WebContext>) {
         let id = m["id"].as_u64().unwrap_or(0);
         let what = m["t"].as_str().unwrap_or_default();
         if what == "open" {
@@ -612,7 +629,7 @@ document.getElementById("f").srcdoc = SRC;
             "edit" => p.view.execute_editing_command(m["what"].as_str().unwrap_or_default()),
             "zoom" => {
                 p.zoom.set(m["to"].as_f64().unwrap_or(1.0).clamp(0.25, 5.0));
-                p.view.set_zoom_level(p.scale.get() * p.zoom.get());
+                p.larger();
             }
             "copy" => p.view.evaluate_javascript("String(getSelection())", None, None, gtk::gio::Cancellable::NONE, move |r| {
                 if let Some(text) = r.ok().map(|v| v.to_string()).filter(|t| !t.is_empty()) {
@@ -652,6 +669,21 @@ document.getElementById("f").srcdoc = SRC;
         }
     }
 
+    extern "C" {
+        fn mallopt(what: std::ffi::c_int, to: std::ffi::c_int) -> std::ffi::c_int;
+    }
+
+    /// A page past this many MB lets go of what it can make again (pictures, scripts read, garbage);
+    /// it is never ended for it.
+    const ENOUGH: u32 = 300;
+
+    fn context(data: &WebsiteDataManager) -> WebContext {
+        let mut m = webkit2gtk::MemoryPressureSettings::new();
+        m.set_memory_limit(ENOUGH);
+        m.set_poll_interval(5.0);
+        WebContext::builder().website_data_manager(data).memory_pressure_settings(&m).build()
+    }
+
     pub fn main() {
         // No scale but the one told, no input method but the window's, and what is said on stdout is
         // for the window alone.
@@ -663,12 +695,14 @@ document.getElementById("f").srcdoc = SRC;
             std::process::exit(1);
         }
         let kept = std::env::args().nth(1).unwrap_or_default();
-        let docs = WebContext::new_ephemeral();
+        // What GTK and the pictures leave behind goes back to the system at once.
+        // SAFETY: one of the allocator's settings, before there is a second thread.
+        unsafe { mallopt(-3, 1 << 20) };
+        let docs = Rc::new(OnceCell::new());
         let web = if kept.is_empty() {
-            WebContext::new_ephemeral()
+            context(&WebsiteDataManager::new_ephemeral())
         } else {
-            let data = WebsiteDataManager::builder().base_data_directory(format!("{kept}/data")).base_cache_directory(format!("{kept}/cache")).build();
-            let web = WebContext::with_website_data_manager(&data);
+            let web = context(&WebsiteDataManager::builder().base_data_directory(format!("{kept}/data")).base_cache_directory(format!("{kept}/cache")).build());
             if let Some(c) = web.cookie_manager() {
                 c.set_persistent_storage(&format!("{kept}/data/cookies.sqlite"), webkit2gtk::CookiePersistentStorage::Sqlite);
             }
