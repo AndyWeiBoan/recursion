@@ -3,6 +3,7 @@
 use crate::icons;
 use crate::look::{avatar, clock, color_of, look, tool};
 use crate::markdown::{self, Block};
+use crate::media::{self, Media, Share};
 use crate::model::{Chat, Msg, Poll};
 use crate::view::{Act, Selected, Window};
 use cpui::{Place, Rect, Response, Ui};
@@ -24,6 +25,8 @@ pub enum Row {
     Name(usize),
     /// A message in words, by its place; `head`: with its author's name above.
     Text { at: usize, head: bool },
+    /// What they shared: pictures, sounds, videos.
+    Media { at: usize, all: Vec<Share> },
     /// A turn's tool calls, folded into one line under its words.
     Tools(Vec<usize>),
     /// What can be done with an agent's turn, below it: with its last words.
@@ -43,6 +46,7 @@ impl Row {
             Row::Tools(calls) => (calls[0], 0),
             Row::Name(at) => (*at, 1),
             Row::End(at) => (*at, 2),
+            Row::Media { at, .. } => (*at, 3),
         }
     }
 }
@@ -85,7 +89,7 @@ pub fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
         let m = &messages[t[0]];
         if m.from == "you" || m.from == "system" || !OWN.contains(&m.kind.as_str()) {
             match m.kind.as_str() {
-                "text" if m.text.is_empty() => {}
+                "text" if m.text.is_empty() && m.files.is_empty() && m.spells.is_empty() && m.asks.is_empty() && m.skill.is_none() => {}
                 "text" => out.push(Row::Text { at: t[0], head: true }),
                 "poll" => out.push(Row::Poll(t[0])),
                 _ => out.push(Row::Note(t[0])),
@@ -108,6 +112,10 @@ pub fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
             out.push(Row::Name(t[0]));
         }
         out.extend(words.iter().enumerate().map(|(k, &at)| Row::Text { at, head: k == 0 }));
+        let all = media::shared(calls.iter().map(|&i| &messages[i]));
+        if !all.is_empty() {
+            out.push(Row::Media { at: calls[0], all });
+        }
         if !calls.is_empty() {
             out.push(Row::Tools(calls));
         }
@@ -138,7 +146,8 @@ impl Window {
         if self.read.len() > READ {
             self.read.clear();
         }
-        let (lines, read, unfolded, acts) = (&self.lines.2, &mut self.read, &mut self.unfolded, &mut self.acts);
+        let root = std::path::PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
+        let (lines, read, unfolded, acts, shown) = (&self.lines.2, &mut self.read, &mut self.unfolded, &mut self.acts, &mut self.media);
         // Each agent's latest turn is marked, by where its name is.
         let mut newest: HashMap<&str, usize> = HashMap::new();
         // Of these, the row that ends it: shown once it is done.
@@ -181,11 +190,11 @@ impl Window {
                     ui.column().w_fill().max_w(WIDE).children(|ui| match &lines[i] {
                         Row::Name(at) => {
                             let m = &chat.messages[*at];
-                            Say { chat, m, read, acts, panel }.named(ui, newest.get(m.from.as_str()) == Some(at));
+                            Say { chat, m, read, acts, panel, media: shown, root: &root }.named(ui, newest.get(m.from.as_str()) == Some(at));
                         }
                         Row::Text { at, head } => {
                             let m = &chat.messages[*at];
-                            let mut say = Say { chat, m, read, acts, panel };
+                            let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root };
                             let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at)) };
                             link = link.take().or(clicked);
                             places.push((*at, r.rect()));
@@ -198,9 +207,10 @@ impl Window {
                             if m.streaming || at_work(&m.from) && last.get(m.from.as_str()) == Some(at) {
                                 ui.column().h(34).children(|_| {});
                             } else {
-                                Say { chat, m, read, acts, panel }.actions(ui);
+                                Say { chat, m, read, acts, panel, media: shown, root: &root }.actions(ui);
                             }
                         }
+                        Row::Media { all, .. } => ui.column().w_fill().pl(IN).pt(6).children(|ui| shown.show(ui, acts, all, panel, &root)),
                         Row::Tools(calls) => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
                             let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
                             tools(ui, &calls, at_work(&calls[0].from), unfolded)
@@ -337,6 +347,8 @@ struct Say<'a> {
     read: &'a mut HashMap<String, (u64, Rc<Vec<Block>>)>,
     acts: &'a mut Vec<Act>,
     panel: &'a str,
+    media: &'a mut Media,
+    root: &'a std::path::Path,
 }
 
 impl Say<'_> {
@@ -355,14 +367,7 @@ impl Say<'_> {
         };
         let link = markdown::show(ui, &blocks, size);
         let l = look(ui);
-        for f in &m.files {
-            ui.key(f, |ui| {
-                let name = f.rsplit(['/', '\\']).next().unwrap_or(f);
-                if ui.button(name).icon(icons::ATTACH).ghost().small().tooltip(f).clicked() {
-                    self.acts.push(Act::File { panel: self.panel.into(), path: f.clone() });
-                }
-            });
-        }
+        self.with_it(ui);
         for (i, t) in m.translations.iter().enumerate() {
             ui.key(i, |ui| {
                 ui.row().w_fill().gap(10).items_stretch().children(|ui| {
@@ -373,6 +378,54 @@ impl Say<'_> {
             });
         }
         link
+    }
+
+    /// What went with the words: what was asked for by a button, spells, a Skill, files.
+    fn with_it(&mut self, ui: &mut Ui<'_>) {
+        let m = self.m;
+        if m.files.is_empty() && m.spells.is_empty() && m.asks.is_empty() && m.skill.is_none() {
+            return;
+        }
+        let l = look(ui);
+        let chip = |ui: &mut Ui<'_>, icon: crate::look::Icon, name: &str, tip: &str| {
+            ui.key((name, "chip"), |ui| {
+                let (_, r) = ui.row().h(24).px(8).gap(4).items_center().rounded(12).border(1, l.accent.alpha(0.33)).bg(l.accent.alpha(0.08)).children_with_response(|ui| {
+                    ui.icon(icon).size(12).text_color(l.accent);
+                    ui.text(format_args!("→ {name}")).text_size(12).text_color(l.accent);
+                });
+                ui.tooltip(&r, tip);
+            });
+        };
+        ui.flow().gap(6).items_center().children(|ui| {
+            for a in &m.asks {
+                let (icon, name) = match a.as_str() {
+                    "doc" => (icons::DOC, "寫成文件"),
+                    "todo" => (icons::TODO, "排成待辦"),
+                    "workflow" => (icons::WORKFLOW, "做成 workflow"),
+                    "pick" => (icons::POLL, "讓我選"),
+                    "show" => (icons::IMAGE, "畫給我看"),
+                    _ => continue,
+                };
+                chip(ui, icon, name, name);
+            }
+            for s in &m.spells {
+                chip(ui, icons::ASKS, &s.name, &s.prompt);
+            }
+            if let Some(s) = &m.skill {
+                chip(ui, icons::SKILL, &format!("用 {s}"), "請 agent 用這個 Skill 回答");
+            }
+            for f in &m.files {
+                ui.key(f, |ui| {
+                    if media::kind_of(f) == Some(media::Kind::Picture) && self.media.chip(ui, f, self.panel, self.root) {
+                        return;
+                    }
+                    let name = f.rsplit(['/', '\\']).next().unwrap_or(f);
+                    if ui.button(name).icon(icons::ATTACH).ghost().small().tooltip(f).clicked() {
+                        self.acts.push(Act::File { panel: self.panel.into(), path: f.clone() });
+                    }
+                });
+            }
+        });
     }
 
     /// The human's: a bubble on the right.

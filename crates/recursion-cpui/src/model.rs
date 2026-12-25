@@ -45,6 +45,8 @@ pub struct Msg {
     /// What the human's was sent with.
     pub spells: Vec<Spell>,
     pub skill: Option<String>,
+    /// Buttons it was sent with: "doc", "todo", ….
+    pub asks: Vec<String>,
 }
 
 /// `state`: "todo", "doing" or "done".

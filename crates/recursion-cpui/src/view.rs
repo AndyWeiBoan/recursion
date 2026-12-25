@@ -63,6 +63,8 @@ pub enum Act {
     /// A page an agent has open, in its browser: the output's id, and its address.
     Page { panel: String, id: String, url: String },
     File { panel: String, path: String },
+    /// A file into what is sent next.
+    Attach { panel: String, path: String },
     Materials(Tab),
     PollForm,
 }
@@ -196,6 +198,7 @@ pub struct Window {
     /// One has the keyboard, or a page.
     pub in_term: bool,
     pub web: crate::web::Web,
+    pub media: crate::media::Media,
     /// The chats whose whiteboard is open; over all of the window; where it was taken hold of.
     pub boards: HashSet<String>,
     pub sheets: HashMap<String, crate::board::Sheet>,
@@ -262,6 +265,7 @@ impl Window {
             terms: HashMap::new(),
             in_term: false,
             web: Default::default(),
+            media: Default::default(),
             boards: HashSet::new(),
             sheets: HashMap::new(),
             board_full: false,
@@ -653,6 +657,12 @@ impl Window {
                     crate::chat::open_with_system(&file.to_string_lossy());
                 }
             }
+            Act::Attach { panel, path } => {
+                let files = &mut self.drafts.entry(panel).or_default().files;
+                if !files.contains(&path) {
+                    files.push(path);
+                }
+            }
             Act::Materials(tab) => self.materials = Some(tab),
             Act::PollForm => {
                 self.poll = PollForm { options: vec![String::new(); 2], ..Default::default() };
@@ -1032,6 +1042,7 @@ impl App for Window {
         if self.daemon.is_none() && !self.home.as_os_str().is_empty() {
             self.daemon = Some(Daemon::join(self.home.clone(), ui.waker()));
         }
+        self.media.news(ui);
         self.term_keys(ui);
         self.take_in(ui);
         self.take_docs(ui);
@@ -1085,6 +1096,7 @@ impl App for Window {
             self.board(ui, &p);
         }
         self.dialogs(ui);
+        self.media_over(ui);
         self.web_rest();
         self.set.fields.sweep(&mut self.acts);
         for a in std::mem::take(&mut self.acts) {
@@ -1337,9 +1349,13 @@ mod tests {
         ws["messages"] = latest.into();
         ws["older"] = json!(0);
         h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": ws }));
+        if let (Ok(cwd), Some(p)) = (std::env::var("CWD"), h.app.model.projects.first_mut()) {
+            p.cwd = cwd;
+        }
         // Not until it rests: an agent of it may be at work.
-        for _ in 0..10 {
+        for _ in 0..40 {
             h.frame();
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         h.assert_snapshot("look");
     }

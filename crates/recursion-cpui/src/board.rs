@@ -814,7 +814,8 @@ impl Window {
         let mut s = self.sheets.remove(panel).unwrap_or_default();
         ui.key(("board", panel), |ui| {
             // Its shadow is outside what is cut to its round corners.
-            let card = ui.overlay(Place::At(x, y)).w(w).h(h).bg(k.paper);
+            let card = if full { ui.overlay(Place::Fill) } else { ui.overlay(Place::At(x, y)).w(w).h(h) };
+            let card = card.bg(k.paper);
             let card = if full { card } else { card.rounded(14).shadow(40, 12, Color::hex(0).alpha(0.35)) };
             card.children(|ui| {
                 let inner = ui.column().fill().overflow_hidden();
