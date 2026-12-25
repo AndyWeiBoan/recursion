@@ -673,3 +673,50 @@ diff -ruN a/src/ui.rs b/src/ui.rs
  pub use image::ImageError;
  #[cfg(windows)]
  pub(crate) use image::png_rgba;
+diff -ruN a/src/ui/feedback.rs b/src/ui/feedback.rs
+--- a/src/ui/feedback.rs	2026-12-26 04:02:15.345391158 +0800
++++ b/src/ui/feedback.rs	2026-12-26 04:02:15.346066954 +0800
+@@ -12,8 +12,8 @@
+ use crate::style::{Align, Style};
+ use crate::theme::Theme;
+ 
+-const SPOKES: usize = 8;
+-const TURNS_PER_SECOND: f32 = 1.0;
++/// Slow enough to be looked past, turned by the clock and not by steps.
++const SECONDS_PER_TURN: f64 = 1.3;
+ 
+ /// The color of a [`Badge`] or [`Alert`].
+ ///
+@@ -469,23 +469,16 @@
+     }
+ 
+     pub(super) fn spinner_leaf(&mut self, size: f32, color: Color) {
+-        let elapsed = (self.ctx.now()).saturating_duration_since(self.ctx.epoch).as_secs_f32();
+-        let head = (elapsed * TURNS_PER_SECOND * SPOKES as f32).floor() as usize % SPOKES;
++        // In f64 until it is a part of one turn: a window open for days would jerk.
++        let elapsed = (self.ctx.now()).saturating_duration_since(self.ctx.epoch).as_secs_f64();
++        let from = ((elapsed / SECONDS_PER_TURN).fract() * std::f64::consts::TAU) as f32;
+         self.canvas(size, size).decoration().paint(|p| {
+-            let c = size / 2.0;
+-            for i in 0..SPOKES {
+-                let angle = i as f32 / SPOKES as f32 * std::f32::consts::TAU;
+-                let (sin, cos) = angle.sin_cos();
+-                let at = |r: f32| (c + r * cos, c + r * sin);
+-                let age = (head + SPOKES - i) % SPOKES;
+-                let alpha = 1.0 - age as f32 / SPOKES as f32 * 0.85;
+-                p.line(
+-                    at(size * 0.22),
+-                    at(size * 0.45),
+-                    size * 0.1,
+-                    color.alpha(alpha),
+-                );
+-            }
++            let (c, w) = (size / 2.0, (size * 0.12).max(1.2));
++            let r = c - w / 2.0 - 0.3;
++            p.circle((c, c), r + w / 2.0, w, color.alpha(0.18));
++            let mut arc = crate::Path::new();
++            arc.arc((c, c), r, from, from + std::f32::consts::TAU * 0.28);
++            p.stroke_path(&arc, crate::StrokeStyle::new(w).cap(crate::LineCap::Round), color);
+         });
+         self.ctx.repaint = true;
+     }

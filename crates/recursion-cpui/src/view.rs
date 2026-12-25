@@ -692,6 +692,9 @@ impl Window {
     /// What is written goes, once the files asked for before it are let in.
     pub fn send_draft(&mut self, panel: &str, draft: Draft, from: Option<String>, chat: &crate::model::Chat) {
         let mut s = OnWay::new(panel, draft, from, chat);
+        for s in &s.draft.spells {
+            *self.model.spell_uses.entry(s.name.clone()).or_default() += 1;
+        }
         let held = || self.on_way.iter().filter(|s| s.panel == panel && s.held());
         let left = self.files_coming(panel);
         if left > 0 || held().next().is_some() {
@@ -2606,9 +2609,11 @@ mod tests {
         (chat.members[0].status, chat.members[1].status) = ("thinking".into(), "thinking".into());
         h.settle();
         assert!(there(&h, "@claude、@codex 思考中…"));
+        // The step it is on turns: nothing comes to rest until the turn is over.
+        let calm = |h: &mut Harness<Window>| drop(h.advance(std::time::Duration::from_millis(600)));
         for (seq, state) in [(20, "doing"), (21, "done")] {
             h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "todo", "seq": 20, "from": "a", "kind": "todo", "todos": [{ "text": "看原版", "state": state }, { "text": "補提示", "state": if seq == 20 { "todo" } else { "doing" } }] } }));
-            h.settle();
+            calm(&mut h);
             assert!(there(&h, if seq == 20 { "@claude 正在：看原版（1 / 2）" } else { "@claude 正在：補提示（2 / 2）" }));
         }
         assert!(there(&h, "· @codex 思考中…") && there(&h, "esc 全部停止"));
@@ -2617,16 +2622,16 @@ mod tests {
         }
         // Escape closes a menu first, and ends a word of an input method.
         h.click_at((1040.0, 779.0));
-        h.settle();
+        calm(&mut h);
         h.key(Key::Escape);
-        h.settle();
+        calm(&mut h);
         assert_eq!(stops(&h), 0, "the menu's");
         h.click_at((500.0, 750.0));
         h.compose("ㄋㄧ");
         h.key(Key::Escape);
         assert_eq!(stops(&h), 0, "the word's");
         h.compose("");
-        h.settle();
+        calm(&mut h);
         h.key(Key::Escape);
         assert_eq!(stops(&h), 1);
         // Another turn has no list yet.
@@ -2838,6 +2843,72 @@ mod tests {
         h.app.got(json!({ "t": "files_granted", "panel": "p", "paths": ["/x/images/shot.png"] }));
         h.settle();
         assert!(h.find(Role::Label, "shot.png").is_some() && h.app.drafts["p"].ready());
+    }
+
+    #[test]
+    fn the_five_spells_most_used_come_first_and_the_rest_when_asked_for() {
+        let mut h = sample();
+        h.app.model.spells = ["甲", "乙", "丙", "丁", "戊", "己", "庚"].iter().map(|n| crate::model::Spell { name: n.to_string(), prompt: format!("說明{n}。第二句"), ..Default::default() }).collect();
+        h.app.model.apply(json!({ "t": "recent_chats", "chats": [], "spells": { "庚": 9, "丙": 2 } }));
+        h.settle();
+        h.click(Role::Button, "請 agent 寫成文件，或排成待辦、流程");
+        h.settle();
+        let there = |h: &Harness<Window>| ["甲", "乙", "丙", "丁", "戊", "己", "庚"].iter().filter(|n| h.find(Role::Label, n).is_some()).copied().collect::<String>();
+        assert_eq!(there(&h), "甲乙丙丁庚");
+        let y = |h: &Harness<Window>, n: &str| h.find(Role::Label, n).unwrap().rect().y;
+        assert!(y(&h, "庚") < y(&h, "丙") && y(&h, "丙") < y(&h, "甲"));
+        assert!(h.find(Role::Label, "說明庚。").is_some());
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            h.assert_snapshot("spells");
+        }
+        h.click(Role::Button, "更多指令（2）…");
+        h.settle();
+        assert_eq!(there(&h), "甲乙丙丁戊己庚");
+        // A search looks through them all.
+        h.key(Key::Escape);
+        h.settle();
+        h.click(Role::Button, "請 agent 寫成文件，或排成待辦、流程");
+        h.settle();
+        assert_eq!(there(&h), "甲乙丙丁庚", "few again");
+        h.type_text("己");
+        h.settle();
+        assert_eq!(h.find(Role::Label, "說明己。").is_some(), true);
+        // Cast, it counts at once.
+        h.click(Role::Label, "說明己。");
+        h.settle();
+        // The keyboard is the box's again.
+        h.type_text("做");
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(h.app.model.spell_uses.get("己"), Some(&1));
+    }
+
+    #[test]
+    fn a_picture_in_the_box_is_seen_and_taken_off_by_its_cross() {
+        let dir = std::env::temp_dir().join(format!("rq-box-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.png").to_string_lossy().into_owned();
+        image::RgbImage::from_fn(400, 200, |x, y| image::Rgb([x as u8, y as u8, 120])).save(&path).unwrap();
+        let mut h = sample();
+        h.settle();
+        h.app.got(json!({ "t": "files_granted", "panel": "p", "paths": [&path, "/x/notes.md", "/x/gone.png"] }));
+        let shown = |h: &Harness<Window>| h.find(Role::Image, &path).is_some() && h.find(Role::Label, "gone.png").is_some();
+        for _ in 0..200 {
+            h.frame();
+            if shown(&h) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.settle();
+        assert!(shown(&h) && h.find(Role::Label, "notes.md").is_some());
+        assert!(h.find(Role::Label, "shot.png").is_none());
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            h.assert_snapshot("box-picture");
+        }
+        let r = h.find(Role::Image, &path).unwrap().rect();
+        h.click_at((r.right() - 9.0, r.y + 9.0));
+        h.settle();
+        assert_eq!(h.app.drafts["p"].files, ["/x/notes.md", "/x/gone.png"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A picture pasted and Enter at once: the daemon hasn't let it in yet.

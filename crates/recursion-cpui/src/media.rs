@@ -449,13 +449,13 @@ impl Media {
         self.open = Some(Open { panel: panel.into(), root: root.into(), all, at, zoom: 1.0, pan: (0.0, 0.0), from: None });
     }
 
-    /// A picture the human sent, small among what went with the words; false if it can't be shown.
-    pub fn chip(&mut self, ui: &mut Ui<'_>, path: &str, panel: &str, root: &Path) -> bool {
+    /// A picture the human sends or sent, small (in `within`) among what goes with the words; false if it can't be shown.
+    pub fn chip(&mut self, ui: &mut Ui<'_>, path: &str, panel: &str, root: &Path, within: (f32, f32)) -> bool {
         let (l, k) = (look(ui), ui.scale_factor());
-        let b = self.picture(ui, &root.join(path), Want::Within((70.0 * k) as u32, (44.0 * k) as u32));
+        let b = self.picture(ui, &root.join(path), Want::Within((within.0 * k) as u32, (within.1 * k) as u32));
         let Some(Some((b, _))) = b else {
             if b.is_none() {
-                ui.row().size(44, 44).rounded(7).bg(l.raised).children(|_| {});
+                ui.row().size(within.1, within.1).rounded(7).bg(l.raised).children(|_| {});
             }
             return b.is_none();
         };

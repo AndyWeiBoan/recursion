@@ -519,7 +519,8 @@ enum In {
     /// Open an entry of a chat's 產出 list: a document in its panel, a page in the agent's browser.
     ArtifactOpen { panel: String, artifact: String },
     WsRoster,
-    /// The chats last talked in, across Home and every project, for Home's Welcome.
+    /// The chats last talked in, across Home and every project, for Home's Welcome; and how often
+    /// the human cast each spell in them, for the composer's menu.
     RecentChats,
     /// Home's Dashboard: what the agents used over the last `days` days, for one session or all
     /// (`tz`: the human's minutes east of UTC, for where days begin).
@@ -1810,7 +1811,7 @@ impl App {
                     let st = self.state.lock().unwrap();
                     st.sessions.iter().flat_map(|s| st.chats_of(&s.id)).collect()
                 };
-                reply = Some(serde_json::json!({ "t": "recent_chats", "chats": self.hub.recent(&panels, 3) }).to_string());
+                reply = Some(serde_json::json!({ "t": "recent_chats", "chats": self.hub.recent(&panels, 3), "spells": self.hub.spell_uses(&panels) }).to_string());
                 changed = false;
             }
             DocOpen { panel, doc } => {

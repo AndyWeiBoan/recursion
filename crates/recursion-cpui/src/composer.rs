@@ -9,6 +9,7 @@ use crate::view::{Act, Draft, Window};
 use cpui::{Align, FileDialog, Key, LineCap, Path, Place, Response, Side, StrokeStyle, Ui};
 use base64::Engine;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 /// The names offered while one is written after an @.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -277,7 +278,7 @@ impl Window {
                         });
                         ui.column().w_fill().h(1).bg(l.line).children(|_| {});
                     }
-                    self.with_it(ui, &mut draft, l);
+                    self.with_it(ui, panel, &mut draft, l);
                     // As the line above says; not the one that ends a word of an input method. Before
                     // the box, which would let go of the keyboard with it.
                     if self.typing && !composing && back.is_some() && ui.take_key(Key::Escape) {
@@ -385,11 +386,31 @@ impl Window {
     }
 
     /// What goes with the words: files, spells, a Skill. Each is taken off by a click.
-    fn with_it(&mut self, ui: &mut Ui<'_>, d: &mut Draft, l: Look) {
+    fn with_it(&mut self, ui: &mut Ui<'_>, panel: &str, d: &mut Draft, l: Look) {
         if d.files.is_empty() && d.spells.is_empty() && d.skill.is_none() && d.refs.is_empty() && d.asks.is_empty() {
             return;
         }
+        let root = std::path::PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
         ui.flow().w_fill().px(6).gap(6).children(|ui| {
+            let media = &mut self.media;
+            // A picture is seen, not named; its cross always there, as nothing else says it can go.
+            let mut picture = |ui: &mut Ui<'_>, f: &str| {
+                ui.key(("picture", f), |ui| {
+                    let mut off = false;
+                    let shown = ui.stack().children(|ui| {
+                        let shown = media.chip(ui, f, panel, &root, (120.0, 60.0));
+                        if shown {
+                            let name = f.rsplit('/').next().unwrap_or(f);
+                            let ink = ui.theme().foreground;
+                            let (_, r) = ui.row().absolute().top(4).right(4).size(18, 18).center().rounded_full().bg(l.raised).border(1, l.line_strong).hover(|s| s.bg(l.sel)).children_with_response(|ui| drop(ui.icon(icons::CLOSE).size(10).text_color(ink)));
+                            ui.tooltip(&r, tr!("拿掉「{name}」"));
+                            off = r.clicked();
+                        }
+                        shown
+                    });
+                    (shown, off)
+                })
+            };
             let chip = |ui: &mut Ui<'_>, icon: Icon, name: &str| {
                 ui.key(name, |ui| {
                     let (_, r) = ui.row().h(26).px(8).gap(6).items_center().rounded(8).bg(l.lit(0.6)).hover(|s| s.bg(l.sel)).children_with_response(|ui| {
@@ -401,7 +422,14 @@ impl Window {
                     r.clicked()
                 })
             };
-            d.files.retain(|f| !chip(ui, icons::ATTACH, f));
+            d.files.retain(|f| {
+                if crate::media::kind_of(f) == Some(crate::media::Kind::Picture) {
+                    if let (true, off) = picture(ui, f) {
+                        return !off;
+                    }
+                }
+                !chip(ui, icons::ATTACH, f)
+            });
             d.refs.retain(|r| !chip(ui, icons::QUOTE, r["title"].as_str().filter(|t| !t.is_empty()).or(r["id"].as_str()).unwrap_or("?")));
             d.asks.retain(|a| {
                 let (icon, name) = crate::chat::asked(a);
@@ -456,16 +484,18 @@ impl Window {
     fn lists(&mut self, ui: &mut Ui<'_>, [ask, skill]: [Response; 2], whole: &Response, panel: &str, d: &mut Draft, l: Look) {
         // A debate or a swarm needs more than a prompt: not from here yet.
         let spells: Vec<Spell> = self.model.spells.iter().filter(|s| s.action.is_empty() && !s.hidden && !s.retired()).cloned().collect();
-        if let Some(s) = pick(ui, &ask, whole, &mut self.search, &spells, tr!("搜尋指令…"), tr!("沒有符合的指令"), l) {
+        if let Some(s) = pick(ui, &ask, whole, &mut self.search, &spells, Some(&self.model.spell_uses), tr!("搜尋指令…"), tr!("沒有符合的指令"), l) {
             match d.spells.iter().position(|x| x.name == s.name) {
                 Some(i) => drop(d.spells.remove(i)),
                 None => d.spells.push(s),
             }
+            self.mention.focus = true;
         }
         let none = vec![];
         let skills = self.model.skills.get(panel).unwrap_or(&none);
-        if let Some(s) = pick(ui, &skill, whole, &mut self.search, skills, tr!("搜尋 Skill…"), tr!("這些 agent 沒有可用的 Skill"), l) {
+        if let Some(s) = pick(ui, &skill, whole, &mut self.search, skills, None, tr!("搜尋 Skill…"), tr!("這些 agent 沒有可用的 Skill"), l) {
             d.skill = Some(s.name);
+            self.mention.focus = true;
         }
     }
 
@@ -702,15 +732,33 @@ fn reformat(ui: &mut Ui<'_>, input: &Response, text: &str, how: &str) {
     ui.focus(input);
 }
 
-/// A list to search over the box, as wide as it, of names and what each is; the one chosen.
+/// What a prompt is about: its first sentence.
+fn gist(what: &str) -> &str {
+    let line = what.trim_start().lines().next().unwrap_or_default();
+    let end = line.char_indices().find(|&(i, c)| "。！？".contains(c) || (".!?".contains(c) && line[i + 1..].starts_with(' ')));
+    end.map_or(line, |(i, c)| &line[..i + c.len_utf8()])
+}
+
+/// How many of the spells are shown before one looks for another.
+const TOP: usize = 5;
+
+/// A list to search over the box, as wide as it, of names and what each is; the one chosen. With
+/// `uses`, the most used come first, and only the first few until more are asked for.
 #[allow(clippy::too_many_arguments)]
-fn pick(ui: &mut Ui<'_>, by: &Response, whole: &Response, search: &mut String, of: &[Spell], hint: &str, none: &str, l: Look) -> Option<Spell> {
+fn pick(ui: &mut Ui<'_>, by: &Response, whole: &Response, search: &mut String, of: &[Spell], uses: Option<&HashMap<String, usize>>, hint: &str, none: &str, l: Look) -> Option<Spell> {
     let mut th = ui.theme();
     (th.surface, th.spacing) = (l.field, 4.0);
     ui.with_theme(th, |ui| ui.popover(by).by(whole).side(Side::Top).align(Align::Start).w(whole.rect().w).children(|ui| {
         ui.text_input(search).placeholder(hint).w_fill().autofocus();
         let part = search.to_lowercase();
-        let found: Vec<&Spell> = of.iter().filter(|s| s.name.to_lowercase().contains(&part) || s.description.to_lowercase().contains(&part)).collect();
+        let mut found: Vec<&Spell> = of.iter().filter(|s| s.name.to_lowercase().contains(&part) || s.description.to_lowercase().contains(&part)).collect();
+        if let Some(uses) = uses {
+            found.sort_by_key(|s| std::cmp::Reverse(uses.get(&s.name).copied().unwrap_or(0)));
+        }
+        // Forgotten as the list closes.
+        let (all, mut more) = (ui.local("all", || false), false);
+        let left = if uses.is_none() || all || !part.is_empty() { 0 } else { found.len().saturating_sub(TOP) };
+        found.truncate(found.len() - left);
         if found.is_empty() {
             ui.row().px(8).py(6).children(|ui| drop(ui.text(none).text_size(12.5).text_color(l.dim)));
         }
@@ -721,7 +769,7 @@ fn pick(ui: &mut Ui<'_>, by: &Response, whole: &Response, search: &mut String, o
                     let (_, r) = ui.row().w_fill().h(29).px(6).gap(8).items_center().rounded(7).hover(|x| x.bg(l.sel)).children_with_response(|ui| {
                         ui.text(&s.name).text_size(13).font_semibold();
                         let what = s.what();
-                        ui.text(what.lines().next().unwrap_or_default()).text_size(12).text_color(l.dim).truncate();
+                        ui.text(gist(what)).text_size(12).text_color(l.dim).truncate();
                     });
                     if r.clicked() {
                         chosen = Some(s.clone());
@@ -729,7 +777,11 @@ fn pick(ui: &mut Ui<'_>, by: &Response, whole: &Response, search: &mut String, o
                     }
                 });
             }
+            more = left > 0 && ui.button(tr!("更多指令（{left}）…")).small().ghost().clicked();
         });
+        if more {
+            ui.local_mut("all", || false, |a| *a = true);
+        }
         chosen
     }))?
 }

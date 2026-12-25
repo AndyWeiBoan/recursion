@@ -719,6 +719,19 @@ impl Hub {
         out.into_iter().take(limit).map(|(_, v)| v).collect()
     }
 
+    /// How often the human cast each spell in these chats, by its name.
+    pub fn spell_uses(&self, panels: &[String]) -> std::collections::BTreeMap<String, usize> {
+        let mut out = std::collections::BTreeMap::new();
+        for p in panels {
+            self.with_ws(p, |ws| {
+                for s in ws.messages.iter().filter(|m| m.from == "you").flat_map(|m| &m.spells) {
+                    *out.entry(s.name.clone()).or_insert(0) += 1;
+                }
+            });
+        }
+        out
+    }
+
     /// Close an agent's turn: record what it cost on the turn's first message.
     /// An agent is about to edit `path` (as it named it): kept as it is now, the first time in its turn.
     pub(crate) fn note_edit(&self, panel: &str, member: &str, path: &str) {
@@ -4052,6 +4065,22 @@ mod reply_marker_tests {
 #[cfg(test)]
 mod entry_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn spells_are_counted_as_the_human_cast_them() {
+        let hub = Hub::new();
+        let panels = [crate::model::new_id(), crate::model::new_id()];
+        let cast = |p: &str, from: &str, names: &[&str]| {
+            let mut x = msg(from, Body::Text { text: "hi".into() }, false);
+            x.spells = names.iter().map(|n| serde_json::from_value(json!({ "name": n, "prompt": "do" })).unwrap()).collect();
+            hub.push_msg(p, x);
+        };
+        cast(&panels[0], "you", &["Doc", "Image"]);
+        cast(&panels[1], "you", &["Doc"]);
+        cast(&panels[1], "a", &["Todo"]);
+        let uses = hub.spell_uses(&panels);
+        assert_eq!(uses.into_iter().collect::<Vec<_>>(), [("Doc".to_string(), 2), ("Image".to_string(), 1)]);
+    }
 
     #[tokio::test]
     async fn join_sends_only_recent_lines_current_image_and_lookup_guide() {

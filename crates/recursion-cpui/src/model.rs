@@ -669,6 +669,8 @@ pub struct Model {
     pub home: Option<String>,
     /// When each chat was last talked in.
     pub recent: HashMap<String, u64>,
+    /// How often the human cast each spell, by its name.
+    pub spell_uses: HashMap<String, usize>,
     /// The chat a question on Welcome made.
     pub answered: Option<String>,
     /// Done as asked, to be said once.
@@ -780,6 +782,10 @@ impl Model {
         match kind.as_str() {
             "home_chat" => return self.answered = m["panel"].as_str().map(str::to_string),
             "recent_chats" => {
+                // Left as it is by a daemon that doesn't tell.
+                if let Some(uses) = m["spells"].as_object() {
+                    self.spell_uses = uses.iter().filter_map(|(k, n)| Some((k.clone(), n.as_u64()? as usize))).collect();
+                }
                 self.recent = m["chats"].as_array().into_iter().flatten().filter_map(|c| Some((c["panel"].as_str()?.into(), c["ts"].as_u64()?))).collect();
                 return;
             }

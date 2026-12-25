@@ -525,7 +525,7 @@ impl Say<'_> {
             }
             for f in &m.files {
                 ui.key(f, |ui| {
-                    if media::kind_of(f) == Some(media::Kind::Picture) && self.media.chip(ui, f, self.panel, self.root) {
+                    if media::kind_of(f) == Some(media::Kind::Picture) && self.media.chip(ui, f, self.panel, self.root, (70.0, 44.0)) {
                         return;
                     }
                     let name = f.rsplit(['/', '\\']).next().unwrap_or(f);
@@ -738,23 +738,22 @@ fn plan(ui: &mut Ui<'_>, m: &Msg, live: bool, unfolded: &mut HashSet<String>) {
         ui.key(i, |ui| ui.row().w_fill().pl(18).py(1).gap(9).children(|ui| {
             let color = match t.state.as_str() { "doing" => ink, "done" => l.faint, _ => l.dim };
             let (doing, over) = (t.state == "doing" && live, t.state == "done");
-            ui.row().h(20).items_center().children(|ui| { ui.canvas(10, 10).pointer_events_none().paint(|p| {
+            ui.row().h(20).items_center().children(|ui| {
+                if doing {
+                    let mut th = ui.theme();
+                    th.muted_foreground = ink;
+                    return ui.with_theme(th, |ui| drop(ui.spinner().size(11)));
+                }
+                ui.canvas(10, 10).pointer_events_none().paint(|p| {
                 let mut line = cpui::Path::new();
                 if over {
                     line.move_to(0.8, 5.4);
                     line.line_to(3.6, 8.0);
                     line.line_to(9.2, 2.2);
                 } else {
-                    // A ring; of the one it is on, open at the right. Not turning: that alone would
-                    // draw the window over and over for as long as it works.
-                    let (from, to) = if doing { (0.8f32, 5.5f32) } else { (0.0, std::f32::consts::TAU) };
-                    for k in 0..=24 {
-                        let a = from + (to - from) * k as f32 / 24.0;
-                        let at = (5.0 + 4.3 * a.cos(), 5.0 + 4.3 * a.sin());
-                        if k == 0 { line.move_to(at.0, at.1); } else { line.line_to(at.0, at.1); }
-                    }
+                    line.arc((5.0, 5.0), 4.3, 0.0, std::f32::consts::TAU);
                 }
-                p.stroke_path(&line, cpui::StrokeStyle::new(if doing || over { 1.5 } else { 1.0 }), color);
+                p.stroke_path(&line, cpui::StrokeStyle::new(if over { 1.5 } else { 1.0 }), color);
             }); });
             ui.rich_text::<()>(|x| {
                 let run = x.text(&t.text);
