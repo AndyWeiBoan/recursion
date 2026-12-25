@@ -1367,9 +1367,20 @@ mod tests {
         h.app.open("p");
         h.frame();
         assert!(!h.app.web.pages["b"].shown && h.app.web.runs());
+        // Asleep before long, its process gone; seen again it is where it was.
+        let engine = h.app.web.engine.as_ref().unwrap().child.id();
+        let alive = move || std::fs::read_to_string(format!("/proc/{engine}/task/{engine}/children")).unwrap().split_whitespace().filter(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.starts_with("WebKitWeb"))).count();
+        assert_eq!(alive(), 1);
+        until(&mut h, "asleep", &|_| alive() == 0);
         h.app.open("b");
         h.frame();
-        assert!(h.app.web.pages["b"].shown);
+        assert!(h.app.web.pages["b"].shown && dot(&h.app, "b", 300, 100) == [0, 200, 0], "its picture at once");
+        until(&mut h, "awake", &|w| alive() == 1 && w.web.pages["b"].on && !w.web.pages["b"].loading);
+        for _ in 0..60 {
+            h.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(dot(&h.app, "b", 300, 100), [0, 200, 0]);
         // Nothing there: said, with a way to try again.
         h.app.model.apply(state("http://127.0.0.1:9/", 1));
         until(&mut h, "refused", &|w| w.web.pages["b"].failed.is_some());

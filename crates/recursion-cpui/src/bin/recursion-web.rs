@@ -87,10 +87,80 @@ document.getElementById("f").srcdoc = SRC;
         resting: Cell<bool>,
         /// Little of it was new in the last picture; when a hand was last at it.
         small: Cell<bool>,
+        doc: bool,
+        opened: RefCell<Value>,
+        /// Something was written in it since it was loaded; it came of something sent, which going
+        /// there again would send once more.
+        typed: Cell<bool>,
+        posted: Cell<bool>,
+        sends: Cell<bool>,
         touched: Cell<Instant>,
     }
 
     type Pages = Rc<RefCell<HashMap<u64, Rc<Page>>>>;
+
+    /// A page no one looks at: what it takes to be as it was, and nothing drawn or run. The window
+    /// still has the last picture of it, seen until it is there again.
+    struct Asleep {
+        /// What it was opened with, its size as told since.
+        opened: Value,
+        zoom: f64,
+        /// Where it had been and is, how far down, and what was in its fields.
+        state: Option<webkit2gtk::WebViewSessionState>,
+        url: String,
+        /// What it kept for as long as it is open (`sessionStorage`), and whose.
+        kept: String,
+    }
+
+    thread_local! {
+        static ASLEEP: RefCell<HashMap<u64, Asleep>> = RefCell::default();
+    }
+
+    /// Left for this long it sleeps: not at each tab passed on the way to another.
+    const NAP: Duration = Duration::from_millis(1000);
+
+    /// What a page kept, or that it is to stay: written in, with words in a field yet or where they
+    /// can't be seen from here.
+    const LEAVING: &str = "(() => {
+        const all = [...document.querySelectorAll('*')], at = document.activeElement;
+        const words = (e) => e.isContentEditable ? e.textContent.trim() : /^(textarea|input)$/i.test(e.tagName) && !/^(hidden|checkbox|radio|button|submit|reset|range|color|image)$/.test(e.type) && e.getClientRects().length && e.value;
+        if (TYPED && ((at && at.tagName === 'IFRAME') || all.some((e) => e.shadowRoot || words(e)))) return 'stay';
+        try { return JSON.stringify([location.origin, Object.entries(sessionStorage)]); } catch { return ''; }
+    })()";
+
+    /// Has a page no one looks at let go of, unless it does something or would lose something.
+    fn nap(id: u64, pages: &Pages) {
+        let pages = pages.clone();
+        glib::timeout_add_local_once(NAP, move || {
+            let Some(p) = pages.borrow().get(&id).cloned() else { return };
+            if !p.may_sleep() {
+                // Its sound may end, or what it asked be answered.
+                if !p.shown.get() && !(p.doc && p.typed.get()) && !p.posted.get() {
+                    glib::timeout_add_local_once(Duration::from_secs(10), move || nap(id, &pages));
+                }
+                return;
+            }
+            let v = p.view.clone();
+            // Its scripts may hang: then it stays, as it never answers.
+            v.evaluate_javascript(&LEAVING.replace("TYPED", if p.typed.get() { "true" } else { "false" }), None, None, gtk::gio::Cancellable::NONE, move |r| {
+                if !p.may_sleep() || !pages.borrow().get(&id).is_some_and(|now| Rc::ptr_eq(now, &p)) {
+                    return;
+                }
+                let kept = r.map(|v| v.to_string()).unwrap_or_default();
+                if kept == "stay" {
+                    return;
+                }
+                let kept = Some(kept).filter(|t| t.starts_with('[')).unwrap_or_default();
+                let state = if p.doc { None } else { p.view.session_state() };
+                let url = p.view.uri().map(|u| u.to_string()).unwrap_or_default();
+                let one = Asleep { opened: p.opened.borrow().clone(), zoom: p.zoom.get(), state, url, kept };
+                ASLEEP.with(|a| a.borrow_mut().insert(id, one));
+                pages.borrow_mut().remove(&id);
+                // SAFETY: nothing holds it but what goes with it.
+                unsafe { p.window.destroy() };
+            });
+        });
+    }
 
     fn say(m: Value) {
         let mut out = std::io::stdout().lock();
@@ -193,6 +263,11 @@ document.getElementById("f").srcdoc = SRC;
     }
 
     impl Page {
+        /// No one looks at it, and it plays nothing, asks nothing, and has nothing to lose.
+        fn may_sleep(&self) -> bool {
+            !self.shown.get() && !(self.doc && self.typed.get()) && !self.posted.get() && !self.sends.get() && self.asks.borrow().is_none() && !self.view.is_playing_audio()
+        }
+
         /// Sends what is new of it, once the last was taken in and not too soon after it.
         fn draw(self: &Rc<Page>, id: u64) {
             if !self.ready.get() || self.waiting.get() || !self.shown.get() || self.blank.get() || self.dirty.get().is_none() {
@@ -324,6 +399,9 @@ document.getElementById("f").srcdoc = SRC;
         }
 
         fn resize(&self, m: &Value) {
+            for k in ["w", "h", "scale"] {
+                self.opened.borrow_mut()[k] = m[k].clone();
+            }
             let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
             let scale = n("scale").clamp(0.5, 8.0);
             let to = ((n("w") as i32).clamp(16, 8192), (n("h") as i32).clamp(16, 8192));
@@ -339,7 +417,8 @@ document.getElementById("f").srcdoc = SRC;
                 self.view.set_size_request(w, h);
                 self.window.set_default_size(w, h);
                 self.window.resize(w, h);
-                self.dirty.set(Some((0, 0, to.0, to.1)));
+                self.dirty.set(None);
+                self.view.queue_draw();
             }
         }
 
@@ -477,10 +556,15 @@ document.getElementById("f").srcdoc = SRC;
         addEventListener('beforeunload', last);
     })()";
 
-    fn open(id: u64, m: &Value, pages: &Pages, web: &WebContext, docs: &OnceCell<WebContext>) {
+    fn open(id: u64, m: &Value, pages: &Pages, web: &WebContext, docs: &OnceCell<WebContext>, was: Option<&Asleep>) {
         let html = m["html"].as_str().map(around);
         let content = UserContentManager::new();
         content.add_script(&UserScript::new(NO_FADES, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
+        if let Some(w) = was.filter(|w| !w.kept.is_empty()) {
+            // Before its own scripts look for it; those of a page gone to since find their own.
+            let back = format!("(() => {{ try {{ const [of, all] = JSON.parse({}); if (location.origin === of && !sessionStorage.length) for (const [k, v] of all) sessionStorage.setItem(k, v); }} catch {{}} }})()", quoted(&w.kept));
+            content.add_script(&UserScript::new(&back, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
+        }
         if html.is_some() {
             content.connect_script_message_received(Some("recursion"), move |_, r| told(id, &r.js_value().map(|v| v.to_string()).unwrap_or_default()));
             content.register_script_message_handler("recursion");
@@ -493,7 +577,10 @@ document.getElementById("f").srcdoc = SRC;
         let window = gtk::OffscreenWindow::new();
         window.add(&view);
         let deep = Cell::new(view.scale_factor().max(1));
-        let page = Rc::new(Page { deep, window, view, dirty: Cell::new(None), ready: Cell::new(true), sent: Cell::new(Instant::now() - APART), waiting: Cell::new(false), shown: Cell::new(true), blank: Cell::new(true), size: Cell::new((0, 0)), scale: Cell::new(0.0), zoom: Cell::new(1.0), menu: RefCell::new(None), asks: RefCell::new(None), held: Cell::new(0), last: RefCell::default(), spare: Cell::new(None), kept: Cell::new(Instant::now()), resting: Cell::new(false), small: Cell::new(false), touched: Cell::new(Instant::now()) });
+        let page = Rc::new(Page { deep, window, view, dirty: Cell::new(None), ready: Cell::new(true), sent: Cell::new(Instant::now() - APART), waiting: Cell::new(false), shown: Cell::new(true), blank: Cell::new(true), size: Cell::new((0, 0)), scale: Cell::new(0.0), zoom: Cell::new(1.0), menu: RefCell::new(None), asks: RefCell::new(None), held: Cell::new(0), last: RefCell::default(), spare: Cell::new(None), kept: Cell::new(Instant::now()), resting: Cell::new(false), small: Cell::new(false), touched: Cell::new(Instant::now()), doc: html.is_some(), opened: RefCell::new(m.clone()), typed: Cell::new(false), posted: Cell::new(false), sends: Cell::new(false) });
+        if let Some(w) = was {
+            page.zoom.set(w.zoom);
+        }
         page.resize(m);
         page.window.set_app_paintable(true);
         let weak = Rc::downgrade(&page);
@@ -520,6 +607,10 @@ document.getElementById("f").srcdoc = SRC;
         }
         let weak = Rc::downgrade(&page);
         v.connect_load_changed(move |_, e| {
+            if let Some(p) = weak.upgrade().filter(|_| e == LoadEvent::Committed) {
+                p.typed.set(false);
+                p.posted.set(p.sends.replace(false));
+            }
             // A page is shown once it is all there, or soon after it began.
             if let Some(p) = weak.upgrade().filter(|p| p.blank.get()) {
                 match e {
@@ -585,8 +676,17 @@ document.getElementById("f").srcdoc = SRC;
             None
         });
         let doc = html.is_some();
+        let weak = Rc::downgrade(&page);
         v.connect_decide_policy(move |_, d, kind| {
             let nav = d.downcast_ref::<NavigationPolicyDecision>();
+            if let (PolicyDecisionType::NavigationAction, Some(p), Some(mut a)) = (kind, weak.upgrade(), nav.and_then(|n| n.navigation_action())) {
+                // Sent on from there, it is a page like any other.
+                match a.request().and_then(|r| r.http_method()) {
+                    Some(m) if m != "GET" => p.sends.set(true),
+                    _ if a.is_redirect() => p.sends.set(false),
+                    _ => {}
+                }
+            }
             let url = nav.and_then(|n| n.navigation_action()).and_then(|a| a.request()).and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
             if kind == PolicyDecisionType::Response {
                 let r = d.downcast_ref::<webkit2gtk::ResponsePolicyDecision>();
@@ -617,7 +717,17 @@ document.getElementById("f").srcdoc = SRC;
             Some(h) => {
                 v.load_html(&h, None);
             }
-            None => v.load_uri(m["url"].as_str().unwrap_or("about:blank")),
+            None => {
+                let there = was.and_then(|w| w.state.as_ref()).and_then(|state| {
+                    v.restore_session_state(state);
+                    webkit2gtk::BackForwardListExt::current_item(&v.back_forward_list()?)
+                });
+                match (there, was) {
+                    (Some(i), _) => v.go_to_back_forward_list_item(&i),
+                    (None, Some(w)) if !w.url.is_empty() => v.load_uri(&w.url),
+                    _ => v.load_uri(m["url"].as_str().unwrap_or("about:blank")),
+                }
+            }
         }
         pages.borrow_mut().insert(id, page);
     }
@@ -635,7 +745,30 @@ document.getElementById("f").srcdoc = SRC;
                 // SAFETY: nothing holds it but what goes with it.
                 unsafe { p.window.destroy() };
             }
-            return open(id, m, pages, web, docs);
+            ASLEEP.with(|a| a.borrow_mut().remove(&id));
+            return open(id, m, pages, web, docs, None);
+        }
+        // Asleep it takes in what it is to be, and wakes to be seen or to go somewhere.
+        if let Some(mut w) = ASLEEP.with(|a| a.borrow_mut().remove(&id)) {
+            match what {
+                "close" => return,
+                "size" => {
+                    for k in ["w", "h", "scale"] {
+                        w.opened[k] = m[k].clone();
+                    }
+                }
+                "zoom" => w.zoom = m["to"].as_f64().unwrap_or(1.0).clamp(0.25, 5.0),
+                _ => {}
+            }
+            if what == "go" || (what == "show" && m["on"] == true) {
+                open(id, &w.opened.clone(), pages, web, docs, Some(&w));
+            } else {
+                ASLEEP.with(|a| a.borrow_mut().insert(id, w));
+                return;
+            }
+            if what == "show" {
+                return;
+            }
         }
         let Some(p) = pages.borrow().get(&id).cloned() else { return };
         if what != "got" && p.touched.replace(Instant::now()).elapsed() > CALM && p.waiting.replace(false) {
@@ -659,16 +792,36 @@ document.getElementById("f").srcdoc = SRC;
                 p.shown.set(on);
                 p.view.set_visible(on);
                 if on {
-                    let (w, h) = p.size.get();
-                    p.dirty.set(Some((0, 0, w, h)));
-                    p.draw(id);
+                    // By GTK, once it has its place again: nothing can be drawn of it before.
+                    p.dirty.set(None);
+                    p.view.queue_draw();
+                } else {
+                    nap(id, pages);
                 }
             }
-            "mouse" => p.mouse(m),
-            "key" => p.key(m),
+            "mouse" => {
+                // A document is only as it was opened when it wakes.
+                if p.doc && m["k"] != "move" {
+                    p.typed.set(true);
+                }
+                p.mouse(m);
+            }
+            "key" => {
+                // A letter, or in a document whatever may have changed it.
+                if p.doc || m["key"].as_str().is_some_and(|k| k.chars().count() == 1 || k == "BackSpace") && m["mods"].as_u64().unwrap_or(0) & 12 == 0 {
+                    p.typed.set(true);
+                }
+                p.key(m);
+            }
             "focus" => p.focus(m["on"] == true),
-            "text" => p.view.execute_editing_command_with_argument("InsertText", m["text"].as_str().unwrap_or_default()),
-            "edit" => p.view.execute_editing_command(m["what"].as_str().unwrap_or_default()),
+            "text" => {
+                p.typed.set(true);
+                p.view.execute_editing_command_with_argument("InsertText", m["text"].as_str().unwrap_or_default());
+            }
+            "edit" => {
+                p.typed.set(true);
+                p.view.execute_editing_command(m["what"].as_str().unwrap_or_default());
+            }
             "zoom" => {
                 p.zoom.set(m["to"].as_f64().unwrap_or(1.0).clamp(0.25, 5.0));
                 p.larger();
