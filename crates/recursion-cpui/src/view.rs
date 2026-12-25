@@ -666,11 +666,23 @@ impl Window {
         self.on_way[i].waits = self.on_way[i].waits.map(|n| n - 1);
         if short {
             // Not without one of its files; those still to come go into the box as well.
-            return self.not_sent(&panel);
+            self.not_sent(&panel);
         }
-        // In the order they were written.
-        while let Some(i) = self.on_way.iter().position(|s| s.panel == panel && s.held()).filter(|&i| self.on_way[i].waits == Some(0)) {
+    }
+
+    /// Those with all their files go, in the order each chat's were written. Not while the daemon's
+    /// messages are taken in: it is out of the window then, and nothing gets to it.
+    fn send_held(&mut self) {
+        let mut stay: Vec<String> = Vec::new();
+        for i in 0..self.on_way.len() {
             let s = &mut self.on_way[i];
+            if !s.held() || stay.contains(&s.panel) {
+                continue;
+            }
+            if s.waits > Some(0) {
+                stay.push(s.panel.clone());
+                continue;
+            }
             (s.waits, s.at) = (None, Instant::now());
             let m = s.message();
             self.send(m);
@@ -1463,6 +1475,7 @@ impl App for Window {
         self.media.news(ui);
         self.term_keys(ui);
         self.take_in(ui);
+        self.send_held();
         self.take_docs(ui);
         self.web_news(ui);
         self.board_news(ui);
@@ -2768,7 +2781,10 @@ mod tests {
             h.app.acts.push(Act::Send(json!({ "t": "files_grant", "panel": "p", "paths": vec!["/x/a.png"; n] })));
         };
         let came = |h: &mut Harness<Window>, paths: Value| {
+            // The daemon is out of the window while its messages are taken in: sent then, it is lost.
+            let n = h.app.sent.borrow().len();
             h.app.got(json!({ "t": "files_granted", "panel": "p", "paths": paths }));
+            assert_eq!(h.app.sent.borrow().len(), n);
             h.settle();
         };
         let say = |h: &mut Harness<Window>, t: &str| {

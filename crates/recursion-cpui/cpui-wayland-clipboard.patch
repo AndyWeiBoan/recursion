@@ -75,7 +75,14 @@ index f4775e0..486ea70 100644
      let x = (*X.get_or_init(connect))?;
      match x.owned.lock().unwrap_or_else(PoisonError::into_inner).clone() {
          Some(Owned::Text(text)) => return Some(String::from_utf8_lossy(&text).into_owned()),
-@@ -557,6 +608,9 @@ pub(crate) fn text() -> Option<String> {
+@@ -552,11 +603,15 @@ pub(crate) fn text() -> Option<String> {
+         Some(Owned::Png(_)) => return None,
+         None => {}
+     }
+-    request(x, x.atoms.utf8).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
++    // xclip gives the picture it holds whatever it is asked for.
++    request(x, x.atoms.utf8).filter(|bytes| !bytes.starts_with(b"\x89PNG")).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+ }
  
  /// The clipboard's PNG image: ours while we own it with one, none while we own it with text.
  pub(crate) fn image() -> Option<Vec<u8>> {
@@ -85,7 +92,7 @@ index f4775e0..486ea70 100644
      let x = (*X.get_or_init(connect))?;
      match x.owned.lock().unwrap_or_else(PoisonError::into_inner).clone() {
          Some(Owned::Png(png)) => return Some(png.to_vec()),
-@@ -567,10 +621,16 @@ pub(crate) fn image() -> Option<Vec<u8>> {
+@@ -567,10 +622,16 @@ pub(crate) fn image() -> Option<Vec<u8>> {
  }
  
  pub(crate) fn set_text(text: &str) {
