@@ -720,3 +720,18 @@ diff -ruN a/src/ui/feedback.rs b/src/ui/feedback.rs
          });
          self.ctx.repaint = true;
      }
+diff -ruN a/src/ui/button.rs b/src/ui/button.rs
+--- a/src/ui/button.rs	2026-12-26 04:18:34.619921649 +0800
++++ b/src/ui/button.rs	2026-12-26 04:18:34.636842937 +0800
+@@ -308,6 +308,11 @@
+         self.with(|b| b.loading = loading).disabled(loading)
+     }
+ 
++    /// While `busy`, shows a spinner in place of the icon, and can still be clicked.
++    pub fn busy(self, busy: bool) -> Self {
++        self.with(|b| b.loading = busy)
++    }
++
+     /// Keeps this button focusable while disabled, without allowing activation. Use this when
+     /// the user needs to find an unavailable action and read its explanation. A tooltip still
+     /// shows on keyboard focus, and [`tab_stop(false)`](Element::tab_stop) still skips it.

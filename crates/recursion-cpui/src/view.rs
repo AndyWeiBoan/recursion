@@ -2846,6 +2846,24 @@ mod tests {
     }
 
     #[test]
+    fn tools_at_work_can_be_opened() {
+        let mut m = msg("2", 2, "a", "text", "我來做。");
+        m["turn"] = true.into();
+        let mut call = msg("3", 3, "a", "tool", "");
+        (call["result"], call["ended"]) = (Value::Null, Value::Null);
+        let mut done = msg("4", 4, "a", "tool", "");
+        (done["name"], done["summary"], done["result"]) = ("Read".into(), "x.rs".into(), "裡面的字".into());
+        let mut h = window(vec![msg("1", 1, "you", "text", "做"), m, done, call]);
+        h.app.model.chats.get_mut("p").unwrap().members[0].status = "thinking".into();
+        let calm = |h: &mut Harness<Window>, ms: u64| drop(h.advance(std::time::Duration::from_millis(ms)));
+        calm(&mut h, 600);
+        assert!(!shows(&h, "裡面的字"));
+        h.click(Role::Button, "Bash · ls · 第 2 個");
+        calm(&mut h, 600);
+        assert!(shows(&h, "裡面的字"));
+    }
+
+    #[test]
     fn the_five_spells_most_used_come_first_and_the_rest_when_asked_for() {
         let mut h = sample();
         h.app.model.spells = ["甲", "乙", "丙", "丁", "戊", "己", "庚"].iter().map(|n| crate::model::Spell { name: n.to_string(), prompt: format!("說明{n}。第二句"), ..Default::default() }).collect();

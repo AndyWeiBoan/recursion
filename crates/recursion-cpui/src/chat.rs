@@ -787,7 +787,7 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
     let icon = if open { icons::DROPDOWN } else { icons::EXPAND };
     let mut th = ui.theme();
     th.foreground = l.dim;
-    let clicked = ui.with_theme(th, |ui| ui.button(label).ghost().small().icon(icon).loading(running).clicked());
+    let clicked = ui.with_theme(th, |ui| ui.button(label).ghost().small().icon(icon).busy(running).clicked());
     if clicked {
         if open {
             unfolded.remove(id);
