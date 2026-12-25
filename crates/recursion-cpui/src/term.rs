@@ -928,8 +928,11 @@ mod tests {
         // Ctrl+C stops what runs, Tab stays in the terminal.
         h.type_text("sleep 100");
         h.key(Key::Enter);
+        until(&mut h, "asleep", &|w| has(w, "$ sleep 100"));
+        std::thread::sleep(Duration::from_millis(200));
         h.shortcut(Shortcut::command('c'));
-        until(&mut h, "stopped", &|w| has(w, "^C"));
+        // What is typed before its prompt is back, the terminal drops.
+        until(&mut h, "stopped", &|w| has(w, "^C\n$"));
         h.type_text("echo do");
         h.key(Key::Backspace);
         h.key(Key::Tab);
@@ -974,6 +977,7 @@ mod tests {
         until(&mut h, "told", &|w| has(w, &format!("{} {}", new.rows, new.cols)));
         h.type_text("exit");
         h.key(Key::Enter);
+        until(&mut h, "the first shell again", &|w| w.terms[&panel].text().trim_end().rsplit_once("\nexit\n").is_some_and(|(_, after)| !after.is_empty()));
         std::thread::sleep(Duration::from_millis(300));
         h.shortcut(Shortcut::new('d').ctrl());
         until(&mut h, "ended", &|w| w.terms[&panel].exited);

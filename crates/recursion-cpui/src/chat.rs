@@ -27,6 +27,12 @@ pub enum Row {
     Text { at: usize, head: bool },
     /// What they shared: pictures, sounds, videos.
     Media { at: usize, all: Vec<Share> },
+    /// What its agent means to do in a turn.
+    Todo(usize),
+    /// An answer asked for again: only this line of it, until opened.
+    Earlier(usize),
+    /// The human asked for one again.
+    Redo(usize),
     /// A turn's tool calls, folded into one line under its words.
     Tools(Vec<usize>),
     /// What can be done with an agent's turn, below it: with its last words.
@@ -45,16 +51,18 @@ impl Row {
             Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) => (*at, 0),
             Row::Tools(calls) => (calls[0], 0),
             Row::Name(at) => (*at, 1),
+            Row::Todo(at) | Row::Earlier(at) | Row::Redo(at) => (*at, 4),
             Row::End(at) => (*at, 2),
             Row::Media { at, .. } => (*at, 3),
         }
     }
 }
 
-/// The log's lines, out of a chat's messages; `more`: there are earlier ones, not fetched yet.
+/// The log's lines, out of a chat's messages; `more`: there are earlier ones, not fetched yet;
+/// `unfolded`: with the earlier answers opened.
 /// An agent's turn stands together though others speak in between (Transcript in
 /// ui/src/WorkspaceView.tsx): its words, its tool calls on a line, then its cards.
-pub fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
+pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>) -> Vec<Row> {
     const OWN: [&str; 8] = ["text", "tool", "doc", "permission", "error", "changes", "todo", "think"];
     let mut turns: Vec<Vec<usize>> = Vec::new();
     let mut open: HashMap<&str, usize> = HashMap::new();
@@ -83,6 +91,8 @@ pub fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
             }
         }
     }
+    // Asked for again, by a message that quotes some of it.
+    let again: HashSet<&str> = messages.iter().filter(|m| redo(m)).filter_map(|m| Some(m.reply_to.as_ref()?.msg.as_str())).collect();
     let mut out = Vec::new();
     let all = turns.len();
     for (n, t) in turns.into_iter().enumerate() {
@@ -90,22 +100,28 @@ pub fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
         if m.from == "you" || m.from == "system" || !OWN.contains(&m.kind.as_str()) {
             match m.kind.as_str() {
                 "text" if m.text.is_empty() && m.files.is_empty() && m.spells.is_empty() && m.asks.is_empty() && m.skill.is_none() => {}
+                "text" if redo(m) => out.push(Row::Redo(t[0])),
                 "text" => out.push(Row::Text { at: t[0], head: true }),
                 "poll" => out.push(Row::Poll(t[0])),
                 _ => out.push(Row::Note(t[0])),
             }
             continue;
         }
+        if t.iter().any(|&i| again.contains(messages[i].id.as_str())) && !unfolded.contains(&earlier(m)) {
+            out.push(Row::Earlier(t[0]));
+            continue;
+        }
         let of = |kind: &str| t.iter().copied().filter(|&i| messages[i].kind == kind).collect::<Vec<_>>();
         let words: Vec<usize> = of("text").into_iter().filter(|&i| !messages[i].text.is_empty() || messages[i].streaming).collect();
         let calls = of("tool");
+        let plans: Vec<usize> = of("todo").into_iter().filter(|&i| !messages[i].todos.is_empty()).collect();
         let cards: Vec<Row> = t.iter().filter_map(|&i| match messages[i].kind.as_str() {
             "permission" => Some(Row::Ask(i)),
             "doc" => Some(Row::Doc(i)),
             "error" => Some(Row::Note(i)),
             _ => None,
         }).collect();
-        if words.is_empty() && (calls.is_empty() && cards.is_empty() || all > 1 && cut.contains(&n)) {
+        if words.is_empty() && (calls.is_empty() && cards.is_empty() && plans.is_empty() || all > 1 && cut.contains(&n)) {
             continue;
         }
         if words.is_empty() {
@@ -116,6 +132,7 @@ pub fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
         if !all.is_empty() {
             out.push(Row::Media { at: calls[0], all });
         }
+        out.extend(plans.into_iter().map(Row::Todo));
         if !calls.is_empty() {
             out.push(Row::Tools(calls));
         }
@@ -126,6 +143,15 @@ pub fn rows(messages: &[Msg], more: bool) -> Vec<Row> {
     }
     out.extend(asks);
     out
+}
+
+fn redo(m: &Msg) -> bool {
+    m.from == "you" && m.asks.iter().any(|a| a == "redo")
+}
+
+/// What an earlier answer that is opened is kept as, among what is unfolded.
+fn earlier(m: &Msg) -> String {
+    format!("earlier {}", m.id)
 }
 
 /// Opens a file or address with what the system opens it with.
@@ -141,7 +167,7 @@ impl Window {
         let l = look(ui);
         let chat = &self.model.chats[panel];
         if (self.lines.0.as_str(), self.lines.1) != (panel, chat.rev) {
-            self.lines = (panel.into(), chat.rev, rows(&chat.messages, chat.older > 0));
+            self.lines = (panel.into(), chat.rev, rows(&chat.messages, chat.older > 0, &self.unfolded));
         }
         if self.read.len() > READ {
             self.read.clear();
@@ -170,6 +196,7 @@ impl Window {
         // Where each message drawn is, for whose words are selected.
         let mut places: Vec<(usize, Rect)> = Vec::new();
         let mut link = None;
+        let mut opened = false;
         // Its own place for each chat: one goes back to where it was read.
         let (top, away) = ui.key(panel, |ui| ui.column().fill().children(|ui| {
             let log = ui.list(lines.len()).fill().estimated_row_height(90).stick_to_end().row_key(|i| {
@@ -211,6 +238,27 @@ impl Window {
                             }
                         }
                         Row::Media { all, .. } => ui.column().w_fill().pl(IN).pt(6).children(|ui| shown.show(ui, acts, all, panel, &root)),
+                        Row::Todo(at) => {
+                            let m = &chat.messages[*at];
+                            // The last it wrote in a turn still going.
+                            let live = at_work(&m.from) && chat.messages.iter().rev().find(|x| x.from == m.from && (x.kind == "todo" || x.turn)).is_some_and(|x| x.id == m.id);
+                            ui.column().w_fill().pl(IN).pt(4).children(|ui| plan(ui, m, live, unfolded));
+                        }
+                        Row::Earlier(at) => ui.column().w_fill().pl(IN - 8).pt(14).children(|ui| {
+                            let m = &chat.messages[*at];
+                            let mut th = ui.theme();
+                            th.foreground = l.dim;
+                            if ui.with_theme(th, |ui| ui.button(format_args!("@{} · 先前的回答 · 已重答", chat.name(&m.from))).icon(icons::RELOAD.at(12.0)).small().ghost().clicked()) {
+                                unfolded.insert(earlier(m));
+                                opened = true;
+                            }
+                        }),
+                        Row::Redo(at) => ui.row().w_fill().pt(10).gap(6).justify_end().items_center().children(|ui| {
+                            let m = &chat.messages[*at];
+                            let who = m.to.first().or(m.reply_to.as_ref().map(|r| &r.from));
+                            ui.icon(icons::RELOAD).size(12).text_color(l.dim);
+                            ui.text(format_args!("已請 @{} 重新回答", who.map_or("agent".into(), |w| chat.name(w)))).text_size(12.5).text_color(l.dim);
+                        }),
                         Row::Tools(calls) => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
                             let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
                             tools(ui, &calls, at_work(&calls[0].from), unfolded)
@@ -262,6 +310,11 @@ impl Window {
             }
             (ui.top_row(&log).0, away)
         }));
+        if opened {
+            // Its lines are worked out again.
+            self.lines.0.clear();
+            ui.request_repaint();
+        }
         if let Some(url) = link {
             // Only the web's: a message must not open whatever program a link names.
             if url.starts_with("https://") || url.starts_with("http://") {
@@ -369,7 +422,7 @@ impl Say<'_> {
         let l = look(ui);
         self.with_it(ui);
         for (i, t) in m.translations.iter().enumerate() {
-            ui.key(i, |ui| {
+            ui.key(("translated", i), |ui| {
                 ui.row().w_fill().gap(10).items_stretch().children(|ui| {
                     ui.column().w(2).bg(l.accent.alpha(0.6)).rounded_full().children(|_| {});
                     let text = if t.failed { "翻譯失敗" } else if t.text.is_empty() { "翻譯中…" } else { &t.text };
@@ -602,6 +655,63 @@ fn menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, quote: &str,
             yes: "封存".into(),
             then: json!({ "t": "recap_clear", "panel": panel, "upto": m.seq, "summarize": false, "compact": false }),
         });
+    }
+}
+
+/// An agent's to-do list (TodoPlan in ui/src/WorkspaceView.tsx): while it works the step it is on
+/// and the next two, the rest behind its first line; afterwards only that line.
+fn plan(ui: &mut Ui<'_>, m: &Msg, live: bool, unfolded: &mut HashSet<String>) {
+    let (l, ink) = (look(ui), ui.theme().foreground);
+    let open = unfolded.contains(&m.id);
+    let done = m.todos.iter().filter(|t| t.state == "done").count();
+    let stopped = if !live && done < m.todos.len() { " · 已停止" } else { "" };
+    let mut th = ui.theme();
+    th.foreground = l.dim;
+    let head = format!("待辦 {done} / {}{stopped}", m.todos.len());
+    let icon = if open { icons::DROPDOWN } else { icons::EXPAND };
+    let clicked = ui.row().ml(-8).children(|ui| ui.with_theme(th, |ui| ui.button(head).icon(icon).small().ghost().clicked()));
+    if clicked {
+        if open {
+            unfolded.remove(&m.id);
+        } else {
+            unfolded.insert(m.id.clone());
+        }
+    }
+    // An agent may skip ahead, leaving earlier ones not done.
+    let first = m.todos.iter().position(|t| t.state == "doing").or(m.todos.iter().position(|t| t.state != "done"));
+    let shown = match first {
+        _ if open => 0..m.todos.len(),
+        Some(i) if live => i..(i + 3).min(m.todos.len()),
+        _ => 0..0,
+    };
+    for i in shown {
+        let t = &m.todos[i];
+        ui.key(i, |ui| ui.row().w_fill().pl(18).py(1).gap(9).children(|ui| {
+            let color = match t.state.as_str() { "doing" => ink, "done" => l.faint, _ => l.dim };
+            let (doing, over) = (t.state == "doing" && live, t.state == "done");
+            ui.row().h(20).items_center().children(|ui| { ui.canvas(10, 10).pointer_events_none().paint(|p| {
+                let mut line = cpui::Path::new();
+                if over {
+                    line.move_to(0.8, 5.4);
+                    line.line_to(3.6, 8.0);
+                    line.line_to(9.2, 2.2);
+                } else {
+                    // A ring; of the one it is on, open at the right. Not turning: that alone would
+                    // draw the window over and over for as long as it works.
+                    let (from, to) = if doing { (0.8f32, 5.5f32) } else { (0.0, std::f32::consts::TAU) };
+                    for k in 0..=24 {
+                        let a = from + (to - from) * k as f32 / 24.0;
+                        let at = (5.0 + 4.3 * a.cos(), 5.0 + 4.3 * a.sin());
+                        if k == 0 { line.move_to(at.0, at.1); } else { line.line_to(at.0, at.1); }
+                    }
+                }
+                p.stroke_path(&line, cpui::StrokeStyle::new(if doing || over { 1.5 } else { 1.0 }), color);
+            }); });
+            ui.rich_text::<()>(|x| {
+                let run = x.text(&t.text);
+                if over { run.line_through(); }
+            }).text_size(13).line_height(20).text_color(color).w_fill();
+        }));
     }
 }
 

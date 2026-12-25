@@ -47,6 +47,16 @@ pub struct Msg {
     pub skill: Option<String>,
     /// Buttons it was sent with: "doc", "todo", ….
     pub asks: Vec<String>,
+    pub to: Vec<String>,
+    /// The message it answers.
+    pub reply_to: Option<ReplyTo>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ReplyTo {
+    pub msg: String,
+    pub from: String,
 }
 
 /// `state`: "todo", "doing" or "done".

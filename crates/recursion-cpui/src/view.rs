@@ -1281,13 +1281,63 @@ mod tests {
     #[test]
     fn tools_between_words_fold_into_one_line() {
         let m: Vec<Msg> = [msg("1", 1, "you", "text", "hi"), msg("2", 2, "a", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "a", "text", "done")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
-        assert_eq!(rows(&m, false), [Row::Text { at: 0, head: true }, Row::Text { at: 3, head: true }, Row::Tools(vec![1, 2]), Row::End(3)]);
+        assert_eq!(rows(&m, false, &Default::default()), [Row::Text { at: 0, head: true }, Row::Text { at: 3, head: true }, Row::Tools(vec![1, 2]), Row::End(3)]);
+    }
+
+    fn shows(h: &Harness<Window>, words: &str) -> bool {
+        h.find(Role::Label, words).is_some()
+    }
+
+    #[test]
+    fn an_answer_asked_for_again_folds_into_a_line() {
+        let mut first = msg("2", 2, "a", "text", "第一次的回答");
+        first["turn"] = true.into();
+        let mut then = msg("4", 4, "a", "text", "第二次的回答");
+        then["turn"] = true.into();
+        let mut again = msg("3", 3, "you", "text", "");
+        (again["asks"], again["reply_to"], again["to"]) = (json!(["redo"]), json!({ "msg": "2", "from": "a", "text": "" }), json!(["a"]));
+        let mut h = window(vec![msg("1", 1, "you", "text", "問題"), first, again, then]);
+        h.settle();
+        assert!(h.app.lines.2[1..3] == [Row::Earlier(1), Row::Redo(2)] && !shows(&h, "第一次的回答"));
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            h.assert_snapshot("redo");
+        }
+        h.click(Role::Button, "@claude · 先前的回答 · 已重答");
+        h.settle();
+        assert!(shows(&h, "第一次的回答") && shows(&h, "第二次的回答"));
+    }
+
+    #[test]
+    fn a_to_do_list_shows_the_step_it_is_on_and_the_next_two() {
+        let step = |text: &str, state: &str| json!({ "text": text, "state": state });
+        let mut m = msg("2", 2, "a", "text", "我來做。");
+        m["turn"] = true.into();
+        let list = json!({ "id": "3", "seq": 3, "from": "a", "kind": "todo", "todos": [step("讀原版", "done"), step("寫程式", "doing"), step("測試", "todo"), step("裝進 dev", "todo"), step("回報", "todo")] });
+        let mut h = window(vec![msg("1", 1, "you", "text", "做"), m, list, msg("4", 4, "a", "tool", "")]);
+        h.app.model.apply(json!({ "t": "ws_status", "panel": "p", "agent": "a", "status": "thinking" }));
+        let mut busy = h.app.model.chats["p"].clone();
+        busy.members[0].status = "thinking".into();
+        h.app.model.chats.insert("p".into(), busy);
+        (0..3).for_each(|_| drop(h.frame()));
+        let there = |h: &Harness<Window>| ["讀原版", "寫程式", "測試", "裝進 dev", "回報"].map(|s| shows(h, s));
+        assert_eq!(there(&h), [false, true, true, true, false]);
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            h.assert_snapshot("todo");
+        }
+        h.click(Role::Button, "待辦 1 / 5");
+        h.frame();
+        assert_eq!(there(&h), [true; 5]);
+        h.click(Role::Button, "待辦 1 / 5");
+        h.app.model.chats.get_mut("p").unwrap().members[0].status = "idle".into();
+        h.settle();
+        assert_eq!(there(&h), [false; 5]);
+        h.get(Role::Button, "待辦 1 / 5 · 已停止");
     }
 
     #[test]
     fn two_agents_at_work_have_a_line_of_tools_each() {
         let m: Vec<Msg> = [msg("1", 1, "a", "tool", ""), msg("2", 2, "b", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "b", "tool", "")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
-        assert_eq!(rows(&m, false), [Row::Name(0), Row::Tools(vec![0, 2]), Row::Name(1), Row::Tools(vec![1, 3])]);
+        assert_eq!(rows(&m, false, &Default::default()), [Row::Name(0), Row::Tools(vec![0, 2]), Row::Name(1), Row::Tools(vec![1, 3])]);
     }
 
     #[test]
