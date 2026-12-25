@@ -99,6 +99,9 @@ function steps([tag, a]) {
 
 const names = [...src.match(/const ICONS = \{([\s\S]*?)\n\}/)[1].matchAll(/^ {2}(\w+): (\w+),/gm)].map((m) => [m[1], m[2]]);
 names.push(["board", "Presentation"]); // the whiteboard's, named by itself in the app
+names.push(["forward", "ArrowRight"]); // a browser's
+// Those of the whiteboard's own page (ui/src/canvasEditor.html).
+for (const n of ["MousePointer2", "Square", "MoveUpRight", "Pencil", "Hand", "Spline", "ArrowUpRight", "BrushCleaning", "FileBraces", "ImageDown", "Undo2", "Redo2", "Group", "Ungroup", "Send"]) names.push([`board${n}`, n]);
 let out = `//! The app's icons by the names they have in ui/src/icons.tsx, on a grid of 24. Written by
 //! scripts/cpui-icons.mjs: change them there. Lucide's (ISC licence, lucide.dev), but \`FORMAT\`.
 #![allow(dead_code)]

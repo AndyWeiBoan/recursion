@@ -270,7 +270,6 @@ impl Window {
         if drawing {
             // One agent draws, on the board that is open.
             match artist(&chat, &draft.text) {
-                _ if !crate::web::there() => (go, _) = (false, self.acts.push(Act::NotYet("白板"))),
                 Some(who) if !away => {
                     if crate::model::named(&draft.text).is_empty() {
                         draft.text = format!("@{who} {}", draft.text.trim_start());
@@ -344,14 +343,8 @@ impl Window {
             self.acts.push(Act::Send(json!({ "t": "ws_skills", "panel": panel })));
         }
         let board = tool(ui, icons::BOARD.thick(17.0), "白板", self.boards.contains(panel));
-        if board.hovered() || d.spells.iter().any(|s| s.name.eq_ignore_ascii_case("draw")) {
-            // Most of what it takes is done by the time it is asked for.
-            self.board_soon(ui, panel);
-        }
         if board.clicked() {
-            if !crate::web::there() {
-                self.acts.push(Act::NotYet("白板"));
-            } else if !self.boards.remove(panel) {
+            if !self.boards.remove(panel) {
                 self.boards.insert(panel.into());
                 self.board_full = false;
             }

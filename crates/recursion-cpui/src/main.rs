@@ -1,6 +1,7 @@
 //! Recursion's chats in a native window drawn with CPUI (issue #73), joined to the daemon there is.
 
 mod board;
+mod scene;
 mod chat;
 mod composer;
 mod daemon;
@@ -58,6 +59,12 @@ fn main() {
     look::LOW.store(there && pingfang, std::sync::atomic::Ordering::Relaxed);
     let mut fonts = cpui::FontSet::default();
     term::fonts(&mut fonts);
+    // For pictures of whiteboards, in the font the window has.
+    let mut own = fonts.clone();
+    if there {
+        own.ui.insert(0, font.clone());
+    }
+    let _ = board::FONTS.set(own);
     let options = options.fonts(fonts);
     let options = if there { options.font(font) } else { options };
     if let Err(e) = cpui::run(options, window) {

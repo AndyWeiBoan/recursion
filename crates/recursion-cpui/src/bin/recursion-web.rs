@@ -55,11 +55,6 @@ addEventListener("message", (e) => {
 document.getElementById("f").srcdoc = SRC;
 </script>"#;
 
-    /// Around a chat's whiteboard, which is the app's own page.
-    const BOARD: &str = include_str!("board.html");
-    const EDITOR: &str = include_str!("../../../../ui/src/canvasEditor.html");
-    const STRINGS: &str = include_str!("../../../../locales/zh-TW.json");
-
     struct Page {
         window: gtk::OffscreenWindow,
         view: WebView,
@@ -111,12 +106,6 @@ document.getElementById("f").srcdoc = SRC;
     /// In a script: nothing of it may end that.
     fn quoted(text: &str) -> String {
         json!(text).to_string().replace("</", "<\\/").replace("<!--", "<\\!--")
-    }
-
-    fn board(host: &Value) -> String {
-        let all: serde_json::Map<String, Value> = serde_json::from_str(STRINGS).unwrap_or_default();
-        let ours: serde_json::Map<String, Value> = all.into_iter().filter(|(k, _)| k.starts_with("canvas.")).collect();
-        BOARD.replacen("STRINGS", &Value::Object(ours).to_string().replace("</", "<\\/"), 1).replacen("= HOST", &format!("= {}", host.to_string().replace("</", "<\\/")), 1).replacen("= EDITOR;", &format!("= {};", quoted(EDITOR)), 1)
     }
 
     /// A new file in the Downloads folder, under a name not taken.
@@ -415,21 +404,10 @@ document.getElementById("f").srcdoc = SRC;
     }
 
     fn open(id: u64, m: &Value, pages: &Pages, web: &WebContext, docs: &WebContext) {
-        let html = if m["board"] == true { Some(board(&m["host"])) } else { m["html"].as_str().map(around) };
-        let (board, content) = (m["board"] == true, UserContentManager::new());
+        let html = m["html"].as_str().map(around);
+        let content = UserContentManager::new();
         if html.is_some() {
-            let pages = Rc::downgrade(pages);
-            content.connect_script_message_received(Some("recursion"), move |_, r| {
-                let m = r.js_value().map(|v| v.to_string()).unwrap_or_default();
-                if let Some(p) = pages.upgrade().and_then(|p| p.borrow().get(&id).cloned()).filter(|_| board) {
-                    match m.as_str() {
-                        r#"{"action":"board","what":"ready"}"# => return p.unveil(),
-                        r#"{"action":"board","what":"stale"}"# => return p.blank.set(true),
-                        _ => {}
-                    }
-                }
-                told(id, &m)
-            });
+            content.connect_script_message_received(Some("recursion"), move |_, r| told(id, &r.js_value().map(|v| v.to_string()).unwrap_or_default()));
             content.register_script_message_handler("recursion");
         }
         let view = WebView::builder().web_context(if html.is_some() { docs } else { web }).user_content_manager(&content).build();
@@ -468,10 +446,10 @@ document.getElementById("f").srcdoc = SRC;
                 tell(&weak);
             });
         }
-        let (weak, whole) = (Rc::downgrade(&page), m["board"] != true);
+        let weak = Rc::downgrade(&page);
         v.connect_load_changed(move |_, e| {
-            // A page is shown once it is all there, or soon after it began; a board says when.
-            if let Some(p) = weak.upgrade().filter(|p| whole && p.blank.get()) {
+            // A page is shown once it is all there, or soon after it began.
+            if let Some(p) = weak.upgrade().filter(|p| p.blank.get()) {
                 match e {
                     LoadEvent::Finished => p.unveil(),
                     LoadEvent::Committed => drop(glib::timeout_add_local_once(SOON, move || p.unveil())),
@@ -614,8 +592,6 @@ document.getElementById("f").srcdoc = SRC;
             "focus" => p.focus(m["on"] == true),
             "text" => p.view.execute_editing_command_with_argument("InsertText", m["text"].as_str().unwrap_or_default()),
             "edit" => p.view.execute_editing_command(m["what"].as_str().unwrap_or_default()),
-            // To the page's own script.
-            "say" => p.view.evaluate_javascript(&format!("got({})", m["what"]), None, None, gtk::gio::Cancellable::NONE, |_| {}),
             "zoom" => {
                 p.zoom.set(m["to"].as_f64().unwrap_or(1.0).clamp(0.25, 5.0));
                 p.view.set_zoom_level(p.scale.get() * p.zoom.get());

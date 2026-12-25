@@ -198,6 +198,7 @@ pub struct Window {
     pub web: crate::web::Web,
     /// The chats whose whiteboard is open; over all of the window; where it was taken hold of.
     pub boards: HashSet<String>,
+    pub sheets: HashMap<String, crate::board::Sheet>,
     pub board_full: bool,
     pub board_held: Option<((f32, f32), [f32; 4])>,
     /// Each browser's address as written: its text, whether it has the keyboard, whether it is to.
@@ -262,6 +263,7 @@ impl Window {
             in_term: false,
             web: Default::default(),
             boards: HashSet::new(),
+            sheets: HashMap::new(),
             board_full: false,
             board_held: None,
             web_bars: HashMap::new(),
@@ -1034,7 +1036,7 @@ impl App for Window {
         self.take_in(ui);
         self.take_docs(ui);
         self.web_news(ui);
-        self.board_news();
+        self.board_news(ui);
         // The daemon keeps the choice for every window; here it is for the next start.
         if let Some(t) = &self.model.theme {
             self.prefs.theme = crate::look::chosen(t.as_deref()).into();
@@ -1083,7 +1085,7 @@ impl App for Window {
             self.board(ui, &p);
         }
         self.dialogs(ui);
-        self.web_rest(ui);
+        self.web_rest();
         self.set.fields.sweep(&mut self.acts);
         for a in std::mem::take(&mut self.acts) {
             self.act(ui, a);
