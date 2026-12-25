@@ -2370,6 +2370,22 @@ mod tests {
         assert_eq!((h.app.drafts["p"].refs.len(), h.app.rewinding.clone()), (1, Some(("p".into(), "6".into()))));
     }
 
+    /// Reads the clipboard there is: `cargo test a_picture_is_pasted -- --ignored` with one on it.
+    #[test]
+    #[ignore = "needs a picture on the clipboard"]
+    fn a_picture_is_pasted() {
+        let mut h = sample();
+        h.settle();
+        h.shortcut(Shortcut::command('v'));
+        h.settle();
+        let sent = h.app.sent.borrow().iter().find(|m| m["t"] == "image_paste").cloned().expect("sent");
+        assert!(sent["panel"] == "p" && sent["data"].as_str().is_some_and(|d| d.starts_with("iVBOR")));
+        // As the daemon answers.
+        h.app.got(json!({ "t": "files_granted", "panel": "p", "paths": ["/x/images/shot.png"] }));
+        h.settle();
+        assert!(h.find(Role::Label, "shot.png").is_some() && h.app.drafts["p"].ready());
+    }
+
     #[test]
     fn a_spell_alone_is_not_sent() {
         let mut h = sample();

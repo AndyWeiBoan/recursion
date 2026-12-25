@@ -7,6 +7,7 @@ use crate::model::{Chat, Member, Spell};
 use crate::settings::{self, Of};
 use crate::view::{Act, Draft, OnWay, Window};
 use cpui::{Align, FileDialog, Key, LineCap, Path, Place, Response, Side, StrokeStyle, Ui};
+use base64::Engine;
 use serde_json::{json, Value};
 
 /// The names offered while one is written after an @.
@@ -107,6 +108,10 @@ pub fn message(panel: &str, d: &Draft) -> Value {
         m["doubts"] = json!(doubts);
     }
     m
+}
+
+fn picture(panel: &str, png: &[u8]) -> Value {
+    json!({ "t": "image_paste", "panel": panel, "data": base64::engine::general_purpose::STANDARD.encode(png), "mime": "image/png" })
 }
 
 /// Who a drawing is asked of: the one named, else one at rest; none if there is nothing to draw, or
@@ -251,6 +256,12 @@ impl Window {
                         ui.select_text(&input, to..to);
                     }
                     self.typing = input.focused();
+                    // A picture on the clipboard: the daemon keeps it, and it comes back as a file of the chat's.
+                    if input.pasted() && !away {
+                        if let Some(png) = ui.clipboard_image().map(|i| i.into_png()) {
+                            self.acts.push(Act::Send(picture(panel, &png)));
+                        }
+                    }
                     if enter && input.changed() {
                         if let Some(at) = ui.text_selection(&input).map(|s| s.range().start).filter(|&at| at > 0 && draft.text.as_bytes().get(at - 1) == Some(&b'\n')) {
                             draft.text.remove(at - 1);

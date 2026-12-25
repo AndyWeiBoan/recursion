@@ -13,10 +13,10 @@ index ef6d23c..eb760bf 100644
  version = "0.13"
  default-features = false
 diff --git i/src/platform/linux.rs w/src/platform/linux.rs
-index f4775e0..eb330ab 100644
+index f4775e0..486ea70 100644
 --- i/src/platform/linux.rs
 +++ w/src/platform/linux.rs
-@@ -545,7 +545,42 @@ fn request(x: &X11, target: Atom) -> Option<Vec<u8>> {
+@@ -545,7 +545,58 @@ fn request(x: &X11, target: Atom) -> Option<Vec<u8>> {
      }
  }
  
@@ -29,26 +29,42 @@ index f4775e0..eb330ab 100644
 +        std::env::var_os("WAYLAND_DISPLAY").is_some()
 +    }
 +
-+    pub(super) fn text() -> Result<Option<String>, ()> {
++    fn get(kind: paste::MimeType<'_>) -> Result<Option<Vec<u8>>, ()> {
 +        if !here() {
 +            return Err(());
 +        }
-+        match paste::get_contents(paste::ClipboardType::Regular, paste::Seat::Unspecified, paste::MimeType::Text) {
++        match paste::get_contents(paste::ClipboardType::Regular, paste::Seat::Unspecified, kind) {
 +            Ok((mut from, _)) => {
 +                let mut bytes = Vec::new();
 +                std::io::Read::read_to_end(&mut from, &mut bytes).map_err(|_| ())?;
-+                Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
++                Ok(Some(bytes))
 +            }
 +            Err(paste::Error::ClipboardEmpty | paste::Error::NoMimeType | paste::Error::NoSeats) => Ok(None),
 +            Err(_) => Err(()),
 +        }
 +    }
 +
-+    pub(super) fn set_text(text: &str) -> Result<(), ()> {
++    pub(super) fn text() -> Result<Option<String>, ()> {
++        Ok(get(paste::MimeType::Text)?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
++    }
++
++    pub(super) fn png() -> Result<Option<Vec<u8>>, ()> {
++        get(paste::MimeType::Specific("image/png"))
++    }
++
++    fn set(data: &[u8], kind: copy::MimeType) -> Result<(), ()> {
 +        if !here() {
 +            return Err(());
 +        }
-+        copy::Options::new().copy(copy::Source::Bytes(text.as_bytes().into()), copy::MimeType::Text).map_err(|_| ())
++        copy::Options::new().copy(copy::Source::Bytes(data.into()), kind).map_err(|_| ())
++    }
++
++    pub(super) fn set_text(text: &str) -> Result<(), ()> {
++        set(text.as_bytes(), copy::MimeType::Text)
++    }
++
++    pub(super) fn set_png(png: &[u8]) -> Result<(), ()> {
++        set(png, copy::MimeType::Specific("image/png".into()))
 +    }
 +}
 +
@@ -59,7 +75,17 @@ index f4775e0..eb330ab 100644
      let x = (*X.get_or_init(connect))?;
      match x.owned.lock().unwrap_or_else(PoisonError::into_inner).clone() {
          Some(Owned::Text(text)) => return Some(String::from_utf8_lossy(&text).into_owned()),
-@@ -567,6 +602,9 @@ pub(crate) fn image() -> Option<Vec<u8>> {
+@@ -557,6 +608,9 @@ pub(crate) fn text() -> Option<String> {
+ 
+ /// The clipboard's PNG image: ours while we own it with one, none while we own it with text.
+ pub(crate) fn image() -> Option<Vec<u8>> {
++    if let Ok(png) = wayland_clipboard::png() {
++        return png;
++    }
+     let x = (*X.get_or_init(connect))?;
+     match x.owned.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+         Some(Owned::Png(png)) => return Some(png.to_vec()),
+@@ -567,10 +621,16 @@ pub(crate) fn image() -> Option<Vec<u8>> {
  }
  
  pub(crate) fn set_text(text: &str) {
@@ -67,5 +93,12 @@ index f4775e0..eb330ab 100644
 +        return;
 +    }
      own(Owned::Text(Arc::from(text.as_bytes())));
+ }
+ 
+ pub(crate) fn set_image(png: &[u8]) {
++    if wayland_clipboard::set_png(png).is_ok() {
++        return;
++    }
+     own(Owned::Png(Arc::from(png)));
  }
  
