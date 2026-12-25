@@ -5,7 +5,7 @@ use crate::icons;
 use crate::look::{avatar, beside, look, tool, tool_if, Icon, Look};
 use crate::model::{Chat, Member, Spell};
 use crate::settings::{self, Of};
-use crate::view::{Act, Draft, OnWay, Window};
+use crate::view::{Act, Draft, Window};
 use cpui::{Align, FileDialog, Key, LineCap, Path, Place, Response, Side, StrokeStyle, Ui};
 use base64::Engine;
 use serde_json::{json, Value};
@@ -322,7 +322,7 @@ impl Window {
                         let lists = self.tools(ui, panel, &draft);
                         ui.spacer();
                         self.members(ui, panel, &chat, &draft.text, l);
-                        let empty = !draft.ready();
+                        let empty = !draft.ready() && self.files_coming(panel) == 0;
                         let mut th = ui.theme();
                         (th.radius, th.control_height_sm, th.font_size_sm) = (16.0, 32.0, 14.0);
                         ui.with_theme(th, |ui| {
@@ -372,16 +372,13 @@ impl Window {
                 None => (go, _) = (false, self.acts.push(Act::Say(tr!("請描述要畫的內容，並指定一位可用的 Agent").into()))),
             }
         }
-        if go && !away && draft.ready() {
-            let mut m = message(panel, &draft);
+        if go && !away && (draft.ready() || self.files_coming(panel) > 0) {
             let mut from = None;
             if back.is_some() {
                 from = self.rewinding.take().map(|r| r.1);
-                (m["t"], m["msg"]) = (json!("ws_rewind"), json!(from));
                 self.held = None;
             }
-            self.send(m);
-            self.on_way.push(OnWay::new(panel, std::mem::take(&mut draft), from, &chat));
+            self.send_draft(panel, std::mem::take(&mut draft), from, &chat);
         }
         self.drafts.insert(panel.into(), draft);
         self.model.chats.insert(panel.into(), chat);

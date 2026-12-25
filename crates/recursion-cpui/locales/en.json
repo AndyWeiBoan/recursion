@@ -647,6 +647,7 @@
  "新群組「{new}」": "New group “{new}”",
  "新聊天": "New chat",
  "斷線時送出的訊息沒有送到，已放回輸入框": "The message sent as the connection dropped didn't arrive; it is back in the box",
+ "附件沒有加進來，訊息還沒送出，已放回輸入框": "An attachment couldn't be added, so the message wasn't sent; it is back in the box",
  "日": "Sun",
  "日期": "Date",
  "昨天": "Yesterday",

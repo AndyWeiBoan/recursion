@@ -144,6 +144,8 @@ pub struct OnWay {
     lost: bool,
     /// Given back, as it was put in the box: taken out again if it got there after all.
     back: Option<Draft>,
+    /// Not sent yet: how many files let in to the chat are still to come for it.
+    waits: Option<usize>,
 }
 
 impl OnWay {
@@ -153,7 +155,29 @@ impl OnWay {
             None => chat.messages.last().map_or(0, |m| m.seq),
         };
         let known = chat.messages.iter().filter(|m| m.from == "you" && m.seq > after).map(|m| m.id.clone()).collect();
-        OnWay { panel: panel.into(), draft, from, known, after, at: Instant::now(), lost: false, back: None }
+        OnWay { panel: panel.into(), draft, from, known, after, at: Instant::now(), lost: false, back: None, waits: None }
+    }
+
+    fn message(&self) -> Value {
+        let mut m = crate::composer::message(&self.panel, &self.draft);
+        if let Some(from) = &self.from {
+            (m["t"], m["msg"]) = (json!("ws_rewind"), json!(from));
+        }
+        m
+    }
+
+    /// Held here till the files it goes with are let in.
+    fn held(&self) -> bool {
+        self.waits.is_some() && !self.lost
+    }
+}
+
+/// How many files the daemon is asked to let in to a chat: it answers with their paths.
+fn letting_in(m: &Value, panel: &str) -> Option<usize> {
+    match m["t"].as_str()? {
+        "image_paste" if m["panel"] == panel => Some(1),
+        "files_grant" if m["panel"] == panel => Some(m["paths"].as_array().map_or(0, Vec::len)),
+        _ => None,
     }
 }
 
@@ -281,6 +305,8 @@ pub struct Window {
     pub rewinding: Option<(String, String)>,
     pub held: Option<Draft>,
     pub on_way: Vec<OnWay>,
+    /// Files each chat is still to be told are let in, in the order asked: how many each time.
+    pub letting: HashMap<String, std::collections::VecDeque<usize>>,
     /// Asked to close, and since when: it does once boards are kept (board.rs), or once `warned`.
     pub leaving: Option<Instant>,
     /// Where a board that couldn't be kept waits.
@@ -377,6 +403,7 @@ impl Window {
             rewinding: None,
             held: None,
             on_way: vec![],
+            letting: HashMap::new(),
             leaving: None,
             closing: false,
             warned: false,
@@ -537,6 +564,7 @@ impl Window {
                     self.away = Some(why);
                     self.model.dropped();
                     self.on_way.iter_mut().for_each(|s| s.lost = true);
+                    self.letting.clear();
                     self.know.unlock();
                     self.ask.sending = false;
                     self.terms.values_mut().for_each(crate::term::Term::lost);
@@ -560,11 +588,7 @@ impl Window {
             self.know.unlock();
             self.ask.sending = false;
             // It doesn't say which was refused.
-            for i in 0..self.on_way.len() {
-                if !self.on_way[i].lost && self.on_way[i].back.is_none() {
-                    self.give_back(i);
-                }
-            }
+            self.refused();
             ui.toast(e).key("error");
         }
         for s in std::mem::take(&mut self.model.said) {
@@ -586,19 +610,24 @@ impl Window {
         let whole = (m["t"] == "ws_state").then(|| m["panel"].as_str().unwrap_or_default().to_string());
         self.model.apply(m);
         for (panel, paths) in std::mem::take(&mut self.model.granted) {
-            let files = &mut self.drafts.entry(panel).or_default().files;
-            for p in paths {
-                if !files.contains(&p) {
-                    files.push(p);
-                }
-            }
+            self.let_in(panel, paths);
+        }
+        // No answer about its files: not kept from the human any longer.
+        while let Some(i) = self.on_way.iter().position(|s| s.held() && s.at.elapsed() >= Duration::from_secs(30)) {
+            let panel = self.on_way[i].panel.clone();
+            self.letting.remove(&panel);
+            self.not_sent(&panel);
         }
         self.on_way.retain(|s| s.lost || s.at.elapsed() < Duration::from_secs(30));
         let mut i = 0;
         while i < self.on_way.len() {
             let s = &self.on_way[i];
+            if s.held() {
+                i += 1;
+                continue;
+            }
             let there = self.model.chats.get(&s.panel).and_then(|c| {
-                let new = c.messages.iter().rev().take_while(|m| m.seq > s.after);
+                let new = c.messages.iter().rev().take_while(|m| m.seq > s.after && s.waits.is_none());
                 new.filter(|m| m.from == "you" && m.text.trim() == s.draft.text.trim() && !s.known.contains(&m.id)).last().map(|m| m.id.clone())
             });
             if let Some(id) = there {
@@ -617,6 +646,81 @@ impl Window {
                 i += 1;
             }
         }
+    }
+
+    /// Files a chat may use now: of the message that waits for them, else of what is in the box.
+    fn let_in(&mut self, panel: String, paths: Vec<String>) {
+        let asked = self.letting.get_mut(&panel).and_then(|c| c.pop_front()).unwrap_or(0);
+        let held = self.on_way.iter().position(|s| s.panel == panel && s.held() && s.waits > Some(0));
+        let short = paths.len() < asked;
+        let files = match held {
+            Some(i) => &mut self.on_way[i].draft.files,
+            None => &mut self.drafts.entry(panel.clone()).or_default().files,
+        };
+        for p in paths {
+            if !files.contains(&p) {
+                files.push(p);
+            }
+        }
+        let Some(i) = held else { return };
+        self.on_way[i].waits = self.on_way[i].waits.map(|n| n - 1);
+        if short {
+            // Not without one of its files; those still to come go into the box as well.
+            return self.not_sent(&panel);
+        }
+        // In the order they were written.
+        while let Some(i) = self.on_way.iter().position(|s| s.panel == panel && s.held()).filter(|&i| self.on_way[i].waits == Some(0)) {
+            let s = &mut self.on_way[i];
+            (s.waits, s.at) = (None, Instant::now());
+            let m = s.message();
+            self.send(m);
+        }
+    }
+
+    /// What is written goes, once the files asked for before it are let in.
+    pub fn send_draft(&mut self, panel: &str, draft: Draft, from: Option<String>, chat: &crate::model::Chat) {
+        let mut s = OnWay::new(panel, draft, from, chat);
+        let held = || self.on_way.iter().filter(|s| s.panel == panel && s.held());
+        let left = self.files_coming(panel);
+        if left > 0 || held().next().is_some() {
+            s.waits = Some(left);
+        } else {
+            self.send(s.message());
+        }
+        self.on_way.push(s);
+    }
+
+    /// How many times the daemon is still to say what it let in, for what is written now; asked in
+    /// this frame too.
+    pub fn files_coming(&self, panel: &str) -> usize {
+        let asked = self.acts.iter().filter(|a| matches!(a, Act::Send(m) if letting_in(m, panel).is_some())).count();
+        let theirs: usize = self.on_way.iter().filter(|s| s.panel == panel && s.held()).filter_map(|s| s.waits).sum();
+        (self.letting.get(panel).map_or(0, |c| c.len()) + asked).saturating_sub(theirs)
+    }
+
+    /// Something was refused: all that may have been it is in the box again, the latest first, so
+    /// that they stand there as written.
+    fn refused(&mut self) {
+        self.letting.clear();
+        for i in (0..self.on_way.len()).rev() {
+            if self.on_way[i].held() {
+                self.give_back(i);
+                self.on_way.remove(i);
+            } else if !self.on_way[i].lost && self.on_way[i].back.is_none() {
+                self.give_back(i);
+            }
+        }
+    }
+
+    /// What a chat still held never left: in the box again, as written.
+    fn not_sent(&mut self, panel: &str) {
+        for i in (0..self.on_way.len()).rev() {
+            if self.on_way[i].panel == panel && self.on_way[i].held() {
+                self.give_back(i);
+                self.on_way.remove(i);
+            }
+        }
+        self.model.said.push(tr!("附件沒有加進來，訊息還沒送出，已放回輸入框").into());
     }
 
     /// One that waited for its agents, in the box again, before what was written since.
@@ -767,7 +871,13 @@ impl Window {
         match act {
             Act::Send(v) => match &self.away {
                 Some(_) => drop(ui.toast(tr!("還沒連上 daemon，這次沒有送出")).key("away")),
-                None => self.send(v),
+                None => {
+                    let panel = v["panel"].as_str().unwrap_or_default();
+                    if let Some(n) = letting_in(&v, panel) {
+                        self.letting.entry(panel.into()).or_default().push_back(n);
+                    }
+                    self.send(v);
+                }
             },
             Act::Update(s) => {
                 if let Some(d) = &self.daemon {
@@ -2647,6 +2757,70 @@ mod tests {
         h.app.got(json!({ "t": "files_granted", "panel": "p", "paths": ["/x/images/shot.png"] }));
         h.settle();
         assert!(h.find(Role::Label, "shot.png").is_some() && h.app.drafts["p"].ready());
+    }
+
+    /// A picture pasted and Enter at once: the daemon hasn't let it in yet.
+    #[test]
+    fn a_message_waits_for_the_files_it_was_sent_with() {
+        let mut h = sample();
+        h.settle();
+        let ask = |h: &mut Harness<Window>, n: usize| {
+            h.app.acts.push(Act::Send(json!({ "t": "files_grant", "panel": "p", "paths": vec!["/x/a.png"; n] })));
+        };
+        let came = |h: &mut Harness<Window>, paths: Value| {
+            h.app.got(json!({ "t": "files_granted", "panel": "p", "paths": paths }));
+            h.settle();
+        };
+        let say = |h: &mut Harness<Window>, t: &str| {
+            h.type_text(t);
+            h.key(Key::Enter);
+            h.settle();
+        };
+        let sent = |h: &Harness<Window>| -> Vec<Value> { h.app.sent.borrow().iter().filter(|m| m["t"] == "ws_send").map(|m| json!([m["text"], m["files"]])).collect() };
+        // In the frame it is asked in, or later; a second one written meanwhile stays behind it.
+        ask(&mut h, 1);
+        say(&mut h, "看圖");
+        say(&mut h, "還有");
+        assert_eq!((sent(&h).len(), h.app.drafts["p"].text.as_str()), (0, ""));
+        // One asked after them is not theirs.
+        ask(&mut h, 1);
+        h.settle();
+        came(&mut h, json!(["/x/a.png"]));
+        assert_eq!(sent(&h), [json!(["看圖", ["/x/a.png"]]), json!(["還有", null])]);
+        came(&mut h, json!(["/x/b.png"]));
+        assert_eq!((sent(&h).len(), &h.app.drafts["p"].files), (2, &vec!["/x/b.png".to_string()]));
+        h.app.drafts.clear();
+        // A picture alone.
+        ask(&mut h, 1);
+        h.settle();
+        h.key(Key::Enter);
+        h.settle();
+        came(&mut h, json!(["/x/c.png"]));
+        assert_eq!(sent(&h).last(), Some(&json!(["", ["/x/c.png"]])));
+        // Not all of them came: not sent without.
+        ask(&mut h, 2);
+        say(&mut h, "兩張");
+        came(&mut h, json!(["/x/d.png"]));
+        assert_eq!((sent(&h).len(), h.app.drafts["p"].text.as_str(), h.app.drafts["p"].files.len()), (3, "兩張", 1));
+        h.app.drafts.clear();
+        // Refused, and what comes after is not kept waiting.
+        h.app.on_way.clear();
+        ask(&mut h, 1);
+        say(&mut h, "一");
+        say(&mut h, "二");
+        h.app.refused();
+        assert_eq!((sent(&h).len(), h.app.drafts["p"].text.as_str(), h.app.on_way.len()), (3, "一\n\n二", 0));
+        h.app.drafts.clear();
+        h.settle();
+        say(&mut h, "好");
+        assert_eq!(sent(&h).len(), 4);
+        // The line drops while one waits: it never left.
+        ask(&mut h, 1);
+        say(&mut h, "斷線");
+        h.app.on_way.iter_mut().for_each(|s| s.lost = true);
+        h.app.letting.clear();
+        h.app.got(json!({ "t": "ws_state", "panel": "p", "ws": { "messages": [{ "id": "9", "seq": 9, "from": "you", "kind": "text", "text": "斷線" }], "older": 5 } }));
+        assert!(h.app.drafts["p"].text.contains("斷線") && sent(&h).len() == 4);
     }
 
     #[test]
