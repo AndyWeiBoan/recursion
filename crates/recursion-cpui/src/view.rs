@@ -107,11 +107,13 @@ pub struct Prefs {
     pub dash: crate::dash::Pick,
     /// How large each browser's page is drawn, where not at 100%.
     pub web_zoom: std::collections::BTreeMap<String, f32>,
+    /// Where each chat's whiteboard was put, and its size.
+    pub boards: std::collections::BTreeMap<String, [f32; 4]>,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), web_zoom: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), web_zoom: Default::default(), boards: Default::default() }
     }
 }
 
@@ -194,6 +196,10 @@ pub struct Window {
     /// One has the keyboard, or a page.
     pub in_term: bool,
     pub web: crate::web::Web,
+    /// The chats whose whiteboard is open; over all of the window; where it was taken hold of.
+    pub boards: HashSet<String>,
+    pub board_full: bool,
+    pub board_held: Option<((f32, f32), [f32; 4])>,
     /// Each browser's address as written: its text, whether it has the keyboard, whether it is to.
     pub web_bars: HashMap<String, (String, bool, bool)>,
     /// The terminal a CLI logs in with, its title, and whether it was logged in before.
@@ -255,6 +261,9 @@ impl Window {
             terms: HashMap::new(),
             in_term: false,
             web: Default::default(),
+            boards: HashSet::new(),
+            board_full: false,
+            board_held: None,
             web_bars: HashMap::new(),
             setup: None,
             coming: None,
@@ -438,6 +447,8 @@ impl Window {
         self.ahead.retain(is);
         self.terms.retain(|p, _| is(p) || p.starts_with("setup-"));
         self.prefs.web_zoom.retain(|p, _| is(p));
+        self.prefs.boards.retain(|p, _| is(p));
+        self.boards.retain(is);
         self.web_bars.retain(|p, _| is(p));
         self.web.keep(|p| is(&p.to_string()));
         // The window asked for a moment ago: shown now that it is there.
@@ -1023,6 +1034,7 @@ impl App for Window {
         self.take_in(ui);
         self.take_docs(ui);
         self.web_news(ui);
+        self.board_news();
         // The daemon keeps the choice for every window; here it is for the next start.
         if let Some(t) = &self.model.theme {
             self.prefs.theme = crate::look::chosen(t.as_deref()).into();
@@ -1067,6 +1079,9 @@ impl App for Window {
             self.prefs.side = side;
             self.corner(ui);
         });
+        if let Some(p) = self.open.clone().filter(|p| self.model.chats.contains_key(p)) {
+            self.board(ui, &p);
+        }
         self.dialogs(ui);
         self.web_rest();
         self.set.fields.sweep(&mut self.acts);

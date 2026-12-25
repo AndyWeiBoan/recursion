@@ -1,5 +1,6 @@
 //! Recursion's chats in a native window drawn with CPUI (issue #73), joined to the daemon there is.
 
+mod board;
 mod chat;
 mod composer;
 mod daemon;

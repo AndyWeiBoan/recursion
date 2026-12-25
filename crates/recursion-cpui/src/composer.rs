@@ -74,6 +74,23 @@ pub fn message(panel: &str, d: &Draft) -> Value {
     m
 }
 
+/// Who a drawing is asked of: the one named, else one at rest; none if there is nothing to draw, or
+/// more than one is named.
+fn artist(chat: &Chat, text: &str) -> Option<String> {
+    let names = crate::model::named(text);
+    let said = text.trim_start();
+    let rest = said.strip_prefix('@').map_or(said, |r| r.split_once(char::is_whitespace).map_or("", |r| r.1));
+    if names.iter().any(|n| *n != names[0]) || rest.trim().is_empty() {
+        return None;
+    }
+    let mut there = chat.members.iter().filter(|m| !m.passing() && !m.muted);
+    match names.first() {
+        Some(n) => there.find(|m| m.alias.eq_ignore_ascii_case(n)),
+        None => there.clone().find(|m| m.idle()).or_else(|| there.next()),
+    }
+    .map(|m| m.alias.clone())
+}
+
 /// Everyone still at work, on one line over the box: scrolling up never hides it.
 fn busy_line(ui: &mut Ui<'_>, l: Look, chat: &Chat) {
     let all = chat.doing();
@@ -248,6 +265,22 @@ impl Window {
                 }
             });
         });
+        let mut go = go;
+        let drawing = go && draft.spells.iter().any(|s| s.name.eq_ignore_ascii_case("draw"));
+        if drawing {
+            // One agent draws, on the board that is open.
+            match artist(&chat, &draft.text) {
+                _ if !crate::web::there() => (go, _) = (false, self.acts.push(Act::NotYet("白板"))),
+                Some(who) if !away => {
+                    if crate::model::named(&draft.text).is_empty() {
+                        draft.text = format!("@{who} {}", draft.text.trim_start());
+                    }
+                    self.boards.insert(panel.into());
+                }
+                Some(_) => {}
+                None => (go, _) = (false, self.acts.push(Act::Say("請描述要畫的內容，並指定一位可用的 Agent".into()))),
+            }
+        }
         if go && !away && !(draft.text.trim().is_empty() && draft.files.is_empty()) {
             let mut m = message(panel, &draft);
             if back.is_some() {
@@ -310,8 +343,13 @@ impl Window {
             self.search.clear();
             self.acts.push(Act::Send(json!({ "t": "ws_skills", "panel": panel })));
         }
-        if tool(ui, icons::BOARD.thick(17.0), "白板", false).clicked() {
-            self.acts.push(Act::NotYet("白板"));
+        if tool(ui, icons::BOARD.thick(17.0), "白板", self.boards.contains(panel)).clicked() {
+            if !crate::web::there() {
+                self.acts.push(Act::NotYet("白板"));
+            } else if !self.boards.remove(panel) {
+                self.boards.insert(panel.into());
+                self.board_full = false;
+            }
         }
         let (icon, tip) = if self.tall { (icons::ZOOM_OUT, "收回輸入框") } else { (icons::ZOOM_IN, "放大輸入框") };
         if tool(ui, icon, tip, self.tall).clicked() {

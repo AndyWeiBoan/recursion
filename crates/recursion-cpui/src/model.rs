@@ -72,6 +72,10 @@ pub struct Member {
     pub model: String,
     pub running_model: String,
     pub muted: bool,
+    pub account: String,
+    /// There for one task or run of a workflow only.
+    pub temp_task: Value,
+    pub temp_run: Value,
     pub waiting_for: String,
     /// What it left running between its turns.
     pub bg_tasks: Vec<Value>,
@@ -94,6 +98,9 @@ pub struct Member {
 }
 
 impl Member {
+    pub fn passing(&self) -> bool {
+        [&self.temp_task, &self.temp_run].iter().any(|v| !matches!(v, Value::Null | Value::Bool(false)))
+    }
     pub fn runs(&self) -> &str {
         if self.running_model.is_empty() { &self.model } else { &self.running_model }
     }
@@ -594,6 +601,8 @@ pub struct Model {
     pub closed: Vec<Closed>,
     /// Come for the window to take: documents asked for, files let in to a chat, a thread opened.
     pub docs: Vec<(String, Option<String>)>,
+    /// Answers about whiteboards, and drawings for them.
+    pub boards: Vec<Value>,
     pub granted: Vec<(String, Vec<String>)>,
     pub thread: Option<(String, String)>,
 }
@@ -719,6 +728,7 @@ impl Model {
                 ));
                 return;
             }
+            "canvas" | "canvas_draw" => return self.boards.push(m),
             "daemon_info" => return self.info = Some(read(&mut m)),
             "doc" => {
                 if let Some(id) = m["doc"].as_str() {

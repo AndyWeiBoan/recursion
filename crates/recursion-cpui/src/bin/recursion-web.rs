@@ -51,6 +51,11 @@ addEventListener("message", (e) => {
 document.getElementById("f").srcdoc = SRC;
 </script>"#;
 
+    /// Around a chat's whiteboard, which is the app's own page.
+    const BOARD: &str = include_str!("board.html");
+    const EDITOR: &str = include_str!("../../../../ui/src/canvasEditor.html");
+    const STRINGS: &str = include_str!("../../../../locales/zh-TW.json");
+
     struct Page {
         window: gtk::OffscreenWindow,
         view: WebView,
@@ -94,9 +99,18 @@ document.getElementById("f").srcdoc = SRC;
     }
 
     fn around(html: &str) -> String {
-        // In a script: nothing of it may end that.
-        let src = json!(bridged(html)).to_string().replace("</", "<\\/").replace("<!--", "<\\!--");
-        AROUND.replace("SRC", &src)
+        AROUND.replace("SRC", &quoted(&bridged(html)))
+    }
+
+    /// In a script: nothing of it may end that.
+    fn quoted(text: &str) -> String {
+        json!(text).to_string().replace("</", "<\\/").replace("<!--", "<\\!--")
+    }
+
+    fn board() -> String {
+        let all: serde_json::Map<String, Value> = serde_json::from_str(STRINGS).unwrap_or_default();
+        let ours: serde_json::Map<String, Value> = all.into_iter().filter(|(k, _)| k.starts_with("canvas.")).collect();
+        BOARD.replacen("STRINGS", &Value::Object(ours).to_string().replace("</", "<\\/"), 1).replacen("= EDITOR", &format!("= {}", quoted(EDITOR)), 1)
     }
 
     /// A new file in the Downloads folder, under a name not taken.
@@ -378,7 +392,7 @@ document.getElementById("f").srcdoc = SRC;
     }
 
     fn open(id: u64, m: &Value, pages: &Pages, web: &WebContext, docs: &WebContext) {
-        let html = m["html"].as_str();
+        let html = if m["board"] == true { Some(board()) } else { m["html"].as_str().map(around) };
         let content = UserContentManager::new();
         if html.is_some() {
             content.connect_script_message_received(Some("recursion"), move |_, r| told(id, &r.js_value().map(|v| v.to_string()).unwrap_or_default()));
@@ -500,7 +514,7 @@ document.getElementById("f").srcdoc = SRC;
         });
         match html {
             Some(h) => {
-                v.load_html(&around(h), None);
+                v.load_html(&h, None);
             }
             None => v.load_uri(m["url"].as_str().unwrap_or("about:blank")),
         }
@@ -550,6 +564,8 @@ document.getElementById("f").srcdoc = SRC;
             "focus" => p.focus(m["on"] == true),
             "text" => p.view.execute_editing_command_with_argument("InsertText", m["text"].as_str().unwrap_or_default()),
             "edit" => p.view.execute_editing_command(m["what"].as_str().unwrap_or_default()),
+            // To the page's own script.
+            "say" => p.view.evaluate_javascript(&format!("got({})", m["what"]), None, None, gtk::gio::Cancellable::NONE, |_| {}),
             "zoom" => {
                 p.zoom.set(m["to"].as_f64().unwrap_or(1.0).clamp(0.25, 5.0));
                 p.view.set_zoom_level(p.scale.get() * p.zoom.get());
