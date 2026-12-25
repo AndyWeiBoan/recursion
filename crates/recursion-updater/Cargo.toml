@@ -1,0 +1,22 @@
+# Changes the daemon that runs for the one this release brought, and changes back when the new one
+# doesn't start. Begun by the window when it is needed, gone when done; outside both, so that either
+# can end. A workspace of its own, so the app's build and releases know nothing of it.
+[package]
+name = "recursion-updater"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = true
+codegen-units = 1

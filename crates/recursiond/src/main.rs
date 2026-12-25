@@ -3090,6 +3090,11 @@ fn give_memory_back() {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Asked by recursion-updater before it stops the daemon there is: whether this one runs here.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("recursiond {} protocol {PROTOCOL}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     drop_appimage_mounts();
     give_memory_back();
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())

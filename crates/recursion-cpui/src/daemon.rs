@@ -1,6 +1,7 @@
 //! The line to the daemon: its messages come in on a thread of their own and wake the window.
 //! Joined again by itself when it drops.
 
+use crate::update::Say;
 use cpui::Waker;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -14,22 +15,31 @@ pub enum Event {
     Joined,
     Dropped(String),
     Got(Value),
+    /// How the change to this release's daemon stands (update.rs).
+    Update(Option<crate::update::Note>),
 }
 
 pub struct Daemon {
     pub events: Receiver<Event>,
     out: UnboundedSender<String>,
+    update: Sender<Say>,
 }
 
 impl Daemon {
     pub fn join(home: PathBuf, waker: Waker) -> Daemon {
         let (tx, events) = channel();
         let (out, rx) = unbounded_channel();
+        let (update, say) = channel();
+        crate::update::watch(home.clone(), tx.clone(), say, waker.clone());
         std::thread::Builder::new()
             .name("daemon".into())
             .spawn(move || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(run(home, tx, rx, waker)))
             .unwrap();
-        Daemon { events, out }
+        Daemon { events, out, update }
+    }
+
+    pub fn tell(&self, s: Say) {
+        let _ = self.update.send(s);
     }
 
     pub fn send(&self, m: Value) {
@@ -40,6 +50,11 @@ impl Daemon {
 async fn run(home: PathBuf, tx: Sender<Event>, mut out: UnboundedReceiver<String>, waker: Waker) {
     let mut wait = 200;
     loop {
+        // Another language than this window's: not till it is changed for one that has it.
+        if !crate::update::speaks(&home) {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            continue;
+        }
         let why = match talk(&home, &tx, &mut out, &waker, &mut wait).await {
             // The window is gone.
             Ok(()) => return,

@@ -26,6 +26,8 @@ pub const BAR: u32 = 40;
 #[derive(Debug, Clone)]
 pub enum Act {
     Send(Value),
+    /// To the change of daemons (update.rs).
+    Update(crate::update::Say),
     /// The same, with nothing said while the daemon is away: many a second.
     Quiet(Value),
     /// A window of this project and kind, opened once it is there; given a chat, as its sub-window.
@@ -208,6 +210,7 @@ pub struct Window {
     pub recaps: crate::recaps::State,
     pub wiki: crate::wiki::State,
     pub know: crate::know::State,
+    pub update: Option<crate::update::Note>,
     /// The chat to go to once it is there.
     going: Option<String>,
     /// The chats whose whiteboard is open; over all of the window; where it was taken hold of.
@@ -278,6 +281,7 @@ impl Window {
             recaps: Default::default(),
             wiki: Default::default(),
             know: Default::default(),
+            update: None,
             going: None,
             boards: HashSet::new(),
             sheets: HashMap::new(),
@@ -398,6 +402,7 @@ impl Window {
                     self.terms.values_mut().for_each(crate::term::Term::lost);
                     self.web.lost();
                 }
+                Event::Update(n) => self.update = n,
                 Event::Got(m) => {
                     // The daemon says things of chats let go of, too: not taken back in for that.
                     let other = m["t"] == "ws_state" && !self.recent.iter().any(|p| m["panel"] == p.as_str());
@@ -519,6 +524,11 @@ impl Window {
                 Some(_) => drop(ui.toast("還沒連上 daemon，這次沒有送出").key("away")),
                 None => self.send(v),
             },
+            Act::Update(s) => {
+                if let Some(d) = &self.daemon {
+                    d.tell(s);
+                }
+            }
             Act::Quiet(v) => {
                 if self.away.is_none() {
                     self.send(v);
@@ -1123,6 +1133,7 @@ impl App for Window {
             ui.resizable(&mut side).min(220).max(440).unfolded(sight).first(|ui| me.borrow_mut().sidebar(ui)).second(|ui| me.borrow_mut().main(ui));
             self.prefs.side = side;
             self.corner(ui);
+            self.update_card(ui);
         });
         if let Some(p) = self.open.clone().filter(|p| self.model.chats.contains_key(p)) {
             self.board(ui, &p);
@@ -1185,6 +1196,64 @@ mod tests {
             windows.push(json!({ "id": "y", "root": { "panel": "under" } }));
         }
         json!({ "t": "state", "state": { "panels": { "p": { "kind": "workspace", "title": "dev" }, "alone": { "kind": "terminal", "title": "alone", "from": "gone" }, "under": { "kind": "terminal", "title": "under", "from": "p" } }, "sessions": [{ "id": "s", "name": "Recursion", "windows": windows }] } })
+    }
+
+    #[test]
+    fn a_change_of_daemons_is_told_and_answered() {
+        let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
+        let note = |phase: &str| crate::update::Note { phase: phase.into(), from: "1.2.0".into(), ..Default::default() };
+        h.app.update = Some(crate::update::Note { busy: Some(vec!["dev：@claude 在工作".into(), "終端 server：node 在跑".into()]), going: true, ..note("waiting") });
+        h.settle();
+        picture(&mut h, "update-waiting");
+        assert!(h.find(Role::Label, "dev：@claude 在工作").is_some());
+        h.click(Role::Button, "現在換");
+        h.click(Role::Button, "稍後");
+        h.app.update = Some(note("starting"));
+        h.settle();
+        assert!(h.find(Role::Button, "現在換").is_none(), "too late to say");
+        h.app.update = Some(crate::update::Note { error: "The daemon ended at once (exit status: 1)\ncannot read this".into(), ..note("restored") });
+        h.settle();
+        picture(&mut h, "update-restored");
+        h.click(Role::Button, "再試一次");
+        h.click(Role::Button, "知道了");
+        h.app.update = Some(crate::update::Note { shut: true, ..note("later") });
+        h.settle();
+        assert!(h.find(Role::Button, "知道了").is_none(), "nothing to go on with meanwhile");
+        h.click(Role::Button, "繼續更新");
+    }
+
+    /// JOIN: a folder whose daemon is of an earlier release, a program running in its terminal;
+    /// RECURSION_DAEMON and RECURSION_UPDATER: this release's.
+    #[test]
+    #[ignore = "needs an old daemon (scripts/updater-smoke.mjs)"]
+    fn changes_its_daemon() {
+        let home = PathBuf::from(std::env::var_os("JOIN").expect("JOIN"));
+        let version = || serde_json::from_slice::<Value>(&std::fs::read(home.join("daemon.json")).unwrap_or_default()).unwrap_or_default()["version"].as_str().unwrap_or_default().to_string();
+        let old = version();
+        assert_ne!(old, crate::update::RELEASE);
+        let mut h = Harness::with(Setup::new().size(1100, 700), Window::new(home.clone(), true));
+        let until = |h: &mut Harness<Window>, what: &str, f: &dyn Fn(&Harness<Window>) -> bool| {
+            for _ in 0..400 {
+                h.frame();
+                if f(h) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("{what}: {:?}, away {:?}", h.app.update, h.app.away);
+        };
+        until(&mut h, "waits", &|h| h.app.update.as_ref().is_some_and(|n| n.phase == "waiting" && n.busy.as_ref().is_some_and(|b| !b.is_empty())));
+        println!("{:?}", h.app.update);
+        // Used as ever meanwhile.
+        until(&mut h, "joined to the old one", &|h| h.app.away.is_none() && !h.app.model.projects.is_empty());
+        assert_eq!(version(), old);
+        h.settle();
+        h.click(Role::Button, "現在換");
+        until(&mut h, "the old one goes", &|h| h.app.away.is_some());
+        until(&mut h, "joined to the new one", &|h| h.app.away.is_none() && h.app.update.is_none());
+        assert_eq!(version(), crate::update::RELEASE);
+        h.settle();
+        assert!(h.find(Role::Button, "現在換").is_none());
     }
 
     #[test]

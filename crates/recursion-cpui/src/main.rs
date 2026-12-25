@@ -23,6 +23,7 @@ mod settings;
 mod side;
 mod term;
 mod themes;
+mod update;
 mod view;
 mod web;
 mod wiki;

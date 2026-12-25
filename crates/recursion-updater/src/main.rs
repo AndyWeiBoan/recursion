@@ -1,0 +1,303 @@
+//! `recursion-updater --home DIR --daemon FILE --version V --protocol N [--spare PID]`
+//!
+//! Nothing that runs is touched before the new daemon is in place and has shown that it runs here.
+//! Then: agents are waited for (or `update.now` says not to), old windows closed (the app from before
+//! CPUI would put its own daemon back), the old daemon ended, its data copied, the new one started.
+//! If that one doesn't come up, the data and the old daemon are put back.
+//!
+//! How far it is stands in `update.json` in the data folder: the window shows it, and one that was cut
+//! short (the computer went off) is taken up again from it.
+
+mod data;
+mod daemon;
+mod windows;
+
+use daemon::{Found, Ran};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub struct Job {
+    pub home: PathBuf,
+    /// The daemon this release brought, its helpers beside it.
+    pub daemon: PathBuf,
+    pub version: String,
+    pub protocol: u64,
+    /// The window that asked: not one to close.
+    pub spare: u32,
+}
+
+fn job() -> Option<Job> {
+    let mut args = std::env::args().skip(1);
+    let (mut home, mut daemon, mut version, mut protocol, mut spare) = (None, None, None, None, 0);
+    while let Some(a) = args.next() {
+        let v = args.next()?;
+        match a.as_str() {
+            "--home" => home = Some(PathBuf::from(v)),
+            "--daemon" => daemon = Some(PathBuf::from(v)),
+            "--version" => version = Some(v),
+            "--protocol" => protocol = v.parse().ok(),
+            "--spare" => spare = v.parse().ok()?,
+            _ => return None,
+        }
+    }
+    let version = version.filter(|v| !v.is_empty() && !v.contains(['/', '\\']) && !v.starts_with('.'))?;
+    Some(Job { home: home?, daemon: daemon?, version, protocol: protocol?, spare })
+}
+
+/// What `update.json` says, written whole each time.
+pub struct Tale {
+    path: PathBuf,
+    pub now: Value,
+}
+
+impl Tale {
+    fn new(job: &Job, from: &str) -> Tale {
+        Tale { path: job.home.join("update.json"), now: json!({ "pid": std::process::id(), "from": from, "to": job.version }) }
+    }
+
+    fn at(&mut self, phase: &str) {
+        self.now["phase"] = json!(phase);
+        println!("{phase}");
+        self.write();
+    }
+
+    fn write(&self) {
+        let tmp = self.path.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, self.now.to_string()).and_then(|()| std::fs::rename(&tmp, &self.path)) {
+            eprintln!("{}: {e}", self.path.display());
+        }
+    }
+
+    fn end(&mut self, phase: &str, why: Option<String>) {
+        if let Some(why) = &why {
+            eprintln!("{why}");
+        }
+        self.now["error"] = json!(why);
+        self.at(phase);
+    }
+}
+
+pub fn read(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// Whether release `a` came before `b`.
+pub fn older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split(['.', '-', '+']).map_while(|p| p.parse::<u64>().ok()).collect::<Vec<_>>();
+    parts(a) < parts(b)
+}
+
+fn main() {
+    let Some(job) = job() else {
+        eprintln!("recursion-updater --home DIR --daemon FILE --version V --protocol N [--spare PID]");
+        std::process::exit(2);
+    };
+    // The window that began it may be closed, and the terminal it was begun from.
+    unsafe {
+        libc::setsid();
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
+    if let Err(e) = std::fs::create_dir_all(&job.home) {
+        eprintln!("{}: {e}", job.home.display());
+        std::process::exit(1);
+    }
+    // One at a time; the system lets go of it however this ends.
+    let lock = match std::fs::File::options().create(true).truncate(false).write(true).open(job.home.join("update.lock")) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("update.lock: {e}");
+            std::process::exit(1);
+        }
+    };
+    if matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+        return;
+    }
+    let ok = run(&job);
+    drop(lock);
+    std::process::exit(if ok { 0 } else { 1 });
+}
+
+fn run(job: &Job) -> bool {
+    let before = read(&job.home.join("update.json"));
+    for f in ["update.now", "update.later"] {
+        let _ = std::fs::remove_file(job.home.join(f));
+    }
+    let last = read(&job.home.join("bin/current.json"));
+    let said = |v: &Option<Value>, k: &str| v.as_ref().and_then(|v| v[k].as_str()).unwrap_or_default().to_string();
+
+    // Cut short while putting the old data back: that first, or half of it would be read.
+    if said(&before, "phase") == "restoring" {
+        let mut tale = Tale::new(job, &said(&before, "from"));
+        for k in ["backup", "old"] {
+            tale.now[k] = before.as_ref().unwrap()[k].clone();
+        }
+        return go_back(job, &mut tale, "The computer went off while changing back".into());
+    }
+
+    let old = daemon::running(&job.home);
+    let from = old.as_ref().map(|d| d.version.clone()).filter(|v| !v.is_empty()).unwrap_or_else(|| said(&last, "version"));
+    let mut tale = Tale::new(job, &from);
+    if let Some(d) = &old {
+        if d.version == job.version && d.protocol == job.protocol && daemon::answers(d) {
+            tale.end("done", None);
+            return true;
+        }
+        if older(&job.version, &d.version) {
+            tale.end("newer", None);
+            return false;
+        }
+    }
+
+    // The new one, where it stays when the app is updated again or its AppImage let go of.
+    tale.at("preparing");
+    let new = match daemon::place(job).and_then(|new| daemon::tried(&new, job).map(|()| new)) {
+        Ok(new) => new,
+        Err(e) => {
+            tale.end("failed", Some(e));
+            return false;
+        }
+    };
+    let was = match &old {
+        Some(d) => {
+            if !wait(job, d, &mut tale) {
+                tale.end("later", None);
+                return false;
+            }
+            daemon::keep(&job.home, d)
+        }
+        // The one that last ran, or that a change cut short had stopped.
+        None => [last.as_ref().map(|l| &l["path"]), before.as_ref().map(|b| &b["old"])].into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).find(|p| p.exists() && *p != new),
+    };
+    tale.now["old"] = json!(was);
+    tale.now["busy"] = Value::Null;
+
+    tale.at("closing");
+    windows::close(&job.home, job.spare);
+    // By its window, it may have been started again since.
+    while let Some(d) = daemon::running(&job.home) {
+        if !daemon::stop(d.pid) {
+            tale.end("failed", Some(format!("The old daemon ({}) doesn't end", d.pid)));
+            return false;
+        }
+    }
+
+    // One cut short at this very change left a copy from before the new daemon wrote anything.
+    let kept = before.as_ref().filter(|b| b["phase"] == "starting" && b["to"] == job.version.as_str()).and_then(|b| b["backup"].as_str()).map(PathBuf::from).filter(|p| p.exists());
+    let backup = match kept {
+        Some(b) => Ok(Some(b)),
+        None if from == job.version || !job.home.join("state.json").exists() => Ok(None),
+        None => {
+            tale.at("copying");
+            data::copy(&job.home, &from).map(Some)
+        }
+    };
+    match backup {
+        Ok(b) => tale.now["backup"] = json!(b),
+        // No way back without it: the old one goes on.
+        Err(e) => {
+            let why = format!("Couldn't copy the data: {e}");
+            return again(job, &mut tale, why);
+        }
+    }
+
+    tale.at("starting");
+    match daemon::start(&job.home, &new, Some(job)) {
+        Ok(()) => {
+            let now = json!({ "version": job.version, "protocol": job.protocol, "path": new });
+            let _ = std::fs::write(job.home.join("bin/current.json"), now.to_string());
+            tale.end("done", None);
+            data::tidy(&job.home, &[Some(new), was]);
+            true
+        }
+        Err(e) => go_back(job, &mut tale, e),
+    }
+}
+
+/// Until no agent is at work and nothing runs in a terminal, or the human says now; false for later.
+fn wait(job: &Job, d: &Found, tale: &mut Tale) -> bool {
+    let mut quiet = 0;
+    let mut line = None;
+    let mut looked: Option<Instant> = None;
+    loop {
+        if job.home.join("update.now").exists() {
+            let _ = std::fs::remove_file(job.home.join("update.now"));
+            return true;
+        }
+        if job.home.join("update.later").exists() {
+            let _ = std::fs::remove_file(job.home.join("update.later"));
+            return false;
+        }
+        if looked.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            looked = Some(Instant::now());
+            if !daemon::runs(d.pid) {
+                return true;
+            }
+            let busy = daemon::busy(d, &mut line);
+            // Twice in a row: an agent handing on to the next is idle for a moment.
+            match &busy {
+                Some(b) if b.is_empty() => {
+                    quiet += 1;
+                    if quiet >= 2 {
+                        return true;
+                    }
+                }
+                // One that doesn't say is not taken for idle.
+                _ => quiet = 0,
+            }
+            if quiet == 0 {
+                let busy = json!(busy);
+                if tale.now["phase"] != "waiting" || tale.now["busy"] != busy {
+                    tale.now["busy"] = busy;
+                    tale.at("waiting");
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The old data and the old daemon, again.
+fn go_back(job: &Job, tale: &mut Tale, why: String) -> bool {
+    tale.at("restoring");
+    if let Some(d) = daemon::running(&job.home) {
+        daemon::stop(d.pid);
+    }
+    if let Some(b) = tale.now["backup"].as_str().map(PathBuf::from) {
+        if let Err(e) = data::back(&job.home, &b) {
+            tale.end("failed", Some(format!("{why}\nThe data couldn't be put back either: {e}\nIt is in {}", b.display())));
+            return false;
+        }
+    }
+    again(job, tale, why)
+}
+
+/// Starts the old daemon again: what was to be done wasn't.
+fn again(job: &Job, tale: &mut Tale, why: String) -> bool {
+    let old = tale.now["old"].as_str().map(PathBuf::from);
+    match old.map(|old| daemon::start(&job.home, &old, None)) {
+        Some(Ok(())) => tale.end("restored", Some(why)),
+        Some(Err(e)) => tale.end("failed", Some(format!("{why}\nNor did the old daemon start again: {e}"))),
+        None => tale.end("failed", Some(format!("{why}\nThere is no old daemon to go back to"))),
+    }
+    false
+}
+
+/// A process of ours, ended when this is dropped unless let go of.
+pub fn spawned(mut cmd: std::process::Command) -> Result<Ran, String> {
+    cmd.spawn().map(Ran).map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::older;
+
+    #[test]
+    fn releases_in_order() {
+        assert!(older("1.2.9", "1.2.10"));
+        assert!(older("1.2.56", "1.3.0"));
+        assert!(!older("1.2.56", "1.2.56"));
+        assert!(!older("2.0.0", "1.9.9"));
+        assert!(older("", "1.0.0"), "one from before versions were said");
+    }
+}

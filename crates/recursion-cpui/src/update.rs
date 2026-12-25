@@ -1,0 +1,252 @@
+//! That the daemon is the one this release brought. When none runs, or an older one,
+//! `recursion-updater` (crates/recursion-updater) is begun, which changes it; what that says of itself
+//! in `update.json` is shown here. A window with no daemon beside it (a dev one) joins what there is.
+
+use crate::daemon::Event;
+use crate::look::look;
+use crate::view::{Act, Window};
+use cpui::{Ui, Waker};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
+
+pub const RELEASE: &str = env!("RELEASE");
+const PROTOCOL: &str = env!("PROTOCOL");
+
+/// How the change of daemons stands, when there is something to say.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Note {
+    pub phase: String,
+    pub from: String,
+    pub error: String,
+    /// What would be cut off; None: the daemon doesn't say.
+    pub busy: Option<Vec<String>>,
+    /// Its updater runs.
+    pub going: bool,
+    /// A daemon runs that this window can't speak with, or none.
+    pub shut: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Say {
+    Now,
+    Later,
+    Again,
+    Seen,
+}
+
+#[derive(Clone)]
+struct Bundled {
+    daemon: PathBuf,
+    updater: PathBuf,
+}
+
+fn bundled() -> Option<Bundled> {
+    let beside = |name: &str, var: &str| {
+        let p = std::env::var_os(var).map(PathBuf::from).or_else(|| Some(std::env::current_exe().ok()?.parent()?.join(name)))?;
+        p.exists().then_some(p)
+    };
+    Some(Bundled { daemon: beside("recursiond", "RECURSION_DAEMON")?, updater: beside("recursion-updater", "RECURSION_UPDATER")? })
+}
+
+fn read(p: PathBuf) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(p).ok()?).ok()
+}
+
+/// The daemon that runs: its release and what it speaks.
+fn runs(home: &Path) -> Option<(String, String)> {
+    let v = read(home.join("daemon.json"))?;
+    let pid = v["pid"].as_i64().filter(|p| *p > 0)?;
+    // SAFETY: signal 0 only asks whether the process is there.
+    (unsafe { libc::kill(pid as i32, 0) } == 0).then(|| (v["version"].as_str().unwrap_or_default().into(), v["protocol"].as_u64().unwrap_or(0).to_string()))
+}
+
+/// Whether this window can speak with the daemon there is; one that isn't its own to keep is joined
+/// whatever it is.
+pub fn speaks(home: &Path) -> bool {
+    bundled().is_none() || runs(home).is_none_or(|(_, p)| p == PROTOCOL)
+}
+
+fn older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split(['.', '-', '+']).map_while(|p| p.parse::<u64>().ok()).collect::<Vec<_>>();
+    parts(a) < parts(b)
+}
+
+fn note(home: &Path, going: bool, shut: bool) -> Note {
+    let v = read(home.join("update.json")).unwrap_or_default();
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let busy = v["busy"].as_array().map(|all| {
+        all.iter()
+            .map(|b| match b["who"].as_array() {
+                Some(who) => format!("{}：{} 在工作", s(&b["chat"]), who.iter().map(|w| format!("@{}", s(w))).collect::<Vec<_>>().join("、")),
+                None => format!("終端 {}：{} 在跑", s(&b["terminal"]), s(&b["runs"])),
+            })
+            .collect()
+    });
+    Note { phase: s(&v["phase"]), from: s(&v["from"]), error: s(&v["error"]), busy, going, shut }
+}
+
+/// Whether an updater is at work: it holds this for as long as it runs.
+fn at_work(home: &Path) -> bool {
+    std::fs::File::options().write(true).open(home.join("update.lock")).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+/// Run from the data folder: an AppImage's files go when its window closes.
+fn begin(home: &Path, b: &Bundled) -> std::io::Result<std::process::Child> {
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin)?;
+    let (to, tmp) = (bin.join("recursion-updater"), bin.join("recursion-updater.new"));
+    std::fs::copy(&b.updater, &tmp)?;
+    std::fs::rename(&tmp, &to)?;
+    let log = std::fs::File::options().create(true).append(true).open(home.join("update.log"))?;
+    std::process::Command::new(to)
+        .arg("--home")
+        .arg(home)
+        .arg("--daemon")
+        .arg(&b.daemon)
+        .args(["--version", RELEASE, "--protocol", PROTOCOL, "--spare", &std::process::id().to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()
+}
+
+/// Looks after it on a thread of its own, for as long as the window is there.
+pub fn watch(home: PathBuf, tx: Sender<Event>, say: Receiver<Say>, waker: Waker) {
+    let Some(b) = bundled() else { return };
+    let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
+        let mut child: Option<std::process::Child> = None;
+        let mut last = None;
+        let mut begun: Option<Instant> = None;
+        // How the last try of this window's ended is not tried again by itself.
+        let mut tried = false;
+        let mut seen = false;
+        loop {
+            if let Some(c) = &mut child {
+                if matches!(c.try_wait(), Ok(Some(_))) {
+                    child = None;
+                }
+            }
+            let going = child.is_some() || at_work(&home);
+            let there = runs(&home);
+            let shut = there.as_ref().is_none_or(|(_, p)| p != PROTOCOL);
+            let now = match &there {
+                Some((v, p)) if v == RELEASE && p == PROTOCOL => going.then(|| note(&home, true, false)).filter(|n| !matches!(n.phase.as_str(), "done" | "preparing" | "")),
+                Some((v, _)) if older(RELEASE, v) => shut.then(|| Note { phase: "newer".into(), from: v.clone(), shut, ..Note::default() }),
+                _ if going => Some(note(&home, true, shut)),
+                _ => {
+                    let n = note(&home, false, shut);
+                    let to = read(home.join("update.json")).is_some_and(|v| v["to"] == RELEASE);
+                    let bad = to && matches!(n.phase.as_str(), "restored" | "failed");
+                    // With no daemon at all there is nothing to lose by it.
+                    let hold = (there.is_some() && bad) || (tried && (bad || n.phase == "later"));
+                    if !hold && begun.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+                        begun = Some(Instant::now());
+                        tried = true;
+                        match begin(&home, &b) {
+                            Ok(c) => child = Some(c),
+                            Err(e) => {
+                                let _ = tx.send(Event::Update(Some(Note { phase: "failed".into(), error: format!("recursion-updater：{e}"), shut, ..Note::default() })));
+                            }
+                        }
+                        continue;
+                    }
+                    // Put off, and the old one will do meanwhile: nothing more to say.
+                    hold.then_some(n).filter(|n| shut || (n.phase != "later" && !seen))
+                }
+            };
+            if last.as_ref() != Some(&now) {
+                last = Some(now.clone());
+                if tx.send(Event::Update(now)).is_err() {
+                    return;
+                }
+                waker.wake();
+            }
+            match say.recv_timeout(Duration::from_millis(if going { 300 } else { 1500 })) {
+                Ok(Say::Now) => drop(std::fs::write(home.join("update.now"), "")),
+                Ok(Say::Later) => drop(std::fs::write(home.join("update.later"), "")),
+                Ok(Say::Seen) => seen = true,
+                Ok(Say::Again) => {
+                    let _ = std::fs::remove_file(home.join("update.json"));
+                    (tried, begun, seen) = (false, None, false);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    });
+}
+
+impl Window {
+    /// Over the window's upper right corner: what the change of daemons is at, and what can be said to it.
+    pub fn update_card(&mut self, ui: &mut Ui<'_>) {
+        let Some(n) = self.update.clone() else { return };
+        let l = look(ui);
+        let title = match n.phase.as_str() {
+            "waiting" => format!("新版 {RELEASE} 準備好了"),
+            "closing" | "copying" | "starting" => format!("正在換成 {RELEASE}…"),
+            "restoring" => format!("{RELEASE} 開不起來，正在換回 {}…", n.from),
+            "restored" => format!("沒有換成 {RELEASE}，已經換回 {}", n.from),
+            "failed" => format!("沒有換成 {RELEASE}"),
+            "later" => format!("還沒換成 {RELEASE}"),
+            "newer" => "這個視窗是舊版".into(),
+            _ => format!("正在準備 {RELEASE}…"),
+        };
+        let line = match n.phase.as_str() {
+            "waiting" if n.busy.is_none() => "問不到有誰在工作。可以現在換，正在做的會中斷。",
+            "waiting" => "這些做完就會自動換上。現在換的話，它們會中斷，已經寫好的內容會留著：",
+            "closing" => "正在關閉舊視窗和舊的背景程式",
+            "copying" => "正在備份資料",
+            "starting" => "正在啟動新的背景程式",
+            "restored" => "資料和原來一樣，可以繼續用。",
+            "failed" if !n.shut => "原來的背景程式還在跑，可以繼續用。",
+            "later" => "這個視窗要換好才能用。",
+            "newer" => "背景程式已經更新，請關掉這個視窗，再重新打開 Recursion。",
+            _ => "",
+        };
+        let mut say = None;
+        ui.column().absolute().top(52).right(16).w(360).p(14).gap(8).rounded(12).bg(l.menu).border(1, l.line_strong).children(|ui| {
+            ui.text(title).text_size(14).font_semibold();
+            if !line.is_empty() {
+                ui.text(line).text_size(12.5).text_color(l.dim);
+            }
+            let busy = n.busy.as_deref().filter(|_| n.phase == "waiting").unwrap_or_default();
+            for b in busy.iter().take(5) {
+                ui.text(b.as_str()).text_size(12.5).text_color(l.fg2).truncate();
+            }
+            if busy.len() > 5 {
+                ui.text(format!("還有 {} 個", busy.len() - 5)).text_size(12.5).text_color(l.dim);
+            }
+            if !n.error.is_empty() {
+                ui.text(n.error.as_str()).text_size(11.5).text_color(l.dim).selectable();
+            }
+            let mut button = |ui: &mut Ui<'_>, name: &str, main: bool, what: Say| {
+                let b = ui.button(name).small();
+                if (if main { b.primary() } else { b }).clicked() {
+                    say = Some(what);
+                }
+            };
+            match n.phase.as_str() {
+                "waiting" => {
+                    ui.row().gap(8).children(|ui| {
+                        button(ui, "現在換", true, Say::Now);
+                        button(ui, "稍後", false, Say::Later);
+                    });
+                }
+                "restored" | "failed" | "later" if !n.going => {
+                    ui.row().gap(8).children(|ui| {
+                        button(ui, if n.phase == "later" { "繼續更新" } else { "再試一次" }, true, Say::Again);
+                        if !n.shut {
+                            button(ui, "知道了", false, Say::Seen);
+                        }
+                    });
+                }
+                _ => {}
+            }
+        });
+        if let Some(s) = say {
+            self.acts.push(Act::Update(s));
+        }
+    }
+}
