@@ -27,7 +27,7 @@ mod linux {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
     use webkit2gtk::{
-        CookieManagerExt, DownloadExt, HardwareAccelerationPolicy, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, OptionMenu, OptionMenuExt, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt, URIRequestExt, UserContentManager, UserContentManagerExt, WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager,
+        CookieManagerExt, DownloadExt, HardwareAccelerationPolicy, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, OptionMenu, OptionMenuExt, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManager, UserScript, UserScriptInjectionTime, UserContentManagerExt, WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager,
     };
 
     /// Pictures are no closer together than this: 30 a second.
@@ -403,9 +403,27 @@ document.getElementById("f").srcdoc = SRC;
         }
     }
 
+    /// Pages don't fade into one another (Google's do): drawn without the graphics card, WebKit's
+    /// process ends at the first (`FrameRenderer::graphicsLayerFactory`), and it has no setting for
+    /// it. They change at once instead, as where a browser hasn't it. Said again before a page is
+    /// left: it may have set its own sheets since.
+    const NO_FADES: &str = "(() => {
+        delete Document.prototype.startViewTransition;
+        delete Element.prototype.startViewTransition;
+        const none = new CSSStyleSheet();
+        none.replaceSync('@view-transition { navigation: none }');
+        const last = () => {
+            const all = document.adoptedStyleSheets;
+            if (all[all.length - 1] !== none) document.adoptedStyleSheets = [...all].filter((s) => s !== none).concat(none);
+        };
+        last();
+        addEventListener('beforeunload', last);
+    })()";
+
     fn open(id: u64, m: &Value, pages: &Pages, web: &WebContext, docs: &WebContext) {
         let html = m["html"].as_str().map(around);
         let content = UserContentManager::new();
+        content.add_script(&UserScript::new(NO_FADES, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
         if html.is_some() {
             content.connect_script_message_received(Some("recursion"), move |_, r| told(id, &r.js_value().map(|v| v.to_string()).unwrap_or_default()));
             content.register_script_message_handler("recursion");

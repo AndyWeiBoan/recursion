@@ -1003,6 +1003,9 @@ fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Pref
                 let under = chat.filter(|_| prefs.sub);
                 // Enter opens the same as last time.
                 let fresh = ui.local("fresh", || true) || prefs.sub != was;
+                let (at, last) = (ui.pointer(), ui.pointer());
+                let moved = ui.local("pointer", || last) != at;
+                ui.local_mut("pointer", || last, |p| *p = at);
                 let pick = if under.is_some() && prefs.kind == "workspace" { "terminal".into() } else { prefs.kind.clone() };
                 for (name, letter, kind, icon) in [("終端", 't', "terminal", icons::TERMINAL), ("群聊", 'g', "workspace", icons::CHAT), ("瀏覽器", 'b', "browser", icons::PAGE)] {
                     if under.is_some() && kind == "workspace" {
@@ -1011,7 +1014,8 @@ fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Pref
                     ui.key(kind, |ui| {
                         let key = shortcut(&letter.to_string());
                         let r = ui.menu_item(name).icon(icon.thick(16.0)).shortcut(key).response();
-                        if fresh && kind == pick {
+                        // Where the pointer goes is what Enter opens, as is what the arrows go to.
+                        if (fresh && kind == pick) || (moved && r.hovered()) {
                             ui.focus(&r);
                         }
                         let typed = ui.shortcut_pressed(key);
@@ -1185,6 +1189,32 @@ mod tests {
         w.model.apply(json!({ "t": "state", "state": { "panels": { "t": { "kind": "terminal" }, "p": { "kind": "workspace" }, "u": { "kind": "terminal" }, "o": { "kind": "terminal" }, "q": { "kind": "workspace" } }, "sessions": [{ "id": "s", "windows": [{ "id": "1", "root": { "panel": "t" } }, { "id": "2", "root": { "panel": "p" } }] }, { "id": "bare", "windows": [{ "id": "3", "root": { "panel": "u" } }] }, { "id": "other", "windows": [{ "id": "4", "root": { "panel": "o" } }, { "id": "5", "root": { "panel": "q" } }] }] } }));
         w.follow();
         assert_eq!((w.open.as_deref(), &w.tabs), (Some("p"), &["p", "t", "u"].map(String::from).to_vec()));
+    }
+
+    #[test]
+    fn what_the_pointer_is_on_is_what_enter_opens() {
+        for (over, keys, kind) in [(None, 0, "terminal"), (Some("瀏覽器"), 0, "browser"), (Some("瀏覽器"), 1, "terminal")] {
+            let mut h = window(vec![]);
+            h.app.prefs.sub = true;
+            h.settle();
+            h.click(Role::Button, "新 window");
+            h.settle();
+            if let Some(name) = over {
+                h.hover(Role::MenuItem, name);
+                h.advance(std::time::Duration::from_millis(400));
+                h.settle();
+                h.assert_snapshot("plus-pointed");
+            }
+            // The arrows go on from there, whatever the pointer rests on.
+            for _ in 0..keys {
+                h.key(Key::Up);
+                h.advance(std::time::Duration::from_millis(100));
+            }
+            h.key(Key::Enter);
+            h.settle();
+            let made = h.app.sent.borrow().iter().filter(|m| m["t"] == "window_create").map(|m| m["kind"].clone()).collect::<Vec<_>>();
+            assert_eq!(made, [json!(kind)], "{over:?} {keys}");
+        }
     }
 
     #[test]

@@ -1289,6 +1289,34 @@ mod tests {
         }
     }
 
+    /// As Google's pages: one fades into the next, which WebKit can't do without the graphics card
+    /// (its process ends).
+    #[test]
+    fn a_page_that_fades_into_the_next_stays() {
+        let Some(mut h) = window() else { return };
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let root = format!("http://{}/", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for s in server.incoming() {
+                let Ok(mut s) = s else { return };
+                let mut line = String::new();
+                let _ = std::io::BufReader::new(&s).read_line(&mut line);
+                let (color, on) = if line.contains("/two") { ("rgb(200,0,0)", "document.startViewTransition?.(()=>document.body.style.background='rgb(0,0,200)')??(document.body.style.background='rgb(0,0,200)')") } else { ("rgb(0,200,0)", "document.adoptedStyleSheets=[];location.href='/two'") };
+                let body = format!("<!doctype html><style>@view-transition{{navigation:auto}}</style><body style='margin:0;background:{color}'><button onclick=\"{on}\" style='position:absolute;left:0;top:0;width:90px;height:90px'></button>");
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        h.app.model.apply(state(&root, 1));
+        h.app.open("b");
+        until(&mut h, "one", &|w| w.web.pages.contains_key("b") && dot(w, "b", 300, 100) == [0, 200, 0] && !w.web.pages["b"].loading);
+        let at = h.only(Role::WebView).rect();
+        for (what, color) in [("the next", [200, 0, 0]), ("changed in place", [0, 0, 200])] {
+            h.click_at((at.x + 40.0, at.y + 40.0));
+            until(&mut h, what, &|w| dot(w, "b", 300, 100) == color);
+            h.advance(Duration::from_secs(1));
+        }
+    }
+
     #[test]
     fn a_browser_goes_where_its_bar_says_and_back() {
         let Some(mut h) = window() else { return };
