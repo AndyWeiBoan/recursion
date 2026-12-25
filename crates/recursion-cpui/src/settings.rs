@@ -311,7 +311,7 @@ fn thumb(ui: &mut Ui<'_>, of: [&Palette; 2]) {
 }
 
 /// What saves an agent's settings: all of them, with `patch` in place of what it has.
-fn agent(panel: &str, m: &Member, patch: Value) -> Value {
+pub fn agent(panel: &str, m: &Member, patch: Value) -> Value {
     let some = |s: &String| if s.is_empty() { Value::Null } else { json!(s) };
     let map = |v: &Value| if v.is_object() { v.clone() } else { json!({}) };
     let mut all = json!({
@@ -874,7 +874,7 @@ impl Window {
         });
     }
 
-    fn model_name(&self, m: &Member) -> String {
+    pub fn model_name(&self, m: &Member) -> String {
         let of = self.model.offers.get(&m.kind).and_then(|o| o.iter().find(|x| x.value == m.model));
         match of {
             Some(o) => o.label.clone(),

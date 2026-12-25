@@ -61,6 +61,16 @@ impl Window {
         std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base}{n}"))).find(|a| !taken(a)).unwrap_or_default()
     }
 
+    /// What adds an agent of a kind as the last of it was, by an account that is logged in; none has it: nothing.
+    pub fn quick(&self, panel: &str, kind: &str) -> Option<Value> {
+        let all = self.model.accounts.as_deref().unwrap_or_default();
+        let a = all.iter().find(|a| a.kind == kind && a.logged_in).or_else(|| all.iter().find(|a| a.kind == kind))?;
+        let last = &self.prefs.last_agent;
+        let model = Some(last.model(kind)).filter(|m| !m.is_empty());
+        let mode = if last.mode.is_empty() { "edits" } else { &last.mode };
+        Some(json!({ "t": "ws_add_agent", "panel": panel, "kind": kind, "alias": self.free(panel, kind), "model": model, "account": a.id, "mode": mode }))
+    }
+
     pub fn join(&mut self, ui: &mut Ui<'_>, l: Look, panel: &str) {
         let Some(mut j) = self.set.join.take() else { return };
         let all = self.model.accounts.clone().unwrap_or_default();

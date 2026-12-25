@@ -48,6 +48,12 @@ pub fn bare() -> bool {
 }
 
 fn main() {
+    // An AppImage stays mounted while anyone has the pipe it was begun with: not the daemon and the
+    // window begun from here, which outlive it.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC);
+    }
     // Never the Recursion in use unless said so: what is written here goes to real agents.
     // One installed, its daemon beside it, is the Recursion in use.
     let live = std::env::args().any(|a| a == "--live") || update::whole();

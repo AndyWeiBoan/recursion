@@ -221,6 +221,10 @@ impl Icon {
     pub const fn at(self, size: f32) -> Icon {
         Icon { size, ..self }
     }
+    /// As bright as words.
+    pub const fn lit(self) -> Icon {
+        Icon { bright: true, ..self }
+    }
     /// Drawn thicker.
     pub const fn thick(self, size: f32) -> Icon {
         Icon { size, width: 2.0, ..self }

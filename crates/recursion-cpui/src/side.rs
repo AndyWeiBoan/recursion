@@ -62,15 +62,6 @@ fn of_project(acts: &mut Vec<Act>, p: &Project, of: Of) {
     });
 }
 
-pub fn remove_agent(panel: &str, m: &Member) -> Act {
-    Act::Sure {
-        title: tr!("把 @{} 移出這個聊天？", m.alias),
-        text: tr!("它正在做的事會停下。之後可以從左上角的「最近關閉」放回來。").into(),
-        yes: tr!("移出").into(),
-        then: json!({ "t": "ws_remove_agent", "panel": panel, "member": m.id }),
-    }
-}
-
 fn chat_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, c: &Entry, members: &[Member]) {
     let p = &c.panel;
     ui.menu_label(tr!("加入 agent"));
@@ -112,7 +103,7 @@ fn chat_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, c: &Entry, members: &[Member]
 }
 
 /// An agent more, by its kind, with its CLI's own login and model.
-pub fn add_agent(ui: &mut Ui<'_>, acts: &mut Vec<Act>, panel: &str, members: &[Member]) {
+fn add_agent(ui: &mut Ui<'_>, acts: &mut Vec<Act>, panel: &str, members: &[Member]) {
     for kind in ["claude", "codex"] {
         if ui.menu_item(if kind == "claude" { "Claude" } else { "Codex" }).icon(icons::ADD).clicked() {
             let taken = |a: &String| members.iter().any(|m| m.alias.eq_ignore_ascii_case(a));

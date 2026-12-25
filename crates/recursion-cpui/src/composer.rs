@@ -2,11 +2,11 @@
 
 use crate::chat::WIDE;
 use crate::icons;
-use crate::look::{avatar, beside, look, tool, Icon, Look};
-use crate::model::{Chat, Spell};
-use crate::side::add_agent;
+use crate::look::{avatar, beside, look, tool, tool_if, Icon, Look};
+use crate::model::{Chat, Member, Spell};
+use crate::settings::{self, Of};
 use crate::view::{Act, Draft, Window};
-use cpui::{Align, FileDialog, Key, Place, Response, Side, Ui};
+use cpui::{Align, FileDialog, Key, LineCap, Path, Place, Response, Side, StrokeStyle, Ui};
 use serde_json::{json, Value};
 
 /// The names offered while one is written after an @.
@@ -20,8 +20,37 @@ pub struct Mention {
     not: Option<usize>,
     /// The box takes the keyboard in the next frame.
     pub focus: bool,
+    /// The list of who is here shows what kinds can be added.
+    adding: bool,
     /// And its caret goes here; the end, if not said.
     caret: Option<usize>,
+}
+
+/// An agent's mark in a thin ring that fills as its context does (ui/src/RingFace.tsx).
+fn face(ui: &mut Ui<'_>, m: &Member) {
+    let (used, fg) = (m.context(), ui.theme().foreground);
+    ui.stack().size(34, 34).center().children(|ui| {
+        ui.canvas(34, 34).pointer_events_none().paint(|p| {
+            p.circle((17.0, 17.0), 15.9, 1.8, fg.alpha(0.14));
+            if let Some(used) = used.filter(|u| *u > 0.0) {
+                let (top, turn) = (-std::f32::consts::FRAC_PI_2, std::f32::consts::TAU);
+                let mut path = Path::new();
+                path.arc((17.0, 17.0), 15.0, top, top + turn * used.min(0.9999));
+                p.stroke_path(&path, StrokeStyle::new(1.8).cap(LineCap::Round), fg);
+            }
+        });
+        avatar(ui, &m.kind, 24);
+    });
+}
+
+/// A line of the list of who is here. Not a menu's item, which would close the list when what can be
+/// added is to take its place.
+fn line(ui: &mut Ui<'_>, l: Look, icon: Icon, name: &str) -> Response {
+    let (_, r) = ui.row().w_fill().h(32).px(8).gap(9).items_center().rounded(7).hover(|s| s.bg(l.sel)).children_with_response(|ui| {
+        ui.row().w(16).center().children(|ui| drop(ui.icon(icon.at(15.0)).size(15)));
+        ui.text(name).text_size(13.5);
+    });
+    r
 }
 
 /// Where the @ of the name being written at `caret` is.
@@ -392,43 +421,140 @@ impl Window {
             beside(ui, |ui| drop(ui.text(who).text_size(12.5).text_color(l.dim).truncate()));
             ui.icon(icons::DROPDOWN).size(12).text_color(l.dim);
         });
+        let mut open = false;
         ui.popover(&r).side(Side::Top).align(Align::End).w(268).children(|ui| {
-            for m in &chat.members {
-                ui.key(&m.id, |ui| {
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        avatar(ui, &m.kind, 24);
-                        ui.column().w_fill().children(|ui| {
-                            ui.text(format_args!("@{}{}", m.alias, if m.muted { tr!("（靜音）") } else { "" })).text_size(14).font_semibold().truncate();
-                            let used = (m.context_window > 0).then(|| format!("Context {:.0}%", m.context_used as f64 * 100.0 / m.context_window as f64));
-                            let what = if m.waits() { tr!("等你核准").into() } else if !m.idle() { tr!("回覆中").into() } else { used.unwrap_or_else(|| m.runs().into()) };
-                            ui.text(what).text_size(11.5).text_color(l.dim);
-                        });
-                        if m.idle() {
-                            if tool(ui, icons::ZOOM_OUT.at(15.0), tr!("壓縮它的記憶"), false).clicked() {
-                                self.acts.push(Act::Send(json!({ "t": "ws_compact", "panel": panel, "member": m.id })));
-                            }
-                        } else if tool(ui, icons::STOP.at(12.0), tr!("停止它"), false).clicked() {
-                            self.acts.push(Act::Send(json!({ "t": "ws_stop_agent", "panel": panel, "member": m.id })));
-                        }
-                        let (icon, tip) = if m.muted { (icons::MUTED.at(15.0), tr!("解除靜音")) } else { (icons::UNMUTED.at(15.0), tr!("靜音")) };
-                        if tool(ui, icon, tip, m.muted).clicked() {
-                            self.acts.push(Act::Send(json!({ "t": "ws_mute", "panel": panel, "member": m.id, "on": !m.muted })));
-                        }
-                        if tool(ui, icons::CLOSE.at(15.0), tr!("移出聊天"), false).clicked() {
-                            ui.close_popover();
-                            self.acts.push(crate::side::remove_agent(panel, m));
-                        }
-                    });
-                });
+            open = true;
+            if self.mention.adding {
+                return self.quick_add(ui, panel);
             }
-            ui.column().w_fill().h(1).bg(l.line).children(|_| {});
-            ui.column().w_fill().mx(-8).mb(-8).children(|ui| {
-                add_agent(ui, &mut self.acts, panel, &chat.members);
-                if ui.menu_item(tr!("設定")).icon(icons::SETTINGS).clicked() {
-                    ui.close_popover();
-                    self.acts.push(Act::ChatSettings(panel.into(), crate::settings::Of::Chat));
+            ui.column().w_fill().m(-6).gap(0).children(|ui| {
+                for m in &chat.members {
+                    ui.key(&m.id, |ui| self.member(ui, panel, m, l));
                 }
             });
+            if !chat.members.is_empty() {
+                ui.column().w_fill().h(1).bg(l.line).children(|_| {});
+            }
+            ui.column().w_fill().mx(-8).mb(-8).children(|ui| {
+                self.mention.adding = line(ui, l, icons::ADD, "Agent").clicked();
+                if line(ui, l, icons::SETTINGS, tr!("設定")).clicked() {
+                    ui.close_popover();
+                    self.acts.push(Act::ChatSettings(panel.into(), Of::Chat));
+                }
+            });
+        });
+        if !open {
+            self.mention.adding = false;
+        }
+    }
+
+    /// One of the chat's agents in their list: how full its context is round its face, what it is at,
+    /// and what is done to it most (MembersPill in ui/src/WorkspaceView.tsx).
+    fn member(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member, l: Look) {
+        let over = ui.local("over", || false);
+        let fg = if m.muted { l.dim } else { ui.theme().foreground };
+        let busy = !m.idle() || !m.bg_tasks.is_empty();
+        let row = ui.row().w_fill().min_h(48).pl(6).pr(2).gap(8).items_center().rounded(7);
+        let (used, r) = row.hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
+            face(ui, m);
+            ui.column().w_fill().children(|ui| {
+                ui.text(format_args!("@{}", m.alias)).text_size(14).font_semibold().text_color(fg).truncate();
+                let what = match m.state().as_str() {
+                    "" => m.context().map_or_else(|| self.model_name(m), |c| format!("Context {:.0}%", c * 100.0)),
+                    s => s.into(),
+                };
+                ui.text(what).text_size(11.5).text_color(l.dim).truncate();
+            });
+            let mut used = false;
+            let mut act = |acts: &mut Vec<Act>, done: bool, what: Value| {
+                if done {
+                    used = true;
+                    acts.push(Act::Send(what));
+                }
+            };
+            let can = !busy && !m.cli_session_id.is_empty();
+            if over || busy {
+                let r = tool_if(ui, icons::ZOOM_OUT.at(15.0), tr!("壓縮它的記憶"), false, can);
+                act(&mut self.acts, r.clicked(), json!({ "t": "ws_compact", "panel": panel, "member": m.id }));
+            }
+            if busy {
+                let r = tool(ui, icons::STOP.at(12.0).lit(), tr!("停止它"), false);
+                act(&mut self.acts, r.clicked(), json!({ "t": "ws_stop_agent", "panel": panel, "member": m.id }));
+            } else {
+                let (icon, tip) = if m.muted { (icons::MUTED.at(15.0), tr!("解除靜音")) } else { (icons::UNMUTED.at(15.0), tr!("靜音")) };
+                let r = tool(ui, icon, tip, m.muted);
+                act(&mut self.acts, r.clicked(), json!({ "t": "ws_mute", "panel": panel, "member": m.id, "on": !m.muted }));
+            }
+            // At once, the list staying open: what is closed lately brings it back.
+            let r = tool(ui, icons::CLOSE.at(15.0), tr!("移出聊天"), false);
+            act(&mut self.acts, r.clicked(), json!({ "t": "ws_remove_agent", "panel": panel, "member": m.id }));
+            used
+        });
+        let now = ui.pointer().is_some_and(|(x, y)| r.rect().contains(x, y));
+        if now != over {
+            ui.request_repaint();
+        }
+        ui.local_mut("over", || false, |o| *o = now);
+        if r.clicked() && !used {
+            ui.close_popover();
+            self.acts.push(Act::AgentSettings(panel.into(), Some(m.id.clone())));
+        }
+        ui.context_menu(&r).children(|ui| self.member_menu(ui, panel, m));
+    }
+
+    /// The rest of what is done to an agent (AgentMenuItems in ui/src/SessionTree.tsx).
+    fn member_menu(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member) {
+        if ui.menu_item(tr!("設定…")).clicked() {
+            self.acts.push(Act::AgentSettings(panel.into(), Some(m.id.clone())));
+        }
+        if ui.menu_item(tr!("壓縮它的記憶")).disabled(!m.idle() || m.cli_session_id.is_empty()).clicked() {
+            self.acts.push(Act::Send(json!({ "t": "ws_compact", "panel": panel, "member": m.id })));
+        }
+        if ui.menu_item(if m.muted { tr!("解除靜音") } else { tr!("靜音") }).clicked() {
+            self.acts.push(Act::Send(json!({ "t": "ws_mute", "panel": panel, "member": m.id, "on": !m.muted })));
+        }
+        ui.menu_separator();
+        let efforts = self.model.offers.get(&m.kind).and_then(|o| o.iter().find(|o| o.value == m.model)).map_or(vec![], |o| o.efforts.clone());
+        if !efforts.is_empty() {
+            ui.submenu(tr!("思考程度")).children(|ui| {
+                for (value, name) in std::iter::once(("", tr!("預設"))).chain(efforts.iter().map(|e| (e.as_str(), e.as_str()))) {
+                    if ui.menu_item(name).checked(value == m.effort).clicked() {
+                        self.acts.push(Act::Send(settings::agent(panel, m, json!({ "effort": if value.is_empty() { Value::Null } else { json!(value) } }))));
+                    }
+                }
+            });
+        }
+        ui.submenu(tr!("權限")).children(|ui| {
+            for (mode, name, _) in settings::modes() {
+                if ui.menu_item(name).checked(mode == if m.mode.is_empty() { "edits" } else { &m.mode }).clicked() {
+                    self.acts.push(Act::Send(settings::agent(panel, m, json!({ "mode": mode }))));
+                }
+            }
+        });
+        ui.menu_separator();
+        if ui.menu_item(tr!("移除 @{}", m.alias)).danger().clicked() {
+            self.acts.push(Act::Send(json!({ "t": "ws_remove_agent", "panel": panel, "member": m.id })));
+        }
+    }
+
+    /// Which kind to add, as the last of its kind was; it stays open to add more.
+    fn quick_add(&mut self, ui: &mut Ui<'_>, panel: &str) {
+        let l = look(ui);
+        ui.column().w_fill().m(-8).children(|ui| {
+            for (kind, name) in [("claude", "Claude"), ("codex", "Codex")] {
+                let new = self.quick(panel, kind);
+                let (_, r) = ui.row().w_fill().h(32).px(8).gap(9).items_center().rounded(7).when(new.is_some(), |r| r.hover(|s| s.bg(l.sel))).children_with_response(|ui| {
+                    avatar(ui, kind, 16);
+                    ui.text(name).text_size(13.5);
+                });
+                if let Some(new) = new.filter(|_| r.clicked()) {
+                    self.acts.push(Act::Send(new));
+                }
+            }
+            if line(ui, l, icons::MORE, tr!("更多選項…")).clicked() {
+                ui.close_popover();
+                self.acts.push(Act::AgentSettings(panel.into(), None));
+            }
         });
     }
 

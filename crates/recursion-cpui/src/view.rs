@@ -52,6 +52,8 @@ pub enum Act {
     /// A text asked for, over all else.
     Read(crate::extras::Reading),
     ChatSettings(String, Of),
+    /// One agent's own, or the form that adds one.
+    AgentSettings(String, Option<String>),
     Rename { panel: bool, id: String, name: String },
     /// What to ask first, and what is sent on a yes: one thing, or a list of them.
     Sure { title: String, text: String, yes: String, then: Value },
@@ -591,6 +593,13 @@ impl Window {
                 self.set.extras.reading = Some(what);
                 ui.open_dialog("reading");
                 ui.request_repaint();
+            }
+            Act::AgentSettings(panel, member) => {
+                self.open_chat_settings(&panel, Of::Agents);
+                if member.is_none() {
+                    self.begin_join(&panel);
+                }
+                self.set.member = member;
             }
             Act::ChatSettings(panel, of) => self.open_chat_settings(&panel, of),
             Act::Rename { panel, id, name } => {
@@ -2449,6 +2458,52 @@ mod tests {
         ] {
             h.app.model.apply(m);
         }
+    }
+
+    #[test]
+    fn who_is_here_is_told_seen_to_and_added_to() {
+        let mut h = sample();
+        with_settings(&mut h);
+        {
+            let c = h.app.model.chats.get_mut("p").unwrap();
+            for (m, (status, used)) in c.members.iter_mut().zip([("thinking", 5), ("idle", 37)]) {
+                (m.status, m.context_used, m.context_window) = (status.into(), used, 100);
+                m.cli_session_id = "x".into();
+            }
+        }
+        let open = |h: &mut Harness<Window>| {
+            h.settle();
+            h.click_at((1000.0, 779.0));
+            h.settle();
+        };
+        open(&mut h);
+        assert!(h.find(Role::Label, "思考中").is_some() && h.find(Role::Label, "Context 37%").is_some());
+        assert!(h.find(Role::Label, "Agent").is_some() && h.find(Role::Label, "Claude").is_none());
+        picture(&mut h, "who");
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Button, "停止它");
+        h.settle();
+        h.click(Role::Label, "Context 37%");
+        h.settle();
+        assert_eq!(h.app.sent.borrow()[0]["t"], "ws_stop_agent");
+        assert_eq!(h.app.set.member.as_ref(), Some(&h.app.model.chats["p"].members[1].id), "its settings");
+        let mut h = sample();
+        with_settings(&mut h);
+        open(&mut h);
+        h.click(Role::Label, "Agent");
+        h.settle();
+        picture(&mut h, "who-add");
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Label, "Codex");
+        h.settle();
+        assert_eq!((h.app.sent.borrow()[0]["t"].clone(), h.app.sent.borrow()[0]["account"].clone()), (json!("ws_add_agent"), json!("y")));
+        h.key(Key::Escape);
+        open(&mut h);
+        h.click(Role::Label, "Agent");
+        h.settle();
+        h.click(Role::Label, "更多選項…");
+        h.settle();
+        assert!(h.app.set.join.is_some());
     }
 
     #[test]

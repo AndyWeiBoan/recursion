@@ -99,6 +99,8 @@ pub struct Member {
     pub busy_at: u64,
     pub context_used: u64,
     pub context_window: u64,
+    /// Its conversation, once it has one.
+    pub cli_session_id: String,
     pub mode: String,
     pub effort: String,
     pub running_effort: String,
@@ -117,6 +119,21 @@ impl Member {
     }
     pub fn runs(&self) -> &str {
         if self.running_model.is_empty() { &self.model } else { &self.running_model }
+    }
+    /// How full its context is, 0 to 1, if that is known.
+    pub fn context(&self) -> Option<f32> {
+        (self.context_window > 0).then(|| (self.context_used as f32 / self.context_window as f32).min(1.0))
+    }
+    /// What it is doing, in a word; nothing at rest.
+    pub fn state(&self) -> String {
+        match self.status.as_str() {
+            "" | "idle" if self.bg_tasks.is_empty() => String::new(),
+            "" | "idle" => tr!("背景 {}", self.bg_tasks.len()),
+            "starting" => tr!("啟動中").into(),
+            "compacting" => tr!("壓縮中").into(),
+            "waiting_permission" => tr!("等你核准").into(),
+            _ => tr!("思考中").into(),
+        }
     }
     pub fn waits(&self) -> bool {
         self.status == "waiting_permission"

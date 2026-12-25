@@ -19,7 +19,10 @@ Xvfb :9 -screen 0 1280x820x24 > /dev/null 2>&1 &
 cat > ~/agent.exp <<'X'
 set timeout -1
 spawn pkttyagent --process [lindex $argv 0]
-expect { -re "assword: " { send_user "ASKED\n"; send "trial\r"; exp_continue } eof }
+expect {
+  -re "assword: " { send_user "ASKED\n"; send "trial\r"; exp_continue }
+  eof
+}
 X
 feed() {
   rm -f /feed/*; python3 - "$1" "$D" "$K" <<'P'
@@ -36,7 +39,10 @@ dv() { python3 -c "import json;print(json.load(open('$HOME/.recursion/daemon.jso
 until_() { for _ in $(seq $(($1 * 5))); do eval "$2" && { echo "OK   $3"; return 0; }; sleep .2; done; echo "FAIL $3"; return 1; }
 is() { if eval "$1"; then echo "OK   $2"; else echo "FAIL $2"; fi; }
 shot() { import -window root "$O/$1.png" 2>/dev/null; }
-open_app() { if [ $K = appimage ]; then ~/Recursion.AppImage > "$O/$1.log" 2>&1 & else recursion-app > "$O/$1.log" 2>&1 & fi; P=$!; [ $K = appimage ] || { sleep .5; expect ~/agent.exp $P > "$O/$1-password.log" 2>&1 & }; }
+open_app() { if [ $K = appimage ]; then ~/Recursion.AppImage > "$O/$1.log" 2>&1 & else recursion-app > "$O/$1.log" 2>&1 & fi; P=$!; [ $K = appimage ] || answer $1 $P & }
+# This container has no login session, so an agent is had for one process: the old app, which asks by itself,
+# or the updater that the CPUI window starts for it.
+answer() { if [ $1 = old ]; then sleep .5; P=$2; else until P=$(ex recursion-updater | head -1); [ -n "$P" ]; do sleep .02; done; fi; expect ~/agent.exp $P > "$O/$1-password.log" 2>&1; }
 feed "$NEW"; python3 "$here/feed.py" /feed "$O/feed.log" &
 mkdir -p ~/.recursion/workspaces
 echo '{"sessions":[{"id":"s","name":"Demo","cwd":"/tmp","group":"","windows":[{"id":"w1","name":"","root":{"type":"leaf","panel":"p"},"focus":"p"}],"active_window":"w1","docs":[]}],"panels":{"p":{"id":"p","kind":"workspace","title":"dev"}},"active_session":"s"}' > ~/.recursion/state.json
@@ -52,8 +58,8 @@ is 'grep -q "KEEP ME" ~/.recursion/workspaces/p.json' "the chat is there"
 feed "$NEWER"
 # A new start asks at once.
 kill $(ex recursion-cpui); sleep 1; open_app new; sleep 4; shot there
-xdotool mousemove 1002 122 click 1; sleep 1; shot about
-xdotool mousemove 982 349 click 1; sleep .5; shot coming
+xdotool mousemove 1002 110 click 1; sleep 1; shot about
+xdotool mousemove 970 340 click 1; sleep .5; shot coming
 until_ 40 '[ "$(dv)" = '$NEWER' ]' "CPUI updated itself, and its daemon, to $NEWER"
 sleep 2; shot after-new
 is '[ $(ex recursion-cpui | wc -l) = 1 ]' "one window"
