@@ -1083,7 +1083,7 @@ impl App for Window {
             self.board(ui, &p);
         }
         self.dialogs(ui);
-        self.web_rest();
+        self.web_rest(ui);
         self.set.fields.sweep(&mut self.acts);
         for a in std::mem::take(&mut self.acts) {
             self.act(ui, a);

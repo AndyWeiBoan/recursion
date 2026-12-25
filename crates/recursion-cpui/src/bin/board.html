@@ -2,7 +2,7 @@
 <iframe id="f" sandbox="allow-scripts"></iframe><script>
 // Around the app's whiteboard (ui/src/canvasEditor.html): what ui/src/ChatCanvas.tsx does for it
 // there. The window passes on what is asked of the daemon and says how it looks and who is there.
-const f = document.getElementById("f"), S = STRINGS;
+const f = document.getElementById("f"), S = STRINGS, EDITOR_PAGE = EDITOR;
 const say = (what, more) => webkit.messageHandlers.recursion.postMessage(JSON.stringify({ action: "board", what, ...more }));
 const tell = (m) => f.contentWindow.postMessage(m, "*");
 const waiters = new Map();
@@ -30,7 +30,7 @@ async function raster(svg) {
   c.getContext("2d").drawImage(image, 0, 0);
   return c.toDataURL("image/png").split(",")[1];
 }
-let host = { light: true, full: false, agents: [], everyone: "" };
+let host = HOST;
 let state = { count: 0, busy: true, error: "" };
 let rev = 0, latest, pending, loaded = false, job, target = "", sent = false;
 function view() {
@@ -84,12 +84,22 @@ function save() {
   return pending;
 }
 const refuse = (ticket, error) => request(undefined, ticket, error).catch(() => {});
+// Shown again after a while out of sight: begun anew if it was drawn on elsewhere since.
+async function again() {
+  if (!loaded || pending || latest || job) return;
+  const now = rev, data = await request().catch(() => null);
+  if (!data || data.rev === now || rev !== now || pending || latest || job) return;
+  loaded = false;
+  say("stale");
+  f.srcdoc = EDITOR_PAGE;
+}
 // From the window.
 function got(m) {
   if (m.type === "host") {
     host = m.host;
     if (loaded) tell(view());
-  } else if (m.type === "reply") waiters.get(m.request)?.(m.data ?? {});
+  } else if (m.type === "again") again();
+  else if (m.type === "reply") waiters.get(m.request)?.(m.data ?? {});
   else if (m.type === "draw") {
     if (!loaded || pending || state.error || rev !== m.rev || job) return refuse(m.ticket, "Board busy or outdated. Reopen the board and try again.");
     job = m;
@@ -126,6 +136,8 @@ addEventListener("message", async (e) => {
       loaded = true;
       state = { count: data.items.length, busy: false, error: "" };
       tell({ ...view(), type: "load", items: data.items });
+      // Drawn by then: only now is there something to show.
+      requestAnimationFrame(() => requestAnimationFrame(() => say("ready")));
     } else if (d.canvas === "invalid") throw Error(S["canvas.error"]);
     else if (d.canvas === "target") (target = String(d.target ?? "")), tell(view());
     else if (!loaded) return;
@@ -148,5 +160,5 @@ addEventListener("message", async (e) => {
     say("toast", { text: String(err) });
   }
 });
-f.srcdoc = EDITOR;
+f.srcdoc = EDITOR_PAGE;
 </script>

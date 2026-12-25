@@ -32,6 +32,10 @@ mod linux {
 
     /// Pictures are no closer together than this: 30 a second.
     const APART: Duration = Duration::from_millis(33);
+    /// How long a page that is still coming is held back.
+    const SOON: Duration = Duration::from_millis(300);
+    /// What is under a page, blue first: no page's own.
+    const UNDER: [u8; 3] = [253, 2, 251];
     const BRIDGE: &str = include_str!("bridge.html");
     /// Around a document: its own page in a sandbox, as the app has it (DocBody in
     /// ui/src/Layout.tsx), whose messages are passed on.
@@ -66,6 +70,8 @@ document.getElementById("f").srcdoc = SRC;
         sent: Cell<Instant>,
         waiting: Cell<bool>,
         shown: Cell<bool>,
+        /// Nothing worth seeing is drawn yet: what is there is black, or blank.
+        blank: Cell<bool>,
         size: Cell<(i32, i32)>,
         scale: Cell<f64>,
         zoom: Cell<f64>,
@@ -107,10 +113,10 @@ document.getElementById("f").srcdoc = SRC;
         json!(text).to_string().replace("</", "<\\/").replace("<!--", "<\\!--")
     }
 
-    fn board() -> String {
+    fn board(host: &Value) -> String {
         let all: serde_json::Map<String, Value> = serde_json::from_str(STRINGS).unwrap_or_default();
         let ours: serde_json::Map<String, Value> = all.into_iter().filter(|(k, _)| k.starts_with("canvas.")).collect();
-        BOARD.replacen("STRINGS", &Value::Object(ours).to_string().replace("</", "<\\/"), 1).replacen("= EDITOR", &format!("= {}", quoted(EDITOR)), 1)
+        BOARD.replacen("STRINGS", &Value::Object(ours).to_string().replace("</", "<\\/"), 1).replacen("= HOST", &format!("= {}", host.to_string().replace("</", "<\\/")), 1).replacen("= EDITOR;", &format!("= {};", quoted(EDITOR)), 1)
     }
 
     /// A new file in the Downloads folder, under a name not taken.
@@ -187,7 +193,7 @@ document.getElementById("f").srcdoc = SRC;
     impl Page {
         /// Sends what is new of it, once the last was taken in and not too soon after it.
         fn draw(self: &Rc<Page>, id: u64) {
-            if !self.ready.get() || self.waiting.get() || !self.shown.get() || self.dirty.get().is_none() {
+            if !self.ready.get() || self.waiting.get() || !self.shown.get() || self.blank.get() || self.dirty.get().is_none() {
                 return;
             }
             let left = APART.saturating_sub(self.sent.get().elapsed());
@@ -217,6 +223,12 @@ document.getElementById("f").srcdoc = SRC;
             img.flush();
             let row = img.stride() as usize;
             let Ok(data) = img.data() else { return };
+            // Not drawn on yet to its edges: the page's own picture follows, and is sent then.
+            let under = |x: i32, y: i32| data[y as usize * row + x as usize * 4..][..3] == UNDER;
+            if under(0, 0) || under(dw - 1, 0) || under(0, dh - 1) || under(dw - 1, dh - 1) {
+                self.dirty.set(Some((x0, y0, x1, y1)));
+                return;
+            }
             // Against what the window has of it.
             let mut last = self.last.borrow_mut();
             let all = w as usize * 4;
@@ -258,6 +270,17 @@ document.getElementById("f").srcdoc = SRC;
             let head = json!({ "t": "frame", "id": id, "w": w, "h": h, "x": x0, "y": y0, "dw": dw, "dh": dh, "len": bytes.len() });
             if writeln!(out, "{head}").and_then(|_| out.write_all(&bytes)).and_then(|_| out.flush()).is_err() {
                 std::process::exit(0);
+            }
+        }
+
+        /// There is something to see: with the next picture GTK makes of it.
+        fn unveil(&self) {
+            if self.blank.replace(false) {
+                let (w, h) = self.size.get();
+                self.last.borrow_mut().clear();
+                // What was drawn until now isn't sent, what comes next is.
+                self.dirty.set(None);
+                self.view.queue_draw_area(0, 0, w, h);
             }
         }
 
@@ -392,10 +415,21 @@ document.getElementById("f").srcdoc = SRC;
     }
 
     fn open(id: u64, m: &Value, pages: &Pages, web: &WebContext, docs: &WebContext) {
-        let html = if m["board"] == true { Some(board()) } else { m["html"].as_str().map(around) };
-        let content = UserContentManager::new();
+        let html = if m["board"] == true { Some(board(&m["host"])) } else { m["html"].as_str().map(around) };
+        let (board, content) = (m["board"] == true, UserContentManager::new());
         if html.is_some() {
-            content.connect_script_message_received(Some("recursion"), move |_, r| told(id, &r.js_value().map(|v| v.to_string()).unwrap_or_default()));
+            let pages = Rc::downgrade(pages);
+            content.connect_script_message_received(Some("recursion"), move |_, r| {
+                let m = r.js_value().map(|v| v.to_string()).unwrap_or_default();
+                if let Some(p) = pages.upgrade().and_then(|p| p.borrow().get(&id).cloned()).filter(|_| board) {
+                    match m.as_str() {
+                        r#"{"action":"board","what":"ready"}"# => return p.unveil(),
+                        r#"{"action":"board","what":"stale"}"# => return p.blank.set(true),
+                        _ => {}
+                    }
+                }
+                told(id, &m)
+            });
             content.register_script_message_handler("recursion");
         }
         let view = WebView::builder().web_context(if html.is_some() { docs } else { web }).user_content_manager(&content).build();
@@ -405,8 +439,15 @@ document.getElementById("f").srcdoc = SRC;
         }
         let window = gtk::OffscreenWindow::new();
         window.add(&view);
-        let page = Rc::new(Page { window, view, dirty: Cell::new(None), ready: Cell::new(true), sent: Cell::new(Instant::now() - APART), waiting: Cell::new(false), shown: Cell::new(true), size: Cell::new((0, 0)), scale: Cell::new(0.0), zoom: Cell::new(1.0), menu: RefCell::new(None), asks: RefCell::new(None), held: Cell::new(0), last: RefCell::default() });
+        let page = Rc::new(Page { window, view, dirty: Cell::new(None), ready: Cell::new(true), sent: Cell::new(Instant::now() - APART), waiting: Cell::new(false), shown: Cell::new(true), blank: Cell::new(true), size: Cell::new((0, 0)), scale: Cell::new(0.0), zoom: Cell::new(1.0), menu: RefCell::new(None), asks: RefCell::new(None), held: Cell::new(0), last: RefCell::default() });
         page.resize(m);
+        page.window.set_app_paintable(true);
+        page.window.connect_draw(|_, cr| {
+            // Under the page: what is still seen of it isn't drawn yet.
+            cr.set_source_rgb(UNDER[2] as f64 / 255.0, UNDER[1] as f64 / 255.0, UNDER[0] as f64 / 255.0);
+            let _ = cr.paint();
+            glib::Propagation::Proceed
+        });
         page.window.show_all();
         let weak = Rc::downgrade(&page);
         page.window.connect_damage_event(move |_, e| {
@@ -427,7 +468,16 @@ document.getElementById("f").srcdoc = SRC;
                 tell(&weak);
             });
         }
+        let (weak, whole) = (Rc::downgrade(&page), m["board"] != true);
         v.connect_load_changed(move |_, e| {
+            // A page is shown once it is all there, or soon after it began; a board says when.
+            if let Some(p) = weak.upgrade().filter(|p| whole && p.blank.get()) {
+                match e {
+                    LoadEvent::Finished => p.unveil(),
+                    LoadEvent::Committed => drop(glib::timeout_add_local_once(SOON, move || p.unveil())),
+                    _ => {}
+                }
+            }
             if e == LoadEvent::Finished {
                 say(json!({ "t": "loaded", "id": id }));
             }

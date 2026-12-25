@@ -343,7 +343,12 @@ impl Window {
             self.search.clear();
             self.acts.push(Act::Send(json!({ "t": "ws_skills", "panel": panel })));
         }
-        if tool(ui, icons::BOARD.thick(17.0), "白板", self.boards.contains(panel)).clicked() {
+        let board = tool(ui, icons::BOARD.thick(17.0), "白板", self.boards.contains(panel));
+        if board.hovered() || d.spells.iter().any(|s| s.name.eq_ignore_ascii_case("draw")) {
+            // Most of what it takes is done by the time it is asked for.
+            self.board_soon(ui, panel);
+        }
+        if board.clicked() {
             if !crate::web::there() {
                 self.acts.push(Act::NotYet("白板"));
             } else if !self.boards.remove(panel) {

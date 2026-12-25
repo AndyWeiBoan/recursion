@@ -17,6 +17,11 @@ pub fn page_of(panel: &str) -> String {
     format!("board:{panel}")
 }
 
+/// The editor's own ground (`--paper` there), until its page is here.
+pub fn paper(ui: &Ui<'_>) -> cpui::Color {
+    cpui::Color::hex(if ui.theme().is_dark() { 0x1e1f21 } else { 0xfcfcff })
+}
+
 /// Kept within the window.
 fn fit([x, y, w, h]: [f32; 4], (tw, th): (f32, f32)) -> [f32; 4] {
     let (w, h) = (w.min(tw - 16.0).max(LEAST.0), h.min(th - 16.0).max(LEAST.1));
@@ -62,18 +67,31 @@ impl Window {
         }
     }
 
+    /// Where a chat's board is, not over the whole window.
+    fn board_place(&self, panel: &str, whole: (f32, f32)) -> [f32; 4] {
+        let kept = self.prefs.boards.get(panel).copied().unwrap_or_else(|| {
+            let (w, h) = ((whole.0 - 48.0).min(760.0), (whole.1 - 220.0).min(480.0));
+            [whole.0 - w - 32.0, whole.1 - h - 180.0, w, h]
+        });
+        fit(kept, whole)
+    }
+
+    /// A board about to be opened: its page is made ready out of sight.
+    pub fn board_soon(&mut self, ui: &mut Ui<'_>, panel: &str) {
+        if !self.boards.contains(panel) && crate::web::there() {
+            let [_, _, w, h] = self.board_place(panel, ui.window_size());
+            self.board_page(ui, &page_of(panel), (w, h - HANDLE));
+        }
+    }
+
     pub fn board(&mut self, ui: &mut Ui<'_>, panel: &str) {
         if !self.boards.contains(panel) {
             return;
         }
         let (l, whole) = (look(ui), ui.window_size());
-        let kept = self.prefs.boards.get(panel).copied().unwrap_or_else(|| {
-            let (w, h) = ((whole.0 - 48.0).min(760.0), (whole.1 - 220.0).min(480.0));
-            [whole.0 - w - 32.0, whole.1 - h - 180.0, w, h]
-        });
         let full = self.board_full;
-        let [x, y, w, h] = if full { [0.0, 0.0, whole.0, whole.1] } else { fit(kept, whole) };
-        let bg = ui.theme().background;
+        let [x, y, w, h] = if full { [0.0, 0.0, whole.0, whole.1] } else { self.board_place(panel, whole) };
+        let bg = paper(ui);
         let mut shut = false;
         let (mut moved, mut sized) = (None, None);
         let name = page_of(panel);

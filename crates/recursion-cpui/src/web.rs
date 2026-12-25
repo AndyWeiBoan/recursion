@@ -17,6 +17,10 @@ use std::time::{Duration, Instant};
 /// A chosen size is told to the page this long after the last one it hasn't answered to.
 const HOLD: Duration = Duration::from_millis(400);
 
+/// How long a board's page is kept out of sight: one made ready and not opened, one shut.
+const SOON: Duration = Duration::from_secs(30);
+const AFTER: Duration = Duration::from_secs(180);
+
 /// The program that draws them, beside this one.
 fn program() -> Option<&'static PathBuf> {
     static AT: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
@@ -120,6 +124,8 @@ struct Page {
     /// It keeps something still: not to be let go of. And how it was last told it looks.
     busy: bool,
     host: Value,
+    /// Out of sight, it is kept until then.
+    until: Option<Instant>,
     /// What the other button was pressed on in a document: words, or a picture.
     pick: Option<(String, bool)>,
     held: bool,
@@ -413,7 +419,7 @@ impl Window {
     }
 
     /// Once all is drawn: a page out of sight stands still, and one that was beside a chat is let go.
-    pub fn web_rest(&mut self) {
+    pub fn web_rest(&mut self, ui: &mut Ui<'_>) {
         let mut gone = Vec::new();
         for (key, p) in &mut self.web.pages {
             let seen = std::mem::take(&mut p.seen);
@@ -422,7 +428,28 @@ impl Window {
                 // What was drawn last is still being kept.
                 continue;
             }
-            if !seen && (shut || key.starts_with("beside:")) {
+            if seen {
+                p.until = None;
+            } else if shut && p.failed.is_none() {
+                // Its last picture is there at once when it is opened again.
+                let until = *p.until.get_or_insert_with(|| Instant::now() + AFTER);
+                let left = until.saturating_duration_since(Instant::now());
+                if !left.is_zero() {
+                    ui.request_repaint_after(left);
+                    // One being made ready is drawn first.
+                    if p.shown && p.picture.is_none() && !p.fresh {
+                        continue;
+                    }
+                }
+                if left.is_zero() {
+                    gone.push(key.clone());
+                    continue;
+                }
+            } else if !seen && shut {
+                gone.push(key.clone());
+                continue;
+            }
+            if !seen && key.starts_with("beside:") {
                 gone.push(key.clone());
             } else if seen != p.shown {
                 p.shown = seen;
@@ -439,6 +466,42 @@ impl Window {
         let open: HashSet<&str> = self.model.projects.iter().flat_map(|p| &p.chats).filter_map(|c| c.doc()).collect();
         let beside = self.mat.doc.as_ref().filter(|_| self.materials.is_some());
         self.web.docs.retain(|id, _| beside == Some(id) || shown.contains(id.as_str()) || open.contains(id.as_str()));
+    }
+
+    /// The program that draws pages runs, or what went wrong is said on the page.
+    fn web_begun(&mut self, ui: &Ui<'_>, name: &str) -> bool {
+        if self.web.engine.is_none() {
+            match Engine::begin(&self.home, ui.waker()) {
+                Ok(e) => self.web.engine = Some(e),
+                Err(e) => {
+                    self.web.pages.entry(name.into()).or_default().failed = Some(format!("打不開畫網頁的程式：{e}"));
+                    return false;
+                }
+            }
+            // Those there were are gone with the last.
+            self.web.pages.retain(|_, p| p.failed.is_some());
+        }
+        true
+    }
+
+    /// The page of a board, begun if there is none; out of sight it is kept for a while.
+    pub fn board_page(&mut self, ui: &mut Ui<'_>, name: &str, (w, h): (f32, f32)) {
+        if let Some(p) = self.web.pages.get_mut(name) {
+            if let Some(t) = &mut p.until {
+                *t = (*t).max(Instant::now() + SOON);
+            }
+            return;
+        }
+        let scale = ui.scale_factor();
+        let size = ((w * scale).round() as i32, (h * scale).round() as i32, scale);
+        if size.0 < 16 || size.1 < 16 || !self.web_begun(ui, name) {
+            return;
+        }
+        let host = self.board_host(ui, name);
+        self.web.next += 1;
+        let id = self.web.next;
+        self.web.tell(id, json!({ "t": "open", "w": size.0, "h": size.1, "scale": scale, "board": true, "host": host }));
+        self.web.pages.insert(name.into(), Page { id, rev: 1, size, shown: true, loading: true, zoom: 1.0, host, until: Some(Instant::now() + SOON), ..Default::default() });
     }
 
     /// The page, in all of its place.
@@ -497,7 +560,7 @@ impl Window {
                 (html, rev)
             }
             Of::Web(_) => (None, 0),
-            Of::Board => (Some(String::new()).filter(|_| !self.web.pages.contains_key(name)), 1),
+            Of::Board => (None, 1),
         };
         let scale = ui.scale_factor();
         let zoom = self.prefs.web_zoom.get(name).copied().unwrap_or(1.0);
@@ -510,7 +573,8 @@ impl Window {
         let l_line = l.line_strong;
         let mut area: Option<Response> = None;
         let caret = self.web.pages.get(name).and_then(|p| p.was).unwrap_or((20.0, 20.0));
-        let paper = if matches!(of, Of::Board) { ui.theme().background } else { cpui::Color::hex(0xffffff) };
+        // The window's own ground until there is something to see.
+        let paper = if matches!(of, Of::Board) { crate::board::paper(ui) } else if picture.is_some() { cpui::Color::hex(0xffffff) } else { ui.theme().background };
         ui.stack().fill().bg(paper).overflow_hidden().children(|ui| {
             if let Some(b) = &picture {
                 let (w, h) = b.size();
@@ -537,23 +601,17 @@ impl Window {
             ui.request_repaint();
             return;
         }
-        if self.web.engine.is_none() {
-            match Engine::begin(&self.home, ui.waker()) {
-                Ok(e) => self.web.engine = Some(e),
-                Err(e) => {
-                    self.web.pages.entry(name.into()).or_default().failed = Some(format!("打不開畫網頁的程式：{e}"));
-                    return;
-                }
-            }
-            // Those there were are gone with the last.
-            self.web.pages.retain(|_, p| p.failed.is_some());
+        if matches!(of, Of::Board) {
+            self.board_page(ui, name, (at.w, at.h));
+        }
+        if !self.web_begun(ui, name) {
+            return;
         }
         let web = &mut self.web;
-        let new = web.pages.get(name).is_none_or(|p| p.rev != rev && what.is_some());
+        let new = !matches!(of, Of::Board) && web.pages.get(name).is_none_or(|p| p.rev != rev && what.is_some());
         if new {
             let mut open = json!({ "t": "open", "w": size.0, "h": size.1, "scale": scale });
             match (&what, of) {
-                (_, Of::Board) => open["board"] = true.into(),
                 (Some(h), _) => open["html"] = h.as_str().into(),
                 (None, Of::Web(url)) => open["url"] = url.into(),
                 _ => return,
@@ -572,6 +630,10 @@ impl Window {
         }
         let Some(mut p) = web.pages.remove(name) else { return };
         p.seen = true;
+        if p.until.take().is_some() && p.picture.is_some() {
+            // Drawn on elsewhere since, perhaps.
+            web.tell(p.id, json!({ "t": "say", "what": { "type": "again" } }));
+        }
         // Told to go elsewhere: by its bar, or by an agent.
         if let Of::Web(url) = of {
             if p.of != url {
@@ -1307,8 +1369,59 @@ mod tests {
         h.shortcut(cpui::Shortcut::command('z'));
         kept.until(&mut h, "at work", &|k, w| w.web.pages[HERE].busy || k.rev > rev);
         h.click(Role::Button, "關閉白板");
-        kept.until(&mut h, "closed", &|_, w| w.web.pages.is_empty());
+        kept.until(&mut h, "kept", &|_, w| !w.web.pages[HERE].busy && !w.web.pages[HERE].shown);
         assert_eq!((kept.rev, kept.items.as_array().unwrap().len()), (rev + 1, many - 1));
+        // Opened again: there at once, and what was drawn elsewhere since comes.
+        kept.rev += 1;
+        kept.items = json!([{ "id": "n", "kind": "box", "x": 0, "y": 0, "w": 400, "h": 200, "text": "", "color": "#ff0000" }]);
+        h.click(Role::Button, "白板");
+        h.frame();
+        assert!(h.app.web.pages[HERE].picture.is_some() && !h.app.web.pages[HERE].loading);
+        kept.until(&mut h, "the new one", &|_, w| dot(w, HERE, 320, 210) == [255, 230, 230]);
+        look_at(&h, "board-again");
+        // Shut for good.
+        h.click(Role::Button, "關閉白板");
+        h.frame();
+        assert!(h.app.web.runs());
+        h.app.web.pages.get_mut(HERE).unwrap().until = Some(Instant::now());
+        h.frame();
+        h.frame();
+        assert!(!h.app.web.runs());
+    }
+
+    /// Black, blank and half drawn pages were seen while one opened.
+    #[test]
+    fn a_board_is_seen_only_once_it_is_drawn() {
+        let Some(mut h) = window() else { return };
+        const HERE: &str = "board:p";
+        let mut kept = Kept { rev: 0, items: json!([]), png: String::new(), read: 0 };
+        // Made ready as the hand comes near.
+        let began = Instant::now();
+        h.hover(Role::Button, "白板");
+        h.frame();
+        assert!(h.app.web.pages.contains_key(HERE) && !h.app.boards.contains("p"));
+        kept.until(&mut h, "ready", &|_, w| w.web.pages[HERE].fresh);
+        eprintln!("a board is ready in {:?}", began.elapsed());
+        h.click(Role::Button, "白板");
+        h.frame();
+        assert!(h.app.web.pages[HERE].picture.is_some());
+        // Whatever is seen of it, now and over the whole window, is its own ground at its edges.
+        for full in [false, true, false] {
+            h.app.board_full = full;
+            for _ in 0..80 {
+                h.frame();
+                kept.answer(&mut h);
+                let p = &h.app.web.pages[HERE];
+                let n = p.px.len();
+                assert_eq!([&p.px[..3], &p.px[n - 4..n - 1]], [[252, 252, 255]; 2], "{:?}", p.wide);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        // Not opened, it isn't kept for long.
+        h.app.boards.clear();
+        h.frame();
+        h.app.web.pages.get_mut(HERE).unwrap().until = Some(Instant::now());
+        h.hover(Role::Button, "素材：討論串、文件、任務、投票");
         h.frame();
         assert!(!h.app.web.runs());
     }
