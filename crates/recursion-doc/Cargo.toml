@@ -32,3 +32,9 @@ opt-level = 3
 debug = false
 # ICU's say on stderr, at every line of Chinese, that they have no dictionary: none is needed.
 debug-assertions = false
+
+# What is released: quick to draw, without the names a debugger wants.
+[profile.release]
+strip = "debuginfo"
+lto = true
+codegen-units = 1

@@ -666,11 +666,12 @@ impl Window {
 
     fn about(&mut self, ui: &mut Ui<'_>, l: Look) {
         let Some(i) = &self.model.info else {
-            ui.spinner();
+            // With no daemon to say of itself, an update may be the way out.
+            self.release_box(ui);
             return;
         };
         let rows = [
-            ("視窗", "CPUI 版（開發中）".into()),
+            ("視窗", crate::update::RELEASE.to_string()),
             ("背景服務", format!("{}（協定 {}）", i.version, i.protocol)),
             ("", format!("執行中，pid {}，{}啟動", i.pid, ago(i.started))),
             ("資料資料夾", i.home.clone()),
@@ -686,6 +687,7 @@ impl Window {
                 });
             }
         });
+        self.release_box(ui);
         ui.row().w_fill().px(16).py(14).gap(16).items_center().rounded(10).border(1, l.line).children(|ui| {
             ui.column().w_fill().gap(4).children(|ui| {
                 ui.text("重啟背景服務").text_size(13).font_semibold();

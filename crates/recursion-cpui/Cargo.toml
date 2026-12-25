@@ -39,3 +39,9 @@ opt-level = 1
 # Drawing and shaping text are too slow to judge the feel of unoptimized.
 [profile.dev.package."*"]
 opt-level = 3
+
+# What is released: quick to draw, without the names a debugger wants.
+[profile.release]
+strip = "debuginfo"
+lto = true
+codegen-units = 1

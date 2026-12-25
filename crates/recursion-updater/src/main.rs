@@ -1,4 +1,5 @@
 //! `recursion-updater --home DIR --daemon FILE --version V --protocol N [--spare PID]`
+//! `recursion-updater check|install …`: newer releases (fetch.rs)
 //!
 //! Nothing that runs is touched before the new daemon is in place and has shown that it runs here.
 //! Then: agents are waited for (or `update.now` says not to), old windows closed (the app from before
@@ -10,6 +11,7 @@
 
 mod data;
 mod daemon;
+mod fetch;
 mod windows;
 
 use daemon::{Found, Ran};
@@ -88,7 +90,26 @@ pub fn older(a: &str, b: &str) -> bool {
     parts(a) < parts(b)
 }
 
+/// `check` and `install`, and what they are told.
+fn ask() -> Option<(String, fetch::Ask)> {
+    let mut args = std::env::args().skip(1);
+    let what = args.next().filter(|a| a == "check" || a == "install")?;
+    let mut v = std::collections::HashMap::new();
+    while let Some(k) = args.next() {
+        v.insert(k, args.next()?);
+    }
+    let mut take = |k: &str| v.remove(k);
+    Some((what, fetch::Ask { home: take("--home")?.into(), feed: take("--feed")?, key: take("--key")?, version: take("--version")?, kind: take("--kind")?, app: take("--app")?.into() }))
+}
+
 fn main() {
+    if let Some((what, a)) = ask() {
+        if let Err(e) = if what == "check" { fetch::check(&a) } else { fetch::install(&a) } {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let Some(job) = job() else {
         eprintln!("recursion-updater --home DIR --daemon FILE --version V --protocol N [--spare PID]");
         std::process::exit(2);
@@ -276,7 +297,18 @@ fn go_back(job: &Job, tale: &mut Tale, why: String) -> bool {
 fn again(job: &Job, tale: &mut Tale, why: String) -> bool {
     let old = tale.now["old"].as_str().map(PathBuf::from);
     match old.map(|old| daemon::start(&job.home, &old, None)) {
-        Some(Ok(())) => tale.end("restored", Some(why)),
+        Some(Ok(())) => {
+            // The window that asked may not speak with the old daemon: then the app it was before, too.
+            let shut = daemon::running(&job.home).is_some_and(|d| d.protocol != job.protocol);
+            let from = tale.now["from"].as_str().unwrap_or_default().to_string();
+            let app = shut.then(|| fetch::app_back(&job.home, &from)).flatten();
+            tale.now["app"] = json!(app);
+            tale.end("restored", Some(why));
+            if let Some(app) = app {
+                windows::end(job.spare);
+                fetch::open(&app);
+            }
+        }
         Some(Err(e)) => tale.end("failed", Some(format!("{why}\nNor did the old daemon start again: {e}"))),
         None => tale.end("failed", Some(format!("{why}\nThere is no old daemon to go back to"))),
     }

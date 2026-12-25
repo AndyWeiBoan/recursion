@@ -211,6 +211,7 @@ pub struct Window {
     pub wiki: crate::wiki::State,
     pub know: crate::know::State,
     pub update: Option<crate::update::Note>,
+    pub fresh: crate::update::Releases,
     /// The chat to go to once it is there.
     going: Option<String>,
     /// The chats whose whiteboard is open; over all of the window; where it was taken hold of.
@@ -282,6 +283,7 @@ impl Window {
             wiki: Default::default(),
             know: Default::default(),
             update: None,
+            fresh: Default::default(),
             going: None,
             boards: HashSet::new(),
             sheets: HashMap::new(),
@@ -1134,6 +1136,7 @@ impl App for Window {
             self.prefs.side = side;
             self.corner(ui);
             self.update_card(ui);
+            self.releases(ui);
         });
         if let Some(p) = self.open.clone().filter(|p| self.model.chats.contains_key(p)) {
             self.board(ui, &p);
@@ -1254,6 +1257,35 @@ mod tests {
         assert_eq!(version(), crate::update::RELEASE);
         h.settle();
         assert!(h.find(Role::Button, "現在換").is_none());
+    }
+
+    #[test]
+    fn a_newer_release_is_told_and_got() {
+        use crate::update::Fresh;
+        let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
+        h.app.model.apply(json!({ "t": "daemon_info", "version": "1.2.0", "protocol": 31, "pid": 1, "home": "/h", "exe": "/e", "started": 1 }));
+        h.app.fresh.set(Fresh::There("9.0.0".into()));
+        h.settle();
+        assert!(h.find(Role::Label, "新版 9.0.0 可以更新了").is_some());
+        h.click(Role::Button, "稍後");
+        h.settle();
+        assert!(h.find(Role::Label, "新版 9.0.0 可以更新了").is_none(), "put off");
+        h.app.fresh.hushed = None;
+        h.settle();
+        h.click(Role::Button, "查看");
+        h.settle();
+        assert!(h.find(Role::Button, "更新並重開").is_some());
+        h.app.fresh.set(Fresh::Coming { version: "9.0.0".into(), got: 30 << 20, total: Some(90 << 20), placing: false });
+        h.settle();
+        picture(&mut h, "release-coming");
+        assert!(h.find(Role::Button, "更新並重開").is_none());
+        // Refused, it can be tried again.
+        h.app.fresh.set(Fresh::Failed { why: "The update's signature isn't right".into(), version: Some("9.0.0".into()) });
+        h.settle();
+        assert!(h.find(Role::Button, "更新並重開").is_some());
+        h.app.fresh.set(Fresh::Latest);
+        h.settle();
+        assert!(h.find(Role::Button, "檢查更新").is_some());
     }
 
     #[test]

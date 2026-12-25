@@ -44,7 +44,8 @@ pub fn bare() -> bool {
 
 fn main() {
     // Never the Recursion in use unless said so: what is written here goes to real agents.
-    let live = std::env::args().any(|a| a == "--live");
+    // One installed, its daemon beside it, is the Recursion in use.
+    let live = std::env::args().any(|a| a == "--live") || update::whole();
     let home = match (std::env::var_os("RECURSION_HOME"), live) {
         (Some(h), _) => PathBuf::from(h),
         (None, true) => std::env::home_dir().expect("no home dir").join(".recursion"),
@@ -53,10 +54,15 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // A trial of updating, its releases no real ones: never on the Recursion in use.
+    if env!("TRIAL") == "true" && std::env::var_os("RECURSION_TRIAL_ALONE").is_none() && std::env::home_dir().is_none_or(|h| h.join(".recursion") == home || h.join(".recursion").canonicalize().ok() == home.canonicalize().ok()) {
+        eprintln!("A trial build: RECURSION_HOME=<a folder of its own>");
+        std::process::exit(2);
+    }
     let window = view::Window::new(home, bare());
     let [light, dark] = look::pair(look::chosen(Some(&window.prefs.theme)));
-    let title = if live { "Recursion (CPUI)" } else { "[DEV] Recursion (CPUI)" };
-    let options = Options::new(title).app_id("recursion-cpui").size(1280, 820).min_size(560, 400).themes(look::theme(light), look::theme(dark)).integrated_title_bar(true).decorations(!bare());
+    let title = if update::whole() { "Recursion" } else if live { "Recursion (CPUI)" } else { "[DEV] Recursion (CPUI)" };
+    let options = Options::new(title).app_id(if update::whole() { "Recursion" } else { "recursion-cpui" }).size(1280, 820).min_size(560, 400).themes(look::theme(light), look::theme(dark)).integrated_title_bar(true).decorations(!bare());
     // The font the app writes in, where there is one; else the system's.
     let own = Some(&window.prefs.font).filter(|f| !f.is_empty() && FontSpec::Name((*f).clone()).check().is_ok());
     let name = own.map_or("PingFang TC", |f| f.as_str()).to_string();

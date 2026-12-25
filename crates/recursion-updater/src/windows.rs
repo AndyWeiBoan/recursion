@@ -77,3 +77,15 @@ pub fn close(home: &Path, spare: u32) {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+/// The window that asked, when it is to give way to the app from before it.
+pub fn end(pid: u32) {
+    let is = || pid != 0 && process(pid).is_some_and(|p| !p.dead && p.exe.is_some_and(|e| e.file_name().is_some_and(|n| n.to_string_lossy().starts_with("recursion-"))));
+    if is() {
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        let start = Instant::now();
+        while is() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}

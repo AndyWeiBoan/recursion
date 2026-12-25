@@ -10,5 +10,14 @@ fn main() {
         t[from..].split(b).next().unwrap().trim().to_string()
     };
     println!("cargo::rustc-env=RELEASE={}", between("Cargo.toml", "\nversion = \"", "\""));
+    // Where newer releases are asked for, and whose they are to be: the app's own, but in a trial of the
+    // whole way with releases that aren't ones.
+    for (name, a) in [("FEED", "\"endpoints\": ["), ("KEY", "\"pubkey\": \"")] {
+        let var = format!("RECURSION_TRIAL_{name}");
+        println!("cargo::rerun-if-env-changed={var}");
+        let v = std::env::var(&var).unwrap_or_else(|_| between("src-tauri/tauri.conf.json", a, if name == "KEY" { "\"" } else { "]" }).trim_matches(['"', ' ', '\n']).to_string());
+        println!("cargo::rustc-env={name}={v}");
+    }
+    println!("cargo::rustc-env=TRIAL={}", std::env::var("RECURSION_TRIAL_FEED").is_ok());
     println!("cargo::rustc-env=PROTOCOL={}", between("crates/recursiond/src/main.rs", "const PROTOCOL: u32 =", ";"));
 }

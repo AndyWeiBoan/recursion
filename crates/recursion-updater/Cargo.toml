@@ -10,10 +10,17 @@ publish = false
 [workspace]
 
 [dependencies]
+base64 = "0.22"
+# A Mac's update is its app in a .tar.gz.
+flate2 = "1"
 libc = "0.2"
+minisign-verify = "0.3"
 serde_json = "1"
+tar = "0.4"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
+
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [profile.release]
 opt-level = "s"

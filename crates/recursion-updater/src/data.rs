@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// pictures, repositories fetched), or of the moment.
 const LEFT: [&str; 15] = ["accounts", "models", "images", "sources", "skills", "bin", "run", "backup", "daemon.json", "daemon.lock", "daemon.log", "update.json", "update.lock", "update.now", "update.later"];
 
-fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
+pub fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.is_symlink() {
         std::os::unix::fs::symlink(std::fs::read_link(from)?, to)

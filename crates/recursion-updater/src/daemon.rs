@@ -16,6 +16,8 @@ pub struct Found {
     pub pid: u32,
     pub version: String,
     pub protocol: u64,
+    /// When it started, in ms.
+    started: u64,
     port: u16,
     token: String,
 }
@@ -25,7 +27,7 @@ pub struct Ran(pub Child);
 fn told(home: &Path) -> Option<Found> {
     let v = read(&home.join("daemon.json"))?;
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-    Some(Found { pid: v["pid"].as_u64()? as u32, version: s("version"), protocol: v["protocol"].as_u64().unwrap_or(0), port: v["port"].as_u64()? as u16, token: s("token") })
+    Some(Found { pid: v["pid"].as_u64()? as u32, version: s("version"), protocol: v["protocol"].as_u64().unwrap_or(0), started: v["started"].as_u64().unwrap_or(0), port: v["port"].as_u64()? as u16, token: s("token") })
 }
 
 /// The daemon of this folder, when it runs.
@@ -45,7 +47,8 @@ pub fn runs(pid: u32) -> bool {
     match crate::windows::process(pid) {
         // Ended, and not yet asked after by who began it.
         Some(p) if p.dead => false,
-        Some(p) => p.exe.and_then(|e| Some(e.file_name()?.to_string_lossy().starts_with("recursiond"))).unwrap_or(false),
+        // A Mac doesn't say once its file is gone (an update took it away): there, and taken for one.
+        Some(p) => p.exe.and_then(|e| Some(e.file_name()?.to_string_lossy().starts_with("recursiond"))).unwrap_or(true),
         None => false,
     }
 }
@@ -206,7 +209,13 @@ pub fn keep(home: &Path, d: &Found) -> Option<PathBuf> {
     let name: String = d.version.chars().filter(|c| c.is_ascii_alphanumeric() || ".-+".contains(*c)).collect();
     let dir = bin.join(if name.trim_matches('.').is_empty() { "old".into() } else { name });
     let running = PathBuf::from(format!("/proc/{}/exe", d.pid));
-    let program = if running.exists() { running } else { from.clone() };
+    // Elsewhere its file may be the new release's already: one put there after it started isn't its.
+    let put = std::fs::metadata(&from).map(|m| std::os::unix::fs::MetadataExt::ctime(&m) as u64 * 1000);
+    let program = match put {
+        _ if running.exists() => running,
+        Ok(put) if put <= d.started => from.clone(),
+        _ => return None,
+    };
     let beside = from.parent()?;
     match put_all(&program, beside, &dir) {
         Ok(p) => Some(p),
@@ -253,7 +262,7 @@ pub fn tried(new: &Path, job: &Job) -> Result<(), String> {
 }
 
 /// An AppImage's variables name its files, which go when it is let go of.
-fn clean(cmd: &mut Command) {
+pub fn clean(cmd: &mut Command) {
     for key in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
         cmd.env_remove(key);
     }

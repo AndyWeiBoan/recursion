@@ -1,0 +1,17 @@
+# A folder as it is to be installed, made a .deb or an .rpm, with no more than cargo needed
+# (scripts/pack-cpui.sh). A workspace of its own: nothing of it is released.
+[package]
+name = "recursion-pack"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+ar = "0.9"
+rpm = { version = "0.30", default-features = false, features = ["payload", "xz-compression"] }
+tar = "0.4"
+flate2 = "1"
+liblzma = "0.4"
+md-5 = "0.10"
