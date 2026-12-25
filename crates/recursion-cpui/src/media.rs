@@ -86,7 +86,7 @@ enum Job {
 }
 
 enum Done {
-    /// The picture, and what tells it from others.
+    /// The picture, and what its file is known by.
     Picture(PathBuf, Want, Option<(Bitmap, u64)>),
     Wave(PathBuf, Option<(f64, Vec<f32>)>),
 }
@@ -197,10 +197,10 @@ fn read(path: &Path, want: Want) -> Option<(Bitmap, u64)> {
         img = image::imageops::crop_imm(&img, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
     }
     let (w, h) = img.dimensions();
-    let px = img.into_raw();
+    // By the whole file: two may look the same as small as this, or in their middle.
     let mut hash = DefaultHasher::new();
-    ((w, h), &px).hash(&mut hash);
-    Some((Bitmap::from_rgba(w, h, px)?, hash.finish()))
+    bytes.hash(&mut hash);
+    Some((Bitmap::from_rgba(w, h, img.into_raw())?, hash.finish()))
 }
 
 /// An SVG's, by itself: nothing it names is fetched or read.
@@ -352,19 +352,21 @@ impl Media {
     pub fn rest(&mut self, ui: &mut Ui<'_>) {
         let turn = self.turn;
         for p in self.plays.values_mut() {
-            let away = p.seen != turn;
-            if let Some(player) = &p.player {
-                if away && p.playing {
-                    player.tell(Do::Play(false));
-                    p.playing = false;
-                }
-                if p.playing {
-                    p.touched = Instant::now();
-                } else if (p.picture.is_some() || p.failed.is_some() || p.wave.is_some()) && (away || p.touched.elapsed() > REST) {
-                    p.player = None;
-                } else {
-                    ui.request_repaint_after(REST);
-                }
+            if p.player.is_none() {
+                continue;
+            }
+            let shown = |p: &Play| p.picture.is_some() || p.failed.is_some() || p.wave.is_some();
+            if p.seen != turn {
+                // What it had got to is kept; left before its first picture, it is asked for it again.
+                p.news();
+                p.asked = shown(p);
+                (p.player, p.playing) = (None, false);
+            } else if p.playing {
+                p.touched = Instant::now();
+            } else if shown(p) && p.touched.elapsed() > REST {
+                p.player = None;
+            } else {
+                ui.request_repaint_after(REST);
             }
         }
         let bytes = |b: &Bitmap| b.rgba().len();
@@ -979,10 +981,51 @@ mod tests {
         assert!(l.len() == 10 && l.iter().all(|v| (0.08..=1.0).contains(v)) && l[3] > l[9]);
     }
 
+    #[test]
+    fn only_a_copy_is_there_once() {
+        let dir = std::env::temp_dir().join(format!("cpui-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Alike in their middle, but not at one end; and a copy of the first.
+        for (name, end) in [("a.png", 0u8), ("b.png", 255), ("copy.png", 0)] {
+            image::RgbImage::from_fn(600, 256, |x, _| image::Rgb([if x < 60 { end } else { 128 }; 3])).save(dir.join(name)).unwrap();
+        }
+        let said = json!({ "id": "t", "seq": 1, "from": "a", "turn": true, "kind": "text", "text": "三張" });
+        let mut h = window(dir.to_str().unwrap(), vec![said, call("1", 2, "a.png", ""), call("2", 3, "b.png", ""), call("3", 4, "copy.png", "")]);
+        until(&mut h, "all read", |m| m.pics.len() == 3 && m.pics.values().all(|p| p.got.is_some()));
+        h.frame();
+        let there = |h: &Harness<Window>, name: &str| h.all(Role::Image).iter().any(|i| i.name() == Some(name));
+        assert!(there(&h, "a.png") && there(&h, "b.png") && !there(&h, "copy.png"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A chat left at once, before its video has a picture: nothing goes on for it; back, it is there.
+    #[test]
+    #[ignore = "needs GStreamer and files"]
+    fn left_at_once_for_real() {
+        let said = json!({ "id": "t", "seq": 2, "from": "a", "turn": true, "kind": "text", "text": "影片" });
+        let mut h = window(&std::env::var("MEDIA").unwrap(), vec![said, call("1", 3, "lighthouse-22619.mp4", "")]);
+        h.frame();
+        assert!(h.app.media.plays.values().all(|p| p.player.is_some() && p.picture.is_none()));
+        h.app.open = None;
+        h.frame();
+        h.frame();
+        assert!(h.app.media.plays.values().all(|p| p.player.is_none()));
+        // Its thread ends as well.
+        let players = || std::fs::read_dir("/proc/self/task").unwrap().flatten().filter(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == "player")).count();
+        let since = Instant::now();
+        while players() > 0 {
+            assert!(since.elapsed() < Duration::from_secs(8), "still {}", players());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        h.app.open = Some("p".into());
+        until(&mut h, "its first picture", |m| m.plays.values().any(|p| p.picture.is_some()));
+    }
+
     /// Pictures, a sound and a video in a chat, looked at and played, with files of `MEDIA`.
     #[test]
     #[ignore = "needs GStreamer and files"]
     fn media_for_real() {
+        std::env::set_var("G_DEBUG", "fatal-criticals");
         let cwd = std::env::var("MEDIA").unwrap();
         let first = json!({ "id": "q", "seq": 1, "from": "you", "kind": "text", "text": "@claude 給我圖片預覽", "spells": [{ "name": "Image", "prompt": "Make me a picture" }], "asks": ["show"], "skill": "dataviz", "files": ["chart.svg", "notes.md"] });
         let words = |id: &str, seq: u64, turn: bool, text: &str| json!({ "id": id, "seq": seq, "from": "a", "turn": turn, "kind": "text", "text": text });

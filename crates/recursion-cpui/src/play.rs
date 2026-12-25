@@ -111,7 +111,8 @@ impl Line {
 
     fn part(&self, name: &CStr) -> Option<Part> {
         let at = unsafe { (self.g.gst_bin_get_by_name)(self.all, name.as_ptr()) };
-        (!at.is_null()).then_some(Part(self.g, at))
+        // Made only if there is one: made for nothing, it would be let go of too.
+        (!at.is_null()).then(|| Part(self.g, at))
     }
 
     fn state(&self, to: c_int) {
@@ -171,7 +172,7 @@ impl Part {
     fn pull(&self, wait: Duration, still: bool) -> Option<Sample> {
         let of = if still { self.0.gst_app_sink_try_pull_preroll } else { self.0.gst_app_sink_try_pull_sample };
         let s = unsafe { of(self.1, wait.as_nanos() as u64) };
-        (!s.is_null()).then_some(Sample(self.0, s))
+        (!s.is_null()).then(|| Sample(self.0, s))
     }
 
 }
@@ -478,6 +479,8 @@ mod tests {
     #[test]
     #[ignore = "needs GStreamer and files"]
     fn plays_for_real() {
+        // Used wrongly, GStreamer ends the test.
+        std::env::set_var("G_DEBUG", "fatal-criticals");
         let p = Player::new(&made("test43.mp4"), Some((320, 180)), 0.0, quiet());
         p.tell(Do::Mute(true));
         let taken = std::cell::RefCell::new(None);
