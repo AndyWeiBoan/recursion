@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use std::rc::Rc;
 
 /// Chats kept in memory besides the one open.
@@ -90,6 +91,78 @@ pub struct Draft {
     pub skill: Option<String>,
     /// Messages quoted as doubted.
     pub doubts: Vec<u64>,
+    /// Of a message sent again: what it points to, and the buttons it was sent with.
+    pub refs: Vec<Value>,
+    pub asks: Vec<String>,
+}
+
+impl Draft {
+    /// Whether there is something to send: a spell or a Skill alone says nothing.
+    pub fn ready(&self) -> bool {
+        !self.text.trim().is_empty() || !self.files.is_empty() || !self.refs.is_empty()
+    }
+
+    /// This, and what was written after it.
+    fn and(mut self, more: Draft) -> Draft {
+        fn put<T: PartialEq>(to: &mut Vec<T>, more: Vec<T>) {
+            for x in more {
+                if !to.contains(&x) {
+                    to.push(x);
+                }
+            }
+        }
+        if !self.text.trim().is_empty() && !more.text.trim().is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.push_str(&more.text);
+        put(&mut self.files, more.files);
+        put(&mut self.spells, more.spells);
+        put(&mut self.doubts, more.doubts);
+        put(&mut self.refs, more.refs);
+        put(&mut self.asks, more.asks);
+        self.skill = self.skill.or(more.skill);
+        self
+    }
+}
+
+/// What was sent, until it is seen in its chat: one that doesn't get there is given back.
+pub struct OnWay {
+    panel: String,
+    draft: Draft,
+    /// The message the chat was to begin again from.
+    from: Option<String>,
+    /// The human's messages there were, and a number the new one comes after.
+    known: Vec<String>,
+    after: u64,
+    at: Instant,
+    /// The line dropped: the chat, once it is sent whole again, tells.
+    lost: bool,
+    /// Given back, as it was put in the box: taken out again if it got there after all.
+    back: Option<Draft>,
+}
+
+impl OnWay {
+    pub fn new(panel: &str, draft: Draft, from: Option<String>, chat: &crate::model::Chat) -> OnWay {
+        let after = match &from {
+            Some(id) => chat.messages.iter().find(|m| m.id == *id).map_or(0, |m| m.seq.saturating_sub(1)),
+            None => chat.messages.last().map_or(0, |m| m.seq),
+        };
+        let known = chat.messages.iter().filter(|m| m.from == "you" && m.seq > after).map(|m| m.id.clone()).collect();
+        OnWay { panel: panel.into(), draft, from, known, after, at: Instant::now(), lost: false, back: None }
+    }
+}
+
+/// Writes a file whole or not at all.
+pub fn keep(to: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = to.with_extension(format!("{}.tmp", std::process::id()));
+    let put = || {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, to)
+    };
+    put().inspect_err(|_| drop(std::fs::remove_file(&tmp)))
 }
 
 /// How the window was left, kept beside the daemon's data.
@@ -194,6 +267,16 @@ pub struct Window {
     /// The chat and its message to begin again from, and what the box held before.
     pub rewinding: Option<(String, String)>,
     pub held: Option<Draft>,
+    pub on_way: Vec<OnWay>,
+    /// Asked to close, and since when: it does once boards are kept (board.rs), or once `warned`.
+    pub leaving: Option<Instant>,
+    /// Where a board that couldn't be kept waits.
+    pub boards_at: PathBuf,
+    pub closing: bool,
+    pub warned: bool,
+    waker: Option<cpui::Waker>,
+    /// Prefs couldn't be written then.
+    unsaved: Option<Instant>,
     pub mention: crate::composer::Mention,
     /// The box to write in made tall; its row of formats shown.
     pub tall: bool,
@@ -250,6 +333,7 @@ impl Window {
         let prefs: Prefs = std::fs::read(home.join("cpui.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         crate::i18n::choose(&prefs.lang);
         Window {
+            boards_at: if home.as_os_str().is_empty() { home.clone() } else { home.join("board-drafts") },
             home,
             bare,
             daemon: None,
@@ -274,6 +358,12 @@ impl Window {
             hushed: None,
             rewinding: None,
             held: None,
+            on_way: vec![],
+            leaving: None,
+            closing: false,
+            warned: false,
+            waker: None,
+            unsaved: None,
             mention: Default::default(),
             tall: false,
             formats: false,
@@ -412,6 +502,9 @@ impl Window {
                 }
                 Event::Dropped(why) => {
                     self.away = Some(why);
+                    self.model.dropped();
+                    self.on_way.iter_mut().for_each(|s| s.lost = true);
+                    self.know.unlock();
                     self.ask.sending = false;
                     self.terms.values_mut().for_each(crate::term::Term::lost);
                     self.web.lost();
@@ -421,7 +514,7 @@ impl Window {
                     // The daemon says things of chats let go of, too: not taken back in for that.
                     let other = m["t"] == "ws_state" && !self.recent.iter().any(|p| m["panel"] == p.as_str());
                     if !other {
-                        self.model.apply(m);
+                        self.got(m);
                     }
                 }
             }
@@ -431,7 +524,14 @@ impl Window {
         self.follow();
         if let Some(e) = self.model.error.take() {
             self.set.fields.refused();
+            self.know.unlock();
             self.ask.sending = false;
+            // It doesn't say which was refused.
+            for i in 0..self.on_way.len() {
+                if !self.on_way[i].lost && self.on_way[i].back.is_none() {
+                    self.give_back(i);
+                }
+            }
             ui.toast(e).key("error");
         }
         for s in std::mem::take(&mut self.model.said) {
@@ -451,6 +551,54 @@ impl Window {
                 self.mat.thread = Some(id);
             }
         }
+    }
+
+    /// One of the daemon's messages; and whether what was sent is there by it.
+    pub fn got(&mut self, m: Value) {
+        let whole = (m["t"] == "ws_state").then(|| m["panel"].as_str().unwrap_or_default().to_string());
+        self.model.apply(m);
+        self.on_way.retain(|s| s.lost || s.at.elapsed() < Duration::from_secs(30));
+        let mut i = 0;
+        while i < self.on_way.len() {
+            let s = &self.on_way[i];
+            let there = self.model.chats.get(&s.panel).and_then(|c| {
+                let new = c.messages.iter().rev().take_while(|m| m.seq > s.after);
+                new.filter(|m| m.from == "you" && m.text.trim() == s.draft.text.trim() && !s.known.contains(&m.id)).last().map(|m| m.id.clone())
+            });
+            if let Some(id) = there {
+                let s = self.on_way.remove(i);
+                // One message is one of them.
+                self.on_way.iter_mut().filter(|o| o.panel == s.panel).for_each(|o| o.known.push(id.clone()));
+                if s.back.is_some() && s.back.as_ref() == self.drafts.get(&s.panel) {
+                    self.drafts.remove(&s.panel);
+                    self.rewinding.take_if(|r| r.0 == s.panel);
+                }
+            } else if s.lost && whole.as_ref() == Some(&s.panel) {
+                self.give_back(i);
+                self.on_way.remove(i);
+                self.model.said.push(tr!("斷線時送出的訊息沒有送到，已放回輸入框").into());
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// What was sent, in the box again, before what was written since.
+    fn give_back(&mut self, i: usize) {
+        let s = &mut self.on_way[i];
+        let now = self.drafts.remove(&s.panel).unwrap_or_default();
+        let from = s.from.as_ref().filter(|id| self.rewinding.is_none() && self.model.chats.get(&s.panel).is_some_and(|c| c.messages.iter().any(|m| m.id == **id)));
+        let d = match from {
+            Some(id) => {
+                self.rewinding = Some((s.panel.clone(), id.clone()));
+                self.held = Some(now);
+                s.draft.clone()
+            }
+            None => s.draft.clone().and(now),
+        };
+        s.back = Some(d.clone());
+        self.drafts.insert(s.panel.clone(), d);
+        self.mention.focus = true;
     }
 
     /// What was closed elsewhere goes from here too; with nothing open, the first chat is.
@@ -620,7 +768,7 @@ impl Window {
                 self.mention.focus = true;
                 let Some((panel, msg)) = to else { return };
                 let Some(m) = self.model.chats.get(&panel).and_then(|c| c.messages.iter().find(|m| m.id == msg)) else { return };
-                let again = Draft { text: m.text.clone(), files: m.files.clone(), spells: m.spells.clone(), skill: m.skill.clone(), doubts: vec![] };
+                let again = Draft { text: m.text.clone(), files: m.files.clone(), spells: m.spells.clone(), skill: m.skill.clone(), doubts: vec![], refs: m.refs.clone(), asks: m.asks.iter().filter(|a| *a != "redo").cloned().collect() };
                 let was = self.drafts.insert(panel.clone(), again);
                 self.held.get_or_insert_with(|| was.unwrap_or_default());
                 self.rewinding = Some((panel, msg));
@@ -1100,9 +1248,20 @@ pub fn new_window(ui: &mut Ui<'_>, acts: &mut Vec<Act>, session: &str) {
 }
 
 impl App for Window {
+    fn close_requested(&mut self, _: cpui::Window) -> bool {
+        let go = self.boards_rest();
+        self.closing = !go && self.leaving.is_some();
+        if let Some(w) = &self.waker {
+            w.wake();
+        }
+        go
+    }
+
     fn ui(&mut self, ui: &mut Ui<'_>) {
         if self.daemon.is_none() && !self.home.as_os_str().is_empty() {
             self.daemon = Some(Daemon::join(self.home.clone(), ui.waker()));
+            self.waker = Some(ui.waker());
+            self.boards_left();
         }
         self.media.news(ui);
         self.term_keys(ui);
@@ -1180,11 +1339,25 @@ impl App for Window {
             self.act(ui, a);
         }
         // Once the hand lets go of an edge, not at each step of it.
-        if self.prefs != self.saved && !ui.input().down && !self.home.as_os_str().is_empty() {
-            self.saved = self.prefs.clone();
-            if let Ok(b) = serde_json::to_vec_pretty(&self.prefs) {
-                let _ = std::fs::write(self.home.join("cpui.json"), b);
+        if self.prefs != self.saved && !ui.input().down && !self.home.as_os_str().is_empty() && self.unsaved.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            let put = serde_json::to_vec_pretty(&self.prefs).map_err(std::io::Error::other).and_then(|b| keep(&self.home.join("cpui.json"), &b));
+            match put {
+                Ok(()) => (self.saved, self.unsaved) = (self.prefs.clone(), None),
+                Err(e) => {
+                    if self.unsaved.replace(Instant::now()).is_none() {
+                        ui.toast(tr!("設定沒有存好：{e}")).key("prefs");
+                    }
+                    ui.request_repaint_after(Duration::from_secs(6));
+                }
             }
+        }
+        if self.closing {
+            if self.boards_rest() {
+                ui.quit();
+            } else if self.leaving.is_none() {
+                self.closing = false;
+            }
+            ui.request_repaint_after(Duration::from_millis(50));
         }
     }
 }
@@ -2144,6 +2317,78 @@ mod tests {
         h.click(Role::MenuItem, "引用選取的這段");
         h.settle();
         assert_eq!(h.app.drafts["p"].text, format!("> ↩#5 @claude\n> {word}\n"));
+    }
+
+    #[test]
+    fn what_does_not_get_there_is_back_in_the_box() {
+        let mut h = sample();
+        h.settle();
+        let say = |h: &mut Harness<Window>, t: &str| {
+            h.type_text(t);
+            h.key(Key::Enter);
+            h.settle();
+        };
+        let text = |h: &Harness<Window>| h.app.drafts["p"].text.clone();
+        let mine = |id: &str, seq: u64, t: &str| json!({ "id": id, "seq": seq, "from": "you", "kind": "text", "text": t });
+        // Refused: with what was written since after it.
+        say(&mut h, "第一則");
+        assert_eq!((text(&h), h.app.on_way.len()), (String::new(), 1));
+        h.type_text("之後");
+        h.settle();
+        h.app.give_back(0);
+        assert_eq!(text(&h), "第一則\n\n之後");
+        // It got there after all, and the box is as it was put back: taken out.
+        h.app.got(json!({ "t": "ws_msg", "panel": "p", "msg": mine("6", 6, "第一則") }));
+        assert!(!h.app.drafts.contains_key("p") && h.app.on_way.is_empty());
+        h.settle();
+        // The line drops: the chat, sent whole again, has one of two that say the same.
+        h.app.mention.focus = true;
+        h.settle();
+        say(&mut h, "好");
+        say(&mut h, "好");
+        h.app.on_way.iter_mut().for_each(|s| s.lost = true);
+        h.app.model.dropped();
+        h.app.got(json!({ "t": "ws_state", "panel": "p", "ws": { "messages": [mine("6", 6, "第一則"), mine("7", 7, "好")], "older": 5 } }));
+        assert_eq!((text(&h).as_str(), h.app.on_way.len(), h.app.model.chats["p"].messages.len()), ("好", 0, 7));
+    }
+
+    #[test]
+    fn a_message_sent_again_points_to_what_it_did() {
+        let mut h = sample();
+        let r = json!({ "kind": "doc", "id": "d1", "title": "選 A/B" });
+        h.app.got(json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "6", "seq": 6, "from": "you", "kind": "text", "text": "看這份", "refs": [r], "asks": ["redo", "pick"] } }));
+        h.settle();
+        h.app.acts.push(Act::Rewind(Some(("p".into(), "6".into()))));
+        h.settle();
+        assert!(h.find(Role::Label, "選 A/B").is_some());
+        h.key(Key::Enter);
+        h.settle();
+        let sent = h.app.sent.borrow().iter().find(|m| m["t"] == "ws_rewind").cloned().unwrap();
+        assert_eq!((&sent["refs"], &sent["asks"], &sent["msg"]), (&json!([r]), &json!(["pick"]), &json!("6")));
+        // Refused: it begins again from there still.
+        h.app.give_back(0);
+        assert_eq!((h.app.drafts["p"].refs.len(), h.app.rewinding.clone()), (1, Some(("p".into(), "6".into()))));
+    }
+
+    #[test]
+    fn a_spell_alone_is_not_sent() {
+        let mut h = sample();
+        h.app.drafts.insert("p".into(), Draft { spells: vec![Spell { name: "s".into(), ..Default::default() }], ..Default::default() });
+        h.settle();
+        assert!(!h.app.drafts["p"].ready());
+        h.key(Key::Enter);
+        h.settle();
+        assert!(!h.app.sent.borrow().iter().any(|m| m["t"] == "ws_send") && h.app.drafts["p"].spells.len() == 1);
+    }
+
+    #[test]
+    fn a_file_is_kept_whole_or_as_it_was() {
+        let home = std::env::temp_dir().join(format!("cpui-prefs-{}", std::process::id()));
+        assert!(keep(&home.join("cpui.json"), b"x").is_err());
+        std::fs::create_dir_all(&home).unwrap();
+        keep(&home.join("cpui.json"), b"{}").unwrap();
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

@@ -96,8 +96,8 @@ struct Drag {
 enum Ask {
     Load,
     /// A save, of the edition then.
-    Save(u64),
-    /// Its number only: it was changed elsewhere.
+    Save(u64, Items),
+    /// What it is now: it was changed elsewhere.
     Again,
     Draw(Items),
 }
@@ -149,8 +149,15 @@ pub struct Sheet {
     /// A picture is being made, for what.
     making: bool,
     drawing: bool,
-    again: bool,
+    /// How often in a row it was changed elsewhere just as it was to be kept.
+    again: u8,
     error: bool,
+    /// As last had from the daemon or kept with it: what was changed here, and there, is seen by it.
+    base: Items,
+    /// Another's edition, to be put together with this one's once the hand is off it.
+    theirs: Option<(u64, Items)>,
+    /// There is a file of what couldn't be kept as a window closed (`unkept`).
+    pub draft: bool,
     pictures: (Sender<(Want, Option<Vec<u8>>)>, Receiver<(Want, Option<Vec<u8>>)>),
 }
 
@@ -185,8 +192,11 @@ impl Default for Sheet {
             ask: None,
             making: false,
             drawing: false,
-            again: false,
+            again: 0,
             error: false,
+            base: vec![],
+            theirs: None,
+            draft: false,
             pictures: channel(),
         }
     }
@@ -267,7 +277,30 @@ impl Sheet {
 
     fn fresh(&mut self) {
         self.now += 1;
-        (self.changed, self.error, self.again) = (Instant::now(), false, false);
+        (self.changed, self.error, self.again) = (Instant::now(), false, 0);
+    }
+
+    /// This one's changes and those made elsewhere, on one board.
+    fn join(&mut self, base: &Items, rev: u64, theirs: Items) {
+        self.items = scene::merge(base, &self.items, &theirs, new_id);
+        // What was before had none of the other's.
+        (self.undo, self.redo) = Default::default();
+        let items = &self.items;
+        self.chosen.retain(|c| scene::get(items, c).is_some());
+        self.now += 1;
+        if scene::write(&self.items) == scene::write(&theirs) {
+            self.kept = self.now;
+        }
+        (self.rev, self.base, self.changed) = (rev, theirs, Instant::now());
+    }
+
+    fn write_words(&mut self, id: &str, text: &str) {
+        let text = text.trim().to_string();
+        self.change(|s| {
+            if let Some(i) = s.items.iter_mut().find(|i| i.id == id).filter(|i| i.words() != text) {
+                i.touch().text = Some(text);
+            }
+        });
     }
 
     fn change(&mut self, f: impl FnOnce(&mut Sheet)) {
@@ -635,16 +668,19 @@ impl Sheet {
         let rev = data["rev"].as_u64().unwrap_or(0);
         match ask {
             Ask::Load => match scene::read(&data["items"]).filter(|_| error.is_none()) {
-                Some(items) => (self.items, self.rev, self.loaded, self.error) = (items, rev, true, false),
+                Some(items) => {
+                    self.base = items.clone();
+                    (self.items, self.rev, self.loaded, self.error) = (items, rev, true, false);
+                }
                 None => {
                     self.error = true;
                     return Some(error.unwrap_or(tr!("無法載入白板").into()));
                 }
             },
-            Ask::Save(now) => match error {
-                None => (self.rev, self.kept, self.again) = (rev, now, false),
-                Some(e) if e.contains("changed elsewhere") && !self.again => {
-                    self.again = true;
+            Ask::Save(now, items) => match error {
+                None => (self.rev, self.kept, self.again, self.base) = (rev, now, 0, items),
+                Some(e) if e.contains("changed elsewhere") && self.again < 5 => {
+                    self.again += 1;
                     self.ask(acts, panel, Ask::Again, json!({}));
                 }
                 Some(e) => {
@@ -652,21 +688,18 @@ impl Sheet {
                     return Some(e);
                 }
             },
-            Ask::Again => match error {
-                // This drawing is the one on screen, so it goes over that once, said.
+            Ask::Again => match scene::read(&data["items"]).filter(|_| error.is_none()) {
+                Some(items) => self.theirs = Some((rev, items)),
                 None => {
-                    self.rev = rev;
-                    return Some(tr!("白板在別處被改過，已改存成你這裡的內容").into());
-                }
-                Some(e) => {
                     self.error = true;
-                    return Some(e);
+                    return Some(error.unwrap_or(tr!("無法載入白板").into()));
                 }
             },
             Ask::Draw(items) => {
                 self.drawing = false;
                 match error {
                     None => {
+                        self.base = items.clone();
                         self.undo.push(std::mem::replace(&mut self.items, items));
                         self.redo.clear();
                         self.chosen.clear();
@@ -679,6 +712,11 @@ impl Sheet {
         }
         None
     }
+}
+
+/// Where what is drawn on a chat's board waits, when its window closes before the daemon has it.
+fn unkept(at: &std::path::Path, panel: &str) -> std::path::PathBuf {
+    at.join(format!("{panel}.json"))
 }
 
 /// Kept within the window.
@@ -715,8 +753,25 @@ impl Window {
             let Some(name) = m["request"].as_str() else { continue };
             for (panel, s) in &mut self.sheets {
                 if s.ask.as_ref().is_some_and(|a| a.0 == name) {
+                    let begun = s.loaded;
                     if let Some(e) = s.answered(&mut self.acts, panel, &m["data"]) {
                         ui.toast(e).key("board");
+                    }
+                    if s.loaded && !begun {
+                        let file = std::fs::read(unkept(&self.boards_at, panel)).ok().filter(|_| !self.boards_at.as_os_str().is_empty());
+                        let file = file.and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                        if let Some((base, mine)) = file.and_then(|f| Some((scene::read(&f["base"])?, scene::read(&f["items"])?))) {
+                            let theirs = std::mem::replace(&mut s.items, mine);
+                            s.join(&base, s.rev, theirs);
+                            s.draft = true;
+                            ui.toast(tr!("上次關窗時還沒存好的白板內容，已補回來")).key("board");
+                        } else {
+                            s.draft = false;
+                        }
+                    }
+                    if s.draft && s.loaded && s.now == s.kept {
+                        s.draft = false;
+                        let _ = std::fs::remove_file(unkept(&self.boards_at, panel));
                     }
                 }
             }
@@ -736,7 +791,7 @@ impl Window {
                         // Only if nothing else is new by then: else that is drawn.
                         if now == s.now {
                             let save = json!({ "rev": s.rev, "items": scene::write(&s.items), "png": png.unwrap_or_default() });
-                            s.ask(&mut self.acts, panel, Ask::Save(now), json!({ "save": save }));
+                            s.ask(&mut self.acts, panel, Ask::Save(now, s.items.clone()), json!({ "save": save }));
                         }
                     }
                     Want::Draw { ticket, items } => {
@@ -744,6 +799,13 @@ impl Window {
                         let save = json!({ "rev": s.rev, "items": scene::write(&items), "png": png.unwrap_or_default() });
                         s.ask(&mut self.acts, panel, Ask::Draw(items), json!({ "save": save, "ticket": ticket }));
                     }
+                }
+            }
+            if s.drag.is_none() && s.editing.is_none() {
+                if let Some((rev, theirs)) = s.theirs.take() {
+                    let base = s.base.clone();
+                    s.join(&base, rev, theirs);
+                    ui.toast(tr!("白板在別處也改過，兩邊的內容已合在一起")).key("board");
                 }
             }
             if let Some((_, ask, since)) = &s.ask {
@@ -759,13 +821,13 @@ impl Window {
             }
             if !s.loaded && !s.error && self.away.is_none() {
                 s.ask(&mut self.acts, panel, Ask::Load, json!({}));
-            } else if s.loaded && s.now != s.kept && !s.error && !s.making && !s.drawing && s.drag.is_none() {
+            } else if s.loaded && s.now != s.kept && !s.error && !s.making && !s.drawing && s.drag.is_none() && s.theirs.is_none() {
                 let left = REST.saturating_sub(s.changed.elapsed());
                 if !left.is_zero() {
                     ui.request_repaint_after(left);
                 } else if s.items.is_empty() {
                     let save = json!({ "rev": s.rev, "items": [], "png": "" });
-                    s.ask(&mut self.acts, panel, Ask::Save(s.now), json!({ "save": save }));
+                    s.ask(&mut self.acts, panel, Ask::Save(s.now, vec![]), json!({ "save": save }));
                 } else {
                     s.make(Want::Save(s.now), s.items.clone(), light, ui.waker());
                 }
@@ -773,7 +835,52 @@ impl Window {
         }
         // One that is shut goes once all of it is kept; one that can't be is there with its button.
         let open = &self.boards;
-        self.sheets.retain(|p, s| open.contains(p) || s.loaded && (s.busy() || s.now != s.kept));
+        self.sheets.retain(|p, s| open.contains(p) || s.draft || s.loaded && (s.busy() || s.now != s.kept));
+    }
+
+    /// Whether nothing drawn is lost if the window goes now. What is on its way to the daemon has a
+    /// little time to get there; what doesn't is written to a file, and taken from there next time.
+    pub fn boards_rest(&mut self) -> bool {
+        for s in self.sheets.values_mut() {
+            if let Some(Editing { id: Some(id), text, .. }) = s.editing.take_if(|e| e.id.is_some()) {
+                s.write_words(&id, &text);
+            }
+        }
+        let left: Vec<_> = self.sheets.iter().filter(|(_, s)| s.loaded && s.now != s.kept).collect();
+        if left.is_empty() || self.boards_at.as_os_str().is_empty() {
+            return true;
+        }
+        let since = *self.leaving.get_or_insert_with(Instant::now);
+        if self.away.is_none() && since.elapsed() < Duration::from_secs(3) && left.iter().all(|(_, s)| !s.error) {
+            return false;
+        }
+        let put = |panel: &str, s: &Sheet| -> std::io::Result<()> {
+            let to = unkept(&self.boards_at, panel);
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            crate::view::keep(&to, json!({ "base": scene::write(&s.base), "items": scene::write(&s.items) }).to_string().as_bytes())
+        };
+        let bad = left.iter().find_map(|(p, s)| put(p, s).err());
+        // Kept after all, its file goes.
+        self.sheets.values_mut().filter(|s| s.loaded && s.now != s.kept).for_each(|s| s.draft = true);
+        // Said once; closed again, it is let go.
+        match bad.filter(|_| !std::mem::replace(&mut self.warned, true)) {
+            Some(e) => {
+                self.leaving = None;
+                self.acts.push(Act::Say(tr!("白板還沒存好（{e}）。再關一次就會放棄沒存的內容。")));
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// The boards a window before this one couldn't get kept: they are now.
+    pub fn boards_left(&mut self) {
+        for f in std::fs::read_dir(&self.boards_at).into_iter().flatten().flatten() {
+            let f = f.path();
+            if let Some(panel) = f.file_stem().filter(|_| f.extension().is_some_and(|e| e == "json")) {
+                self.sheets.entry(panel.to_string_lossy().into()).or_default().draft = true;
+            }
+        }
     }
 
     /// An agent asked to draw.
@@ -892,7 +999,7 @@ impl Window {
             if s.error {
                 let (_, r) = ui.row().ml(4).children_with_response(|ui| drop(ui.text(words).text_size(11).text_color(Color::hex(0xef806e))));
                 if r.clicked() {
-                    (s.error, s.again) = (false, false);
+                    (s.error, s.again) = (false, 0);
                 }
             } else {
                 ui.row().ml(4).children(|ui| drop(ui.text(words).text_size(11).text_color(k.dim)));
@@ -1216,12 +1323,7 @@ fn board_words(ui: &mut Ui<'_>, s: &mut Sheet) {
     if save {
         match &e.id {
             Some(id) => {
-                let text = e.text.trim().to_string();
-                s.change(|s| {
-                    if let Some(i) = s.items.iter_mut().find(|i| i.id == *id).filter(|i| i.words() != text) {
-                        i.touch().text = Some(text);
-                    }
-                });
+                s.write_words(id, &e.text);
                 done = true;
             }
             None => match serde_json::from_str(&e.text).ok().and_then(|v| scene::read(&v)) {
@@ -1511,22 +1613,25 @@ mod tests {
             h.frame();
             assert!(sent(&h, "canvas").iter().any(|m| m["ticket"] == ticket && m["error"].is_string()));
         }
-        // Changed elsewhere: this one's drawing goes over it, and that is said.
+        // Changed elsewhere, a box moved and one more made: that stays, with what is drawn here.
         kept.rev += 5;
+        kept.items[0]["x"] = json!(-20);
+        kept.items.as_array_mut().unwrap().push(json!({ "id": "z", "kind": "box", "x": 0, "y": 900, "w": 160, "h": 80, "text": "別處", "color": "#16a34a" }));
         h.click(Role::Button, "直線");
         drag(&mut h, (400.0, 300.0), (450.0, 340.0));
         kept.still(&mut h);
-        assert_eq!((kept.rev, kept.many()), (10, 6));
+        assert_eq!((kept.rev, kept.many(), &kept.items[0]["x"]), (10, 7, &json!(-20)));
+        assert!(kept.items.as_array().unwrap().iter().any(|i| i["id"] == "z"));
         // Shut right after a line: let go of only once that is kept.
         h.click(Role::Button, "直線");
         drag(&mut h, (400.0, 340.0), (450.0, 380.0));
         h.click(Role::Button, "關閉白板");
         kept.until(&mut h, "gone", &|_, w| w.sheets.is_empty());
-        assert_eq!((kept.rev, kept.many()), (11, 7));
+        assert_eq!((kept.rev, kept.many()), (11, 8));
         // Opened again, it is what is kept; emptied, it has no picture.
         h.click(Role::Button, "白板");
         kept.still(&mut h);
-        assert_eq!(sheet(&h).items.len(), 7);
+        assert_eq!(sheet(&h).items.len(), 8);
         h.click(Role::Button, "清空畫布");
         kept.still(&mut h);
         assert_eq!((kept.many(), kept.png.as_str()), (0, ""));
@@ -1536,6 +1641,58 @@ mod tests {
         assert_eq!(kept.many(), 7);
         h.frame();
         look_at(&h, "board-demo");
+    }
+
+    #[test]
+    fn a_window_closed_at_once_loses_no_line() {
+        let home = std::env::temp_dir().join(format!("cpui-board-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut kept = Kept::new(3, start());
+        let mut h = open(&mut kept);
+        let line = |h: &mut Harness<Window>, y: f32| {
+            h.click(Role::Button, "直線");
+            drag(h, (400.0, y), (450.0, y + 40.0));
+        };
+        h.app.boards_at = home.clone();
+        // The daemon answers: gone once it has it.
+        line(&mut h, 300.0);
+        assert!(!h.app.boards_rest(), "not yet kept");
+        h.app.closing = true;
+        h.frame();
+        assert!(h.app.closing, "waits");
+        kept.until(&mut h, "kept", &|k, _| k.many() == 2);
+        h.frame();
+        h.app.closing = false;
+        assert!(h.app.boards_rest() && !unkept(&home, "p").exists());
+        // It doesn't: from the file, with what was drawn elsewhere meanwhile.
+        line(&mut h, 360.0);
+        h.app.away = Some("gone".into());
+        h.app.leaving = None;
+        assert!(h.app.boards_rest() && unkept(&home, "p").exists());
+        kept.rev += 1;
+        kept.items.as_array_mut().unwrap().push(json!({ "id": "z", "kind": "box", "x": 0, "y": 900, "w": 160, "h": 80, "text": "別處", "color": "#16a34a" }));
+        let mut h = window();
+        kept.read = 0;
+        h.app.boards_at = home.clone();
+        h.app.boards_left();
+        kept.until(&mut h, "kept, unopened", &|k, w| k.many() == 4 && w.sheets.is_empty());
+        assert!(!unkept(&home, "p").exists());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn two_boards_of_one_are_put_together() {
+        let b = |id: &str, x: i32, text: &str| json!({ "id": id, "kind": "box", "x": x, "y": 0, "w": 160, "h": 80, "text": text, "color": "#2563eb" });
+        let read = |v: Vec<Value>| scene::read(&json!(v)).unwrap();
+        let base = read(vec![b("a", 0, "a"), b("b", 0, "b"), b("c", 0, "c"), b("d", 0, "d"), b("e", 0, "e")]);
+        let link = json!({ "id": "l", "kind": "link", "from": "a", "to": "e", "color": "#2563eb" });
+        // Here: a moved, b and e taken away, c written on, one new. There: b moved, c written on, d
+        // taken away, a line to e.
+        let mine = read(vec![b("a", 9, "a"), b("c", 0, "mine"), b("d", 0, "d"), b("n", 0, "n")]);
+        let theirs = read(vec![b("a", 0, "a"), b("b", 9, "b"), b("c", 0, "theirs"), b("e", 0, "e"), link]);
+        let all = scene::merge(&base, &mine, &theirs, || "copy".into());
+        let all: Vec<_> = all.iter().map(|i| (i.id.as_str(), i.x as i32, i.words())).collect();
+        assert_eq!(all, [("a", 9, "a"), ("b", 9, "b"), ("c", 0, "theirs"), ("l", 0, ""), ("n", 0, "n"), ("copy", 24, "mine"), ("e", 0, "e")]);
     }
 
     #[test]

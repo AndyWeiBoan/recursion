@@ -5,7 +5,7 @@ use crate::icons;
 use crate::look::{avatar, beside, look, tool, tool_if, Icon, Look};
 use crate::model::{Chat, Member, Spell};
 use crate::settings::{self, Of};
-use crate::view::{Act, Draft, Window};
+use crate::view::{Act, Draft, OnWay, Window};
 use cpui::{Align, FileDialog, Key, LineCap, Path, Place, Response, Side, StrokeStyle, Ui};
 use serde_json::{json, Value};
 
@@ -94,6 +94,12 @@ pub fn message(panel: &str, d: &Draft) -> Value {
     }
     if let Some(s) = &d.skill {
         m["skill"] = json!(s);
+    }
+    if !d.refs.is_empty() {
+        m["refs"] = json!(d.refs);
+    }
+    if !d.asks.is_empty() {
+        m["asks"] = json!(d.asks);
     }
     // Only the doubts still quoted in what is sent.
     let doubts: Vec<u64> = d.doubts.iter().copied().filter(|n| d.text.lines().any(|l| l.trim_start().strip_prefix('>').and_then(|l| l.trim_start().strip_prefix("↩#")).is_some_and(|l| l.split(|c: char| !c.is_ascii_digit()).next() == Some(&n.to_string())))).collect();
@@ -259,7 +265,7 @@ impl Window {
                         let lists = self.tools(ui, panel, &draft);
                         ui.spacer();
                         self.members(ui, panel, &chat, &draft.text, l);
-                        let empty = draft.text.trim().is_empty() && draft.files.is_empty() && draft.spells.is_empty() && draft.skill.is_none();
+                        let empty = !draft.ready();
                         let mut th = ui.theme();
                         (th.radius, th.control_height_sm, th.font_size_sm) = (16.0, 32.0, 14.0);
                         ui.with_theme(th, |ui| {
@@ -309,14 +315,16 @@ impl Window {
                 None => (go, _) = (false, self.acts.push(Act::Say(tr!("請描述要畫的內容，並指定一位可用的 Agent").into()))),
             }
         }
-        if go && !away && !(draft.text.trim().is_empty() && draft.files.is_empty()) {
+        if go && !away && draft.ready() {
             let mut m = message(panel, &draft);
+            let mut from = None;
             if back.is_some() {
-                (m["t"], m["msg"]) = (json!("ws_rewind"), json!(self.rewinding.take().map(|r| r.1)));
+                from = self.rewinding.take().map(|r| r.1);
+                (m["t"], m["msg"]) = (json!("ws_rewind"), json!(from));
                 self.held = None;
             }
             self.send(m);
-            draft = Draft::default();
+            self.on_way.push(OnWay::new(panel, std::mem::take(&mut draft), from, &chat));
         }
         self.drafts.insert(panel.into(), draft);
         self.model.chats.insert(panel.into(), chat);
@@ -324,7 +332,7 @@ impl Window {
 
     /// What goes with the words: files, spells, a Skill. Each is taken off by a click.
     fn with_it(&mut self, ui: &mut Ui<'_>, d: &mut Draft, l: Look) {
-        if d.files.is_empty() && d.spells.is_empty() && d.skill.is_none() {
+        if d.files.is_empty() && d.spells.is_empty() && d.skill.is_none() && d.refs.is_empty() && d.asks.is_empty() {
             return;
         }
         ui.flow().w_fill().px(6).gap(6).children(|ui| {
@@ -332,7 +340,7 @@ impl Window {
                 ui.key(name, |ui| {
                     let (_, r) = ui.row().h(26).px(8).gap(6).items_center().rounded(8).bg(l.lit(0.6)).hover(|s| s.bg(l.sel)).children_with_response(|ui| {
                         ui.icon(icon).size(12).text_color(l.dim);
-                        ui.text(name.rsplit('/').next().unwrap_or(name)).text_size(12.5);
+                        ui.text(if name.starts_with('/') { name.rsplit('/').next().unwrap_or(name) } else { name }).text_size(12.5);
                         ui.icon(icons::CLOSE).size(11).text_color(l.dim);
                     });
                     ui.tooltip(&r, tr!("拿掉「{name}」"));
@@ -340,6 +348,11 @@ impl Window {
                 })
             };
             d.files.retain(|f| !chip(ui, icons::ATTACH, f));
+            d.refs.retain(|r| !chip(ui, icons::QUOTE, r["title"].as_str().filter(|t| !t.is_empty()).or(r["id"].as_str()).unwrap_or("?")));
+            d.asks.retain(|a| {
+                let (icon, name) = crate::chat::asked(a);
+                !chip(ui, icon, name)
+            });
             d.spells.retain(|s| !chip(ui, icons::ASKS, &s.name));
             if d.skill.as_ref().is_some_and(|s| chip(ui, icons::SKILL, s)) {
                 d.skill = None;

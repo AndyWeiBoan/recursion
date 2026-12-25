@@ -45,6 +45,8 @@ pub struct Msg {
     /// What the human's was sent with.
     pub spells: Vec<Spell>,
     pub skill: Option<String>,
+    /// What it points to in the chat (a document, a poll, …), as the daemon has it.
+    pub refs: Vec<Value>,
     /// Buttons it was sent with: "doc", "todo", ….
     pub asks: Vec<String>,
     pub to: Vec<String>,
@@ -395,6 +397,8 @@ pub struct Chat {
     /// How many messages are kept before the first one here.
     pub older: usize,
     pub loading_older: bool,
+    /// The last one there was when the line to the daemon dropped: some after it may be missing.
+    pub whole_to: Option<u64>,
     pub polls: Vec<Poll>,
     pub plans: Vec<Plan>,
     pub artifacts: Vec<Artifact>,
@@ -937,7 +941,10 @@ impl Model {
         let messages: Vec<Msg> = list(&mut ws["messages"]);
         let older = ws["older"].as_u64().unwrap_or(0) as usize;
         let first = messages.first().map_or(u64::MAX, |m| m.seq);
-        let mut kept: Vec<Msg> = was.messages.into_iter().filter(|m| m.seq < first).collect();
+        // Only if none is missing between: else they are fetched again, back from these.
+        let last = was.whole_to.or(was.messages.last().map(|m| m.seq));
+        let whole = last.is_some_and(|l| l.saturating_add(1) >= first);
+        let mut kept: Vec<Msg> = was.messages.into_iter().filter(|m| whole && m.seq < first).collect();
         kept.drain(..kept.len().saturating_sub(older));
         let older = older - kept.len();
         kept.extend(messages);
@@ -952,10 +959,18 @@ impl Model {
         let (doubts, first) = (list(&mut ws["doubts"]), ws["first"].as_u64());
         let recaps = list(&mut ws["recaps"]);
         let settings = ws["settings"].take();
-        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, doubts, recaps, first, settings, active, former, older, loading_older: false, rev: was.rev + 1 });
+        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, doubts, recaps, first, settings, active, former, older, loading_older: false, whole_to: None, rev: was.rev + 1 });
     }
 
     /// What to ask the daemon for the messages before those of a chat: nothing while it is asked.
+    /// The line dropped: what is said till a chat is sent whole again isn't had.
+    pub fn dropped(&mut self) {
+        for c in self.chats.values_mut() {
+            c.whole_to = c.whole_to.or(Some(c.messages.last().map_or(0, |m| m.seq)));
+            c.loading_older = false;
+        }
+    }
+
     pub fn ask_older(&mut self, panel: &str) -> Option<Value> {
         let chat = self.chats.get_mut(panel).filter(|c| c.older > 0 && !c.loading_older)?;
         chat.loading_older = true;
@@ -996,6 +1011,27 @@ mod tests {
         // Two put away in a recap meanwhile.
         m.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "messages": [msg("e", 5)], "older": 2 } }));
         assert_eq!(seqs(&m), [3, 4, 5]);
+    }
+
+    #[test]
+    fn what_was_missed_while_away_leaves_no_hole() {
+        let mut m = Model::default();
+        let all = |r: std::ops::RangeInclusive<u64>| r.map(|i| msg(&i.to_string(), i)).collect::<Vec<_>>();
+        m.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "messages": all(1..=200), "older": 0 } }));
+        m.dropped();
+        // One said to all before the chat is sent again.
+        m.apply(json!({ "t": "ws_msg", "panel": "p", "msg": msg("501", 501) }));
+        m.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "messages": all(302..=501), "older": 301 } }));
+        assert_eq!((m.chats["p"].messages.len(), m.chats["p"].older), (200, 301));
+        assert_eq!(m.ask_older("p").unwrap()["before"], 302);
+        m.apply(json!({ "t": "ws_older", "panel": "p", "messages": all(102..=301), "older": 101 }));
+        m.ask_older("p").unwrap();
+        m.apply(json!({ "t": "ws_older", "panel": "p", "messages": all(1..=101), "older": 0 }));
+        assert_eq!(seqs(&m), (1..=501).collect::<Vec<_>>());
+        // None missed: what there was stays.
+        m.dropped();
+        m.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "messages": all(400..=502), "older": 399 } }));
+        assert_eq!(seqs(&m), (1..=502).collect::<Vec<_>>());
     }
 
     #[test]

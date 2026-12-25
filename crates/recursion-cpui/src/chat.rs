@@ -12,6 +12,18 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
+/// What a button asked for, by the daemon's word for it.
+pub fn asked(a: &str) -> (crate::look::Icon, &str) {
+    match a {
+        "doc" => (icons::DOC, tr!("寫成文件")),
+        "todo" => (icons::TODO, tr!("排成待辦")),
+        "workflow" => (icons::WORKFLOW, tr!("做成 workflow")),
+        "pick" => (icons::POLL, tr!("讓我選")),
+        "show" => (icons::IMAGE, tr!("畫給我看")),
+        _ => (icons::ASKS, a),
+    }
+}
+
 /// Messages whose Markdown is kept read: those in view and around.
 const READ: usize = 300;
 /// How wide the log's column is at most, and how far in an agent's words begin.
@@ -495,15 +507,10 @@ impl Say<'_> {
         };
         ui.flow().gap(6).items_center().children(|ui| {
             for a in &m.asks {
-                let (icon, name) = match a.as_str() {
-                    "doc" => (icons::DOC, tr!("寫成文件")),
-                    "todo" => (icons::TODO, tr!("排成待辦")),
-                    "workflow" => (icons::WORKFLOW, tr!("做成 workflow")),
-                    "pick" => (icons::POLL, tr!("讓我選")),
-                    "show" => (icons::IMAGE, tr!("畫給我看")),
-                    _ => continue,
-                };
-                chip(ui, icon, name, name);
+                if a != "redo" {
+                    let (icon, name) = asked(a);
+                    chip(ui, icon, name, name);
+                }
             }
             for s in &m.spells {
                 chip(ui, icons::ASKS, &s.name, &s.prompt);

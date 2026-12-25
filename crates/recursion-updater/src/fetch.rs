@@ -96,9 +96,7 @@ pub fn install(a: &Ask) -> Result<(), String> {
     let r = newer(a)?.ok_or("There is no newer release")?;
     if matches!(a.kind.as_str(), "appimage" | "app") {
         // Before the download, not after it.
-        let dir = a.app.parent().ok_or("no folder")?;
-        let probe = dir.join(".recursion-update");
-        std::fs::File::create(&probe).and_then(|_| std::fs::remove_file(&probe)).map_err(|e| format!("{} can't be written to: {e}", dir.display()))?;
+        drop(Room::beside(&a.app)?);
     }
     let from = get(&r.url)?;
     let total = from.header("content-length").and_then(|l| l.parse::<u64>().ok());
@@ -129,7 +127,7 @@ pub fn install(a: &Ask) -> Result<(), String> {
             }
             let mode = std::fs::metadata(&a.app).map_or(0o755, |m| std::os::unix::fs::PermissionsExt::mode(&m.permissions())) | 0o500;
             let e = |e: std::io::Error| e.to_string();
-            let mut f = std::fs::File::create(to).map_err(e)?;
+            let mut f = std::fs::File::create_new(to).map_err(e)?;
             f.write_all(&data).map_err(e)?;
             f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode)).map_err(e)?;
             f.sync_all().map_err(e)
@@ -169,8 +167,34 @@ fn unpack(data: &[u8], to: &Path) -> Result<(), String> {
     }
 }
 
-fn gone(p: &Path) {
-    let _ = if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+/// A folder of our own beside the app, so on its disk, to make the new one in and move the old one
+/// to. It goes with all in it, and nothing else does: whatever has a name we might want is someone's.
+struct Room(PathBuf);
+
+impl Room {
+    fn beside(app: &Path) -> Result<Room, String> {
+        use std::hash::{BuildHasher, Hasher};
+        let dir = app.parent().ok_or("no folder")?;
+        for _ in 0..20 {
+            let at = dir.join(format!(".recursion-update-{:016x}", std::hash::RandomState::new().build_hasher().finish()));
+            // Never one that is there already.
+            match std::fs::create_dir(&at) {
+                Ok(()) => return Ok(Room(at)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("{} can't be written to: {e}", dir.display())),
+            }
+        }
+        Err(format!("{} can't be written to", dir.display()))
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        // The old app, when neither it nor the new one could be put in place: the only one there is.
+        if !self.0.join("kept").exists() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 }
 
 /// A copy, or for an app's folder one with everything in it.
@@ -181,12 +205,9 @@ fn copied(from: &Path, to: &Path) -> std::io::Result<()> {
 /// `make` writes the new one beside the old, which is kept in the data folder; then they change places.
 fn replace(a: &Ask, make: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
     let name = a.app.file_name().ok_or("no name")?.to_string_lossy().into_owned();
-    let new = a.app.with_file_name(format!(".{name}.new"));
-    gone(&new);
-    if let Err(e) = make(&new) {
-        gone(&new);
-        return Err(e);
-    }
+    let room = Room::beside(&a.app)?;
+    let new = room.0.join("new");
+    make(&new)?;
     let kept = a.home.join("bin/app").join(&a.version).join(&name);
     let keep = || -> std::io::Result<()> {
         let all = a.home.join("bin/app");
@@ -197,29 +218,24 @@ fn replace(a: &Ask, make: impl FnOnce(&Path) -> Result<(), String>) -> Result<()
         copied(&a.app, &kept)?;
         std::fs::write(all.join("previous.json"), json!({ "version": a.version, "kept": kept, "at": a.app }).to_string())
     };
-    if let Err(e) = keep() {
-        gone(&new);
-        return Err(format!("The app there is couldn't be kept: {e}"));
-    }
-    swap(&new, &a.app).map_err(|e| {
-        gone(&new);
-        format!("{}: {e}", a.app.display())
-    })
+    keep().map_err(|e| format!("The app there is couldn't be kept: {e}"))?;
+    swap(&room, &a.app).map_err(|e| format!("{}: {e}", a.app.display()))
 }
 
-/// `new` where `at` is. A file is renamed over the other; a folder can't be, and is moved aside first.
-fn swap(new: &Path, at: &Path) -> std::io::Result<()> {
+/// The new one in `room` where `at` is. A file is renamed over the other; a folder can't be, and is moved aside first.
+fn swap(room: &Room, at: &Path) -> std::io::Result<()> {
+    let new = room.0.join("new");
     if !at.is_dir() {
         return std::fs::rename(new, at);
     }
-    let aside = at.with_file_name(format!(".{}.old", at.file_name().unwrap_or_default().to_string_lossy()));
-    gone(&aside);
+    let aside = room.0.join("old");
     std::fs::rename(at, &aside)?;
     if let Err(e) = std::fs::rename(new, at) {
-        let _ = std::fs::rename(&aside, at);
+        if std::fs::rename(&aside, at).is_err() {
+            let _ = std::fs::rename(&aside, room.0.join("kept"));
+        }
         return Err(e);
     }
-    gone(&aside);
     Ok(())
 }
 
@@ -253,11 +269,9 @@ fn system(data: &[u8], program: &str, how: &str, ext: &str) -> Result<(), String
 pub fn app_back(home: &Path, version: &str) -> Option<PathBuf> {
     let p = crate::read(&home.join("bin/app/previous.json")).filter(|p| p["version"] == version)?;
     let (kept, at) = (PathBuf::from(p["kept"].as_str()?), PathBuf::from(p["at"].as_str()?));
-    let new = at.with_file_name(format!(".{}.back", at.file_name()?.to_string_lossy()));
-    gone(&new);
-    if let Err(e) = copied(&kept, &new).and_then(|()| swap(&new, &at)) {
+    let back = Room::beside(&at).and_then(|room| copied(&kept, &room.0.join("new")).and_then(|()| swap(&room, &at)).map_err(|e| e.to_string()));
+    if let Err(e) = back {
         eprintln!("The old app isn't put back: {}: {e}", at.display());
-        gone(&new);
         return None;
     }
     Some(at)
@@ -299,6 +313,41 @@ mod tests {
         assert!(url("1.2.57", "deb").is_err(), "not given an AppImage to install");
         assert_eq!(url("1.2.56", "rpm"), Ok(None));
         assert_eq!(url("1.2.9", "rpm"), Ok(None));
+    }
+
+    /// An app that is a file and one that is a folder, with all the names once used beside them.
+    #[test]
+    fn nothing_beside_the_app_is_touched() {
+        let top = std::env::temp_dir().join(format!("updater-beside-{}", std::process::id()));
+        for folder in [false, true] {
+            let dir = top.join(folder.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            let app = dir.join("R");
+            let put = |to: &Path, what: &str| {
+                if folder {
+                    std::fs::create_dir(to).unwrap();
+                    std::fs::write(to.join("x"), what).unwrap();
+                } else {
+                    std::fs::write(to, what).unwrap();
+                }
+            };
+            let said = |p: &Path| std::fs::read_to_string(if folder { p.join("x") } else { p.into() }).unwrap();
+            put(&app, "old");
+            let names = [".recursion-update", ".R.new", ".R.old", ".R.back"];
+            for n in names {
+                std::fs::write(dir.join(n), n).unwrap();
+            }
+            let a = Ask { home: top.join(format!("home-{folder}")), app: app.clone(), ..ask("app") };
+            assert!(replace(&a, |_| Err("no".into())).is_err() && said(&app) == "old");
+            replace(&a, |to| Ok(put(to, "new"))).unwrap();
+            assert_eq!(said(&app), "new");
+            assert_eq!(app_back(&a.home, "1.2.9"), None, "of another version");
+            assert_eq!(app_back(&a.home, &a.version), Some(app.clone()));
+            assert_eq!(said(&app), "old");
+            assert!(names.iter().all(|n| std::fs::read_to_string(dir.join(n)).unwrap() == *n));
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5, "none of ours left");
+        }
+        std::fs::remove_dir_all(top).unwrap();
     }
 
     /// 1.2.56's own signature and key, over something else.

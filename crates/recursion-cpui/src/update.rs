@@ -69,12 +69,28 @@ fn read(p: PathBuf) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(p).ok()?).ok()
 }
 
+/// Whether process `pid` is a recursiond: after one died its number may be another program's.
+fn is_daemon(pid: i32) -> bool {
+    let of = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("recursiond"));
+    // One that ended, and wasn't asked after yet, has no file.
+    #[cfg(target_os = "linux")]
+    return std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| of(&p));
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: writes at most the size told.
+        let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        // It isn't said once its file is gone (an update took it away): taken for one.
+        n <= 0 || of(Path::new(std::ffi::OsStr::new(&*String::from_utf8_lossy(&buf[..n as usize]))))
+    }
+}
+
 /// The daemon that runs: its release and what it speaks.
 fn runs(home: &Path) -> Option<(String, String)> {
     let v = read(home.join("daemon.json"))?;
     let pid = v["pid"].as_i64().filter(|p| *p > 0)?;
     // SAFETY: signal 0 only asks whether the process is there.
-    (unsafe { libc::kill(pid as i32, 0) } == 0).then(|| (v["version"].as_str().unwrap_or_default().into(), v["protocol"].as_u64().unwrap_or(0).to_string()))
+    (unsafe { libc::kill(pid as i32, 0) } == 0 && is_daemon(pid as i32)).then(|| (v["version"].as_str().unwrap_or_default().into(), v["protocol"].as_u64().unwrap_or(0).to_string()))
 }
 
 /// Whether this window can speak with the daemon there is; one that isn't its own to keep is joined
@@ -385,10 +401,13 @@ impl Window {
             self.fresh.begin(&self.home, &ui.waker());
         }
         match self.fresh.now() {
+            // What is drawn is kept first.
+            Fresh::Placed if !self.fresh.left && !self.boards_rest() => ui.request_repaint_after(Duration::from_millis(50)),
             // Once: a frame may still come before the window is gone.
             Fresh::Placed if !std::mem::replace(&mut self.fresh.left, true) => {
                 if let Err(e) = again() {
                     self.fresh.left = false;
+                    self.leaving = None;
                     *self.fresh.state.lock().unwrap() = Fresh::Failed { why: tr!("新版裝好了，但沒有自己重開（{e}）。請關掉再打開 Recursion。"), version: None };
                 } else {
                     ui.quit();
@@ -531,5 +550,14 @@ impl Window {
         if let Some(s) = say {
             self.acts.push(Act::Update(s));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// After it died, a daemon's number may be another program's (this one's).
+    #[test]
+    fn another_program_is_no_daemon() {
+        assert!(!super::is_daemon(std::process::id() as i32));
     }
 }

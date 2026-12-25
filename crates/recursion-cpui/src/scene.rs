@@ -195,6 +195,48 @@ pub fn write(items: &[Arc<Item>]) -> Value {
     items.iter().map(|i| i.came.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or_else(|| i.said())).collect()
 }
 
+/// Two boards that both came of `base`, as one: what either added, changed or took away. A thing both
+/// changed is there as each has it, `mine` as one of its own beside it.
+pub fn merge(base: &[Arc<Item>], mine: &[Arc<Item>], theirs: &[Arc<Item>], mut id: impl FnMut() -> String) -> Items {
+    fn by(items: &[Arc<Item>]) -> std::collections::HashMap<&str, (&Arc<Item>, Value)> {
+        items.iter().map(|i| (i.id.as_str(), (i, write(std::slice::from_ref(i))))).collect()
+    }
+    let (was, here, there) = (by(base), by(mine), by(theirs));
+    let mut out = Items::new();
+    let mut both = Items::new();
+    for t in theirs {
+        let k = t.id.as_str();
+        let (b, new) = (was.get(k).map(|b| &b.1), &there[k].1);
+        match here.get(k) {
+            Some((_, m)) if m == new || Some(m) == b => out.push(t.clone()),
+            Some((m, _)) if Some(new) == b => out.push((*m).clone()),
+            Some((m, _)) => {
+                out.push(t.clone());
+                let mut m = (*m).clone();
+                let i = m.touch();
+                i.id = id();
+                if i.kind == Kind::Box {
+                    (i.x, i.y) = (i.x + 24.0, i.y + 24.0);
+                }
+                i.points.iter_mut().for_each(|p| *p = (p.0 + 24.0, p.1 + 24.0));
+                both.push(m);
+            }
+            None if Some(new) == b => {}
+            None => out.push(t.clone()),
+        }
+    }
+    out.extend(mine.iter().filter(|m| !there.contains_key(m.id.as_str()) && was.get(m.id.as_str()).map(|b| &b.1) != Some(&here[m.id.as_str()].1)).cloned());
+    out.extend(both);
+    // A line one drew to a box the other took away keeps the box.
+    let mut has: HashSet<String> = out.iter().map(|i| i.id.clone()).collect();
+    for end in out.iter().filter(|i| i.kind == Kind::Link).flat_map(|i| [i.from.clone(), i.to.clone()]).collect::<Vec<_>>() {
+        if has.insert(end.clone()) {
+            out.extend([&there, &here, &was].iter().find_map(|m| m.get(end.as_str())).map(|b| b.0.clone()));
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
     pub x: f64,

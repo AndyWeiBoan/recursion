@@ -392,6 +392,15 @@ pub struct State {
 }
 
 impl State {
+    /// What was to be saved wasn't, by an error or a line that dropped: it can be tried again.
+    pub fn unlock(&mut self) {
+        if let Some(f) = &mut self.form {
+            f.waiting = false;
+        }
+    }
+}
+
+impl State {
     /// Nothing secret stays on the screen, nor in memory.
     fn turn(&mut self) {
         (self.tab, self.version, self.part, self.asked, self.shown) = (0, None, 0, None, None);
@@ -1841,7 +1850,7 @@ impl Window {
                 if ui.button(tr!("取消")).ghost().clicked() {
                     ui.close_dialog("know form");
                 }
-                if ui.button(if f.to.is_some() { tr!("同意") } else { tr!("儲存") }).primary().clicked() {
+                if ui.button(if f.to.is_some() { tr!("同意") } else { tr!("儲存") }).primary().disabled(f.waiting).clicked() {
                     match f.done() {
                         Err(e) => drop(ui.toast(e).key("know form")),
                         Ok((item, secrets)) => match &f.to {
