@@ -1,4 +1,4 @@
-# A release, built and published on GitHub: macOS (Apple silicon), Linux arm64 and x86_64 built
+# A release (the CPUI Recursion), built and published on GitHub: macOS (Apple silicon), Linux arm64 and x86_64 built
 # alongside, each signed with the updater key; then latest.json, the packages uploaded to the
 # public AndyWeiBoan/recursion-releases (whose latest.json installed apps check), and the version
 # bump committed to main.
@@ -43,16 +43,16 @@ jobs:
           - name: macos-arm64
             os: macos
             runner: [self-hosted, macOS, ARM64, recursion-release]
-            bundles: app,dmg
+            bundles: app dmg
           - name: linux-arm64
             # The oldest supported Ubuntu: the packages need its glibc or newer.
             os: linux
             runner: ubuntu-22.04-arm
-            bundles: appimage,rpm,deb
+            bundles: appimage rpm deb
           - name: linux-x86_64
             os: linux
             runner: ubuntu-22.04
-            bundles: appimage,rpm,deb
+            bundles: appimage rpm deb
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -69,9 +69,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libasound2-dev patchelf file
-          # The AppImage carries GStreamer (bundleMediaFramework): what it plays is what is installed
-          # here. Without plugins a <video> crashed WebKit; libav for AAC, what agents' MP4s carry.
-          sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-pulseaudio
+          # The CPUI window, and what packs it (scripts/pack-cpui.sh).
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libgl1-mesa-dev clang cmake squashfs-tools xz-utils
       # pnpm's installer runs on Node: GitHub's runners come with it, the Mac mini doesn't.
       - uses: actions/setup-node@v4
         if: matrix.os == 'macos'
@@ -91,6 +90,10 @@ jobs:
           # The rules program builds into the same target folder (scripts/sidecar.sh).
           workspaces: |
             . -> target
+            crates/recursion-cpui -> target
+            crates/recursion-doc -> target
+            crates/recursion-updater -> target
+            tools/recursion-pack -> target
       - run: pnpm install --frozen-lockfile
       - name: Version
         # A test build keeps the version it has.
@@ -106,15 +109,16 @@ jobs:
           CI: "true"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        # macOS: signed ad hoc (no Apple identity yet), as release-local.sh did.
+        # The UI is built for the daemon, which serves it to another computer's browser. macOS: signed ad hoc
+        # (no Apple identity yet).
         run: |
-          pnpm tauri build --bundles ${{ matrix.bundles }} ${{ matrix.os == 'macos' && '--config ''{"bundle":{"macOS":{"signingIdentity":"-"}}}''' || '' }}
-          if [ "${{ matrix.os }}" = linux ]; then
-            bash scripts/compress-deb.sh target/release/bundle/deb/*.deb "$(node -p 'require("./package.json").version')" pnpm tauri
-          fi
+          pnpm exec vite build
+          bash scripts/sidecar.sh release
+          bash scripts/pack-cpui.sh ${{ matrix.bundles }}
       - name: Collect
         shell: bash
         run: |
+          programs="recursion-cpui recursion-doc recursion-updater recursiond recursion-agent recursion-rules recursion-stt"
           mkdir out
           cd target/release/bundle
           if [ -d macos ]; then
@@ -122,13 +126,11 @@ jobs:
             # Listed to a file first: `grep -q` leaves at the first match, and under pipefail the
             # lister's broken pipe then failed the step (1.2.28's arm64 build).
             tar tzf macos/Recursion.app.tar.gz > /tmp/app-files
-            grep -q 'MacOS/recursion-rules$' /tmp/app-files || { echo "recursion-rules is missing from the app"; exit 1; }
-            grep -q 'MacOS/recursion-stt$' /tmp/app-files || { echo "recursion-stt is missing from the app"; exit 1; }
+            for p in $programs; do grep -q "MacOS/$p\$" /tmp/app-files || { echo "$p is missing from the app"; exit 1; }; done
           else
             cp appimage/*.AppImage appimage/*.AppImage.sig rpm/*.rpm rpm/*.rpm.sig deb/*.deb deb/*.deb.sig ../../../out/
             dpkg -c deb/*.deb > /tmp/deb-files
-            grep -q 'usr/bin/recursion-rules$' /tmp/deb-files || { echo "recursion-rules is missing from the packages"; exit 1; }
-            grep -q 'usr/bin/recursion-stt$' /tmp/deb-files || { echo "recursion-stt is missing from the packages"; exit 1; }
+            for p in $programs; do grep -q "usr/bin/$p\$" /tmp/deb-files || { echo "$p is missing from the packages"; exit 1; }; done
           fi
           ls -l ../../../out
       - uses: actions/upload-artifact@v4
