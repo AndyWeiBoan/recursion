@@ -267,6 +267,7 @@ pub struct Window {
     homes: (u64, HashMap<String, String>),
     pub read: HashMap<String, (u64, Rc<Vec<Block>>)>,
     pub unfolded: HashSet<String>,
+    pub cards: crate::openui::Kept,
     pub prefs: Prefs,
     /// The theme set last.
     themed: String,
@@ -365,6 +366,7 @@ impl Window {
             homes: Default::default(),
             read: HashMap::new(),
             unfolded: HashSet::new(),
+            cards: HashMap::new(),
             saved: prefs.clone(),
             prefs,
             themed: String::new(),
@@ -1464,6 +1466,33 @@ mod tests {
         if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
             h.assert_snapshot(name);
         }
+    }
+
+    #[test]
+    fn a_form_half_filled_is_so_when_scrolled_back_to() {
+        let form = include_str!("openui_cases.txt").trim().split("\n\n").nth(3).unwrap();
+        let mut all = vec![msg("x", 1, "a", "text", &format!("```openui\n{form}\n```"))];
+        all.extend((2..30).map(|i| msg(&i.to_string(), i, "you", "text", &"line\n\n".repeat(8))));
+        let mut h = window(all);
+        h.settle();
+        let to = |h: &mut Harness<Window>, d: f32| for _ in 0..30 {
+            h.scroll_at((600.0, 300.0), 0.0, d);
+            h.settle();
+        };
+        let there = |h: &Harness<Window>| shows(h, "測試回報");
+        to(&mut h, -3000.0);
+        assert!(there(&h));
+        let field = h.all(Role::TextInput).into_iter().map(|e| e.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        h.click_at((field.x + 20.0, field.y + field.h / 2.0));
+        h.type_text("half");
+        h.settle();
+        to(&mut h, 3000.0);
+        assert!(!there(&h));
+        to(&mut h, -3000.0);
+        assert!(there(&h));
+        h.click(Role::Button, "預覽回覆");
+        h.settle();
+        assert!(sent(&h, "ws_send")[0]["text"].as_str().unwrap().starts_with("@claude 名稱: half\n"));
     }
 
     #[test]

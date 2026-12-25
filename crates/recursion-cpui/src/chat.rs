@@ -209,7 +209,7 @@ impl Window {
         }
         let root = std::path::PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
         let (lines, read, unfolded, acts, shown) = (&self.lines[panel].1, &mut self.read, &mut self.unfolded, &mut self.acts, &mut self.media);
-        let (books, chip) = (&mut self.model.books, &mut self.know.chip);
+        let (books, chip, cards) = (&mut self.model.books, &mut self.know.chip, &mut self.cards);
         // Each agent's latest turn is marked, by where its name is.
         let mut newest: HashMap<&str, usize> = HashMap::new();
         // Of these, the row that ends it: shown once it is done.
@@ -253,11 +253,11 @@ impl Window {
                     ui.column().w_fill().max_w(WIDE).children(|ui| match &lines[i] {
                         Row::Name(at) => {
                             let m = &chat.messages[*at];
-                            Say { chat, m, read, acts, panel, media: shown, root: &root }.named(ui, newest.get(m.from.as_str()) == Some(at));
+                            Say { chat, m, read, acts, panel, media: shown, root: &root, cards }.named(ui, newest.get(m.from.as_str()) == Some(at));
                         }
                         Row::Text { at, head } => {
                             let m = &chat.messages[*at];
-                            let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root };
+                            let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root, cards };
                             let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at)) };
                             link = link.take().or(clicked);
                             places.push((*at, r.rect()));
@@ -270,7 +270,7 @@ impl Window {
                             if m.streaming || at_work(&m.from) && last.get(m.from.as_str()) == Some(at) {
                                 ui.column().h(34).children(|_| {});
                             } else {
-                                Say { chat, m, read, acts, panel, media: shown, root: &root }.actions(ui);
+                                Say { chat, m, read, acts, panel, media: shown, root: &root, cards }.actions(ui);
                             }
                         }
                         Row::Media { all, .. } => ui.column().w_fill().pl(IN).pt(6).children(|ui| shown.show(ui, acts, all, panel, &root)),
@@ -462,6 +462,7 @@ struct Say<'a> {
     panel: &'a str,
     media: &'a mut Media,
     root: &'a std::path::Path,
+    cards: &'a mut crate::openui::Kept,
 }
 
 impl Say<'_> {
@@ -478,7 +479,7 @@ impl Say<'_> {
                 b
             }
         };
-        let link = crate::openui::show(ui, &blocks, size, self.chat, m, self.panel, self.acts);
+        let link = crate::openui::show(ui, &blocks, size, self.chat, m, self.panel, self.acts, self.cards);
         let l = look(ui);
         self.with_it(ui);
         for (i, t) in m.translations.iter().enumerate() {

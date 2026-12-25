@@ -118,8 +118,12 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// What is picked and typed in a card, not sent yet: kept by the window, as a card scrolled out of
+/// sight isn't drawn, and what `Ui::local` holds is let go of then.
+pub type Kept = HashMap<String, State>;
+
 #[derive(Default)]
-struct State {
+pub struct State {
     value: String,
     chosen: Vec<usize>,
     tab: usize,
@@ -127,12 +131,13 @@ struct State {
     pending: Option<Instant>,
 }
 struct Card<'a> {
+    kept: &'a mut Kept,
     answer: Option<&'a str>,
     claims: Vec<&'a str>,
     quote: String,
     send: Option<(String, String)>,
 }
-pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32, chat: &Chat, m: &Msg, panel: &str, acts: &mut Vec<Act>) -> Option<String> {
+pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32, chat: &Chat, m: &Msg, panel: &str, acts: &mut Vec<Act>, kept: &mut Kept) -> Option<String> {
     if m.streaming || m.from == "you" || m.from == "system" {
         return markdown::show(ui, blocks, size);
     }
@@ -152,6 +157,7 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32, chat: &Chat, m: &Msg, 
         }
         start = i + 1;
         let mut card = Card {
+            kept: &mut *kept,
             answer: None,
             claims: vec![],
             quote: string(&root["args"][0]).into(),
@@ -184,7 +190,7 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32, chat: &Chat, m: &Msg, 
                 .border(1, l.line)
                 .bg(l.raised)
                 .children(|ui| {
-                    card.draw(ui, &root);
+                    card.draw(ui, &root, &format!("{}/{i}", m.id));
                     if let Some(a) = card.answer {
                         ui.text(format!("✓ {a}")).w_fill().text_color(l.ok).selectable();
                     }
@@ -211,13 +217,13 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32, chat: &Chat, m: &Msg, 
     markdown::show(ui, &blocks[start..], size).or(link)
 }
 impl Card<'_> {
-    fn draw(&mut self, ui: &mut Ui<'_>, v: &Value) {
+    fn draw(&mut self, ui: &mut Ui<'_>, v: &Value, at: &str) {
         let kind = string(&v["kind"]);
         let a = &v["args"];
         let title = string(&a[0]);
         let items = list(&a[1]);
         let l = look(ui);
-        let mut state = ui.local_mut("input", State::default, std::mem::take);
+        let mut state = self.kept.remove(at).unwrap_or_default();
         let locked = self.answer.is_some() || state.pending.is_some_and(|t| t.elapsed().as_secs() < 10);
         let mut pick = None;
         if !title.is_empty() && !matches!(kind, "Text" | "Callout") {
@@ -240,7 +246,7 @@ impl Card<'_> {
             }
             "Card" | "Tab" => {
                 for (i, n) in items.iter().enumerate() {
-                    ui.key(i, |ui| self.draw(ui, n));
+                    ui.key(i, |ui| self.draw(ui, n, &format!("{at}/{i}")));
                 }
             }
             "Tabs" => {
@@ -257,7 +263,7 @@ impl Card<'_> {
                 if let Some(tab) = tabs.get(state.tab) {
                     ui.key(("tab", state.tab), |ui| {
                         for (i, n) in list(&tab["args"][1]).iter().enumerate() {
-                            ui.key(i, |ui| self.draw(ui, n));
+                            ui.key(i, |ui| self.draw(ui, n, &format!("{at}/{}/{i}", state.tab)));
                         }
                     });
                 }
@@ -371,7 +377,7 @@ impl Card<'_> {
             }
             "Bars" | "Columns" | "Line" | "Pie" => chart(ui, kind, a),
             "Ask" | "Form" if !locked => {
-                pick = form(ui, a, kind == "Ask");
+                pick = form(ui, a, kind == "Ask", self.kept, at);
             }
             "Approve" => {
                 ui.text(string(&a[1])).w_fill();
@@ -411,7 +417,7 @@ impl Card<'_> {
             state.pending = Some(Instant::now());
             self.send = Some((choice, self.quote.clone()));
         }
-        ui.local_mut("input", State::default, |s| *s = state);
+        self.kept.insert(at.into(), state);
     }
 }
 fn valid_date(s: &str) -> bool {
@@ -439,12 +445,12 @@ fn valid_date(s: &str) -> bool {
         }
 }
 
-fn form(ui: &mut Ui<'_>, args: &Value, ask: bool) -> Option<String> {
+fn form(ui: &mut Ui<'_>, args: &Value, ask: bool, kept: &mut Kept, at: &str) -> Option<String> {
     let mut lines = vec![];
     let mut ready = true;
     for (i, n) in list(&args[1]).iter().enumerate() {
         ui.key(("field", i), |ui| {
-            let mut state = ui.local_mut("field", State::default, std::mem::take);
+            let mut state = kept.remove(&format!("{at}:{i}")).unwrap_or_default();
             let f = &n["args"];
             let kind = string(&f[1]);
             let mut name = string(&f[0]);
@@ -518,7 +524,7 @@ fn form(ui: &mut Ui<'_>, args: &Value, ask: bool) -> Option<String> {
             }
             ready &= !ask || !answer.is_empty();
             lines.push(format!("{name}: {}", answer.join(", ")));
-            ui.local_mut("field", State::default, |s| *s = state);
+            kept.insert(format!("{at}:{i}"), state);
         });
     }
     let submit = args[2].as_str().unwrap_or(label("送出回答", "Submit answers"));
