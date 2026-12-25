@@ -30,6 +30,10 @@ mod linux {
         CookieManagerExt, DownloadExt, HardwareAccelerationPolicy, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, OptionMenu, OptionMenuExt, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecisionExt, ScriptDialog, ScriptDialogType, SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManager, UserScript, UserScriptInjectionTime, UserContentManagerExt, WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager,
     };
 
+    const SLOW: Duration = Duration::from_millis(100);
+    const CALM: Duration = Duration::from_secs(3);
+    /// Room for a picture is let go of when none came for this long.
+    const REST: Duration = Duration::from_secs(2);
     /// Pictures are no closer together than this: 30 a second.
     const APART: Duration = Duration::from_millis(33);
     /// How long a page that is still coming is held back.
@@ -78,6 +82,12 @@ document.getElementById("f").srcdoc = SRC;
         held: Cell<u32>,
         /// The last picture sent, to find what really changed: WebKit says "all of it" for a caret.
         last: RefCell<Vec<u8>>,
+        spare: Cell<Option<cairo::ImageSurface>>,
+        kept: Cell<Instant>,
+        resting: Cell<bool>,
+        /// Little of it was new in the last picture; when a hand was last at it.
+        small: Cell<bool>,
+        touched: Cell<Instant>,
     }
 
     type Pages = Rc<RefCell<HashMap<u64, Rc<Page>>>>;
@@ -188,7 +198,7 @@ document.getElementById("f").srcdoc = SRC;
             if !self.ready.get() || self.waiting.get() || !self.shown.get() || self.blank.get() || self.dirty.get().is_none() {
                 return;
             }
-            let left = APART.saturating_sub(self.sent.get().elapsed());
+            let left = self.apart().saturating_sub(self.sent.get().elapsed());
             if !left.is_zero() {
                 self.waiting.set(true);
                 let page = self.clone();
@@ -205,11 +215,17 @@ document.getElementById("f").srcdoc = SRC;
             if dw <= 0 || dh <= 0 {
                 return;
             }
-            let Ok(mut img) = cairo::ImageSurface::create(cairo::Format::Rgb24, dw, dh) else { return };
+            // The same picture is drawn on again while there is one after another: room for it
+            // costs more than the drawing.
+            let spare = self.spare.take().filter(|i| (i.width(), i.height()) == (dw, dh));
+            let Some(mut img) = spare.or_else(|| cairo::ImageSurface::create(cairo::Format::Rgb24, dw, dh).ok()) else { return };
             {
                 let Ok(cr) = cairo::Context::new(&img) else { return };
-                cr.set_source_rgb(UNDER[2] as f64 / 255.0, UNDER[1] as f64 / 255.0, UNDER[0] as f64 / 255.0);
-                let _ = cr.paint();
+                // Under the first one: what is still seen of it isn't drawn yet.
+                if self.last.borrow().is_empty() {
+                    cr.set_source_rgb(UNDER[2] as f64 / 255.0, UNDER[1] as f64 / 255.0, UNDER[0] as f64 / 255.0);
+                    let _ = cr.paint();
+                }
                 cr.translate(-x0 as f64, -y0 as f64);
                 let deep = self.deep.get() as f64;
                 cr.scale(deep, deep);
@@ -236,7 +252,7 @@ document.getElementById("f").srcdoc = SRC;
                 }
                 *last = vec![0; all * h as usize];
             }
-            let (mut top, mut end, mut left, mut right) = (usize::MAX, 0, usize::MAX, 0);
+            let (mut top, mut end, mut left, mut right, mut parts) = (usize::MAX, 0, usize::MAX, 0, 0);
             for (y, line) in data.chunks_exact(row).take(dh as usize).enumerate() {
                 let line = &line[..dw as usize * 4];
                 let at = (y0 as usize + y) * all + x0 as usize * 4;
@@ -245,11 +261,13 @@ document.getElementById("f").srcdoc = SRC;
                     let a = if whole { 0 } else { had.iter().zip(line).position(|(a, b)| a != b).unwrap_or(0) / 4 };
                     let b = if whole { dw as usize } else { had.iter().zip(line).rposition(|(a, b)| a != b).unwrap_or(0) / 4 + 1 };
                     (top, end, left, right) = (top.min(y), y + 1, left.min(a), right.max(b));
+                    parts += b - a;
                     had.copy_from_slice(line);
                 }
             }
             if end == 0 {
-                return;
+                drop(data);
+                return self.keep(img);
             }
             let (x0, y0, dw, dh) = (x0 as usize + left, y0 as usize + top, right - left, end - top);
             let mut bytes = Vec::with_capacity(dw * dh * 4);
@@ -259,6 +277,9 @@ document.getElementById("f").srcdoc = SRC;
                     bytes.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
                 }
             }
+            drop(data);
+            self.keep(img);
+            self.small.set(parts * 20 < w as usize * h as usize);
             self.ready.set(false);
             self.sent.set(Instant::now());
             let mut out = std::io::stdout().lock();
@@ -268,14 +289,36 @@ document.getElementById("f").srcdoc = SRC;
             }
         }
 
+        /// A small thing that moves by itself, no hand at the page: an ornament, for which every
+        /// picture of the page is made anew. A film is larger, and goes on as it is.
+        fn apart(&self) -> Duration {
+            if self.small.get() && self.touched.get().elapsed() > CALM { SLOW } else { APART }
+        }
+
+        /// For the next picture, unless none comes soon.
+        fn keep(self: &Rc<Page>, img: cairo::ImageSurface) {
+            self.spare.set(Some(img));
+            self.kept.set(Instant::now());
+            if !self.resting.replace(true) {
+                let page = Rc::downgrade(self);
+                glib::timeout_add_local(REST, move || {
+                    let Some(p) = page.upgrade() else { return glib::ControlFlow::Break };
+                    if p.kept.get().elapsed() < REST {
+                        return glib::ControlFlow::Continue;
+                    }
+                    p.spare.set(None);
+                    p.resting.set(false);
+                    glib::ControlFlow::Break
+                });
+            }
+        }
+
         /// There is something to see: with the next picture GTK makes of it.
         fn unveil(&self) {
             if self.blank.replace(false) {
-                let (w, h) = self.size.get();
                 self.last.borrow_mut().clear();
                 // What was drawn until now isn't sent, what comes next is.
                 self.dirty.set(None);
-                let _ = (w, h);
                 self.view.queue_draw();
             }
         }
@@ -450,28 +493,23 @@ document.getElementById("f").srcdoc = SRC;
         let window = gtk::OffscreenWindow::new();
         window.add(&view);
         let deep = Cell::new(view.scale_factor().max(1));
-        let page = Rc::new(Page { deep, window, view, dirty: Cell::new(None), ready: Cell::new(true), sent: Cell::new(Instant::now() - APART), waiting: Cell::new(false), shown: Cell::new(true), blank: Cell::new(true), size: Cell::new((0, 0)), scale: Cell::new(0.0), zoom: Cell::new(1.0), menu: RefCell::new(None), asks: RefCell::new(None), held: Cell::new(0), last: RefCell::default() });
+        let page = Rc::new(Page { deep, window, view, dirty: Cell::new(None), ready: Cell::new(true), sent: Cell::new(Instant::now() - APART), waiting: Cell::new(false), shown: Cell::new(true), blank: Cell::new(true), size: Cell::new((0, 0)), scale: Cell::new(0.0), zoom: Cell::new(1.0), menu: RefCell::new(None), asks: RefCell::new(None), held: Cell::new(0), last: RefCell::default(), spare: Cell::new(None), kept: Cell::new(Instant::now()), resting: Cell::new(false), small: Cell::new(false), touched: Cell::new(Instant::now()) });
         page.resize(m);
         page.window.set_app_paintable(true);
-        page.window.connect_draw(|_, cr| {
-            // Under the page: what is still seen of it isn't drawn yet.
-            cr.set_source_rgb(UNDER[2] as f64 / 255.0, UNDER[1] as f64 / 255.0, UNDER[0] as f64 / 255.0);
-            let _ = cr.paint();
-            glib::Propagation::Proceed
-        });
-        page.window.show_all();
         let weak = Rc::downgrade(&page);
-        page.window.connect_damage_event(move |_, e| {
-            if let Some(p) = weak.upgrade() {
-                let a = e.area();
+        page.window.connect_draw(move |_, cr| {
+            // What is new is all GTK is asked for: it is drawn once, straight into the picture sent
+            // (`draw`), and never into this window, which no one sees.
+            if let (Some(p), Ok((x0, y0, x1, y1))) = (weak.upgrade(), cr.clip_extents()) {
                 let k = p.deep.get();
-                let (x0, y0, x1, y1) = (a.x() * k, a.y() * k, (a.x() + a.width()) * k, (a.y() + a.height()) * k);
+                let (x0, y0, x1, y1) = (x0.floor() as i32 * k, y0.floor() as i32 * k, x1.ceil() as i32 * k, y1.ceil() as i32 * k);
                 let d = p.dirty.get().map_or((x0, y0, x1, y1), |d| (d.0.min(x0), d.1.min(y0), d.2.max(x1), d.3.max(y1)));
                 p.dirty.set(Some(d));
                 p.draw(id);
             }
-            false
+            glib::Propagation::Stop
         });
+        page.window.show_all();
         let v = &page.view;
         let tell = move |weak: &std::rc::Weak<Page>| weak.upgrade().map(|p| p.info(id));
         for what in ["title", "uri", "is-loading"] {
@@ -600,6 +638,10 @@ document.getElementById("f").srcdoc = SRC;
             return open(id, m, pages, web, docs);
         }
         let Some(p) = pages.borrow().get(&id).cloned() else { return };
+        if what != "got" && p.touched.replace(Instant::now()).elapsed() > CALM && p.waiting.replace(false) {
+            // It doesn't wait out the longer rest.
+            p.draw(id);
+        }
         match what {
             "close" => {
                 pages.borrow_mut().remove(&id);
