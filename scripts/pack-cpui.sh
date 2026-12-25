@@ -7,6 +7,7 @@
 #
 # Signed for the updater when TAURI_SIGNING_PRIVATE_KEY is set (as `tauri build` is told).
 # PREBUILT=<folder>: programs found there are taken as they are, not built.
+# ONE_BY_ONE=1: not all at once, which is slower and leaves the computer to others.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -22,14 +23,40 @@ bash scripts/vendor-cpui.sh
 want=(recursion-cpui recursion-doc recursion-updater recursiond recursion-agent recursion-rules recursion-stt)
 missing() { [ ! -f "${PREBUILT:-/nonexistent}/$1" ]; }
 built() { for d in "$@"; do [ -f "$d/$p" ] && { echo "$d/$p"; return; }; done; die "$p wasn't built"; }
+# Each has a folder of its own to build in. Most of the time goes to linking (LTO), which takes one
+# core whatever there is: side by side they take little longer than the longest.
+one() { ! missing "$1" || cargo build --release --manifest-path "$2/$1/Cargo.toml" --target-dir "$2/$1/target"; }
+# Together: apart, what both use would be built twice.
+daemon() { ! { missing recursiond || missing recursion-agent; } || cargo build --release -p recursiond -p recursion-agent; }
+window() { one recursion-cpui crates; }
+doc() { one recursion-doc crates; }
+small() {
+  one recursion-updater crates
+  one recursion-rules tools
+  # Its build fetches a library; a download whose library is gone isn't fetched again (seen on the
+  # Mac runner: lib/ there, empty): both afresh.
+  local lib
+  for lib in tools/recursion-stt/target/sherpa-onnx-prebuilt/*/lib; do
+    if [ -d "$lib" ] && ! ls "$lib"/libsherpa-onnx-c-api.* >/dev/null 2>&1; then rm -rf tools/recursion-stt/target; fi
+  done
+  one recursion-stt tools
+  case " $* " in *" deb "* | *" rpm "*) cargo build --release --manifest-path tools/recursion-pack/Cargo.toml ;; esac
+}
+going=()
+for g in daemon window doc small; do
+  if [ -n "${ONE_BY_ONE:-}" ]; then
+    $g "$@"
+  else
+    # In a shell of its own that stops at the first thing to fail.
+    (set -e; s=$SECONDS; $g "$@"; echo "== $g: $((SECONDS - s)) s") &
+    going+=($!)
+  fi
+done
+bad=
+for g in ${going[@]+"${going[@]}"}; do wait "$g" || bad=1; done
+[ -z "$bad" ] || die "not all of it was built"
 for p in "${want[@]}"; do
-  if ! missing "$p"; then cp "$PREBUILT/$p" "$W/bin/"; continue; fi
-  case $p in
-    recursion-cpui | recursion-doc | recursion-updater) cargo build --release --manifest-path "crates/$p/Cargo.toml" ;;
-    recursiond | recursion-agent) cargo build --release -p "$p" ;;
-    *) cargo build --release --manifest-path "tools/$p/Cargo.toml" --target-dir target ;;
-  esac
-  cp "$(built "crates/$p/target/release" target/release)" "$W/bin/"
+  if missing "$p"; then cp "$(built "crates/$p/target/release" "tools/$p/target/release" target/release)" "$W/bin/"; else cp "$PREBUILT/$p" "$W/bin/"; fi
 done
 said=$(RECURSION_HOME=$W/none "$W/bin/recursiond" --version)
 [ "${said%% protocol*}" = "recursiond $ver" ] || die "the daemon is $said, not $ver"
