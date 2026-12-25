@@ -1631,11 +1631,11 @@ mod tests {
         for options in ["\"A\"", "\"A\",\"C\""] {
             let mut h = window(vec![asks("\"A\",\"B\"")]);
             h.settle();
-            h.click(Role::CheckBox, "B");
+            h.click(Role::Button, "B");
             h.settle();
             h.app.got(talk(json!([asks(options)])));
             h.settle();
-            h.click(Role::CheckBox, "A");
+            h.click(Role::Button, "A");
             h.settle();
             h.click(Role::Button, "送出回答");
             h.settle();
@@ -1652,7 +1652,7 @@ mod tests {
         let card = asks("\"A\",\"B\"");
         let mut h = window(vec![card.clone()]);
         h.settle();
-        h.click(Role::CheckBox, "B");
+        h.click(Role::Button, "B");
         h.settle();
         assert!(!h.app.cards.is_empty());
         let mut reply = msg("y", 2, "you", "text", "@claude Test: B");
@@ -1679,8 +1679,8 @@ mod tests {
                 2 => ("選擇 完整", "完整"),
                 3 => ("預覽回覆", "名稱: "),
                 4 => {
-                    h.click(Role::CheckBox, "正常");
-                    h.click(Role::CheckBox, "切換");
+                    h.click(Role::Button, "正常");
+                    h.click(Role::Button, "切換");
                     h.settle();
                     ("送出回答", "顯示: 正常\n操作: 切換")
                 }
@@ -1707,6 +1707,74 @@ mod tests {
     }
 
     #[test]
+    fn a_card_is_drawn_as_it_is_written() {
+        let part = |text: &str, streaming: bool| {
+            let mut m = msg("x", 1, "a", "text", text);
+            m["streaming"] = json!(streaming);
+            m
+        };
+        let mut h = window(vec![part("看看：\n\n```", true)]);
+        let whole = "看看：\n\n```openui\nroot = Choices(\"哪個？\",[\"甲乙\",\"丙丁\"])\n```";
+        for (i, _) in whole.char_indices().skip(8) {
+            h.app.got(talk(json!([part(&whole[..i], true)])));
+            // What is at work turns round and round: it doesn't settle.
+            h.advance(Duration::from_millis(40));
+            assert!(h.find(Role::Button, "複製").is_none(), "its source showed at {}", &whole[..i]);
+        }
+        assert!(shows(&h, "哪個？"));
+        // Not to be answered till it is whole.
+        h.click(Role::Button, "甲乙");
+        assert!(sent(&h, "ws_send").is_empty());
+        h.app.got(talk(json!([part(whole, false)])));
+        h.settle();
+        h.click(Role::Button, "甲乙");
+        h.settle();
+        h.click(Role::Button, "丙丁");
+        h.settle();
+        assert_eq!(sent(&h, "ws_send").len(), 1);
+        // Another block of code is one from its first word.
+        h.app.got(talk(json!([part("```rust\nfn a", true)])));
+        h.advance(Duration::from_millis(40));
+        assert!(h.find(Role::Button, "複製").is_some());
+    }
+
+    #[test]
+    fn a_long_card_folds_once_the_human_goes_on() {
+        let table = msg("x", 1, "a", "text", "```openui\nroot = Table([\"名稱\"],[[\"一\"],[\"二\"],[\"三\"]])\n```");
+        let mut h = window(vec![table.clone()]);
+        h.settle();
+        // How many rows is said only by one folded.
+        let there = |h: &Harness<Window>| !shows(h, "3 列");
+        assert!(there(&h));
+        h.app.got(talk(json!([table, msg("y", 2, "you", "text", "好")])));
+        h.settle();
+        assert!(!there(&h));
+        let head = h.find(Role::Label, "3 列").unwrap().rect();
+        h.click_at((head.x + 5.0, head.y + 5.0));
+        h.settle();
+        assert!(there(&h));
+    }
+
+    /// Every kind of card, to look at.
+    #[test]
+    fn cards_to_look_at() {
+        for (i, source) in include_str!("openui_cases.txt").trim().split("\n\n").enumerate() {
+            let mut h = window(vec![msg("x", 1, "a", "text", &format!("```openui\n{source}\n```"))]);
+            h.app.model.theme = Some(Some(if i % 2 == 0 { "default-dark" } else { "claude-dark" }.into()));
+            h.resize(900, if i == 0 { 1100 } else { 760 });
+            h.settle();
+            picture(&mut h, &format!("card-{i}"));
+            if i == 6 {
+                for (tab, to) in [("折線圖", "line"), ("圓餅圖", "pie")] {
+                    h.click(Role::Button, tab);
+                    h.settle();
+                    picture(&mut h, &format!("card-{to}"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn openui_only_agents_and_no_repeat_after_reply() {
         let t = "```openui\nroot = Choices(\"Pick\",[\"hello\"])\n```";
         let mut h = window(vec![msg("x", 1, "you", "text", t)]);
@@ -1716,7 +1784,7 @@ mod tests {
         r["reply_to"] = json!({"msg":"x","from":"a"});
         let mut h = window(vec![msg("x", 1, "a", "text", t), r]);
         h.settle();
-        assert!(shows(&h, "✓ hello"));
+        assert!(!shows(&h, "✓ hello"), "the button says so");
         h.click(Role::Button, "hello");
         assert!(sent(&h, "ws_send").is_empty());
     }

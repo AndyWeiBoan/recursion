@@ -170,7 +170,11 @@ fn words(ui: &mut Ui<'_>, runs: &[Run], size: f32, color: Option<Color>, bold: b
 
 /// About how wide a text is in one line: enough to share out a table's columns by.
 fn width(runs: &[Run], size: f32) -> f32 {
-    runs.iter().flat_map(|r| r.text.chars()).map(|c| if c as u32 >= 0x2e80 { 1.0 } else { 0.6 }).sum::<f32>() * size
+    runs.iter().flat_map(|r| r.text.chars()).map(|c| match c {
+        c if c as u32 >= 0x2e80 => 1.0,
+        'A'..='Z' | 'm' | 'w' | '%' => 0.8,
+        _ => 0.6,
+    }).sum::<f32>() * size
 }
 
 /// A table's columns, as wide as what is in them, narrowed to the room there is.
