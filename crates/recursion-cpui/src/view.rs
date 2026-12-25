@@ -1466,6 +1466,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn openui_in_chat() {
+        let examples = include_str!("openui_cases.txt");
+        let mut count = 0;
+        for (i, source) in examples.trim().split("\n\n").enumerate() {
+            count += 1;
+            let text = format!("```openui\n{source}\n```");
+            let mut h = window(vec![msg("x", 1, "a", "text", &text)]);
+            h.resize(1100, 1600);
+            h.settle();
+            assert!(sent(&h, "ws_send").is_empty());
+            let (button, answer) = match i {
+                0 => ("✋ 認領", "✋ 認領：試用操作"),
+                1 => ("互動卡片", "互動卡片"),
+                2 => ("選擇 完整", "完整"),
+                3 => ("預覽回覆", "名稱: "),
+                4 => {
+                    h.click(Role::CheckBox, "正常");
+                    h.click(Role::CheckBox, "切換");
+                    h.settle();
+                    ("送出回答", "顯示: 正常\n操作: 切換")
+                }
+                5 => ("模擬同意", "✓ 模擬同意"),
+                _ => {
+                    for tab in ["折線圖", "圓餅圖", "長條圖"] {
+                        h.click(Role::Button, tab);
+                        h.settle();
+                    }
+                    assert!(sent(&h, "ws_send").is_empty());
+                    continue;
+                }
+            };
+            h.click(Role::Button, button);
+            h.settle();
+            let messages = sent(&h, "ws_send");
+            assert_eq!(messages.len(), 1, "{i}");
+            let m = &messages[0];
+            assert_eq!(m["panel"], "p");
+            assert_eq!(m["reply_to"], "x");
+            assert!(m["text"].as_str().unwrap().starts_with(&format!("@claude {answer}")), "{m}");
+        }
+        assert_eq!(count, 7);
+    }
+
+    #[test]
+    fn openui_only_agents_and_no_repeat_after_reply() {
+        let t = "```openui\nroot = Choices(\"Pick\",[\"hello\"])\n```";
+        let mut h = window(vec![msg("x", 1, "you", "text", t)]);
+        h.settle();
+        assert!(h.find(Role::Button, "hello").is_none());
+        let mut r = msg("r", 2, "you", "text", "@claude hello");
+        r["reply_to"] = json!({"msg":"x","from":"a"});
+        let mut h = window(vec![msg("x", 1, "a", "text", t), r]);
+        h.settle();
+        assert!(shows(&h, "✓ hello"));
+        h.click(Role::Button, "hello");
+        assert!(sent(&h, "ws_send").is_empty());
+    }
     fn window(messages: Vec<Value>) -> Harness<Window> {
         let mut w = Window::new(PathBuf::new(), true);
         w.model.apply(json!({ "t": "state", "state": { "panels": { "p": { "kind": "workspace", "title": "dev" } }, "sessions": [{ "id": "s", "name": "Recursion", "windows": [{ "id": "w", "root": { "panel": "p" } }] }] } }));

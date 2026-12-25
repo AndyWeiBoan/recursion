@@ -19,6 +19,7 @@ mod join;
 mod know;
 mod look;
 mod markdown;
+mod openui;
 mod materials;
 mod media;
 mod model;

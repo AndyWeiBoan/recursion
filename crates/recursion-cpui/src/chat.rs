@@ -478,7 +478,7 @@ impl Say<'_> {
                 b
             }
         };
-        let link = markdown::show(ui, &blocks, size);
+        let link = crate::openui::show(ui, &blocks, size, self.chat, m, self.panel, self.acts);
         let l = look(ui);
         self.with_it(ui);
         for (i, t) in m.translations.iter().enumerate() {
