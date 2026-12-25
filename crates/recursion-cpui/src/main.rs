@@ -26,6 +26,7 @@ mod play;
 mod recaps;
 mod settings;
 mod side;
+mod split;
 mod term;
 mod themes;
 mod update;

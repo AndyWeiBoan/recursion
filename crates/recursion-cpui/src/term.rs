@@ -741,7 +741,7 @@ impl Term {
 const OWN: [&str; 7] = ["mod-,", "mod-=", "mod-shift-=", "mod-+", "mod--", "mod-0", "mod-shift-b"];
 
 pub fn own(s: Shortcut) -> bool {
-    OWN.iter().any(|o| crate::view::shortcut(o) == s)
+    OWN.iter().any(|o| crate::view::shortcut(o) == s) || crate::split::keys().contains(&s)
 }
 
 pub const KEYS: [Key; 29] = [
@@ -788,7 +788,9 @@ impl Window {
     pub fn terminal(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let (pal, l) = (self.palette(ui), look(ui));
         let px = self.prefs.term_px.clamp(*SIZES.start(), *SIZES.end()) as f32;
-        let t = self.terms.entry(panel.into()).or_insert_with(Term::new);
+        // Beside others, only the one in use takes the keyboard; a login's is over them all.
+        let used = self.open.as_deref() == Some(panel) || self.setup.as_ref().is_some_and(|s| s.0 == panel);
+        let t = self.terms.entry(panel.into()).or_insert_with(|| Term { focus: used, ..Term::new() });
         let acts = &mut self.acts;
         let mut focused = false;
         ui.stack().fill().bg(pal.screen.bg).children(|ui| {

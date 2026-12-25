@@ -56,6 +56,13 @@ pub struct Msg {
     pub change: Option<crate::books::Change>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Waiting {
+    pub msgs: Vec<String>,
+    pub on: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ReplyTo {
@@ -413,6 +420,8 @@ pub struct Chat {
     pub settings: Value,
     /// An agent is answering.
     pub active: bool,
+    /// The messages not given to their agents yet, and the agents they wait for.
+    pub waiting: Vec<Waiting>,
     /// Counts the changes, for what is worked out from it (view.rs).
     pub rev: u64,
 }
@@ -528,13 +537,74 @@ pub struct Entry {
     pub url: String,
     /// The chat it is a sub-window of (ui/src/windowGroups.ts).
     pub under: Option<String>,
+    /// Which of its window's panels stands for it in the tabs and the sidebar: its first chat, else
+    /// its first; itself, where the window isn't split.
+    pub lead: String,
+}
+
+/// How a window is divided (`Node` in crates/recursiond/src/model.rs).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Node {
+    Leaf(String),
+    /// Beside each other, or `row` false: one over the other; `sizes`: shares of 1.
+    Split { id: String, row: bool, children: Vec<Node>, sizes: Vec<f32> },
+}
+
+/// The least of a split that a panel is dragged to.
+const LEAST: f32 = 0.06;
+
+impl Node {
+    /// Of the daemon's, with the panels shown here alone.
+    fn read(v: &Value, shown: &[String]) -> Option<Node> {
+        let Some(all) = v["children"].as_array() else {
+            return v["panel"].as_str().filter(|p| shown.iter().any(|s| s == p)).map(|p| Node::Leaf(p.into()));
+        };
+        let size = |i: usize| v["sizes"][i].as_f64().filter(|s| *s > 0.0).map_or(1.0 / all.len() as f32, |s| s as f32);
+        let (mut children, mut sizes): (Vec<_>, Vec<_>) = all.iter().enumerate().filter_map(|(i, c)| Some((Node::read(c, shown)?, size(i)))).unzip();
+        let sum: f32 = sizes.iter().sum();
+        sizes.iter_mut().for_each(|s| *s /= sum);
+        // One left out of it can't be told a size: such a split isn't dragged.
+        let id = if children.len() == all.len() { v["id"].as_str().unwrap_or_default() } else { "" };
+        match children.len() {
+            0 | 1 => children.pop(),
+            _ => Some(Node::Split { id: id.into(), row: v["dir"] != "column", children, sizes }),
+        }
+    }
+
+    pub fn panels(&self) -> Vec<&str> {
+        match self {
+            Node::Leaf(p) => vec![p],
+            Node::Split { children, .. } => children.iter().flat_map(Node::panels).collect(),
+        }
+    }
+
+    /// Puts the edge before the `i`th child of the split `of` at `at` of 1; its sizes then.
+    pub fn drag(&mut self, of: &str, i: usize, at: f32) -> Option<&[f32]> {
+        let Node::Split { id, children, sizes, .. } = self else { return None };
+        if id != of {
+            return children.iter_mut().find_map(|c| c.drag(of, i, at));
+        }
+        let before: f32 = sizes[..i - 1].iter().sum();
+        let both = sizes[i - 1] + sizes[i];
+        // Two already smaller than that share what they have.
+        let least = LEAST.min(both / 2.0);
+        sizes[i - 1] = (at - before).clamp(least, both - least);
+        sizes[i] = both - sizes[i - 1];
+        Some(sizes)
+    }
 }
 
 impl Entry {
+    /// It stands for its window.
+    pub fn leads(&self) -> bool {
+        self.lead == self.panel
+    }
+
+
     /// The sidebar lists chats alone (#12106; `.no-chat` in ui/src/look-claude.css): a terminal
     /// or a browser has its tab.
     pub fn listed(&self) -> bool {
-        self.under.is_none() && self.kind == Kind::Chat
+        self.under.is_none() && self.kind == Kind::Chat && self.leads()
     }
 
     /// The document it shows.
@@ -592,6 +662,9 @@ pub struct Project {
 #[derive(Default)]
 pub struct Model {
     pub projects: Vec<Project>,
+    /// The windows that are split, by their ids; and how often the daemon told of windows.
+    pub splits: HashMap<String, Node>,
+    pub told: u64,
     /// Home's own id, there with no chat in it too.
     pub home: Option<String>,
     /// When each chat was last talked in.
@@ -803,7 +876,8 @@ impl Model {
         }
         if kind == "ws_state" {
             let active = m["round"]["active"] == true;
-            return self.open(panel, m["ws"].take(), active);
+            let waiting = list(&mut m["round"]["waiting"]);
+            return self.open(panel, m["ws"].take(), active, waiting);
         }
         let Some(chat) = self.chats.get_mut(&panel) else { return };
         match kind.as_str() {
@@ -839,7 +913,7 @@ impl Model {
             "ws_artifact" => put(&mut chat.artifacts, read(&mut m["artifact"]), |a: &Artifact, b| a.id == b.id),
             "ws_todos" => chat.plans = list(&mut m["lists"]),
             "ws_settings" => chat.settings = m["settings"].take(),
-            "ws_round" => chat.active = m["active"] == true,
+            "ws_round" => (chat.active, chat.waiting) = (m["active"] == true, list(&mut m["waiting"])),
             "ws_member_removed" => {
                 let id = m["member"].as_str().unwrap_or_default();
                 if let Some(i) = chat.members.iter().position(|x| x.id == id) {
@@ -854,6 +928,9 @@ impl Model {
 
     fn state(&mut self, state: &Value) {
         self.home = state["sessions"].as_array().into_iter().flatten().find(|s| s["home"] == true).and_then(|s| s["id"].as_str()).map(str::to_string);
+        self.told += 1;
+        self.splits.clear();
+        let splits = &mut self.splits;
         self.projects = state["sessions"]
             .as_array()
             .into_iter()
@@ -866,6 +943,9 @@ impl Model {
                     // A chat's settings are beside the chat here, no window of their own.
                     let ours = |p: &Value| p["kind"] == "browser" && !p["url"].as_str().is_some_and(|u| u.starts_with("settings:"));
                     own.retain(|p| ["workspace", "terminal"].iter().any(|k| state["panels"][p]["kind"] == *k) || ours(&state["panels"][p]));
+                    if let Some(n @ Node::Split { .. }) = Node::read(&w["root"], &own) {
+                        splits.insert(w["id"].as_str().unwrap_or_default().into(), n);
+                    }
                     ids.extend(own.into_iter().map(|p| (p, w["id"].as_str().unwrap_or_default().to_string())));
                 }
                 // A task's chat is no chat of its own: it goes with the one it came out of.
@@ -875,6 +955,11 @@ impl Model {
                         return None;
                     }
                     ids.iter().filter(|(_, w)| w == window).find_map(|(p, _)| heads.iter().find(|(h, _)| state["panels"][p]["from"] == h.as_str())).map(|(h, _)| h.clone())
+                };
+                let lead = |window: &str| {
+                    let mut own = ids.iter().filter(|(_, w)| w == window).map(|(p, _)| p);
+                    let first = own.clone().next().cloned().unwrap_or_default();
+                    own.find(|p| state["panels"][p]["kind"] == "workspace").cloned().unwrap_or(first)
                 };
                 let docs: Vec<Doc> = list(&mut s["docs"].clone());
                 let mut i = 0;
@@ -900,7 +985,7 @@ impl Model {
                                 _ => Some(host(&url)).filter(|h| !h.is_empty()).unwrap_or(tr!("瀏覽器")).into(),
                             },
                         };
-                        Entry { title: title.unwrap_or_else(named), under: under(&window), panel, window, kind, url }
+                        Entry { title: title.unwrap_or_else(named), under: under(&window), lead: lead(&window), panel, window, kind, url }
                     })
                     .collect();
                 let mut raw = s.clone();
@@ -936,7 +1021,7 @@ impl Model {
 
     /// A chat as sent whole: its latest messages. Those fetched before them stay, but for any
     /// put away since.
-    fn open(&mut self, panel: String, mut ws: Value, active: bool) {
+    fn open(&mut self, panel: String, mut ws: Value, active: bool, waiting: Vec<Waiting>) {
         let was = self.chats.remove(&panel).unwrap_or_default();
         let messages: Vec<Msg> = list(&mut ws["messages"]);
         let older = ws["older"].as_u64().unwrap_or(0) as usize;
@@ -959,7 +1044,7 @@ impl Model {
         let (doubts, first) = (list(&mut ws["doubts"]), ws["first"].as_u64());
         let recaps = list(&mut ws["recaps"]);
         let settings = ws["settings"].take();
-        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, doubts, recaps, first, settings, active, former, older, loading_older: false, whole_to: None, rev: was.rev + 1 });
+        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, doubts, recaps, first, settings, active, waiting, former, older, loading_older: false, whole_to: None, rev: was.rev + 1 });
     }
 
     /// What to ask the daemon for the messages before those of a chat: nothing while it is asked.

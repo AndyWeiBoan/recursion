@@ -50,13 +50,16 @@ fn waits_for(plan: &Plan, i: usize) -> Option<u64> {
 }
 
 impl Window {
-    pub fn materials(&mut self, ui: &mut Ui<'_>) {
-        let (Some(tab), Some(panel)) = (self.materials, self.open.clone()) else { return };
+    pub fn materials(&mut self, ui: &mut Ui<'_>, panel: &str) {
+        let Some(tab) = self.materials else { return };
+        let panel = panel.to_string();
         let Some(chat) = self.model.chats.remove(&panel) else { return };
         let l = look(ui);
-        let most = (ui.window_size().0 - 200.0).max(280.0);
+        let room = ui.available_width();
+        // Beside others, it may take all but an edge of its chat.
+        let most = (room - if room < 700.0 { 40.0 } else { 200.0 }).max(280.0);
         let wide = self.prefs.materials.clamp(280.0, most.min(720.0));
-        let (bg, w) = (ui.theme().background, ui.window_size().0);
+        let bg = ui.theme().background;
         // Not `Ui::resizable`: its panes would take the clicks meant for the chat beside it.
         ui.row().fill().justify_end().items_stretch().children(|ui| {
             let edge = ui.canvas(5, cpui::Sizing::FILL).aria_role(cpui::accesskit::Role::Splitter).aria_label(tr!("素材的寬度")).paint(|p| {
@@ -68,7 +71,7 @@ impl Window {
                 ui.set_cursor(cpui::CursorIcon::ResizeHorizontal);
             }
             if let (true, Some((x, _))) = (edge.pressed(), ui.pointer()) {
-                self.prefs.materials = (w - x - 2.0).clamp(280.0, most.min(720.0));
+                self.prefs.materials = (wide + edge.rect().x + 2.0 - x).clamp(280.0, most.min(720.0));
             }
             // Nothing of the chat is pressed through it.
             ui.column().w(wide).h_fill().bg(bg).hover(|s| s).children(|ui| self.panel(ui, tab, &panel, &chat, l));

@@ -132,6 +132,49 @@ fn artist(chat: &Chat, text: &str) -> Option<String> {
 }
 
 /// Everyone still at work, on one line over the box: scrolling up never hides it.
+/// The human's messages their agents haven't taken yet: each can come back to the box, or all go now.
+fn queue(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: &str) {
+    // Those that wait for the same agents stand together.
+    let mut all: Vec<(Vec<&str>, Vec<&crate::model::Msg>)> = Vec::new();
+    for w in &chat.waiting {
+        let msgs = chat.messages.iter().filter(|m| m.from == "you" && w.msgs.contains(&m.id));
+        let mut on: Vec<&str> = w.on.iter().map(String::as_str).collect();
+        on.sort();
+        match all.iter_mut().find(|a| a.0 == on) {
+            Some(a) => a.1.extend(msgs),
+            None => all.push((on, msgs.collect())),
+        }
+    }
+    all.retain(|a| !a.1.is_empty());
+    if all.is_empty() {
+        return;
+    }
+    ui.scroll().w_fill().max_h(170).rounded(12).border(1, l.line).bg(l.raised).px(10).py(6).gap(2).children(|ui| {
+        for (i, (on, msgs)) in all.iter().enumerate() {
+            let who: Vec<String> = on.iter().map(|m| format!("@{}", chat.name(m))).collect();
+            ui.row().h(22).gap(6).items_center().children(|ui| {
+                ui.icon(icons::CLOCK).size(12).text_color(l.dim);
+                ui.text(tr!("{} 則排隊中，等 {}", msgs.len(), who.join(tr!("、")))).text_size(12).text_color(l.dim);
+            });
+            for (j, m) in msgs.iter().enumerate() {
+                ui.key(&m.id, |ui| {
+                    ui.row().w_fill().h(28).pl(18).gap(4).items_center().children(|ui| {
+                        let said = if m.text.trim().is_empty() { m.files.join(", ") } else { m.text.split_whitespace().collect::<Vec<_>>().join(" ") };
+                        ui.row().w_fill().children(|ui| drop(ui.text(said).text_size(13).truncate()));
+                        if ui.button(tr!("撤回")).ghost().small().tooltip(tr!("還沒送出：拿回輸入框，可以修改或不送")).clicked() {
+                            acts.push(Act::Send(json!({ "t": "ws_unqueue", "panel": panel, "msg": m.id })));
+                        }
+                        // It sends all that waits: once.
+                        if (i, j) == (0, 0) && ui.button(tr!("打斷並送出")).ghost().small().tooltip(tr!("打斷他們，把排隊的訊息立即送出")).clicked() {
+                            acts.push(Act::Send(json!({ "t": "ws_send_now", "panel": panel })));
+                        }
+                    });
+                });
+            }
+        }
+    });
+}
+
 fn busy_line(ui: &mut Ui<'_>, l: Look, chat: &Chat) {
     let all = chat.doing();
     if all.is_empty() {
@@ -201,6 +244,7 @@ impl Window {
         ui.column().w_fill().px(20).pb(18).items_center().children(|ui| {
             ui.column().w_fill().max_w(WIDE).gap(6).children(|ui| {
                 busy_line(ui, l, &chat);
+                queue(ui, &mut self.acts, l, &chat, panel);
                 if let Some(at) = back {
                     let n = chat.messages[at + 1..].iter().filter(|m| m.kind == "text").count();
                     ui.row().w_fill().h(30).px(10).gap(8).items_center().rounded(8).border(1, l.err.alpha(0.5)).children(|ui| {
@@ -246,7 +290,9 @@ impl Window {
                         let mut th = ui.theme().with_font_size(15);
                         th.muted_foreground = l.dim2;
                         ui.with_theme(th, |ui| {
-                            let input = ui.text_input(&mut draft.text).placeholder(tr!("傳訊息（沒有 @ 就問全部 agent；Enter 送出，Shift+Enter 換行）")).unframed().w_fill().autofocus();
+                            let input = ui.text_input(&mut draft.text).placeholder(tr!("傳訊息（沒有 @ 就問全部 agent；Enter 送出，Shift+Enter 換行）")).unframed().w_fill();
+                            // Of several chats on screen, the one in use.
+                            let input = if self.open.as_deref() == Some(panel) { input.autofocus() } else { input };
                             if tall > 0.0 { input.multiline(1).h(tall).response() } else { input.multiline(1).max_rows(10).response() }
                         })
                     });

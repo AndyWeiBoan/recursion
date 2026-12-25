@@ -80,6 +80,11 @@ pub enum Act {
     Attach { panel: String, path: String },
     Materials(Tab),
     PollForm,
+    /// The window a tab or a row is of, at the panel of it that was in use.
+    Tab(String),
+    /// A panel beside the one in use.
+    Use(String),
+    Split { panel: String, row: bool, kind: &'static str },
 }
 
 /// What is written and picked for a chat, not sent yet.
@@ -244,7 +249,7 @@ pub struct Window {
     pub away: Option<String>,
     pub open: Option<String>,
     /// The chats opened, the latest last: those kept in memory.
-    recent: Vec<String>,
+    pub recent: Vec<String>,
     /// The chats on the row of tabs.
     pub tabs: Vec<String>,
     /// Where one has been, and what of it was gone back from.
@@ -252,7 +257,14 @@ pub struct Window {
     ahead: Vec<String>,
     pub acts: Vec<Act>,
     pub drafts: HashMap<String, Draft>,
-    pub lines: (String, u64, Vec<crate::chat::Row>),
+    /// The rows of each chat on screen, by its `rev`.
+    pub lines: HashMap<String, (u64, Vec<crate::chat::Row>)>,
+    /// Those beside the one in use; the panel last in use of each window; which way the keys split.
+    pub panes: HashMap<String, crate::split::Pane>,
+    pub spots: HashMap<String, String>,
+    pub splitting: bool,
+    /// The window each panel was in, as of `Model::told`.
+    homes: (u64, HashMap<String, String>),
     pub read: HashMap<String, (u64, Rc<Vec<Block>>)>,
     pub unfolded: HashSet<String>,
     pub prefs: Prefs,
@@ -347,6 +359,10 @@ impl Window {
             acts: vec![],
             drafts: HashMap::new(),
             lines: Default::default(),
+            panes: HashMap::new(),
+            spots: HashMap::new(),
+            splitting: true,
+            homes: Default::default(),
             read: HashMap::new(),
             unfolded: HashSet::new(),
             saved: prefs.clone(),
@@ -413,10 +429,13 @@ impl Window {
     }
 
     fn show_chat(&mut self, panel: &str) {
-        self.open = Some(panel.into());
+        let beside = self.mat_chat();
+        self.turn_to(panel);
         self.selected = None;
         self.set.chat = None;
-        self.mat = Default::default();
+        if beside.is_none() || self.mat_chat() != beside {
+            self.mat = Default::default();
+        }
         if is_page(panel) {
             // Its numbers and its box as new.
             self.dash.again();
@@ -436,8 +455,13 @@ impl Window {
         }
         self.recent.retain(|p| p != panel);
         self.recent.push(panel.into());
+        let shown = self.beside(panel);
         while self.recent.len() > KEPT + 1 {
-            self.model.chats.remove(&self.recent.remove(0));
+            let Some(i) = self.recent.iter().position(|p| !shown.contains(p)) else { break };
+            let gone = self.recent.remove(i);
+            self.model.chats.remove(&gone);
+            // Come back, its count of changes begins anew: these lines would pass for its own.
+            self.lines.remove(&gone);
         }
         self.send(json!({ "t": "ws_attach", "panel": panel }));
     }
@@ -448,7 +472,13 @@ impl Window {
             self.set.chat = None;
             return;
         }
-        self.been.extend(self.open.take());
+        if self.open.as_ref().is_some_and(|o| self.together(o, panel)) {
+            // Only from one to the other beside it: no step to go back by.
+            self.show_chat(panel);
+            self.mention.focus = self.is_chat(panel);
+            return;
+        }
+        self.been.extend(self.open.clone());
         self.ahead.clear();
         self.show_chat(panel);
     }
@@ -476,7 +506,8 @@ impl Window {
 
     /// The chat a sub-window is of, or the window itself: what has the tab.
     pub fn head<'a>(&'a self, panel: &'a str) -> &'a str {
-        self.entry(panel).and_then(|c| c.under.as_deref()).unwrap_or(panel)
+        let top = self.entry(panel).and_then(|c| c.under.as_deref()).unwrap_or(panel);
+        self.entry(top).map_or(top, |c| &c.lead)
     }
 
     pub fn title_of(&self, panel: &str) -> &str {
@@ -496,7 +527,7 @@ impl Window {
                     d.send(json!({ "t": "ws_roster" }));
                     d.send(json!({ "t": "recent_chats" }));
                     // What was missed while away comes with the chat.
-                    if let Some(p) = self.open.as_ref().filter(|p| self.is_chat(p) && !is_page(p)) {
+                    for p in self.open.as_ref().map_or(vec![], |p| self.beside(p)).iter().filter(|p| self.is_chat(p) && !is_page(p)) {
                         d.send(json!({ "t": "ws_attach", "panel": p }));
                     }
                 }
@@ -537,14 +568,6 @@ impl Window {
         for s in std::mem::take(&mut self.model.said) {
             ui.toast(s);
         }
-        for (panel, paths) in std::mem::take(&mut self.model.granted) {
-            let files = &mut self.drafts.entry(panel).or_default().files;
-            for p in paths {
-                if !files.contains(&p) {
-                    files.push(p);
-                }
-            }
-        }
         if let Some((panel, id)) = self.model.thread.take() {
             if self.open.as_ref() == Some(&panel) {
                 self.materials = Some(Tab::Threads);
@@ -555,8 +578,19 @@ impl Window {
 
     /// One of the daemon's messages; and whether what was sent is there by it.
     pub fn got(&mut self, m: Value) {
+        if m["t"] == "ws_unqueued" {
+            return self.taken_back(m);
+        }
         let whole = (m["t"] == "ws_state").then(|| m["panel"].as_str().unwrap_or_default().to_string());
         self.model.apply(m);
+        for (panel, paths) in std::mem::take(&mut self.model.granted) {
+            let files = &mut self.drafts.entry(panel).or_default().files;
+            for p in paths {
+                if !files.contains(&p) {
+                    files.push(p);
+                }
+            }
+        }
         self.on_way.retain(|s| s.lost || s.at.elapsed() < Duration::from_secs(30));
         let mut i = 0;
         while i < self.on_way.len() {
@@ -583,6 +617,18 @@ impl Window {
         }
     }
 
+    /// One that waited for its agents, in the box again, before what was written since.
+    fn taken_back(&mut self, mut m: Value) {
+        let Ok(x) = serde_json::from_value::<crate::model::Msg>(m["msg"].take()) else { return };
+        let panel = m["panel"].as_str().unwrap_or_default().to_string();
+        let back = Draft { text: x.text, files: x.files, spells: x.spells, skill: x.skill, refs: x.refs, asks: x.asks, ..Draft::default() };
+        let now = self.drafts.remove(&panel).unwrap_or_default();
+        self.drafts.insert(panel.clone(), back.and(now));
+        if self.open.as_ref() == Some(&panel) {
+            self.mention.focus = true;
+        }
+    }
+
     /// What was sent, in the box again, before what was written since.
     fn give_back(&mut self, i: usize) {
         let s = &mut self.on_way[i];
@@ -603,6 +649,41 @@ impl Window {
 
     /// What was closed elsewhere goes from here too; with nothing open, the first chat is.
     pub fn follow(&mut self) {
+        if self.homes.0 != self.model.told {
+            self.moved();
+        }
+        self.arrange();
+        self.attend();
+    }
+
+    /// Windows were changed: one that lost the panel standing for it, or in use, goes on with another.
+    fn moved(&mut self) {
+        let now: HashMap<String, String> = self.model.projects.iter().flat_map(|p| &p.chats).map(|c| (c.panel.clone(), c.window.clone())).collect();
+        let was = std::mem::replace(&mut self.homes, (self.model.told, now)).1;
+        let all = self.model.projects.iter().flat_map(|p| &p.chats);
+        let next = |p: &mut String| {
+            if self.homes.1.contains_key(p) || is_page(p) {
+                return;
+            }
+            if let Some(c) = was.get(p).and_then(|w| all.clone().find(|c| c.window == *w)) {
+                *p = c.lead.clone();
+            }
+        };
+        self.tabs.iter_mut().chain(&mut self.been).chain(&mut self.ahead).for_each(next);
+        let mut open = self.open.clone();
+        open.iter_mut().for_each(next);
+        if let Some(p) = open.filter(|p| self.open.as_ref() != Some(p)) {
+            self.show_chat(&p);
+            self.mention.focus = self.is_chat(&p);
+        }
+        self.been.dedup();
+        self.ahead.dedup();
+        self.spots.retain(|w, p| self.homes.1.get(p) == Some(w));
+        self.panes.retain(|p, _| self.homes.1.contains_key(p));
+        self.lines.retain(|p, _| self.homes.1.contains_key(p));
+    }
+
+    fn arrange(&mut self) {
         let chats: Vec<&String> = self.model.projects.iter().flat_map(|p| &p.chats).map(|c| &c.panel).collect();
         if chats.is_empty() {
             // With none at all, Welcome is where to begin.
@@ -657,7 +738,7 @@ impl Window {
         let here = self.open.as_ref().and_then(|o| self.project_of(o)).map(|p| p.id.clone());
         for p in &self.model.projects {
             if here.as_ref() == Some(&p.id) || !p.chats.iter().any(Entry::listed) {
-                for c in p.chats.iter().filter(|c| c.kind != Kind::Chat && c.under.is_none()) {
+                for c in p.chats.iter().filter(|c| c.kind != Kind::Chat && c.under.is_none() && c.leads()) {
                     if !self.tabs.contains(&c.panel) {
                         self.tabs.push(c.panel.clone());
                     }
@@ -701,6 +782,22 @@ impl Window {
                 self.act(ui, Act::Send(json!({ "t": "window_create", "session": session, "kind": kind, "from": from })));
             }
             Act::Open(p) => self.open(&p),
+            Act::Tab(lead) => {
+                // The one in use has it already.
+                let to = self.open.clone().filter(|o| self.together(o, &lead)).unwrap_or_else(|| self.last_in(&lead));
+                self.open(&to);
+            }
+            Act::Use(p) => {
+                if self.open.as_ref().is_some_and(|o| self.together(o, &p)) {
+                    self.show_chat(&p);
+                    self.mention.focus = self.is_chat(&p);
+                }
+            }
+            Act::Split { panel, row, kind } => {
+                let Some(s) = self.project_of(&panel).map(|p| p.id.clone()) else { return };
+                self.coming = Some((s, self.model.projects.iter().flat_map(|p| &p.chats).map(|c| c.panel.clone()).collect()));
+                self.act(ui, Act::Send(json!({ "t": "panel_split", "panel": panel, "dir": if row { "row" } else { "column" }, "kind": kind })));
+            }
             Act::PutAway(p) => {
                 self.tabs.retain(|x| *x != p);
                 if self.open.as_ref().is_some_and(|o| self.head(o) == p) {
@@ -714,13 +811,13 @@ impl Window {
             Act::Back if self.set.chat.is_some() => self.set.chat = None,
             Act::Back => {
                 if let Some(p) = self.been.pop() {
-                    self.ahead.extend(self.open.take());
+                    self.ahead.extend(self.open.clone());
                     self.show_chat(&p);
                 }
             }
             Act::Forward => {
                 if let Some(p) = self.ahead.pop() {
-                    self.been.extend(self.open.take());
+                    self.been.extend(self.open.clone());
                     self.show_chat(&p);
                 }
             }
@@ -961,7 +1058,7 @@ impl Window {
                                 Some(k) => (tr!("關閉"), shut(k)),
                             };
                             if ui.button(format_args!("{name} {}", self.title_of(panel))).icon(icons::CLOSE.bold(16.0)).icon_only().ghost().small().tooltip(tip).clicked() {
-                                self.acts.push(if own.is_some() { crate::side::close(&self.model, panel, self.title_of(panel)) } else { Act::PutAway(panel.clone()) });
+                                self.acts.push(if own.is_some() && self.is_split(panel) { self.close_split(panel) } else if own.is_some() { crate::side::close(&self.model, panel, self.title_of(panel)) } else { Act::PutAway(panel.clone()) });
                             }
                         });
                     });
@@ -969,7 +1066,7 @@ impl Window {
                         ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
                     }
                     if r.clicked() {
-                        self.acts.push(Act::Open(panel.clone()));
+                        self.acts.push(Act::Tab(panel.clone()));
                     }
                 });
             }
@@ -989,13 +1086,10 @@ impl Window {
             if mat.clicked() {
                 self.materials = if self.materials.is_some() { None } else { Some(Tab::All) };
             }
-            if tool(ui, icons::SPLIT_RIGHT.bold(17.0), tr!("左右分割"), false).clicked() {
-                self.acts.push(Act::NotYet(tr!("左右分割")));
-            }
-            if tool(ui, icons::SPLIT_DOWN.bold(17.0), tr!("上下分割"), false).clicked() {
-                self.acts.push(Act::NotYet(tr!("上下分割")));
-            }
-            if let Some(p) = &self.open {
+            // Split, each part has these of its own.
+            if let Some(p) = self.open.clone().filter(|p| !self.is_split(p)) {
+                self.split_tools(ui, &p, 17.0);
+                let p = &p;
                 if tool(ui, icons::CLOSE.bold(17.0), shut(self.entry(p).map_or(Kind::Chat, |c| c.kind)), false).clicked() {
                     self.acts.push(crate::side::close(&self.model, p, self.title_of(p)));
                 }
@@ -1009,7 +1103,7 @@ impl Window {
     fn sub_bar(&mut self, ui: &mut Ui<'_>) {
         let Some(open) = self.open.clone() else { return };
         let head = self.head(&open).to_string();
-        let subs: Vec<Entry> = self.model.projects.iter().flat_map(|p| &p.chats).filter(|c| c.under.as_ref() == Some(&head)).cloned().collect();
+        let subs: Vec<Entry> = self.model.projects.iter().flat_map(|p| &p.chats).filter(|c| c.under.is_some() && c.leads() && self.head(&c.panel) == head).cloned().collect();
         let set = self.set.chat.as_ref().is_some_and(|(of, _)| *of == open);
         if subs.is_empty() && !set {
             return;
@@ -1021,13 +1115,13 @@ impl Window {
             }
             for c in &subs {
                 ui.key(&c.panel, |ui| {
-                    let on = !set && c.panel == open;
+                    let on = !set && self.together(&c.panel, &open);
                     let (r, close) = sub_tab(ui, c.icon(), &c.title, &tr!("關閉 {}", c.title), on);
                     ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
                     if close {
                         self.acts.push(crate::side::close(&self.model, &c.panel, &c.title));
                     } else if r.clicked() {
-                        self.acts.push(Act::Open(c.panel.clone()));
+                        self.acts.push(Act::Tab(c.panel.clone()));
                     }
                 });
             }
@@ -1064,6 +1158,7 @@ impl Window {
             }
         }
         self.poll_form(ui);
+        self.split_keys(ui);
         self.settings(ui);
         self.reading(ui);
         self.setup(ui);
@@ -1122,27 +1217,38 @@ impl Window {
                 return self.home_page(ui, &page);
             }
             self.sub_bar(ui);
-            ui.stack().fill().children(|ui| {
-                ui.column().fill().children(|ui| match self.open.clone() {
-                    Some(p) if self.is_terminal(&p) => self.terminal(ui, &p),
-                    Some(p) if !self.is_chat(&p) => self.browser(ui, &p),
-                    Some(p) if self.model.chats.contains_key(&p) => {
+            self.panes(ui);
+        });
+    }
+}
+
+impl Window {
+    /// A chat, a terminal or a page, in all the room there is for it.
+    pub fn pane(&mut self, ui: &mut Ui<'_>, panel: Option<String>) {
+        match panel {
+            Some(p) if self.is_terminal(&p) => self.terminal(ui, &p),
+            Some(p) if !self.is_chat(&p) => self.browser(ui, &p),
+            Some(p) if self.model.chats.contains_key(&p) => {
+                ui.stack().fill().children(|ui| {
+                    ui.column().fill().children(|ui| {
                         if let Some((_, of)) = self.set.chat.clone().filter(|(of, _)| *of == p) {
                             return self.chat_settings(ui, &p, of);
                         }
                         self.log(ui, &p);
                         self.composer(ui, &p);
-                    }
-                    open => {
-                        ui.column().fill().center().children(|ui| match open {
-                            Some(_) => drop(ui.spinner()),
-                            None => drop(ui.text(tr!("從左邊選一個聊天，或在專案旁按 ＋ 開一個")).muted()),
-                        });
+                    });
+                    if self.mat_chat().as_ref() == Some(&p) {
+                        self.materials(ui, &p);
                     }
                 });
-                self.materials(ui);
-            });
-        });
+            }
+            open => {
+                ui.column().fill().center().children(|ui| match open {
+                    Some(_) => drop(ui.spinner()),
+                    None => drop(ui.text(tr!("從左邊選一個聊天，或在專案旁按 ＋ 開一個")).muted()),
+                });
+            }
+        }
     }
 }
 
@@ -1205,32 +1311,11 @@ fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Pref
                     ui.menu_label(tr!("新 window"));
                 }
                 let under = chat.filter(|_| prefs.sub);
-                // Enter opens the same as last time.
-                let fresh = ui.local("fresh", || true) || prefs.sub != was;
-                let (at, last) = (ui.pointer(), ui.pointer());
-                let moved = ui.local("pointer", || last) != at;
-                ui.local_mut("pointer", || last, |p| *p = at);
-                let pick = if under.is_some() || prefs.kind != "workspace" { "terminal".into() } else { prefs.kind.clone() };
-                for (name, letter, kind, icon) in [(tr!("終端"), 't', "terminal", icons::TERMINAL), (tr!("群聊"), 'g', "workspace", icons::CHAT)] {
-                    if under.is_some() && kind == "workspace" {
-                        continue;
-                    }
-                    ui.key(kind, |ui| {
-                        let key = shortcut(&letter.to_string());
-                        let r = ui.menu_item(name).icon(icon.thick(16.0)).shortcut(key).response();
-                        // Where the pointer goes is what Enter opens, as is what the arrows go to.
-                        if (fresh && kind == pick) || (moved && r.hovered()) {
-                            ui.focus(&r);
-                        }
-                        let typed = ui.shortcut_pressed(key);
-                        if r.clicked() || typed {
-                            prefs.kind = kind.into();
-                            acts.push(Act::Create(session.into(), kind, under.clone()));
-                            ui.close_popover();
-                        }
-                    });
+                let changed = prefs.sub != was;
+                if let Some(kind) = crate::split::choose(ui, prefs, under.is_none(), changed) {
+                    acts.push(Act::Create(session.into(), kind, under));
+                    ui.close_popover();
                 }
-                ui.local_mut("fresh", || true, |o| *o = false);
             });
         });
     });
@@ -1681,9 +1766,56 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_let_go_of_comes_back_shorter() {
+        let mut h = window(vec![msg("1", 1, "a", "text", "first"), msg("2", 2, "you", "text", "second")]);
+        h.settle();
+        h.app.recent = ["p", "b", "c", "d"].map(String::from).to_vec();
+        h.app.show_chat("e");
+        assert!(!h.app.model.chats.contains_key("p"));
+        h.app.show_chat("p");
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [], "messages": [] } }));
+        h.settle();
+        assert!(!shows(&h, "first"));
+    }
+
+    #[test]
+    fn what_waits_for_an_agent_can_be_taken_back() {
+        let mut h = window(vec![msg("1", 1, "you", "text", "first"), msg("2", 2, "you", "text", "@claude waits"), msg("3", 3, "you", "text", "too")]);
+        h.settle();
+        assert!(shows(&h, "@claude waits") && h.find(Role::Button, "撤回").is_none());
+        let round = |waiting: Value| json!({ "t": "ws_round", "panel": "p", "active": true, "waiting": waiting });
+        h.app.got(round(json!([{ "msgs": ["2"], "on": ["a"] }, { "msgs": ["3", "gone"], "on": ["a"] }])));
+        h.settle();
+        picture(&mut h, "queue");
+        assert!(shows(&h, "2 則排隊中，等 @claude"));
+        assert_eq!(h.app.lines["p"].1.len(), 1, "not among what was said");
+        assert_eq!((h.all(Role::Button).iter().filter(|b| b.name() == Some("撤回")).count(), h.all(Role::Button).iter().filter(|b| b.name() == Some("打斷並送出")).count()), (2, 1));
+        h.type_text("new");
+        let first = h.all(Role::Button).iter().find(|b| b.name() == Some("撤回")).unwrap().rect();
+        h.click_at((first.x + first.w / 2.0, first.y + first.h / 2.0));
+        h.settle();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_unqueue", "panel": "p", "msg": "2" }));
+        let mut back = msg("2", 2, "you", "text", "@claude waits");
+        back["files"] = json!(["/a.png"]);
+        h.app.got(json!({ "t": "ws_msg_removed", "panel": "p", "id": "2" }));
+        h.app.got(json!({ "t": "ws_unqueued", "panel": "p", "msg": back }));
+        h.app.got(round(json!([{ "msgs": ["3"], "on": ["a"] }])));
+        h.settle();
+        assert_eq!((h.app.drafts["p"].text.as_str(), h.app.drafts["p"].files.len()), ("@claude waits\n\nnew", 1));
+        assert!(shows(&h, "1 則排隊中，等 @claude"));
+        h.click(Role::Button, "打斷並送出");
+        h.settle();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_send_now", "panel": "p" }));
+        // Taken by its agent, it is one of the chat's.
+        h.app.got(round(json!([])));
+        h.settle();
+        assert!(shows(&h, "too") && h.find(Role::Button, "撤回").is_none());
+    }
+
+    #[test]
     fn tools_between_words_fold_into_one_line() {
         let m: Vec<Msg> = [msg("1", 1, "you", "text", "hi"), msg("2", 2, "a", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "a", "text", "done")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
-        assert_eq!(rows(&m, false, &Default::default()), [Row::Text { at: 0, head: true }, Row::Text { at: 3, head: true }, Row::Tools(vec![1, 2]), Row::End(3)]);
+        assert_eq!(rows(&m, false, &Default::default(), &[]), [Row::Text { at: 0, head: true }, Row::Text { at: 3, head: true }, Row::Tools(vec![1, 2]), Row::End(3)]);
     }
 
     fn shows(h: &Harness<Window>, words: &str) -> bool {
@@ -1700,7 +1832,7 @@ mod tests {
         (again["asks"], again["reply_to"], again["to"]) = (json!(["redo"]), json!({ "msg": "2", "from": "a", "text": "" }), json!(["a"]));
         let mut h = window(vec![msg("1", 1, "you", "text", "問題"), first, again, then]);
         h.settle();
-        assert!(h.app.lines.2[1..3] == [Row::Earlier(1), Row::Redo(2)] && !shows(&h, "第一次的回答"));
+        assert!(h.app.lines["p"].1[1..3] == [Row::Earlier(1), Row::Redo(2)] && !shows(&h, "第一次的回答"));
         if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
             h.assert_snapshot("redo");
         }
@@ -1739,7 +1871,7 @@ mod tests {
     #[test]
     fn two_agents_at_work_have_a_line_of_tools_each() {
         let m: Vec<Msg> = [msg("1", 1, "a", "tool", ""), msg("2", 2, "b", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "b", "tool", "")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
-        assert_eq!(rows(&m, false, &Default::default()), [Row::Name(0), Row::Tools(vec![0, 2]), Row::Name(1), Row::Tools(vec![1, 3])]);
+        assert_eq!(rows(&m, false, &Default::default(), &[]), [Row::Name(0), Row::Tools(vec![0, 2]), Row::Name(1), Row::Tools(vec![1, 3])]);
     }
 
     #[test]

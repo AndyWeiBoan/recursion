@@ -4,7 +4,7 @@ use crate::icons;
 use crate::look::{avatar, clock, color_of, look, tool};
 use crate::markdown::{self, Block};
 use crate::media::{self, Media, Share};
-use crate::model::{Chat, Msg, Poll};
+use crate::model::{Chat, Msg, Poll, Waiting};
 use crate::view::{Act, Selected, Window};
 use cpui::{Place, Rect, Response, Ui};
 use serde_json::json;
@@ -76,10 +76,10 @@ impl Row {
 }
 
 /// The log's lines, out of a chat's messages; `more`: there are earlier ones, not fetched yet;
-/// `unfolded`: with the earlier answers opened.
+/// `unfolded`: with the earlier answers opened; those `waiting` are by the box, not here yet.
 /// An agent's turn stands together though others speak in between (Transcript in
 /// ui/src/WorkspaceView.tsx): its words, its tool calls on a line, then its cards.
-pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>) -> Vec<Row> {
+pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &[Waiting]) -> Vec<Row> {
     const OWN: [&str; 8] = ["text", "tool", "doc", "permission", "error", "changes", "todo", "think"];
     let mut turns: Vec<Vec<usize>> = Vec::new();
     let mut open: HashMap<&str, usize> = HashMap::new();
@@ -87,7 +87,7 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>) -> Vec<Row
     // Tools the chat was cut in the middle of wait for the rest of theirs: their line would become
     // another once it comes, and the list lose its place by it.
     let mut cut = Vec::new();
-    for (i, m) in messages.iter().enumerate().filter(|(_, m)| m.run.is_none()) {
+    for (i, m) in messages.iter().enumerate().filter(|(_, m)| m.run.is_none() && !waiting.iter().any(|w| w.msgs.contains(&m.id))) {
         if m.from == "you" || m.from == "system" || !OWN.contains(&m.kind.as_str()) {
             turns.push(vec![i]);
             continue;
@@ -197,16 +197,18 @@ impl Window {
     pub fn log(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let l = look(ui);
         let chat = &self.model.chats[panel];
-        if (self.lines.0.as_str(), self.lines.1) != (panel, chat.rev) {
-            let mut lines = rows(&chat.messages, chat.older > 0, &self.unfolded);
+        // With the window split, what is selected is in the one in use.
+        let used = self.open.as_deref() == Some(panel);
+        if self.lines.get(panel).is_none_or(|l| l.0 != chat.rev) {
+            let mut lines = rows(&chat.messages, chat.older > 0, &self.unfolded, &chat.waiting);
             put_away(&mut lines, chat);
-            self.lines = (panel.into(), chat.rev, lines);
+            self.lines.insert(panel.into(), (chat.rev, lines));
         }
         if self.read.len() > READ {
             self.read.clear();
         }
         let root = std::path::PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
-        let (lines, read, unfolded, acts, shown) = (&self.lines.2, &mut self.read, &mut self.unfolded, &mut self.acts, &mut self.media);
+        let (lines, read, unfolded, acts, shown) = (&self.lines[panel].1, &mut self.read, &mut self.unfolded, &mut self.acts, &mut self.media);
         let (books, chip) = (&mut self.model.books, &mut self.know.chip);
         // Each agent's latest turn is marked, by where its name is.
         let mut newest: HashMap<&str, usize> = HashMap::new();
@@ -221,7 +223,7 @@ impl Window {
         }
         let at_work = |from: &str| chat.members.iter().any(|m| m.id == from && !m.idle());
         // A press of the other button: what is selected then is what its menu is about.
-        if ui.input().secondary {
+        if used && ui.input().secondary {
             self.menu_quote = self.selected.take().map(|s| (s.msg, s.text));
             self.hushed = ui.selected_text().map(|(t, ..)| t.trim().to_string());
         }
@@ -368,7 +370,7 @@ impl Window {
         }));
         if opened {
             // Its lines are worked out again.
-            self.lines.0.clear();
+            self.lines.remove(panel);
             ui.request_repaint();
         }
         if let Some(url) = link {
@@ -377,7 +379,9 @@ impl Window {
                 open_with_system(&url);
             }
         }
-        self.beside_selected(ui, panel, &places);
+        if used {
+            self.beside_selected(ui, panel, &places);
+        }
         // Near the first line: those before it, their place kept by `row_key`.
         if away && top < 20 {
             if let Some(ask) = self.model.ask_older(panel) {

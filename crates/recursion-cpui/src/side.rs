@@ -178,9 +178,13 @@ fn chat_row(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, c: &En
         let row = ui.row().w_fill().h(36).mx(7).mb(2).pl(8).pr(4).gap(6).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.8)));
         let (_, r) = row.hover(|s| s.bg(l.lit(if on { 0.8 } else { 0.4 }))).children_with_response(|ui| {
             ui.text(&c.title).text_size(15).text_color(ink).truncate();
+            if let Some(all) = crate::split::names(model, c) {
+                ui.icon(icons::SPLIT_RIGHT.at(13.0)).size(13).text_color(l.dim).tooltip(tr!("分割：{all}"));
+            }
             ui.spacer();
-            let waits = members.iter().any(Member::waits);
-            if waits || members.iter().any(|m| !m.idle()) {
+            let here: Vec<&Member> = crate::split::chats(model, c).filter_map(|c| model.roster.get(&c.panel)).flatten().collect();
+            let waits = here.iter().any(|m| m.waits());
+            if waits || here.iter().any(|m| !m.idle()) {
                 crate::look::dot(ui, 6.0, if waits { l.warn } else { l.accent });
             }
             ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
@@ -192,7 +196,7 @@ fn chat_row(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, c: &En
         ui.local_mut("over", || false, |o| *o = now);
         ui.context_menu(&r).children(|ui| chat_menu(ui, acts, c, members));
         if r.clicked() {
-            acts.push(Act::Open(c.panel.clone()));
+            acts.push(Act::Tab(c.panel.clone()));
         }
     });
 }
