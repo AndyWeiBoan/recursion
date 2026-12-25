@@ -37,7 +37,11 @@ if [ "$(cat "$app/vendor/cpui/.fetched" 2>/dev/null)" != "$want" ]; then
 fi
 
 bin=$app/target/debug/recursion-cpui
-build() { cargo build -q --manifest-path "$app/Cargo.toml"; }
+# Its documents are drawn by a small program of its own (Blitz), begun by the window.
+build() {
+  cargo build -q --manifest-path crates/recursion-doc/Cargo.toml || return
+  cargo build -q --manifest-path "$app/Cargo.toml"
+}
 build
 cargo build -q -p recursiond
 [ -n "$from" ] && python3 -I scripts/dev-from-chat.py "$from"
@@ -59,7 +63,7 @@ stamp=$(mktemp)
 window=$!
 while kill -0 $window 2>/dev/null; do
   sleep 0.5
-  [ -n "$(find "$app/src" "$app/Cargo.toml" -newer "$stamp" -print -quit)" ] || continue
+  [ -n "$(find "$app/src" "$app/Cargo.toml" crates/recursion-doc/src -newer "$stamp" -print -quit)" ] || continue
   touch "$stamp"
   # One that doesn't build leaves the window that did.
   if build; then

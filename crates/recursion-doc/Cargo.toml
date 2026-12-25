@@ -1,0 +1,34 @@
+# Documents for the CPUI window (crates/recursion-cpui), drawn by Blitz instead of WebKit: a process
+# of its own, begun with the first and ended with the last. An experiment (issue #73). Its own
+# workspace, as the window's: the app's build and releases know nothing of it.
+# Blitz's scripts aren't published yet, so all of it is taken at one commit.
+[package]
+name = "recursion-doc"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+blitz-dom = { git = "https://github.com/DioxusLabs/blitz", rev = "5a130bc", default-features = false, features = ["svg", "woff", "system-fonts", "text-transform-icu"] }
+blitz-html = { git = "https://github.com/DioxusLabs/blitz", rev = "5a130bc" }
+blitz-paint = { git = "https://github.com/DioxusLabs/blitz", rev = "5a130bc", features = ["scrollbars"] }
+blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "5a130bc" }
+blitz-vibey-script = { git = "https://github.com/DioxusLabs/blitz", rev = "5a130bc" }
+anyrender = "0.16"
+anyrender_vello_cpu = "0.20"
+data-url = "0.3"
+keyboard-types = "0.8"
+peniko = "0.6"
+serde_json = "1"
+
+# Always built with it: what draws is too slow otherwise.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+# ICU's say on stderr, at every line of Chinese, that they have no dictionary: none is needed.
+debug-assertions = false

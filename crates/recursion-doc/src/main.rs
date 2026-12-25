@@ -1,0 +1,618 @@
+//! Documents for the window, drawn by Blitz: it speaks as `recursion-web` does (JSON on stdin and
+//! stdout, a line each, a picture's bytes after its line), so the window shows either alike. What it
+//! can't do it says (`cant`), and the window has WebKit draw that document instead.
+//!
+//! Nothing is fetched: a document that needs the net is WebKit's.
+
+use anyrender::{ImageRenderer, PaintScene};
+use anyrender_vello_cpu::VelloCpuImageRenderer;
+use blitz_dom::{Document, DocumentConfig, FontContext, UserAgentStylesheet};
+use blitz_traits::events::*;
+use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
+use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
+use blitz_traits::shell::{ClipboardError, ColorScheme, ShellProvider, Viewport};
+use blitz_traits::time::Timestamp;
+use blitz_vibey_script::ScriptDocument;
+use keyboard_types::{Code, Key, Location, Modifiers};
+use peniko::{color::palette::css::WHITE, kurbo::{Affine, Rect}, Fill};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Pictures are no closer together than this: 30 a second, 60 under the hand.
+const APART: Duration = Duration::from_millis(33);
+const QUICK: Duration = Duration::from_millis(16);
+/// A script that goes on longer in one loop is stopped, and its document given to WebKit.
+const ROUNDS: u64 = 20_000_000;
+
+fn say(m: Value) {
+    let mut out = std::io::stdout().lock();
+    // The window is gone, and with it any reason to go on.
+    if writeln!(out, "{m}").and_then(|_| out.flush()).is_err() {
+        std::process::exit(0);
+    }
+}
+
+/// What a document asks of the world around it.
+struct Around {
+    id: u64,
+    redraw: Mutex<bool>,
+}
+
+impl ShellProvider for Around {
+    fn request_redraw(&self) {
+        *self.redraw.lock().unwrap() = true;
+    }
+    fn set_window_title(&self, title: String) {
+        say(json!({ "t": "info", "id": self.id, "title": title, "url": "", "loading": false }));
+    }
+    fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
+        say(json!({ "t": "said", "id": self.id, "what": { "action": "copy", "data": text } }));
+        Ok(())
+    }
+}
+
+impl NavigationProvider for Around {
+    fn navigate_to(&self, o: NavigationOptions) {
+        // A document stays what it is: its links open elsewhere, and its forms are its scripts' own.
+        if o.method == blitz_traits::net::Method::GET && matches!(o.url.scheme(), "http" | "https") {
+            say(json!({ "t": "link", "id": self.id, "url": o.url.as_str() }));
+        }
+    }
+}
+
+/// Only what is in the document itself.
+struct Within;
+
+impl NetProvider for Within {
+    fn fetch(&self, _: usize, r: Request, to: Box<dyn NetHandler>) {
+        let url = r.url.to_string();
+        let data = data_url::DataUrl::process(&url).ok().and_then(|d| d.decode_to_vec().ok());
+        match data {
+            Some((bytes, _)) => to.bytes(url, Bytes::from(bytes)),
+            None => to.error(url, "not in the document".into()),
+        }
+    }
+}
+
+/// The word around a place of a text: letters of one kind, those of Han and kana apart from others.
+fn word(text: &str, at: usize) -> (usize, usize) {
+    let kind = |c: char| match c {
+        '\u{3041}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{3ffff}' => 2,
+        _ if c.is_alphanumeric() || c == '_' => 1,
+        _ => 0,
+    };
+    let (before, after) = text.split_at(at);
+    let is = match (after.chars().next().map_or(0, kind), before.chars().next_back().map_or(0, kind)) {
+        (0, k) => k,
+        (k, _) => k,
+    };
+    if is == 0 {
+        return (at, after.chars().next().map_or(at, |c| at + c.len_utf8()));
+    }
+    let start = before.char_indices().rev().take_while(|(_, c)| kind(*c) == is).last().map_or(at, |(i, _)| i);
+    (start, after.char_indices().find(|(_, c)| kind(*c) != is).map_or(text.len(), |(i, _)| at + i))
+}
+
+#[test]
+fn a_word_is_letters_of_a_kind() {
+    let of = |at| word("用 second_word，好的ok", at);
+    assert_eq!([of(0), of(6), of(15), of(18), of(24)], [(0, 3), (4, 15), (4, 15), (18, 24), (24, 26)]);
+    assert_eq!(word("a.", 2), (2, 2));
+}
+
+struct Page {
+    doc: ScriptDocument,
+    around: Arc<Around>,
+    born: Instant,
+    drawer: VelloCpuImageRenderer,
+    /// The last picture sent, and room for the next.
+    last: Vec<u8>,
+    next: Vec<u8>,
+    size: (u32, u32),
+    scale: f32,
+    zoom: f32,
+    /// The last picture was taken in: another may go.
+    ready: bool,
+    sent: Instant,
+    heard: Instant,
+    dirty: bool,
+    shown: bool,
+    loaded: bool,
+    /// The hand or the keyboard was at it: from then on it stays here. That something of it doesn't
+    /// work is told once.
+    used: bool,
+    hurt: bool,
+    /// The field it is written in, on what is seen of it.
+    field: Option<[f32; 4]>,
+    buttons: MouseEventButtons,
+    mods: Modifiers,
+    at: (f64, f64),
+    over: &'static str,
+    /// The last press of the main button, and which of quick ones it was.
+    press: (Instant, (f64, f64), u32),
+}
+
+fn mods(n: u64) -> Modifiers {
+    let mut m = Modifiers::empty();
+    m.set(Modifiers::SHIFT, n & 1 != 0);
+    m.set(Modifiers::CONTROL, n & 4 != 0);
+    m.set(Modifiers::ALT, n & 8 != 0);
+    m
+}
+
+/// A key by its name in GDK, as the window tells them.
+fn key(name: &str) -> Option<Key> {
+    use keyboard_types::NamedKey::*;
+    if name.chars().count() == 1 {
+        return Some(Key::Character(name.into()));
+    }
+    Some(Key::Named(match name {
+        "space" => return Some(Key::Character(" ".into())),
+        "Left" => ArrowLeft,
+        "Right" => ArrowRight,
+        "Up" => ArrowUp,
+        "Down" => ArrowDown,
+        "BackSpace" => Backspace,
+        "Return" => Enter,
+        "Tab" | "ISO_Left_Tab" => Tab,
+        "Page_Up" => PageUp,
+        "Page_Down" => PageDown,
+        "Delete" => Delete,
+        "Insert" => Insert,
+        "Home" => Home,
+        "End" => End,
+        "Escape" => Escape,
+        _ => return None,
+    }))
+}
+
+/// Where on the keyboard it is, for scripts that ask.
+fn code(k: &Key) -> Code {
+    match k {
+        Key::Character(c) if c == " " => Code::Space,
+        Key::Character(c) => {
+            let c = c.to_ascii_uppercase();
+            let name = if c.starts_with(|c: char| c.is_ascii_digit()) { format!("Digit{c}") } else { format!("Key{c}") };
+            name.parse().unwrap_or(Code::Unidentified)
+        }
+        k => k.to_string().parse().unwrap_or(Code::Unidentified),
+    }
+}
+
+impl Page {
+    fn open(id: u64, m: &Value, fonts: &FontContext) -> Result<Page, String> {
+        let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
+        let size = ((n("w") as u32).clamp(16, 8192), (n("h") as u32).clamp(16, 8192));
+        let scale = n("scale").clamp(0.5, 8.0) as f32;
+        let around = Arc::new(Around { id, redraw: Mutex::new(true) });
+        // As browsers have it, and Blitz not yet.
+        let more = UserAgentStylesheet::parse("button,input:is([type=submit],[type=reset],[type=button],[type=checkbox],[type=radio],[type=search]){box-sizing:border-box}dialog[data-modal]{position:fixed;inset:0;margin:auto;height:fit-content;box-shadow:0 0 0 100vmax rgba(0,0,0,.1)}");
+        let config = DocumentConfig {
+            ua_stylesheets: vec![UserAgentStylesheet::default_sheet(), more],
+            viewport: Some(Viewport::new(size.0, size.1, scale, ColorScheme::Light)),
+            net_provider: Some(Arc::new(Within)),
+            navigation_provider: Some(around.clone()),
+            shell_provider: Some(around.clone()),
+            font_ctx: Some(fonts.clone()),
+            ..Default::default()
+        };
+        let mut doc = ScriptDocument::from_html(m["html"].as_str().unwrap_or_default(), config).without_timer_thread();
+        doc.runtime_limits_mut().set_loop_iteration_limit(ROUNDS);
+        doc.eval(include_str!("before.js"));
+        if let Some(e) = doc.take_js_errors().first() {
+            return Err(e.clone());
+        }
+        let mut p = Page { doc, around, born: Instant::now(), drawer: VelloCpuImageRenderer::new(size.0, size.1), last: vec![], next: vec![], size, scale, zoom: 1.0, ready: true, sent: Instant::now() - APART, heard: Instant::now() - APART, dirty: true, shown: true, loaded: false, used: false, hurt: false, field: None, buttons: MouseEventButtons::None, mods: Modifiers::empty(), at: (0.0, 0.0), over: "", press: (Instant::now(), (-99.0, 0.0), 0) };
+        // Laid out before its scripts, which ask how big things are.
+        p.settle();
+        p.doc.execute_scripts();
+        p.settle();
+        if let Some(e) = p.errors() {
+            return Err(e);
+        }
+        let title = p.doc.inner().find_title_node().map(|t| t.text_content()).unwrap_or_default();
+        p.around.set_window_title(title);
+        Ok(p)
+    }
+
+    fn now(&self) -> Timestamp {
+        Timestamp::from_duration(self.born.elapsed())
+    }
+
+    fn settle(&mut self) {
+        let now = self.now();
+        self.doc.resolve_and_settle(now, None);
+    }
+
+    fn errors(&mut self) -> Option<String> {
+        let all = self.doc.take_js_errors();
+        for e in &all {
+            eprintln!("recursion-doc: {}: {e}", self.around.id);
+        }
+        all.into_iter().next()
+    }
+
+    /// What its scripts said, and what became of it since.
+    fn told(&mut self) -> Result<(), String> {
+        for m in self.doc.take_messages() {
+            let Ok(m) = serde_json::from_str::<Value>(&m) else { continue };
+            match m["action"].as_str() {
+                Some("alert") => say(json!({ "t": "asks", "id": self.around.id, "kind": "alert", "text": m["data"] })),
+                Some("open") => say(json!({ "t": "link", "id": self.around.id, "url": m["data"] })),
+                Some("click") => self.press(),
+                Some("make") => self.doc.eval(m["data"].as_str().unwrap_or_default()),
+                Some("title") => self.around.set_window_title(m["data"].as_str().unwrap_or_default().into()),
+                _ => say(json!({ "t": "said", "id": self.around.id, "what": m })),
+            }
+        }
+        if let Some(e) = self.errors() {
+            if !self.used {
+                return Err(e);
+            }
+            if !self.hurt {
+                self.hurt = true;
+                say(json!({ "t": "hurt", "id": self.around.id, "why": e }));
+            }
+        }
+        if std::mem::take(&mut *self.around.redraw.lock().unwrap()) {
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Has the page's `on…=""` attributes heard, those written since too.
+    fn wire(&mut self) {
+        self.doc.eval("__wire()");
+        // Used by now, so an error in it is told, not returned.
+        let _ = self.told();
+    }
+
+    /// What a script clicked is clicked, with all that comes of it.
+    fn press(&mut self) {
+        let what = |p: &Page| p.doc.inner().query_selector("[data-rq-click]").ok().flatten();
+        while let Some(n) = what(self) {
+            self.doc.eval("document.querySelector('[data-rq-click]').removeAttribute('data-rq-click')");
+            if what(self) == Some(n) {
+                return;
+            }
+            let data = self.doc.inner().get_node(n).map(|n| n.synthetic_click_event(Modifiers::empty()));
+            if let Some(data) = data {
+                let now = self.now();
+                self.doc.dispatch_dom_event(DomEvent::new(n, data, EventDispatchSource::Script, now));
+            }
+        }
+    }
+
+    fn coords(&self) -> PointerCoords {
+        let k = (self.scale * self.zoom) as f64;
+        let s = self.doc.inner().viewport_scroll();
+        let (x, y) = (self.at.0 / k, self.at.1 / k);
+        PointerCoords { screen_x: x as f32, screen_y: y as f32, client_x: x as f32, client_y: y as f32, page_x: (x + s.x) as f32, page_y: (y + s.y) as f32 }
+    }
+
+    fn hear(&mut self, e: UiEventData) {
+        let now = self.now();
+        self.doc.handle_ui_event(UiEvent::new(e, now));
+        self.heard = Instant::now();
+        self.dirty = true;
+    }
+
+    fn pointer(&self, button: MouseEventButton) -> BlitzPointerEvent {
+        BlitzPointerEvent { id: BlitzPointerId::MOUSE, is_primary: true, coords: self.coords(), button, buttons: self.buttons, mods: self.mods, details: PointerDetails::default(), element: Default::default(), active_pointers: Default::default() }
+    }
+
+    fn mouse(&mut self, m: &Value) {
+        let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
+        (self.at, self.mods) = ((n("x"), n("y")), mods(n("mods") as u64));
+        let button = match n("b") as u32 {
+            3 => MouseEventButton::Secondary,
+            2 => MouseEventButton::Auxiliary,
+            _ => MouseEventButton::Main,
+        };
+        match m["k"].as_str().unwrap_or_default() {
+            "move" => self.hear(UiEventData::PointerMove(self.pointer(MouseEventButton::default()))),
+            "down" => {
+                if button == MouseEventButton::Secondary {
+                    self.pick();
+                }
+                // Where it is now, before it is pressed.
+                self.hear(UiEventData::PointerMove(self.pointer(MouseEventButton::default())));
+                self.buttons |= button.into();
+                self.hear(UiEventData::PointerDown(self.pointer(button)));
+                if button == MouseEventButton::Main {
+                    let (when, (x, y), times) = self.press;
+                    let again = when.elapsed() < Duration::from_millis(400) && (x - self.at.0).abs() + (y - self.at.1).abs() < 6.0;
+                    self.press = (Instant::now(), self.at, if again { times + 1 } else { 1 });
+                    self.take();
+                }
+            }
+            "up" => {
+                self.buttons.remove(button.into());
+                self.hear(UiEventData::PointerUp(self.pointer(button)));
+            }
+            "leave" => self.hear(UiEventData::PointerLeave(self.pointer(MouseEventButton::default()))),
+            // The window counts 40 to a step, down and right first.
+            "scroll" => self.hear(UiEventData::Wheel(BlitzWheelEvent { delta: BlitzWheelDelta::Pixels(-n("dx") * 40.0, -n("dy") * 40.0), phase: BlitzWheelPhase::Moved, source: BlitzWheelSource::Unknown, coords: self.coords(), buttons: self.buttons, mods: self.mods, element: Default::default() })),
+            _ => {}
+        }
+    }
+
+    /// The other button on selected words or a picture: the window offers to answer exactly that.
+    fn pick(&mut self) {
+        let c = self.coords();
+        let doc = self.doc.inner();
+        let text = doc.get_selected_text().map(|t| t.trim().to_string()).unwrap_or_default();
+        let image = doc.hit(c.client_x, c.client_y).and_then(|h| doc.get_node(h.node_id)).and_then(|n| n.element_data()).filter(|e| &*e.name.local == "img").map(|e| {
+            let of = |k: &str| e.attrs().iter().find(|a| &*a.name.local == k).map(|a| a.value.to_string()).unwrap_or_default();
+            json!({ "alt": of("alt"), "src": of("src").chars().take(200).collect::<String>() })
+        });
+        if !text.is_empty() || image.is_some() {
+            say(json!({ "t": "said", "id": self.around.id, "what": { "action": "pick", "text": text, "image": image.filter(|_| text.is_empty()) } }));
+        }
+    }
+
+    /// Two quick presses select a word, three the whole paragraph; Blitz has it in fields only.
+    fn take(&mut self) {
+        let (c, times) = (self.coords(), self.press.2);
+        let mut doc = self.doc.inner_mut();
+        let field = |n: &blitz_dom::Node| n.element_data().is_some_and(|e| matches!(&*e.name.local, "input" | "textarea"));
+        if times < 2 || doc.hit(c.client_x, c.client_y).and_then(|h| doc.get_node(h.node_id)).is_none_or(field) {
+            return;
+        }
+        let Some((n, at)) = doc.find_text_position(c.client_x, c.client_y) else { return };
+        let Some(range) = doc.get_node(n).and_then(|n| n.element_data()?.inline_layout_data.as_ref()).map(|l| if times == 2 { word(&l.text, at) } else { (0, l.text.len()) }) else { return };
+        doc.set_text_selection(n, range.0, n, range.1);
+    }
+
+    fn key(&mut self, name: &str, with: u64) {
+        let Some(key) = key(name) else { return };
+        let modifiers = mods(with);
+        let text = match &key {
+            Key::Character(c) if !modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) => Some(c.as_str().into()),
+            _ => None,
+        };
+        let e = |state, text| BlitzKeyEvent { code: code(&key), key: key.clone(), modifiers, location: Location::Standard, is_auto_repeating: false, is_composing: false, state, text };
+        self.hear(UiEventData::KeyDown(e(KeyState::Pressed, text)));
+        self.hear(UiEventData::KeyUp(e(KeyState::Released, None)));
+    }
+
+    fn act(&mut self, m: &Value) {
+        match m["t"].as_str().unwrap_or_default() {
+            "size" => {
+                let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
+                self.size = ((n("w") as u32).clamp(16, 8192), (n("h") as u32).clamp(16, 8192));
+                self.scale = n("scale").clamp(0.5, 8.0) as f32;
+                self.drawer.resize(self.size.0, self.size.1);
+                self.last.clear();
+                self.view();
+            }
+            "zoom" => {
+                self.zoom = m["to"].as_f64().unwrap_or(1.0).clamp(0.25, 5.0) as f32;
+                self.view();
+            }
+            "got" => self.ready = true,
+            "show" => {
+                self.shown = m["on"] == true;
+                self.dirty = true;
+            }
+            "mouse" => {
+                if m["k"] == "down" || m["k"] == "up" {
+                    self.used = true;
+                    self.wire();
+                }
+                self.mouse(m);
+            }
+            "key" => {
+                self.used = true;
+                self.wire();
+                self.key(m["key"].as_str().unwrap_or_default(), m["mods"].as_u64().unwrap_or(0));
+            }
+            "focus" => self.hear(if m["on"] == true { UiEventData::WindowFocus } else { UiEventData::WindowBlur }),
+            "text" => {
+                let t = m["text"].as_str().unwrap_or_default().to_string();
+                // Pasted words may have lines; what an input method puts in is one piece.
+                self.hear(if m["paste"] == true { UiEventData::Paste(t) } else { UiEventData::Ime(BlitzImeEvent::Commit(t)) });
+            }
+            "compose" => {
+                let t = m["text"].as_str().unwrap_or_default().to_string();
+                let at = t.len();
+                self.hear(UiEventData::Ime(BlitzImeEvent::Preedit(t, Some((at, at)).filter(|_| at > 0))));
+            }
+            "edit" if m["what"] == "Cut" => self.key("x", 4),
+            "copy" => {
+                if let Some(t) = self.doc.inner().get_selected_text() {
+                    let _ = self.around.set_clipboard_text(t);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn view(&mut self) {
+        let mut v = Viewport::new(self.size.0, self.size.1, self.scale, ColorScheme::Light);
+        v.set_zoom(self.zoom);
+        self.doc.inner_mut().set_viewport(v);
+        self.dirty = true;
+    }
+
+    fn apart(&self) -> Duration {
+        if self.heard.elapsed() < Duration::from_millis(200) { QUICK } else { APART }
+    }
+
+    /// How long it may rest, if nothing is said to it: none, until something is.
+    fn rest(&self) -> Option<Duration> {
+        if !self.shown {
+            return None;
+        }
+        let doc = self.doc.inner();
+        let timer = self.doc.next_timer_deadline().map(|t| t.saturating_duration_since(self.doc.clock_now()));
+        let wake = doc.needs_wakeup_at().map(|t| t.saturating_duration_since(self.now()));
+        let moves = doc.is_animating() || doc.has_pending_events() || self.dirty;
+        let frame = (moves && self.ready).then(|| self.apart().saturating_sub(self.sent.elapsed()));
+        [timer, wake, frame].into_iter().flatten().min()
+    }
+
+    fn turn(&mut self) -> Result<(), String> {
+        if !self.shown {
+            return self.told();
+        }
+        if self.doc.poll(None) {
+            self.dirty = true;
+        }
+        self.told()?;
+        let moves = self.dirty || self.doc.inner().is_animating() || self.doc.inner().has_pending_events() || self.doc.inner().needs_wakeup_at().is_some_and(|t| t <= self.now());
+        if !moves || !self.ready || self.sent.elapsed() < self.apart() {
+            return Ok(());
+        }
+        self.sent = Instant::now();
+        self.settle();
+        self.dirty = false;
+        self.told()?;
+        self.draw();
+        let doc = self.doc.inner();
+        let field = doc.get_focussed_node_id().and_then(|n| doc.get_node(n)).filter(|n| n.element_data().is_some_and(|e| e.text_input_data().is_some())).map(|n| {
+            let (at, s, l) = (n.absolute_position(0.0, 0.0), doc.viewport_scroll(), n.final_layout());
+            [at.x - s.x as f32, at.y - s.y as f32, l.size.width, l.size.height]
+        });
+        let over = match doc.get_cursor().map(|c| c.name()) {
+            Some("pointer") => "link",
+            Some("text") => "text",
+            _ => "",
+        };
+        drop(doc);
+        if over != self.over {
+            self.over = over;
+            say(json!({ "t": "over", "id": self.around.id, "what": over }));
+        }
+        if field != self.field {
+            self.field = field;
+            let [x, y, w, h] = field.unwrap_or_default();
+            say(json!({ "t": "field", "id": self.around.id, "x": x, "y": y, "w": w, "h": field.map(|_| h) }));
+        }
+        Ok(())
+    }
+
+    /// Sends what of its picture is new.
+    fn draw(&mut self) {
+        let (w, h) = self.size;
+        self.drawer.reset();
+        let doc = &mut *self.doc.inner_mut();
+        self.drawer.render_to_vec(
+            |s| {
+                s.fill(Fill::NonZero, Affine::IDENTITY, WHITE, None, &Rect::new(0.0, 0.0, w as f64, h as f64), anyrender::AntiAliasing::Enabled);
+                blitz_paint::paint_scene(s, doc, 1.0, w, h, 0, 0);
+            },
+            &mut self.next,
+        );
+        let row = w as usize * 4;
+        let whole = self.last.len() != self.next.len();
+        let (mut top, mut end, mut left, mut right) = (0, h as usize, 0, w as usize);
+        if !whole {
+            (top, end, left, right) = (usize::MAX, 0, usize::MAX, 0);
+            for (y, (a, b)) in self.last.chunks_exact(row).zip(self.next.chunks_exact(row)).enumerate() {
+                if a != b {
+                    let one = a.iter().zip(b).position(|(a, b)| a != b).unwrap_or(0) / 4;
+                    let two = a.iter().zip(b).rposition(|(a, b)| a != b).unwrap_or(0) / 4 + 1;
+                    (top, end, left, right) = (top.min(y), y + 1, left.min(one), right.max(two));
+                }
+            }
+        }
+        if end == 0 {
+            return;
+        }
+        let (dw, dh) = (right - left, end - top);
+        let mut bytes = Vec::with_capacity(dw * dh * 4);
+        for line in self.next.chunks_exact(row).take(end).skip(top) {
+            bytes.extend_from_slice(&line[left * 4..right * 4]);
+        }
+        std::mem::swap(&mut self.last, &mut self.next);
+        self.ready = false;
+        let mut out = std::io::stdout().lock();
+        let head = json!({ "t": "frame", "id": self.around.id, "w": w, "h": h, "x": left, "y": top, "dw": dw, "dh": dh, "len": bytes.len() });
+        if writeln!(out, "{head}").and_then(|_| out.write_all(&bytes)).and_then(|_| out.flush()).is_err() {
+            std::process::exit(0);
+        }
+        drop(out);
+        if !std::mem::replace(&mut self.loaded, true) {
+            say(json!({ "t": "loaded", "id": self.around.id }));
+        }
+    }
+}
+
+/// What goes wrong in one document takes only that one with it.
+fn safely<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|e| {
+        let why = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string()));
+        why.unwrap_or("it stopped".into())
+    })
+}
+
+fn main() {
+    let (tx, rx) = channel::<Value>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Ok(m) = serde_json::from_str(&line) {
+                if tx.send(m).is_err() {
+                    return;
+                }
+            }
+        }
+        // The window is gone.
+        std::process::exit(0);
+    });
+    say(json!({ "t": "here" }));
+    // Read once, for all of them.
+    let fonts = FontContext::default();
+    let mut pages: HashMap<u64, Page> = HashMap::new();
+    loop {
+        let first = match pages.values().filter_map(Page::rest).min() {
+            Some(d) => rx.recv_timeout(d),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let first = match first {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let mut bad = Vec::new();
+        for m in first.into_iter().chain(rx.try_iter()) {
+            let id = m["id"].as_u64().unwrap_or(0);
+            match m["t"].as_str().unwrap_or_default() {
+                "open" => {
+                    pages.remove(&id);
+                    match safely(|| Page::open(id, &m, &fonts)).and_then(|p| p) {
+                        Ok(p) => drop(pages.insert(id, p)),
+                        Err(e) => bad.push((id, e)),
+                    }
+                }
+                "close" => drop(pages.remove(&id)),
+                _ => {
+                    if let Some(p) = pages.get_mut(&id) {
+                        if let Err(e) = safely(|| p.act(&m)) {
+                            bad.push((id, e));
+                        }
+                    }
+                }
+            }
+        }
+        for (id, p) in &mut pages {
+            if !bad.iter().any(|b| b.0 == *id) {
+                if let Err(e) = safely(|| p.turn()).and_then(|r| r) {
+                    bad.push((*id, e));
+                }
+            }
+        }
+        for (id, why) in bad {
+            // What it was in the middle of may not let go of it in order.
+            if let Some(p) = pages.remove(&id) {
+                let _ = safely(|| drop(p));
+            }
+            say(json!({ "t": "cant", "id": id, "why": why }));
+        }
+    }
+}

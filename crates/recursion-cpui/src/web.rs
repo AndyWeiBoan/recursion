@@ -1,6 +1,7 @@
-//! Pages in the window: a document an agent wrote, a browser's. WebKit draws them in a process of its
-//! own (src/bin/recursion-web.rs), begun with the first page and ended with the last; here its
-//! pictures are shown, and the hand and the keyboard passed on to it.
+//! Pages in the window: a document an agent wrote, a browser's. A document is drawn by Blitz
+//! (../recursion-doc), at a small part of the memory; a browser's page, and a document Blitz can't do,
+//! by WebKit (src/bin/recursion-web.rs). Each is a process of its own, begun with its first page and
+//! ended with its last; here their pictures are shown, and the hand and the keyboard passed on.
 
 use crate::icons;
 use crate::look::{look, tool, tool_if, Look};
@@ -27,6 +28,32 @@ fn program() -> Option<&'static PathBuf> {
     AT.as_ref()
 }
 
+/// The one that draws documents: beside this one, or where its own code is built.
+fn light_program() -> Option<&'static PathBuf> {
+    static AT: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
+        let me = std::env::current_exe().ok()?;
+        let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../recursion-doc/target/debug/recursion-doc");
+        me.ancestors().skip(1).take(2).map(|d| d.join("recursion-doc")).chain(cfg!(debug_assertions).then_some(dev)).find(|p| p.is_file())
+    });
+    AT.as_ref()
+}
+
+/// Whether a document has nothing in it that is known to be WebKit's alone: the net, another page
+/// or a drawing in it, a list of choices, a question its script waits for, a file to save, `:has()` in its styles.
+fn plain(html: &str) -> bool {
+    let low = html.to_ascii_lowercase();
+    let has = |all: &[&str]| all.iter().any(|w| low.contains(w));
+    let from_net = low.match_indices("http").any(|(i, _)| {
+        let before = low[..i].trim_end_matches(['"', '\'', '(', ' ']);
+        ["src=", "url", "@import", "import", "from", "fetch", "srcset="].iter().any(|w| before.ends_with(w))
+    }) || low.split("<link").skip(1).any(|l| l.split('>').next().is_some_and(|l| l.contains("stylesheet") && l.contains("http")));
+    let asks = |w: &str| low.match_indices(w).any(|(i, _)| !low[..i].ends_with("send") && !low[..i].ends_with(|c: char| c.is_ascii_alphanumeric()));
+    !from_net
+        && !asks("confirm(")
+        && !asks("prompt(")
+        && !has(&[":has(", "<canvas", "getcontext(", "<iframe", "<video", "<audio", "<select", "<object", "<embed", "new worker(", "createobjecturl", "new blob(", "dispatchevent(", "observer(", "domparser", "createrange(", "showpopover", " popover", " download", ".download", "intl.", "tolocaledatestring", "tolocaletimestring", "localstorage", "sessionstorage", "indexeddb", "contenteditable", "designmode", "type=\"range", "type=\"date", "type=\"color", "type=\"file", "type=range", "type=date", "type=color", "type=file"])
+}
+
 /// Whether pages can be shown here at all: only on Linux so far.
 pub fn there() -> bool {
     cfg!(target_os = "linux") && program().is_some()
@@ -39,9 +66,9 @@ struct Engine {
 }
 
 impl Engine {
-    fn begin(home: &Path, waker: Waker) -> std::io::Result<Engine> {
+    fn begin(light: bool, home: &Path, waker: Waker) -> std::io::Result<Engine> {
         use std::process::{Command, Stdio};
-        let at = program().ok_or(std::io::ErrorKind::NotFound)?;
+        let at = if light { light_program() } else { program() }.ok_or(std::io::ErrorKind::NotFound)?;
         let mut child = Command::new(at).args(Some(home.join("cpui-web")).filter(|_| !home.as_os_str().is_empty())).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (mut stdin, stdout) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
         let (to, lines) = channel::<String>();
@@ -121,6 +148,10 @@ struct Page {
     pick: Option<(String, bool)>,
     held: bool,
     was: Option<(f32, f32)>,
+    /// Where the words it is being written in are, if that is known; and what an input method is
+    /// making for it.
+    field: Option<Rect>,
+    making: String,
     inside: bool,
     focused: bool,
     focus: bool,
@@ -139,7 +170,11 @@ struct Text {
 
 #[derive(Default)]
 pub struct Web {
+    /// WebKit's, and Blitz's.
     engine: Option<Engine>,
+    light: Option<Engine>,
+    /// Documents Blitz can't do, in this edition.
+    cant: HashMap<String, u64>,
     next: u64,
     pages: HashMap<String, Page>,
     docs: HashMap<String, Text>,
@@ -163,14 +198,14 @@ impl Web {
     }
 
     fn close(&mut self, key: &str) {
-        if let (Some(p), Some(e)) = (self.pages.remove(key), &self.engine) {
-            e.tell(json!({ "t": "close", "id": p.id }));
+        if let Some(p) = self.pages.remove(key) {
+            self.tell(p.id, json!({ "t": "close" }));
         }
     }
 
     fn tell(&self, id: u64, mut m: Value) {
         m["id"] = id.into();
-        if let Some(e) = &self.engine {
+        if let Some(e) = if light(id) { &self.light } else { &self.engine } {
             e.tell(m);
         }
     }
@@ -178,8 +213,13 @@ impl Web {
     /// Whether pages are being drawn at all.
     #[cfg(test)]
     pub fn runs(&self) -> bool {
-        self.engine.is_some()
+        self.engine.is_some() || self.light.is_some()
     }
+}
+
+/// Whether Blitz draws it: its number is odd then.
+fn light(id: u64) -> bool {
+    id % 2 == 1
 }
 
 /// What is typed as an address: a scheme of a page's stays, http for this computer, https for
@@ -298,16 +338,23 @@ impl Window {
 
     /// What the pages said since the last frame.
     pub fn web_news(&mut self, ui: &mut Ui<'_>) {
-        let Some(e) = &self.web.engine else { return };
-        let all: Vec<_> = e.from.try_iter().collect();
-        for (m, bytes) in all {
+        let all: Vec<_> = [(false, &self.web.engine), (true, &self.web.light)].into_iter().filter_map(|(l, e)| Some((l, e.as_ref()?))).flat_map(|(l, e)| e.from.try_iter().map(move |m| (l, m)).collect::<Vec<_>>()).collect();
+        for (by, (m, bytes)) in all {
+            if m["t"] == "end" && by {
+                // What it was drawing is WebKit's from here on.
+                self.web.light = None;
+                let theirs: Vec<String> = self.web.pages.iter().filter(|(_, p)| light(p.id)).map(|(k, _)| k.clone()).collect();
+                theirs.iter().for_each(|k| self.cant(k));
+                ui.request_repaint();
+                continue;
+            }
             if m["t"] == "end" {
                 // It can be begun anew by the button of each page.
                 self.web.engine = None;
-                for p in self.web.pages.values_mut() {
+                for p in self.web.pages.values_mut().filter(|p| !light(p.id)) {
                     p.failed = Some("畫網頁的程式停了".into());
                 }
-                return;
+                continue;
             }
             if m["t"] == "saved" {
                 match (m["path"].as_str(), m["error"].as_str()) {
@@ -352,6 +399,16 @@ impl Window {
                     let (url, why) = (text("url"), text("why"));
                     p.failed = Some(if why == "gone" { "這個網頁當掉了".into() } else { format!("打不開 {url}\n{why}") });
                 }
+                "cant" => {
+                    let name = name.clone();
+                    self.cant(&name);
+                    ui.request_repaint();
+                }
+                "hurt" => drop(ui.toast("這份文件有個功能 Blitz 跑不動。按右鍵可以改用 WebKit 畫。")),
+                "field" => {
+                    let n = |k: &str| m[k].as_f64().unwrap_or(0.0) as f32;
+                    p.field = m["h"].is_number().then(|| Rect::new(n("x"), n("y"), n("w"), n("h")));
+                }
                 "over" => p.over = text("what"),
                 "asks" => p.asks = Some((text("kind"), text("text"), text("had"))),
                 "options" => {
@@ -394,6 +451,19 @@ impl Window {
         }
     }
 
+    /// Which document a page shows.
+    fn doc_of(&self, name: &str) -> Option<String> {
+        name.strip_prefix("beside:").or_else(|| self.entry(name)?.doc()).map(str::to_string)
+    }
+
+    /// Blitz can't do it: WebKit is to.
+    fn cant(&mut self, name: &str) {
+        if let (Some(id), Some(p)) = (self.doc_of(name), self.web.pages.get(name)) {
+            self.web.cant.insert(id, p.rev);
+        }
+        self.web.close(name);
+    }
+
     /// Once all is drawn: a page out of sight stands still, and one that was beside a chat is let go.
     pub fn web_rest(&mut self) {
         let mut gone = Vec::new();
@@ -403,14 +473,17 @@ impl Window {
                 gone.push(key.clone());
             } else if seen != p.shown {
                 p.shown = seen;
-                if let Some(e) = &self.web.engine {
+                if let Some(e) = if light(p.id) { &self.web.light } else { &self.web.engine } {
                     e.tell(json!({ "t": "show", "id": p.id, "on": seen }));
                 }
             }
         }
         gone.iter().for_each(|k| self.web.close(k));
-        if self.web.pages.is_empty() {
+        if self.web.pages.values().all(|p| light(p.id)) {
             self.web.engine = None;
+        }
+        if !self.web.pages.values().any(|p| light(p.id)) {
+            self.web.light = None;
         }
         let shown: HashSet<&str> = self.web.pages.keys().map(|k| k.rsplit(':').next().unwrap_or(k)).collect();
         let open: HashSet<&str> = self.model.projects.iter().flat_map(|p| &p.chats).filter_map(|c| c.doc()).collect();
@@ -428,7 +501,7 @@ impl Window {
             });
             yes
         };
-        if !there() {
+        if !there() && !(matches!(of, Of::Doc { .. }) && light_program().is_some()) {
             note(ui, "這個視窗沒有內建瀏覽器", false);
             return;
         }
@@ -483,9 +556,12 @@ impl Window {
         }
         let picture = self.web.pages.get(name).and_then(|p| p.picture.clone());
         let label = self.web.pages.get(name).map(|p| p.title.clone()).filter(|t| !t.is_empty()).unwrap_or("網頁".into());
+        let of_blitz = self.web.pages.get(name).is_some_and(|p| light(p.id));
+        let making = std::cell::RefCell::new(String::new());
         let l_line = l.line_strong;
         let mut area: Option<Response> = None;
-        let caret = self.web.pages.get(name).and_then(|p| p.was).unwrap_or((20.0, 20.0));
+        // Blitz says where it is written in, and draws what is being made there itself.
+        let caret = self.web.pages.get(name).and_then(|p| p.field.map(|f| ((f.x + 2.0) * p.zoom, (f.y + f.h / 2.0) * p.zoom)).or(p.was)).unwrap_or((20.0, 20.0));
         // The window's own ground until there is something to see.
         let paper = if picture.is_some() { cpui::Color::hex(0xffffff) } else { ui.theme().background };
         ui.stack().fill().bg(paper).overflow_hidden().children(|ui| {
@@ -497,6 +573,10 @@ impl Window {
                 let Some(ime) = p.ime() else { return };
                 // Where its caret is isn't known here: where it was clicked.
                 let (x, y) = caret;
+                if of_blitz {
+                    *making.borrow_mut() = ime.preedit().to_string();
+                    return p.ime_caret(Rect::new(x, y - 9.0, 1.0, 18.0));
+                }
                 let font = cpui::Font::new(cpui::FontKind::Ui, 14.0);
                 let w = p.measure(font, ime.preedit());
                 if !ime.preedit().is_empty() {
@@ -514,8 +594,19 @@ impl Window {
             ui.request_repaint();
             return;
         }
-        if self.web.engine.is_none() {
-            match Engine::begin(&self.home, ui.waker()) {
+        // Who is to draw it: as it is drawn, or for one that is new, by what is in it.
+        let new = self.web.pages.get(name).is_none_or(|p| p.rev != rev && what.is_some());
+        let by = match (&what, of) {
+            _ if !new => of_blitz,
+            (Some(h), Of::Doc { id, .. }) => light_program().is_some() && self.web.cant.get(id) != Some(&rev) && self.prefs.doc_by.get(id).map_or_else(|| plain(h), |webkit| !webkit),
+            _ => false,
+        };
+        if new && self.web.pages.contains_key(name) && of_blitz != by {
+            self.web.close(name);
+        }
+        if if by { self.web.light.is_none() } else { self.web.engine.is_none() } {
+            match Engine::begin(by, &self.home, ui.waker()) {
+                Ok(e) if by => self.web.light = Some(e),
                 Ok(e) => self.web.engine = Some(e),
                 Err(e) => {
                     self.web.pages.entry(name.into()).or_default().failed = Some(format!("打不開畫網頁的程式：{e}"));
@@ -523,7 +614,7 @@ impl Window {
                 }
             }
             // Those there were are gone with the last.
-            self.web.pages.retain(|_, p| p.failed.is_some());
+            self.web.pages.retain(|_, p| p.failed.is_some() || light(p.id) != by);
         }
         let web = &mut self.web;
         let new = web.pages.get(name).is_none_or(|p| p.rev != rev && what.is_some());
@@ -537,7 +628,7 @@ impl Window {
             let p = web.pages.entry(name.into()).or_default();
             if p.id == 0 {
                 web.next += 1;
-                p.id = web.next;
+                p.id = web.next * 2 + by as u64;
             }
             (p.rev, p.size, p.shown, p.loading, p.zoom, p.focused) = (rev, size, true, true, 1.0, false);
             if let Of::Web(url) = of {
@@ -579,6 +670,11 @@ impl Window {
             web.tell(p.id, json!({ "t": "focus", "on": p.focused }));
         }
         p.hand(ui, web, &r, scale);
+        let making = making.into_inner();
+        if light(p.id) && making != p.making {
+            web.tell(p.id, json!({ "t": "compose", "text": making }));
+            p.making = making;
+        }
         if r.focused() && p.asks.is_none() {
             p.typing(ui, web);
             self.in_term = true;
@@ -615,6 +711,12 @@ impl Window {
                     if ui.menu_item("複製選取的字").icon(icons::COPY).clicked() {
                         self.web.tell(p.id, json!({ "t": "copy" }));
                     }
+                }
+            }
+            if let Of::Doc { id, .. } = of {
+                let by = light(p.id);
+                if ui.menu_item(if by { "改用 WebKit 畫" } else { "改用 Blitz 畫" }).icon(icons::BROWSER).clicked() {
+                    acts.push(Act::DocBy { id: id.into(), webkit: by });
                 }
             }
             if ui.menu_item("重新載入").icon(icons::RELOAD).clicked() {
@@ -719,6 +821,14 @@ impl Window {
         self.web_bars.insert(panel.into(), bar);
     }
 
+    /// Who draws a document from here on, whatever is in it: chosen by hand.
+    pub fn doc_by(&mut self, id: &str, webkit: bool) {
+        self.web.cant.remove(id);
+        self.prefs.doc_by.insert(id.into(), webkit);
+        let theirs: Vec<String> = self.web.pages.keys().filter(|k| self.doc_of(k).as_deref() == Some(id)).cloned().collect();
+        theirs.iter().for_each(|k| self.web.close(k));
+    }
+
     /// A document beside its chat, where the list of them was.
     pub fn doc_here(&mut self, ui: &mut Ui<'_>, panel: &str, id: &str, l: Look) {
         let Some(p) = self.project_of(panel) else { return };
@@ -730,6 +840,13 @@ impl Window {
             }
             ui.text(&title).text_size(13).font_semibold().truncate();
             ui.spacer();
+            // Told while it is being tried.
+            if let Some(p) = self.web.pages.get(&format!("beside:{id}")) {
+                let by = light(p.id);
+                if ui.button(if by { "Blitz" } else { "WebKit" }).ghost().small().tooltip(if by { "由 Blitz 畫。點一下改用 WebKit" } else { "由 WebKit 畫。點一下改用 Blitz" }).clicked() {
+                    self.acts.push(Act::DocBy { id: id.into(), webkit: by });
+                }
+            }
             if tool(ui, icons::OPEN.at(14.0), "在新視窗打開", false).clicked() {
                 self.acts.push(Act::DocWindow { panel: panel.into(), id: id.into() });
             }
@@ -821,7 +938,7 @@ impl Page {
                     if edits && s.key == KeyCode::Char('v') {
                         // The clipboard is the window's to read.
                         if let Some(text) = ui.clipboard_text() {
-                            web.tell(self.id, json!({ "t": "text", "text": text }));
+                            web.tell(self.id, json!({ "t": "text", "text": text, "paste": true }));
                         }
                         continue;
                     }
@@ -1060,6 +1177,116 @@ mod tests {
         h.click(Role::Button, "關閉素材");
         h.frame();
         assert!(!h.app.web.runs() && h.app.web.docs.is_empty());
+    }
+
+    /// One that is Blitz's: what it is answered with, by the hand, the keyboard and an input method.
+    const PLAIN: &str = r#"<!doctype html><title>T</title><style>body{margin:0;font:16px sans-serif;height:3000px}*{box-sizing:border-box}.at{position:absolute;left:20px;height:30px;width:200px;margin:0}input:checked+b{background:#0c0}</style>
+<form onsubmit="event.preventDefault();recursion.reply({name:i.value,note:t.value,on:c.checked,pick:document.querySelector('input[name=r]:checked')?.value})">
+<input class=at id=i style="top:20px"><textarea class=at id=t style="top:60px;height:60px"></textarea>
+<label class=at style="top:130px"><input type=checkbox id=c><b> 勾選</b></label><label class=at style="top:170px"><input type=radio name=r value=a> 甲</label><label class=at style="top:210px"><input type=radio name=r value=b> 乙</label>
+<button class=at style="top:250px">送出</button></form>
+<p class=at style="top:290px">second word</p><button class=at style="top:330px" onclick="document.body.style.background='rgb(0,200,0)'">green</button>
+<button class=at style="top:370px" onclick="nope.x()">broken</button><a class=at href="https://example.com/a" style="top:410px">link</a>
+<script>setTimeout(()=>{document.title='later'},50)</script>"#;
+
+    #[test]
+    fn a_plain_document_is_drawn_by_blitz_and_answered() {
+        if light_program().is_none() {
+            return eprintln!("no recursion-doc: `cargo build` in it first");
+        }
+        let Some(mut h) = window() else { return };
+        const HERE: &str = "beside:d1";
+        h.app.acts.push(Act::Doc { panel: "p".into(), id: "d1".into() });
+        let asked = |h: &mut Harness<Window>, n: usize| until(h, "asked for", &|w| w.sent.borrow().iter().filter(|m| m["t"] == "doc_get").count() == n);
+        asked(&mut h, 1);
+        h.app.model.apply(json!({ "t": "doc", "session": "s", "doc": "d1", "html": PLAIN }));
+        let t = Instant::now();
+        until(&mut h, "drawn", &|w| w.web.pages.get(HERE).is_some_and(|p| p.picture.is_some()));
+        eprintln!("first picture after {} ms", t.elapsed().as_millis());
+        assert!(h.app.web.engine.is_none() && light(h.app.web.pages[HERE].id));
+        until(&mut h, "its timer", &|w| w.web.pages[HERE].title == "later");
+        let rest = |h: &mut Harness<Window>| {
+            for _ in 0..30 {
+                h.frame();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let at = h.only(Role::WebView).rect();
+        let on = |x: f32, y: f32| (at.x + x, at.y + y);
+        h.click_at(on(60.0, 35.0));
+        until(&mut h, "the field", &|w| w.web.pages[HERE].field.is_some());
+        h.type_text("a");
+        h.type_text("b");
+        h.type_text("注音");
+        h.key(Key::Backspace);
+        h.key(Key::Tab);
+        rest(&mut h);
+        h.type_text("第一行");
+        h.key(Key::Enter);
+        h.type_text("二");
+        for y in [145.0, 185.0, 225.0] {
+            h.click_at(on(28.0, y));
+            rest(&mut h);
+        }
+        look_at(&h, "doc-blitz");
+        let l = (30..100).any(|x| dot(&h.app, HERE, x, 145) == [0, 204, 0]);
+        assert!(l, "its styles follow");
+        h.click_at(on(60.0, 265.0));
+        until(&mut h, "an answer", &|w| w.sent.borrow().iter().any(|m| m["t"] == "doc_action"));
+        assert_eq!(serde_json::from_str::<Value>(sent(&h, "doc_action")[0]["data"].as_str().unwrap()).unwrap(), json!({ "name": "ab注", "note": "第一行\n二", "on": true, "pick": "b" }));
+        h.click_at(on(60.0, 345.0));
+        until(&mut h, "green", &|w| dot(w, HERE, 300, 300) == [0, 200, 0]);
+        // Words of it are quoted in the chat.
+        h.click_at(on(30.0, 300.0));
+        h.click_at(on(30.0, 300.0));
+        h.secondary_click_at(on(30.0, 300.0));
+        until(&mut h, "words picked", &|w| w.web.pages[HERE].pick.is_some());
+        h.advance(Duration::from_millis(300));
+        h.advance(Duration::from_millis(300));
+        look_at(&h, "doc-blitz-menu");
+        h.click(Role::MenuItem, "引用回覆");
+        assert_eq!(h.app.drafts["p"].text, "> ↩#7 文件「選資料庫」\n> second\n");
+        // What breaks in it once it is used is told, and it stays.
+        h.click_at(on(60.0, 385.0));
+        rest(&mut h);
+        assert!(h.app.web.pages[HERE].id % 2 == 1);
+        h.scroll_at(on(200.0, 400.0), 0.0, 400.0);
+        rest(&mut h);
+        look_at(&h, "doc-blitz-scrolled");
+        // By WebKit, as chosen by hand; and back.
+        h.click(Role::Button, "Blitz");
+        until(&mut h, "WebKit's", &|w| w.web.engine.is_some() && w.web.light.is_none() && w.web.pages.get(HERE).is_some_and(|p| p.picture.is_some()));
+        h.click(Role::Button, "WebKit");
+        until(&mut h, "Blitz's", &|w| w.web.light.is_some() && w.web.engine.is_none() && w.web.pages.get(HERE).is_some_and(|p| p.picture.is_some()));
+        // One it can't do goes to WebKit by itself; so does what it was drawing when it ends.
+        h.app.model.apply(state("", 2));
+        asked(&mut h, 2);
+        h.app.model.apply(json!({ "t": "doc", "session": "s", "doc": "d1", "html": "<body style='background:rgb(0,0,200)'><script>new Nope()</script>" }));
+        until(&mut h, "given to WebKit", &|w| w.web.engine.is_some() && dot(w, HERE, 100, 300) == [0, 0, 200]);
+        h.app.model.apply(state("", 3));
+        asked(&mut h, 3);
+        h.app.model.apply(json!({ "t": "doc", "session": "s", "doc": "d1", "html": "<body style='background:rgb(0,200,0)'>" }));
+        until(&mut h, "Blitz's again", &|w| w.web.light.is_some() && dot(w, HERE, 100, 300) == [0, 200, 0]);
+        let _ = h.app.web.light.as_mut().unwrap().child.kill();
+        until(&mut h, "WebKit after it ended", &|w| w.web.light.is_none() && w.web.engine.is_some() && dot(w, HERE, 100, 300) == [0, 200, 0]);
+    }
+
+    #[test]
+    fn what_needs_a_browser_is_known_by_its_words() {
+        for (html, is) in [
+            ("<p>https://a.b <a href='https://a.b'>x</a><script>recursion.sendPrompt('x')</script>", true),
+            ("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", true),
+            ("<script src=\"https://cdn.a/b.js\"></script>", false),
+            ("<link href='https://a.b/c.css' rel='stylesheet'>", false),
+            ("<style>@import url('https://a.b/c.css')</style>", false),
+            ("<img alt=x src='https://a.b/c.png'>", false),
+            ("<canvas></canvas>", false),
+            ("<script>if (confirm('?')) go()</script>", false),
+            ("<select><option>a</select>", false),
+            ("<style>label:has(input:checked) { color: red }</style>", false),
+        ] {
+            assert_eq!(plain(html), is, "{html}");
+        }
     }
 
     #[test]

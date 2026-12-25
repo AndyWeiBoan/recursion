@@ -60,6 +60,8 @@ pub enum Act {
     Doc { panel: String, id: String },
     DocWindow { panel: String, id: String },
     DocOutside { panel: String, id: String },
+    /// Who is to draw a document.
+    DocBy { id: String, webkit: bool },
     /// A page an agent has open, in its browser: the output's id, and its address.
     Page { panel: String, id: String, url: String },
     File { panel: String, path: String },
@@ -109,13 +111,15 @@ pub struct Prefs {
     pub dash: crate::dash::Pick,
     /// How large each browser's page is drawn, where not at 100%.
     pub web_zoom: std::collections::BTreeMap<String, f32>,
+    /// Documents to be drawn by WebKit (true) or by Blitz, whatever is in them.
+    pub doc_by: std::collections::BTreeMap<String, bool>,
     /// Where each chat's whiteboard was put, and its size.
     pub boards: std::collections::BTreeMap<String, [f32; 4]>,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), web_zoom: Default::default(), boards: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), web_zoom: Default::default(), doc_by: Default::default(), boards: Default::default() }
     }
 }
 
@@ -629,6 +633,7 @@ impl Window {
                 self.coming = Some((p.id.clone(), self.model.projects.iter().flat_map(|p| &p.chats).map(|c| c.panel.clone()).collect()));
                 self.act(ui, Act::Send(json!({ "t": "doc_open_window", "panel": panel, "doc": id })));
             }
+            Act::DocBy { id, webkit } => self.doc_by(&id, webkit),
             Act::DocOutside { panel, id } => {
                 let Some(p) = self.project_of(&panel).map(|p| p.id.clone()) else { return };
                 self.web.outside.insert(id.clone());
