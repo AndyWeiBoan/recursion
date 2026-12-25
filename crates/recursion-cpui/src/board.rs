@@ -1651,9 +1651,6 @@ mod tests {
         assert!(said.contains("Saved 3 editable objects"), "{said}");
         assert_eq!(kept()["items"].as_array().unwrap().len(), 4);
         until(&mut h, "seen", &|w| w.sheets[&p].items.len() == 4 && w.sheets[&p].ask.is_none());
-        // No web page is behind it.
-        let mine = std::process::Command::new("pgrep").args(["-P", &std::process::id().to_string(), "recursion-web"]).output().unwrap();
-        assert!(mine.stdout.is_empty());
         h.advance(Duration::from_millis(400));
         look_at(&h, "board-real");
         if let Ok(to) = std::env::var("PNG") {

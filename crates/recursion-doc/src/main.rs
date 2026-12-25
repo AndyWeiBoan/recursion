@@ -1,8 +1,9 @@
-//! Documents for the window, drawn by Blitz: it speaks as `recursion-web` does (JSON on stdin and
-//! stdout, a line each, a picture's bytes after its line), so the window shows either alike. What it
-//! can't do it says (`cant`), and the window has WebKit draw that document instead.
+//! Documents for the window, drawn by Blitz: told what to do and telling what it did as JSON on stdin
+//! and stdout, a line each, a picture's bytes after its line. A script of a document that breaks is
+//! told (`hurt`) and the document stays; one that can't be drawn at all is let go (`cant`), and the
+//! window offers the system's browser for either.
 //!
-//! Nothing is fetched: a document that needs the net is WebKit's.
+//! Nothing is fetched: what a document has from the net isn't there.
 
 use anyrender::{ImageRenderer, PaintScene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
@@ -26,7 +27,7 @@ use std::time::{Duration, Instant};
 /// Pictures are no closer together than this: 30 a second, 60 under the hand.
 const APART: Duration = Duration::from_millis(33);
 const QUICK: Duration = Duration::from_millis(16);
-/// A script that goes on longer in one loop is stopped, and its document given to WebKit.
+/// A script that goes on longer in one loop is stopped, and its document let go.
 const ROUNDS: u64 = 20_000_000;
 
 fn say(m: Value) {
@@ -123,10 +124,11 @@ struct Page {
     dirty: bool,
     shown: bool,
     loaded: bool,
-    /// The hand or the keyboard was at it: from then on it stays here. That something of it doesn't
-    /// work is told once.
-    used: bool,
+    /// That something of it doesn't work is told once.
     hurt: bool,
+    /// It may have lists of choices, and which of them is open.
+    selects: bool,
+    list: Option<usize>,
     /// The field it is written in, on what is seen of it.
     field: Option<[f32; 4]>,
     buttons: MouseEventButtons,
@@ -191,7 +193,10 @@ impl Page {
         let scale = n("scale").clamp(0.5, 8.0) as f32;
         let around = Arc::new(Around { id, redraw: Mutex::new(true) });
         // As browsers have it, and Blitz not yet.
-        let more = UserAgentStylesheet::parse("button,input:is([type=submit],[type=reset],[type=button],[type=checkbox],[type=radio],[type=search]){box-sizing:border-box}dialog[data-modal]{position:fixed;inset:0;margin:auto;height:fit-content;box-shadow:0 0 0 100vmax rgba(0,0,0,.1)}");
+        let more = UserAgentStylesheet::parse("button,input:is([type=submit],[type=reset],[type=button],[type=checkbox],[type=radio],[type=search]){box-sizing:border-box}dialog[data-modal]{position:fixed;inset:0;margin:auto;height:fit-content;box-shadow:0 0 0 100vmax rgba(0,0,0,.1)}\
+            select{display:inline-block;position:relative;box-sizing:border-box;padding:2px 22px 2px 6px;border:1px solid #8f8f9d;border-radius:4px;background:#fff;color:#000;font-size:13.333px;vertical-align:middle;white-space:nowrap;cursor:default}\
+            select::after{content:\"\";position:absolute;right:8px;top:50%;margin-top:-4px;width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}\
+            select optgroup{display:block}select option{display:block;height:0;min-height:0;padding:0;overflow:hidden;visibility:hidden}select option[data-rq-on]{height:auto;visibility:visible}");
         let config = DocumentConfig {
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet(), more],
             viewport: Some(Viewport::new(size.0, size.1, scale, ColorScheme::Light)),
@@ -207,14 +212,14 @@ impl Page {
         if let Some(e) = doc.take_js_errors().first() {
             return Err(e.clone());
         }
-        let mut p = Page { doc, around, born: Instant::now(), drawer: VelloCpuImageRenderer::new(size.0, size.1), last: vec![], next: vec![], size, scale, zoom: 1.0, ready: true, sent: Instant::now() - APART, heard: Instant::now() - APART, dirty: true, shown: true, loaded: false, used: false, hurt: false, field: None, buttons: MouseEventButtons::None, mods: Modifiers::empty(), at: (0.0, 0.0), over: "", press: (Instant::now(), (-99.0, 0.0), 0) };
+        let mut p = Page { doc, around, born: Instant::now(), drawer: VelloCpuImageRenderer::new(size.0, size.1), last: vec![], next: vec![], size, scale, zoom: 1.0, ready: true, sent: Instant::now() - APART, heard: Instant::now() - APART, dirty: true, shown: true, loaded: false, hurt: false, selects: false, list: None, field: None, buttons: MouseEventButtons::None, mods: Modifiers::empty(), at: (0.0, 0.0), over: "", press: (Instant::now(), (-99.0, 0.0), 0) };
         // Laid out before its scripts, which ask how big things are.
         p.settle();
+        p.selects = m["html"].as_str().is_some_and(|h| h.to_ascii_lowercase().contains("select"));
         p.doc.execute_scripts();
+        p.choices();
         p.settle();
-        if let Some(e) = p.errors() {
-            return Err(e);
-        }
+        p.broken();
         let title = p.doc.inner().find_title_node().map(|t| t.text_content()).unwrap_or_default();
         p.around.set_window_title(title);
         Ok(p)
@@ -237,8 +242,44 @@ impl Page {
         all.into_iter().next()
     }
 
+    /// Something of it doesn't work: told once.
+    fn broken(&mut self) {
+        if let Some(e) = self.errors().filter(|_| !self.hurt) {
+            self.hurt = true;
+            say(json!({ "t": "hurt", "id": self.around.id, "why": e }));
+        }
+    }
+
+    /// Each list of choices shows the one chosen, those written since too.
+    fn choices(&mut self) {
+        if self.selects {
+            self.doc.eval("__selects()");
+        }
+    }
+
+    /// The list of choices that was pressed, if one was: the window is to show them.
+    fn list(&mut self) {
+        let c = self.coords();
+        let which = {
+            let doc = self.doc.inner();
+            let mut n = doc.hit(c.client_x, c.client_y).map(|h| h.node_id);
+            while let Some(i) = n.filter(|i| doc.get_node(*i).and_then(|n| n.element_data()).is_none_or(|e| &*e.name.local != "select")) {
+                n = doc.get_node(i).and_then(|n| n.parent);
+            }
+            n.and_then(|n| doc.query_selector_all("select").ok()?.iter().position(|s| *s == n))
+        };
+        if let Some(i) = which {
+            self.list = Some(i);
+            self.doc.eval(&format!("__options({i})"));
+        }
+    }
+
+    fn nth_select(&self, i: usize) -> Option<blitz_dom::NodeId> {
+        self.doc.inner().query_selector_all("select").ok()?.get(i).copied()
+    }
+
     /// What its scripts said, and what became of it since.
-    fn told(&mut self) -> Result<(), String> {
+    fn told(&mut self) {
         for m in self.doc.take_messages() {
             let Ok(m) = serde_json::from_str::<Value>(&m) else { continue };
             match m["action"].as_str() {
@@ -246,30 +287,38 @@ impl Page {
                 Some("open") => say(json!({ "t": "link", "id": self.around.id, "url": m["data"] })),
                 Some("click") => self.press(),
                 Some("make") => self.doc.eval(m["data"].as_str().unwrap_or_default()),
+                Some("options") => {
+                    let Some(n) = self.list.and_then(|i| self.nth_select(i)) else { continue };
+                    let doc = self.doc.inner();
+                    let (k, s) = ((self.scale * self.zoom) as f64, doc.viewport_scroll());
+                    if let Some(n) = doc.get_node(n) {
+                        let (at, l) = (n.absolute_position(0.0, 0.0), n.final_layout());
+                        say(json!({ "t": "options", "id": self.around.id, "x": (at.x as f64 - s.x) * k, "y": (at.y as f64 - s.y) * k, "w": l.size.width as f64 * k, "h": l.size.height as f64 * k, "all": m["all"] }));
+                    }
+                }
+                Some("chosen") => {
+                    let value = m["data"].as_str().unwrap_or_default().to_string();
+                    if let Some(n) = m["n"].as_u64().and_then(|i| self.nth_select(i as usize)) {
+                        for data in [DomEventData::Input(BlitzInputEvent { value: value.clone() }), DomEventData::Change(BlitzInputEvent { value })] {
+                            let now = self.now();
+                            self.doc.dispatch_dom_event(DomEvent::new(n, data, EventDispatchSource::Script, now));
+                        }
+                    }
+                }
                 Some("title") => self.around.set_window_title(m["data"].as_str().unwrap_or_default().into()),
                 _ => say(json!({ "t": "said", "id": self.around.id, "what": m })),
             }
         }
-        if let Some(e) = self.errors() {
-            if !self.used {
-                return Err(e);
-            }
-            if !self.hurt {
-                self.hurt = true;
-                say(json!({ "t": "hurt", "id": self.around.id, "why": e }));
-            }
-        }
+        self.broken();
         if std::mem::take(&mut *self.around.redraw.lock().unwrap()) {
             self.dirty = true;
         }
-        Ok(())
     }
 
     /// Has the page's `on…=""` attributes heard, those written since too.
     fn wire(&mut self) {
         self.doc.eval("__wire()");
-        // Used by now, so an error in it is told, not returned.
-        let _ = self.told();
+        self.told();
     }
 
     /// What a script clicked is clicked, with all that comes of it.
@@ -329,6 +378,7 @@ impl Page {
                     let again = when.elapsed() < Duration::from_millis(400) && (x - self.at.0).abs() + (y - self.at.1).abs() < 6.0;
                     self.press = (Instant::now(), self.at, if again { times + 1 } else { 1 });
                     self.take();
+                    self.list();
                 }
             }
             "up" => {
@@ -402,13 +452,11 @@ impl Page {
             }
             "mouse" => {
                 if m["k"] == "down" || m["k"] == "up" {
-                    self.used = true;
                     self.wire();
                 }
                 self.mouse(m);
             }
             "key" => {
-                self.used = true;
                 self.wire();
                 self.key(m["key"].as_str().unwrap_or_default(), m["mods"].as_u64().unwrap_or(0));
             }
@@ -422,6 +470,14 @@ impl Page {
                 let t = m["text"].as_str().unwrap_or_default().to_string();
                 let at = t.len();
                 self.hear(UiEventData::Ime(BlitzImeEvent::Preedit(t, Some((at, at)).filter(|_| at > 0))));
+            }
+            "choose" => {
+                if let (Some(i), Some(at)) = (self.list.take(), m["at"].as_u64()) {
+                    self.wire();
+                    self.doc.eval(&format!("__choose({i},{at})"));
+                    self.told();
+                    (self.heard, self.dirty) = (Instant::now(), true);
+                }
             }
             "edit" if m["what"] == "Cut" => self.key("x", 4),
             "copy" => {
@@ -457,22 +513,23 @@ impl Page {
         [timer, wake, frame].into_iter().flatten().min()
     }
 
-    fn turn(&mut self) -> Result<(), String> {
+    fn turn(&mut self) {
         if !self.shown {
             return self.told();
         }
         if self.doc.poll(None) {
             self.dirty = true;
         }
-        self.told()?;
+        self.told();
         let moves = self.dirty || self.doc.inner().is_animating() || self.doc.inner().has_pending_events() || self.doc.inner().needs_wakeup_at().is_some_and(|t| t <= self.now());
         if !moves || !self.ready || self.sent.elapsed() < self.apart() {
-            return Ok(());
+            return;
         }
         self.sent = Instant::now();
+        self.choices();
         self.settle();
         self.dirty = false;
-        self.told()?;
+        self.told();
         self.draw();
         let doc = self.doc.inner();
         let field = doc.get_focussed_node_id().and_then(|n| doc.get_node(n)).filter(|n| n.element_data().is_some_and(|e| e.text_input_data().is_some())).map(|n| {
@@ -494,7 +551,6 @@ impl Page {
             let [x, y, w, h] = field.unwrap_or_default();
             say(json!({ "t": "field", "id": self.around.id, "x": x, "y": y, "w": w, "h": field.map(|_| h) }));
         }
-        Ok(())
     }
 
     /// Sends what of its picture is new.
@@ -602,7 +658,7 @@ fn main() {
         }
         for (id, p) in &mut pages {
             if !bad.iter().any(|b| b.0 == *id) {
-                if let Err(e) = safely(|| p.turn()).and_then(|r| r) {
+                if let Err(e) = safely(|| p.turn()) {
                     bad.push((*id, e));
                 }
             }

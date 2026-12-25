@@ -153,7 +153,7 @@ impl Window {
                     };
                     if ui.key(&a.id, |ui| line(ui, icon, &a.title, kind, &format!("@{} · {}", chat.name(&a.by), ago(a.updated)), l)) {
                         match a.kind.as_str() {
-                            "page" => self.acts.push(Act::Page { panel: panel.into(), id: a.id.clone(), url: a.target.clone() }),
+                            "page" => self.acts.push(Act::Page(a.target.clone())),
                             "doc" => self.acts.push(Act::Doc { panel: panel.into(), id: a.target.clone() }),
                             "file" => self.acts.push(Act::File { panel: panel.into(), path: a.target.clone() }),
                             "diagram" => self.acts.push(Act::Doc { panel: panel.into(), id: a.target.clone() }),

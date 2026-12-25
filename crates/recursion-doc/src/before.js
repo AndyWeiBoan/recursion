@@ -1,4 +1,4 @@
-// Before a document's own scripts: the way back to the chat (bridge.html of recursion-web), and what
+// Before a document's own scripts: the way back to the chat (DOC_BRIDGE in ui/src/Layout.tsx), and what
 // Blitz's scripts don't have yet that documents use.
 (function () {
   var post = function (action, more) { __blitz_send_message(JSON.stringify(Object.assign({ action: action }, more))); };
@@ -127,6 +127,89 @@
     list.forEach(function (i) { if (i.name && !(i.name in list)) list[i.name] = named(form, i.name); });
     return list;
   });
+  // A list of choices: the one chosen is all that shows of it (data-rq-on, in the styles of main.rs);
+  // the window shows them all, once it is pressed.
+  var options = function (s) { return [].slice.call(s.querySelectorAll("option")); };
+  var off = function (o) { return o.hasAttribute("disabled") || !!(o.parentNode && o.parentNode.tagName === "OPTGROUP" && o.parentNode.hasAttribute("disabled")); };
+  var worth = function (o) { return o.hasAttribute("value") ? o.getAttribute("value") : o.textContent.trim().replace(/\s+/g, " "); };
+  var chosen = function (s) {
+    var all = options(s), had = -1, first = -1;
+    if (s.hasAttribute("data-rq-none")) return -1;
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].hasAttribute("data-rq-on")) return i;
+      if (all[i].hasAttribute("selected")) had = i;
+      if (first < 0 && !off(all[i])) first = i;
+    }
+    return had >= 0 ? had : first;
+  };
+  var choose = function (s, at) {
+    options(s).forEach(function (o, i) {
+      if ((i === at) !== o.hasAttribute("data-rq-on")) { if (i === at) o.setAttribute("data-rq-on", ""); else o.removeAttribute("data-rq-on"); }
+    });
+    if ((at < 0) !== s.hasAttribute("data-rq-none")) { if (at < 0) s.setAttribute("data-rq-none", ""); else s.removeAttribute("data-rq-none"); }
+  };
+  var selects = function () { return [].slice.call(document.querySelectorAll("select")); };
+  globalThis.__selects = function () { selects().forEach(function (s) { choose(s, chosen(s)); }); };
+  globalThis.__options = function (n) {
+    var s = selects()[n], now = chosen(s), i = 0, list = [];
+    if (s.hasAttribute("disabled")) return;
+    [].forEach.call(s.querySelectorAll("option,optgroup"), function (o) {
+      if (o.tagName === "OPTGROUP") return list.push({ name: o.getAttribute("label") || "", group: true, on: false, now: false });
+      list.push({ name: o.getAttribute("label") || o.textContent.trim().replace(/\s+/g, " "), group: false, on: !off(o), now: i++ === now });
+    });
+    post("options", { all: list });
+  };
+  globalThis.__choose = function (n, at) { var s = selects()[n]; at = options(s).indexOf(s.querySelectorAll("option,optgroup")[at]); if (chosen(s) !== at) { choose(s, at); post("chosen", { n: n, data: s.value }); } };
+  (function () {
+    var had = null;
+    for (var o = all; o && !had; o = Object.getPrototypeOf(o)) had = Object.getOwnPropertyDescriptor(o, "value");
+    if (had) Object.defineProperty(all, "value", {
+      configurable: true,
+      get: function () {
+        if (this.tagName === "SELECT") { var o = options(this)[chosen(this)]; return o ? worth(o) : ""; }
+        return this.tagName === "OPTION" ? worth(this) : had.get.call(this);
+      },
+      set: function (to) {
+        if (this.tagName !== "SELECT") return had.set.call(this, to);
+        choose(this, options(this).map(worth).indexOf(String(to)));
+      },
+    });
+    var only = function (tag, name, get, set) {
+      var was = Object.getOwnPropertyDescriptor(all, name);
+      Object.defineProperty(all, name, {
+        configurable: true,
+        get: function () { return this.tagName === tag ? get.call(this) : was && was.get ? was.get.call(this) : undefined; },
+        set: function (to) { if (this.tagName === tag && set) set.call(this, to); else if (was && was.set) was.set.call(this, to); else Object.defineProperty(this, name, { configurable: true, writable: true, value: to }); },
+      });
+    };
+    only("SELECT", "options", function () { return options(this); });
+    only("SELECT", "selectedIndex", function () { return chosen(this); }, function (to) { choose(this, to); });
+    only("SELECT", "selectedOptions", function () { var o = options(this)[chosen(this)]; return o ? [o] : []; });
+    only("OPTION", "index", function () { var s = this.closest("select"); return s ? options(s).indexOf(this) : 0; });
+    only("OPTION", "text", function () { return this.textContent.trim(); }, function (to) { this.textContent = to; });
+    only("OPTION", "selected", function () {
+      var s = this.closest("select");
+      return s ? options(s)[chosen(s)] === this : this.hasAttribute("selected");
+    }, function (on) {
+      var s = this.closest("select");
+      if (!s) { if (on) this.setAttribute("selected", ""); else this.removeAttribute("selected"); }
+      else if (on) choose(s, options(s).indexOf(this));
+      else if (this.selected) { choose(s, -1); choose(s, chosen(s)); }
+    });
+  })();
+  // Kept as long as the document is open.
+  ["localStorage", "sessionStorage"].forEach(function (name) {
+    try { if (globalThis[name]) return; } catch (e) {}
+    var kept = new Map();
+    globalThis[name] = {
+      getItem: function (k) { k = String(k); return kept.has(k) ? kept.get(k) : null; },
+      setItem: function (k, v) { kept.set(String(k), String(v)); },
+      removeItem: function (k) { kept.delete(String(k)); },
+      clear: function () { kept.clear(); },
+      key: function (n) { return Array.from(kept.keys())[n] || null; },
+      get length() { return kept.size; },
+    };
+  });
   var adds = function (name, f) { if (!(name in all)) all[name] = f; };
   adds("toggleAttribute", function (n, on) {
     if (on === undefined) on = !this.hasAttribute(n);
@@ -222,4 +305,5 @@
     return (n < 0 ? "-" : "") + p[0].replace(/\B(?=(\d{3})+$)/g, ",") + (f ? "." + f : "") + (o.style === "percent" ? "%" : "");
   };
   __wire();
+  __selects();
 })();

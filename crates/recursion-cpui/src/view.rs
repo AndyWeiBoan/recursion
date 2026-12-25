@@ -60,10 +60,8 @@ pub enum Act {
     Doc { panel: String, id: String },
     DocWindow { panel: String, id: String },
     DocOutside { panel: String, id: String },
-    /// Who is to draw a document.
-    DocBy { id: String, webkit: bool },
-    /// A page an agent has open, in its browser: the output's id, and its address.
-    Page { panel: String, id: String, url: String },
+    /// A page an agent has open, in the system's browser: its address.
+    Page(String),
     File { panel: String, path: String },
     /// A file into what is sent next.
     Attach { panel: String, path: String },
@@ -109,17 +107,13 @@ pub struct Prefs {
     /// Accounts whose agents a question on Welcome doesn't go to.
     pub welcome_off: Vec<String>,
     pub dash: crate::dash::Pick,
-    /// How large each browser's page is drawn, where not at 100%.
-    pub web_zoom: std::collections::BTreeMap<String, f32>,
-    /// Documents to be drawn by WebKit (true) or by Blitz, whatever is in them.
-    pub doc_by: std::collections::BTreeMap<String, bool>,
     /// Where each chat's whiteboard was put, and its size.
     pub boards: std::collections::BTreeMap<String, [f32; 4]>,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), web_zoom: Default::default(), doc_by: Default::default(), boards: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default() }
     }
 }
 
@@ -208,8 +202,6 @@ pub struct Window {
     pub sheets: HashMap<String, crate::board::Sheet>,
     pub board_full: bool,
     pub board_held: Option<((f32, f32), [f32; 4])>,
-    /// Each browser's address as written: its text, whether it has the keyboard, whether it is to.
-    pub web_bars: HashMap<String, (String, bool, bool)>,
     /// The terminal a CLI logs in with, its title, and whether it was logged in before.
     pub setup: Option<(String, String, bool)>,
     /// The project a window was asked for in, and those there before it.
@@ -274,7 +266,6 @@ impl Window {
             sheets: HashMap::new(),
             board_full: false,
             board_held: None,
-            web_bars: HashMap::new(),
             setup: None,
             coming: None,
             over: None,
@@ -456,10 +447,8 @@ impl Window {
         self.been.retain(is);
         self.ahead.retain(is);
         self.terms.retain(|p, _| is(p) || p.starts_with("setup-"));
-        self.prefs.web_zoom.retain(|p, _| is(p));
         self.prefs.boards.retain(|p, _| is(p));
         self.boards.retain(is);
-        self.web_bars.retain(|p, _| is(p));
         self.web.keep(|p| is(&p.to_string()));
         // The window asked for a moment ago: shown now that it is there.
         let new = self.coming.as_ref().and_then(|(s, had)| self.model.projects.iter().find(|p| p.id == *s)?.chats.iter().find(|c| !had.contains(&c.panel)));
@@ -633,21 +622,15 @@ impl Window {
                 self.coming = Some((p.id.clone(), self.model.projects.iter().flat_map(|p| &p.chats).map(|c| c.panel.clone()).collect()));
                 self.act(ui, Act::Send(json!({ "t": "doc_open_window", "panel": panel, "doc": id })));
             }
-            Act::DocBy { id, webkit } => self.doc_by(&id, webkit),
             Act::DocOutside { panel, id } => {
                 let Some(p) = self.project_of(&panel).map(|p| p.id.clone()) else { return };
                 self.web.outside.insert(id.clone());
                 self.act(ui, Act::Send(json!({ "t": "doc_get", "session": p, "doc": id })));
             }
-            Act::Page { panel, id, url } => {
-                if !crate::web::there() {
-                    if url.starts_with("http://") || url.starts_with("https://") {
-                        crate::chat::open_with_system(&url);
-                    }
-                    return;
+            Act::Page(url) => {
+                if crate::web::on_net(&url) {
+                    crate::chat::open_with_system(&url);
                 }
-                self.web.page_of = Some(url);
-                self.act(ui, Act::Send(json!({ "t": "artifact_open", "panel": panel, "artifact": id })));
             }
             Act::File { panel, path } => {
                 // Looked at, never run: only kinds that a viewer opens.
@@ -946,7 +929,7 @@ fn shut(kind: Kind) -> &'static str {
     match kind {
         Kind::Chat => "關閉這個聊天",
         Kind::Terminal => "關閉這個終端",
-        Kind::Browser => "關閉這個瀏覽器",
+        Kind::Browser => "關閉這個分頁",
     }
 }
 
@@ -1006,8 +989,8 @@ fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Pref
                 let (at, last) = (ui.pointer(), ui.pointer());
                 let moved = ui.local("pointer", || last) != at;
                 ui.local_mut("pointer", || last, |p| *p = at);
-                let pick = if under.is_some() && prefs.kind == "workspace" { "terminal".into() } else { prefs.kind.clone() };
-                for (name, letter, kind, icon) in [("終端", 't', "terminal", icons::TERMINAL), ("群聊", 'g', "workspace", icons::CHAT), ("瀏覽器", 'b', "browser", icons::PAGE)] {
+                let pick = if under.is_some() || prefs.kind != "workspace" { "terminal".into() } else { prefs.kind.clone() };
+                for (name, letter, kind, icon) in [("終端", 't', "terminal", icons::TERMINAL), ("群聊", 'g', "workspace", icons::CHAT)] {
                     if under.is_some() && kind == "workspace" {
                         continue;
                     }
@@ -1040,9 +1023,6 @@ pub fn new_window(ui: &mut Ui<'_>, acts: &mut Vec<Act>, session: &str) {
     }
     if ui.menu_item("群聊").icon(icons::CHAT.thick(16.0)).clicked() {
         acts.push(Act::Create(session.into(), "workspace", None));
-    }
-    if ui.menu_item("瀏覽器").icon(icons::PAGE.thick(16.0)).clicked() {
-        acts.push(Act::Create(session.into(), "browser", None));
     }
 }
 
@@ -1193,9 +1173,8 @@ mod tests {
 
     #[test]
     fn what_the_pointer_is_on_is_what_enter_opens() {
-        for (over, keys, kind) in [(None, 0, "terminal"), (Some("瀏覽器"), 0, "browser"), (Some("瀏覽器"), 1, "terminal")] {
+        for (over, keys, kind) in [(None, 0, "terminal"), (Some("群聊"), 0, "workspace"), (Some("群聊"), 1, "terminal")] {
             let mut h = window(vec![]);
-            h.app.prefs.sub = true;
             h.settle();
             h.click(Role::Button, "新 window");
             h.settle();
@@ -1295,22 +1274,6 @@ mod tests {
         until(&mut h, "closed", &|w| w.open.as_ref() == Some(&p));
         h.settle();
         assert!(h.find(Role::Button, &title).is_none());
-        // A browser under it, whose address the daemon keeps.
-        h.click(Role::Button, "新 window");
-        h.settle();
-        h.shortcut(shortcut("b"));
-        until(&mut h, "a browser", &|w| w.open.as_ref().and_then(|o| w.entry(o)).is_some_and(|c| c.kind == Kind::Browser));
-        let sub = h.app.open.clone().unwrap();
-        assert_eq!(h.app.head(&sub), p);
-        h.settle();
-        h.type_text("about:blank");
-        h.key(Key::Enter);
-        until(&mut h, "its address", &|w| w.entry(&sub).is_some_and(|c| c.url == "about:blank"));
-        h.frame();
-        let close = h.all(Role::Button).into_iter().find(|b| b.name() == Some("關閉這個瀏覽器")).unwrap().center();
-        h.click_at(close);
-        until(&mut h, "closed without asking", &|w| w.open.as_ref() == Some(&p));
-        assert!(!h.app.web.runs());
     }
 
     #[test]
