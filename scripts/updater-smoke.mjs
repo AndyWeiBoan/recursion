@@ -107,7 +107,7 @@ const cases = {
     other.kill();
     ok(t.chat().includes("KEEP ME") && json(join(t.home, "state.json")).panels.p.title === "dev", "the data is there");
     ok(existsSync(join(t.home, "bin", old.version, "recursiond")), "the old daemon is kept");
-    ok(readdirSync(join(t.home, "backup")).length === 1, "and a copy of the data");
+    ok(readdirSync(join(t.home, "update-backups")).length === 1, "and a copy of the data");
     ok(await t.update() === "done" && t.now().pid === d.pid, "again: nothing to do");
   },
   async "a busy agent is waited for, and its answer kept"(t, ok) {

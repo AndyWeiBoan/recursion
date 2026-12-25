@@ -147,13 +147,13 @@ fn run(job: &Job) -> bool {
     let last = read(&job.home.join("bin/current.json"));
     let said = |v: &Option<Value>, k: &str| v.as_ref().and_then(|v| v[k].as_str()).unwrap_or_default().to_string();
 
-    // Cut short while putting the old data back: that first, or half of it would be read.
-    if said(&before, "phase") == "restoring" {
+    // Cut short while putting the old data back, or it didn't all go: that first, or half of it would be read.
+    if said(&before, "phase") == "restoring" || before.as_ref().is_some_and(|b| b["half"] == true) {
         let mut tale = Tale::new(job, &said(&before, "from"));
         for k in ["backup", "old"] {
             tale.now[k] = before.as_ref().unwrap()[k].clone();
         }
-        return go_back(job, &mut tale, "The computer went off while changing back".into());
+        return go_back(job, &mut tale, "Changing back was cut short".into());
     }
 
     let old = daemon::running(&job.home);
@@ -196,11 +196,9 @@ fn run(job: &Job) -> bool {
     tale.at("closing");
     windows::close(&job.home, job.spare);
     // By its window, it may have been started again since.
-    while let Some(d) = daemon::running(&job.home) {
-        if !daemon::stop(d.pid) {
-            tale.end("failed", Some(format!("The old daemon ({}) doesn't end", d.pid)));
-            return false;
-        }
+    if let Err(pid) = halt(|| daemon::running(&job.home).map(|d| d.pid), daemon::stop) {
+        tale.end("failed", Some(format!("The old daemon ({pid}) doesn't end")));
+        return false;
     }
 
     // One cut short at this very change left a copy from before the new daemon wrote anything.
@@ -278,14 +276,29 @@ fn wait(job: &Job, d: &Found, tale: &mut Tale) -> bool {
     }
 }
 
+/// Ends the daemon, and any begun in its place meanwhile; the one that doesn't end, if one doesn't.
+fn halt(mut running: impl FnMut() -> Option<u32>, mut stop: impl FnMut(u32) -> bool) -> Result<(), u32> {
+    while let Some(pid) = running() {
+        if !stop(pid) {
+            return Err(pid);
+        }
+    }
+    Ok(())
+}
+
 /// The old data and the old daemon, again.
 fn go_back(job: &Job, tale: &mut Tale, why: String) -> bool {
     tale.at("restoring");
-    if let Some(d) = daemon::running(&job.home) {
-        daemon::stop(d.pid);
+    // Never under a daemon that still writes: its data stays as it is.
+    if let Err(pid) = halt(|| daemon::running(&job.home).map(|d| d.pid), daemon::stop) {
+        let copy = tale.now["backup"].as_str().map_or(String::new(), |b| format!("\nThe data from before is in {b}"));
+        tale.end("failed", Some(format!("{why}\nThe new daemon ({pid}) doesn't end, so nothing was put back{copy}")));
+        return false;
     }
     if let Some(b) = tale.now["backup"].as_str().map(PathBuf::from) {
         if let Err(e) = data::back(&job.home, &b) {
+            // The next start goes on with it.
+            tale.now["half"] = json!(true);
             tale.end("failed", Some(format!("{why}\nThe data couldn't be put back either: {e}\nIt is in {}", b.display())));
             return false;
         }
@@ -322,7 +335,16 @@ pub fn spawned(mut cmd: std::process::Command) -> Result<Ran, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::older;
+    use super::{halt, older};
+
+    #[test]
+    fn a_daemon_that_does_not_end_stops_the_change() {
+        assert_eq!(halt(|| Some(7), |_| false), Err(7));
+        // One begun again in between is ended too.
+        let mut left = vec![9, 8];
+        assert_eq!(halt(|| left.pop(), |_| true), Ok(()));
+        assert!(left.is_empty());
+    }
 
     #[test]
     fn releases_in_order() {
