@@ -57,12 +57,18 @@ pub struct Expired {
 }
 
 /// What asking the provider for an account's limits gave.
+pub enum Why {
+    /// As it often is: no token, or one that expired, which the CLI renews when next used.
+    NoToken,
+    Failed(String),
+}
+
 pub enum Fetched {
     Limits(BTreeMap<String, f64>, BTreeMap<String, u64>),
     /// The provider refused the login itself: it was logged out, revoked, or the like.
     Refused,
     /// Nothing to go by: no fresh token to ask with, the network, or an answer we don't know.
-    Nothing,
+    Nothing(Why),
 }
 
 /// Whether this kind's CLI is logged in on this computer, in its own folder (what `adopt` adds).
@@ -452,14 +458,33 @@ pub async fn fetch_usage(kind: AgentKind, id: &str, path: &str, codex: Option<&s
     let r = match (kind, codex) {
         (AgentKind::Claude, _) => claude_usage(id).await,
         (AgentKind::Codex, Some(bin)) => codex_usage(id, path, bin).await,
-        (AgentKind::Codex, None) | (AgentKind::Acp, _) => Fetched::Nothing,
+        (AgentKind::Codex, None) | (AgentKind::Acp, _) => Fetched::Nothing(Why::NoToken),
     };
-    match &r {
-        Fetched::Nothing => tracing::warn!(account = id, "could not read usage from the provider"),
-        Fetched::Refused => tracing::warn!(account = id, "the provider refused the login"),
-        Fetched::Limits(..) => {}
+    // Asked every few minutes: what went wrong is told once, until it goes right or wrong otherwise.
+    let (kind, why) = match &r {
+        Fetched::Nothing(Why::Failed(e)) => (e.split(':').next().unwrap_or(""), e.as_str()),
+        Fetched::Refused => ("refused", "the provider refused the login"),
+        Fetched::Nothing(Why::NoToken) | Fetched::Limits(..) => ("", ""),
+    };
+    if news(id, kind) {
+        tracing::warn!(account = id, why, "could not read usage from the provider");
     }
     r
+}
+
+fn failed(why: impl Into<String>) -> Fetched {
+    Fetched::Nothing(Why::Failed(why.into()))
+}
+
+/// Whether this trouble of an account ("": none) isn't the one it had last.
+fn news(id: &str, kind: &str) -> bool {
+    static LAST: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    let mut last = LAST.lock().unwrap();
+    if kind.is_empty() {
+        last.remove(id);
+        return false;
+    }
+    last.insert(id.into(), kind.into()).as_deref() != Some(kind)
 }
 
 /// The login Claude Code saved for this account: a file on Linux, the login keychain on macOS.
@@ -512,29 +537,25 @@ mod keychain {
 }
 
 async fn claude_usage(id: &str) -> Fetched {
-    let Some(creds) = claude_credentials(id) else { return Fetched::Nothing };
+    let Some(creds) = claude_credentials(id) else { return Fetched::Nothing(Why::NoToken) };
     let oauth = &creds["claudeAiOauth"];
-    let Some(token) = oauth["accessToken"].as_str() else { return Fetched::Nothing };
+    let Some(token) = oauth["accessToken"].as_str() else { return Fetched::Nothing(Why::NoToken) };
     // An expired access token is normal (the CLI renews it when next used): it says nothing.
     if oauth["expiresAt"].as_u64().is_some_and(|t| t <= now_ms()) {
-        return Fetched::Nothing;
+        return Fetched::Nothing(Why::NoToken);
     }
-    let Ok(client) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build() else { return Fetched::Nothing };
+    let Ok(client) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build() else { return failed("no HTTP client") };
     let res = match client.get("https://api.anthropic.com/api/oauth/usage").bearer_auth(token).header("anthropic-beta", "oauth-2025-04-20").send().await {
         Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(%e, "claude usage request");
-            return Fetched::Nothing;
-        }
+        Err(e) => return failed(format!("request: {e}")),
     };
     let status = res.status();
-    let Ok(body) = res.text().await else { return Fetched::Nothing };
+    let Ok(body) = res.text().await else { return failed("the answer was cut short") };
     if !status.is_success() {
-        tracing::warn!(%status, body = %body.chars().take(300).collect::<String>(), "claude usage status");
         // Only the API saying the login itself is bad counts: a still-valid token turned down.
-        return if status == reqwest::StatusCode::UNAUTHORIZED && body.contains("authentication_error") { Fetched::Refused } else { Fetched::Nothing };
+        return if status == reqwest::StatusCode::UNAUTHORIZED && body.contains("authentication_error") { Fetched::Refused } else { failed(format!("{status}: {}", body.chars().take(300).collect::<String>())) };
     }
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else { return Fetched::Nothing };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else { return failed("the answer is no JSON") };
     let (mut usage, mut resets) = (BTreeMap::new(), BTreeMap::new());
     for k in ["five_hour", "seven_day"] {
         if let Some(u) = v[k]["utilization"].as_f64() {
@@ -544,18 +565,15 @@ async fn claude_usage(id: &str) -> Fetched {
             resets.insert(k.to_string(), t);
         }
     }
-    if usage.is_empty() { Fetched::Nothing } else { Fetched::Limits(usage, resets) }
+    if usage.is_empty() { failed("no limits in the answer") } else { Fetched::Limits(usage, resets) }
 }
 
 async fn codex_usage(id: &str, path: &str, bin: &str) -> Fetched {
     match codex_limits(id, path, bin).await {
         Some(Ok(l)) => l,
         Some(Err(text)) if is_auth_error(&text) => Fetched::Refused,
-        Some(Err(text)) => {
-            tracing::warn!(error = %text, "codex rateLimits/read");
-            Fetched::Nothing
-        }
-        None => Fetched::Nothing,
+        Some(Err(text)) => failed(text),
+        None => failed("the app-server didn't answer"),
     }
 }
 
@@ -606,7 +624,7 @@ async fn codex_limits(id: &str, path: &str, bin: &str) -> Option<Result<Fetched,
             resets.insert(name.to_string(), t);
         }
     }
-    Some(Ok(if usage.is_empty() { Fetched::Nothing } else { Fetched::Limits(usage, resets) }))
+    Some(Ok(if usage.is_empty() { failed("no limits in the answer") } else { Fetched::Limits(usage, resets) }))
 }
 
 /// "2026-11-21T07:10:00.61+00:00" → seconds since epoch.
@@ -670,6 +688,13 @@ fn follows_email(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_trouble_is_told_once() {
+        assert!(news("a", "429") && !news("a", "429") && news("b", "429"));
+        assert!(news("a", "request") && !news("a", ""));
+        assert!(news("a", "request"), "it went right between");
+    }
 
     #[test]
     fn a_name_from_the_login_follows_it() {

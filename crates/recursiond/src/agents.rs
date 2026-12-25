@@ -614,7 +614,7 @@ impl Hub {
                     changed = true;
                 }
                 crate::accounts::Fetched::Refused => changed |= self.accounts.mark_expired(&a.id, "usage"),
-                crate::accounts::Fetched::Nothing => {}
+                crate::accounts::Fetched::Nothing(_) => {}
             }
         }
         if changed {
