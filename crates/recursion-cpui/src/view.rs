@@ -1495,6 +1495,50 @@ mod tests {
         assert!(sent(&h, "ws_send")[0]["text"].as_str().unwrap().starts_with("@claude 名稱: half\n"));
     }
 
+    fn asks(options: &str) -> Value {
+        msg("x", 1, "a", "text", &format!("```openui\nroot = Ask(\"Survey\",[a])\na = Question(\"Test\",\"Choose\",[{options}],true)\n```"))
+    }
+
+    fn talk(messages: Value) -> Value {
+        json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude" }], "messages": messages } })
+    }
+
+    #[test]
+    fn a_card_written_anew_is_filled_in_anew() {
+        for options in ["\"A\"", "\"A\",\"C\""] {
+            let mut h = window(vec![asks("\"A\",\"B\"")]);
+            h.settle();
+            h.click(Role::CheckBox, "B");
+            h.settle();
+            h.app.got(talk(json!([asks(options)])));
+            h.settle();
+            h.click(Role::CheckBox, "A");
+            h.settle();
+            h.click(Role::Button, "送出回答");
+            h.settle();
+            assert_eq!(sent(&h, "ws_send")[0]["text"], "@claude Test: A", "{options}");
+        }
+    }
+
+    #[test]
+    fn a_card_answered_or_with_nothing_filled_in_keeps_nothing() {
+        let form = include_str!("openui_cases.txt").trim().split("\n\n").nth(3).unwrap();
+        let mut h = window(vec![msg("1", 1, "a", "text", "```openui\nroot = Card(\"Title\",[Text(\"body\")])\n```"), msg("2", 2, "a", "text", &format!("```openui\n{form}\n```"))]);
+        h.settle();
+        assert!(h.app.cards.is_empty());
+        let card = asks("\"A\",\"B\"");
+        let mut h = window(vec![card.clone()]);
+        h.settle();
+        h.click(Role::CheckBox, "B");
+        h.settle();
+        assert!(!h.app.cards.is_empty());
+        let mut reply = msg("y", 2, "you", "text", "@claude Test: B");
+        reply["reply_to"] = json!({ "msg": "x", "from": "a" });
+        h.app.got(talk(json!([card, reply])));
+        h.settle();
+        assert!(shows(&h, "✓ Test: B") && h.app.cards.is_empty());
+    }
+
     #[test]
     fn openui_in_chat() {
         let examples = include_str!("openui_cases.txt");

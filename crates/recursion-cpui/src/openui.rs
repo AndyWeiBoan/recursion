@@ -8,6 +8,7 @@ use crate::{
 use cpui::{Color, FillRule, Font, Path, Rect, Sizing, StrokeStyle, Ui};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
 
 fn string(v: &Value) -> &str {
@@ -190,7 +191,14 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32, chat: &Chat, m: &Msg, 
                 .border(1, l.line)
                 .bg(l.raised)
                 .children(|ui| {
-                    card.draw(ui, &root, &format!("{}/{i}", m.id));
+                    // By its words too: of a card written anew, what was picked would be something else.
+                    let mut h = DefaultHasher::new();
+                    text.hash(&mut h);
+                    let at = format!("{panel}/{}/{i}/{:x}", m.id, h.finish());
+                    if card.answer.is_some() {
+                        card.kept.retain(|key, _| !key.strip_prefix(&at).is_some_and(|s| s.is_empty() || s.starts_with([':', '/'])));
+                    }
+                    card.draw(ui, &root, &at);
                     if let Some(a) = card.answer {
                         ui.text(format!("✓ {a}")).w_fill().text_color(l.ok).selectable();
                     }
@@ -417,7 +425,9 @@ impl Card<'_> {
             state.pending = Some(Instant::now());
             self.send = Some((choice, self.quote.clone()));
         }
-        self.kept.insert(at.into(), state);
+        if state.tab != 0 || state.reject || !state.value.is_empty() || state.pending.is_some() {
+            self.kept.insert(at.into(), state);
+        }
     }
 }
 fn valid_date(s: &str) -> bool {
@@ -464,7 +474,7 @@ fn form(ui: &mut Ui<'_>, args: &Value, ask: bool, kept: &mut Kept, at: &str) -> 
                 if !ask && opts.is_empty() {
                     let mut on = state.value == "1";
                     ui.checkbox(&mut on, name);
-                    state.value = if on { "1" } else { "0" }.into();
+                    state.value = if on { "1" } else { "" }.into();
                     answer.push(if on { label("是", "Yes") } else { label("否", "No") }.to_owned());
                 } else {
                     let multi = !ask || f[3] == true;
@@ -524,7 +534,9 @@ fn form(ui: &mut Ui<'_>, args: &Value, ask: bool, kept: &mut Kept, at: &str) -> 
             }
             ready &= !ask || !answer.is_empty();
             lines.push(format!("{name}: {}", answer.join(", ")));
-            kept.insert(format!("{at}:{i}"), state);
+            if !state.chosen.is_empty() || !state.value.is_empty() {
+                kept.insert(format!("{at}:{i}"), state);
+            }
         });
     }
     let submit = args[2].as_str().unwrap_or(label("送出回答", "Submit answers"));
