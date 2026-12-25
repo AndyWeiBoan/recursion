@@ -1289,6 +1289,55 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_is_drawn_by_the_frame_its_messages_come_in() {
+        let mut w = Window::new(PathBuf::new(), true);
+        w.away = None;
+        let mut h = Harness::with(Setup::new().size(1100, 700).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), w);
+        h.settle();
+        h.app.model.apply(json!({ "t": "state", "state": { "panels": { "p": { "kind": "workspace", "title": "dev" } }, "sessions": [{ "id": "s", "name": "Recursion", "windows": [{ "id": "w", "root": { "panel": "p" } }] }] } }));
+        h.app.follow();
+        h.frame();
+        h.frame();
+        h.frame();
+        assert_eq!(h.app.open.as_deref(), Some("p"));
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [], "messages": [msg("1", 1, "you", "text", "KEEP ME")] } }));
+        h.frame();
+        assert!(h.find(Role::Label, "KEEP ME").is_some());
+    }
+
+    /// Run from within an installed trial app (scripts/update-trial/mac_button.py), with a newer release in its feed.
+    #[test]
+    #[ignore = "needs an installed trial app"]
+    fn updates_itself_by_its_button() {
+        let home = PathBuf::from(std::env::var_os("RECURSION_HOME").expect("RECURSION_HOME"));
+        let mut h = Harness::with(Setup::new().size(1100, 700), Window::new(home, true));
+        let until = |h: &mut Harness<Window>, name: &str| {
+            for _ in 0..200 {
+                h.advance(std::time::Duration::from_millis(50));
+                if h.find(Role::Button, name).is_some() {
+                    return h.click(Role::Button, name);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("no {name}: {:?}", h.app.fresh.now());
+        };
+        until(&mut h, "查看");
+        until(&mut h, "更新並重開");
+        for _ in 0..1200 {
+            h.frame();
+            let now = h.app.fresh.now();
+            assert!(!matches!(now, crate::update::Fresh::Failed { .. }), "{now:?}");
+            if now == crate::update::Fresh::Placed {
+                h.frame();
+                println!("placed, and opened again");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{:?}", h.app.fresh.now());
+    }
+
+    #[test]
     fn a_sub_window_goes_with_its_chat() {
         let mut h = window(vec![]);
         h.app.model.apply(with_sub(true));

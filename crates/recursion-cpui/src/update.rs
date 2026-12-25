@@ -248,6 +248,8 @@ pub struct Releases {
     state: std::sync::Arc<std::sync::Mutex<Fresh>>,
     /// Told of this one, and put off.
     pub hushed: Option<String>,
+    /// The new window is opened: this one goes.
+    left: bool,
     began: bool,
 }
 
@@ -383,8 +385,10 @@ impl Window {
             self.fresh.begin(&self.home, &ui.waker());
         }
         match self.fresh.now() {
-            Fresh::Placed => {
+            // Once: a frame may still come before the window is gone.
+            Fresh::Placed if !std::mem::replace(&mut self.fresh.left, true) => {
                 if let Err(e) = again() {
+                    self.fresh.left = false;
                     *self.fresh.state.lock().unwrap() = Fresh::Failed { why: format!("新版裝好了，但沒有自己重開（{e}）。請關掉再打開 Recursion。"), version: None };
                 } else {
                     ui.quit();

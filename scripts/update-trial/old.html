@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>old</title><p id="o">The app from before CPUI, updating by itself</p><script>
+const say = (m) => (o.textContent += "\n" + m, fetch("http://127.0.0.1:18765/say?" + encodeURIComponent(m)).catch(() => {}));
+(async () => {
+  const i = window.__TAURI_INTERNALS__.invoke;
+  try {
+    say("daemon " + (await i("daemon_info")).version);
+    const v = await i("update_check");
+    say("found " + v);
+    if (v) (await i("update_install"), say("installed"));
+  } catch (e) { say("error " + (e.message || e)); }
+})();
+</script>
