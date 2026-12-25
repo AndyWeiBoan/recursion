@@ -94,8 +94,8 @@ fn note(home: &Path, going: bool, shut: bool) -> Note {
     let busy = v["busy"].as_array().map(|all| {
         all.iter()
             .map(|b| match b["who"].as_array() {
-                Some(who) => format!("{}：{} 在工作", s(&b["chat"]), who.iter().map(|w| format!("@{}", s(w))).collect::<Vec<_>>().join("、")),
-                None => format!("終端 {}：{} 在跑", s(&b["terminal"]), s(&b["runs"])),
+                Some(who) => tr!("{}：{} 在工作", s(&b["chat"]), who.iter().map(|w| format!("@{}", s(w))).collect::<Vec<_>>().join(tr!("、"))),
+                None => tr!("終端 {}：{} 在跑", s(&b["terminal"]), s(&b["runs"])),
             })
             .collect()
     });
@@ -176,7 +176,7 @@ pub fn watch(home: PathBuf, tx: Sender<Event>, say: Receiver<Say>, waker: Waker)
                         match begin(&home, &b) {
                             Ok(c) => child = Some(c),
                             Err(e) => {
-                                let _ = tx.send(Event::Update(Some(Note { phase: "failed".into(), error: format!("recursion-updater：{e}"), shut, ..Note::default() })));
+                                let _ = tx.send(Event::Update(Some(Note { phase: "failed".into(), error: tr!("recursion-updater：{e}"), shut, ..Note::default() })));
                             }
                         }
                         continue;
@@ -315,7 +315,7 @@ impl Releases {
             });
             *state.lock().unwrap() = match r {
                 Ok(()) if done => Fresh::Placed,
-                Ok(()) => Fresh::Failed { why: "recursion-updater 沒有說完".into(), version: Some(version) },
+                Ok(()) => Fresh::Failed { why: tr!("recursion-updater 沒有說完").into(), version: Some(version) },
                 Err(why) => Fresh::Failed { why, version: Some(version) },
             };
             waker.wake();
@@ -326,8 +326,8 @@ impl Releases {
 /// `recursion-updater check|install`: each line it says, then its end.
 fn ask(what: &str, home: &Path, mut line: impl FnMut(Value)) -> Result<(), String> {
     use std::io::{BufRead, Read};
-    let (kind, app) = installed().ok_or("這個版本是從原始碼編譯的，不會自己更新")?;
-    let program = placed(home, &bundled().ok_or("recursion-updater")?).map_err(|e| format!("recursion-updater：{e}"))?;
+    let (kind, app) = installed().ok_or(tr!("這個版本是從原始碼編譯的，不會自己更新"))?;
+    let program = placed(home, &bundled().ok_or("recursion-updater")?).map_err(|e| tr!("recursion-updater：{e}"))?;
     let mut c = std::process::Command::new(program)
         .args([what, "--feed", FEED, "--key", KEY, "--version", RELEASE, "--kind", kind, "--home"])
         .arg(home)
@@ -337,7 +337,7 @@ fn ask(what: &str, home: &Path, mut line: impl FnMut(Value)) -> Result<(), Strin
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("recursion-updater：{e}"))?;
+        .map_err(|e| tr!("recursion-updater：{e}"))?;
     for l in std::io::BufReader::new(c.stdout.take().unwrap()).lines().map_while(Result::ok) {
         if let Ok(v) = serde_json::from_str(&l) {
             line(v);
@@ -389,7 +389,7 @@ impl Window {
             Fresh::Placed if !std::mem::replace(&mut self.fresh.left, true) => {
                 if let Err(e) = again() {
                     self.fresh.left = false;
-                    *self.fresh.state.lock().unwrap() = Fresh::Failed { why: format!("新版裝好了，但沒有自己重開（{e}）。請關掉再打開 Recursion。"), version: None };
+                    *self.fresh.state.lock().unwrap() = Fresh::Failed { why: tr!("新版裝好了，但沒有自己重開（{e}）。請關掉再打開 Recursion。"), version: None };
                 } else {
                     ui.quit();
                 }
@@ -397,13 +397,13 @@ impl Window {
             Fresh::There(v) if self.update.is_none() && self.fresh.hushed.as_ref() != Some(&v) && !ui.is_dialog_open("settings") => {
                 let l = look(ui);
                 ui.column().absolute().top(52).right(16).w(300).p(14).gap(10).rounded(12).bg(l.menu).border(1, l.line_strong).children(|ui| {
-                    ui.text(format!("新版 {v} 可以更新了")).text_size(14).font_semibold();
+                    ui.text(tr!("新版 {v} 可以更新了")).text_size(14).font_semibold();
                     ui.row().gap(8).children(|ui| {
-                        if ui.button("查看").primary().small().clicked() {
+                        if ui.button(tr!("查看")).primary().small().clicked() {
                             self.fresh.hushed = Some(v.clone());
                             self.acts.push(Act::Settings(crate::settings::Page::About));
                         }
-                        if ui.button("稍後").small().clicked() {
+                        if ui.button(tr!("稍後")).small().clicked() {
                             self.fresh.hushed = Some(v.clone());
                         }
                     });
@@ -419,19 +419,19 @@ impl Window {
         let now = self.fresh.now();
         let mb = |n: u64| format!("{:.1}", n as f64 / 1048576.0);
         let line = match &now {
-            Fresh::Unasked => "檢查有沒有新版本".into(),
-            Fresh::Checking => "檢查中…".into(),
-            Fresh::Latest => "已經是最新版本".into(),
-            Fresh::There(v) => format!("新版 {v} 可以更新了"),
-            Fresh::Coming { version, placing: true, .. } => format!("{version} 下載好了，正在安裝，完成後會自動重新開啟"),
-            Fresh::Coming { version, .. } => format!("正在下載 {version}，完成後會自動重開"),
-            Fresh::Placed => "正在重新開啟…".into(),
-            Fresh::Failed { why, .. } if why.starts_with("新版裝好了") => why.clone(),
-            Fresh::Failed { why, .. } => format!("檢查或更新失敗，稍後再試\n{why}"),
+            Fresh::Unasked => tr!("檢查有沒有新版本").into(),
+            Fresh::Checking => tr!("檢查中…").into(),
+            Fresh::Latest => tr!("已經是最新版本").into(),
+            Fresh::There(v) => tr!("新版 {v} 可以更新了"),
+            Fresh::Coming { version, placing: true, .. } => tr!("{version} 下載好了，正在安裝，完成後會自動重新開啟"),
+            Fresh::Coming { version, .. } => tr!("正在下載 {version}，完成後會自動重開"),
+            Fresh::Placed => tr!("正在重新開啟…").into(),
+            Fresh::Failed { why, .. } if why.starts_with(tr!("新版裝好了")) => why.clone(),
+            Fresh::Failed { why, .. } => tr!("檢查或更新失敗，稍後再試\n{why}"),
         };
         ui.row().w_fill().px(16).py(14).gap(16).items_center().rounded(10).border(1, l.line).children(|ui| {
             ui.column().w_fill().gap(6).children(|ui| {
-                ui.text("軟體更新").text_size(13).font_semibold();
+                ui.text(tr!("軟體更新")).text_size(13).font_semibold();
                 crate::settings::hint(ui, l, &line);
                 if let Fresh::Coming { got, total, placing, .. } = &now {
                     let part = if *placing { Some(1.0) } else { total.filter(|t| *t > 0).map(|t| (*got as f64 / t as f64).min(1.0)) };
@@ -444,13 +444,13 @@ impl Window {
             });
             match &now {
                 Fresh::There(v) | Fresh::Failed { version: Some(v), .. } => {
-                    if ui.button("更新並重開").primary().small().clicked() {
+                    if ui.button(tr!("更新並重開")).primary().small().clicked() {
                         self.fresh.get(&self.home, v.clone(), &ui.waker());
                     }
                 }
                 Fresh::Coming { .. } | Fresh::Placed => {}
                 _ => {
-                    if crate::settings::small(ui, "檢查更新", now != Fresh::Checking) {
+                    if crate::settings::small(ui, tr!("檢查更新"), now != Fresh::Checking) {
                         let (me, home, waker) = (self.fresh.clone(), self.home.clone(), ui.waker());
                         let _ = std::thread::Builder::new().name("releases".into()).spawn(move || me.check(&home, &waker, false));
                     }
@@ -464,25 +464,25 @@ impl Window {
         let Some(n) = self.update.clone() else { return };
         let l = look(ui);
         let title = match n.phase.as_str() {
-            "waiting" => format!("新版 {RELEASE} 準備好了"),
-            "closing" | "copying" | "starting" => format!("正在換成 {RELEASE}…"),
-            "restoring" => format!("{RELEASE} 開不起來，正在換回 {}…", n.from),
-            "restored" => format!("沒有換成 {}，已經換回 {}", if n.to.is_empty() { RELEASE } else { &n.to }, n.from),
-            "failed" => format!("沒有換成 {RELEASE}"),
-            "later" => format!("還沒換成 {RELEASE}"),
-            "newer" => "這個視窗是舊版".into(),
-            _ => format!("正在準備 {RELEASE}…"),
+            "waiting" => tr!("新版 {RELEASE} 準備好了"),
+            "closing" | "copying" | "starting" => tr!("正在換成 {RELEASE}…"),
+            "restoring" => tr!("{RELEASE} 開不起來，正在換回 {}…", n.from),
+            "restored" => tr!("沒有換成 {}，已經換回 {}", if n.to.is_empty() { RELEASE } else { &n.to }, n.from),
+            "failed" => tr!("沒有換成 {RELEASE}"),
+            "later" => tr!("還沒換成 {RELEASE}"),
+            "newer" => tr!("這個視窗是舊版").into(),
+            _ => tr!("正在準備 {RELEASE}…"),
         };
         let line = match n.phase.as_str() {
-            "waiting" if n.busy.is_none() => "問不到有誰在工作。可以現在換，正在做的會中斷。",
-            "waiting" => "這些做完就會自動換上。現在換的話，它們會中斷，已經寫好的內容會留著：",
-            "closing" => "正在關閉舊視窗和舊的背景程式",
-            "copying" => "正在備份資料",
-            "starting" => "正在啟動新的背景程式",
-            "restored" => "資料和原來一樣，可以繼續用。",
-            "failed" if !n.shut => "原來的背景程式還在跑，可以繼續用。",
-            "later" => "這個視窗要換好才能用。",
-            "newer" => "背景程式已經更新，請關掉這個視窗，再重新打開 Recursion。",
+            "waiting" if n.busy.is_none() => tr!("問不到有誰在工作。可以現在換，正在做的會中斷。"),
+            "waiting" => tr!("這些做完就會自動換上。現在換的話，它們會中斷，已經寫好的內容會留著："),
+            "closing" => tr!("正在關閉舊視窗和舊的背景程式"),
+            "copying" => tr!("正在備份資料"),
+            "starting" => tr!("正在啟動新的背景程式"),
+            "restored" => tr!("資料和原來一樣，可以繼續用。"),
+            "failed" if !n.shut => tr!("原來的背景程式還在跑，可以繼續用。"),
+            "later" => tr!("這個視窗要換好才能用。"),
+            "newer" => tr!("背景程式已經更新，請關掉這個視窗，再重新打開 Recursion。"),
             _ => "",
         };
         let mut say = None;
@@ -496,7 +496,7 @@ impl Window {
                 ui.text(b.as_str()).text_size(12.5).text_color(l.fg2).truncate();
             }
             if busy.len() > 5 {
-                ui.text(format!("還有 {} 個", busy.len() - 5)).text_size(12.5).text_color(l.dim);
+                ui.text(tr!("還有 {} 個", busy.len() - 5)).text_size(12.5).text_color(l.dim);
             }
             if !n.error.is_empty() {
                 ui.text(n.error.as_str()).text_size(11.5).text_color(l.dim).selectable();
@@ -510,18 +510,18 @@ impl Window {
             match n.phase.as_str() {
                 "waiting" => {
                     ui.row().gap(8).children(|ui| {
-                        button(ui, "現在換", true, Say::Now);
-                        button(ui, "稍後", false, Say::Later);
+                        button(ui, tr!("現在換"), true, Say::Now);
+                        button(ui, tr!("稍後"), false, Say::Later);
                     });
                 }
                 "restored" | "failed" | "later" if !n.going => {
                     ui.row().gap(8).children(|ui| {
                         // Not by the window put back: the newer one is asked for in Settings.
                         if !older(RELEASE, &n.to) {
-                            button(ui, if n.phase == "later" { "繼續更新" } else { "再試一次" }, true, Say::Again);
+                            button(ui, if n.phase == "later" { tr!("繼續更新") } else { tr!("再試一次") }, true, Say::Again);
                         }
                         if !n.shut {
-                            button(ui, "知道了", false, Say::Seen);
+                            button(ui, tr!("知道了"), false, Say::Seen);
                         }
                     });
                 }

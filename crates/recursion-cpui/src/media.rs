@@ -469,13 +469,13 @@ impl Media {
     }
 
     fn menu(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, s: &Share, panel: &str, root: &Path) {
-        if ui.menu_item("引用到對話").icon(icons::REPLY).clicked() {
+        if ui.menu_item(tr!("引用到對話")).icon(icons::REPLY).clicked() {
             acts.push(Act::Attach { panel: panel.into(), path: s.path.clone() });
         }
-        if ui.menu_item("另存新檔").icon(icons::DOWNLOAD).clicked() {
+        if ui.menu_item(tr!("另存新檔")).icon(icons::DOWNLOAD).clicked() {
             self.save(ui, root.join(&s.path));
         }
-        if ui.menu_item("用系統的程式打開").icon(icons::OPEN).clicked() {
+        if ui.menu_item(tr!("用系統的程式打開")).icon(icons::OPEN).clicked() {
             acts.push(Act::File { panel: panel.into(), path: s.path.clone() });
         }
     }
@@ -514,7 +514,7 @@ impl Media {
             if let Some(why) = failed {
                 ui.column().size(w, w * 9.0 / 16.0).rounded(14).bg(l.raised).border(1, l.line).center().gap(8).children(|ui| {
                     ui.text(why).text_size(12.5).text_color(l.dim);
-                    if ui.button("用系統的程式打開").small().clicked() {
+                    if ui.button(tr!("用系統的程式打開")).small().clicked() {
                         acts.push(Act::File { panel: panel.into(), path: s.path.clone() });
                     }
                 });
@@ -555,7 +555,7 @@ impl Media {
                 if let Some(b) = &p.picture {
                     ui.image(b).size(w, h);
                 }
-                let r = ui.canvas(Sizing::FILL, Sizing::FILL).aria_label("影片").keys(&[Key::Space, Key::Left, Key::Right]).paint(|_| {});
+                let r = ui.canvas(Sizing::FILL, Sizing::FILL).aria_label(tr!("影片")).keys(&[Key::Space, Key::Left, Key::Right]).paint(|_| {});
                 if r.clicked() {
                     if r.clicks() == 2 {
                         wants_full = true;
@@ -572,7 +572,7 @@ impl Media {
                 }
                 if !p.playing {
                     ui.column().fill().center().children(|ui| {
-                        if button(ui, "播放", (54.0, 54.0), |p, over| {
+                        if button(ui, tr!("播放"), (54.0, 54.0), |p, over| {
                             p.rounded(Rect::new(0.0, 0.0, 54.0, 54.0), 27.0, Color::hex(0x141416).alpha(if over { 0.7 } else { 0.55 }));
                             sign(p, false, 24.0, Color::hex(0xffffff));
                         }).clicked() {
@@ -584,12 +584,12 @@ impl Media {
                     return;
                 }
                 if more.is_some() {
-                    ui.column().fill().items_end().p(8).children(|ui| wants_menu = Some(glass(ui, "更多", icons::MORE, 30.0, 0.45)));
+                    ui.column().fill().items_end().p(8).children(|ui| wants_menu = Some(glass(ui, tr!("更多"), icons::MORE, 30.0, 0.45)));
                 }
                 ui.column().fill().justify_end().children(|ui| {
                     ui.column().w_fill().px(12).pt(26).pb(8).bg_gradient(Gradient::linear(180.0, Color::hex(0).alpha(0.0), Color::hex(0).alpha(0.62))).children(|ui| {
                         let done = if p.len > 0.0 { (p.at / p.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
-                        let line = ui.canvas(Sizing::FILL, 14).aria_label("播放進度").track_pointer().paint(|p| {
+                        let line = ui.canvas(Sizing::FILL, 14).aria_label(tr!("播放進度")).track_pointer().paint(|p| {
                             let (w, _) = p.size();
                             p.rounded(Rect::new(0.0, 5.5, w, 3.0), 1.5, Color::hex(0xffffff).alpha(0.28));
                             p.rounded(Rect::new(0.0, 5.5, w * done, 3.0), 1.5, Color::hex(0xffffff));
@@ -603,13 +603,13 @@ impl Media {
                         }
                         ui.row().w_fill().h(24).gap(12).items_center().children(|ui| {
                             let playing = p.playing;
-                            if button(ui, if playing { "暫停" } else { "繼續播放" }, (24.0, 24.0), |p, _| sign(p, playing, 19.0, Color::hex(0xffffff))).clicked() {
+                            if button(ui, if playing { tr!("暫停") } else { tr!("繼續播放") }, (24.0, 24.0), |p, _| sign(p, playing, 19.0, Color::hex(0xffffff))).clicked() {
                                 act = Some(Do::Play(!playing));
                             }
                             ui.text(format_args!("{} / {}", clock(p.at), clock(p.len))).text_size(12).text_color(Color::hex(0xffffff).alpha(0.9));
                             ui.spacer();
                             let speed = format!("{}×", SPEEDS[p.speed]);
-                            if button(ui, "播放速度", (30.0, 24.0), |p, _| {
+                            if button(ui, tr!("播放速度"), (30.0, 24.0), |p, _| {
                                 let f = cpui::Font::new(cpui::FontKind::Ui, 12.0);
                                 let w = p.measure(f, &speed);
                                 p.text(f, ((30.0 - w) / 2.0, 3.0), &speed, Color::hex(0xffffff));
@@ -617,11 +617,11 @@ impl Media {
                                 p.speed = (p.speed + 1) % SPEEDS.len();
                                 act = Some(Do::Speed(SPEEDS[p.speed]));
                             }
-                            if glass(ui, if p.muted { "取消靜音" } else { "靜音" }, if p.muted { icons::MUTED } else { icons::UNMUTED }, 24.0, 0.0).clicked() {
+                            if glass(ui, if p.muted { tr!("取消靜音") } else { tr!("靜音") }, if p.muted { icons::MUTED } else { icons::UNMUTED }, 24.0, 0.0).clicked() {
                                 p.muted = !p.muted;
                                 act = Some(Do::Mute(p.muted));
                             }
-                            wants_full |= glass(ui, if full { "離開全螢幕（Esc）" } else { "全螢幕（雙擊）" }, if full { icons::ZOOM_OUT } else { icons::ZOOM_IN }, 24.0, 0.0).clicked();
+                            wants_full |= glass(ui, if full { tr!("離開全螢幕（Esc）") } else { tr!("全螢幕（雙擊）") }, if full { icons::ZOOM_OUT } else { icons::ZOOM_IN }, 24.0, 0.0).clicked();
                         });
                     });
                 });
@@ -664,7 +664,7 @@ impl Media {
         let w = ui.available_width().min(520.0);
         let (_, r) = ui.row().w(w).h(40).gap(12).items_center().children_with_response(|ui| {
             let (playing, failed) = (p.playing, p.failed);
-            let name = if failed.is_some() { "用系統的程式打開" } else if playing { "暫停" } else { "播放" };
+            let name = if failed.is_some() { tr!("用系統的程式打開") } else if playing { tr!("暫停") } else { tr!("播放") };
             if button(ui, name, (30.0, 30.0), |p, over| {
                 p.rounded(Rect::new(0.0, 0.0, 30.0, 30.0), 15.0, ink.alpha(if over { 0.2 } else { 0.12 }));
                 sign(p, playing, 14.0, ink);
@@ -681,7 +681,7 @@ impl Media {
             let done = if p.len > 0.0 { p.at / p.len } else { 0.0 };
             let over = ui.pointer();
             let (wave, was) = (p.wave.as_deref().unwrap_or(&[]), ui.local("line", Rect::default));
-            let r = ui.canvas(Sizing::FILL, 26).aria_label("播放進度").track_pointer().paint(|p| {
+            let r = ui.canvas(Sizing::FILL, 26).aria_label(tr!("播放進度")).track_pointer().paint(|p| {
                 let (w, h) = p.size();
                 let n = ((w + 2.0) / 4.0).floor().max(8.0) as usize;
                 let to = over.filter(|&(x, y)| x >= was.x && x < was.x + was.w && y >= was.y && y < was.bottom()).map(|o| (o.0 - was.x) / 4.0);
@@ -715,7 +715,7 @@ impl Media {
         ui.context_menu(&r).children(|ui| {
             let p = self.play_of(&s.id, &path);
             let next = (p.speed + 1) % SPEEDS.len();
-            if p.failed.is_none() && ui.menu_item(format_args!("播放速度：{}×", SPEEDS[next])).clicked() {
+            if p.failed.is_none() && ui.menu_item(tr!("播放速度：{}×", SPEEDS[next])).clicked() {
                 p.speed = next;
                 p.go(Do::Speed(SPEEDS[next]));
             }
@@ -797,8 +797,8 @@ impl Window {
         if let Some(to) = ui.file_dialog_result("media-save").and_then(|p| p.first().cloned()) {
             if let Some(from) = self.media.saving.take().filter(|f| *f != to) {
                 let told = match std::fs::copy(&from, &to) {
-                    Ok(_) => format!("已存到 {}", to.display()),
-                    Err(e) => format!("存不了：{e}"),
+                    Ok(_) => tr!("已存到 {}", to.display()),
+                    Err(e) => tr!("存不了：{e}"),
                 };
                 self.acts.push(Act::Say(told));
             }
@@ -824,40 +824,40 @@ impl Window {
             ui.row().w_fill().h(46).px(12).gap(2).items_center().children(|ui| {
                 ui.text(s.name()).text_size(13).text_color(white).truncate();
                 if many {
-                    ui.text(format_args!("　{} / {}", o.at + 1, o.all.len())).text_size(13).text_color(white.alpha(0.6));
+                    ui.text(tr!("　{} / {}", o.at + 1, o.all.len())).text_size(13).text_color(white.alpha(0.6));
                 }
                 ui.spacer();
-                if glass(ui, "縮小（−）", icons::MINUS, 30.0, 0.0).clicked() {
+                if glass(ui, tr!("縮小（−）"), icons::MINUS, 30.0, 0.0).clicked() {
                     zoom /= 1.25;
                 }
                 let now = format!("{:.0}%", o.zoom * 100.0);
-                if button(ui, "符合視窗（0）", (48.0, 30.0), |p, _| {
+                if button(ui, tr!("符合視窗（0）"), (48.0, 30.0), |p, _| {
                     let f = cpui::Font::new(cpui::FontKind::Ui, 12.0);
                     let w = p.measure(f, &now);
                     p.text(f, ((48.0 - w) / 2.0, 6.0), &now, white);
                 }).clicked() {
                     zoom = 1.0;
                 }
-                if glass(ui, "放大（+）", icons::ADD, 30.0, 0.0).clicked() {
+                if glass(ui, tr!("放大（+）"), icons::ADD, 30.0, 0.0).clicked() {
                     zoom *= 1.25;
                 }
-                if glass(ui, "複製圖片", icons::COPY, 30.0, 0.0).clicked() {
+                if glass(ui, tr!("複製圖片"), icons::COPY, 30.0, 0.0).clicked() {
                     if let Some(i) = got.as_ref().and_then(|g| g.as_ref()).and_then(|g| ClipboardImage::from_bitmap(&g.0)) {
                         ui.copy_image(i);
-                        self.acts.push(Act::Say("已複製圖片".into()));
+                        self.acts.push(Act::Say(tr!("已複製圖片").into()));
                     }
                 }
-                if glass(ui, "另存新檔", icons::DOWNLOAD, 30.0, 0.0).clicked() {
+                if glass(ui, tr!("另存新檔"), icons::DOWNLOAD, 30.0, 0.0).clicked() {
                     self.media.save(ui, path.clone());
                 }
-                if glass(ui, "用系統的程式打開", icons::OPEN, 30.0, 0.0).clicked() {
+                if glass(ui, tr!("用系統的程式打開"), icons::OPEN, 30.0, 0.0).clicked() {
                     self.acts.push(Act::File { panel: o.panel.clone(), path: s.path.clone() });
                 }
-                shut |= glass(ui, "關閉（Esc）", icons::CLOSE, 30.0, 0.0).clicked();
+                shut |= glass(ui, tr!("關閉（Esc）"), icons::CLOSE, 30.0, 0.0).clicked();
             });
             let mut stage = None;
             ui.stack().fill().overflow_hidden().children(|ui| {
-                let r = ui.canvas(Sizing::FILL, Sizing::FILL).aria_label("圖片").keys(&[Key::Escape, Key::Left, Key::Right]).track_pointer().paint(|_| {});
+                let r = ui.canvas(Sizing::FILL, Sizing::FILL).aria_label(tr!("圖片")).keys(&[Key::Escape, Key::Left, Key::Right]).track_pointer().paint(|_| {});
                 let area = r.rect();
                 match &got {
                     Some(Some((b, _))) => {
@@ -871,11 +871,11 @@ impl Window {
                         }
                         ui.column().absolute().left(at.0).top(at.1).children(|ui| drop(ui.image(b).alt(s.name()).size(iw, ih)));
                     }
-                    Some(None) => ui.column().fill().center().children(|ui| drop(ui.text("無法顯示這張圖片").text_size(13).text_color(white.alpha(0.75)))),
+                    Some(None) => ui.column().fill().center().children(|ui| drop(ui.text(tr!("無法顯示這張圖片")).text_size(13).text_color(white.alpha(0.75)))),
                     None => ui.column().fill().center().children(|ui| drop(ui.spinner())),
                 }
                 if many {
-                    for (name, icon, by, right) in [("上一張（←）", icons::PREV, o.all.len() - 1, false), ("下一張（→）", icons::NEXT, 1, true)] {
+                    for (name, icon, by, right) in [(tr!("上一張（←）"), icons::PREV, o.all.len() - 1, false), (tr!("下一張（→）"), icons::NEXT, 1, true)] {
                         let side = ui.column().fill().justify_center().px(12);
                         let side = if right { side.items_end() } else { side };
                         side.children(|ui| {

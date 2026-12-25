@@ -17,17 +17,22 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// The size it is written in, and its lines' height (terminals.ts: 1.15 of the font's own).
-const SIZE: f32 = 13.0;
-const LINE: f32 = 20.0;
+/// The sizes it may be written in (ui/src/appearance.ts).
+pub const SIZES: std::ops::RangeInclusive<u8> = 9..=24;
+pub const SIZE: u8 = 13;
+
+/// Its lines' height at a size (terminals.ts: 1.15 of the font's own).
+fn line(size: f32) -> f32 {
+    (size * 1.32 * 1.15).ceil()
+}
 /// The first of our own stacks (`fonts`).
 const FACE: FontKind = FontKind::Custom(0);
 const BLINK: u128 = 530;
 
 /// The terminals' fonts, as in the app (ui/src/appearance.ts): each covers what those before lack.
-pub fn fonts(set: &mut cpui::FontSet) {
+pub fn fonts(set: &mut cpui::FontSet, own: &str) {
     let all = ["JetBrains Mono", "SF Mono", "Menlo", "JetBrainsMono Nerd Font Mono", "Symbols Nerd Font Mono", "Hack Nerd Font Mono", "Noto Sans Mono CJK TC", "PingFang TC"];
-    let there = all.into_iter().map(|f| FontSpec::Name(f.into())).filter(|f| f.check().is_ok()).collect();
+    let there = [own].into_iter().filter(|f| !f.is_empty()).chain(all).map(|f| FontSpec::Name(f.into())).filter(|f| f.check().is_ok()).collect();
     // `!=` stays two characters, each in its cell.
     let plain = [*b"calt", *b"liga"].map(|tag| cpui::FontFeature::new(tag, 0));
     set.stacks.insert(0, cpui::FontStack::monospaced(there).features(plain));
@@ -76,6 +81,9 @@ pub struct Term {
     parser: Processor,
     heard: Heard,
     size: Size,
+    /// The size it is written in, and its lines' height.
+    px: f32,
+    line: f32,
     /// The size asked for by its place, and since when: told once it holds still.
     wants: Option<(Size, Instant)>,
     attached: bool,
@@ -93,7 +101,7 @@ impl Term {
     pub fn new() -> Term {
         let (heard, size) = (Heard::default(), Size { cols: 80, rows: 24 });
         let emu = Emulator::new(Config { scrolling_history: 10_000, ..Config::default() }, &size, heard.clone());
-        Term { emu, parser: Processor::new(), heard, size, wants: None, attached: false, exited: false, rest: 0.0, told: None, since: Instant::now(), focus: true }
+        Term { emu, parser: Processor::new(), heard, size, px: SIZE as f32, line: line(SIZE as f32), wants: None, attached: false, exited: false, rest: 0.0, told: None, since: Instant::now(), focus: true }
     }
 
     /// The daemon went: attached to again once it is back.
@@ -124,7 +132,7 @@ impl Term {
                             answer.push_str(&f(Rgb { r, g, b }));
                         }
                         Event::TextAreaSizeRequest(f) => {
-                            answer.push_str(&f(WindowSize { num_lines: self.size.rows as u16, num_cols: self.size.cols as u16, cell_width: 8, cell_height: LINE as u16 }));
+                            answer.push_str(&f(WindowSize { num_lines: self.size.rows as u16, num_cols: self.size.cols as u16, cell_width: 8, cell_height: self.line as u16 }));
                         }
                         // The clipboard is the human's: no program reads or writes it from here.
                         _ => {}
@@ -157,7 +165,7 @@ impl Term {
 
     fn point(&self, (x, y): (f32, f32), wide: f32) -> (Point, Side) {
         let col = (x / wide).max(0.0);
-        let row = (y / LINE).clamp(0.0, self.size.rows as f32 - 1.0) as i32;
+        let row = (y / self.line).clamp(0.0, self.size.rows as f32 - 1.0) as i32;
         let side = if col.fract() < 0.5 { Side::Left } else { Side::Right };
         let last = self.size.cols - 1;
         let (col, side) = if col as usize > last { (last, Side::Right) } else { (col as usize, side) };
@@ -380,7 +388,7 @@ impl Term {
     fn paint(&self, p: &mut cpui::Painter<'_>, look: &Screen, wide: f32, on: bool) {
         let content = self.emu.renderable_content();
         let font = |bold: bool, italic: bool| {
-            let f = Font::new(FACE, SIZE);
+            let f = Font::new(FACE, self.px);
             let f = if bold { f.bold() } else { f };
             if italic { f.italic() } else { f }
         };
@@ -405,7 +413,7 @@ impl Term {
             run.text.clear();
         };
         // The font is drawn at the middle of a line higher than its own.
-        let drop = ((LINE - SIZE * 1.32) / 2.0).round();
+        let drop = ((self.line - self.px * 1.32) / 2.0).round();
         // All grounds first: a wide glyph may reach over its cell's edge.
         let cells: Vec<_> = content
             .display_iter
@@ -428,7 +436,7 @@ impl Term {
         let fill = |p: &mut cpui::Painter<'_>, g: Option<(i32, usize, usize, Color)>| {
             if let Some((row, from, to, c)) = g {
                 let (l, r) = ((from as f32 * wide).round(), (to as f32 * wide).round());
-                p.rect(Rect::new(l, row as f32 * LINE, r - l, LINE), c);
+                p.rect(Rect::new(l, row as f32 * self.line, r - l, self.line), c);
             }
         };
         for &(row, col, _, _, bg, _, picked) in &cells {
@@ -443,11 +451,11 @@ impl Term {
         }
         fill(p, ground);
         for (row, col, cell, mut ink, _, here, _) in cells {
-            let (x, y) = (col as f32 * wide, row as f32 * LINE);
+            let (x, y) = (col as f32 * wide, row as f32 * self.line);
             let f = cell.flags;
             let cells = if f.contains(Flags::WIDE_CHAR) { 2.0 } else { 1.0 };
             if here && cursor.shape != CursorShape::Hidden {
-                let whole = Rect::new(x.round(), y, (x + wide * cells).round() - x.round(), LINE);
+                let whole = Rect::new(x.round(), y, (x + wide * cells).round() - x.round(), self.line);
                 match cursor.shape {
                     _ if !p.response().focused() => {
                         let Rect { x, y, w, h } = whole;
@@ -456,8 +464,8 @@ impl Term {
                         }
                     }
                     _ if !on => {}
-                    CursorShape::Beam => p.rect(Rect::new(whole.x, y, 1.0, LINE), look.cursor),
-                    CursorShape::Underline => p.rect(Rect::new(whole.x, y + LINE - 2.0, whole.w, 2.0), look.cursor),
+                    CursorShape::Beam => p.rect(Rect::new(whole.x, y, 1.0, self.line), look.cursor),
+                    CursorShape::Underline => p.rect(Rect::new(whole.x, y + self.line - 2.0, whole.w, 2.0), look.cursor),
                     _ => p.rect(whole, look.cursor),
                 }
                 if block && p.response().focused() {
@@ -469,9 +477,9 @@ impl Term {
                 flush(p, &mut run);
                 continue;
             }
-            for (flag, up) in [(Flags::ALL_UNDERLINES, 2.0), (Flags::STRIKEOUT, LINE / 2.0)] {
+            for (flag, up) in [(Flags::ALL_UNDERLINES, 2.0), (Flags::STRIKEOUT, self.line / 2.0)] {
                 if f.intersects(flag) {
-                    p.rect(Rect::new(x, y + LINE - up, wide * cells, 1.0), ink);
+                    p.rect(Rect::new(x, y + self.line - up, wide * cells, 1.0), ink);
                 }
             }
             let (bold, italic) = (f.contains(Flags::BOLD), f.contains(Flags::ITALIC));
@@ -489,7 +497,7 @@ impl Term {
                 continue;
             }
             flush(p, &mut run);
-            if drawn(p, c, Rect::new(x, y, wide, LINE), ink) {
+            if drawn(p, c, Rect::new(x, y, wide, self.line), ink) {
                 continue;
             }
             let mut one = String::from(c);
@@ -503,28 +511,28 @@ impl Term {
     }
 
     /// Drawn in all of its place. What is to be told to the daemon is added to `acts`.
-    pub fn show(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, panel: &str, pal: &Palette) -> Response {
-        let look = &pal.screen;
+    pub fn show(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, panel: &str, look: &Screen, px: f32) -> Response {
+        (self.px, self.line) = (px, line(px));
         let now = Instant::now();
         // It blinks for a while after a key, then rests: a terminal left alone draws nothing.
         let past = now.duration_since(self.since).as_millis();
         let blinks = past < 10_000;
         let on = !blinks || (past / BLINK) % 2 == 0;
-        let mut wide = SIZE * 0.6;
-        let r = ui.canvas(Sizing::FILL, Sizing::FILL).aria_role(cpui::accesskit::Role::Terminal).aria_label("終端").ime().keys(&KEYS).paint(|p| {
-            wide = p.measure(Font::new(FACE, SIZE), &"0".repeat(100)) / 100.0;
+        let mut wide = self.px * 0.6;
+        let r = ui.canvas(Sizing::FILL, Sizing::FILL).aria_role(cpui::accesskit::Role::Terminal).aria_label(tr!("終端")).ime().keys(&KEYS).paint(|p| {
+            wide = p.measure(Font::new(FACE, self.px), &"0".repeat(100)) / 100.0;
             self.paint(p, look, wide, on);
             if let Some(ime) = p.ime() {
                 let at = self.emu.renderable_content().cursor.point;
-                let (x, y) = (at.column.0 as f32 * wide, (at.line.0 + self.emu.grid().display_offset() as i32) as f32 * LINE);
+                let (x, y) = (at.column.0 as f32 * wide, (at.line.0 + self.emu.grid().display_offset() as i32) as f32 * self.line);
                 let text = ime.preedit();
-                let w = p.measure(Font::new(FACE, SIZE), text);
+                let w = p.measure(Font::new(FACE, self.px), text);
                 if !text.is_empty() {
-                    p.rect(Rect::new(x, y, w, LINE), look.bg);
-                    p.text(Font::new(FACE, SIZE), (x, y + ((LINE - SIZE * 1.32) / 2.0).round()), text, look.fg);
-                    p.rect(Rect::new(x, y + LINE - 1.0, w, 1.0), look.fg);
+                    p.rect(Rect::new(x, y, w, self.line), look.bg);
+                    p.text(Font::new(FACE, self.px), (x, y + ((self.line - self.px * 1.32) / 2.0).round()), text, look.fg);
+                    p.rect(Rect::new(x, y + self.line - 1.0, w, 1.0), look.fg);
                 }
-                p.ime_caret(Rect::new(x + w, y, 1.0, LINE));
+                p.ime_caret(Rect::new(x + w, y, 1.0, self.line));
             }
         });
         if std::mem::take(&mut self.focus) && !r.focused() {
@@ -549,12 +557,12 @@ impl Term {
     /// As many lines and columns as there is room for: told to the shell once its place holds
     /// still, so that an edge being dragged doesn't have it drawn again at each step.
     fn settle(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, panel: &str, at: Rect, wide: f32) {
-        if at.w < wide * 2.0 || at.h < LINE {
+        if at.w < wide * 2.0 || at.h < self.line {
             // Not laid out yet.
             ui.request_repaint();
             return;
         }
-        let size = Size { cols: (at.w / wide) as usize, rows: (at.h / LINE) as usize };
+        let size = Size { cols: (at.w / wide) as usize, rows: (at.h / self.line) as usize };
         let say = |t: &str| Act::Quiet(json!({ "t": t, "panel": panel, "cols": size.cols, "rows": size.rows }));
         if !self.attached {
             self.attached = true;
@@ -590,7 +598,7 @@ impl Term {
             ui.set_cursor(if theirs { cpui::CursorIcon::Default } else { cpui::CursorIcon::Text });
         }
         if r.hovered() && scroll != 0.0 {
-            self.rest += scroll / LINE;
+            self.rest += scroll / self.line;
             let lines = self.rest.trunc();
             self.rest -= lines;
             let n = lines.abs() as usize;
@@ -656,10 +664,10 @@ impl Term {
         let picked = self.emu.selection_to_string().filter(|s| !s.is_empty());
         let mut paste = None;
         ui.context_menu(r).children(|ui| {
-            if ui.menu_item("複製").shortcut(Shortcut::command('c').shift()).disabled(picked.is_none()).clicked() {
+            if ui.menu_item(tr!("複製")).shortcut(Shortcut::command('c').shift()).disabled(picked.is_none()).clicked() {
                 ui.copy_text(picked.as_deref().unwrap_or_default());
             }
-            if ui.menu_item("貼上").shortcut(Shortcut::command('v').shift()).clicked() {
+            if ui.menu_item(tr!("貼上")).shortcut(Shortcut::command('v').shift()).clicked() {
                 paste = ui.clipboard_text();
             }
         });
@@ -746,9 +754,13 @@ fn input(panel: &str, data: &str) -> Act {
 }
 
 impl Window {
-    /// The theme's own colors.
+    /// The theme's own colors, or those of the dark one that goes with it.
     fn palette(&self, ui: &Ui<'_>) -> &'static Palette {
-        crate::look::pair(crate::look::chosen(Some(&self.prefs.theme)))[ui.theme().is_dark() as usize]
+        let both = crate::look::pair(crate::look::chosen(Some(&self.prefs.theme)));
+        match both[(ui.theme().is_dark() || self.prefs.term_dark) as usize] {
+            p if self.prefs.term_dark && !p.dark => &crate::themes::THEMES[0],
+            p => p,
+        }
     }
 
     /// Before anything else is drawn: Tab and Escape are a terminal's while it has the keyboard.
@@ -775,18 +787,19 @@ impl Window {
 
     pub fn terminal(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let (pal, l) = (self.palette(ui), look(ui));
+        let px = self.prefs.term_px.clamp(*SIZES.start(), *SIZES.end()) as f32;
         let t = self.terms.entry(panel.into()).or_insert_with(Term::new);
         let acts = &mut self.acts;
         let mut focused = false;
         ui.stack().fill().bg(pal.screen.bg).children(|ui| {
             ui.column().fill().pt(6).pr(4).pb(4).pl(10).children(|ui| {
-                focused = ui.key(panel, |ui| t.show(ui, acts, panel, pal)).focused();
+                focused = ui.key(panel, |ui| t.show(ui, acts, panel, &pal.screen, px)).focused();
             });
             if t.exited {
                 ui.column().fill().justify_end().items_center().pb(16).children(|ui| {
                     ui.row().pl(12).pr(8).py(6).gap(10).items_center().rounded(8).border(1, l.line_strong).bg(l.raised).children(|ui| {
-                        ui.text("程序已結束").text_size(13);
-                        if ui.button("重新啟動").primary().small().clicked() {
+                        ui.text(tr!("程序已結束")).text_size(13);
+                        if ui.button(tr!("重新啟動")).primary().small().clicked() {
                             acts.push(Act::Quiet(json!({ "t": "term_restart", "panel": panel, "cols": t.size.cols, "rows": t.size.rows })));
                             t.focus = true;
                         }
@@ -813,11 +826,11 @@ impl Window {
         ui.dialog("setup").pane(780.0, 540.0).children(|ui| {
             ui.column().fill().p(20).gap(10).children(|ui| {
                 ui.text(&title).text_size(16).font_bold();
-                let hint = if done { "登入好了，可以關掉這個視窗。" } else { "照終端裡的步驟做：在瀏覽器裡登入，需要的話把代碼貼回來。登入好這裡會自己知道。" };
+                let hint = if done { tr!("登入好了，可以關掉這個視窗。") } else { tr!("照終端裡的步驟做：在瀏覽器裡登入，需要的話把代碼貼回來。登入好這裡會自己知道。") };
                 ui.text(hint).text_size(12.5).text_color(if done { l.ok } else { l.dim }).w_fill();
                 ui.column().fill().rounded(8).border(1, l.line).overflow_hidden().children(|ui| self.terminal(ui, &panel));
                 ui.row().w_fill().justify_end().children(|ui| {
-                    let b = ui.button(if done { "完成" } else { "關閉" });
+                    let b = ui.button(if done { tr!("完成") } else { tr!("關閉") });
                     if (if done { b.primary() } else { b.outline() }).clicked() {
                         ui.close_dialog("setup");
                     }
@@ -897,7 +910,7 @@ mod tests {
         assert!(home.contains("scratch"), "never one in use");
         let mut fonts = cpui_test::fonts();
         fonts.ui.insert(0, FontSpec::Name("PingFang TC".into()));
-        super::fonts(&mut fonts);
+        super::fonts(&mut fonts, "");
         let theme = crate::look::theme(crate::look::palette("default-dark").unwrap());
         let mut h = Harness::with(Setup::new().size(1280, 820).scale(2.0).fonts(fonts).theme(theme), Window::new(home.into(), true));
         let until = |h: &mut Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {

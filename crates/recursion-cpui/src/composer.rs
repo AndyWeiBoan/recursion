@@ -109,11 +109,11 @@ fn busy_line(ui: &mut Ui<'_>, l: Look, chat: &Chat) {
             ui.key(i, |ui| {
                 let names: Vec<String> = who.iter().map(|m| format!("@{}", m.alias)).collect();
                 let dot = if i > 0 { "· " } else { "" };
-                ui.text(format_args!("{dot}{} {what}", names.join("、"))).text_size(12.5).text_color(if *step { ink } else { l.dim }).truncate();
+                ui.text(format_args!("{dot}{} {what}", names.join(tr!("、")))).text_size(12.5).text_color(if *step { ink } else { l.dim }).truncate();
             });
         }
         if chat.members.iter().any(|m| !m.idle()) {
-            ui.text("esc 全部停止").text_size(12.5).text_color(l.dim);
+            ui.text(tr!("esc 全部停止")).text_size(12.5).text_color(l.dim);
         }
     });
 }
@@ -165,10 +165,10 @@ impl Window {
                     let n = chat.messages[at + 1..].iter().filter(|m| m.kind == "text").count();
                     ui.row().w_fill().h(30).px(10).gap(8).items_center().rounded(8).border(1, l.err.alpha(0.5)).children(|ui| {
                         ui.icon(icons::REWIND).size(13).text_color(l.err);
-                        ui.text("從這則訊息重新開始").text_size(12.5).font_semibold();
-                        ui.text(format_args!("這則和之後的 {n} 則訊息會被刪除 · 檔案變更不會復原")).text_size(12).text_color(l.dim).truncate();
+                        ui.text(tr!("從這則訊息重新開始")).text_size(12.5).font_semibold();
+                        ui.text(tr!("這則和之後的 {n} 則訊息會被刪除 · 檔案變更不會復原")).text_size(12).text_color(l.dim).truncate();
                         ui.spacer();
-                        if tool(ui, icons::CLOSE, "取消 rewind（Esc）", false).clicked() {
+                        if tool(ui, icons::CLOSE, tr!("取消 rewind（Esc）"), false).clicked() {
                             self.acts.push(Act::Rewind(None));
                         }
                     });
@@ -185,9 +185,9 @@ impl Window {
                     let mut format = None;
                     if self.formats {
                         ui.row().w_fill().px(4).gap(1).children(|ui| {
-                            for f in [(icons::BOLD, "粗體"), (icons::ITALIC, "斜體"), (icons::STRIKE, "刪除線"), (icons::CODE, "程式碼"), (icons::CODE_BLOCK, "程式碼區塊"), (icons::BULLETS, "清單"), (icons::NUMBERS, "編號清單")] {
+                            for f in [(icons::BOLD, tr!("粗體"), "**"), (icons::ITALIC, tr!("斜體"), "*"), (icons::STRIKE, tr!("刪除線"), "~~"), (icons::CODE, tr!("程式碼"), "`"), (icons::CODE_BLOCK, tr!("程式碼區塊"), "```"), (icons::BULLETS, tr!("清單"), "-"), (icons::NUMBERS, tr!("編號清單"), "1.")] {
                                 if ui.key(f.1, |ui| tool(ui, f.0, f.1, false)).clicked() {
-                                    format = Some(f.1);
+                                    format = Some(f.2);
                                 }
                             }
                         });
@@ -206,7 +206,7 @@ impl Window {
                         let mut th = ui.theme().with_font_size(15);
                         th.muted_foreground = l.dim2;
                         ui.with_theme(th, |ui| {
-                            let input = ui.text_input(&mut draft.text).placeholder("傳訊息（沒有 @ 就問全部 agent；Enter 送出，Shift+Enter 換行）").unframed().w_fill().autofocus();
+                            let input = ui.text_input(&mut draft.text).placeholder(tr!("傳訊息（沒有 @ 就問全部 agent；Enter 送出，Shift+Enter 換行）")).unframed().w_fill().autofocus();
                             if tall > 0.0 { input.multiline(1).h(tall).response() } else { input.multiline(1).max_rows(10).response() }
                         })
                     });
@@ -235,12 +235,12 @@ impl Window {
                         (th.radius, th.control_height_sm, th.font_size_sm) = (16.0, 32.0, 14.0);
                         ui.with_theme(th, |ui| {
                             if chat.active && empty {
-                                if ui.button("停止").icon(icons::STOP).icon_only().small().tooltip("停止所有 agent").clicked() {
+                                if ui.button(tr!("停止")).icon(icons::STOP).icon_only().small().tooltip(tr!("停止所有 agent")).clicked() {
                                     self.acts.push(Act::Send(json!({ "t": "ws_stop", "panel": panel })));
                                 }
                             } else {
-                                let send = ui.button("送出").icon(icons::UP).icon_only().small();
-                                go |= if empty { send.disabled(true).tooltip("送出（Enter）").clicked() } else { send.primary().disabled(away).tooltip("送出（Enter）").clicked() };
+                                let send = ui.button(tr!("送出")).icon(icons::UP).icon_only().small();
+                                go |= if empty { send.disabled(true).tooltip(tr!("送出（Enter）")).clicked() } else { send.primary().disabled(away).tooltip(tr!("送出（Enter）")).clicked() };
                             }
                         });
                         lists
@@ -277,7 +277,7 @@ impl Window {
                     self.boards.insert(panel.into());
                 }
                 Some(_) => {}
-                None => (go, _) = (false, self.acts.push(Act::Say("請描述要畫的內容，並指定一位可用的 Agent".into()))),
+                None => (go, _) = (false, self.acts.push(Act::Say(tr!("請描述要畫的內容，並指定一位可用的 Agent").into()))),
             }
         }
         if go && !away && !(draft.text.trim().is_empty() && draft.files.is_empty()) {
@@ -306,7 +306,7 @@ impl Window {
                         ui.text(name.rsplit('/').next().unwrap_or(name)).text_size(12.5);
                         ui.icon(icons::CLOSE).size(11).text_color(l.dim);
                     });
-                    ui.tooltip(&r, format_args!("拿掉「{name}」"));
+                    ui.tooltip(&r, tr!("拿掉「{name}」"));
                     r.clicked()
                 })
             };
@@ -320,36 +320,36 @@ impl Window {
 
     /// The buttons under the words; of these, the two that open a list over the box.
     fn tools(&mut self, ui: &mut Ui<'_>, panel: &str, d: &Draft) -> [Response; 2] {
-        if tool(ui, icons::FORMAT, "格式", self.formats).clicked() {
+        if tool(ui, icons::FORMAT, tr!("格式"), self.formats).clicked() {
             self.formats = !self.formats;
         }
-        if tool(ui, icons::ATTACH, "引用檔案（也可以把檔案拖進來）", false).clicked() {
-            ui.show_file_dialog(("files", panel), FileDialog::open_files().title("選擇檔案"));
+        if tool(ui, icons::ATTACH, tr!("引用檔案（也可以把檔案拖進來）"), false).clicked() {
+            ui.show_file_dialog(("files", panel), FileDialog::open_files().title(tr!("選擇檔案")));
         }
         if let Some(paths) = ui.file_dialog_result(("files", panel)) {
             let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
             self.acts.push(Act::Send(json!({ "t": "files_grant", "panel": panel, "paths": paths })));
         }
-        if tool(ui, icons::POLL, "發起投票：每個 agent 選一個並附理由", false).clicked() {
+        if tool(ui, icons::POLL, tr!("發起投票：每個 agent 選一個並附理由"), false).clicked() {
             self.acts.push(Act::PollForm);
         }
-        let ask = tool(ui, icons::ASKS, "請 agent 寫成文件，或排成待辦、流程", !d.spells.is_empty());
+        let ask = tool(ui, icons::ASKS, tr!("請 agent 寫成文件，或排成待辦、流程"), !d.spells.is_empty());
         if ask.clicked() {
             self.search.clear();
         }
-        let skill = tool(ui, icons::SKILL, "請 agent 用某個 Skill 回答", d.skill.is_some());
+        let skill = tool(ui, icons::SKILL, tr!("請 agent 用某個 Skill 回答"), d.skill.is_some());
         if skill.clicked() {
             self.search.clear();
             self.acts.push(Act::Send(json!({ "t": "ws_skills", "panel": panel })));
         }
-        let board = tool(ui, icons::BOARD.thick(17.0), "白板", self.boards.contains(panel));
+        let board = tool(ui, icons::BOARD.thick(17.0), tr!("白板"), self.boards.contains(panel));
         if board.clicked() {
             if !self.boards.remove(panel) {
                 self.boards.insert(panel.into());
                 self.board_full = false;
             }
         }
-        let (icon, tip) = if self.tall { (icons::ZOOM_OUT, "收回輸入框") } else { (icons::ZOOM_IN, "放大輸入框") };
+        let (icon, tip) = if self.tall { (icons::ZOOM_OUT, tr!("收回輸入框")) } else { (icons::ZOOM_IN, tr!("放大輸入框")) };
         if tool(ui, icon, tip, self.tall).clicked() {
             self.tall = !self.tall;
             self.mention.focus = true;
@@ -360,7 +360,7 @@ impl Window {
     fn lists(&mut self, ui: &mut Ui<'_>, [ask, skill]: [Response; 2], whole: &Response, panel: &str, d: &mut Draft, l: Look) {
         // A debate or a swarm needs more than a prompt: not from here yet.
         let spells: Vec<Spell> = self.model.spells.iter().filter(|s| s.action.is_empty() && !s.hidden && !s.retired()).cloned().collect();
-        if let Some(s) = pick(ui, &ask, whole, &mut self.search, &spells, "搜尋指令…", "沒有符合的指令", l) {
+        if let Some(s) = pick(ui, &ask, whole, &mut self.search, &spells, tr!("搜尋指令…"), tr!("沒有符合的指令"), l) {
             match d.spells.iter().position(|x| x.name == s.name) {
                 Some(i) => drop(d.spells.remove(i)),
                 None => d.spells.push(s),
@@ -368,7 +368,7 @@ impl Window {
         }
         let none = vec![];
         let skills = self.model.skills.get(panel).unwrap_or(&none);
-        if let Some(s) = pick(ui, &skill, whole, &mut self.search, skills, "搜尋 Skill…", "這些 agent 沒有可用的 Skill", l) {
+        if let Some(s) = pick(ui, &skill, whole, &mut self.search, skills, tr!("搜尋 Skill…"), tr!("這些 agent 沒有可用的 Skill"), l) {
             d.skill = Some(s.name);
         }
     }
@@ -384,9 +384,9 @@ impl Window {
                 }
             });
             let who = match (chat.members.len(), all) {
-                (0, _) => "加入 agent".into(),
+                (0, _) => tr!("加入 agent").into(),
                 (1, true) => format!("@{}", chat.members[0].alias),
-                (n, true) => format!("everyone（{n} 位）"),
+                (n, true) => tr!("everyone（{n} 位）"),
                 _ => to.iter().map(|m| format!("@{}", m.alias)).collect::<Vec<_>>().join(" "),
             };
             beside(ui, |ui| drop(ui.text(who).text_size(12.5).text_color(l.dim).truncate()));
@@ -398,23 +398,23 @@ impl Window {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         avatar(ui, &m.kind, 24);
                         ui.column().w_fill().children(|ui| {
-                            ui.text(format_args!("@{}{}", m.alias, if m.muted { "（靜音）" } else { "" })).text_size(14).font_semibold().truncate();
+                            ui.text(format_args!("@{}{}", m.alias, if m.muted { tr!("（靜音）") } else { "" })).text_size(14).font_semibold().truncate();
                             let used = (m.context_window > 0).then(|| format!("Context {:.0}%", m.context_used as f64 * 100.0 / m.context_window as f64));
-                            let what = if m.waits() { "等你核准".into() } else if !m.idle() { "回覆中".into() } else { used.unwrap_or_else(|| m.runs().into()) };
+                            let what = if m.waits() { tr!("等你核准").into() } else if !m.idle() { tr!("回覆中").into() } else { used.unwrap_or_else(|| m.runs().into()) };
                             ui.text(what).text_size(11.5).text_color(l.dim);
                         });
                         if m.idle() {
-                            if tool(ui, icons::ZOOM_OUT.at(15.0), "壓縮它的記憶", false).clicked() {
+                            if tool(ui, icons::ZOOM_OUT.at(15.0), tr!("壓縮它的記憶"), false).clicked() {
                                 self.acts.push(Act::Send(json!({ "t": "ws_compact", "panel": panel, "member": m.id })));
                             }
-                        } else if tool(ui, icons::STOP.at(12.0), "停止它", false).clicked() {
+                        } else if tool(ui, icons::STOP.at(12.0), tr!("停止它"), false).clicked() {
                             self.acts.push(Act::Send(json!({ "t": "ws_stop_agent", "panel": panel, "member": m.id })));
                         }
-                        let (icon, tip) = if m.muted { (icons::MUTED.at(15.0), "解除靜音") } else { (icons::UNMUTED.at(15.0), "靜音") };
+                        let (icon, tip) = if m.muted { (icons::MUTED.at(15.0), tr!("解除靜音")) } else { (icons::UNMUTED.at(15.0), tr!("靜音")) };
                         if tool(ui, icon, tip, m.muted).clicked() {
                             self.acts.push(Act::Send(json!({ "t": "ws_mute", "panel": panel, "member": m.id, "on": !m.muted })));
                         }
-                        if tool(ui, icons::CLOSE.at(15.0), "移出聊天", false).clicked() {
+                        if tool(ui, icons::CLOSE.at(15.0), tr!("移出聊天"), false).clicked() {
                             ui.close_popover();
                             self.acts.push(crate::side::remove_agent(panel, m));
                         }
@@ -424,7 +424,7 @@ impl Window {
             ui.column().w_fill().h(1).bg(l.line).children(|_| {});
             ui.column().w_fill().mx(-8).mb(-8).children(|ui| {
                 add_agent(ui, &mut self.acts, panel, &chat.members);
-                if ui.menu_item("設定").icon(icons::SETTINGS).clicked() {
+                if ui.menu_item(tr!("設定")).icon(icons::SETTINGS).clicked() {
                     ui.close_popover();
                     self.acts.push(Act::ChatSettings(panel.into(), crate::settings::Of::Chat));
                 }
@@ -473,11 +473,11 @@ impl Window {
                     let (_, r) = row.hover(|s| s.bg(l.sel)).children_with_response(|ui| {
                         match m {
                             Some(m) => avatar(ui, &m.kind, 18),
-                            None => ui.row().size(18, 18).rounded_full().bg(l.line_strong).center().children(|ui| drop(ui.text("＊").text_size(10).font_bold().text_color(cpui::Color::hex(0xffffff)))),
+                            None => ui.row().size(18, 18).rounded_full().bg(l.line_strong).center().children(|ui| drop(ui.text(tr!("＊")).text_size(10).font_bold().text_color(cpui::Color::hex(0xffffff)))),
                         }
                         ui.text(format_args!("@{name}")).text_size(12.5);
                         ui.spacer();
-                        ui.text(m.map_or("所有 agent", |m| m.runs())).text_size(11).text_color(l.dim).truncate();
+                        ui.text(m.map_or(tr!("所有 agent"), |m| m.runs())).text_size(11).text_color(l.dim).truncate();
                     });
                     if r.clicked() {
                         clicked = Some(i);
@@ -492,17 +492,17 @@ impl Window {
 fn reformat(ui: &mut Ui<'_>, input: &Response, text: &str, how: &str) {
     let Some(sel) = ui.text_selection(input).map(|s| s.range()).filter(|r| text.get(r.clone()).is_some()) else { return };
     let (range, new, select) = match how {
-        "清單" | "編號清單" => {
-            let (range, new) = listed(text, sel, how == "編號清單");
+        "-" | "1." => {
+            let (range, new) = listed(text, sel, how == "1.");
             let end = range.start + new.len();
             (range, new, end..end)
         }
-        "程式碼區塊" => {
+        "```" => {
             let new = format!("```\n{}\n```", &text[sel.clone()]);
             let select = sel.start + 4..sel.end + 4;
             (sel, new, select)
         }
-        _ => mark(text, sel, match how { "粗體" => "**", "斜體" => "*", "刪除線" => "~~", _ => "`" }),
+        _ => mark(text, sel, how),
     };
     ui.replace_text(input, range, &new);
     ui.select_text(input, select);

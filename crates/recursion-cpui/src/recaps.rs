@@ -69,10 +69,10 @@ pub fn elapsed(since: u64) -> String {
 /// What a chapter's mark is, and its colour.
 fn kind_of(m: &Mark, l: Look) -> (&'static str, Color) {
     match m.kind.as_str() {
-        "decision" => ("決定", l.ok),
-        "agent_decision" => ("agent 決定（未經你確認）", l.ok),
-        "proposal" => ("提議", l.ok),
-        _ => ("待辦", l.accent),
+        "decision" => (tr!("決定"), l.ok),
+        "agent_decision" => (tr!("agent 決定（未經你確認）"), l.ok),
+        "proposal" => (tr!("提議"), l.ok),
+        _ => (tr!("待辦"), l.accent),
     }
 }
 
@@ -133,12 +133,12 @@ pub fn meter(ui: &mut Ui<'_>, l: Look, part: f32) {
 
 /// What a summary being written is at, in a line.
 fn at_what(m: &Making) -> String {
-    let Some(w) = &m.writing else { return "準備中…".into() };
+    let Some(w) = &m.writing else { return tr!("準備中…").into() };
     let who = if w.model.is_empty() { format!("@{}", w.by) } else { w.model.clone() };
     match w {
-        w if w.nth > 1 => format!("{who} 正在修正草稿（第 {} 次）…", w.nth),
-        w if w.chars > 0 => format!("{who} 正在寫草稿 · 已寫 {} 字", crate::dash::num(w.chars as i64)),
-        _ => format!("{who} 正在讀 {} 則…", crate::dash::num((m.to - m.from.min(m.to) + 1) as i64)),
+        w if w.nth > 1 => tr!("{who} 正在修正草稿（第 {} 次）…", w.nth),
+        w if w.chars > 0 => tr!("{who} 正在寫草稿 · 已寫 {} 字", crate::dash::num(w.chars as i64)),
+        _ => tr!("{who} 正在讀 {} 則…", crate::dash::num((m.to - m.from.min(m.to) + 1) as i64)),
     }
 }
 
@@ -176,20 +176,20 @@ fn mark(ui: &mut Ui<'_>, l: Look, m: &Mark) {
 fn draft(ui: &mut Ui<'_>, l: Look, by: &str, d: &mut Draft) {
     let ink = ui.theme().foreground;
     ui.column().w_fill().gap(5).children(|ui| {
-        ui.text(format_args!("{} 寫的草稿。點任何文字就能直接改，按 × 可以刪掉決定、待辦或名詞。", if by.is_empty() { "agent".into() } else { format!("@{by}") })).text_size(12).text_color(l.dim);
-        ui.key("title", |ui| ed(ui, l, &mut d.title, 18.0, ink, "標題"));
-        ui.key("summary", |ui| ed(ui, l, &mut d.summary, 14.0, ink, "摘要"));
+        ui.text(tr!("{} 寫的草稿。點任何文字就能直接改，按 × 可以刪掉決定、待辦或名詞。", if by.is_empty() { "agent".into() } else { format!("@{by}") })).text_size(12).text_color(l.dim);
+        ui.key("title", |ui| ed(ui, l, &mut d.title, 18.0, ink, tr!("標題")));
+        ui.key("summary", |ui| ed(ui, l, &mut d.summary, 14.0, ink, tr!("摘要")));
         let n = d.summary.trim().chars().count();
         ui.row().w_fill().justify_end().children(|ui| drop(ui.text(format_args!("{n}/{SUMMARY_MAX}")).mono().text_size(11).text_color(if n > SUMMARY_MAX { l.err } else { l.dim })));
-        section(ui, l, "章節", d.chapters.len());
+        section(ui, l, tr!("章節"), d.chapters.len());
         for (i, c) in d.chapters.iter_mut().enumerate() {
             ui.key(("chapter", i), |ui| {
                 ui.column().w_fill().h(1).bg(l.line).children(|_| {});
                 ui.row().w_fill().py(6).gap(10).items_start().children(|ui| {
                     ui.row().w(18).pt(5).justify_end().children(|ui| drop(ui.text(i + 1).mono().text_size(11.5).text_color(l.dim)));
                     ui.column().w_fill().gap(3).children(|ui| {
-                        ui.key("name", |ui| ed(ui, l, &mut c.title, 13.5, ink, "章節標題"));
-                        ui.key("desc", |ui| ed(ui, l, &mut c.desc, 12.5, l.dim, "章節說明"));
+                        ui.key("name", |ui| ed(ui, l, &mut c.title, 13.5, ink, tr!("章節標題")));
+                        ui.key("desc", |ui| ed(ui, l, &mut c.desc, 12.5, l.dim, tr!("章節說明")));
                         ui.text(format_args!("#{}–#{}", c.from, c.to)).mono().text_size(11).text_color(l.dim2);
                         let mut gone = None;
                         for (j, m) in c.marks.iter().enumerate() {
@@ -197,7 +197,7 @@ fn draft(ui: &mut Ui<'_>, l: Look, by: &str, d: &mut Draft) {
                                 ui.row().w_fill().gap(8).items_start().children(|ui| {
                                     mark(ui, l, m);
                                     ui.text(&m.text).text_size(12.5).line_height(19).w_fill();
-                                    if tool(ui, icons::CLOSE.at(12.0), "拿掉", false).clicked() {
+                                    if tool(ui, icons::CLOSE.at(12.0), tr!("拿掉"), false).clicked() {
                                         gone = Some(j);
                                     }
                                 });
@@ -211,15 +211,15 @@ fn draft(ui: &mut Ui<'_>, l: Look, by: &str, d: &mut Draft) {
             });
         }
         if !d.glossary.is_empty() {
-            section(ui, l, "名詞", d.glossary.len());
+            section(ui, l, tr!("名詞"), d.glossary.len());
         }
         let mut gone = None;
         for (i, t) in d.glossary.iter_mut().enumerate() {
             ui.key(("term", i), |ui| {
                 ui.row().w_fill().gap(14).items_start().children(|ui| {
-                    ui.column().w(110).children(|ui| ed(ui, l, &mut t.name, 12.5, ink, "名詞"));
-                    ui.column().w_fill().children(|ui| ed(ui, l, &mut t.desc, 12.5, l.dim, "說明"));
-                    if tool(ui, icons::CLOSE.at(12.0), "拿掉", false).clicked() {
+                    ui.column().w(110).children(|ui| ed(ui, l, &mut t.name, 12.5, ink, tr!("名詞")));
+                    ui.column().w_fill().children(|ui| ed(ui, l, &mut t.desc, 12.5, l.dim, tr!("說明")));
+                    if tool(ui, icons::CLOSE.at(12.0), tr!("拿掉"), false).clicked() {
                         gone = Some(i);
                     }
                 });
@@ -274,13 +274,13 @@ impl Window {
         }
         let busy: Vec<String> = chat.members.iter().filter(|m| !m.idle()).map(|m| format!("@{}", m.alias)).collect();
         let (title, text) = match stretch(chat, a.upto) {
-            None => ("沒有可以封存的訊息".to_string(), "上一段回顧之後還沒有新的訊息。".to_string()),
-            Some(_) if !busy.is_empty() => ("現在還不能封存".into(), format!("要等 {} 做完才能封存。", busy.join(" "))),
-            Some((from, to, n)) => (format!("封存 #{from}–#{to}（{n} 則）？"), "訊息會從聊天移到回顧卡片，之後可以在卡片上總結。agent 的記憶不動，只會收到通知。".into()),
+            None => (tr!("沒有可以封存的訊息").to_string(), tr!("上一段回顧之後還沒有新的訊息。").to_string()),
+            Some(_) if !busy.is_empty() => (tr!("現在還不能封存").into(), tr!("要等 {} 做完才能封存。", busy.join(" "))),
+            Some((from, to, n)) => (tr!("封存 #{from}–#{to}（{n} 則）？"), tr!("訊息會從聊天移到回顧卡片，之後可以在卡片上總結。agent 的記憶不動，只會收到通知。").into()),
         };
         let can = busy.is_empty();
         let to = stretch(chat, a.upto).filter(|_| can).map(|s| s.1);
-        if ui.alert_dialog("archive", &title).description(&text).cancel("取消").confirm(if to.is_some() { "封存" } else { "知道了" }).confirmed() {
+        if ui.alert_dialog("archive", &title).description(&text).cancel(tr!("取消")).confirm(if to.is_some() { tr!("封存") } else { tr!("知道了") }).confirmed() {
             if let Some(to) = to {
                 self.acts.push(Act::Send(json!({ "t": "recap_clear", "panel": a.panel, "upto": to, "summarize": false, "compact": false })));
                 self.know.chip = "recap".into();
@@ -298,15 +298,15 @@ impl Window {
         let Some(m) = self.model.books.making.get_mut(panel) else { return };
         let range = format!("#{}–#{}", m.from, m.to);
         let (icon, words, ink) = if m.draft.is_some() {
-            (icons::RECAP, "總結草稿好了 · 看草稿".to_string(), l.accent)
+            (icons::RECAP, tr!("總結草稿好了 · 看草稿").to_string(), l.accent)
         } else if !m.error.is_empty() {
-            (icons::RECAP, "總結沒寫成 · 打開".into(), l.err)
+            (icons::RECAP, tr!("總結沒寫成 · 打開").into(), l.err)
         } else {
             ui.request_repaint_after(Duration::from_secs(1));
             let w = m.writing.as_ref();
             let who = w.map_or(String::new(), |w| if w.model.is_empty() { format!("@{} ", w.by) } else { format!("{} ", w.model) });
-            let chars = w.filter(|w| w.chars > 0).map_or(String::new(), |w| format!(" · 已寫 {} 字", crate::dash::num(w.chars as i64)));
-            (icons::BUSY, format!("{who}正在總結 {range}{chars} · {}", elapsed(m.since)), l.dim)
+            let chars = w.filter(|w| w.chars > 0).map_or(String::new(), |w| tr!(" · 已寫 {} 字", crate::dash::num(w.chars as i64)));
+            (icons::BUSY, tr!("{who}正在總結 {range}{chars} · {}", elapsed(m.since)), l.dim)
         };
         let (_, r) = ui.row().h(24).px(7).gap(6).items_center().rounded(6).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
             ui.icon(icon).size(13).text_color(ink);
@@ -322,23 +322,23 @@ impl Window {
     /// Materials' recaps: this chat's, then those of the project's other chats, only to read.
     pub fn recap_pane(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, q: &str) {
         let l = look(ui);
-        let Some(all) = self.recaps_of(panel) else { return none(ui, l, "載入中…") };
+        let Some(all) = self.recaps_of(panel) else { return none(ui, l, tr!("載入中…")) };
         let q = q.trim().to_lowercase();
         let mut found: Vec<&Recap> = all.iter().filter(|r| r.has(&q)).collect();
         found.sort_by_key(|r| std::cmp::Reverse(r.end));
         if found.is_empty() {
-            return none(ui, l, if q.is_empty() { "還沒有回顧。在訊息上按右鍵「封存到這裡」，把告一段落的對話封存成回顧卡片。" } else { "沒有符合的回顧" });
+            return none(ui, l, if q.is_empty() { tr!("還沒有回顧。在訊息上按右鍵「封存到這裡」，把告一段落的對話封存成回顧卡片。") } else { tr!("沒有符合的回顧") });
         }
         let (mine, others): (Vec<&Recap>, Vec<&Recap>) = found.into_iter().partition(|r| r.chat == panel);
         let project = self.project_of(panel).map(|p| p.id.clone()).unwrap_or_default();
         let sorted = self.wiki_of(&project, panel).filter(|w| !w.items.is_empty()).map(|w| w.sorted_recaps.clone()).unwrap_or_default();
-        for (k, (name, list)) in [("這個 chat", mine), ("其他 chat · 唯讀", others)].into_iter().enumerate() {
+        for (k, (name, list)) in [(tr!("這個 chat"), mine), (tr!("其他 chat · 唯讀"), others)].into_iter().enumerate() {
             if k == 1 && list.is_empty() {
                 continue;
             }
             section(ui, l, name, list.len());
             if list.is_empty() {
-                ui.text("這個 chat 還沒有回顧。").text_size(12.5).text_color(l.dim);
+                ui.text(tr!("這個 chat 還沒有回顧。")).text_size(12.5).text_color(l.dim);
             }
             let (away, there): (Vec<&Recap>, Vec<&Recap>) = list.into_iter().partition(|r| r.hidden);
             for r in there {
@@ -346,7 +346,7 @@ impl Window {
             }
             if !away.is_empty() {
                 let open = self.recaps.archived[k];
-                if ui.key(("archived", k), |ui| ui.button(format_args!("已封存 · {}", away.len())).icon(if open { icons::DROPDOWN } else { icons::EXPAND }).ghost().small().clicked()) {
+                if ui.key(("archived", k), |ui| ui.button(tr!("已封存 · {}", away.len())).icon(if open { icons::DROPDOWN } else { icons::EXPAND }).ghost().small().clicked()) {
                     self.recaps.archived[k] = !open;
                 }
                 if open {
@@ -389,7 +389,7 @@ impl Window {
                     drop(if open { t } else { t.line_clamp(2) });
                 } else {
                     for (k, t) in [&r.opening, &r.closing].into_iter().enumerate().filter(|(k, t)| !t.is_empty() && (*k == 0 || **t != r.opening)) {
-                        ui.key(("end", k), |ui| drop(ui.text(format_args!("{}「{t}」", if k == 0 { "" } else { "⋯" })).text_size(12).text_color(l.dim).truncate()));
+                        ui.key(("end", k), |ui| drop(ui.text(tr!("{}「{t}」", if k == 0 { "" } else { "⋯" })).text_size(12).text_color(l.dim).truncate()));
                     }
                 }
                 if !r.draft.glossary.is_empty() {
@@ -431,14 +431,14 @@ impl Window {
                 }
             });
             ui.row().w_fill().pl(18).pt(6).children(|ui| {
-                let mut about = format!("{} · {} 則", span(r), r.count);
+                let mut about = tr!("{} · {} 則", span(r), r.count);
                 if r.summed() {
-                    about.push_str(&format!(" · {} 章", r.draft.chapters.len()));
+                    about.push_str(&tr!(" · {} 章", r.draft.chapters.len()));
                 }
                 if !mine && !r.chat_label.is_empty() {
                     about.push_str(&format!(" · {}", r.chat_label));
                 }
-                let waits = if drafting { "總結草稿好了" } else if !r.summed() && making.is_none() { "還沒總結" } else { "" };
+                let waits = if drafting { tr!("總結草稿好了") } else if !r.summed() && making.is_none() { tr!("還沒總結") } else { "" };
                 ui.row().w_fill().min_w(0).gap(6).overflow_hidden().children(|ui| {
                     ui.text(&about).text_size(11.5).text_color(l.dim).truncate();
                     if !waits.is_empty() {
@@ -450,52 +450,52 @@ impl Window {
             ui.row().w_fill().pl(18).py(6).gap(4).items_center().children(|ui| {
                 ui.spacer();
                 if !mine {
-                    if tool(ui, icons::PREVIEW.at(15.0), "看章節和原文", false).clicked() {
+                    if tool(ui, icons::PREVIEW.at(15.0), tr!("看章節和原文"), false).clicked() {
                         self.read_recap(ui, Of::Chat(panel.into()), r.id, None);
                     }
                     return;
                 }
                 if let Some(m) = &making {
                     if let Some(d) = &m.draft {
-                        if ui.button("存檔").primary().small().disabled(!d.ready()).tooltip("存檔後卡片會有標題、章節和名詞；原本的總結會被取代。").clicked() {
+                        if ui.button(tr!("存檔")).primary().small().disabled(!d.ready()).tooltip(tr!("存檔後卡片會有標題、章節和名詞；原本的總結會被取代。")).clicked() {
                             self.acts.push(Act::Send(json!({ "t": "recap_save", "panel": panel, "id": r.id, "draft": d })));
                         }
-                    } else if !m.error.is_empty() && ui.button("重新寫").primary().small().clicked() {
+                    } else if !m.error.is_empty() && ui.button(tr!("重新寫")).primary().small().clicked() {
                         self.acts.push(Act::Send(json!({ "t": "recap_summarize", "panel": panel, "id": r.id })));
                     }
-                    if ui.button(if drafting { "捨棄草稿" } else { "取消" }).outline().small().clicked() {
+                    if ui.button(if drafting { tr!("捨棄草稿") } else { tr!("取消") }).outline().small().clicked() {
                         self.acts.push(Act::Send(json!({ "t": "recap_cancel", "panel": panel })));
                         gone = true;
                     }
-                } else if !r.summed() && ui.button("總結").outline().small().disabled(busy).tooltip("請 agent 讀這段原文，寫標題、章節和名詞（要花一點用量），你看過再存檔").clicked() {
+                } else if !r.summed() && ui.button(tr!("總結")).outline().small().disabled(busy).tooltip(tr!("請 agent 讀這段原文，寫標題、章節和名詞（要花一點用量），你看過再存檔")).clicked() {
                     self.acts.push(Act::Send(json!({ "t": "recap_summarize", "panel": panel, "id": r.id })));
                 }
-                if tool(ui, icons::PREVIEW.at(15.0), if r.summed() { "看章節和原文" } else { "看原文" }, false).clicked() {
+                if tool(ui, icons::PREVIEW.at(15.0), if r.summed() { tr!("看章節和原文") } else { tr!("看原文") }, false).clicked() {
                     self.read_recap(ui, Of::Chat(panel.into()), r.id, None);
                 }
                 if making.is_some() {
                     return;
                 }
-                if r.summed() && tool_if(ui, icons::SUMMARIZE.at(15.0), if busy { "正在寫一份總結，等它寫完或先取消" } else { "重新總結" }, false, !busy).clicked() {
+                if r.summed() && tool_if(ui, icons::SUMMARIZE.at(15.0), if busy { tr!("正在寫一份總結，等它寫完或先取消") } else { tr!("重新總結") }, false, !busy).clicked() {
                     self.acts.push(Act::Send(json!({ "t": "recap_summarize", "panel": panel, "id": r.id })));
                 }
                 let latest = chat.recaps.iter().rev().find(|x| !x.deleted).is_some_and(|x| x.id == r.id);
-                if tool_if(ui, icons::REWIND.at(15.0), if latest { "還原到聊天：卡片會拿掉，總結也一起拿掉" } else { "只能還原最新的一張回顧" }, false, latest).clicked() {
+                if tool_if(ui, icons::REWIND.at(15.0), if latest { tr!("還原到聊天：卡片會拿掉，總結也一起拿掉") } else { tr!("只能還原最新的一張回顧") }, false, latest).clicked() {
                     self.acts.push(Act::Send(json!({ "t": "recap_restore", "panel": panel, "id": r.id })));
                 }
                 let (icon, tip) = match (r.hidden, sorted) {
-                    (true, _) => (icons::UNARCHIVE, "放回清單"),
-                    (_, true) => (icons::ARCHIVE, "封存：從列表移除，它的決定已在 Wiki"),
-                    _ => (icons::ARCHIVE, "它的決定還沒整理進 Wiki，整理完才能封存"),
+                    (true, _) => (icons::UNARCHIVE, tr!("放回清單")),
+                    (_, true) => (icons::ARCHIVE, tr!("封存：從列表移除，它的決定已在 Wiki")),
+                    _ => (icons::ARCHIVE, tr!("它的決定還沒整理進 Wiki，整理完才能封存")),
                 };
                 if tool_if(ui, icon.at(15.0), tip, false, r.hidden || sorted).clicked() {
                     self.acts.push(Act::Send(json!({ "t": "recap_hide", "panel": panel, "id": r.id, "hidden": !r.hidden })));
                 }
-                if tool(ui, icons::TRASH.at(15.0), "永久刪除", false).clicked() {
+                if tool(ui, icons::TRASH.at(15.0), tr!("永久刪除"), false).clicked() {
                     self.acts.push(Act::Sure {
-                        title: format!("永久刪除「{}」？", r.name()),
-                        text: "連原文一起刪掉，不能復原。".into(),
-                        yes: "刪除".into(),
+                        title: tr!("永久刪除「{}」？", r.name()),
+                        text: tr!("連原文一起刪掉，不能復原。").into(),
+                        yes: tr!("刪除").into(),
                         then: json!({ "t": "recap_delete", "panel": panel, "id": r.id }),
                     });
                 }
@@ -509,8 +509,8 @@ impl Window {
     /// The name of who wrote a message of a recap.
     fn writer(&self, chat: &str, from: &str) -> String {
         match from {
-            "you" => "你".into(),
-            "system" => "系統".into(),
+            "you" => tr!("你").into(),
+            "system" => tr!("系統").into(),
             _ => {
                 let known = self.model.chats.get(chat).and_then(|c| c.members.iter().find(|m| m.id == from).map(|m| &m.alias).or_else(|| c.former.get(from)));
                 let known = known.or_else(|| self.model.roster.get(chat)?.iter().find(|m| m.id == from).map(|m| &m.alias));
@@ -535,10 +535,10 @@ impl Window {
         let acts = &mut self.acts;
         let msgs = messages.want(&format!("{name}/{}", v.id), || acts.push(Act::Quiet(ask)));
         ui.dialog("recap").pane(1100.0, 760.0).children(|ui| match list {
-            None => none(ui, l, "載入中…"),
+            None => none(ui, l, tr!("載入中…")),
             Some(None) => drop(ui.column().fill().center().gap(12).children(|ui| {
-                ui.text("找不到這段回顧").text_size(13).text_color(l.dim);
-                if ui.button("關閉").small().outline().clicked() {
+                ui.text(tr!("找不到這段回顧")).text_size(13).text_color(l.dim);
+                if ui.button(tr!("關閉")).small().outline().clicked() {
                     ui.close_dialog("recap");
                 }
             })),
@@ -564,27 +564,27 @@ impl Window {
     fn index_of(&mut self, ui: &mut Ui<'_>, l: Look, v: &mut Reading, r: &Recap, msgs: Option<&Vec<Msg>>) {
         ui.text(r.name()).text_size(16).font_bold().w_fill();
         let by = if r.by.is_empty() { String::new() } else { format!(" · @{}", r.by) };
-        ui.text(format_args!("{} · #{}–#{} · {} 則{by}", span(r), r.from, r.to, r.count)).text_size(11.5).text_color(l.dim).w_fill();
+        ui.text(tr!("{} · #{}–#{} · {} 則{by}", span(r), r.from, r.to, r.count)).text_size(11.5).text_color(l.dim).w_fill();
         ui.column().w_fill().px(10).py(8).gap(8).rounded(8).bg(l.lit(0.4)).children(|ui| {
             if r.summed() {
                 return drop(ui.text(&r.draft.summary).text_size(13).line_height(20).w_fill());
             }
-            ui.text("這段還沒總結：右邊是全部原文。").text_size(13).text_color(l.dim).w_fill();
+            ui.text(tr!("這段還沒總結：右邊是全部原文。")).text_size(13).text_color(l.dim).w_fill();
             if let Of::Chat(p) = &v.of {
                 let busy = self.model.books.making.contains_key(p);
-                if r.chat == *p && ui.button("總結").outline().small().disabled(busy).clicked() {
+                if r.chat == *p && ui.button(tr!("總結")).outline().small().disabled(busy).clicked() {
                     self.acts.push(Act::Send(json!({ "t": "recap_summarize", "panel": p, "id": r.id })));
                 }
             }
         });
-        ui.text_input(&mut v.query).placeholder("搜尋這段對話").small().w_fill();
+        ui.text_input(&mut v.query).placeholder(tr!("搜尋這段對話")).small().w_fill();
         let q = v.query.trim().to_lowercase();
         // A search finds a chapter by its own words, or by a message in it.
         let hit = |c: &Chapter| {
             q.is_empty() || [&c.title, &c.desc].into_iter().chain(c.marks.iter().map(|m| &m.text)).any(|t| t.to_lowercase().contains(&q)) || msgs.is_some_and(|all| v.rows.iter().any(|x| all.get(x[0]).is_some_and(|m| m.seq >= c.from && m.seq <= c.to)))
         };
         let there: Vec<usize> = r.draft.chapters.iter().enumerate().filter(|(_, c)| hit(c)).map(|(i, _)| i).collect();
-        section(ui, l, "章節", there.len());
+        section(ui, l, tr!("章節"), there.len());
         let mut go: Option<(Option<usize>, Vec<u64>)> = None;
         for i in there {
             let c = &r.draft.chapters[i];
@@ -595,7 +595,7 @@ impl Window {
                         ui.row().w(18).pt(2).justify_end().children(|ui| drop(ui.text(i + 1).mono().text_size(11.5).text_color(l.dim)));
                         ui.column().w_fill().gap(1).children(|ui| {
                             ui.text(&c.title).text_size(13).font_semibold().w_fill();
-                            let marks = if c.marks.is_empty() || on { String::new() } else { format!(" · {} 個重點", c.marks.len()) };
+                            let marks = if c.marks.is_empty() || on { String::new() } else { tr!(" · {} 個重點", c.marks.len()) };
                             ui.text(format_args!("#{}–#{}{marks}", c.from, c.to)).text_size(11).text_color(l.dim);
                         });
                     });
@@ -636,7 +636,7 @@ impl Window {
             });
         }
         if !r.draft.glossary.is_empty() {
-            section(ui, l, "名詞", r.draft.glossary.len());
+            section(ui, l, tr!("名詞"), r.draft.glossary.len());
             ui.flow().w_fill().gap(5).children(|ui| {
                 for (i, t) in r.draft.glossary.iter().enumerate() {
                     ui.key(("term", i), |ui| {
@@ -671,26 +671,26 @@ impl Window {
         let searching = !v.query.trim().is_empty();
         ui.row().w_fill().h(48).pl(18).pr(12).gap(8).items_center().children(|ui| {
             let what = match (searching, v.chapter, chapter) {
-                (true, ..) => format!("找到 {} 則", v.rows.iter().map(Vec::len).sum::<usize>()),
+                (true, ..) => tr!("找到 {} 則", v.rows.iter().map(Vec::len).sum::<usize>()),
                 (_, Some(i), Some(c)) => format!("{}. {}", i + 1, c.title),
-                _ => format!("全部 {} 則", r.count),
+                _ => tr!("全部 {} 則", r.count),
             };
             ui.text(what).text_size(13).font_semibold().truncate();
             ui.spacer();
-            if (searching || v.chapter.is_some()) && ui.button("看全部對話").outline().small().clicked() {
+            if (searching || v.chapter.is_some()) && ui.button(tr!("看全部對話")).outline().small().clicked() {
                 (v.chapter, v.query, v.lit) = (None, String::new(), vec![]);
             }
-            if tool(ui, icons::CLOSE, "關閉回顧", false).clicked() {
+            if tool(ui, icons::CLOSE, tr!("關閉回顧"), false).clicked() {
                 ui.close_dialog("recap");
             }
         });
         ui.column().w_fill().h(1).bg(l.line).children(|_| {});
         let Some(all) = msgs else {
-            none(ui, l, "載入中…");
+            none(ui, l, tr!("載入中…"));
             return;
         };
         if v.rows.is_empty() {
-            return none(ui, l, "沒有訊息");
+            return none(ui, l, tr!("沒有訊息"));
         }
         if v.read.len() > 200 {
             v.read.clear();

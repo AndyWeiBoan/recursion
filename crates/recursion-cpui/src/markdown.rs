@@ -225,7 +225,7 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32) -> Option<String> {
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.text(lang).text_size(12).text_color(l.dim);
                         ui.spacer();
-                        if ui.button("複製").ghost().small().clicked() {
+                        if ui.button(tr!("複製")).ghost().small().clicked() {
                             ui.copy_text(text);
                         }
                     });

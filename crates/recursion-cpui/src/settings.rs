@@ -24,16 +24,18 @@ pub enum Page {
     About,
 }
 
-const PAGES: [(Page, &str, Icon); 8] = [
-    (Page::General, "一般", icons::SETTINGS),
+fn pages() -> [(Page, &'static str, Icon); 8] {
+    [
+    (Page::General, tr!("一般"), icons::SETTINGS),
     (Page::Agents, "Agents", icons::AGENTS),
-    (Page::Accounts, "帳號", icons::USER),
-    (Page::Extras, "擴充功能", icons::PLUG),
-    (Page::Spells, "咒語", icons::ASKS),
-    (Page::Remote, "遠端主機", icons::CONN),
-    (Page::Keys, "快捷鍵", icons::KEYBOARD),
-    (Page::About, "軟體資訊", icons::INFO),
-];
+    (Page::Accounts, tr!("帳號"), icons::USER),
+    (Page::Extras, tr!("擴充功能"), icons::PLUG),
+    (Page::Spells, tr!("咒語"), icons::ASKS),
+    (Page::Remote, tr!("遠端主機"), icons::CONN),
+    (Page::Keys, tr!("快捷鍵"), icons::KEYBOARD),
+    (Page::About, tr!("軟體資訊"), icons::INFO),
+]
+}
 
 /// Which of a chat's settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -128,6 +130,8 @@ pub struct State {
     pub fields: Fields,
     spell: Option<Writing>,
     restart: bool,
+    /// A font of another name is being written: the interface's, the fixed-width one.
+    own_font: [bool; 2],
 }
 
 /// The app's own steps of zoom (ui/src/zoom.ts).
@@ -137,16 +141,19 @@ pub fn step(from: f32, up: bool) -> f32 {
     if up { LEVELS.into_iter().find(|&l| l > from) } else { LEVELS.into_iter().rev().find(|&l| l < from) }.unwrap_or(from)
 }
 
-/// Fonts to pick from, of those installed (ui/src/Settings.tsx); found once.
-fn fonts() -> &'static [&'static str] {
-    static THERE: std::sync::LazyLock<Vec<&str>> = std::sync::LazyLock::new(|| {
-        let all = ["Inter", "Noto Sans TC", "PingFang TC", "Source Han Sans TC", "Roboto", "Ubuntu"];
-        all.into_iter().filter(|f| cpui::FontSpec::Name((*f).into()).check().is_ok()).collect()
-    });
-    &THERE
+/// A few common ones to pick from, of those installed; any other can be written (ui/src/Settings.tsx).
+const SANS: [&str; 6] = ["Inter", "Noto Sans TC", "PingFang TC", "Source Han Sans TC", "Roboto", "Ubuntu"];
+const MONO: [&str; 8] = ["JetBrains Mono", "SF Mono", "Menlo", "Fira Code", "Cascadia Code", "Hack", "Iosevka", "Noto Sans Mono CJK TC"];
+
+/// Whether a font is installed; looked up once.
+fn has_font(name: &str) -> bool {
+    static KNOWN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
+    *KNOWN.lock().unwrap().entry(name.into()).or_insert_with(|| cpui::FontSpec::Name(name.into()).check().is_ok())
 }
 
-pub const MODES: [(&str, &str, &str); 3] = [("ask", "每次都問", "改檔案、跑指令都先問你"), ("edits", "自動改檔", "改檔案不用問，跑指令先問你"), ("auto", "全自動", "什麼都不問直接做：能跑任何指令、改專案外的檔案")];
+pub fn modes() -> [(&'static str, &'static str, &'static str); 3] {
+    [("ask", tr!("每次都問"), tr!("改檔案、跑指令都先問你")), ("edits", tr!("自動改檔"), tr!("改檔案不用問，跑指令先問你")), ("auto", tr!("全自動"), tr!("什麼都不問直接做：能跑任何指令、改專案外的檔案"))]
+}
 
 pub fn mode_icon(mode: &str) -> Icon {
     match mode {
@@ -167,6 +174,57 @@ pub fn label(ui: &mut Ui<'_>, text: &str) {
 /// A button with a line around it, of a mark or word.
 pub fn small(ui: &mut Ui<'_>, text: &str, can: bool) -> bool {
     ui.button(text).outline().small().disabled(!can).clicked()
+}
+
+/// − value +, and back to what it is by itself when it isn't: -1, 1 or 0.
+fn stepper(ui: &mut Ui<'_>, value: &str, down: bool, up: bool, back: bool) -> Option<i8> {
+    let mut to = None;
+    ui.row().gap(4).items_center().children(|ui| {
+        if small(ui, "−", down) {
+            to = Some(-1);
+        }
+        ui.row().w(56).center().children(|ui| drop(ui.text(value).mono().text_size(12.5)));
+        if small(ui, tr!("＋"), up) {
+            to = Some(1);
+        }
+        if back && ui.button(tr!("還原")).ghost().small().clicked() {
+            to = Some(0);
+        }
+    });
+    to
+}
+
+/// A font: the built-in one, a common one, or any other by its name; the window is written in it at once.
+#[allow(clippy::too_many_arguments)]
+fn font_pick(ui: &mut Ui<'_>, l: Look, name: &str, what: &str, sample: &str, all: &[&'static str], mono: bool, font: &mut String, own: &mut bool) {
+    const OWN: &str = "\0own";
+    ui.key(name, |ui| {
+        ui.column().w_fill().gap(7).children(|ui| {
+            label(ui, name);
+            let mut of = vec![(String::new(), tr!("預設"))];
+            of.extend(all.iter().filter(|f| has_font(f) || **f == *font).map(|f| (f.to_string(), *f)));
+            of.push((OWN.into(), tr!("其他…")));
+            *own |= !of.iter().any(|(f, _)| f == font);
+            let mut now = if *own { OWN.into() } else { font.clone() };
+            ui.row().gap(8).items_center().children(|ui| {
+                if ui.select(&mut now, &of).aria_label(name).w(240).changed() {
+                    *own = now == OWN;
+                    if !*own {
+                        *font = now;
+                    }
+                }
+                if *own {
+                    ui.text_input(font).placeholder(tr!("字型名稱，例如 IBM Plex Sans")).w(240);
+                }
+            });
+            let text = ui.text(sample).text_size(14);
+            if mono { drop(text.mono()) } else { drop(text) }
+            if *own && !font.trim().is_empty() && !has_font(font.trim()) {
+                ui.text(tr!("這台電腦沒有這個字型，先用預設的。")).text_size(12.5).text_color(l.warn);
+            }
+            hint(ui, l, what);
+        });
+    });
 }
 
 /// One of a few, in a menu under `r`: the one picked.
@@ -295,7 +353,7 @@ impl Window {
 
     #[cfg(test)]
     pub fn page(&mut self, name: &str) {
-        self.set.page = PAGES.iter().find(|p| p.1 == name).unwrap().0;
+        self.set.page = pages().iter().find(|p| p.1 == name).unwrap().0;
     }
 
     pub fn open_chat_settings(&mut self, panel: &str, of: Of) {
@@ -319,8 +377,8 @@ impl Window {
         ui.dialog("settings").pane(860.0, 620.0).children(|ui| {
             ui.row().fill().items_stretch().children(|ui| {
                 ui.column().w(190).h_fill().px(10).py(22).gap(2).children(|ui| {
-                    ui.row().px(10).pb(12).children(|ui| drop(ui.text("設定").text_size(15).font_bold()));
-                    for (p, name, icon) in PAGES {
+                    ui.row().px(10).pb(12).children(|ui| drop(ui.text(tr!("設定")).text_size(15).font_bold()));
+                    for (p, name, icon) in pages() {
                         ui.key(name, |ui| {
                             let (on, th) = (p == page, ui.theme());
                             let ink = if on { th.foreground } else { l.dim };
@@ -339,9 +397,9 @@ impl Window {
                 ui.column().w(1).h_fill().bg(l.line).children(|_| {});
                 ui.column().fill().children(|ui| {
                     ui.row().w_fill().pl(30).pr(18).pt(18).pb(8).items_center().children(|ui| {
-                        ui.text(PAGES.iter().find(|p| p.0 == page).map_or("", |p| p.1)).text_size(17).font_bold();
+                        ui.text(pages().iter().find(|p| p.0 == page).map_or("", |p| p.1)).text_size(17).font_bold();
                         ui.spacer();
-                        if tool(ui, icons::CLOSE, "關閉設定", false).clicked() {
+                        if tool(ui, icons::CLOSE, tr!("關閉設定"), false).clicked() {
                             ui.close_dialog("settings");
                         }
                     });
@@ -354,7 +412,7 @@ impl Window {
                             Page::Keys => keys(ui, l),
                             Page::About => self.about(ui, l),
                             Page::Extras => self.resources(ui, l),
-                            Page::Remote => hint(ui, l, "遠端主機在 CPUI 版還沒接上，先在 Recursion 裡設定。"),
+                            Page::Remote => hint(ui, l, tr!("遠端主機在 CPUI 版還沒接上，先在 Recursion 裡設定。")),
                         });
                     });
                 });
@@ -364,39 +422,54 @@ impl Window {
 
     fn general(&mut self, ui: &mut Ui<'_>, l: Look) {
         ui.column().w_fill().gap(7).children(|ui| {
-            label(ui, "語言");
-            hint(ui, l, "CPUI 版目前只有中文。");
+            label(ui, tr!("語言"));
+            let mut lang = self.prefs.lang.clone();
+            let own = crate::i18n::all().find(|x| x.0 == crate::i18n::system()).map_or("", |x| x.1);
+            let of: Vec<_> = std::iter::once((String::new(), tr!("跟隨系統（{}）", own))).chain(crate::i18n::all().map(|(c, n)| (c.to_string(), n.to_string()))).collect();
+            if ui.select(&mut lang, &of).aria_label(tr!("語言")).w(240).changed() {
+                self.prefs.lang = lang.clone();
+                // As the theme: not undone by the daemon's last word.
+                self.model.lang = None;
+                self.acts.push(Act::Send(json!({ "t": "set_lang", "lang": if lang.is_empty() { Value::Null } else { json!(lang) } })));
+                ui.request_repaint();
+            }
+            hint(ui, l, tr!("換了馬上生效。聊天裡已經有的系統訊息不會變，agent 照你打的語言回答。"));
         });
         ui.column().w_fill().gap(7).children(|ui| {
-            label(ui, "配色");
+            label(ui, tr!("配色"));
             self.theme_pick(ui, l);
         });
         ui.column().w_fill().gap(7).children(|ui| {
-            label(ui, "縮放");
-            let now = self.prefs.zoom;
-            ui.row().gap(4).items_center().children(|ui| {
-                if small(ui, "−", now > LEVELS[0]) {
-                    self.prefs.zoom = step(now, false);
-                }
-                ui.row().w(56).center().children(|ui| drop(ui.text(format_args!("{:.0}%", now * 100.0)).mono().text_size(12.5)));
-                if small(ui, "＋", now < LEVELS[10]) {
-                    self.prefs.zoom = step(now, true);
-                }
-                if now != 1.0 && ui.button("還原").ghost().small().clicked() {
-                    self.prefs.zoom = 1.0;
-                }
+            label(ui, tr!("終端機"));
+            let was = self.prefs.term_dark;
+            ui.segmented(&mut self.prefs.term_dark).aria_label(tr!("終端機")).children(|g| {
+                g.item(false, tr!("跟著配色"));
+                g.item(true, tr!("一律深色"));
             });
-            hint(ui, l, "整個視窗一起放大縮小。也可以按 Ctrl + = / - / 0。");
+            hint(ui, l, if ui.theme().is_dark() { tr!("現在是深色配色，兩個選項看起來一樣。") } else if was { tr!("介面是淺色時，終端機改用搭配的深色配色（背景和 16 色一起換）。") } else { tr!("終端機用這套配色自己的底色和 16 色。") });
         });
         ui.column().w_fill().gap(7).children(|ui| {
-            label(ui, "介面字型");
-            let mut font = self.prefs.font.clone();
-            let mut of = vec![(String::new(), "預設")];
-            of.extend(fonts().iter().map(|f| (f.to_string(), *f)));
-            if ui.select(&mut font, &of).w(240).changed() {
-                self.prefs.font = font;
+            label(ui, tr!("縮放"));
+            let now = self.prefs.zoom;
+            let to = stepper(ui, &format!("{:.0}%", now * 100.0), now > LEVELS[0], now < LEVELS[10], now != 1.0);
+            self.prefs.zoom = to.map_or(now, |t| if t == 0 { 1.0 } else { step(now, t > 0) });
+            hint(ui, l, if cfg!(target_os = "macos") { tr!("整個 app 一起放大縮小。也可以按 ⌘ + = / - / 0。") } else { tr!("整個 app 一起放大縮小。也可以按 Ctrl + = / - / 0。") });
+        });
+        let was = (self.prefs.font.clone(), self.prefs.mono.clone());
+        font_pick(ui, l, tr!("介面字型"), tr!("選單、按鈕、對話。沒有的字（例如中文）會用預設的補上。只記在這台電腦。"), tr!("Recursion 讓 agent 一起工作 · 0123456789"), &SANS, false, &mut self.prefs.font, &mut self.set.own_font[0]);
+        font_pick(ui, l, tr!("等寬字型"), tr!("程式碼、路徑和終端機。只記在這台電腦。"), "const x = 42; // 中文 0Oo1lI", &MONO, true, &mut self.prefs.mono, &mut self.set.own_font[1]);
+        if was != (self.prefs.font.clone(), self.prefs.mono.clone()) {
+            ui.set_fonts(crate::look::fonts(self.prefs.font.trim(), self.prefs.mono.trim()));
+        }
+        ui.column().w_fill().gap(7).children(|ui| {
+            label(ui, tr!("終端機字級"));
+            let (now, all) = (self.prefs.term_px, crate::term::SIZES);
+            match stepper(ui, &format!("{now}px"), now > *all.start(), now < *all.end(), now != crate::term::SIZE) {
+                Some(0) => self.prefs.term_px = crate::term::SIZE,
+                Some(by) => self.prefs.term_px = now.saturating_add_signed(by),
+                None => {}
             }
-            hint(ui, l, "選單、按鈕、對話。沒有的字會用預設的補上。重開這個視窗後生效。");
+            hint(ui, l, tr!("只改終端機的字，跟縮放分開。只記在這台電腦。"));
         });
     }
 
@@ -416,8 +489,8 @@ impl Window {
         let (_, r) = ui.row().w(380).h(54).px(10).gap(10).items_center().rounded(9).border(1, edge).hover(|s| s.bg(l.lit(0.4))).children_with_response(|ui| {
             thumb(ui, crate::look::pair(&choice));
             match family {
-                Some(f) => two(ui, f.name, &format!("跟隨系統 · 現在是 {}", shown.name)),
-                None => two(ui, shown.name, if shown.dark { "深色，不跟系統" } else { "淺色，不跟系統" }),
+                Some(f) => two(ui, f.name, &tr!("跟隨系統 · 現在是 {}", shown.name)),
+                None => two(ui, shown.name, if shown.dark { tr!("深色，不跟系統") } else { tr!("淺色，不跟系統") }),
             }
             ui.icon(icons::DROPDOWN).size(14).text_color(l.dim);
         });
@@ -444,11 +517,11 @@ impl Window {
                         });
                     };
                     let head = |ui: &mut Ui<'_>, text: &str| ui.row().px(8).pt(8).pb(4).children(|ui| drop(ui.text(text).text_size(11).font_semibold().text_color(l.dim)));
-                    head(ui, "跟隨系統");
+                    head(ui, tr!("跟隨系統"));
                     FAMILIES.iter().for_each(|f| one(ui, f.id, f.name, f.sub));
-                    head(ui, "深色");
+                    head(ui, tr!("深色"));
                     THEMES.iter().filter(|t| t.dark).for_each(|t| one(ui, t.id, t.name, ""));
-                    head(ui, "淺色");
+                    head(ui, tr!("淺色"));
                     THEMES.iter().filter(|t| !t.dark).for_each(|t| one(ui, t.id, t.name, ""));
                 });
                 if picked.is_some() {
@@ -464,19 +537,19 @@ impl Window {
         }
         let name = |id| palette(id).map_or("", |p| p.name);
         match family {
-            Some(f) => hint(ui, l, &format!("系統深色時用 {}，淺色時用 {}。換了馬上生效。", name(f.dark), name(f.light))),
-            None => hint(ui, l, "不管系統怎麼設，一直用這個。換了馬上生效。"),
+            Some(f) => hint(ui, l, &tr!("系統深色時用 {}，淺色時用 {}。換了馬上生效。", name(f.dark), name(f.light))),
+            None => hint(ui, l, tr!("不管系統怎麼設，一直用這個。換了馬上生效。")),
         }
     }
 
     fn agent_tools(&mut self, ui: &mut Ui<'_>, l: Look) {
-        hint(ui, l, "Recursion 幫各家 agent 開的工具，預設全開；改了之後，agent 下次啟動才生效。");
-        const TOOLS: [(&str, &[(&str, &str, &str)]); 3] = [
-            ("Codex", &[("codex.update_plan", "update_plan", "Codex 的計畫：工作時在聊天裡顯示待辦清單"), ("codex.reasoning", "reasoning summary", "Codex 的思考摘要：工作時在聊天裡顯示一行（只給你看，不給 agent）")]),
-            ("Claude · Gemini · ACP", &[("recursion.todo_update", "todo_update", "Recursion 提供的待辦工具，給沒有內建計畫的 agent 用")]),
-            ("Claude", &[("claude.thinking", "thinking", "Claude 的思考摘要：工作時在聊天裡顯示一行（只給你看，不給 agent）")]),
+        hint(ui, l, tr!("Recursion 幫各家 agent 開的工具，預設全開；改了之後，agent 下次啟動才生效。"));
+        let tools_there: [(&str, &[(&str, &str, &str)]); 3] = [
+            ("Codex", &[("codex.update_plan", "update_plan", tr!("Codex 的計畫：工作時在聊天裡顯示待辦清單")), ("codex.reasoning", "reasoning summary", tr!("Codex 的思考摘要：工作時在聊天裡顯示一行（只給你看，不給 agent）"))]),
+            ("Claude · Gemini · ACP", &[("recursion.todo_update", "todo_update", tr!("Recursion 提供的待辦工具，給沒有內建計畫的 agent 用"))]),
+            ("Claude", &[("claude.thinking", "thinking", tr!("Claude 的思考摘要：工作時在聊天裡顯示一行（只給你看，不給 agent）"))]),
         ];
-        for (kind, tools) in TOOLS {
+        for (kind, tools) in tools_there {
             ui.column().w_fill().gap(6).children(|ui| {
                 label(ui, kind);
                 for (id, name, what) in tools {
@@ -503,13 +576,13 @@ impl Window {
     }
 
     fn accounts(&mut self, ui: &mut Ui<'_>, l: Look) {
-        hint(ui, l, "每個 agent 用加入時選的帳號。登入會開一個終端，跑那家 CLI 自己的登入。");
+        hint(ui, l, tr!("每個 agent 用加入時選的帳號。登入會開一個終端，跑那家 CLI 自己的登入。"));
         let Some(all) = &self.model.accounts else {
             ui.spinner();
             return;
         };
         let mut acts = vec![];
-        for (kind, name) in [("claude", "Claude"), ("codex", "Codex"), ("acp", "本機模型")] {
+        for (kind, name) in [("claude", "Claude"), ("codex", "Codex"), ("acp", tr!("本機模型"))] {
             let of: Vec<_> = all.iter().filter(|a| a.kind == kind).collect();
             if of.is_empty() && kind == "acp" {
                 continue;
@@ -522,10 +595,10 @@ impl Window {
                             let stale = a.logged_in && a.expired.is_some();
                             dot(ui, 8.0, if stale { l.warn } else if a.logged_in { l.ok } else { l.dim2 });
                             ui.column().w_fill().gap(4).children(|ui| {
-                                let own = [&a.name, &a.email, &a.url].into_iter().find(|s| !s.is_empty()).map_or("新帳號", |s| s.as_str());
+                                let own = [&a.name, &a.email, &a.url].into_iter().find(|s| !s.is_empty()).map_or(tr!("新帳號"), |s| s.as_str());
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     ui.text(own).text_size(13.5).font_semibold().truncate();
-                                    let state = if stale { "需要重新登入" } else if a.logged_in { "" } else { "還沒登入" };
+                                    let state = if stale { tr!("需要重新登入") } else if a.logged_in { "" } else { tr!("還沒登入") };
                                     ui.text(state).text_size(12).text_color(l.warn);
                                 });
                                 let more: Vec<&str> = [a.email.as_str(), a.plan.as_str(), a.error.as_str()].into_iter().filter(|s| !s.is_empty() && *s != own).collect();
@@ -533,7 +606,7 @@ impl Window {
                                     ui.text(more.join(" · ")).text_size(12).text_color(l.dim).truncate();
                                 }
                                 ui.row().gap(16).children(|ui| {
-                                    for (k, name) in [("five_hour", "5 小時"), ("seven_day", "7 天")] {
+                                    for (k, name) in [("five_hour", tr!("5 小時")), ("seven_day", tr!("7 天"))] {
                                         if let Some(v) = a.usage.get(k).map(|v| v.clamp(0.0, 1.0)) {
                                             ui.row().gap(6).items_center().children(|ui| {
                                                 ui.text(name).text_size(11).text_color(l.dim);
@@ -547,24 +620,24 @@ impl Window {
                             if kind == "acp" {
                                 return;
                             }
-                            if small(ui, if a.logged_in { "重新登入" } else { "登入" }, true) {
+                            if small(ui, if a.logged_in { tr!("重新登入") } else { tr!("登入") }, true) {
                                 acts.push(Act::Send(json!({ "t": "account_login", "account": a.id })));
                             }
                             // The CLI's own login is its own, and stays.
-                            let text = if a.id.ends_with("-default") { "只從這裡拿掉，CLI 自己的登入還在。" } else { "這個帳號的登入會一起刪掉。" };
-                            if tool(ui, icons::CLOSE, "移除帳號", false).clicked() {
-                                acts.push(Act::Sure { title: format!("移除帳號「{own}」？", own = [&a.name, &a.email].into_iter().find(|s| !s.is_empty()).map_or("新帳號", |s| s.as_str())), text: text.into(), yes: "移除".into(), then: json!({ "t": "account_remove", "account": a.id }) });
+                            let text = if a.id.ends_with("-default") { tr!("只從這裡拿掉，CLI 自己的登入還在。") } else { tr!("這個帳號的登入會一起刪掉。") };
+                            if tool(ui, icons::CLOSE, tr!("移除帳號"), false).clicked() {
+                                acts.push(Act::Sure { title: tr!("移除帳號「{own}」？", own = [&a.name, &a.email].into_iter().find(|s| !s.is_empty()).map_or(tr!("新帳號"), |s| s.as_str())), text: text.into(), yes: tr!("移除").into(), then: json!({ "t": "account_remove", "account": a.id }) });
                             }
                         });
                     });
                 }
-                if kind != "acp" && ui.button(format_args!("新增 {name} 帳號")).icon(icons::ADD).ghost().small().clicked() {
+                if kind != "acp" && ui.button(tr!("新增 {name} 帳號")).icon(icons::ADD).ghost().small().clicked() {
                     acts.push(Act::Send(json!({ "t": "account_create", "kind": kind })));
                 }
             });
         }
         self.acts.extend(acts);
-        if ui.button("重新讀取用量").icon(icons::RELOAD).ghost().small().clicked() {
+        if ui.button(tr!("重新讀取用量")).icon(icons::RELOAD).ghost().small().clicked() {
             self.acts.push(Act::Send(json!({ "t": "accounts_refresh" })));
         }
     }
@@ -575,7 +648,7 @@ impl Window {
     }
 
     fn spells(&mut self, ui: &mut Ui<'_>, l: Look) {
-        hint(ui, l, "所有 chat 共用。在輸入框的選單點一個，它的提示詞會接在你的訊息後面交給 agent。");
+        hint(ui, l, tr!("所有 chat 共用。在輸入框的選單點一個，它的提示詞會接在你的訊息後面交給 agent。"));
         let mut raw = self.model.raw_spells.clone();
         let read: Vec<Spell> = raw.iter().map(|v| serde_json::from_value(v.clone()).unwrap_or_default()).collect();
         ui.column().w_fill().gap(6).children(|ui| {
@@ -591,10 +664,10 @@ impl Window {
                             ui.text(format_args!("/{}", s.name)).text_size(13).font_semibold().text_color(ink);
                             ui.text(s.what().lines().next().unwrap_or_default()).text_size(12).text_color(l.dim).truncate().w_fill();
                             if !s.action.is_empty() {
-                                ui.text("內建").text_size(11).text_color(l.dim);
+                                ui.text(tr!("內建")).text_size(11).text_color(l.dim);
                             }
                         });
-                        if flick(ui, !s.hidden, &format!("在選單顯示 /{}", s.name)) {
+                        if flick(ui, !s.hidden, &tr!("在選單顯示 /{}", s.name)) {
                             raw[i]["hidden"] = json!(!s.hidden);
                             self.save_spells(raw.clone());
                         }
@@ -607,7 +680,7 @@ impl Window {
             match &self.set.spell {
                 Some(w) if w.at.is_none() => self.write_spell(ui, l, &read),
                 _ => {
-                    if ui.button("新增咒語").icon(icons::ADD).ghost().small().clicked() {
+                    if ui.button(tr!("新增咒語")).icon(icons::ADD).ghost().small().clicked() {
                         self.set.spell = Some(Writing::default());
                     }
                 }
@@ -619,28 +692,28 @@ impl Window {
         let Some(w) = &mut self.set.spell else { return };
         let (mut done, mut save, mut gone) = (false, false, false);
         ui.column().w_fill().p(14).gap(8).rounded(10).border(1, l.line_strong).children(|ui| {
-            label(ui, "名稱（也是 / 指令，不能有空白）");
+            label(ui, tr!("名稱（也是 / 指令，不能有空白）"));
             ui.text_input(&mut w.name).w_fill().autofocus();
             let name = w.name.trim().trim_start_matches('/').to_lowercase();
             let twin = all.iter().enumerate().any(|(i, s)| Some(i) != w.at && s.name.to_lowercase() == name);
-            let bad = if name.contains(char::is_whitespace) { "要有名稱，不能有空白" } else if twin { "已經有同名的咒語" } else { "" };
+            let bad = if name.contains(char::is_whitespace) { tr!("要有名稱，不能有空白") } else if twin { tr!("已經有同名的咒語") } else { "" };
             if !bad.is_empty() {
                 ui.text(bad).text_size(12).text_color(l.err);
             }
-            label(ui, "一句說明（列表上顯示這個）");
+            label(ui, tr!("一句說明（列表上顯示這個）"));
             ui.text_input(&mut w.desc).w_fill();
             if !w.builtin {
-                label(ui, "提示詞");
+                label(ui, tr!("提示詞"));
                 ui.text_input(&mut w.prompt).multiline(5).max_rows(14).w_fill();
             }
             ui.row().w_fill().gap(8).children(|ui| {
                 if w.at.is_some() && !w.builtin {
-                    gone = ui.button("刪除這個咒語").ghost().small().clicked();
+                    gone = ui.button(tr!("刪除這個咒語")).ghost().small().clicked();
                 }
                 ui.spacer();
-                done = ui.button("取消").ghost().small().clicked();
+                done = ui.button(tr!("取消")).ghost().small().clicked();
                 let ready = bad.is_empty() && !name.is_empty() && (w.builtin || !w.prompt.trim().is_empty());
-                save = ui.button("儲存").primary().small().disabled(!ready).clicked();
+                save = ui.button(tr!("儲存")).primary().small().disabled(!ready).clicked();
             });
         });
         if !(done || save || gone) {
@@ -651,7 +724,7 @@ impl Window {
         if gone {
             let mut rest = raw;
             rest.remove(w.at.unwrap_or_default());
-            self.acts.push(Act::Sure { title: format!("刪除咒語「{}」？", w.name.trim()), text: "用過它的訊息不受影響。".into(), yes: "刪除".into(), then: json!({ "t": "set_spells", "spells": rest }) });
+            self.acts.push(Act::Sure { title: tr!("刪除咒語「{}」？", w.name.trim()), text: tr!("用過它的訊息不受影響。").into(), yes: tr!("刪除").into(), then: json!({ "t": "set_spells", "spells": rest }) });
         } else if save {
             let at = w.at.unwrap_or_else(|| {
                 raw.push(json!({ "id": format!("{:x}", crate::look::now()) }));
@@ -671,11 +744,11 @@ impl Window {
             return;
         };
         let rows = [
-            ("視窗", crate::update::RELEASE.to_string()),
-            ("背景服務", format!("{}（協定 {}）", i.version, i.protocol)),
-            ("", format!("執行中，pid {}，{}啟動", i.pid, ago(i.started))),
-            ("資料資料夾", i.home.clone()),
-            ("執行檔", if i.exe.is_empty() { "—".into() } else { i.exe.clone() }),
+            (tr!("視窗"), crate::update::RELEASE.to_string()),
+            (tr!("背景服務"), tr!("{}（協定 {}）", i.version, i.protocol)),
+            ("", tr!("執行中，pid {}，{}啟動", i.pid, ago(i.started))),
+            (tr!("資料資料夾"), i.home.clone()),
+            (tr!("執行檔"), if i.exe.is_empty() { "—".into() } else { i.exe.clone() }),
         ];
         ui.column().w_fill().gap(12).children(|ui| {
             for (n, (k, v)) in rows.iter().enumerate() {
@@ -690,12 +763,12 @@ impl Window {
         self.release_box(ui);
         ui.row().w_fill().px(16).py(14).gap(16).items_center().rounded(10).border(1, l.line).children(|ui| {
             ui.column().w_fill().gap(4).children(|ui| {
-                ui.text("重啟背景服務").text_size(13).font_semibold();
-                hint(ui, l, "版面和對話都會保留，但正在回覆的 agent 會中斷。");
+                ui.text(tr!("重啟背景服務")).text_size(13).font_semibold();
+                hint(ui, l, tr!("版面和對話都會保留，但正在回覆的 agent 會中斷。"));
             });
             if !self.set.restart {
-                self.set.restart = small(ui, "重啟", true);
-            } else if ui.button("確定重啟？").danger().small().clicked() {
+                self.set.restart = small(ui, tr!("重啟"), true);
+            } else if ui.button(tr!("確定重啟？")).danger().small().clicked() {
                 self.set.restart = false;
                 self.acts.push(Act::Send(json!({ "t": "daemon_restart" })));
                 ui.close_dialog("settings");
@@ -709,7 +782,7 @@ impl Window {
         ui.key((panel, of as u8), |ui| {
             ui.scroll().fill().px(16).pt(48).pb(40).gap(14).items_center().children(|ui| {
                 ui.row().gap(2).children(|ui| {
-                    for (o, name) in [(Of::Chat, "這個聊天"), (Of::Agents, "Agents"), (Of::Project, "專案"), (Of::Extras, "擴充")] {
+                    for (o, name) in [(Of::Chat, tr!("這個聊天")), (Of::Agents, "Agents"), (Of::Project, tr!("one§專案")), (Of::Extras, tr!("擴充"))] {
                         ui.key(name, |ui| {
                             let on = o == of;
                             let ink = if on { ui.theme().foreground } else { l.dim };
@@ -747,21 +820,21 @@ impl Window {
         let now = self.model.chats[panel].settings.clone();
         let title = self.title_of(panel).to_string();
         card(ui, l, |ui| {
-            row(ui, l, false, mark(icons::CHAT, l), "名字", |ui| {
+            row(ui, l, false, mark(icons::CHAT, l), tr!("名字"), |ui| {
                 let send = |v: &str| (!v.is_empty()).then(|| chat(panel, &now, v, json!({})));
-                self.set.fields.show(ui, &mut self.acts, &format!("{panel}/name"), &title, send, name_input("群聊"));
+                self.set.fields.show(ui, &mut self.acts, &format!("{panel}/name"), &title, send, name_input(tr!("群聊")));
             });
             rule(ui, l);
             let limit = now["usage_limit"].as_u64();
-            let r = row(ui, l, false, mark(icons::USAGE, l), "用量上限", |ui| value(ui, l, &limit.map_or("不設上限".into(), |n| format!("{n}%")), false));
-            ui.tooltip(&r, "agent 的帳號 5 小時或每週額度用到這裡，那個 agent 就先不回答，其他 agent 照常");
-            let of = [("", "不設上限", ""), ("50", "50%", ""), ("70", "70%", ""), ("80", "80%", ""), ("90", "90%", "")];
+            let r = row(ui, l, false, mark(icons::USAGE, l), tr!("用量上限"), |ui| value(ui, l, &limit.map_or(tr!("不設上限").into(), |n| format!("{n}%")), false));
+            ui.tooltip(&r, tr!("agent 的帳號 5 小時或每週額度用到這裡，那個 agent 就先不回答，其他 agent 照常"));
+            let of = [("", tr!("不設上限"), ""), ("50", "50%", ""), ("70", "70%", ""), ("80", "80%", ""), ("90", "90%", "")];
             if let Some(v) = choose(ui, &r, &limit.map_or(String::new(), |n| n.to_string()), of) {
                 self.acts.push(Act::Send(chat(panel, &now, &title, json!({ "usage_limit": v.parse::<u64>().ok() }))));
             }
             rule(ui, l);
             let rules = now["rules"].as_str().unwrap_or_default().to_string();
-            self.rules(ui, l, false, &format!("{panel}/rules"), "群聊規則", "例如：一律用繁體中文回答；回答簡短；改程式之前先問我", &rules, |v| Some(chat(panel, &now, &title, json!({ "rules": v }))));
+            self.rules(ui, l, false, &format!("{panel}/rules"), tr!("群聊規則"), tr!("例如：一律用繁體中文回答；回答簡短；改程式之前先問我"), &rules, |v| Some(chat(panel, &now, &title, json!({ "rules": v }))));
         });
     }
 
@@ -772,7 +845,7 @@ impl Window {
                 ui.key(&m.id, |ui| {
                     let open = self.set.member.as_ref() == Some(&m.id);
                     let model = self.model_name(m);
-                    let r = row(ui, l, false, |ui| avatar(ui, &m.kind, 20), &format!("@{}", m.alias), |ui| value(ui, l, &format!("{model}{}", if m.muted { " · 靜音" } else { "" }), open));
+                    let r = row(ui, l, false, |ui| avatar(ui, &m.kind, 20), &format!("@{}", m.alias), |ui| value(ui, l, &format!("{model}{}", if m.muted { tr!(" · 靜音") } else { "" }), open));
                     if r.clicked() {
                         self.set.member = if open { None } else { Some(m.id.clone()) };
                         self.set.join = None;
@@ -787,7 +860,7 @@ impl Window {
                 });
             }
             let open = self.set.join.is_some();
-            if row(ui, l, false, mark(icons::ADD, l), "加入 agent", |ui| value(ui, l, "", open)).clicked() {
+            if row(ui, l, false, mark(icons::ADD, l), tr!("加入 agent"), |ui| value(ui, l, "", open)).clicked() {
                 self.set.member = None;
                 self.set.join = None;
                 if !open {
@@ -805,20 +878,20 @@ impl Window {
         let of = self.model.offers.get(&m.kind).and_then(|o| o.iter().find(|x| x.value == m.model));
         match of {
             Some(o) => o.label.clone(),
-            None if m.model.is_empty() => "預設模型".into(),
+            None if m.model.is_empty() => tr!("預設模型").into(),
             None => m.model.clone(),
         }
     }
 
     fn of_agent(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member, l: Look) {
         let save = |patch: Value| Act::Send(agent(panel, m, patch));
-        row(ui, l, true, mark(icons::USER, l), "別名", |ui| {
+        row(ui, l, true, mark(icons::USER, l), tr!("別名"), |ui| {
             let send = |v: &str| Some(v.trim_start_matches('@')).filter(|v| !v.is_empty()).map(|v| agent(panel, m, json!({ "alias": v })));
             self.set.fields.show(ui, &mut self.acts, &format!("{}/alias", m.id), &m.alias, send, name_input(""));
         });
         rule(ui, l);
         let offers = self.model.offers.get(&m.kind).cloned().unwrap_or_default();
-        let r = row(ui, l, true, mark(icons::SKILL, l), "模型", |ui| value(ui, l, &self.model_name(m), true));
+        let r = row(ui, l, true, mark(icons::SKILL, l), tr!("模型"), |ui| value(ui, l, &self.model_name(m), true));
         // Asked for again when it opens: a model may have come out since.
         if r.clicked() {
             self.acts.push(Act::Send(json!({ "t": "models_list", "kind": m.kind })));
@@ -834,26 +907,27 @@ impl Window {
         if let Some(o) = offers.iter().find(|o| o.value == m.model && !o.efforts.is_empty()) {
             rule(ui, l);
             let own = [&m.effort, &m.running_effort, &o.default_effort].into_iter().find(|e| !e.is_empty()).cloned().unwrap_or_default();
-            let r = row(ui, l, true, mark(icons::CLOCK, l), "思考程度", |ui| value(ui, l, if own.is_empty() { "預設" } else { &own }, true));
-            let of = std::iter::once(("", "預設", "")).chain(o.efforts.iter().map(|e| (e.as_str(), e.as_str(), "")));
+            let r = row(ui, l, true, mark(icons::CLOCK, l), tr!("思考程度"), |ui| value(ui, l, if own.is_empty() { tr!("預設") } else { &own }, true));
+            let of = std::iter::once(("", tr!("預設"), "")).chain(o.efforts.iter().map(|e| (e.as_str(), e.as_str(), "")));
             if let Some(v) = choose(ui, &r, &m.effort, of) {
                 self.acts.push(save(json!({ "effort": if v.is_empty() { Value::Null } else { json!(v) } })));
             }
         }
         rule(ui, l);
-        let mode = MODES.iter().find(|x| x.0 == m.mode).unwrap_or(&MODES[1]);
-        let r = row(ui, l, true, mark(mode_icon(mode.0), l), "權限", |ui| {
+        let all = modes();
+        let mode = all.iter().find(|x| x.0 == m.mode).unwrap_or(&all[1]);
+        let r = row(ui, l, true, mark(mode_icon(mode.0), l), tr!("權限"), |ui| {
             if mode.0 == "auto" {
                 ui.icon(icons::WARN).size(13).text_color(l.warn);
             }
             value(ui, l, mode.1, true);
         });
-        if let Some(v) = choose(ui, &r, mode.0, MODES) {
+        if let Some(v) = choose(ui, &r, mode.0, modes()) {
             self.acts.push(save(json!({ "mode": v })));
         }
         rule(ui, l);
-        row(ui, l, true, mark(if m.muted { icons::MUTED } else { icons::UNMUTED }, l), "靜音", |ui| {
-            if flick(ui, m.muted, "靜音") {
+        row(ui, l, true, mark(if m.muted { icons::MUTED } else { icons::UNMUTED }, l), tr!("靜音"), |ui| {
+            if flick(ui, m.muted, tr!("靜音")) {
                 self.acts.push(Act::Send(json!({ "t": "ws_mute", "panel": panel, "member": m.id, "on": !m.muted })));
             }
         });
@@ -861,21 +935,21 @@ impl Window {
         let own = json!({ "skills": m.skills, "mcp": m.mcp, "guides": m.guides, "rule_picks": m.rule_picks });
         let above = self.model.chats[panel].settings.clone();
         let base = |w: &Window, k: Kind| layered(&w.of_project_on(panel, k), &above[k.field()]);
-        self.extras(ui, l, true, panel, &own, base, |k, id| if above[k.field()][id].is_boolean() { "群聊" } else { "專案" }, |k, own| save(json!({ k.field(): own })));
+        self.extras(ui, l, true, panel, &own, base, |k, id| if above[k.field()][id].is_boolean() { tr!("群聊") } else { tr!("one§專案") }, |k, own| save(json!({ k.field(): own })));
         rule(ui, l);
-        self.rules(ui, l, true, &format!("{}/prompt", m.id), "Agent 規則", "只給它的規則，例如：你負責寫測試，不改正式程式碼", &m.prompt, |v| Some(agent(panel, m, json!({ "prompt": v }))));
+        self.rules(ui, l, true, &format!("{}/prompt", m.id), tr!("Agent 規則"), tr!("只給它的規則，例如：你負責寫測試，不改正式程式碼"), &m.prompt, |v| Some(agent(panel, m, json!({ "prompt": v }))));
         rule(ui, l);
         let leaving = self.set.leaving;
-        if row(ui, l, true, mark(icons::CLOSE, l), &format!("移除 @{}", m.alias), |ui| value(ui, l, "", leaving)).clicked() {
+        if row(ui, l, true, mark(icons::CLOSE, l), &tr!("移除 @{}", m.alias), |ui| value(ui, l, "", leaving)).clicked() {
             self.set.leaving = !leaving;
         }
         if leaving {
             ui.row().w_fill().pl(68).pr(14).pb(10).gap(8).items_center().children(|ui| {
-                hint(ui, l, &format!("要把 @{} 移出這個群聊嗎？它說過的話會留著，正在做的事會停下。", m.alias));
-                if ui.button("取消").ghost().small().clicked() {
+                hint(ui, l, &tr!("要把 @{} 移出這個群聊嗎？它說過的話會留著，正在做的事會停下。", m.alias));
+                if ui.button(tr!("取消")).ghost().small().clicked() {
                     self.set.leaving = false;
                 }
-                if ui.button("移除").danger().small().clicked() {
+                if ui.button(tr!("移除")).danger().small().clicked() {
                     self.set.leaving = false;
                     self.set.member = None;
                     self.acts.push(Act::Send(json!({ "t": "ws_remove_agent", "panel": panel, "member": m.id })));
@@ -889,29 +963,29 @@ impl Window {
         let now = self.model.chats[panel].settings.clone();
         let title = self.title_of(panel).to_string();
         card(ui, l, |ui| {
-            self.extras(ui, l, false, panel, &now, |w, k| w.of_project_on(panel, k), |_, _| "專案", |k, own| Act::Send(chat(panel, &now, &title, json!({ k.field(): own }))));
+            self.extras(ui, l, false, panel, &now, |w, k| w.of_project_on(panel, k), |_, _| tr!("one§專案"), |k, own| Act::Send(chat(panel, &now, &title, json!({ k.field(): own }))));
         });
     }
 
     fn of_project(&mut self, ui: &mut Ui<'_>, panel: &str, l: Look) {
         let Some(p) = self.project_of(panel).cloned() else { return };
         card(ui, l, |ui| {
-            row(ui, l, false, mark(icons::FOLDER, l), "名稱", |ui| {
+            row(ui, l, false, mark(icons::FOLDER, l), tr!("名稱"), |ui| {
                 let send = |v: &str| (!v.is_empty()).then(|| json!({ "t": "session_rename", "session": p.id, "name": v }));
                 self.set.fields.show(ui, &mut self.acts, &format!("{}/name", p.id), &p.name, send, name_input(""));
             });
             rule(ui, l);
             let home = std::env::home_dir().unwrap_or_default();
             let short = std::path::Path::new(&p.cwd).strip_prefix(&home).map_or(p.cwd.clone(), |rest| format!("~/{}", rest.display()));
-            let r = row(ui, l, false, mark(icons::COPY, l), "資料夾", |ui| ui.row().max_w(280).children(|ui| drop(ui.text(&short).text_size(13.5).text_color(l.dim).truncate())));
-            ui.tooltip(&r, "點一下複製路徑");
+            let r = row(ui, l, false, mark(icons::COPY, l), tr!("資料夾"), |ui| ui.row().max_w(280).children(|ui| drop(ui.text(&short).text_size(13.5).text_color(l.dim).truncate())));
+            ui.tooltip(&r, tr!("點一下複製路徑"));
             if r.clicked() {
                 ui.copy_text(&p.cwd);
-                self.acts.push(Act::Say("已複製路徑".into()));
+                self.acts.push(Act::Say(tr!("已複製路徑").into()));
             }
             rule(ui, l);
             let prompt = p.raw["prompt"].as_str().unwrap_or_default().to_string();
-            self.rules(ui, l, false, &format!("{}/prompt", p.id), "專案 prompt", "例如：這是 Rust 專案，測試用 cargo test；回答用中文；改動前先說明計畫。", &prompt, |v| Some(project(&p, v)));
+            self.rules(ui, l, false, &format!("{}/prompt", p.id), tr!("專案 prompt"), tr!("例如：這是 Rust 專案，測試用 cargo test；回答用中文；改動前先說明計畫。"), &prompt, |v| Some(project(&p, v)));
         });
         if !p.home {
             self.swarm(ui, &p, l);
@@ -934,33 +1008,33 @@ impl Window {
         ui.column().w_fill().gap(8).children(|ui| {
             ui.text("Swarm").text_size(13).text_color(l.dim);
             card(ui, l, |ui| {
-                let like = ("", "跟帶頭的一樣", "worker 能做的事跟帶頭的 agent 一樣");
+                let like = ("", tr!("跟帶頭的一樣"), tr!("worker 能做的事跟帶頭的 agent 一樣"));
                 let own = now["worker_mode"].as_str().unwrap_or_default();
-                let mode = MODES.iter().find(|m| m.0 == own).unwrap_or(&like);
-                let r = row(ui, l, false, mark(mode_icon(mode.0), l), "worker 權限", |ui| value(ui, l, mode.1, true));
-                if let Some(v) = choose(ui, &r, mode.0, std::iter::once(like).chain(MODES)) {
+                let mode = modes().into_iter().find(|m| m.0 == own).unwrap_or(like);
+                let r = row(ui, l, false, mark(mode_icon(mode.0), l), tr!("worker 權限"), |ui| value(ui, l, mode.1, true));
+                if let Some(v) = choose(ui, &r, mode.0, std::iter::once(like).chain(modes())) {
                     self.acts.push(send(json!({ "worker_mode": if v.is_empty() { Value::Null } else { json!(v) } })));
                 }
                 rule(ui, l);
                 let n = now["workers"].as_u64().unwrap_or(3).to_string();
-                let r = row(ui, l, false, mark(icons::WORKFLOW, l), "這個專案最多同時", |ui| value(ui, l, &format!("{n} 個"), false));
+                let r = row(ui, l, false, mark(icons::WORKFLOW, l), tr!("這個專案最多同時"), |ui| value(ui, l, &tr!("{n} 個"), false));
                 if let Some(v) = choose(ui, &r, &n, ["1", "2", "3", "4", "5", "6", "8"].map(|n| (n, n, ""))).and_then(|v| v.parse::<u64>().ok()) {
                     self.acts.push(send(json!({ "workers": v, "per_goal": v })));
                 }
             });
-            hint(ui, l, "用 /Swarm 點名一位 agent 帶頭時，它派出的 worker 照這裡跑。");
+            hint(ui, l, tr!("用 /Swarm 點名一位 agent 帶頭時，它派出的 worker 照這裡跑。"));
         });
     }
 }
 
 /// The keys this window answers to.
 fn keys(ui: &mut Ui<'_>, l: Look) {
-    const KEYS: [(&str, &[(&[&str], &str)]); 3] = [
-        ("版面", &[(&["Ctrl+Shift+B"], "顯示或隱藏側欄"), (&["Ctrl+,"], "設定"), (&["Ctrl+=", "Ctrl+-", "Ctrl+0"], "放大、縮小、回到 100%")]),
-        ("群聊", &[(&["Enter"], "送出"), (&["Shift+Enter"], "換行"), (&["@"], "指定要問哪個 agent（沒有 @ 就問全部）"), (&["反白一段字"], "引用、針對那段開討論串、複製"), (&["R"], "反白時：引用那段")]),
-        ("終端", &[(&["Ctrl+Shift+C", "Ctrl+Shift+V"], "複製、貼上"), (&["Shift+PageUp", "Shift+PageDown"], "往前、往後翻一頁"), (&["Shift+拖曳"], "程式接管滑鼠時，照樣選字")]),
+    let all_keys: [(&str, &[(&[&str], &str)]); 3] = [
+        (tr!("版面"), &[(&["Ctrl+Shift+B"], tr!("顯示或隱藏側欄")), (&["Ctrl+,"], tr!("設定")), (&["Ctrl+=", "Ctrl+-", "Ctrl+0"], tr!("放大、縮小、回到 100%"))]),
+        (tr!("群聊"), &[(&["Enter"], tr!("送出")), (&["Shift+Enter"], tr!("換行")), (&["@"], tr!("指定要問哪個 agent（沒有 @ 就問全部）")), (&[tr!("反白一段字")], tr!("引用、針對那段開討論串、複製")), (&["R"], tr!("反白時：引用那段"))]),
+        (tr!("終端"), &[(&["Ctrl+Shift+C", "Ctrl+Shift+V"], tr!("複製、貼上")), (&["Shift+PageUp", "Shift+PageDown"], tr!("往前、往後翻一頁")), (&[tr!("Shift+拖曳")], tr!("程式接管滑鼠時，照樣選字"))]),
     ];
-    for (group, rows) in KEYS {
+    for (group, rows) in all_keys {
         ui.column().w_fill().children(|ui| {
             ui.row().pb(6).children(|ui| drop(ui.text(group).text_size(13).font_semibold().text_color(l.dim)));
             for (keys, what) in rows {

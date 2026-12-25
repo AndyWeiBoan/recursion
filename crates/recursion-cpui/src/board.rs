@@ -21,14 +21,16 @@ const REST: Duration = Duration::from_millis(250);
 const LATE: Duration = Duration::from_secs(12);
 const HINT: Duration = Duration::from_millis(3200);
 
-const MODES: [(&str, Icon, &str); 6] = [
-    ("選取", icons::BOARD_MOUSE_POINTER2, ""),
-    ("矩形", icons::BOARD_SQUARE, "拖出矩形，或點一下建立。雙擊輸入文字。"),
-    ("連線", icons::BOARD_MOVE_UP_RIGHT, "拖藍點到另一個藍點。點圖塊內部起拉則自動選邊。"),
-    ("直線", icons::MINUS, "拖動畫直線，按住 Shift 可固定角度。"),
-    ("畫筆", icons::BOARD_PENCIL, "按住拖動畫筆，可連續畫。按 Esc 回到選取。"),
-    ("平移", icons::BOARD_HAND, "拖曳平移，滾輪縮放。點下方百分比顯示全部。"),
-];
+fn modes() -> [(&'static str, Icon, &'static str); 6] {
+    [
+    (tr!("選取"), icons::BOARD_MOUSE_POINTER2, ""),
+    (tr!("矩形"), icons::BOARD_SQUARE, tr!("拖出矩形，或點一下建立。雙擊輸入文字。")),
+    (tr!("連線"), icons::BOARD_MOVE_UP_RIGHT, tr!("拖藍點到另一個藍點。點圖塊內部起拉則自動選邊。")),
+    (tr!("直線"), icons::MINUS, tr!("拖動畫直線，按住 Shift 可固定角度。")),
+    (tr!("畫筆"), icons::BOARD_PENCIL, tr!("按住拖動畫筆，可連續畫。按 Esc 回到選取。")),
+    (tr!("平移"), icons::BOARD_HAND, tr!("拖曳平移，滾輪縮放。點下方百分比顯示全部。")),
+]
+}
 const SELECT: usize = 0;
 const BOX: usize = 1;
 const LINK: usize = 2;
@@ -37,7 +39,7 @@ const PEN: usize = 4;
 const PAN: usize = 5;
 
 /// Fonts to draw pictures of boards with: the window's.
-pub static FONTS: std::sync::OnceLock<cpui::FontSet> = std::sync::OnceLock::new();
+pub static FONTS: std::sync::LazyLock<std::sync::Mutex<cpui::FontSet>> = std::sync::LazyLock::new(Default::default);
 
 /// The board's own colours, as the editor has them.
 struct Ink {
@@ -219,7 +221,7 @@ fn picture(items: Items, light: bool) -> Option<Vec<u8>> {
     let (w, h) = (b.r - b.x, b.b - b.y);
     let k = (2000.0 / w.max(h)).min(2.0);
     let size = ((w * k).ceil() as f32, (h * k).ceil() as f32);
-    let mut to = cpui::Offscreen::with_fonts(size.0, size.1, 1.0, FONTS.get_or_init(Default::default)).ok()?;
+    let mut to = cpui::Offscreen::with_fonts(size.0, size.1, 1.0, &FONTS.lock().unwrap().clone()).ok()?;
     let mut all = Picture { items, view: View { k, x: -b.x * k, y: -b.y * k }, size, light };
     cpui::Context::new(cpui::Theme::light()).frame(&mut to, &mut all);
     let s = to.snapshot();
@@ -322,7 +324,7 @@ impl Sheet {
         }
         let (ids, g) = (self.chosen.clone(), new_id());
         self.change(|s| s.items.iter_mut().filter(|i| i.kind != Kind::Link && ids.contains(&i.id)).for_each(|i| i.touch().group = Some(g.clone())));
-        self.say("已群組，拖動任一成員即可一起移動");
+        self.say(tr!("已群組，拖動任一成員即可一起移動"));
     }
 
     fn can_group(&self) -> bool {
@@ -333,7 +335,7 @@ impl Sheet {
     fn ungroup(&mut self) {
         let ids = std::mem::take(&mut self.chosen);
         self.change(|s| s.items.iter_mut().filter(|i| i.group.is_some() && ids.contains(&i.id)).for_each(|i| i.touch().group = None));
-        self.say("已解除群組");
+        self.say(tr!("已解除群組"));
     }
 
     fn bend(&mut self) {
@@ -342,10 +344,10 @@ impl Sheet {
         self.curve = on;
         self.change(|s| s.items.iter_mut().filter(|i| links.contains(&i.id)).for_each(|i| i.touch().curve = on));
         self.say(match (links.is_empty(), on) {
-            (false, true) => "已切換為曲線",
-            (false, false) => "已切換為直線",
-            (true, true) => "下一條連線為曲線",
-            (true, false) => "下一條連線為直線",
+            (false, true) => tr!("已切換為曲線"),
+            (false, false) => tr!("已切換為直線"),
+            (true, true) => tr!("下一條連線為曲線"),
+            (true, false) => tr!("下一條連線為直線"),
         });
     }
 
@@ -359,14 +361,14 @@ impl Sheet {
         self.chosen.clear();
         self.mode = SELECT;
         self.fit();
-        self.say("已清空，可按 ↶ 復原");
+        self.say(tr!("已清空，可按 ↶ 復原"));
     }
 
     fn demo(&mut self) {
         let one = |x: f64, y: f64, w: f64, h: f64, text: &str, c: usize| Item { x, y, w, h, text: Some(text.into()), ..Item::new(new_id(), Kind::Box, scene::INKS[c].into()) };
-        let all = [one(0.0, 90.0, 150.0, 76.0, "使用者", 1), one(235.0, 90.0, 155.0, 76.0, "Recursion", 0), one(480.0, 0.0, 148.0, 74.0, "Claude", 3), one(480.0, 184.0, 148.0, 74.0, "Astra", 4)];
+        let all = [one(0.0, 90.0, 150.0, 76.0, tr!("使用者"), 1), one(235.0, 90.0, 155.0, 76.0, "Recursion", 0), one(480.0, 0.0, 148.0, 74.0, "Claude", 3), one(480.0, 184.0, 148.0, 74.0, "Astra", 4)];
         let join = |a: usize, b: usize, text: &str| Item { from: all[a].id.clone(), to: all[b].id.clone(), start: Some(1), end: Some(3), curve: a == 1, text: Some(text.into()), ..Item::new(new_id(), Kind::Link, scene::INKS[0].into()) };
-        let links = [join(0, 1, "提問"), join(1, 2, "實作"), join(1, 3, "審查")];
+        let links = [join(0, 1, tr!("提問")), join(1, 2, tr!("實作")), join(1, 3, tr!("審查"))];
         self.change(|s| s.items = all.into_iter().chain(links).map(Arc::new).collect());
         self.fit();
     }
@@ -428,7 +430,7 @@ impl Sheet {
                 if port.is_none() {
                     match scene::under(&self.items, from) {
                         Some(i) => id = i.id.clone(),
-                        None => return self.say("從矩形邊上的藍點開始拖曳"),
+                        None => return self.say(tr!("從矩形邊上的藍點開始拖曳")),
                     }
                 }
                 self.chosen.clear();
@@ -549,7 +551,7 @@ impl Sheet {
                         self.items.push(Arc::new(i));
                         self.mode = SELECT;
                     }
-                    None => self.say("放開時請對準另一個矩形"),
+                    None => self.say(tr!("放開時請對準另一個矩形")),
                 }
                 return self.record(d.before);
             }
@@ -636,7 +638,7 @@ impl Sheet {
                 Some(items) => (self.items, self.rev, self.loaded, self.error) = (items, rev, true, false),
                 None => {
                     self.error = true;
-                    return Some(error.unwrap_or("無法載入白板".into()));
+                    return Some(error.unwrap_or(tr!("無法載入白板").into()));
                 }
             },
             Ask::Save(now) => match error {
@@ -654,7 +656,7 @@ impl Sheet {
                 // This drawing is the one on screen, so it goes over that once, said.
                 None => {
                     self.rev = rev;
-                    return Some("白板在別處被改過，已改存成你這裡的內容".into());
+                    return Some(tr!("白板在別處被改過，已改存成你這裡的內容").into());
                 }
                 Some(e) => {
                     self.error = true;
@@ -749,7 +751,7 @@ impl Window {
                 if left.is_zero() {
                     s.drawing &= !matches!(ask, Ask::Draw(_));
                     (s.ask, s.error) = (None, true);
-                    ui.toast("白板：Recursion 沒有回應").key("board");
+                    ui.toast(tr!("白板：Recursion 沒有回應")).key("board");
                 } else {
                     ui.request_repaint_after(left);
                 }
@@ -822,7 +824,7 @@ impl Window {
                 let inner = if full { inner } else { inner.rounded(14).border(1, l.line) };
                 inner.children(|ui| {
                     ui.stack().w_fill().h(HANDLE).bg(l.side).children(|ui| {
-                        let grip = ui.canvas(Sizing::FILL, Sizing::FILL).aria_label("拖動白板").paint(|p| {
+                        let grip = ui.canvas(Sizing::FILL, Sizing::FILL).aria_label(tr!("拖動白板")).paint(|p| {
                             let (w, h) = p.size();
                             for i in 0..6 {
                                 let at = ((w / 2.0).round() - 5.0 + (i % 3) as f32 * 4.0, (h / 2.0).round() - 2.0 + (i / 3) as f32 * 4.0);
@@ -839,14 +841,14 @@ impl Window {
                         ui.row().fill().justify_end().items_center().pr(4).children(|ui| {
                             let mut th = ui.theme();
                             th.control_height_sm = HANDLE;
-                            ui.with_theme(th, |ui| shut = tool(ui, icons::CLOSE.at(13.0), "關閉白板", false).clicked());
+                            ui.with_theme(th, |ui| shut = tool(ui, icons::CLOSE.at(13.0), tr!("關閉白板"), false).clicked());
                         });
                     });
                     self.board_deck(ui, panel, &mut s, &k, light);
                     ui.stack().fill().children(|ui| {
                         self.board_paper(ui, &mut s, &k, light);
                         if !full {
-                            ui.column().fill().justify_end().items_end().children(|ui| sized = Some(ui.canvas(12, 12).aria_label("白板的大小").paint(|_| {})));
+                            ui.column().fill().justify_end().items_end().children(|ui| sized = Some(ui.canvas(12, 12).aria_label(tr!("白板的大小")).paint(|_| {})));
                         }
                     });
                 });
@@ -882,11 +884,11 @@ impl Window {
     fn board_deck(&mut self, ui: &mut Ui<'_>, panel: &str, s: &mut Sheet, k: &Ink, light: bool) {
         let old = |id: &str| self.model.accounts.iter().flatten().any(|a| a.id == id && a.expired.is_some());
         let agents: Vec<String> = self.model.chats.get(panel).into_iter().flat_map(|c| &c.members).filter(|m| !m.passing() && !m.muted && !old(&m.account)).map(|m| m.alias.clone()).collect();
-        let everyone = format!("everyone（{} 位）", agents.len());
+        let everyone = tr!("everyone（{} 位）", agents.len());
         let to = if s.target.is_empty() { everyone.clone() } else { format!("@{}", s.target) };
         ui.row().w_fill().h(33).pt(4).pl(17).pr(12).gap(5).items_center().children(|ui| {
-            ui.text("白板").text_size(13).font_semibold().text_color(k.text);
-            let words = if !s.loaded && !s.error { "" } else if s.error { "尚未儲存，點這裡重試" } else if s.busy() { "儲存中…" } else { "已儲存" };
+            ui.text(tr!("白板")).text_size(13).font_semibold().text_color(k.text);
+            let words = if !s.loaded && !s.error { "" } else if s.error { tr!("尚未儲存，點這裡重試") } else if s.busy() { tr!("儲存中…") } else { tr!("已儲存") };
             if s.error {
                 let (_, r) = ui.row().ml(4).children_with_response(|ui| drop(ui.text(words).text_size(11).text_color(Color::hex(0xef806e))));
                 if r.clicked() {
@@ -897,14 +899,14 @@ impl Window {
             }
             ui.row().w_fill().children(|_| {});
             let idle = !s.drawing && s.loaded;
-            if knob(ui, k, icons::BOARD_BRUSH_CLEANING, "清空畫布", (31.0, 29.0), false, idle && !s.items.is_empty()) {
+            if knob(ui, k, icons::BOARD_BRUSH_CLEANING, tr!("清空畫布"), (31.0, 29.0), false, idle && !s.items.is_empty()) {
                 s.clear();
             }
-            if knob(ui, k, icons::BOARD_FILE_BRACES, "白板資料", (31.0, 29.0), false, idle) {
+            if knob(ui, k, icons::BOARD_FILE_BRACES, tr!("白板資料"), (31.0, 29.0), false, idle) {
                 s.editing = Some(Editing { id: None, text: scene::write(&s.items).to_string(), warn: "" });
             }
             ui.column().w(1).h(15).mx(3).bg(k.line).children(|_| {});
-            if knob(ui, k, icons::BOARD_IMAGE_DOWN, "輸出 PNG 到輸入框", (31.0, 29.0), false, !s.items.is_empty()) {
+            if knob(ui, k, icons::BOARD_IMAGE_DOWN, tr!("輸出 PNG 到輸入框"), (31.0, 29.0), false, !s.items.is_empty()) {
                 s.make(Want::Box, s.items.clone(), light, ui.waker());
             }
             let (_, r) = ui.row().h(29).pl(10).pr(8).gap(5).max_w(160).items_center().border(1, k.line).rounded(8).hover(|h| h.bg(k.line.alpha(0.5))).children_with_response(|ui| {
@@ -930,20 +932,20 @@ impl Window {
             let there = if s.target.is_empty() { !agents.is_empty() } else { agents.contains(&s.target) };
             let can = s.loaded && !s.items.is_empty() && !s.busy() && !s.error && there && !sent;
             let tip = match () {
-                _ if can => format!("送出白板 · {to}"),
-                _ if sent => format!("已送出 · {to}"),
-                _ if s.error => "還沒存好：點「尚未儲存」重試".into(),
-                _ if s.busy() => "儲存中，存好就能送".into(),
-                _ if s.items.is_empty() => "先畫點東西再送".into(),
-                _ => "這裡沒有可以送的 agent".into(),
+                _ if can => tr!("送出白板 · {to}"),
+                _ if sent => tr!("已送出 · {to}"),
+                _ if s.error => tr!("還沒存好：點「尚未儲存」重試").into(),
+                _ if s.busy() => tr!("儲存中，存好就能送").into(),
+                _ if s.items.is_empty() => tr!("先畫點東西再送").into(),
+                _ => tr!("這裡沒有可以送的 agent").into(),
             };
             if knob(ui, k, if sent { icons::CHECK } else { icons::BOARD_SEND }, &tip, (31.0, 29.0), true, can) {
                 let who = if s.target.is_empty() { String::new() } else { format!("@{} ", s.target) };
-                self.acts.push(Act::Send(json!({ "t": "ws_send", "panel": panel, "text": format!("{who}請用 canvas_read 查看這個聊天目前的白板。") })));
+                self.acts.push(Act::Send(json!({ "t": "ws_send", "panel": panel, "text": tr!("{who}請用 canvas_read 查看這個聊天目前的白板。") })));
                 s.sent = Some(Instant::now());
             }
             let full = self.board_full;
-            if knob(ui, k, if full { icons::ZOOM_OUT } else { icons::ZOOM_IN }, if full { "縮回" } else { "全螢幕" }, (31.0, 29.0), false, true) {
+            if knob(ui, k, if full { icons::ZOOM_OUT } else { icons::ZOOM_IN }, if full { tr!("縮回") } else { tr!("全螢幕") }, (31.0, 29.0), false, true) {
                 self.board_full = !full;
             }
         });
@@ -969,7 +971,7 @@ impl Window {
             ports: matches!(s.mode, SELECT | LINK).then_some(s.mode == LINK || matches!(live, Some(Pull::Link(_)))),
             frame: (s.chosen.len() > 1).then(|| scene::bounds(s.items.iter().filter(|i| s.is_chosen(&i.id))).map(|b| b.grown(11.0 / v.k))).flatten(),
         };
-        let r = ui.canvas(Sizing::FILL, Sizing::FILL).aria_label("畫布").keys(&[Key::Escape, Key::Space, Key::Backspace, Key::Delete, Key::Enter]).track_pointer().paint(|p| {
+        let r = ui.canvas(Sizing::FILL, Sizing::FILL).aria_label(tr!("畫布")).keys(&[Key::Escape, Key::Space, Key::Backspace, Key::Delete, Key::Enter]).track_pointer().paint(|p| {
             scene::dots(p, &v, light);
             if s.loaded {
                 scene::paint(p, &s.items[..many], &v, light, &marks);
@@ -1078,7 +1080,7 @@ impl Sheet {
         let idle = !self.drawing;
         ui.column().fill().pt(9).items_center().children(|ui| {
             bar(ui, k, |ui| {
-                for (i, (name, icon, hint)) in MODES.into_iter().enumerate() {
+                for (i, (name, icon, hint)) in modes().into_iter().enumerate() {
                     if self.folded && self.mode != i {
                         continue;
                     }
@@ -1097,14 +1099,14 @@ impl Sheet {
                 }
                 if !self.folded {
                     ui.column().w(1).h(15).mx(3).bg(k.line).children(|_| {});
-                    if knob(ui, k, icons::BOARD_UNDO2, "復原（Ctrl+Z）", (34.0, 33.0), false, idle && !self.undo.is_empty()) {
+                    if knob(ui, k, icons::BOARD_UNDO2, tr!("復原（Ctrl+Z）"), (34.0, 33.0), false, idle && !self.undo.is_empty()) {
                         self.back(false);
                     }
-                    if knob(ui, k, icons::BOARD_REDO2, "重做（Ctrl+Shift+Z）", (34.0, 33.0), false, idle && !self.redo.is_empty()) {
+                    if knob(ui, k, icons::BOARD_REDO2, tr!("重做（Ctrl+Shift+Z）"), (34.0, 33.0), false, idle && !self.redo.is_empty()) {
                         self.back(true);
                     }
                 }
-                let (icon, tip) = if self.folded { (icons::NEXT, "展開工具列") } else { (icons::PREV, "收合工具列") };
+                let (icon, tip) = if self.folded { (icons::NEXT, tr!("展開工具列")) } else { (icons::PREV, tr!("收合工具列")) };
                 if knob(ui, k, icon.at(12.0), tip, (23.0, 33.0), false, true) {
                     self.folded = !self.folded;
                 }
@@ -1124,19 +1126,19 @@ impl Sheet {
                             }
                         }
                     });
-                    if self.can_group() && knob(ui, k, icons::BOARD_GROUP, "群組（Ctrl+G）", (31.0, 31.0), false, idle) {
+                    if self.can_group() && knob(ui, k, icons::BOARD_GROUP, tr!("群組（Ctrl+G）"), (31.0, 31.0), false, idle) {
                         self.group();
                     }
-                    if self.items.iter().any(|i| i.group.is_some() && self.is_chosen(&i.id)) && knob(ui, k, icons::BOARD_UNGROUP, "解組（Ctrl+Shift+G）", (31.0, 31.0), false, idle) {
+                    if self.items.iter().any(|i| i.group.is_some() && self.is_chosen(&i.id)) && knob(ui, k, icons::BOARD_UNGROUP, tr!("解組（Ctrl+Shift+G）"), (31.0, 31.0), false, idle) {
                         self.ungroup();
                     }
                     if links.is_some() || self.mode == LINK {
                         let icon = if links.unwrap_or(self.curve) { icons::BOARD_ARROW_UP_RIGHT } else { icons::BOARD_SPLINE };
-                        if knob(ui, k, icon, "切換選取的箭頭，或設定下一條連線", (31.0, 31.0), false, idle) {
+                        if knob(ui, k, icon, tr!("切換選取的箭頭，或設定下一條連線"), (31.0, 31.0), false, idle) {
                             self.bend();
                         }
                     }
-                    if !self.chosen.is_empty() && knob(ui, k, icons::TRASH, "刪除", (31.0, 31.0), false, idle) {
+                    if !self.chosen.is_empty() && knob(ui, k, icons::TRASH, tr!("刪除"), (31.0, 31.0), false, idle) {
                         self.delete();
                     }
                 });
@@ -1145,22 +1147,22 @@ impl Sheet {
         ui.column().fill().justify_end().items_end().pr(12).pb(12).children(|ui| {
             ui.row().p(2).items_center().bg(k.surface).border(1, k.line).rounded(12).shadow(13, 3, k.shadow).children(|ui| {
                 let middle = (self.size.0 / 2.0, self.size.1 / 2.0);
-                if knob(ui, k, icons::MINUS.at(14.0), "縮小", (31.0, 25.0), false, true) {
+                if knob(ui, k, icons::MINUS.at(14.0), tr!("縮小"), (31.0, 25.0), false, true) {
                     self.zoom(self.view.k / 1.2, middle);
                 }
                 let mut t = ui.theme();
                 (t.foreground, t.font_size_sm, t.control_height_sm) = (k.dim, 12.0, 25.0);
-                if ui.with_theme(t, |ui| ui.button(format_args!("{:.0}%", self.view.k * 100.0)).small().ghost().tooltip("顯示全部").aria_label("顯示全部").clicked()) {
+                if ui.with_theme(t, |ui| ui.button(format_args!("{:.0}%", self.view.k * 100.0)).small().ghost().tooltip(tr!("顯示全部")).aria_label(tr!("顯示全部")).clicked()) {
                     self.fit();
                 }
-                if knob(ui, k, icons::ADD.at(14.0), "放大", (31.0, 25.0), false, true) {
+                if knob(ui, k, icons::ADD.at(14.0), tr!("放大"), (31.0, 25.0), false, true) {
                     self.zoom(self.view.k * 1.2, middle);
                 }
             });
         });
         if self.items.is_empty() && self.drag.is_none() && self.mode == SELECT {
             ui.column().fill().center().children(|ui| {
-                if ui.button("載入範例").small().clicked() {
+                if ui.button(tr!("載入範例")).small().clicked() {
                     self.demo();
                 }
             });
@@ -1188,9 +1190,9 @@ fn board_words(ui: &mut Ui<'_>, s: &mut Sheet) {
     }
     let kind = e.id.as_ref().and_then(|i| scene::get(&s.items, i)).map(|i| i.kind);
     let (title, note, yes, rows) = match (&e.id, kind) {
-        (None, _) => ("白板 JSON · 複製備份或貼上載入", "", "載入", 10),
-        (_, Some(Kind::Box)) => ("圖塊文字", "Ctrl + Enter 儲存", "套用", 3),
-        _ => ("線條標籤", "清空文字可移除標籤", "套用", 3),
+        (None, _) => (tr!("白板 JSON · 複製備份或貼上載入"), "", tr!("載入"), 10),
+        (_, Some(Kind::Box)) => (tr!("圖塊文字"), tr!("Ctrl + Enter 儲存"), tr!("套用"), 3),
+        _ => (tr!("線條標籤"), tr!("清空文字可移除標籤"), tr!("套用"), 3),
     };
     let dim = look(ui).dim;
     let (mut done, mut save) = (false, false);
@@ -1207,7 +1209,7 @@ fn board_words(ui: &mut Ui<'_>, s: &mut Sheet) {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             ui.text(note).text_size(12).text_color(dim);
             ui.row().w_fill().children(|_| {});
-            done = ui.button("取消").ghost().clicked();
+            done = ui.button(tr!("取消")).ghost().clicked();
             save |= ui.button(yes).primary().clicked();
         });
     });
@@ -1230,7 +1232,7 @@ fn board_words(ui: &mut Ui<'_>, s: &mut Sheet) {
                     s.fit();
                     done = true;
                 }
-                None => e.warn = "物件格式或連線端點有誤",
+                None => e.warn = tr!("物件格式或連線端點有誤"),
             },
         }
     }
@@ -1253,7 +1255,7 @@ mod tests {
         (w.away, w.open, w.tabs) = (None, Some("p".into()), vec!["p".into()]);
         let mut fonts = cpui_test::fonts();
         fonts.ui.insert(0, cpui::FontSpec::Name("PingFang TC".into()));
-        let _ = FONTS.set(fonts.clone());
+        *FONTS.lock().unwrap() = fonts.clone();
         let theme = crate::look::theme(crate::look::palette("default-dark").unwrap());
         crate::look::LOW.store(true, std::sync::atomic::Ordering::Relaxed);
         Harness::with(Setup::new().size(1100, 700).scale(2.0).fonts(fonts).theme(theme), w)
@@ -1621,7 +1623,7 @@ mod tests {
         assert!(home.contains("scratch"), "never one in use");
         let p = std::env::var("PANEL").unwrap();
         let fonts = cpui_test::fonts();
-        let _ = FONTS.set(fonts.clone());
+        *FONTS.lock().unwrap() = fonts.clone();
         let theme = crate::look::theme(crate::look::palette("default-dark").unwrap());
         let mut h = Harness::with(Setup::new().size(1100, 700).scale(2.0).fonts(fonts).theme(theme), Window::new(home.clone().into(), true));
         let kept = || -> Value { std::fs::read_dir(std::path::Path::new(&home).join("canvases")).into_iter().flatten().flatten().find_map(|f| serde_json::from_slice(&std::fs::read(f.path()).ok()?).ok()).unwrap_or_default() };

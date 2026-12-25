@@ -97,6 +97,12 @@ pub struct Prefs {
     /// A theme, or a family of them (look.rs); the font it writes in, if not its own.
     pub theme: String,
     pub font: String,
+    /// The language, "" for the system's: the daemon's word, kept for the first look of the next window.
+    pub lang: String,
+    /// The fixed-width one; terminals' size, and whether they are dark in a light theme too.
+    pub mono: String,
+    pub term_px: u8,
+    pub term_dark: bool,
     pub side: f32,
     pub side_open: bool,
     /// Chats alone, without their projects.
@@ -123,7 +129,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default() }
     }
 }
 
@@ -230,6 +236,8 @@ pub struct Window {
     sure: (String, String, String, Value),
     /// How much of the sidebar is in sight, 0 to 1.
     pub sight: f32,
+    /// CPUI's own words were set to the language too.
+    spoken: bool,
     /// Where the log is: how far down, and how far it goes.
     #[cfg(test)]
     pub at: (f32, f32),
@@ -238,12 +246,13 @@ pub struct Window {
 impl Window {
     pub fn new(home: PathBuf, bare: bool) -> Window {
         let prefs: Prefs = std::fs::read(home.join("cpui.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        crate::i18n::choose(&prefs.lang);
         Window {
             home,
             bare,
             daemon: None,
             model: Model::default(),
-            away: Some("連線中…".into()),
+            away: Some(tr!("連線中…").into()),
             open: None,
             recent: vec![],
             tabs: vec![],
@@ -257,6 +266,7 @@ impl Window {
             saved: prefs.clone(),
             prefs,
             themed: String::new(),
+            spoken: false,
             selected: None,
             menu_quote: None,
             hushed: None,
@@ -523,7 +533,7 @@ impl Window {
     fn act(&mut self, ui: &mut Ui<'_>, act: Act) {
         match act {
             Act::Send(v) => match &self.away {
-                Some(_) => drop(ui.toast("還沒連上 daemon，這次沒有送出").key("away")),
+                Some(_) => drop(ui.toast(tr!("還沒連上 daemon，這次沒有送出")).key("away")),
                 None => self.send(v),
             },
             Act::Update(s) => {
@@ -575,7 +585,7 @@ impl Window {
             Act::Know(key) => self.show_known(key),
             Act::Propose { panel, msg, by, item } => self.propose(ui, panel, msg, &by, *item),
             Act::Say(s) => drop(ui.toast(s)),
-            Act::NotYet(what) => drop(ui.toast(format_args!("「{what}」在 CPUI 版還沒接上")).key("not yet")),
+            Act::NotYet(what) => drop(ui.toast(tr!("「{what}」在 CPUI 版還沒接上")).key("not yet")),
             Act::Settings(page) => self.open_settings(ui, page),
             Act::Read(what) => {
                 self.set.extras.reading = Some(what);
@@ -636,7 +646,7 @@ impl Window {
                     Some((m.seq, crate::chat::said_by(chat, m), c))
                 });
                 let Some((seq, who, panel)) = card else {
-                    return self.act(ui, Act::Say("這份文件不在這個聊天裡，沒辦法回覆它".into()));
+                    return self.act(ui, Act::Say(tr!("這份文件不在這個聊天裡，沒辦法回覆它").into()));
                 };
                 self.act(ui, Act::Quote { panel: panel.clone(), seq, who, text, doubt: false });
                 self.open(&panel);
@@ -682,9 +692,9 @@ impl Window {
                 let file = std::path::Path::new(self.project_of(&panel).map_or("", |p| &p.cwd)).join(&path);
                 let kind = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
                 if !SEEN.contains(&kind.as_str()) {
-                    ui.toast(format_args!("這種檔案不從這裡打開：{path}"));
+                    ui.toast(tr!("這種檔案不從這裡打開：{path}"));
                 } else if !file.is_file() {
-                    ui.toast(format_args!("檔案不在了：{path}"));
+                    ui.toast(tr!("檔案不在了：{path}"));
                 } else {
                     crate::chat::open_with_system(&file.to_string_lossy());
                 }
@@ -717,7 +727,7 @@ impl Window {
         ui.row().w(width).h(BAR).pl(16).gap(8).children(|ui| {
             let over = ui.local("lights", || false);
             let mut any = false;
-            for (i, (color, name)) in [(0xff5f57, "關閉"), (0xfebc2e, "最小化"), (0x28c840, "最大化或還原")].into_iter().enumerate() {
+            for (i, (color, name)) in [(0xff5f57, tr!("關閉")), (0xfebc2e, tr!("最小化")), (0x28c840, tr!("最大化或還原"))].into_iter().enumerate() {
                 let r = ui.key(i, |ui| {
                     let area = ui.canvas(12, 12).aria_role(cpui::accesskit::Role::Button).aria_label(name).focusable();
                     area.paint(|p| {
@@ -768,7 +778,7 @@ impl Window {
             if self.open.as_ref().is_some_and(|o| is_page(o)) {
                 ui.spacer();
                 if let Some(why) = &self.away {
-                    ui.badge("未連線").tooltip(why);
+                    ui.badge(tr!("未連線")).tooltip(why);
                 }
                 return;
             }
@@ -790,8 +800,8 @@ impl Window {
                         (small.control_height_sm, small.font_size_sm) = (20.0, 14.0);
                         ui.with_theme(small, |ui| {
                             let (name, tip) = match own.as_ref().map(|c| c.kind) {
-                                None | Some(Kind::Chat) => ("收起", "從分頁收起，還在側欄裡"),
-                                Some(k) => ("關閉", shut(k)),
+                                None | Some(Kind::Chat) => (tr!("收起"), tr!("從分頁收起，還在側欄裡")),
+                                Some(k) => (tr!("關閉"), shut(k)),
                             };
                             if ui.button(format_args!("{name} {}", self.title_of(panel))).icon(icons::CLOSE.bold(16.0)).icon_only().ghost().small().tooltip(tip).clicked() {
                                 self.acts.push(if own.is_some() { crate::side::close(&self.model, panel, self.title_of(panel)) } else { Act::PutAway(panel.clone()) });
@@ -806,27 +816,27 @@ impl Window {
                     }
                 });
             }
-            let plus = tool(ui, icons::ADD.thick(18.0), "新 window", false);
+            let plus = tool(ui, icons::ADD.thick(18.0), tr!("新 window"), false);
             if let Some(p) = self.open.as_ref().and_then(|o| self.project_of(o)).map(|p| p.id.clone()) {
                 let chat = head.filter(|h| self.is_chat(h));
                 kinds(ui, &plus, &mut self.acts, &mut self.prefs, &p, chat);
             }
             ui.spacer();
             if let Some(why) = &self.away {
-                ui.badge("未連線").tooltip(why);
+                ui.badge(tr!("未連線")).tooltip(why);
             }
             if let Some(p) = self.open.clone().filter(|p| self.is_chat(p)) {
                 self.recap_status(ui, &p);
             }
-            let mat = tool(ui, icons::OUTPUTS.bold(17.0), "素材：討論串、文件、任務、投票", self.materials.is_some());
+            let mat = tool(ui, icons::OUTPUTS.bold(17.0), tr!("素材：討論串、文件、任務、投票"), self.materials.is_some());
             if mat.clicked() {
                 self.materials = if self.materials.is_some() { None } else { Some(Tab::All) };
             }
-            if tool(ui, icons::SPLIT_RIGHT.bold(17.0), "左右分割", false).clicked() {
-                self.acts.push(Act::NotYet("左右分割"));
+            if tool(ui, icons::SPLIT_RIGHT.bold(17.0), tr!("左右分割"), false).clicked() {
+                self.acts.push(Act::NotYet(tr!("左右分割")));
             }
-            if tool(ui, icons::SPLIT_DOWN.bold(17.0), "上下分割", false).clicked() {
-                self.acts.push(Act::NotYet("上下分割"));
+            if tool(ui, icons::SPLIT_DOWN.bold(17.0), tr!("上下分割"), false).clicked() {
+                self.acts.push(Act::NotYet(tr!("上下分割")));
             }
             if let Some(p) = &self.open {
                 if tool(ui, icons::CLOSE.bold(17.0), shut(self.entry(p).map_or(Kind::Chat, |c| c.kind)), false).clicked() {
@@ -849,13 +859,13 @@ impl Window {
         }
         let l = look(ui);
         ui.row().w_fill().h(35).px(8).gap(4).items_center().overflow_hidden().children(|ui| {
-            if set && sub_tab(ui, icons::SETTINGS, "設定", "關閉設定，回到聊天", true).1 {
+            if set && sub_tab(ui, icons::SETTINGS, tr!("設定"), tr!("關閉設定，回到聊天"), true).1 {
                 self.set.chat = None;
             }
             for c in &subs {
                 ui.key(&c.panel, |ui| {
                     let on = !set && c.panel == open;
-                    let (r, close) = sub_tab(ui, c.icon(), &c.title, &format!("關閉 {}", c.title), on);
+                    let (r, close) = sub_tab(ui, c.icon(), &c.title, &tr!("關閉 {}", c.title), on);
                     ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
                     if close {
                         self.acts.push(crate::side::close(&self.model, &c.panel, &c.title));
@@ -869,14 +879,14 @@ impl Window {
     }
 
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
-        ui.dialog("rename").title("重新命名").children(|ui| {
+        ui.dialog("rename").title(tr!("重新命名")).children(|ui| {
             let enter = ui.text_input(&mut self.renaming.name).autofocus().submitted();
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                if ui.button("取消").ghost().clicked() {
+                if ui.button(tr!("取消")).ghost().clicked() {
                     ui.close_dialog("rename");
                 }
                 let name = self.renaming.name.trim().to_string();
-                if (ui.button("改名").primary().disabled(name.is_empty()).clicked() || enter) && !name.is_empty() {
+                if (ui.button(tr!("改名")).primary().disabled(name.is_empty()).clicked() || enter) && !name.is_empty() {
                     let id = &self.renaming.id;
                     self.acts.push(Act::Send(match self.renaming.panel {
                         true => json!({ "t": "panel_rename", "panel": id, "name": name }),
@@ -887,7 +897,7 @@ impl Window {
             });
         });
         let (title, text, yes, then) = &self.sure;
-        if ui.alert_dialog("sure", title).description(text).cancel("取消").confirm(yes).danger().confirmed() {
+        if ui.alert_dialog("sure", title).description(text).cancel(tr!("取消")).confirm(yes).danger().confirmed() {
             // Messages put back are gone to.
             let all = then.as_array().map_or(std::slice::from_ref(then), Vec::as_slice);
             self.going = all.iter().find(|m| m["t"] == "recap_restore").and_then(|m| m["panel"].as_str()).map(str::to_string);
@@ -909,21 +919,21 @@ impl Window {
     fn poll_form(&mut self, ui: &mut Ui<'_>) {
         let l = look(ui);
         let f = &mut self.poll;
-        ui.dialog("poll").title("發起投票").children(|ui| {
-            ui.text("每個 agent 都會選一個並附理由。全部投完才公開誰選了什麼。").text_size(12.5).text_color(l.dim);
-            ui.text("標題").text_size(12.5).text_color(l.fg2);
-            ui.text_input(&mut f.question).placeholder("例如：下一步先做哪個？").autofocus();
-            ui.text("描述（可不填）").text_size(12.5).text_color(l.fg2);
-            ui.text_input(&mut f.description).placeholder("背景、限制、希望大家考慮什麼…").multiline(3);
-            ui.text("選項").text_size(12.5).text_color(l.fg2);
+        ui.dialog("poll").title(tr!("發起投票")).children(|ui| {
+            ui.text(tr!("每個 agent 都會選一個並附理由。全部投完才公開誰選了什麼。")).text_size(12.5).text_color(l.dim);
+            ui.text(tr!("標題")).text_size(12.5).text_color(l.fg2);
+            ui.text_input(&mut f.question).placeholder(tr!("例如：下一步先做哪個？")).autofocus();
+            ui.text(tr!("描述（可不填）")).text_size(12.5).text_color(l.fg2);
+            ui.text_input(&mut f.description).placeholder(tr!("背景、限制、希望大家考慮什麼…")).multiline(3);
+            ui.text(tr!("選項")).text_size(12.5).text_color(l.fg2);
             let (mut gone, many) = (None, f.options.len() > 2);
             for (i, o) in f.options.iter_mut().enumerate() {
                 ui.key(i, |ui| {
                     let letter = (b'A' + i as u8) as char;
                     ui.row().w_fill().gap(10).children(|ui| {
                         ui.row().w(12).children(|ui| drop(ui.text(letter).font_bold().text_size(12.5)));
-                        ui.text_input(o).placeholder(format_args!("選項 {letter}"));
-                        if many && tool(ui, icons::CLOSE, &format!("刪除選項 {letter}"), false).clicked() {
+                        ui.text_input(o).placeholder(tr!("選項 {letter}"));
+                        if many && tool(ui, icons::CLOSE, &tr!("刪除選項 {letter}"), false).clicked() {
                             gone = Some(i);
                         }
                     });
@@ -932,13 +942,13 @@ impl Window {
             if let Some(i) = gone {
                 f.options.remove(i);
             }
-            if f.options.len() < 8 && ui.button("加選項").icon(icons::ADD).ghost().small().clicked() {
+            if f.options.len() < 8 && ui.button(tr!("加選項")).icon(icons::ADD).ghost().small().clicked() {
                 f.options.push(String::new());
             }
             let options: Vec<&str> = f.options.iter().map(|o| o.trim()).filter(|o| !o.is_empty()).collect();
             ui.row().w_fill().justify_end().children(|ui| {
                 let ready = !f.question.trim().is_empty() && options.len() >= 2;
-                if ui.button("發起投票").primary().disabled(!ready).clicked() {
+                if ui.button(tr!("發起投票")).primary().disabled(!ready).clicked() {
                     if let Some(p) = &self.open {
                         self.acts.push(Act::Send(json!({ "t": "poll_create", "panel": p, "question": f.question.trim(), "description": f.description.trim(), "options": options })));
                     }
@@ -969,7 +979,7 @@ impl Window {
                     open => {
                         ui.column().fill().center().children(|ui| match open {
                             Some(_) => drop(ui.spinner()),
-                            None => drop(ui.text("從左邊選一個聊天，或在專案旁按 ＋ 開一個").muted()),
+                            None => drop(ui.text(tr!("從左邊選一個聊天，或在專案旁按 ＋ 開一個")).muted()),
                         });
                     }
                 });
@@ -981,9 +991,9 @@ impl Window {
 
 fn shut(kind: Kind) -> &'static str {
     match kind {
-        Kind::Chat => "關閉這個聊天",
-        Kind::Terminal => "關閉這個終端",
-        Kind::Browser => "關閉這個分頁",
+        Kind::Chat => tr!("關閉這個聊天"),
+        Kind::Terminal => tr!("關閉這個終端"),
+        Kind::Browser => tr!("關閉這個分頁"),
     }
 }
 
@@ -1035,7 +1045,7 @@ fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Pref
                         }
                     });
                 } else {
-                    ui.menu_label("新 window");
+                    ui.menu_label(tr!("新 window"));
                 }
                 let under = chat.filter(|_| prefs.sub);
                 // Enter opens the same as last time.
@@ -1044,7 +1054,7 @@ fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Pref
                 let moved = ui.local("pointer", || last) != at;
                 ui.local_mut("pointer", || last, |p| *p = at);
                 let pick = if under.is_some() || prefs.kind != "workspace" { "terminal".into() } else { prefs.kind.clone() };
-                for (name, letter, kind, icon) in [("終端", 't', "terminal", icons::TERMINAL), ("群聊", 'g', "workspace", icons::CHAT)] {
+                for (name, letter, kind, icon) in [(tr!("終端"), 't', "terminal", icons::TERMINAL), (tr!("群聊"), 'g', "workspace", icons::CHAT)] {
                     if under.is_some() && kind == "workspace" {
                         continue;
                     }
@@ -1071,11 +1081,11 @@ fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Pref
 
 /// What a new tab can be.
 pub fn new_window(ui: &mut Ui<'_>, acts: &mut Vec<Act>, session: &str) {
-    ui.menu_label("新 window");
-    if ui.menu_item("終端").icon(icons::TERMINAL.thick(16.0)).clicked() {
+    ui.menu_label(tr!("新 window"));
+    if ui.menu_item(tr!("終端")).icon(icons::TERMINAL.thick(16.0)).clicked() {
         acts.push(Act::Create(session.into(), "terminal", None));
     }
-    if ui.menu_item("群聊").icon(icons::CHAT.thick(16.0)).clicked() {
+    if ui.menu_item(tr!("群聊")).icon(icons::CHAT.thick(16.0)).clicked() {
         acts.push(Act::Create(session.into(), "workspace", None));
     }
 }
@@ -1093,6 +1103,13 @@ impl App for Window {
         self.board_news(ui);
         self.know_news(ui);
         // The daemon keeps the choice for every window; here it is for the next start.
+        if let Some(l) = &self.model.lang {
+            self.prefs.lang.clone_from(l);
+        }
+        if crate::i18n::choose(&self.prefs.lang) || !self.spoken {
+            self.spoken = true;
+            ui.set_locale(cpui::Locale::for_language(crate::i18n::code()).unwrap_or_else(cpui::Locale::en));
+        }
         if let Some(t) = &self.model.theme {
             self.prefs.theme = crate::look::chosen(t.as_deref()).into();
         }
@@ -1114,7 +1131,7 @@ impl App for Window {
             self.prefs.zoom = 1.0;
         }
         if self.prefs.zoom != was {
-            ui.toast(format_args!("縮放 {:.0}%", self.prefs.zoom * 100.0)).key("zoom");
+            ui.toast(tr!("縮放 {:.0}%", self.prefs.zoom * 100.0)).key("zoom");
         }
         if ui.zoom() != self.prefs.zoom {
             ui.set_zoom(self.prefs.zoom);
@@ -1442,7 +1459,7 @@ mod tests {
         assert!(home.contains("scratch"), "never one in use");
         let mut fonts = cpui_test::fonts();
         fonts.ui.insert(0, cpui::FontSpec::Name("PingFang TC".into()));
-        crate::term::fonts(&mut fonts);
+        crate::term::fonts(&mut fonts, "");
         crate::look::LOW.store(true, std::sync::atomic::Ordering::Relaxed);
         let theme = crate::look::theme(crate::look::palette("default-dark").unwrap());
         let mut h = Harness::with(Setup::new().size(1280, 820).scale(2.0).fonts(fonts).theme(theme), Window::new(home.into(), true));
@@ -2588,6 +2605,98 @@ mod tests {
         h.key(Key::Escape);
         h.settle();
         assert!(h.find(Role::Label, "軟體資訊").is_none());
+    }
+
+    #[test]
+    fn the_language_the_fonts_and_the_terminals_are_set_at_once() {
+        let mut h = sample();
+        with_settings(&mut h);
+        h.shortcut(Shortcut::command(','));
+        h.settle();
+        h.click(Role::ComboBox, "語言");
+        h.settle();
+        h.click(Role::ListBoxOption, "English");
+        h.settle();
+        assert!(h.app.sent.borrow().contains(&json!({ "t": "set_lang", "lang": "en" })));
+        assert!(h.find(Role::Label, "Interface font").is_some() && h.find(Role::Label, "介面字型").is_none());
+        // The daemon's word on it, as another window gets it.
+        h.app.model.lang = Some("zh-TW".into());
+        h.settle();
+        assert!(h.find(Role::Label, "介面字型").is_some());
+        h.click(Role::RadioButton, "一律深色");
+        h.settle();
+        assert!(h.app.prefs.term_dark);
+        h.scroll_at((700.0, 500.0), 0.0, 2000.0);
+        h.settle();
+        let up = h.all(Role::Button).into_iter().rfind(|b| b.name() == Some("＋")).unwrap().center();
+        h.click_at(up);
+        h.settle();
+        assert_eq!(h.app.prefs.term_px, 14);
+        h.app.prefs.mono = "No Such Font".into();
+        h.settle();
+        assert!(h.find(Role::Label, "這台電腦沒有這個字型，先用預設的。").is_some());
+        picture(&mut h, "app-general-end");
+    }
+
+    /// Every page in English, with nothing of its own in Chinese left: what is Chinese is said by someone.
+    /// `CPUI_UPDATE_SNAPSHOTS=1` leaves its pictures.
+    #[test]
+    fn it_speaks_english() {
+        fn chinese(s: &str) -> bool {
+            s.chars().any(|c| ('\u{2e80}'..='\u{9fff}').contains(&c) || ('\u{ff00}'..='\u{ffef}').contains(&c) && c != '＋' && c != '＊')
+        }
+        let mut h = Harness::with(Setup::new().size(1280, 820).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), window(vec![]).app);
+        let t = |id: &str, seq: u64, from: &str, text: &str| json!({ "id": id, "seq": seq, "ts": 1_766_000_000_000u64, "from": from, "kind": "text", "text": text, "turn": true });
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": {
+            "messages": [t("1", 1, "you", "How should the chat be laid out?"), t("2", 2, "a", "Keep what people know. Projects on the left, the chat in the middle.")],
+            "members": [{ "id": "a", "alias": "claude", "kind": "claude", "status": "idle", "model": "opus" }, { "id": "b", "alias": "codex", "kind": "codex", "status": "idle", "model": "gpt" }],
+            "artifacts": [{ "id": "x", "kind": "doc", "target": "d", "title": "The chat window", "by": "b", "updated": 1 }],
+            "threads": [{ "id": "th", "num": 1, "quote": "Keep what people know", "agent": "a", "status": "idle", "messages": [] }],
+            "todo_lists": [{ "id": "l", "num": 1, "name": "To check", "items": [{ "id": "i", "num": 1, "text": "The layout", "state": "done" }] }],
+            "polls": [{ "id": "q", "num": 1, "question": "Which first?", "options": ["Chat", "Materials"], "voters": ["a", "b"], "votes": [], "status": "open" }]
+        } }));
+        with_settings(&mut h);
+        h.app.model.apply(json!({ "t": "state", "state": { "lang": "en", "theme": "claude-dark", "panels": { "p": { "kind": "workspace", "title": "dev" } }, "sessions": [{ "id": "s", "name": "Recursion", "cwd": "/src/recursion", "windows": [{ "id": "w", "root": { "panel": "p" } }] }] } }));
+        let mut left = std::collections::BTreeSet::new();
+        // What the samples say themselves.
+        let theirs = ["比較一下", "範圍", "驗證", "筆記", "個人", "把設定頁", "舊的聊天", "最強", "預設模型", "工作", "看一個", "畫圖表", "畫架構圖", "程式結束了", "繁體中文", "中文 0Oo"];
+        let mut see = |h: &mut Harness<Window>, name: &str| {
+            h.app.model.lang = Some("en".into());
+            h.settle();
+            for role in [Role::Label, Role::Button, Role::TextInput, Role::Switch, Role::MenuItem, Role::RadioButton, Role::Tab, Role::ComboBox, Role::Heading] {
+                left.extend(h.all(role).iter().filter_map(|e| e.name()).filter(|n| chinese(n) && !theirs.iter().any(|t| n.contains(t))).map(|n| format!("{name}: {n}")));
+            }
+            picture(h, &format!("en-{name}"));
+        };
+        see(&mut h, "chat");
+        for (tab, name) in [(Tab::All, "materials"), (Tab::Threads, "threads"), (Tab::Tasks, "tasks"), (Tab::Polls, "polls"), (Tab::Know, "knowledge-tab")] {
+            h.app.materials = Some(tab);
+            see(&mut h, name);
+        }
+        h.app.materials = None;
+        for (of, name) in [(Of::Chat, "set-chat"), (Of::Agents, "set-agents"), (Of::Project, "set-project"), (Of::Extras, "set-extras")] {
+            h.app.open_chat_settings("p", of);
+            h.app.set.member = Some("a".into());
+            see(&mut h, name);
+        }
+        h.app.set.chat = None;
+        with_reports(&mut h);
+        h.app.model.apply(with_home());
+        for (page, name) in [(WELCOME, "welcome"), (crate::home::KNOWLEDGE, "knowledge"), (crate::home::DASHBOARD, "usage")] {
+            h.app.open(page);
+            see(&mut h, name);
+        }
+        for tab in ["tools", "project", "errors"] {
+            h.app.prefs.dash.tab = tab.into();
+            see(&mut h, tab);
+        }
+        h.app.open("p");
+        h.shortcut(Shortcut::command(','));
+        for p in ["General", "Agents", "Accounts", "Extensions", "Spells", "Remote hosts", "Shortcuts", "About"] {
+            h.app.page(p);
+            see(&mut h, &format!("settings-{}", p.to_lowercase().replace(' ', "-")));
+        }
+        assert!(left.is_empty(), "{left:#?}");
     }
 
     fn sample() -> Harness<Window> {

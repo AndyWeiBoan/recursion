@@ -406,15 +406,15 @@ impl Chat {
             let mut own = self.messages.iter().rev().filter(|x| x.from == m.id);
             let list = own.find(|x| x.kind == "todo" || x.turn).filter(|x| x.kind == "todo" && !m.idle());
             if let Some((i, s, of)) = list.and_then(|x| x.todos.iter().position(|t| t.state == "doing").map(|i| (i, &x.todos[i], x.todos.len()))) {
-                steps.push((vec![m], format!("正在：{}（{} / {of}）", s.text, i + 1), true));
+                steps.push((vec![m], tr!("正在：{}（{} / {of}）", s.text, i + 1), true));
                 continue;
             }
             let what = match m.status.as_str() {
-                _ if m.idle() => "背景工作中…",
-                "starting" => "啟動中…",
-                "compacting" => "壓縮中…",
-                "waiting_permission" => "等你核准…",
-                _ => "思考中…",
+                _ if m.idle() => tr!("背景工作中…"),
+                "starting" => tr!("啟動中…"),
+                "compacting" => tr!("壓縮中…"),
+                "waiting_permission" => tr!("等你核准…"),
+                _ => tr!("思考中…"),
             };
             match rest.iter_mut().find(|r| r.1 == what) {
                 Some(r) => r.0.push(m),
@@ -427,8 +427,8 @@ impl Chat {
 
     pub fn name<'a>(&'a self, from: &'a str) -> &'a str {
         match from {
-            "you" => "你",
-            "system" => "系統",
+            "you" => tr!("你"),
+            "system" => tr!("系統"),
             id => self.members.iter().find(|m| m.id == id).map(|m| m.alias.as_str()).or_else(|| self.former.get(id).map(String::as_str)).unwrap_or("agent"),
         }
     }
@@ -477,7 +477,7 @@ impl Chat {
     /// else everyone. The flag: they were not picked, it is everyone.
     pub fn to(&self, text: &str) -> (Vec<&Member>, bool) {
         let names = named(text);
-        let all = |n: &String| ["all", "全部", "所有人"].contains(&n.as_str());
+        let all = |n: &String| ["all", tr!("全部"), tr!("所有人")].contains(&n.as_str());
         let picked: Vec<&Member> = if names.iter().any(all) {
             vec![]
         } else if names.is_empty() {
@@ -592,6 +592,8 @@ pub struct Model {
     pub raw_spells: Vec<Value>,
     /// The theme chosen; none yet while nothing has come from the daemon.
     pub theme: Option<Option<String>>,
+    /// The language chosen, "" for the system's; none yet, as the theme.
+    pub lang: Option<String>,
     pub tools_off: Vec<String>,
     pub offers: HashMap<String, Vec<Offer>>,
     pub accounts: Option<Vec<Account>>,
@@ -694,9 +696,9 @@ impl Model {
             "worktree_cleaned" => {
                 let freed = m["freed"].as_f64().unwrap_or(0.0);
                 let freed = if freed < 1e9 { format!("{:.0} MB", freed / 1e6) } else { format!("{:.1} GB", freed / 1e9) };
-                return self.said.push(format!("已清掉編譯產物，約 {freed}"));
+                return self.said.push(tr!("已清掉編譯產物，約 {freed}"));
             }
-            "worktree_released" => return self.said.push(format!("已釋放，分支 {} 保留著", m["branch"].as_str().unwrap_or_default())),
+            "worktree_released" => return self.said.push(tr!("已釋放，分支 {} 保留著", m["branch"].as_str().unwrap_or_default())),
             "ws_roster" => {
                 self.roster = m["panels"].as_object_mut().into_iter().flatten().map(|(p, v)| (p.clone(), list(v))).collect();
                 return;
@@ -869,12 +871,12 @@ impl Model {
                         let url = p["url"].as_str().unwrap_or_default().to_string();
                         let title = p["title"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
                         let named = || match kind {
-                            Kind::Terminal => "終端".into(),
-                            Kind::Chat => format!("群聊 {i}"),
+                            Kind::Terminal => tr!("終端").into(),
+                            Kind::Chat => tr!("群聊 {i}"),
                             Kind::Browser => match (url.strip_prefix("doc:"), path(&url)) {
-                                (Some(id), _) => docs.iter().find(|d| d.id == id).map_or("文件".into(), |d| d.title.clone()),
-                                (_, Some(f)) => f.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("檔案").into(),
-                                _ => Some(host(&url)).filter(|h| !h.is_empty()).unwrap_or("瀏覽器").into(),
+                                (Some(id), _) => docs.iter().find(|d| d.id == id).map_or(tr!("文件").into(), |d| d.title.clone()),
+                                (_, Some(f)) => f.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(tr!("檔案")).into(),
+                                _ => Some(host(&url)).filter(|h| !h.is_empty()).unwrap_or(tr!("瀏覽器")).into(),
                             },
                         };
                         Entry { title: title.unwrap_or_else(named), under: under(&window), panel, window, kind, url }
@@ -891,6 +893,7 @@ impl Model {
             .collect();
         self.spells = list(&mut state["spells"].clone());
         self.raw_spells = state["spells"].as_array().cloned().unwrap_or_default();
+        self.lang = Some(state["lang"].as_str().unwrap_or_default().to_string());
         self.theme = Some(state["theme"].as_str().map(str::to_string));
         self.tools_off = list(&mut state["tools_off"].clone());
         self.closed = state["closed"]
@@ -900,9 +903,9 @@ impl Model {
             .rev()
             .filter_map(|c| {
                 let what = match c["kind"].as_str()? {
-                    "session" => format!("專案 {}", c["session"]["name"].as_str()?),
-                    "chat" => format!("{} › {}", c["session_name"].as_str()?, c["panel"]["title"].as_str().unwrap_or("群聊")),
-                    "agents" => format!("{} 的 agent", c["chat_name"].as_str().unwrap_or("群聊")),
+                    "session" => tr!("專案 {}", c["session"]["name"].as_str()?),
+                    "chat" => format!("{} › {}", c["session_name"].as_str()?, c["panel"]["title"].as_str().unwrap_or(tr!("群聊"))),
+                    "agents" => tr!("{} 的 agent", c["chat_name"].as_str().unwrap_or(tr!("群聊"))),
                     _ => return None,
                 };
                 Some(Closed { id: c["id"].as_str()?.into(), what })

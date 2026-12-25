@@ -232,7 +232,7 @@ impl Window {
                 if first {
                     ui.column().w_fill().px(20).pt(10).gap(6).items_center().children(|ui| {
                         ui.column().w_fill().max_w(WIDE).h(1).bg(l.err.alpha(0.7)).children(|_| {});
-                        ui.text("送出後，從這裡開始的訊息都會被刪除").text_size(12).text_color(l.err);
+                        ui.text(tr!("送出後，從這裡開始的訊息都會被刪除")).text_size(12).text_color(l.err);
                     });
                 }
                 ui.row().w_fill().px(20).justify_center().opacity(if doomed { 0.35 } else { 1.0 }).when(i + 1 == lines.len(), |r| r.pb(56)).children(|ui| {
@@ -270,7 +270,7 @@ impl Window {
                             let m = &chat.messages[*at];
                             let mut th = ui.theme();
                             th.foreground = l.dim;
-                            if ui.with_theme(th, |ui| ui.button(format_args!("@{} · 先前的回答 · 已重答", chat.name(&m.from))).icon(icons::RELOAD.at(12.0)).small().ghost().clicked()) {
+                            if ui.with_theme(th, |ui| ui.button(tr!("@{} · 先前的回答 · 已重答", chat.name(&m.from))).icon(icons::RELOAD.at(12.0)).small().ghost().clicked()) {
                                 unfolded.insert(earlier(m));
                                 opened = true;
                             }
@@ -279,7 +279,7 @@ impl Window {
                             let m = &chat.messages[*at];
                             let who = m.to.first().or(m.reply_to.as_ref().map(|r| &r.from));
                             ui.icon(icons::RELOAD).size(12).text_color(l.dim);
-                            ui.text(format_args!("已請 @{} 重新回答", who.map_or("agent".into(), |w| chat.name(w)))).text_size(12.5).text_color(l.dim);
+                            ui.text(tr!("已請 @{} 重新回答", who.map_or("agent".into(), |w| chat.name(w)))).text_size(12.5).text_color(l.dim);
                         }),
                         Row::Tools(calls) => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
                             let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
@@ -288,7 +288,7 @@ impl Window {
                         Row::Ask(at) => ui.column().w_fill().pl(IN).py(6).children(|ui| ask(ui, acts, chat, &chat.messages[*at])),
                         Row::Poll(at) => ui.column().w_fill().pl(IN).py(8).children(|ui| match chat.polls.iter().find(|p| p.id == chat.messages[*at].poll) {
                             Some(p) => poll(ui, acts, chat, p, panel),
-                            None => drop(ui.text("這場投票不在了").text_size(12.5).text_color(l.dim)),
+                            None => drop(ui.text(tr!("這場投票不在了")).text_size(12.5).text_color(l.dim)),
                         }),
                         Row::Doc(at) => ui.column().w_fill().pl(IN).py(6).children(|ui| {
                             let m = &chat.messages[*at];
@@ -297,7 +297,7 @@ impl Window {
                                 ui.icon(icons::DOC).size(16).text_color(l.dim);
                                 ui.column().w_fill().children(|ui| {
                                     ui.text(&m.title).text_size(13.5).font_semibold().truncate();
-                                    ui.text(format_args!("@{} 的文件{}", chat.name(&m.from), if crate::web::there() { "" } else { " · 用瀏覽器打開" })).text_size(11.5).text_color(l.dim);
+                                    ui.text(tr!("@{} 的文件{}", chat.name(&m.from), if crate::web::there() { "" } else { tr!(" · 用瀏覽器打開") })).text_size(11.5).text_color(l.dim);
                                 });
                             });
                             ui.context_menu(&r).over_text().children(|ui| menu(ui, acts, chat, m, "", panel));
@@ -314,14 +314,14 @@ impl Window {
                         Row::Away { recap, .. } => ui.row().w_fill().py(8).gap(6).items_center().justify_center().children(|ui| {
                             let r = &chat.recaps[*recap];
                             ui.icon(if r.deleted { icons::TRASH } else { icons::RECAP }).size(13).text_color(l.dim);
-                            let words = if r.deleted { format!("封存的聊天訊息 #{}–#{} 已永久刪除", r.from, r.to) } else { format!("聊天訊息已封存 #{}–#{}", r.from, r.to) };
+                            let words = if r.deleted { tr!("封存的聊天訊息 #{}–#{} 已永久刪除", r.from, r.to) } else { tr!("聊天訊息已封存 #{}–#{}", r.from, r.to) };
                             ui.text(words).text_size(12.5).text_color(l.dim);
-                            if !r.deleted && ui.button("打開").ghost().small().clicked() {
+                            if !r.deleted && ui.button(tr!("打開")).ghost().small().clicked() {
                                 acts.push(Act::Recap { panel: panel.into(), id: r.id, at: None });
                             }
                             if chat.recaps.len() > 1 {
-                                ui.text(format_args!("還有 {} 份更早的", chat.recaps.len() - 1)).text_size(12.5).text_color(l.dim);
-                                if ui.button("全部").ghost().small().clicked() {
+                                ui.text(tr!("還有 {} 份更早的", chat.recaps.len() - 1)).text_size(12.5).text_color(l.dim);
+                                if ui.button(tr!("全部")).ghost().small().clicked() {
                                     *chip = "recap".into();
                                     acts.push(Act::Materials(crate::materials::Tab::Know));
                                 }
@@ -344,7 +344,7 @@ impl Window {
             // Over the log, taking none of its room.
             if away {
                 let row = ui.row().w_fill().absolute().left(0).bottom(10).justify_center();
-                if row.children(|ui| ui.button("回到最新").icon(icons::DOWN).small().clicked()) {
+                if row.children(|ui| ui.button(tr!("回到最新")).icon(icons::DOWN).small().clicked()) {
                     ui.scroll_to_end(&log);
                 }
             }
@@ -408,7 +408,7 @@ impl Window {
         let key = ui.input().text == "r" && ui.selected_text().is_some();
         let mut done = false;
         let (_, menu) = ui.overlay(at).p(5).gap(1).w(160).bg(l.menu).border(1, l.line_strong).rounded(12).shadow(18, 6, cpui::Color::hex(0).alpha(0.35)).children_with_response(|ui| {
-            for (icon, name, hint) in [(icons::REPLY, "引用回覆", "R"), (icons::THREAD, "討論這段", "")] {
+            for (icon, name, hint) in [(icons::REPLY, tr!("引用回覆"), "R"), (icons::THREAD, tr!("討論這段"), "")] {
                 ui.key(name, |ui| {
                     // An agent's words alone have a conversation to go back to.
                     if hint.is_empty() && m.from == "you" {
@@ -469,7 +469,7 @@ impl Say<'_> {
             ui.key(("translated", i), |ui| {
                 ui.row().w_fill().gap(10).items_stretch().children(|ui| {
                     ui.column().w(2).bg(l.accent.alpha(0.6)).rounded_full().children(|_| {});
-                    let text = if t.failed { "翻譯失敗" } else if t.text.is_empty() { "翻譯中…" } else { &t.text };
+                    let text = if t.failed { tr!("翻譯失敗") } else if t.text.is_empty() { tr!("翻譯中…") } else { &t.text };
                     ui.text(text).text_size(14).line_height(22).text_color(l.fg2).selectable().w_fill();
                 });
             });
@@ -496,11 +496,11 @@ impl Say<'_> {
         ui.flow().gap(6).items_center().children(|ui| {
             for a in &m.asks {
                 let (icon, name) = match a.as_str() {
-                    "doc" => (icons::DOC, "寫成文件"),
-                    "todo" => (icons::TODO, "排成待辦"),
-                    "workflow" => (icons::WORKFLOW, "做成 workflow"),
-                    "pick" => (icons::POLL, "讓我選"),
-                    "show" => (icons::IMAGE, "畫給我看"),
+                    "doc" => (icons::DOC, tr!("寫成文件")),
+                    "todo" => (icons::TODO, tr!("排成待辦")),
+                    "workflow" => (icons::WORKFLOW, tr!("做成 workflow")),
+                    "pick" => (icons::POLL, tr!("讓我選")),
+                    "show" => (icons::IMAGE, tr!("畫給我看")),
                     _ => continue,
                 };
                 chip(ui, icon, name, name);
@@ -509,7 +509,7 @@ impl Say<'_> {
                 chip(ui, icons::ASKS, &s.name, &s.prompt);
             }
             if let Some(s) = &m.skill {
-                chip(ui, icons::SKILL, &format!("用 {s}"), "請 agent 用這個 Skill 回答");
+                chip(ui, icons::SKILL, &tr!("用 {s}"), tr!("請 agent 用這個 Skill 回答"));
             }
             for f in &m.files {
                 ui.key(f, |ui| {
@@ -534,9 +534,9 @@ impl Say<'_> {
             let link = ui.column().max_w(most).px(15).py(11).gap(6).rounded(16).bg(l.bubble).children(|ui| self.words(ui, 13.5));
             let (_, r) = ui.row().h(28).gap(4).items_center().opacity(if over { 1.0 } else { 0.0 }).children_with_response(|ui| {
                 ui.text(format_args!("#{} · {}", self.m.seq, clock(self.m.ts))).text_size(11.5).text_color(l.dim);
-                if tool(ui, icons::COPY.at(15.0), "複製文字", false).clicked() {
+                if tool(ui, icons::COPY.at(15.0), tr!("複製文字"), false).clicked() {
                     ui.copy_text(&self.m.text);
-                    self.acts.push(Act::Say("已複製".into()));
+                    self.acts.push(Act::Say(tr!("已複製").into()));
                 }
             });
             // Seen while the pointer is on the message's own lines.
@@ -595,11 +595,11 @@ impl Say<'_> {
         let (m, panel) = (self.m, self.panel);
         let rated = self.chat.ratings.iter().find(|r| r.msg == m.id).map(|r| r.up);
         ui.row().w_fill().pl(IN - 8).pt(6).gap(2).children(|ui| {
-            if tool(ui, icons::COPY.at(15.0), "複製文字", false).clicked() {
+            if tool(ui, icons::COPY.at(15.0), tr!("複製文字"), false).clicked() {
                 ui.copy_text(&m.text);
-                self.acts.push(Act::Say("已複製".into()));
+                self.acts.push(Act::Say(tr!("已複製").into()));
             }
-            for (icon, tip, up) in [(icons::THUMB_UP.at(15.0), "說得對：記進 Wiki", true), (icons::THUMB_DOWN.at(15.0), "有地方不對", false)] {
+            for (icon, tip, up) in [(icons::THUMB_UP.at(15.0), tr!("說得對：記進 Wiki"), true), (icons::THUMB_DOWN.at(15.0), tr!("有地方不對"), false)] {
                 let on = rated == Some(up);
                 if ui.key(tip, |ui| tool(ui, icon, tip, on)).clicked() {
                     let mut say = json!({ "t": "msg_rate", "panel": panel, "msg": m.id });
@@ -610,10 +610,10 @@ impl Say<'_> {
                     self.acts.push(Act::Send(say));
                 }
             }
-            if tool(ui, icons::RELOAD.at(15.0), "重新回答", false).clicked() {
+            if tool(ui, icons::RELOAD.at(15.0), tr!("重新回答"), false).clicked() {
                 self.acts.push(Act::Send(json!({ "t": "msg_redo", "panel": panel, "msg": m.id })));
             }
-            if tool(ui, icons::TRANSLATE.at(15.0), "翻譯", false).clicked() && m.translations.is_empty() {
+            if tool(ui, icons::TRANSLATE.at(15.0), tr!("翻譯"), false).clicked() && m.translations.is_empty() {
                 self.acts.push(Act::Send(json!({ "t": "ws_translate", "panel": panel, "msg": m.id, "quote": m.text })));
             }
         });
@@ -633,8 +633,8 @@ impl<T> Also for (T, Response) {
 /// Whose words, as a quote of them says it.
 pub fn said_by(chat: &Chat, m: &Msg) -> String {
     match m.kind.as_str() {
-        "doc" => format!("文件「{}」", m.title),
-        _ if m.from == "you" => "你".into(),
+        "doc" => tr!("文件「{}」", m.title),
+        _ if m.from == "you" => tr!("你").into(),
         _ => format!("@{}", chat.name(&m.from)),
     }
 }
@@ -644,43 +644,43 @@ pub fn said_by(chat: &Chat, m: &Msg) -> String {
 fn menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, quote: &str, panel: &str) {
     let (theirs, words) = (m.from != "you", m.kind == "text");
     let answer = |text: &str, doubt| Act::Quote { panel: panel.into(), seq: m.seq, who: said_by(chat, m), text: text.into(), doubt };
-    if ui.menu_item("引用回覆").icon(icons::REPLY).clicked() {
+    if ui.menu_item(tr!("引用回覆")).icon(icons::REPLY).clicked() {
         acts.push(answer("", false));
     }
-    if !quote.is_empty() && ui.menu_item("引用選取的這段").icon(icons::REPLY).clicked() {
+    if !quote.is_empty() && ui.menu_item(tr!("引用選取的這段")).icon(icons::REPLY).clicked() {
         acts.push(answer(quote, false));
     }
-    if m.kind == "doc" && ui.menu_item("在新視窗打開").icon(icons::OPEN).clicked() {
+    if m.kind == "doc" && ui.menu_item(tr!("在新視窗打開")).icon(icons::OPEN).clicked() {
         acts.push(Act::DocWindow { panel: panel.into(), id: m.doc.clone() });
     }
-    if m.kind == "doc" && ui.menu_item("用系統瀏覽器打開").icon(icons::BROWSER).clicked() {
+    if m.kind == "doc" && ui.menu_item(tr!("用系統瀏覽器打開")).icon(icons::BROWSER).clicked() {
         acts.push(Act::DocOutside { panel: panel.into(), id: m.doc.clone() });
     }
-    if !theirs && ui.menu_item("從這則重新開始（Rewind）").icon(icons::REWIND).clicked() {
+    if !theirs && ui.menu_item(tr!("從這則重新開始（Rewind）")).icon(icons::REWIND).clicked() {
         acts.push(Act::Rewind(Some((panel.into(), m.id.clone()))));
     }
     if theirs && words && !m.streaming {
         if chat.doubts.iter().any(|d| d.msg == m.id && d.ask.is_empty() && d.state != "checking") {
-            if ui.menu_item("取消疑慮").icon(icons::FLAG).clicked() {
+            if ui.menu_item(tr!("取消疑慮")).icon(icons::FLAG).clicked() {
                 acts.push(Act::Send(json!({ "t": "doubt_clear", "panel": panel, "msg": m.id })));
             }
-        } else if ui.menu_item(if quote.is_empty() { "標記有疑慮" } else { "對選取的部分標記疑慮" }).icon(icons::FLAG).clicked() {
+        } else if ui.menu_item(if quote.is_empty() { tr!("標記有疑慮") } else { tr!("對選取的部分標記疑慮") }).icon(icons::FLAG).clicked() {
             acts.push(answer(quote, true));
         }
         let whole = chat.threads.iter().filter(|t| t.msg == m.id && t.whole && !t.removed).max_by_key(|t| t.updated);
-        if ui.menu_item(if whole.is_some() { "打開整則的討論串" } else { "討論整則" }).icon(icons::THREAD).clicked() {
+        if ui.menu_item(if whole.is_some() { tr!("打開整則的討論串") } else { tr!("討論整則") }).icon(icons::THREAD).clicked() {
             acts.push(match whole {
                 Some(t) => Act::Thread(t.id.clone()),
                 None => Act::Discuss { panel: panel.into(), msg: m.id.clone(), quote: String::new() },
             });
         }
-        if !quote.is_empty() && ui.menu_item("討論選取的這段").icon(icons::THREAD).clicked() {
+        if !quote.is_empty() && ui.menu_item(tr!("討論選取的這段")).icon(icons::THREAD).clicked() {
             acts.push(Act::Discuss { panel: panel.into(), msg: m.id.clone(), quote: quote.into() });
         }
     }
-    if words && ui.menu_item(if quote.is_empty() { "複製整則" } else { "複製選取的字" }).icon(icons::COPY).clicked() {
+    if words && ui.menu_item(if quote.is_empty() { tr!("複製整則") } else { tr!("複製選取的字") }).icon(icons::COPY).clicked() {
         ui.copy_text(if quote.is_empty() { &m.text } else { quote });
-        acts.push(Act::Say("已複製".into()));
+        acts.push(Act::Say(tr!("已複製").into()));
     }
     if m.streaming {
         return;
@@ -689,8 +689,8 @@ fn menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, quote: &str,
     // Not under an agent's hands.
     let busy: Vec<String> = chat.members.iter().filter(|m| !m.idle()).map(|m| format!("@{}", m.alias)).collect();
     if !busy.is_empty() {
-        ui.menu_item(format_args!("封存到這裡（等 {} 做完）", busy.join(" "))).icon(icons::RECAP).disabled(true);
-    } else if ui.menu_item("封存到這裡").icon(icons::RECAP).clicked() {
+        ui.menu_item(tr!("封存到這裡（等 {} 做完）", busy.join(" "))).icon(icons::RECAP).disabled(true);
+    } else if ui.menu_item(tr!("封存到這裡")).icon(icons::RECAP).clicked() {
         acts.push(Act::Archive { panel: panel.into(), upto: Some(m.seq) });
     }
 }
@@ -701,10 +701,10 @@ fn plan(ui: &mut Ui<'_>, m: &Msg, live: bool, unfolded: &mut HashSet<String>) {
     let (l, ink) = (look(ui), ui.theme().foreground);
     let open = unfolded.contains(&m.id);
     let done = m.todos.iter().filter(|t| t.state == "done").count();
-    let stopped = if !live && done < m.todos.len() { " · 已停止" } else { "" };
+    let stopped = if !live && done < m.todos.len() { tr!(" · 已停止") } else { "" };
     let mut th = ui.theme();
     th.foreground = l.dim;
-    let head = format!("待辦 {done} / {}{stopped}", m.todos.len());
+    let head = tr!("待辦 {done} / {}{stopped}", m.todos.len());
     let icon = if open { icons::DROPDOWN } else { icons::EXPAND };
     let clicked = ui.row().ml(-8).children(|ui| ui.with_theme(th, |ui| ui.button(head).icon(icon).small().ghost().clicked()));
     if clicked {
@@ -768,10 +768,10 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
             let line = said.lines().next().unwrap_or("").trim();
             let short: String = line.chars().take(48).collect();
             let more = if short.len() < line.len() { "…" } else { "" };
-            format!("{}{}{short}{more}{}", c.name, if short.is_empty() { "" } else { " · " }, if calls.len() > 1 { format!(" · 第 {} 個", i + 1) } else { String::new() })
+            format!("{}{}{short}{more}{}", c.name, if short.is_empty() { "" } else { " · " }, if calls.len() > 1 { tr!(" · 第 {} 個", i + 1) } else { String::new() })
         }
-        (None, 0) => format!("跑了 {} 個工具", calls.len()),
-        (None, n) => format!("跑了 {} 個工具（{n} 個失敗）", calls.len()),
+        (None, 0) => tr!("跑了 {} 個工具", calls.len()),
+        (None, n) => tr!("跑了 {} 個工具（{n} 個失敗）", calls.len()),
     };
     let icon = if open { icons::DROPDOWN } else { icons::EXPAND };
     let mut th = ui.theme();
@@ -811,15 +811,15 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
 fn ask(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg) {
     let l = look(ui);
     let done = match m.state.as_str() {
-        "allowed" => Some("已允許"),
-        "always_allowed" => Some("已允許（以後不再詢問）"),
-        "denied" => Some("已拒絕"),
+        "allowed" => Some(tr!("已允許")),
+        "always_allowed" => Some(tr!("已允許（以後不再詢問）")),
+        "denied" => Some(tr!("已拒絕")),
         _ => None,
     };
     ui.column().w_fill().px(14).py(10).gap(8).rounded(10).border(1, if done.is_none() { l.warn.alpha(0.6) } else { l.line }).children(|ui| {
         ui.row().w_fill().gap(8).children(|ui| {
             ui.icon(icons::KEY).size(15).text_color(if done.is_none() { l.warn } else { l.dim });
-            ui.text(format_args!("@{} 想要使用 {}", chat.name(&m.from), m.tool)).text_size(13.5).font_semibold();
+            ui.text(tr!("@{} 想要使用 {}", chat.name(&m.from), m.tool)).text_size(13.5).font_semibold();
             if let Some(d) = done {
                 ui.spacer();
                 ui.text(d).text_size(12.5).text_color(l.dim);
@@ -830,7 +830,7 @@ fn ask(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg) {
         if done.is_none() {
             ui.scroll().w_fill().max_h(260).children(|ui| drop(ui.text(what).mono().text_size(12.5).selectable()));
             ui.row().gap(8).children(|ui| {
-                for (name, decision) in [("允許", "allow"), ("以後都允許", "always"), ("拒絕", "deny")] {
+                for (name, decision) in [(tr!("允許"), "allow"), (tr!("以後都允許"), "always"), (tr!("拒絕"), "deny")] {
                     let b = ui.button(name).small();
                     if (if decision == "allow" { b.primary() } else { b }).clicked() {
                         acts.push(Act::Send(json!({ "t": "ws_perm", "request_id": m.request_id, "decision": decision })));
@@ -849,12 +849,12 @@ pub fn poll(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, p: &Poll, panel: 
     let open = p.status == "open";
     ui.column().w_fill().p(14).gap(8).rounded(12).border(1, l.line).bg(l.raised).children(|ui| {
         ui.row().w_fill().gap(8).children(|ui| {
-            ui.text(format_args!("投票 #{}", p.num)).text_size(12).text_color(l.dim);
+            ui.text(tr!("投票 #{}", p.num)).text_size(12).text_color(l.dim);
             ui.spacer();
             let agents = p.votes.iter().filter(|v| v.voter != "you").count();
             match open {
-                true => ui.text(format_args!("{agents}/{} 個 agent 已投", p.voters.len())),
-                false => ui.text("已結束"),
+                true => ui.text(tr!("{agents}/{} 個 agent 已投", p.voters.len())),
+                false => ui.text(tr!("已結束")),
             }
             .text_size(12)
             .text_color(l.dim);
@@ -874,11 +874,11 @@ pub fn poll(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, p: &Poll, panel: 
                         ui.text(o).text_size(13.5).w_fill();
                         // Who chose what is told once all have.
                         if !open {
-                            ui.text(format_args!("{} 票", votes.len())).text_size(12.5).text_color(l.dim);
+                            ui.text(tr!("{} 票", votes.len())).text_size(12.5).text_color(l.dim);
                         }
                     });
                     for v in votes.iter().filter(|_| !open) {
-                        ui.key(&v.voter, |ui| drop(ui.text(format_args!("@{}：{}", chat.name(&v.voter), v.reason)).text_size(12.5).text_color(l.dim)));
+                        ui.key(&v.voter, |ui| drop(ui.text(tr!("@{}：{}", chat.name(&v.voter), v.reason)).text_size(12.5).text_color(l.dim)));
                     }
                 });
                 if open && r.clicked() {
@@ -886,7 +886,7 @@ pub fn poll(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, p: &Poll, panel: 
                 }
             });
         }
-        if open && ui.button("結束投票").ghost().small().clicked() {
+        if open && ui.button(tr!("結束投票")).ghost().small().clicked() {
             acts.push(Act::Send(json!({ "t": "poll_close", "panel": panel, "poll": p.id })));
         }
     });

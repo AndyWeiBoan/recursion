@@ -3,7 +3,7 @@
 
 use crate::icons;
 use crate::look::{avatar, Look};
-use crate::settings::{choose, mark, mode_icon, row, rule, value, MODES};
+use crate::settings::{choose, mark, mode_icon, row, rule, value, modes};
 use crate::view::{Act, Window};
 use cpui::Ui;
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,9 @@ pub struct Join {
     account: String,
 }
 
-const WHO: [(&str, &str); 3] = [("claude", "Claude"), ("codex", "Codex"), ("acp", "本機模型")];
+fn who() -> [(&'static str, &'static str); 3] {
+    [("claude", "Claude"), ("codex", "Codex"), ("acp", tr!("本機模型"))]
+}
 
 impl Window {
     pub fn begin_join(&mut self, panel: &str) {
@@ -65,7 +67,7 @@ impl Window {
         let of = |kind: &str| all.iter().filter(|a| a.kind == kind && (kind != "acp" || !a.url.is_empty())).cloned().collect::<Vec<_>>();
         // A kind with no account can't be added: the form starts on one that has.
         if !all.is_empty() && of(&j.kind).is_empty() {
-            if let Some((k, _)) = WHO.into_iter().find(|(k, _)| !of(k).is_empty()) {
+            if let Some((k, _)) = who().into_iter().find(|(k, _)| !of(k).is_empty()) {
                 (j.kind, j.model, j.account) = (k.into(), self.prefs.last_agent.model(k), String::new());
             }
         }
@@ -75,15 +77,15 @@ impl Window {
         let chats: Vec<(String, String)> = self.project_of(panel).into_iter().flat_map(|p| &p.chats).filter(|c| c.kind == crate::model::Kind::Chat).map(|c| (c.panel.clone(), c.title.clone())).collect();
         if chats.len() > 1 {
             let now = self.title_of(&j.to).to_string();
-            let r = row(ui, l, true, mark(icons::CHAT, l), "加到哪個群聊", |ui| value(ui, l, &now, true));
+            let r = row(ui, l, true, mark(icons::CHAT, l), tr!("加到哪個群聊"), |ui| value(ui, l, &now, true));
             if let Some(v) = choose(ui, &r, &j.to, chats.iter().map(|(p, t)| (p.as_str(), t.as_str(), ""))) {
                 j.to = v;
             }
             rule(ui, l);
         }
-        row(ui, l, true, mark(icons::AGENTS, l), "種類", |ui| {
+        row(ui, l, true, mark(icons::AGENTS, l), tr!("種類"), |ui| {
             ui.row().p(2).gap(2).rounded(8).border(1, l.line).children(|ui| {
-                for (kind, name) in WHO {
+                for (kind, name) in who() {
                     ui.key(kind, |ui| {
                         let (on, can, th) = (j.kind == kind, !of(kind).is_empty(), ui.theme());
                         let half = ui.row().h(24).px(9).gap(6).items_center().rounded(6).opacity(if can { 1.0 } else { 0.35 }).when(on, |r| r.bg(l.lit(0.9)));
@@ -92,7 +94,7 @@ impl Window {
                             ui.text(name).text_size(12.5).text_color(if on { th.foreground } else { l.dim });
                         });
                         if !can {
-                            ui.tooltip(&r, format_args!("Recursion 裡還沒有 {name} 帳號，先到「設定 → 帳號」新增"));
+                            ui.tooltip(&r, tr!("Recursion 裡還沒有 {name} 帳號，先到「設定 → 帳號」新增"));
                         } else if r.clicked() && !on {
                             (j.kind, j.model, j.account) = (kind.into(), self.prefs.last_agent.model(kind), String::new());
                         }
@@ -101,7 +103,7 @@ impl Window {
             });
         });
         rule(ui, l);
-        row(ui, l, true, mark(icons::USER, l), "別名", |ui| {
+        row(ui, l, true, mark(icons::USER, l), tr!("別名"), |ui| {
             ui.row().w(200).children(|ui| {
                 if ui.text_input(&mut j.alias).small().w_fill().changed() {
                     j.named = true;
@@ -113,11 +115,11 @@ impl Window {
         let accounts = of(&j.kind);
         let picked = accounts.iter().find(|a| a.id == j.account).or_else(|| accounts.iter().find(|a| a.logged_in)).or(accounts.first()).cloned();
         let named = |a: &crate::model::Account| {
-            let own = [&a.name, &a.email, &a.url].into_iter().find(|s| !s.is_empty()).map_or("新帳號", |s| s.as_str());
-            let state = if !a.logged_in { if a.kind == "acp" { "（連不上）" } else { "（還沒登入）" } } else if a.expired.is_some() { "（需要重新登入）" } else { "" };
+            let own = [&a.name, &a.email, &a.url].into_iter().find(|s| !s.is_empty()).map_or(tr!("新帳號"), |s| s.as_str());
+            let state = if !a.logged_in { if a.kind == "acp" { tr!("（連不上）") } else { tr!("（還沒登入）") } } else if a.expired.is_some() { tr!("（需要重新登入）") } else { "" };
             format!("{own}{state}")
         };
-        let what = if j.kind == "acp" { "伺服器" } else { "帳號" };
+        let what = if j.kind == "acp" { tr!("伺服器") } else { tr!("帳號") };
         match &picked {
             Some(a) if accounts.len() > 1 => {
                 let names: Vec<(String, String)> = accounts.iter().map(|a| (a.id.clone(), named(a))).collect();
@@ -130,7 +132,7 @@ impl Window {
                 }
             }
             _ => {
-                let name = picked.as_ref().map_or("還沒有這種帳號".into(), &named);
+                let name = picked.as_ref().map_or(tr!("還沒有這種帳號").into(), &named);
                 row(ui, l, true, mark(icons::KEY, l), what, |ui| drop(ui.text(&name).text_size(13.5).text_color(l.dim).truncate()));
             }
         }
@@ -141,7 +143,7 @@ impl Window {
             // A local server's own models: asked of the one picked.
             if let Some(a) = &picked {
                 match self.model.served.get(&a.id) {
-                    Some(Some(all)) => models = all.iter().map(|(id, loaded)| (id.clone(), if *loaded { format!("{id} · 已載入") } else { id.clone() }, String::new())).collect(),
+                    Some(Some(all)) => models = all.iter().map(|(id, loaded)| (id.clone(), if *loaded { tr!("{id} · 已載入") } else { id.clone() }, String::new())).collect(),
                     Some(None) => waiting = true,
                     None => {
                         waiting = true;
@@ -158,35 +160,36 @@ impl Window {
         }
         let now = match models.iter().find(|m| m.0 == j.model) {
             Some(m) => m.1.clone(),
-            None if waiting => "正在問伺服器…".into(),
-            None if j.kind == "acp" => "沒有模型".into(),
-            None if j.model.is_empty() => "預設模型".into(),
+            None if waiting => tr!("正在問伺服器…").into(),
+            None if j.kind == "acp" => tr!("沒有模型").into(),
+            None if j.model.is_empty() => tr!("預設模型").into(),
             None => j.model.clone(),
         };
-        let r = row(ui, l, true, mark(icons::SKILL, l), "模型", |ui| value(ui, l, &now, true));
+        let r = row(ui, l, true, mark(icons::SKILL, l), tr!("模型"), |ui| value(ui, l, &now, true));
         if let Some(v) = choose(ui, &r, &j.model, models.iter().map(|m| (m.0.as_str(), m.1.as_str(), m.2.as_str()))) {
             j.model = v;
         }
         rule(ui, l);
-        let mode = MODES.iter().find(|x| x.0 == j.mode).unwrap_or(&MODES[1]);
-        let r = row(ui, l, true, mark(mode_icon(mode.0), l), "權限", |ui| {
+        let all = modes();
+        let mode = all.iter().find(|x| x.0 == j.mode).unwrap_or(&all[1]);
+        let r = row(ui, l, true, mark(mode_icon(mode.0), l), tr!("權限"), |ui| {
             if mode.0 == "auto" {
                 ui.icon(icons::WARN).size(13).text_color(l.warn);
             }
             value(ui, l, mode.1, true);
         });
-        if let Some(v) = choose(ui, &r, mode.0, MODES) {
+        if let Some(v) = choose(ui, &r, mode.0, modes()) {
             j.mode = v;
         }
         rule(ui, l);
         let ready = !j.alias.trim().is_empty() && picked.is_some() && (j.kind != "acp" || !j.model.is_empty());
         let (mut done, mut add) = (false, false);
         ui.row().w_fill().h(48).px(14).gap(8).items_center().justify_end().children(|ui| {
-            done = ui.button("取消").ghost().small().clicked();
+            done = ui.button(tr!("取消")).ghost().small().clicked();
             let mut th = ui.theme();
             (th.accent, th.accent_foreground) = (th.foreground, th.background);
             let name = if j.alias.trim().is_empty() { "…" } else { j.alias.trim() };
-            add = ui.with_theme(th, |ui| ui.button(format_args!("加入 @{name}")).primary().small().disabled(!ready).clicked());
+            add = ui.with_theme(th, |ui| ui.button(tr!("加入 @{name}")).primary().small().disabled(!ready).clicked());
         });
         if let (true, Some(a)) = (add, picked) {
             let model = if j.model.is_empty() { Value::Null } else { json!(j.model) };

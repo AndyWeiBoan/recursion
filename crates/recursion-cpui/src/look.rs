@@ -1,7 +1,7 @@
 //! What the window's parts have in common: its colours (ui/src/styles.css) and small controls.
 
 use crate::themes::{Palette, FAMILIES, THEMES};
-use cpui::{Bitmap, Color, IconSource, IconStep, Response, Theme, Ui};
+use cpui::{Bitmap, Color, FontSpec, IconSource, IconStep, Response, Theme, Ui};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy)]
@@ -257,6 +257,28 @@ pub fn tool_if(ui: &mut Ui<'_>, icon: Icon, tip: &str, on: bool, can: bool) -> R
 /// The app's font is there, whose words sit a point low in their line.
 pub static LOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What the window writes in: the fonts chosen first, then the app's, then the system's for what
+/// those lack (ui/src/appearance.ts). Pictures of whiteboards are written in the same.
+pub fn fonts(own: &str, mono: &str) -> cpui::FontSet {
+    let there = |f: &str| !f.is_empty() && FontSpec::Name(f.into()).check().is_ok();
+    let mut set = cpui::FontSet::default();
+    if there("PingFang TC") {
+        set.ui.insert(0, FontSpec::Name("PingFang TC".into()));
+    }
+    LOW.store(there("PingFang TC") && !there(own), std::sync::atomic::Ordering::Relaxed);
+    if there(own) {
+        set.ui.insert(0, FontSpec::Name(own.into()));
+    }
+    for f in ["JetBrains Mono", mono] {
+        if there(f) {
+            set.mono.insert(0, FontSpec::Name(f.into()));
+        }
+    }
+    crate::term::fonts(&mut set, mono);
+    *crate::board::FONTS.lock().unwrap() = set.clone();
+    set
+}
+
 /// Words beside an icon, their middle at its middle.
 pub fn beside<'a>(ui: &mut Ui<'a>, f: impl FnOnce(&mut Ui<'a>)) {
     let low = LOW.load(std::sync::atomic::Ordering::Relaxed);
@@ -325,10 +347,10 @@ pub fn clock(ms: u64) -> String {
 
 pub fn ago(ms: u64) -> String {
     match now().saturating_sub(ms) / 60_000 {
-        0 => "剛剛".into(),
-        m @ 1..60 => format!("{m} 分鐘前"),
-        m @ 60..1440 => format!("{} 小時前", m / 60),
-        m => format!("{} 天前", m / 1440),
+        0 => tr!("剛剛").into(),
+        m @ 1..60 => tr!("{m} 分鐘前"),
+        m @ 60..1440 => tr!("{} 小時前", m / 60),
+        m => tr!("{} 天前", m / 1440),
     }
 }
 
@@ -336,11 +358,11 @@ pub fn ago(ms: u64) -> String {
 pub fn anew(at: f64) -> String {
     let ms = (at * 1000.0) as u64;
     match ((at * 1000.0 - now() as f64) / 60_000.0).round() as i64 {
-        ..=0 => "已重置".into(),
-        m @ 1..60 => format!("{m} 分後"),
-        m @ 60..1440 => format!("{} 小時 {} 分後", m / 60, m % 60),
+        ..=0 => tr!("已重置").into(),
+        m @ 1..60 => tr!("{m} 分後"),
+        m @ 60..1440 => tr!("{} 小時 {} 分後", m / 60, m % 60),
         // 1970 began on a Thursday.
-        _ => format!("週{} {}", ["四", "五", "六", "日", "一", "二", "三"][((ms as i64 / 60_000 + zone()) / 1440).rem_euclid(7) as usize], clock(ms)),
+        _ => tr!("週{} {}", [tr!("四"), tr!("五"), tr!("六"), tr!("日"), tr!("一"), tr!("二"), tr!("三")][((ms as i64 / 60_000 + zone()) / 1440).rem_euclid(7) as usize], clock(ms)),
     }
 }
 

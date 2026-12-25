@@ -1,0 +1,45 @@
+--- a/src/context.rs	2026-12-26 00:09:31.054500747 +0800
++++ b/src/context.rs	2026-12-26 00:09:31.074408594 +0800
+@@ -417,6 +417,8 @@
+     pub(crate) theme: Theme,
+     pub(crate) locale: Locale,
+     pub(crate) zoom: f32,
++    /// Fonts asked for, till the next frame takes them.
++    pub(crate) fonts: Option<cpui_render::FontSet>,
+     /// Light and dark.
+     themes: [Theme; 2],
+     appearance: Appearance,
+@@ -874,6 +876,7 @@
+             theme,
+             locale: Locale::en(),
+             zoom: 1.0,
++            fonts: None,
+             themes: [theme; 2],
+             timing: false,
+             timings: Vec::new(),
+@@ -1177,6 +1180,10 @@
+         app_frame: bool,
+     ) -> FrameOutput {
+         let start = self.timing.then(Instant::now);
++        if let Some(fonts) = self.fonts.take() {
++            // None usable: those there are stay.
++            let _ = renderer.set_fonts(&fonts);
++        }
+         self.sync_zoom(renderer);
+         // What moves focus this frame says how, unless the frame says otherwise.
+         self.focus_via = FocusVia::Other;
+--- a/src/ui.rs	2026-12-26 00:09:31.053933284 +0800
++++ b/src/ui.rs	2026-12-26 00:09:59.294353000 +0800
+@@ -578,6 +578,12 @@
+         self.ctx.set_zoom(zoom);
+     }
+ 
++    /// Changes the fonts everything is written in, from the next frame on.
++    pub fn set_fonts(&mut self, fonts: crate::FontSet) {
++        self.ctx.fonts = Some(fonts);
++        self.request_repaint();
++    }
++
+     /// Switches the installed [translations](crate::i18n::Translations) to the language that
+     /// best matches `tag`, and the framework's own text with them, in every window. Returns
+     /// whether a language matched.

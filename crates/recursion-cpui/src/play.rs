@@ -263,8 +263,12 @@ pub struct Player {
     pub now: Arc<Mutex<Now>>,
 }
 
-pub const NONE: &str = "這台電腦沒有可以播放的 GStreamer";
-pub const CANT: &str = "這裡無法播放這個格式";
+pub fn no_player() -> &'static str {
+    tr!("這台電腦沒有可以播放的 GStreamer")
+}
+pub fn cannot() -> &'static str {
+    tr!("這裡無法播放這個格式")
+}
 
 impl Player {
     /// Of a file, waiting at `from` seconds; `size`: with pictures, so large.
@@ -292,19 +296,19 @@ fn caps((w, h): (u32, u32)) -> String {
 }
 
 fn play(path: &Path, size: Option<(u32, u32)>, from: f64, now: &Mutex<Now>, rx: &Receiver<Do>, waker: &Waker) -> Result<(), &'static str> {
-    let g = gst().ok_or(NONE)?;
-    let uri = uri(g, path).ok_or(CANT)?;
+    let g = gst().ok_or(no_player())?;
+    let uri = uri(g, path).ok_or(cannot())?;
     // Pictures (1), sound (2), its loudness made here (16). Black beside a picture of another shape.
     let video = size.map(|s| format!("flags=0x13 video-sink=\"videoconvertscale add-borders=true ! capsfilter name=size caps={} ! appsink name=out max-buffers=2\"", caps(s)));
     let what = format!("playbin name=all {}", video.as_deref().unwrap_or("flags=0x12"));
     // Faster or slower, a voice stays as high as it was.
-    let line = Line::new(g, &format!("{what} audio-filter=scaletempo")).or_else(|| Line::new(g, &what)).ok_or(CANT)?;
+    let line = Line::new(g, &format!("{what} audio-filter=scaletempo")).or_else(|| Line::new(g, &what)).ok_or(cannot())?;
     // By name it finds what is within; the playbin is all there is.
     let all = std::mem::ManuallyDrop::new(Part(g, line.all));
     all.set("uri", &uri);
     line.state(PAUSED);
     if !line.ready() {
-        return Err(CANT);
+        return Err(cannot());
     }
     // In it only once it knows there are pictures.
     let (out, wide) = (line.part(c"out"), line.part(c"size"));
@@ -404,7 +408,7 @@ fn play(path: &Path, size: Option<(u32, u32)>, from: f64, now: &Mutex<Now>, rx: 
             None => (new, due) = (true, None),
         }
         if let Some(what) = line.news() {
-            what.map_err(|_| CANT)?;
+            what.map_err(|_| cannot())?;
             line.state(PAUSED);
             playing = false;
             let mut n = now.lock().unwrap();
@@ -514,6 +518,6 @@ mod tests {
         assert!(w.iter().cloned().fold(0.0, f32::max) > 2.0 * w[10]);
 
         let p = Player::new(&made("none.mp4"), Some((320, 180)), 0.0, quiet());
-        until(&p, "it says it can't", |n| n.failed == Some(CANT));
+        until(&p, "it says it can't", |n| n.failed == Some(cannot()));
     }
 }

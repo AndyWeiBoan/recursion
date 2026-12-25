@@ -255,10 +255,10 @@ impl Window {
                 match &html {
                     Some(h) => {
                         if let Err(e) = self.show_doc(&id, h) {
-                            ui.toast(format_args!("打不開文件：{e}"));
+                            ui.toast(tr!("打不開文件：{e}"));
                         }
                     }
-                    None => drop(ui.toast("這份文件已經不存在。")),
+                    None => drop(ui.toast(tr!("這份文件已經不存在。"))),
                 }
             }
             if let Some(d) = self.web.docs.get_mut(&id) {
@@ -385,12 +385,12 @@ impl Window {
                 p.seen = true;
             }
             ui.column().fill().center().gap(12).px(20).children(|ui| {
-                ui.text("這份文件在這裡畫不出來。").text_size(13).text_color(l.dim);
+                ui.text(tr!("這份文件在這裡畫不出來。")).text_size(13).text_color(l.dim);
                 ui.row().gap(8).children(|ui| {
-                    if ui.button("用瀏覽器打開").small().primary().clicked() {
+                    if ui.button(tr!("用瀏覽器打開")).small().primary().clicked() {
                         self.acts.push(Act::DocOutside { panel: panel.into(), id: id.into() });
                     }
-                    if failed && ui.button("再試一次").small().ghost().clicked() {
+                    if failed && ui.button(tr!("再試一次")).small().ghost().clicked() {
                         self.web.close(name);
                     }
                 });
@@ -404,7 +404,7 @@ impl Window {
         }
         let t = self.web.docs.get(id);
         if t.is_some_and(|t| t.gone) {
-            ui.column().fill().center().children(|ui| drop(ui.text("這份文件已經不存在。").text_size(13).text_color(l.dim)));
+            ui.column().fill().center().children(|ui| drop(ui.text(tr!("這份文件已經不存在。")).text_size(13).text_color(l.dim)));
             return;
         }
         let there = self.web.pages.get(name).map(|p| p.rev);
@@ -416,9 +416,9 @@ impl Window {
         let what = what.map(|h| if pic { format!("<!doctype html><style>body{{margin:16px}}svg{{max-width:100%;height:auto}}</style>{h}") } else { h });
         if self.web.pages.get(name).is_some_and(|p| p.lacks) {
             ui.row().w_fill().px(12).py(6).gap(10).items_center().bg(l.raised).children(|ui| {
-                ui.text("這份文件有些部分在這裡畫不出來。").text_size(12.5).text_color(l.dim).truncate();
+                ui.text(tr!("這份文件有些部分在這裡畫不出來。")).text_size(12.5).text_color(l.dim).truncate();
                 ui.spacer();
-                if ui.button("用瀏覽器打開").small().ghost().clicked() {
+                if ui.button(tr!("用瀏覽器打開")).small().ghost().clicked() {
                     self.acts.push(Act::DocOutside { panel: panel.into(), id: id.into() });
                 }
             });
@@ -430,7 +430,7 @@ impl Window {
             p.picture = Bitmap::from_rgba(p.wide.0, p.wide.1, p.px.as_slice());
         }
         let picture = self.web.pages.get(name).and_then(|p| p.picture.clone());
-        let label = self.web.pages.get(name).map(|p| p.title.clone()).filter(|t| !t.is_empty()).unwrap_or("文件".into());
+        let label = self.web.pages.get(name).map(|p| p.title.clone()).filter(|t| !t.is_empty()).unwrap_or(tr!("文件").into());
         let making = std::cell::RefCell::new(String::new());
         let mut area: Option<Response> = None;
         // Blitz says where it is written in, and draws what is being made there itself.
@@ -521,15 +521,15 @@ impl Window {
     fn page_menu(&mut self, ui: &mut Ui<'_>, r: &Response, p: &mut Page, project: &str, id: &str) {
         ui.context_menu(r).over_text().children(|ui| {
             if let Some((quote, image)) = &p.pick {
-                if ui.menu_item(if *image { "回覆這張圖片" } else { "引用回覆" }).icon(icons::REPLY).clicked() {
+                if ui.menu_item(if *image { tr!("回覆這張圖片") } else { tr!("引用回覆") }).icon(icons::REPLY).clicked() {
                     self.acts.push(Act::QuoteDoc { project: project.into(), id: id.into(), text: quote.clone() });
                 }
-                if !image && ui.menu_item("複製選取的字").icon(icons::COPY).clicked() {
+                if !image && ui.menu_item(tr!("複製選取的字")).icon(icons::COPY).clicked() {
                     ui.copy_text(quote);
                 }
                 ui.menu_separator();
             }
-            if ui.menu_item("重新載入").icon(icons::RELOAD).clicked() {
+            if ui.menu_item(tr!("重新載入")).icon(icons::RELOAD).clicked() {
                 p.rev = 0;
             }
         });
@@ -546,10 +546,10 @@ impl Window {
         }
         let path = crate::model::path(&c.url);
         ui.column().fill().center().gap(12).px(20).children(|ui| {
-            ui.text(path.unwrap_or(if c.url.is_empty() { "這個分頁沒有網址。" } else { &c.url })).text_size(13).text_color(l.dim).truncate();
+            ui.text(path.unwrap_or(if c.url.is_empty() { tr!("這個分頁沒有網址。") } else { &c.url })).text_size(13).text_color(l.dim).truncate();
             match path {
-                Some(path) if ui.button("用系統的程式打開").small().clicked() => self.acts.push(Act::File { panel: panel.into(), path: path.into() }),
-                None if on_net(&c.url) && ui.button("用瀏覽器打開").small().clicked() => crate::chat::open_with_system(&c.url),
+                Some(path) if ui.button(tr!("用系統的程式打開")).small().clicked() => self.acts.push(Act::File { panel: panel.into(), path: path.into() }),
+                None if on_net(&c.url) && ui.button(tr!("用瀏覽器打開")).small().clicked() => crate::chat::open_with_system(&c.url),
                 _ => {}
             }
         });
@@ -559,20 +559,20 @@ impl Window {
     pub fn doc_here(&mut self, ui: &mut Ui<'_>, panel: &str, id: &str, l: Look) {
         let Some(p) = self.project_of(panel) else { return };
         let project = p.id.clone();
-        let title = p.docs.iter().find(|d| d.id == id).map_or("文件".into(), |d| d.title.clone());
+        let title = p.docs.iter().find(|d| d.id == id).map_or(tr!("文件").into(), |d| d.title.clone());
         ui.row().w_fill().h(37).px(8).gap(4).items_center().children(|ui| {
-            if tool(ui, icons::BACK.at(15.0), "回到素材清單", false).clicked() {
+            if tool(ui, icons::BACK.at(15.0), tr!("回到素材清單"), false).clicked() {
                 self.mat.doc = None;
             }
             ui.text(&title).text_size(13).font_semibold().truncate();
             ui.spacer();
-            if tool(ui, icons::OPEN.at(14.0), "在新視窗打開", false).clicked() {
+            if tool(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false).clicked() {
                 self.acts.push(Act::DocWindow { panel: panel.into(), id: id.into() });
             }
-            if tool(ui, icons::BROWSER.at(14.0), "用系統瀏覽器打開", false).clicked() {
+            if tool(ui, icons::BROWSER.at(14.0), tr!("用系統瀏覽器打開"), false).clicked() {
                 self.acts.push(Act::DocOutside { panel: panel.into(), id: id.into() });
             }
-            if tool(ui, icons::CLOSE, "關閉素材", false).clicked() {
+            if tool(ui, icons::CLOSE, tr!("關閉素材"), false).clicked() {
                 self.materials = None;
                 self.mat.doc = None;
             }
@@ -685,7 +685,7 @@ impl Page {
         let mut done = false;
         ui.overlay(Place::At(at.x + (at.w - w) / 2.0, at.y + (at.h / 3.0 - 60.0).max(12.0))).w(w).p(16).gap(12).bg(l.menu).border(1, l.line_strong).rounded(12).shadow(18, 6, cpui::Color::hex(0).alpha(0.35)).children(|ui| {
             ui.scroll().w_fill().max_h(220).children(|ui| drop(ui.text(text).text_size(13.5).selectable()));
-            ui.row().w_fill().justify_end().children(|ui| done = ui.button("好").primary().small().clicked());
+            ui.row().w_fill().justify_end().children(|ui| done = ui.button(tr!("好")).primary().small().clicked());
         });
         if done {
             (self.asks, self.focus) = (None, true);

@@ -1,5 +1,9 @@
 //! Recursion's chats in a native window drawn with CPUI (issue #73), joined to the daemon there is.
 
+// The window's words, in the human's language.
+#[macro_use]
+extern crate recursion_tr;
+
 mod board;
 mod books;
 mod scene;
@@ -9,6 +13,7 @@ mod daemon;
 mod dash;
 mod extras;
 mod home;
+mod i18n;
 mod icons;
 mod join;
 mod know;
@@ -28,7 +33,7 @@ mod view;
 mod web;
 mod wiki;
 
-use cpui::{FontSpec, Options};
+use cpui::Options;
 use std::path::PathBuf;
 
 /// Whether nothing draws a title bar over the window here, so that it draws its own lights: a tiling
@@ -63,23 +68,7 @@ fn main() {
     let [light, dark] = look::pair(look::chosen(Some(&window.prefs.theme)));
     let title = if update::whole() { "Recursion" } else if live { "Recursion (CPUI)" } else { "[DEV] Recursion (CPUI)" };
     let options = Options::new(title).app_id(if update::whole() { "Recursion" } else { "recursion-cpui" }).size(1280, 820).min_size(560, 400).themes(look::theme(light), look::theme(dark)).integrated_title_bar(true).decorations(!bare());
-    // The font the app writes in, where there is one; else the system's.
-    let own = Some(&window.prefs.font).filter(|f| !f.is_empty() && FontSpec::Name((*f).clone()).check().is_ok());
-    let name = own.map_or("PingFang TC", |f| f.as_str()).to_string();
-    let pingfang = name == "PingFang TC";
-    let font = FontSpec::Name(name);
-    let there = font.check().is_ok();
-    look::LOW.store(there && pingfang, std::sync::atomic::Ordering::Relaxed);
-    let mut fonts = cpui::FontSet::default();
-    term::fonts(&mut fonts);
-    // For pictures of whiteboards, in the font the window has.
-    let mut own = fonts.clone();
-    if there {
-        own.ui.insert(0, font.clone());
-    }
-    let _ = board::FONTS.set(own);
-    let options = options.fonts(fonts);
-    let options = if there { options.font(font) } else { options };
+    let options = options.fonts(look::fonts(&window.prefs.font, &window.prefs.mono));
     if let Err(e) = cpui::run(options, window) {
         eprintln!("{e}");
         std::process::exit(1);

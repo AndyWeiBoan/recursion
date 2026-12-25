@@ -22,16 +22,20 @@ const STALE: u64 = 90 * DAY;
 const FEW: usize = 5;
 const DRAWER: u32 = 430;
 /// What there is of each kind, as the daemon and the human call it.
-const KINDS: [(&str, &str, Icon); 7] = [
-    ("recap", "回顧", icons::RECAP),
+fn kinds() -> [(&'static str, &'static str, Icon); 7] {
+    [
+    ("recap", tr!("回顧"), icons::RECAP),
     ("decisions", "Wiki", icons::WIKI),
-    ("memory", "記憶", icons::MEMORY),
-    ("source", "資料來源", icons::SOURCE),
-    ("conn", "連線設定", icons::CONN),
-    ("note", "筆記", icons::NOTE_KIND),
-    ("custom", "自訂", icons::CUSTOM),
-];
-const TYPES: [(&str, &str); 7] = [("text", "文字"), ("multiline", "多行"), ("url", "網址"), ("code", "程式碼"), ("select", "下拉"), ("date", "日期"), ("secret", "機密")];
+    ("memory", tr!("記憶"), icons::MEMORY),
+    ("source", tr!("資料來源"), icons::SOURCE),
+    ("conn", tr!("連線設定"), icons::CONN),
+    ("note", tr!("筆記"), icons::NOTE_KIND),
+    ("custom", tr!("自訂"), icons::CUSTOM),
+]
+}
+fn types() -> [(&'static str, &'static str); 7] {
+    [("text", tr!("文字")), ("multiline", tr!("多行")), ("url", tr!("網址")), ("code", tr!("程式碼")), ("select", tr!("下拉")), ("date", tr!("日期")), ("secret", tr!("機密"))]
+}
 
 #[derive(Clone, Copy)]
 enum What<'a> {
@@ -72,7 +76,7 @@ fn rows(k: &Knowledge) -> Vec<Row<'_>> {
         out.push(Row { key: &w.key, kind: "decisions", name: format!("Wiki · {}", or(&w.project_name)), group: &w.group, updated: w.built, of: What::Wiki(w), ..base("") });
     }
     for m in &k.memory {
-        out.push(Row { key: &m.key, kind: "memory", name: format!("記憶 · {}", or(&m.project_name)), group: &m.group, updated: m.updated, of: What::Memory(m), ..base("") });
+        out.push(Row { key: &m.key, kind: "memory", name: tr!("記憶 · {}", or(&m.project_name)), group: &m.group, updated: m.updated, of: What::Memory(m), ..base("") });
     }
     out
 }
@@ -116,11 +120,11 @@ impl Row<'_> {
 }
 
 fn kind_name(k: &str) -> &str {
-    KINDS.iter().find(|x| x.0 == k).map_or(k, |x| x.1)
+    kinds().iter().find(|x| x.0 == k).map_or(k, |x| x.1)
 }
 
 fn kind_icon(k: &str) -> Icon {
-    KINDS.iter().find(|x| x.0 == k).map_or(icons::CUSTOM, |x| x.2)
+    kinds().iter().find(|x| x.0 == k).map_or(icons::CUSTOM, |x| x.2)
 }
 
 fn when(ms: u64) -> String {
@@ -128,11 +132,11 @@ fn when(ms: u64) -> String {
 }
 
 fn who(by: &str) -> String {
-    if by.is_empty() { "你".into() } else { format!("@{by}") }
+    if by.is_empty() { tr!("你").into() } else { format!("@{by}") }
 }
 
 fn group_name(g: &str) -> &str {
-    if g.is_empty() { "未分組" } else { g }
+    if g.is_empty() { tr!("未分組") } else { g }
 }
 
 /// Whether a group is another one or inside it.
@@ -171,30 +175,30 @@ fn uses(k: &Knowledge, key: &str, group: &str) -> usize {
 /// What a field, or a part of an item, is called.
 fn field_name(key: &str) -> &str {
     match key {
-        "url" => "來源連結",
-        "env" => "環境",
-        "grain" => "一列代表什麼",
-        "metric" => "口徑",
-        "owner" => "負責人",
-        "basis" => "依據",
-        "engine" => "種類",
-        "host" => "主機:port",
-        "database" => "資料庫",
+        "url" => tr!("來源連結"),
+        "env" => tr!("環境"),
+        "grain" => tr!("一列代表什麼"),
+        "metric" => tr!("口徑"),
+        "owner" => tr!("負責人"),
+        "basis" => tr!("依據"),
+        "engine" => tr!("種類"),
+        "host" => tr!("主機:port"),
+        "database" => tr!("資料庫"),
         "topic" => "Topic",
-        "user" => "帳號",
-        "password" => "密碼",
-        "access" => "權限",
-        "redisUse" => "db 用途",
-        "keys" => "key 慣例",
+        "user" => tr!("帳號"),
+        "password" => tr!("密碼"),
+        "access" => tr!("權限"),
+        "redisUse" => tr!("db 用途"),
+        "keys" => tr!("key 慣例"),
         "ttl" => "TTL",
         "partitions" => "Partitions",
-        "retention" => "保留期",
-        "message" => "一則訊息是什麼",
+        "retention" => tr!("保留期"),
+        "message" => tr!("一則訊息是什麼"),
         "schema" => "Schema",
-        "name" => "名稱",
-        "group" => "群組",
-        "tags" => "標籤",
-        "body" => "內容",
+        "name" => tr!("名稱"),
+        "group" => tr!("群組"),
+        "tags" => tr!("標籤"),
+        "body" => tr!("內容"),
         k => k,
     }
 }
@@ -218,9 +222,9 @@ fn template(kind: &str, engine: &str) -> Vec<Field> {
 /// What a field of choices can be: as it is kept, and as it reads.
 fn choices(key: &str) -> Vec<(String, String)> {
     let of: &[(&str, &str)] = match key {
-        "engine" => &[("Postgres", "Postgres"), ("MySQL", "MySQL"), ("Redis", "Redis"), ("Kafka", "Kafka"), ("other", "其他")],
+        "engine" => &[("Postgres", "Postgres"), ("MySQL", "MySQL"), ("Redis", "Redis"), ("Kafka", "Kafka"), ("other", tr!("其他"))],
         "env" => &[("", "—"), ("prod", "prod"), ("staging", "staging"), ("dev", "dev")],
-        "access" => &[("", "—"), ("唯讀", "唯讀"), ("可寫", "可寫")],
+        "access" => &[("", "—"), ("唯讀", tr!("唯讀")), ("可寫", tr!("可寫"))],
         _ => &[("", "—")],
     };
     of.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
@@ -228,10 +232,10 @@ fn choices(key: &str) -> Vec<(String, String)> {
 
 fn body_name(kind: &str) -> &'static str {
     match kind {
-        "source" => "查詢範例",
-        "conn" => "連線方式（psql／redis-cli／kcat 指令）",
-        "note" => "內容（Markdown）",
-        _ => "用法",
+        "source" => tr!("查詢範例"),
+        "conn" => tr!("連線方式（psql／redis-cli／kcat 指令）"),
+        "note" => tr!("內容（Markdown）"),
+        _ => tr!("用法"),
     }
 }
 
@@ -260,7 +264,7 @@ pub struct Form {
 
 impl Form {
     fn new(item: Item) -> Form {
-        let title = if item.id.is_empty() { format!("新增{}", kind_name(&item.kind)) } else { format!("編輯「{}」", item.name) };
+        let title = if item.id.is_empty() { tr!("新增{}", kind_name(&item.kind)) } else { tr!("編輯「{}」", item.name) };
         let how = |f: &Field| if f.kept { Secret::Keep } else if f.value.is_empty() { Secret::Typed(String::new()) } else { Secret::Link };
         let secrets = item.fields.iter().filter(|f| f.kind == "secret").map(|f| (f.key.clone(), how(f))).collect();
         Form { title, tags: item.tags.join(", "), secrets, extra: (String::new(), "text".into()), to: None, waiting: false, item }
@@ -287,7 +291,7 @@ impl Form {
     fn done(&self) -> Result<(Item, BTreeMap<String, String>), String> {
         let mut item = self.item.clone();
         if item.name.trim().is_empty() {
-            return Err("請填名稱".into());
+            return Err(tr!("請填名稱").into());
         }
         let mut secrets = BTreeMap::new();
         for f in item.fields.iter_mut().filter(|f| f.kind == "secret") {
@@ -297,7 +301,7 @@ impl Form {
                     f.value = f.value.trim().into();
                     let link = f.value.split_once("://").is_some_and(|(s, r)| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)) && !r.is_empty() && !r.contains(char::is_whitespace));
                     if !f.value.is_empty() && !link {
-                        return Err(format!("「{}」只能放憑證庫的連結（例如 op://…），不能放密碼本身", if f.label.is_empty() { &f.key } else { &f.label }));
+                        return Err(tr!("「{}」只能放憑證庫的連結（例如 op://…），不能放密碼本身", if f.label.is_empty() { &f.key } else { &f.label }));
                     }
                     if f.kept {
                         secrets.insert(f.key.clone(), String::new());
@@ -414,13 +418,13 @@ fn in_scope(scope: &[String], group: &str) -> bool {
 fn part(i: &Item, key: &str) -> String {
     let f = i.fields.iter().find(|f| f.key == key);
     match key {
-        _ if f.is_some_and(|f| f.kept) => "（密碼已變更）".into(),
+        _ if f.is_some_and(|f| f.kept) => tr!("（密碼已變更）").into(),
         "name" => i.name.clone(),
         "group" => group_name(&i.group).into(),
         "tags" => i.tags.join(", "),
         "body" => i.body.clone(),
         _ => match f {
-            Some(f) if f.kind == "secret" => if f.value.is_empty() { String::new() } else { "在憑證庫".into() },
+            Some(f) if f.kind == "secret" => if f.value.is_empty() { String::new() } else { tr!("在憑證庫").into() },
             f => f.map_or(String::new(), |f| f.value.clone()),
         },
     }
@@ -473,20 +477,20 @@ fn item_view(ui: &mut Ui<'_>, l: Look, most: u32, i: &Item, shown: Option<&Optio
                         _ if f.kept => ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.icon(icons::LOCK).size(13).text_color(l.dim);
                             ui.text(open.map_or("••••••••", |s| &s.1)).mono().text_size(13);
-                            ui.text("在系統鑰匙圈").text_size(11.5).text_color(l.dim);
+                            ui.text(tr!("在系統鑰匙圈")).text_size(11.5).text_color(l.dim);
                             if shown.is_some() {
                                 ui.spacer();
-                                if ui.button(if open.is_some() { "隱藏" } else { "顯示" }).ghost().small().clicked() {
+                                if ui.button(if open.is_some() { tr!("隱藏") } else { tr!("顯示") }).ghost().small().clicked() {
                                     asked = Some(if open.is_some() { Asked::Hide } else { Asked::Show(f.key.clone()) });
                                 }
-                                if ui.button("複製").ghost().small().clicked() {
+                                if ui.button(tr!("複製")).ghost().small().clicked() {
                                     asked = Some(Asked::Copy(f.key.clone()));
                                 }
                             }
                         }),
                         "secret" => ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.icon(icons::LOCK).size(13).text_color(l.dim);
-                            ui.text("在憑證庫").text_size(13);
+                            ui.text(tr!("在憑證庫")).text_size(13);
                             ui.text(&f.value).mono().text_size(12).text_color(l.dim).truncate();
                         }),
                         "url" if f.value.starts_with("https://") || f.value.starts_with("http://") => {
@@ -515,9 +519,9 @@ fn item_view(ui: &mut Ui<'_>, l: Look, most: u32, i: &Item, shown: Option<&Optio
                     ui.row().w_fill().h(32).pl(10).pr(4).items_center().children(|ui| {
                         ui.text(body_name(&i.kind)).text_size(12).text_color(l.dim).truncate();
                         ui.spacer();
-                        if tool(ui, icons::COPY.at(14.0), "複製用法", false).clicked() {
+                        if tool(ui, icons::COPY.at(14.0), tr!("複製用法"), false).clicked() {
                             ui.copy_text(&i.body);
-                            ui.toast("已複製");
+                            ui.toast(tr!("已複製"));
                         }
                     });
                     ui.column().w_fill().px(10).pb(10).children(|ui| drop(ui.text(&i.body).mono().text_size(12.5).line_height(19).selectable().w_fill()));
@@ -561,19 +565,20 @@ fn deep(ui: &mut Ui<'_>, n: usize) {
 
 /// A change of an agent's, in the chat: a card to say yes or no to, or a line once it was made.
 pub fn change(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, books: &mut Books, m: &Msg, c: &Change, panel: &str, unfolded: &mut HashSet<String>) {
-    let verb = match c.action.as_str() {
-        "create" => "新增",
-        "delete" => "刪除",
-        _ => "修改",
+    // As it says what was done, and what is asked for.
+    let (did, verb) = match c.action.as_str() {
+        "create" => (tr!("did§新增"), tr!("to§新增")),
+        "delete" => (tr!("did§刪除"), tr!("to§刪除")),
+        _ => (tr!("did§修改"), tr!("to§修改")),
     };
     if c.state == "done" {
         let open = unfolded.contains(&m.id);
-        let mut line = format!("@{} {verb}了「{}」", c.by, c.name);
+        let mut line = tr!("@{} {did}了「{}」", c.by, c.name);
         if c.action == "update" {
-            line.push_str(&format!("（v{} → v{}）", c.from_v, c.to_v));
+            line.push_str(&tr!("（v{} → v{}）", c.from_v, c.to_v));
         }
         if !c.reason.is_empty() {
-            line.push_str(&format!("「{}」", c.reason));
+            line.push_str(&tr!("「{}」", c.reason));
         }
         let (_, r) = ui.row().w_fill().gap(6).items_center().children_with_response(|ui| {
             ui.icon(icons::KNOWLEDGE).size(13).text_color(l.dim);
@@ -607,17 +612,17 @@ pub fn change(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, books: &mut Books, 
     ui.column().w_fill().px(14).py(12).gap(10).rounded(10).border(1, if pending { l.warn.alpha(0.6) } else { l.line }).bg(l.raised).children(|ui| {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             ui.icon(icons::KNOWLEDGE).size(15).text_color(if pending { l.warn } else { l.dim });
-            ui.text(format_args!("@{} 想{verb}「{}」", c.by, c.name)).text_size(13.5).font_semibold().truncate();
+            ui.text(tr!("@{} 想{verb}「{}」", c.by, c.name)).text_size(13.5).font_semibold().truncate();
             ui.spacer();
             let (state, ink) = match c.state.as_str() {
-                "approved" => ("已同意", l.ok),
-                "rejected" => ("已拒絕", l.dim),
-                _ => ("等你決定", l.warn),
+                "approved" => (tr!("已同意"), l.ok),
+                "rejected" => (tr!("no§已拒絕"), l.dim),
+                _ => (tr!("等你決定"), l.warn),
             };
             ui.text(state).text_size(12).text_color(ink);
         });
         if !c.reason.is_empty() {
-            ui.text(format_args!("「{}」", c.reason)).text_size(13).text_color(l.dim).w_fill();
+            ui.text(tr!("「{}」", c.reason)).text_size(13).text_color(l.dim).w_fill();
         }
         match (c.action.as_str(), now, &c.proposed) {
             ("update", Some(was), Some(is)) => diff(ui, l, was, is, &c.changed),
@@ -625,27 +630,27 @@ pub fn change(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, books: &mut Books, 
                 ui.text(format_args!("{} · {}", kind_name(&is.kind), group_name(&is.group))).text_size(12).text_color(l.dim);
                 item_view(ui, l, crate::chat::WIDE - 68, is, None);
             }
-            ("delete", ..) if !gone => hint(ui, l, "同意後會移到「已刪除」，30 天內都能還原。"),
+            ("delete", ..) if !gone => hint(ui, l, tr!("同意後會移到「已刪除」，30 天內都能還原。")),
             _ => {}
         }
         if gone {
-            hint(ui, l, "這筆已經不在了");
+            hint(ui, l, tr!("這筆已經不在了"));
         }
         if pending {
             ui.row().gap(8).children(|ui| {
-                if !gone && ui.button("同意").primary().small().clicked() {
+                if !gone && ui.button(tr!("同意")).primary().small().clicked() {
                     acts.push(say(true));
                 }
                 if let Some(p) = c.proposed.as_ref().filter(|_| !gone) {
-                    if ui.button("改一下再同意").small().clicked() {
+                    if ui.button(tr!("改一下再同意")).small().clicked() {
                         acts.push(Act::Propose { panel: panel.into(), msg: m.id.clone(), by: c.by.clone(), item: Box::new(p.clone()) });
                     }
                 }
-                if ui.button(if gone { "關掉" } else { "拒絕" }).small().clicked() {
+                if ui.button(if gone { tr!("關掉") } else { tr!("拒絕") }).small().clicked() {
                     acts.push(say(false));
                 }
             });
-        } else if c.state == "approved" && !c.item.is_empty() && ui.button("在知識頁打開").ghost().small().clicked() {
+        } else if c.state == "approved" && !c.item.is_empty() && ui.button(tr!("在知識頁打開")).ghost().small().clicked() {
             acts.push(Act::Know(c.item.clone()));
         }
     });
@@ -700,7 +705,7 @@ impl Window {
     }
 
     pub fn propose(&mut self, ui: &mut Ui<'_>, panel: String, msg: String, by: &str, item: Item) {
-        self.know.form = Some(Form { title: format!("修改 @{by} 的提案後同意"), to: Some((panel, msg)), ..Form::new(item) });
+        self.know.form = Some(Form { title: tr!("修改 @{by} 的提案後同意"), to: Some((panel, msg)), ..Form::new(item) });
         ui.open_dialog("know form");
         ui.request_repaint();
     }
@@ -718,10 +723,10 @@ impl Window {
         if let Some((key, value)) = self.model.books.secret.take() {
             if let Some((_, copy)) = self.know.asked.take_if(|a| a.0 == key) {
                 match value {
-                    None => drop(ui.toast("這台電腦的鑰匙圈裡沒有這個密碼，請重新輸入")),
+                    None => drop(ui.toast(tr!("這台電腦的鑰匙圈裡沒有這個密碼，請重新輸入"))),
                     Some(v) if copy => {
                         ui.copy_text(v);
-                        ui.toast("已複製");
+                        ui.toast(tr!("已複製"));
                     }
                     Some(v) => self.know.shown = Some((key, v)),
                 }
@@ -730,7 +735,7 @@ impl Window {
         if let Some((panel, at)) = self.model.books.found.take() {
             match at {
                 Some((id, seq)) => self.read_recap(ui, Of::Chat(panel), id, Some(seq)),
-                None => drop(ui.toast("找不到這則訊息，它可能已經被刪除了")),
+                None => drop(ui.toast(tr!("找不到這則訊息，它可能已經被刪除了"))),
             }
         }
     }
@@ -738,7 +743,7 @@ impl Window {
     /// The page.
     pub fn know_page(&mut self, ui: &mut Ui<'_>) {
         let l = look(ui);
-        let Some(k) = self.knowledge() else { return none(ui, l, "載入中…") };
+        let Some(k) = self.knowledge() else { return none(ui, l, tr!("載入中…")) };
         let all = rows(&k);
         let mut p = std::mem::take(&mut self.know.page);
         let was = p.open.clone();
@@ -775,28 +780,28 @@ impl Window {
         let find = (ui.available_width() - 570.0).clamp(110.0, 260.0);
         ui.row().w_fill().px(24).pt(16).gap(8).items_center().children(|ui| {
             ui.icon(icons::KNOWLEDGE).size(20);
-            ui.text("知識").text_size(20).font_bold();
-            ui.row().w(find).ml(8).children(|ui| drop(ui.text_input(&mut p.query).placeholder("搜尋名稱、內容、名詞、章節…").small().w_fill()));
+            ui.text(tr!("知識")).text_size(20).font_bold();
+            ui.row().w(find).ml(8).children(|ui| drop(ui.text_input(&mut p.query).placeholder(tr!("搜尋名稱、內容、名詞、章節…")).small().w_fill()));
             ui.spacer();
             let mut at = p.flat as usize;
-            if segments(ui, l, &["分組", "不分組"], &mut at) {
+            if segments(ui, l, &[tr!("分組"), tr!("不分組")], &mut at) {
                 p.flat = at == 1;
             }
             let trash = all.iter().filter(|r| r.deleted).count();
-            for (name, icon, v, n) in [("已歸檔", icons::ARCHIVE, View::Archived, None), ("已刪除", icons::TRASH, View::Trash, Some(trash).filter(|n| *n > 0))] {
+            for (name, icon, v, n) in [(tr!("已歸檔"), icons::ARCHIVE, View::Archived, None), (tr!("已刪除"), icons::TRASH, View::Trash, Some(trash).filter(|n| *n > 0))] {
                 if ui.key(name, |ui| chip(ui, l, Some(icon), name, n, p.view == v)) {
                     p.view = if p.view == v { View::Live } else { v };
                     p.ticked.clear();
                 }
             }
-            let rules = tool(ui, icons::AGENTS, "agent 可以做什麼", false);
+            let rules = tool(ui, icons::AGENTS, tr!("agent 可以做什麼"), false);
             self.know_rules(ui, l, &rules, &k.rules);
-            if ui.button("新增").icon(icons::ADD).small().clicked() {
+            if ui.button(tr!("新增")).icon(icons::ADD).small().clicked() {
                 self.add_known(ui, "");
             }
         });
         ui.flow().w_fill().px(22).pt(10).pb(8).gap(3).children(|ui| {
-            for (id, name, icon) in std::iter::once(("", "全部", None)).chain(KINDS.iter().map(|x| (x.0, x.1, Some(x.2)))) {
+            for (id, name, icon) in std::iter::once(("", tr!("全部"), None)).chain(kinds().iter().map(|x| (x.0, x.1, Some(x.2)))) {
                 let n = all.iter().filter(|r| there(r, p.view) && (id.is_empty() || r.kind == id)).count();
                 if ui.key(id, |ui| chip(ui, l, icon, name, Some(n), p.kind == id)) {
                     p.kind = id.into();
@@ -824,26 +829,26 @@ impl Window {
         });
         if shown.is_empty() {
             return none(ui, l, match p.view {
-                _ if !p.query.trim().is_empty() => "沒有符合的",
-                View::Trash => "已刪除是空的",
-                View::Archived => "沒有歸檔的項目",
-                View::Live => "還沒有任何知識。封存聊天會產生回顧，也可以按「新增」。",
+                _ if !p.query.trim().is_empty() => tr!("沒有符合的"),
+                View::Trash => tr!("已刪除是空的"),
+                View::Archived => tr!("沒有歸檔的項目"),
+                View::Live => tr!("還沒有任何知識。封存聊天會產生回顧，也可以按「新增」。"),
             });
         }
         let lines = lines(all, &shown, p.flat, &p.folded);
         let order: Vec<&str> = lines.iter().filter_map(|x| if let Line::Row(i, _) = x { Some(&all[*i]) } else { None }).filter(|r| r.free()).map(|r| r.key).collect();
         let wide = ui.available_width();
         // Where there is less room, less is told.
-        let cols: Vec<(Col, &str, f32)> = [(Col::Kind, "類型", 130.0, 0.0), (Col::Version, "版本", 46.0, 860.0), (Col::Uses, "引用", 46.0, 860.0), (Col::Updated, "最後更新", 170.0, 560.0), (Col::Verified, "最後驗證", 100.0, 760.0)].into_iter().filter(|c| wide >= c.3).map(|c| (c.0, c.1, c.2)).collect();
+        let cols: Vec<(Col, &str, f32)> = [(Col::Kind, tr!("類型"), 130.0, 0.0), (Col::Version, tr!("版本"), 46.0, 860.0), (Col::Uses, tr!("引用"), 46.0, 860.0), (Col::Updated, tr!("最後更新"), 170.0, 560.0), (Col::Verified, tr!("最後驗證"), 100.0, 760.0)].into_iter().filter(|c| wide >= c.3).map(|c| (c.0, c.1, c.2)).collect();
         ui.row().w_fill().h(30).px(24).gap(12).items_center().children(|ui| {
             let mut on = !order.is_empty() && order.iter().all(|k| p.ticked.contains(*k));
             let some = !on && order.iter().any(|k| p.ticked.contains(*k));
             ui.row().w(20).children(|ui| {
-                if ui.checkbox(&mut on, "").indeterminate(some).aria_label("全選").changed() {
+                if ui.checkbox(&mut on, "").indeterminate(some).aria_label(tr!("全選")).changed() {
                     p.ticked = if on { order.iter().map(|k| k.to_string()).collect() } else { HashSet::new() };
                 }
             });
-            for (c, name, w) in std::iter::once((Col::Name, "名稱", 0.0)).chain(cols.iter().copied()) {
+            for (c, name, w) in std::iter::once((Col::Name, tr!("名稱"), 0.0)).chain(cols.iter().copied()) {
                 ui.key(name, |ui| {
                     let cell = if w > 0.0 { ui.row().w(w) } else { ui.row().w_fill().min_w(120) };
                     let (_, r) = cell.gap(3).items_center().children_with_response(|ui| {
@@ -876,7 +881,7 @@ impl Window {
                     ui.text(group_name(g).rsplit('/').next().unwrap_or(g)).text_size(13).font_semibold();
                     ui.text(n).text_size(12).text_color(l.dim);
                     ui.spacer();
-                    if p.view == View::Live && tool(ui, icons::ADD.at(14.0), &format!("在「{}」新增", group_name(g)), false).clicked() {
+                    if p.view == View::Live && tool(ui, icons::ADD.at(14.0), &tr!("在「{}」新增", group_name(g)), false).clicked() {
                         self.add_known(ui, g);
                     }
                 });
@@ -914,18 +919,18 @@ impl Window {
                         match r.of {
                             What::Wiki(w) => {
                                 let s = match w {
-                                    w if w.working => "整理中…".into(),
-                                    w if !w.sorted => "還沒整理".into(),
-                                    w if w.stale => "需要更新".into(),
-                                    w => format!("有效 {} · 被取代 {}", w.in_force, w.replaced),
+                                    w if w.working => tr!("整理中…").into(),
+                                    w if !w.sorted => tr!("還沒整理").into(),
+                                    w if w.stale => tr!("需要更新").into(),
+                                    w => tr!("有效 {} · 被取代 {}", w.in_force, w.replaced),
                                 };
                                 tag(ui, &s, l.dim, l.line);
                             }
-                            What::Memory(m) => drop(tag(ui, &format!("教訓 {} · 筆記 {} · 事件 {}", m.lessons, m.notes, m.events), l.dim, l.line)),
+                            What::Memory(m) => drop(tag(ui, &tr!("教訓 {} · 筆記 {} · 事件 {}", m.lessons, m.notes, m.events), l.dim, l.line)),
                             _ => {}
                         }
                         if r.stale() {
-                            tag(ui, "90 天未驗證", l.warn, l.warn.alpha(0.5));
+                            tag(ui, tr!("90 天未驗證"), l.warn, l.warn.alpha(0.5));
                         }
                         if wide > 760.0 {
                             for (i, t) in r.tags.iter().take(3).enumerate() {
@@ -948,11 +953,11 @@ impl Window {
                                 }
                                 Col::Version => say(if own { format!("v{}", r.version) } else { "—".into() }),
                                 Col::Uses => say(match uses(k, r.key, r.group) { 0 => "—".into(), n => n.to_string() }),
-                                Col::Updated => say(format!("{} · {}", when(r.updated), match r.kind { "recap" => "封存產生".into(), "decisions" => "來自回顧".into(), "memory" => "來自 agent".into(), _ => who(r.by) })),
+                                Col::Updated => say(format!("{} · {}", when(r.updated), match r.kind { "recap" => tr!("封存產生").into(), "decisions" => tr!("來自回顧").into(), "memory" => tr!("來自 agent").into(), _ => who(r.by) })),
                                 Col::Verified if matches!(r.kind, "source" | "conn") => {
                                     let ink = if r.stale() { l.warn } else { l.dim };
-                                    ui.text(if r.verified > 0 { ago(r.verified) } else { "從未".into() }).text_size(12.5).text_color(ink);
-                                    if tool(ui, icons::VERIFIED.at(14.0), "標成已驗證", false).clicked() {
+                                    ui.text(if r.verified > 0 { ago(r.verified) } else { tr!("從未").into() }).text_size(12.5).text_color(ink);
+                                    if tool(ui, icons::VERIFIED.at(14.0), tr!("標成已驗證"), false).clicked() {
                                         self.acts.push(Act::Send(json!({ "t": "knowledge_verify", "id": r.key })));
                                     }
                                 }
@@ -986,15 +991,15 @@ impl Window {
     fn know_rules(&mut self, ui: &mut Ui<'_>, l: Look, r: &Response, rules: &BTreeMap<String, String>) {
         ui.popover(r).w(330).children(|ui| {
             ui.column().w_fill().p(6).gap(10).children(|ui| {
-                ui.text("agent 可以做什麼").text_size(13.5).font_semibold();
-                hint(ui, l, "agent 能新增、修改、刪除它看得到的項目（回顧除外）。每個動作可以設成每次先問你，或直接做。");
-                for (key, name) in [("create", "新增"), ("update", "修改"), ("delete", "刪除")] {
+                ui.text(tr!("agent 可以做什麼")).text_size(13.5).font_semibold();
+                hint(ui, l, tr!("agent 能新增、修改、刪除它看得到的項目（回顧除外）。每個動作可以設成每次先問你，或直接做。"));
+                for (key, name) in [("create", tr!("新增")), ("update", tr!("修改")), ("delete", tr!("刪除"))] {
                     ui.key(key, |ui| {
                         ui.row().w_fill().items_center().children(|ui| {
                             ui.text(name).text_size(13);
                             ui.spacer();
                             let mut at = (rules.get(key).map(String::as_str) == Some("auto")) as usize;
-                            if segments(ui, l, &["每次問我", "不用問"], &mut at) {
+                            if segments(ui, l, &[tr!("每次問我"), tr!("不用問")], &mut at) {
                                 let mut next = rules.clone();
                                 next.insert(key.into(), ["ask", "auto"][at].into());
                                 self.acts.push(Act::Send(json!({ "t": "knowledge_rules", "rules": next })));
@@ -1002,7 +1007,7 @@ impl Window {
                         });
                     });
                 }
-                hint(ui, l, "不管哪一種，聊天裡都會留一行紀錄；修改記在歷程，刪除先進「已刪除」。");
+                hint(ui, l, tr!("不管哪一種，聊天裡都會留一行紀錄；修改記在歷程，刪除先進「已刪除」。"));
             });
         });
     }
@@ -1013,19 +1018,19 @@ impl Window {
         let ids: Vec<&str> = picked.iter().map(|r| r.key).collect();
         let mut done = false;
         ui.row().w_fill().h(40).mx(24).mb(6).px(12).gap(8).items_center().rounded(10).bg(l.lit(0.7)).children(|ui| {
-            ui.text(format_args!("已選 {} 項", ids.len())).text_size(13).font_semibold();
+            ui.text(tr!("已選 {} 項", ids.len())).text_size(13).font_semibold();
             if view == View::Trash {
-                if ui.button("還原").icon(icons::REWIND).small().clicked() {
+                if ui.button(tr!("還原")).icon(icons::REWIND).small().clicked() {
                     self.acts.push(Act::Send(json!({ "t": "knowledge_restore", "ids": ids })));
                     done = true;
                 }
-                if ui.button("永久刪除").icon(icons::TRASH).small().clicked() {
+                if ui.button(tr!("永久刪除")).icon(icons::TRASH).small().clicked() {
                     self.acts.push(purge(&ids));
                 }
             } else {
-                let to = ui.button("搬到群組").icon(icons::MOVE).small().response();
+                let to = ui.button(tr!("搬到群組")).icon(icons::MOVE).small().response();
                 ui.popover(&to).w(260).children(|ui| {
-                    let enter = ui.text_input(name).placeholder("搜尋或打新群組名稱（/ 分層）").small().w_fill().autofocus().submitted();
+                    let enter = ui.text_input(name).placeholder(tr!("搜尋或打新群組名稱（/ 分層）")).small().w_fill().autofocus().submitted();
                     let new = clean(name);
                     let mut go = (enter && !new.is_empty()).then(|| new.clone());
                     let there = groups(all.iter().map(|r| r.group));
@@ -1035,10 +1040,10 @@ impl Window {
                                 go = Some(g.clone());
                             }
                         }
-                        if !new.is_empty() && !there.contains(&new) && ui.menu_item(format_args!("新群組「{new}」")).icon(icons::ADD).clicked() {
+                        if !new.is_empty() && !there.contains(&new) && ui.menu_item(tr!("新群組「{new}」")).icon(icons::ADD).clicked() {
                             go = Some(new.clone());
                         }
-                        if ui.menu_item("移出群組（未分組）").icon(icons::CLOSE).clicked() {
+                        if ui.menu_item(tr!("移出群組（未分組）")).icon(icons::CLOSE).clicked() {
                             go = Some(String::new());
                         }
                     });
@@ -1050,16 +1055,16 @@ impl Window {
                     }
                 });
                 let away = view == View::Archived;
-                if ui.button(if away { "放回" } else { "歸檔" }).icon(if away { icons::UNARCHIVE } else { icons::ARCHIVE }).small().clicked() {
+                if ui.button(if away { tr!("放回") } else { tr!("歸檔") }).icon(if away { icons::UNARCHIVE } else { icons::ARCHIVE }).small().clicked() {
                     self.acts.push(Act::Send(json!({ "t": "knowledge_archive", "ids": ids, "archived": !away })));
                     done = true;
                 }
-                if ui.button("刪除").icon(icons::TRASH).small().clicked() {
+                if ui.button(tr!("刪除")).icon(icons::TRASH).small().clicked() {
                     self.acts.push(delete(k, picked));
                 }
             }
             ui.spacer();
-            done |= ui.button("取消").ghost().small().clicked();
+            done |= ui.button(tr!("取消")).ghost().small().clicked();
         });
         if done {
             ticked.clear();
@@ -1073,7 +1078,7 @@ impl Window {
             ui.icon(kind_icon(r.kind)).size(16).text_color(l.dim);
             ui.text(&r.name).text_size(16).font_bold().truncate();
             ui.spacer();
-            close = tool(ui, icons::CLOSE, "關閉詳情", false).clicked();
+            close = tool(ui, icons::CLOSE, tr!("關閉詳情"), false).clicked();
         });
         let n = uses(k, r.key, r.group);
         let mut about = format!("{} · {}", kind_name(r.kind), group_name(r.group));
@@ -1081,19 +1086,19 @@ impl Window {
             about.push_str(&format!(" · v{} · {} {}", i.version, who(&i.by), when(i.updated)));
         }
         if n > 0 {
-            about.push_str(&format!(" · {n} 個聊天引用"));
+            about.push_str(&tr!(" · {n} 個聊天引用"));
         }
         if r.archived {
-            about.push_str(" · 已歸檔");
+            about.push_str(tr!(" · 已歸檔"));
         }
         ui.column().w_fill().px(18).pt(4).pb(8).gap(8).children(|ui| {
             ui.text(about).text_size(12).text_color(l.dim).w_fill();
             if let What::Item(i) = r.of {
                 if i.deleted > 0 {
-                    let why = if i.deleted_why.is_empty() { String::new() } else { format!("「{}」", i.deleted_why) };
-                    ui.text(format_args!("{}刪除 · {}{why} · 30 天後會永久刪除", who(&i.deleted_by), when(i.deleted))).text_size(12.5).text_color(l.err).w_fill();
+                    let why = if i.deleted_why.is_empty() { String::new() } else { tr!("「{}」", i.deleted_why) };
+                    ui.text(tr!("{}刪除 · {}{why} · 30 天後會永久刪除", who(&i.deleted_by), when(i.deleted))).text_size(12.5).text_color(l.err).w_fill();
                 }
-                ui.row().children(|ui| segments(ui, l, &["內容", "歷程"], &mut self.know.tab));
+                ui.row().children(|ui| segments(ui, l, &[tr!("內容"), tr!("歷程")], &mut self.know.tab));
             }
         });
         ui.column().w_fill().h(1).bg(l.line).children(|_| {});
@@ -1120,55 +1125,55 @@ impl Window {
             };
             match r.of {
                 What::Item(i) if i.deleted > 0 => {
-                    if b(ui, "還原", icons::REWIND, "") {
+                    if b(ui, tr!("還原"), icons::REWIND, "") {
                         self.acts.push(Act::Send(json!({ "t": "knowledge_restore", "ids": [i.id] })));
                     }
-                    if b(ui, "永久刪除", icons::TRASH, "") {
+                    if b(ui, tr!("永久刪除"), icons::TRASH, "") {
                         self.acts.push(purge(&[&i.id]));
                     }
                     return;
                 }
                 What::Item(i) => {
-                    if b(ui, "編輯", icons::EDIT, "") {
+                    if b(ui, tr!("編輯"), icons::EDIT, "") {
                         self.know.form = Some(Form::new(i.clone()));
                         ui.open_dialog("know form");
                     }
-                    if matches!(r.kind, "source" | "conn") && b(ui, "標成已驗證", icons::VERIFIED, "") {
+                    if matches!(r.kind, "source" | "conn") && b(ui, tr!("標成已驗證"), icons::VERIFIED, "") {
                         self.acts.push(Act::Send(json!({ "t": "knowledge_verify", "id": i.id })));
                     }
                 }
                 What::Recap(x) => {
-                    if b(ui, "看原文", icons::PREVIEW, "") {
+                    if b(ui, tr!("看原文"), icons::PREVIEW, "") {
                         self.read_recap(ui, Of::Project(x.project.clone()), x.recap.id, None);
                     }
                     let from = k.chats.get(&x.recap.chat);
                     let open = self.entry(&x.recap.chat).is_some();
                     let shut = from.filter(|o| !open && o.state == "closed" && !o.closed.is_empty());
                     let busy = self.model.books.making.get(&x.recap.chat).is_some_and(|m| m.id == x.recap.id && m.error.is_empty());
-                    if (open || shut.is_some()) && !x.recap.summed() && !busy && b(ui, "總結", icons::RECAP, "用設定裡的總結模型寫，聊天關了也可以") {
+                    if (open || shut.is_some()) && !x.recap.summed() && !busy && b(ui, tr!("總結"), icons::RECAP, tr!("用設定裡的總結模型寫，聊天關了也可以")) {
                         self.acts.push(Act::Send(json!({ "t": "recap_summarize", "panel": x.recap.chat, "id": x.recap.id })));
                     }
                     // Only a chat's latest goes back into it: the chat goes on from there.
                     let latest = k.recaps.iter().filter(|y| y.recap.chat == x.recap.chat).all(|y| y.recap.id <= x.recap.id);
-                    if (open || shut.is_some()) && latest && !busy && b(ui, "還原到聊天", icons::REWIND, "訊息放回原本的聊天，這份回顧就拿掉") {
-                        let name = from.map(|o| o.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(if x.recap.chat_label.is_empty() { "原本的聊天" } else { &x.recap.chat_label });
+                    if (open || shut.is_some()) && latest && !busy && b(ui, tr!("還原到聊天"), icons::REWIND, tr!("訊息放回原本的聊天，這份回顧就拿掉")) {
+                        let name = from.map(|o| o.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(if x.recap.chat_label.is_empty() { tr!("原本的聊天") } else { &x.recap.chat_label });
                         let back = json!({ "t": "recap_restore", "panel": x.recap.chat, "id": x.recap.id });
                         let (title, then) = match shut {
-                            Some(o) => (format!("「{name}」已經關閉，要重新打開並還原嗎？"), json!([{ "t": "closed_reopen", "id": o.closed }, back])),
-                            None => (format!("把這份回顧的訊息還原回「{name}」？"), json!([back])),
+                            Some(o) => (tr!("「{name}」已經關閉，要重新打開並還原嗎？"), json!([{ "t": "closed_reopen", "id": o.closed }, back])),
+                            None => (tr!("把這份回顧的訊息還原回「{name}」？"), json!([back])),
                         };
-                        self.acts.push(Act::Sure { title, text: "訊息放回原本的聊天，這份回顧和它的總結會拿掉。".into(), yes: "還原".into(), then });
+                        self.acts.push(Act::Sure { title, text: tr!("訊息放回原本的聊天，這份回顧和它的總結會拿掉。").into(), yes: tr!("還原").into(), then });
                     }
-                    if open && b(ui, "回到聊天", icons::CHAT, "") {
+                    if open && b(ui, tr!("回到聊天"), icons::CHAT, "") {
                         self.acts.push(Act::Open(x.recap.chat.clone()));
                     }
                 }
                 _ => {}
             }
-            if b(ui, if r.archived { "放回" } else { "歸檔" }, if r.archived { icons::UNARCHIVE } else { icons::ARCHIVE }, "") {
+            if b(ui, if r.archived { tr!("放回") } else { tr!("歸檔") }, if r.archived { icons::UNARCHIVE } else { icons::ARCHIVE }, "") {
                 self.acts.push(Act::Send(json!({ "t": "knowledge_archive", "ids": [r.key], "archived": !r.archived })));
             }
-            if b(ui, "刪除", icons::TRASH, "") {
+            if b(ui, tr!("刪除"), icons::TRASH, "") {
                 self.acts.push(delete(k, &[r]));
             }
         });
@@ -1190,18 +1195,18 @@ impl Window {
         let d = &x.recap.draft;
         if d.summary.is_empty() {
             let busy = self.model.books.making.get(&x.recap.chat).is_some_and(|m| m.id == x.recap.id && m.error.is_empty());
-            ui.text(if busy { "總結中…" } else { "還沒總結" }).text_size(13).text_color(l.dim);
+            ui.text(if busy { tr!("總結中…") } else { tr!("還沒總結") }).text_size(13).text_color(l.dim);
         } else {
             ui.text(&d.summary).text_size(13.5).line_height(21).w_fill();
         }
         let from = k.chats.get(&x.recap.chat);
         let name = from.map(|o| o.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(&x.recap.chat_label);
         let from = match from.map(|o| o.state.as_str()) {
-            Some("gone") => "來源聊天已刪除".into(),
-            Some("closed") => format!("{name}（已關閉）"),
+            Some("gone") => tr!("來源聊天已刪除").into(),
+            Some("closed") => tr!("{name}（已關閉）"),
             _ => name.to_string(),
         };
-        let all = [x.project_name.clone(), from, format!("#{}–#{}", x.recap.from, x.recap.to), format!("{} 則", x.recap.count)];
+        let all = [x.project_name.clone(), from, format!("#{}–#{}", x.recap.from, x.recap.to), tr!("{} 則", x.recap.count)];
         ui.text(all.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")).text_size(12).text_color(l.dim).w_fill();
         for (i, c) in d.chapters.iter().enumerate() {
             ui.key(("chapter", i), |ui| {
@@ -1230,7 +1235,7 @@ impl Window {
     /// An item's versions, the newest first; going back to one makes a new one.
     fn know_history(&mut self, ui: &mut Ui<'_>, l: Look, i: &Item) {
         let acts = &mut self.acts;
-        let Some(all) = self.model.books.history.want(&i.id, || acts.push(Act::Quiet(json!({ "t": "knowledge_history", "id": i.id })))) else { return none(ui, l, "載入中…") };
+        let Some(all) = self.model.books.history.want(&i.id, || acts.push(Act::Quiet(json!({ "t": "knowledge_history", "id": i.id })))) else { return none(ui, l, tr!("載入中…")) };
         for (n, v) in all.iter().enumerate().rev() {
             let was: Option<&Version> = n.checked_sub(1).and_then(|n| all.get(n));
             let on = self.know.version == Some(v.item.version);
@@ -1240,18 +1245,18 @@ impl Window {
                         ui.text(format_args!("v{}", v.item.version)).text_size(13).font_semibold();
                         ui.text(who(v.meta.by.as_ref().unwrap_or(&v.item.by))).text_size(13);
                         if v.meta.approved {
-                            tag(ui, "經你同意", l.dim, l.line);
+                            tag(ui, tr!("經你同意"), l.dim, l.line);
                         }
                         ui.spacer();
                         ui.text(when(v.item.updated)).text_size(12).text_color(l.dim);
                     });
                     if !v.meta.reason.is_empty() {
-                        ui.text(format_args!("「{}」", v.meta.reason)).text_size(12.5).w_fill();
+                        ui.text(tr!("「{}」", v.meta.reason)).text_size(12.5).w_fill();
                     }
                     let what = match was {
-                        None => "建立".into(),
+                        None => tr!("建立").into(),
                         Some(_) if v.changed.is_empty() => "—".into(),
-                        Some(_) => v.changed.iter().map(|k| part_name(i, k)).collect::<Vec<_>>().join("、"),
+                        Some(_) => v.changed.iter().map(|k| part_name(i, k)).collect::<Vec<_>>().join(tr!("、")),
                     };
                     ui.text(what).text_size(12).text_color(l.dim).w_fill();
                 });
@@ -1262,7 +1267,7 @@ impl Window {
                     if let Some(was) = was {
                         diff(ui, l, &was.item, &v.item, &v.changed);
                     }
-                    if v.item.version != i.version && i.deleted == 0 && ui.button(format_args!("還原成 v{}", v.item.version)).icon(icons::REWIND).outline().small().clicked() {
+                    if v.item.version != i.version && i.deleted == 0 && ui.button(tr!("還原成 v{}", v.item.version)).icon(icons::REWIND).outline().small().clicked() {
                         // As it was then, over the one there is now.
                         let back = Item { id: i.id.clone(), version: i.version, archived: i.archived, ..v.item.clone() };
                         self.acts.push(Act::Send(json!({ "t": "knowledge_save", "item": back })));
@@ -1275,10 +1280,10 @@ impl Window {
     /// A project's memory: its lessons and notes, what happened, its words.
     fn know_memory(&mut self, ui: &mut Ui<'_>, l: Look, project: &str) {
         let acts = &mut self.acts;
-        let Some(m) = self.model.books.memories.want(project, || acts.push(Act::Quiet(json!({ "t": "memory_list", "project": project })))) else { return none(ui, l, "載入中…") };
+        let Some(m) = self.model.books.memories.want(project, || acts.push(Act::Quiet(json!({ "t": "memory_list", "project": project })))) else { return none(ui, l, tr!("載入中…")) };
         let tidy = self.model.books.tidies.get(project).cloned().unwrap_or_default();
         let busy = tidy.state == "working";
-        if ui.button(if busy { "整理中…" } else { "整理記憶" }).icon(icons::SUMMARIZE).outline().small().disabled(busy).tooltip("由一位 agent 對照發生過的事和當初的原始訊息核對教訓與筆記：停用不再成立的、修正不符的、合併重複的，並補上詞彙的中英對照").clicked() {
+        if ui.button(if busy { tr!("整理中…") } else { tr!("整理記憶") }).icon(icons::SUMMARIZE).outline().small().disabled(busy).tooltip(tr!("由一位 agent 對照發生過的事和當初的原始訊息核對教訓與筆記：停用不再成立的、修正不符的、合併重複的，並補上詞彙的中英對照")).clicked() {
             self.acts.push(Act::Send(json!({ "t": "memory_tidy", "project": project })));
         }
         match tidy.state.as_str() {
@@ -1291,8 +1296,8 @@ impl Window {
         if !wrong.is_empty() {
             let mut n: BTreeMap<&str, usize> = BTreeMap::new();
             wrong.iter().filter(|e| !e.group.is_empty()).for_each(|e| *n.entry(&e.group).or_default() += 1);
-            let most = n.into_iter().max_by_key(|x| x.1).map_or(String::new(), |x| format!("，最常犯：{}", x.0));
-            ui.text(format_args!("這 30 天 {} 次錯誤{most}", wrong.len())).text_size(12.5).text_color(l.dim).w_fill();
+            let most = n.into_iter().max_by_key(|x| x.1).map_or(String::new(), |x| tr!("，最常犯：{}", x.0));
+            ui.text(tr!("這 30 天 {} 次錯誤{most}", wrong.len())).text_size(12.5).text_color(l.dim).w_fill();
         }
         let of = |notes: bool| {
             let mut all: Vec<&Lesson> = m.lessons.iter().filter(|x| x.is_note() == notes).collect();
@@ -1300,13 +1305,13 @@ impl Window {
             all
         };
         let live = |notes: bool| of(notes).iter().filter(|x| x.off.is_empty()).count();
-        let names = [format!("教訓 {}", live(false)), format!("筆記 {}", live(true)), format!("事件 {}", m.events.len()), format!("詞彙 {}", m.terms.len())];
+        let names = [tr!("教訓 {}", live(false)), tr!("筆記 {}", live(true)), tr!("事件 {}", m.events.len()), tr!("詞彙 {}", m.terms.len())];
         ui.row().children(|ui| segments(ui, l, &names.each_ref().map(String::as_str), &mut self.know.part));
         match self.know.part {
             n @ (0 | 1) => {
                 let all = of(n == 1);
                 if all.is_empty() {
-                    hint(ui, l, if n == 1 { "還沒有筆記。agent 試出做法、規則或環境特性時會寫下來（沒有出錯的那種）。" } else { "還沒有教訓。agent 遇到一開始做錯、後來找到正確做法時會寫下來。" });
+                    hint(ui, l, if n == 1 { tr!("還沒有筆記。agent 試出做法、規則或環境特性時會寫下來（沒有出錯的那種）。") } else { tr!("還沒有教訓。agent 遇到一開始做錯、後來找到正確做法時會寫下來。") });
                 }
                 for x in all {
                     ui.key(&x.id, |ui| self.lesson(ui, l, project, x, &m.events));
@@ -1314,7 +1319,7 @@ impl Window {
             }
             2 => {
                 if m.events.is_empty() {
-                    hint(ui, l, "還沒有記錄。");
+                    hint(ui, l, tr!("還沒有記錄。"));
                 }
                 for e in m.events.iter().rev().take(60) {
                     ui.key(&e.id, |ui| {
@@ -1327,7 +1332,7 @@ impl Window {
                                 ui.text(format_args!("→ {}", e.outcome)).text_size(12.5).text_color(l.dim).w_fill();
                             }
                             let learned = m.lessons.iter().find(|x| x.id == e.lesson).map(|x| format!("→ {}", x.label()));
-                            let by = if e.alias.is_empty() { String::new() } else { format!("@{}{}", e.alias, if e.model.is_empty() { String::new() } else { format!("（{}）", e.model) }) };
+                            let by = if e.alias.is_empty() { String::new() } else { format!("@{}{}", e.alias, if e.model.is_empty() { String::new() } else { tr!("（{}）", e.model) }) };
                             let all = [by, kind_of(&e.group, &e.category), learned.unwrap_or_default(), when(e.at)];
                             ui.text(all.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")).text_size(11.5).text_color(l.dim).w_fill();
                         });
@@ -1337,7 +1342,7 @@ impl Window {
             _ => {
                 let bare = m.terms.iter().filter(|t| t.aliases.is_empty()).count();
                 if bare > 0 {
-                    hint(ui, l, &format!("有 {bare} 個詞彙還沒有對照名稱，按「整理記憶」會補上。"));
+                    hint(ui, l, &tr!("有 {bare} 個詞彙還沒有對照名稱，按「整理記憶」會補上。"));
                 }
                 for (i, t) in m.terms.iter().enumerate() {
                     ui.key(i, |ui| {
@@ -1360,25 +1365,25 @@ impl Window {
                 ui.text(&x.when).text_size(13).font_semibold().line_height(19).w_fill();
             });
             if !x.is_note() {
-                ui.text(format_args!("先試了：{}", x.tried)).text_size(12.5).line_height(19).text_color(l.dim).w_fill();
+                ui.text(tr!("先試了：{}", x.tried)).text_size(12.5).line_height(19).text_color(l.dim).w_fill();
             }
-            ui.text(format_args!("{}{}", if x.is_note() { "" } else { "後來有效的：" }, x.worked)).text_size(12.5).line_height(19).w_fill();
+            ui.text(format_args!("{}{}", if x.is_note() { "" } else { tr!("後來有效的：") }, x.worked)).text_size(12.5).line_height(19).w_fill();
             let mut all = vec![if x.by.is_empty() { String::new() } else { format!("@{}", x.by) }, kind_of(&x.group, &x.category), when(x.updated.max(x.at)), x.evidence.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(" ")];
             if off {
-                all.push(format!("已停用：{}", x.off));
+                all.push(tr!("已停用：{}", x.off));
             }
             ui.text(all.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")).text_size(11.5).text_color(l.dim).w_fill();
-            let from: Vec<String> = events.iter().filter(|e| x.events.contains(&e.id) && e.kind != "lesson").map(|e| format!("{}「{}」", happened(&e.kind), e.text.chars().take(40).collect::<String>())).collect();
+            let from: Vec<String> = events.iter().filter(|e| x.events.contains(&e.id) && e.kind != "lesson").map(|e| tr!("{}「{}」", happened(&e.kind), e.text.chars().take(40).collect::<String>())).collect();
             if !from.is_empty() {
-                ui.text(format_args!("起因：{}", from.join("、"))).text_size(11.5).text_color(l.dim).w_fill();
+                ui.text(tr!("起因：{}", from.join(tr!("、")))).text_size(11.5).text_color(l.dim).w_fill();
             }
             ui.row().gap(6).children(|ui| {
-                let (name, icon) = if off { ("啟用", icons::UNARCHIVE) } else { ("停用", icons::ARCHIVE) };
-                if ui.button(name).icon(icon).ghost().small().tooltip("停用的不再提供給 agent，之後可以再啟用").clicked() {
-                    self.acts.push(Act::Send(json!({ "t": "lesson_set", "project": project, "id": x.id, "off": if off { "" } else { "你停用的" } })));
+                let (name, icon) = if off { (tr!("啟用"), icons::UNARCHIVE) } else { (tr!("停用"), icons::ARCHIVE) };
+                if ui.button(name).icon(icon).ghost().small().tooltip(tr!("停用的不再提供給 agent，之後可以再啟用")).clicked() {
+                    self.acts.push(Act::Send(json!({ "t": "lesson_set", "project": project, "id": x.id, "off": if off { "" } else { tr!("你停用的") } })));
                 }
-                if ui.button("刪除").icon(icons::TRASH).ghost().small().clicked() {
-                    self.acts.push(Act::Sure { title: format!("刪除 {}？", x.label()), text: "刪除後不能復原。只是暫時不用的話，可以停用。".into(), yes: "刪除".into(), then: json!({ "t": "lesson_set", "project": project, "id": x.id, "delete": true }) });
+                if ui.button(tr!("刪除")).icon(icons::TRASH).ghost().small().clicked() {
+                    self.acts.push(Act::Sure { title: tr!("刪除 {}？", x.label()), text: tr!("刪除後不能復原。只是暫時不用的話，可以停用。").into(), yes: tr!("刪除").into(), then: json!({ "t": "lesson_set", "project": project, "id": x.id, "delete": true }) });
                 }
             });
         });
@@ -1392,14 +1397,14 @@ impl Window {
             return match self.know.chip.as_str() {
                 "recap" => self.recap_pane(ui, panel, chat, q),
                 "decisions" => self.wiki_pane(ui, panel),
-                _ => none(ui, l, "載入中…"),
+                _ => none(ui, l, tr!("載入中…")),
             };
         };
         let all = rows(&k);
         let (auto, manual) = seen(&k, &all, &project, panel);
         let on = self.know.chip.clone();
         ui.flow().w_fill().ml(-4).gap(2).children(|ui| {
-            for (id, name) in std::iter::once(("", "全部")).chain(KINDS.iter().map(|x| (x.0, x.1))) {
+            for (id, name) in std::iter::once(("", tr!("全部"))).chain(kinds().iter().map(|x| (x.0, x.1))) {
                 let n = auto.iter().chain(&manual).filter(|r| id.is_empty() || r.kind == id).count();
                 let n = if id == "recap" { n.max(chat.recaps.len()) } else { n };
                 if ui.key(id, |ui| chip(ui, l, None, name, Some(n), on == id)) {
@@ -1429,25 +1434,25 @@ impl Window {
         let (scope, refs) = (k.scopes.get(&project).unwrap_or(&empty.0), k.refs.get(panel).unwrap_or(&empty.1));
         let names: Vec<&str> = scope.iter().map(|s| group_name(s)).collect();
         ui.row().w_fill().pt(8).gap(6).items_center().children(|ui| {
-            ui.text("自動").text_size(12).font_semibold().text_color(l.dim);
-            ui.text(if names.is_empty() { "—".into() } else { names.join("、") }).text_size(12).text_color(l.dim).truncate();
+            ui.text(tr!("自動")).text_size(12).font_semibold().text_color(l.dim);
+            ui.text(if names.is_empty() { "—".into() } else { names.join(tr!("、")) }).text_size(12).text_color(l.dim).truncate();
             ui.spacer();
-            let gear = tool(ui, icons::SETTINGS.at(14.0), "這個專案自動看得到的群組", false);
+            let gear = tool(ui, icons::SETTINGS.at(14.0), tr!("這個專案自動看得到的群組"), false);
             self.know_scope(ui, l, &gear, &project, scope, &all);
         });
         if auto.is_empty() {
-            hint(ui, l, "專案設定勾的群組裡還沒有東西");
+            hint(ui, l, tr!("專案設定勾的群組裡還沒有東西"));
         }
         for &i in auto.iter().take(if self.know.all { usize::MAX } else { FEW }) {
             ui.key(("auto", all[i].key), |ui| self.known(ui, l, &k, panel, &project, &all[i], 0, false));
         }
-        if auto.len() > FEW && ui.button(if self.know.all { "收起".to_string() } else { format!("看全部 {} 項", auto.len()) }).ghost().small().clicked() {
+        if auto.len() > FEW && ui.button(if self.know.all { tr!("收起").to_string() } else { tr!("看全部 {} 項", auto.len()) }).ghost().small().clicked() {
             self.know.all = !self.know.all;
         }
         ui.row().w_fill().pt(8).gap(6).items_center().children(|ui| {
-            ui.text("手動引用").text_size(12).font_semibold().text_color(l.dim);
+            ui.text(tr!("手動引用")).text_size(12).font_semibold().text_color(l.dim);
             ui.spacer();
-            if ui.button("引用").icon(icons::ADD).ghost().small().clicked() {
+            if ui.button(tr!("引用")).icon(icons::ADD).ghost().small().clicked() {
                 self.know.picking = Some(Picking { panel: panel.into(), query: String::new(), picked: HashSet::new() });
                 ui.open_dialog("know refs");
             }
@@ -1466,7 +1471,7 @@ impl Window {
                     ui.icon(icons::FOLDER).size(14).text_color(l.dim);
                     ui.text(g).text_size(13).truncate();
                     ui.spacer();
-                    ui.text(if there { "自動看得到".into() } else { format!("整個群組 · {}", under.len()) }).text_size(11.5).text_color(l.dim);
+                    ui.text(if there { tr!("自動看得到").into() } else { tr!("整個群組 · {}", under.len()) }).text_size(11.5).text_color(l.dim);
                     self.unref(ui, panel, &format!("g:{g}"));
                 });
                 if r.clicked() && !there && !self.know.shut.remove(*g) {
@@ -1484,12 +1489,12 @@ impl Window {
             ui.key(("one", all[i].key), |ui| self.known(ui, l, &k, panel, &project, &all[i], 0, true));
         }
         if alone.is_empty() && given.is_empty() {
-            hint(ui, l, "還沒有手動引用的");
+            hint(ui, l, tr!("還沒有手動引用的"));
         }
     }
 
     fn unref(&mut self, ui: &mut Ui<'_>, panel: &str, id: &str) {
-        if tool(ui, icons::CLOSE.at(13.0), "取消引用", false).clicked() {
+        if tool(ui, icons::CLOSE.at(13.0), tr!("取消引用"), false).clicked() {
             self.acts.push(Act::Send(json!({ "t": "knowledge_refs", "panel": panel, "remove": [id] })));
         }
     }
@@ -1503,10 +1508,10 @@ impl Window {
             ui.icon(kind_icon(r.kind)).size(14).text_color(l.dim);
             ui.text(&r.name).text_size(13).truncate();
             if given.is_some_and(|g| g.v > 0 && g.v < r.version) {
-                tag(ui, "有更新", l.warn, l.warn.alpha(0.5));
+                tag(ui, tr!("有更新"), l.warn, l.warn.alpha(0.5));
             }
             if r.archived {
-                tag(ui, "已歸檔", l.dim, l.line);
+                tag(ui, tr!("已歸檔"), l.dim, l.line);
             }
             ui.spacer();
             let v = if r.version > 0 { format!(" · v{}", r.version) } else { String::new() };
@@ -1535,7 +1540,7 @@ impl Window {
     fn know_scope(&mut self, ui: &mut Ui<'_>, l: Look, gear: &Response, project: &str, scope: &[String], all: &[Row<'_>]) {
         ui.popover(gear).w(300).children(|ui| {
             ui.column().w_fill().p(6).gap(8).children(|ui| {
-                hint(ui, l, "勾了的群組，這個專案的 agent 自動搜得到；其他群組可以在聊天裡手動引用。");
+                hint(ui, l, tr!("勾了的群組，這個專案的 agent 自動搜得到；其他群組可以在聊天裡手動引用。"));
                 ui.scroll().w_fill().max_h(300).gap(6).children(|ui| {
                     let mut names = groups(all.iter().filter(|r| !r.deleted).map(|r| r.group).chain(scope.iter().map(String::as_str)));
                     names.push(String::new());
@@ -1575,8 +1580,8 @@ impl Window {
         let Some(group) = self.know.adding.clone() else { return };
         let l = look(ui);
         let mut kind = None;
-        ui.dialog("know kind").title("新增 · 選類型").children(|ui| {
-            for (id, about) in [("source", "資料表、報表、API：在哪、口徑、誰負責"), ("conn", "Postgres、Redis、Kafka、API…的連線方式"), ("note", "一段 Markdown"), ("custom", "自己挑欄位")] {
+        ui.dialog("know kind").title(tr!("新增 · 選類型")).children(|ui| {
+            for (id, about) in [("source", tr!("資料表、報表、API：在哪、口徑、誰負責")), ("conn", tr!("Postgres、Redis、Kafka、API…的連線方式")), ("note", tr!("一段 Markdown")), ("custom", tr!("自己挑欄位"))] {
                 ui.key(id, |ui| {
                     let (_, r) = ui.row().w_fill().px(12).py(10).gap(12).items_center().rounded(10).border(1, l.line).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
                         ui.icon(kind_icon(id)).size(18).text_color(l.dim);
@@ -1590,7 +1595,7 @@ impl Window {
                     }
                 });
             }
-            hint(ui, l, "回顧不能新增，只會從封存聊天產生。");
+            hint(ui, l, tr!("回顧不能新增，只會從封存聊天產生。"));
         });
         if let Some(k) = kind {
             self.know.form = Some(Form::of_kind(k, &group));
@@ -1610,25 +1615,25 @@ impl Window {
         let k = self.knowledge();
         let project = self.project_of(&p.panel).map(|x| x.id.clone()).unwrap_or_default();
         ui.dialog("know refs").pane(560.0, 600.0).children(|ui| {
-            let Some(k) = k else { return none(ui, l, "載入中…") };
+            let Some(k) = k else { return none(ui, l, tr!("載入中…")) };
             let all = rows(&k);
             let empty = (vec![], vec![]);
             let (scope, refs) = (k.scopes.get(&project).unwrap_or(&empty.0), k.refs.get(&p.panel).unwrap_or(&empty.1));
             let live: Vec<&Row> = all.iter().filter(|r| !r.archived && !r.deleted && r.has(&p.query)).collect();
             ui.column().w_fill().px(18).pt(16).pb(10).gap(10).children(|ui| {
-                ui.text("引用知識到這個聊天").text_size(15).font_bold();
-                ui.text_input(&mut p.query).placeholder("搜尋名稱、內容、名詞、章節…").small().w_fill().autofocus();
+                ui.text(tr!("引用知識到這個聊天")).text_size(15).font_bold();
+                ui.text_input(&mut p.query).placeholder(tr!("搜尋名稱、內容、名詞、章節…")).small().w_fill().autofocus();
             });
             // Why one can't be ticked: it is seen here already.
             let taken = |picked: &HashSet<String>, id: &str, group: &str| -> Option<String> {
                 if refs.iter().any(|r| r.id == id) {
-                    return Some("已引用".into());
+                    return Some(tr!("已引用").into());
                 }
                 if in_scope(scope, group) {
-                    return Some("自動看得到".into());
+                    return Some(tr!("自動看得到").into());
                 }
                 let mut whole = refs.iter().map(|r| r.id.as_str()).chain(picked.iter().map(String::as_str)).filter(|x| *x != id).filter_map(|x| x.strip_prefix("g:"));
-                whole.find(|g| within(group, g)).map(|g| format!("含在「{g}」裡"))
+                whole.find(|g| within(group, g)).map(|g| tr!("含在「{g}」裡"))
             };
             let mut tick = |ui: &mut Ui<'_>, id: &str, group: &str, depth: usize, icon: Icon, name: &str, about: &str| -> bool {
                 let why = taken(&p.picked, id, group);
@@ -1652,7 +1657,7 @@ impl Window {
                     let depth = g.matches('/').count();
                     let n = all.iter().filter(|r| !r.deleted && within(r.group, &g)).count();
                     // A group taken whole stands for what is in it.
-                    if tick(ui, &format!("g:{g}"), &g, depth, icons::FOLDER, g.rsplit('/').next().unwrap_or(&g), &format!("整個群組 · {n} 項")) {
+                    if tick(ui, &format!("g:{g}"), &g, depth, icons::FOLDER, g.rsplit('/').next().unwrap_or(&g), &tr!("整個群組 · {n} 項")) {
                         continue;
                     }
                     for r in live.iter().filter(|r| r.group == g) {
@@ -1661,20 +1666,20 @@ impl Window {
                 }
                 let loose: Vec<&&Row> = live.iter().filter(|r| r.group.is_empty()).collect();
                 if !loose.is_empty() {
-                    section(ui, l, "未分組", loose.len());
+                    section(ui, l, tr!("未分組"), loose.len());
                 }
                 for r in loose {
                     tick(ui, r.key, "", 0, kind_icon(r.kind), &r.name, kind_name(r.kind));
                 }
                 if live.is_empty() {
-                    none(ui, l, "沒有符合的");
+                    none(ui, l, tr!("沒有符合的"));
                 }
             });
             ui.row().w_fill().px(18).py(12).gap(8).justify_end().children(|ui| {
-                if ui.button("取消").ghost().small().clicked() {
+                if ui.button(tr!("取消")).ghost().small().clicked() {
                     ui.close_dialog("know refs");
                 }
-                if ui.button(format_args!("引用 {} 項", p.picked.len())).primary().small().disabled(p.picked.is_empty()).clicked() {
+                if ui.button(tr!("引用 {} 項", p.picked.len())).primary().small().disabled(p.picked.is_empty()).clicked() {
                     let mut ids: Vec<&String> = p.picked.iter().collect();
                     ids.sort();
                     let add: Vec<Value> = ids.iter().map(|id| json!({ "id": id, "v": k.items.iter().find(|i| i.id == **id).map_or(0, |i| i.version) })).collect();
@@ -1694,18 +1699,18 @@ impl Window {
         let l = look(ui);
         let k = self.knowledge();
         ui.dialog("know card").pane(620.0, 560.0).children(|ui| {
-            let Some(i) = k.as_ref().and_then(|k| k.items.iter().find(|i| i.id == id)) else { return none(ui, l, "這筆已經不在了") };
+            let Some(i) = k.as_ref().and_then(|k| k.items.iter().find(|i| i.id == id)) else { return none(ui, l, tr!("這筆已經不在了")) };
             let given = k.as_ref().and_then(|k| k.refs.get(&panel)).and_then(|all| all.iter().find(|r| r.id == id));
             ui.column().w_fill().px(20).pt(16).pb(10).gap(4).children(|ui| {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.icon(kind_icon(&i.kind)).size(16).text_color(l.dim);
                     ui.text(&i.name).text_size(16).font_bold().truncate();
                     ui.spacer();
-                    if given.is_some() && ui.button("取消引用").ghost().small().clicked() {
+                    if given.is_some() && ui.button(tr!("取消引用")).ghost().small().clicked() {
                         self.acts.push(Act::Send(json!({ "t": "knowledge_refs", "panel": panel, "remove": [id] })));
                         ui.close_dialog("know card");
                     }
-                    if ui.button("在知識頁打開").ghost().small().clicked() {
+                    if ui.button(tr!("在知識頁打開")).ghost().small().clicked() {
                         self.acts.push(Act::Know(id.clone()));
                         ui.close_dialog("know card");
                     }
@@ -1715,12 +1720,12 @@ impl Window {
             ui.scroll().fill().px(20).pb(18).gap(12).children(|ui| {
                 if let Some(g) = given.filter(|g| g.v > 0 && g.v < i.version) {
                     ui.column().w_fill().px(12).py(10).gap(8).rounded(8).bg(l.warn.alpha(0.12)).children(|ui| {
-                        ui.text(format_args!("已由 {} 更新（v{} → v{}）", who(&i.by), g.v, i.version)).text_size(13).w_fill();
+                        ui.text(tr!("已由 {} 更新（v{} → v{}）", who(&i.by), g.v, i.version)).text_size(13).w_fill();
                         ui.row().gap(6).children(|ui| {
-                            if ui.button("看改了什麼").small().clicked() {
+                            if ui.button(tr!("看改了什麼")).small().clicked() {
                                 open = !open;
                             }
-                            if ui.button("知道了").small().clicked() {
+                            if ui.button(tr!("知道了")).small().clicked() {
                                 self.acts.push(Act::Send(json!({ "t": "knowledge_refs", "panel": panel, "add": [{ "id": id, "v": i.version }] })));
                             }
                         });
@@ -1758,19 +1763,19 @@ impl Window {
                 ui.text(&f.title).text_size(16).font_bold().truncate();
             });
             ui.scroll().fill().px(20).pb(16).gap(14).children(|ui| {
-                field(ui, l, "名稱", |ui| drop(ui.text_input(&mut f.item.name).aria_label("名稱").autofocus().w_fill()));
-                field(ui, l, "群組（選填）", |ui| {
+                field(ui, l, tr!("名稱"), |ui| drop(ui.text_input(&mut f.item.name).aria_label(tr!("名稱")).autofocus().w_fill()));
+                field(ui, l, tr!("群組（選填）"), |ui| {
                     ui.row().w_fill().gap(6).items_center().children(|ui| {
-                        ui.text_input(&mut f.item.group).aria_label("群組").placeholder("未分組").w_fill();
+                        ui.text_input(&mut f.item.group).aria_label(tr!("群組")).placeholder(tr!("未分組")).w_fill();
                         if !there.is_empty() {
-                            let r = tool(ui, icons::FOLDER, "選一個群組", false);
+                            let r = tool(ui, icons::FOLDER, tr!("選一個群組"), false);
                             if let Some(g) = crate::settings::choose(ui, &r, &f.item.group, there.iter().map(|g| (g.as_str(), g.as_str(), ""))) {
                                 f.item.group = g;
                             }
                         }
                     });
                 });
-                field(ui, l, "標籤", |ui| drop(ui.text_input(&mut f.tags).aria_label("標籤").placeholder("用逗號分隔").w_fill()));
+                field(ui, l, tr!("標籤"), |ui| drop(ui.text_input(&mut f.tags).aria_label(tr!("標籤")).placeholder(tr!("用逗號分隔")).w_fill()));
                 let (mut engine, mut gone) = (None, None);
                 for (n, x) in f.item.fields.iter_mut().enumerate() {
                     ui.key(x.key.clone(), |ui| {
@@ -1781,7 +1786,7 @@ impl Window {
                                     ui.icon(icons::LOCK).size(12).text_color(l.dim);
                                 }
                                 ui.text(&name).text_size(12.5).text_color(l.fg2);
-                                if x.key.starts_with("x_") && tool(ui, icons::CLOSE.at(12.0), &format!("移除「{name}」"), false).clicked() {
+                                if x.key.starts_with("x_") && tool(ui, icons::CLOSE.at(12.0), &tr!("移除「{name}」"), false).clicked() {
                                     gone = Some(n);
                                 }
                             });
@@ -1816,12 +1821,12 @@ impl Window {
                     f.engine(&e);
                 }
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    let enter = ui.text_input(&mut f.extra.0).aria_label("自訂欄位名稱").placeholder("自訂欄位名稱").small().w_fill().submitted();
-                    let of: Vec<(String, String)> = TYPES.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+                    let enter = ui.text_input(&mut f.extra.0).aria_label(tr!("自訂欄位名稱")).placeholder(tr!("自訂欄位名稱")).small().w_fill().submitted();
+                    let of: Vec<(String, String)> = types().iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
                     if let Some(v) = picker(ui, l, &f.extra.1, &of) {
                         f.extra.1 = v;
                     }
-                    if (ui.button("加欄位").icon(icons::ADD).small().clicked() || enter) && !f.extra.0.trim().is_empty() {
+                    if (ui.button(tr!("加欄位")).icon(icons::ADD).small().clicked() || enter) && !f.extra.0.trim().is_empty() {
                         // One of the same moment has another name already.
                         let key = (now()..).map(|t| format!("x_{t:x}")).find(|k| !f.item.fields.iter().any(|x| x.key == *k)).unwrap_or_default();
                         f.item.fields.push(Field { key, label: f.extra.0.trim().into(), kind: f.extra.1.clone(), ..Field::default() });
@@ -1829,14 +1834,14 @@ impl Window {
                     }
                 });
                 let note = f.item.kind == "note";
-                field(ui, l, body_name(&f.item.kind), |ui| drop(ui.text_input(&mut f.item.body).aria_label("內容").multiline(if note { 10 } else { 4 }).max_rows(18).w_fill()));
+                field(ui, l, body_name(&f.item.kind), |ui| drop(ui.text_input(&mut f.item.body).aria_label(tr!("內容")).multiline(if note { 10 } else { 4 }).max_rows(18).w_fill()));
             });
             ui.column().w_fill().h(1).bg(l.line).children(|_| {});
             ui.row().w_fill().px(20).py(12).gap(8).justify_end().children(|ui| {
-                if ui.button("取消").ghost().clicked() {
+                if ui.button(tr!("取消")).ghost().clicked() {
                     ui.close_dialog("know form");
                 }
-                if ui.button(if f.to.is_some() { "同意" } else { "儲存" }).primary().clicked() {
+                if ui.button(if f.to.is_some() { tr!("同意") } else { tr!("儲存") }).primary().clicked() {
                     match f.done() {
                         Err(e) => drop(ui.toast(e).key("know form")),
                         Ok((item, secrets)) => match &f.to {
@@ -1873,7 +1878,7 @@ fn secret(ui: &mut Ui<'_>, l: Look, x: &mut Field, name: &str, how: &mut Secret)
     let link = *how == Secret::Link;
     let mut at = link as usize;
     ui.row().children(|ui| {
-        if segments(ui, l, &["直接輸入", "憑證庫連結"], &mut at) {
+        if segments(ui, l, &[tr!("直接輸入"), tr!("憑證庫連結")], &mut at) {
             *how = match at {
                 1 => Secret::Link,
                 _ => {
@@ -1885,21 +1890,21 @@ fn secret(ui: &mut Ui<'_>, l: Look, x: &mut Field, name: &str, how: &mut Secret)
     });
     let mut next = None;
     match how {
-        Secret::Link => drop(ui.text_input(&mut x.value).aria_label(name).placeholder("op://… 或 Bitwarden 連結").w_fill()),
-        Secret::Typed(s) => drop(ui.text_input(s).aria_label(name).password().placeholder("輸入密碼").w_fill()),
+        Secret::Link => drop(ui.text_input(&mut x.value).aria_label(name).placeholder(tr!("op://… 或 Bitwarden 連結")).w_fill()),
+        Secret::Typed(s) => drop(ui.text_input(s).aria_label(name).password().placeholder(tr!("輸入密碼")).w_fill()),
         Secret::Keep => ui.row().w_fill().gap(8).items_center().children(|ui| {
             ui.text("••••••••").mono().text_size(13);
-            ui.text("在系統鑰匙圈").text_size(12).text_color(l.dim);
-            if ui.button("變更").ghost().small().clicked() {
+            ui.text(tr!("在系統鑰匙圈")).text_size(12).text_color(l.dim);
+            if ui.button(tr!("變更")).ghost().small().clicked() {
                 next = Some(Secret::Typed(String::new()));
             }
-            if ui.button("清除").ghost().small().clicked() {
+            if ui.button(tr!("清除")).ghost().small().clicked() {
                 next = Some(Secret::Clear);
             }
         }),
         Secret::Clear => ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text("儲存後會從鑰匙圈清除").text_size(12.5).text_color(l.dim);
-            if ui.button("取消清除").ghost().small().clicked() {
+            ui.text(tr!("儲存後會從鑰匙圈清除")).text_size(12.5).text_color(l.dim);
+            if ui.button(tr!("取消清除")).ghost().small().clicked() {
                 next = Some(Secret::Keep);
             }
         }),
@@ -1907,11 +1912,11 @@ fn secret(ui: &mut Ui<'_>, l: Look, x: &mut Field, name: &str, how: &mut Secret)
     if let Some(n) = next {
         *how = n;
     }
-    hint(ui, l, if link { "不存密碼本身，只存憑證庫的連結；agent 拿不到。" } else { "存在這台電腦的系統鑰匙圈，不寫進知識的檔案；agent 拿不到。" });
+    hint(ui, l, if link { tr!("不存密碼本身，只存憑證庫的連結；agent 拿不到。") } else { tr!("存在這台電腦的系統鑰匙圈，不寫進知識的檔案；agent 拿不到。") });
 }
 
 fn purge(ids: &[&str]) -> Act {
-    Act::Sure { title: format!("永久刪除 {} 項？", ids.len()), text: "刪掉就不能復原。".into(), yes: "永久刪除".into(), then: json!({ "t": "knowledge_purge", "ids": ids }) }
+    Act::Sure { title: tr!("永久刪除 {} 項？", ids.len()), text: tr!("刪掉就不能復原。").into(), yes: tr!("永久刪除").into(), then: json!({ "t": "knowledge_purge", "ids": ids }) }
 }
 
 /// Items go to the trash at once; a recap goes for good, so it is asked first.
@@ -1923,9 +1928,9 @@ fn delete(k: &Knowledge, all: &[&Row<'_>]) -> Act {
         return Act::Send(then);
     }
     let used: usize = all.iter().map(|r| uses(k, r.key, r.group)).sum();
-    let used = if used > 0 { format!("有 {used} 個聊天引用。") } else { String::new() };
-    let rest = if recaps < ids.len() { "其他項目會移到「已刪除」。" } else { "" };
-    Act::Sure { title: format!("刪除 {} 項？", ids.len()), text: format!("{used}其中 {recaps} 份回顧會連原文一起永久刪除，不能復原。{rest}"), yes: "刪除".into(), then }
+    let used = if used > 0 { tr!("有 {used} 個聊天引用。") } else { String::new() };
+    let rest = if recaps < ids.len() { tr!("其他項目會移到「已刪除」。") } else { "" };
+    Act::Sure { title: tr!("刪除 {} 項？", ids.len()), text: tr!("{used}其中 {recaps} 份回顧會連原文一起永久刪除，不能復原。{rest}"), yes: tr!("刪除").into(), then }
 }
 
 fn mistake(kind: &str) -> bool {
@@ -1934,13 +1939,13 @@ fn mistake(kind: &str) -> bool {
 
 fn happened(kind: &str) -> &str {
     match kind {
-        "task_done" => "完成",
-        "task_failed" => "失敗",
-        "task_pass" => "通過",
-        "task_back" => "退回",
-        "doubt" => "質疑",
-        "lesson" => "出錯",
-        "thumbs_down" => "倒讚",
+        "task_done" => tr!("完成"),
+        "task_failed" => tr!("失敗"),
+        "task_pass" => tr!("通過"),
+        "task_back" => tr!("退回"),
+        "doubt" => tr!("質疑"),
+        "lesson" => tr!("出錯"),
+        "thumbs_down" => tr!("倒讚"),
         k => k,
     }
 }

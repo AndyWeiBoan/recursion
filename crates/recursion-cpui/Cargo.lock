@@ -2364,11 +2364,19 @@ dependencies = [
  "image",
  "libc",
  "pulldown-cmark",
+ "recursion-tr",
  "resvg",
  "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "recursion-tr"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

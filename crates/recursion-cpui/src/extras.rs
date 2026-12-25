@@ -23,7 +23,7 @@ pub const KINDS: [Kind; 4] = [Kind::Skills, Kind::Mcp, Kind::Guides, Kind::Rules
 
 impl Kind {
     pub fn name(self) -> &'static str {
-        ["Skills", "MCP", "指示", "規則"][self as usize]
+        ["Skills", "MCP", tr!("指示"), tr!("規則")][self as usize]
     }
     fn icon(self) -> crate::look::Icon {
         [icons::SKILL, icons::PLUG, icons::DOC, icons::FLAG][self as usize]
@@ -137,10 +137,10 @@ pub struct State {
 
 fn status(s: &Server, l: Look) -> (Color, String) {
     match s.state.as_str() {
-        "ok" => (l.ok, format!("已連線 · {} 個工具", s.tools)),
-        "failed" => (l.err, "連不上".into()),
-        "testing" => (l.warn, "連線測試中…".into()),
-        _ => (l.dim2, "還沒測試".into()),
+        "ok" => (l.ok, tr!("已連線 · {} 個工具", s.tools)),
+        "failed" => (l.err, tr!("連不上").into()),
+        "testing" => (l.warn, tr!("連線測試中…").into()),
+        _ => (l.dim2, tr!("還沒測試").into()),
     }
 }
 
@@ -151,9 +151,9 @@ fn short(path: &str) -> String {
 
 fn from(s: &str) -> String {
     match s {
-        "" => "自己新增".into(),
+        "" => tr!("自己新增").into(),
         "codex" => "Codex".into(),
-        "claude" => "Claude · 所有專案".into(),
+        "claude" => tr!("Claude · 所有專案").into(),
         s => format!("Claude · {}", short(s.trim_start_matches("claude:"))),
     }
 }
@@ -166,7 +166,7 @@ fn tag(ui: &mut Ui<'_>, l: Look, text: &str, ink: Color) {
 fn search(ui: &mut Ui<'_>, l: Look, indent: u32, query: &mut String, of: &str, right: impl FnOnce(&mut Ui<'_>)) {
     ui.row().w_fill().h(42).pl(indent).pr(14).gap(8).items_center().children(|ui| {
         ui.icon(icons::SEARCH).size(14).text_color(l.dim);
-        ui.row().w_fill().children(|ui| ui.text_input(query).placeholder(format_args!("找 {of}")).unframed().w_fill().response());
+        ui.row().w_fill().children(|ui| ui.text_input(query).placeholder(tr!("找 {of}")).unframed().w_fill().response());
         right(ui);
     });
     rule(ui, l);
@@ -202,9 +202,9 @@ impl Window {
     fn items(&self, panel: &str, kind: Kind, l: Look) -> Option<Vec<Item>> {
         Some(match kind {
             Kind::Mcp => self.model.servers.as_ref()?.iter().map(|(n, s)| (n, status(s, l))).map(|(n, (c, note))| Item { id: n.clone(), lead: Some(c), note }).collect(),
-            Kind::Guides => self.model.guides.get(&self.project_of(panel)?.id)?.0.iter().map(|g| Item { id: g.path.clone(), lead: None, note: format!("{} 行", g.lines) }).collect(),
+            Kind::Guides => self.model.guides.get(&self.project_of(panel)?.id)?.0.iter().map(|g| Item { id: g.path.clone(), lead: None, note: tr!("{} 行", g.lines) }).collect(),
             _ => {
-                let note = |p: &Piece| if p.paths.is_empty() { p.description.lines().next().unwrap_or_default().to_string() } else { format!("只在 {}", p.paths.join(", ")) };
+                let note = |p: &Piece| if p.paths.is_empty() { p.description.lines().next().unwrap_or_default().to_string() } else { tr!("只在 {}", p.paths.join(", ")) };
                 self.model.library.get(kind.library())?.0.iter().map(|p| Item { id: p.name.clone(), lead: None, note: note(p) }).collect()
             }
         })
@@ -225,7 +225,7 @@ impl Window {
                     on.retain(|p| items.iter().flatten().any(|i| i.id == *p));
                 }
                 let open = self.set.extras.open == Some(kind);
-                let n = if kind == Kind::Guides && items.is_none() { String::new() } else { format!("開了 {} 個", on.len()) };
+                let n = if kind == Kind::Guides && items.is_none() { String::new() } else { tr!("開了 {} 個", on.len()) };
                 if row(ui, l, deep, mark(kind.icon(), l), kind.name(), |ui| value(ui, l, &n, open)).clicked() {
                     self.set.extras.open = if open { None } else { Some(kind) };
                     self.set.extras.query.clear();
@@ -248,12 +248,12 @@ impl Window {
         if items.is_empty() {
             ui.row().w_fill().pl(indent).pr(14).py(14).gap(10).items_center().children(|ui| {
                 let none = match kind {
-                    Kind::Guides => "這個資料夾裡沒有指示檔（AGENTS.md、CLAUDE.md）。".to_string(),
-                    Kind::Mcp => "還沒有任何 MCP。".into(),
-                    k => format!("Recursion 裡還沒有{}，按「管理…」導入。", if k == Kind::Skills { " Skills" } else { "規則" }),
+                    Kind::Guides => tr!("這個資料夾裡沒有指示檔（AGENTS.md、CLAUDE.md）。").to_string(),
+                    Kind::Mcp => tr!("還沒有任何 MCP。").into(),
+                    k => tr!("Recursion 裡還沒有{}，按「管理…」導入。", if k == Kind::Skills { " Skills" } else { tr!("規則") }),
                 };
                 hint(ui, l, &none);
-                manage = kind != Kind::Guides && small(ui, "管理…", true);
+                manage = kind != Kind::Guides && small(ui, tr!("管理…"), true);
             });
         } else {
             let on = |id: &String| own[id.as_str()].as_bool().unwrap_or_else(|| base.contains(id));
@@ -262,16 +262,16 @@ impl Window {
             let ids: Vec<String> = shown.iter().map(|i| i.id.clone()).collect();
             let lit = ids.iter().filter(|id| on(id)).count();
             let mut all = None;
-            search(ui, l, indent, &mut self.set.extras.query, if kind == Kind::Guides { "檔案" } else { kind.name() }, |ui| {
+            search(ui, l, indent, &mut self.set.extras.query, if kind == Kind::Guides { tr!("many§檔案") } else { kind.name() }, |ui| {
                 if items.len() > 1 {
-                    if word(ui, "全選", lit < ids.len()) {
+                    if word(ui, tr!("全選"), lit < ids.len()) {
                         all = Some(true);
                     }
-                    if word(ui, "全不選", lit > 0) {
+                    if word(ui, tr!("全不選"), lit > 0) {
                         all = Some(false);
                     }
                 }
-                manage = kind != Kind::Guides && word(ui, "管理…", true);
+                manage = kind != Kind::Guides && word(ui, tr!("管理…"), true);
             });
             if let Some(on) = all {
                 self.acts.push(save(with(base, own, &ids, on)));
@@ -288,15 +288,15 @@ impl Window {
                             }
                             ui.row().max_w(150).children(|ui| drop(ui.text(&item.id).text_size(13.5).truncate()));
                             if own[item.id.as_str()].is_boolean() {
-                                ui.text("自己設定").text_size(12).text_color(l.fg2);
-                                if word(ui, "還原", true) {
+                                ui.text(tr!("自己設定")).text_size(12).text_color(l.fg2);
+                                if word(ui, tr!("還原"), true) {
                                     self.acts.push(save(with(base, own, std::slice::from_ref(&item.id), base.contains(&item.id))));
                                 }
                             } else {
                                 ui.text(from(&item.id)).text_size(12).text_color(l.dim2);
                             }
                             ui.row().w_fill().children(|ui| drop(ui.text(&item.note).text_size(12).text_color(l.dim).truncate()));
-                            if kind != Kind::Mcp && tool(ui, icons::PREVIEW.at(15.0), &format!("預覽 {}", item.id), false).clicked() {
+                            if kind != Kind::Mcp && tool(ui, icons::PREVIEW.at(15.0), &tr!("預覽 {}", item.id), false).clicked() {
                                 self.read(panel, kind, &item.id);
                             }
                             let now = on(&item.id);
@@ -307,15 +307,15 @@ impl Window {
                     });
                 }
                 if shown.is_empty() {
-                    ui.row().w_fill().h(42).center().children(|ui| drop(ui.text("沒有符合的").text_size(12.5).text_color(l.dim)));
+                    ui.row().w_fill().h(42).center().children(|ui| drop(ui.text(tr!("沒有符合的")).text_size(12.5).text_color(l.dim)));
                 }
             });
             rule(ui, l);
             ui.row().w_fill().pl(indent).pr(14).py(9).children(|ui| {
                 hint(ui, l, match kind {
-                    Kind::Guides => "沒自己設定的跟著上一層。勾的檔案會插進給 agent 的提示裡，Claude 和 Codex 都會讀到。",
-                    Kind::Rules => "沒自己設定的跟著上一層。開了的規則下一則訊息就生效。",
-                    _ => "沒自己設定的跟著上一層。改了之後，agent 會在閒下來時接回原本的對話重開。",
+                    Kind::Guides => tr!("沒自己設定的跟著上一層。勾的檔案會插進給 agent 的提示裡，Claude 和 Codex 都會讀到。"),
+                    Kind::Rules => tr!("沒自己設定的跟著上一層。開了的規則下一則訊息就生效。"),
+                    _ => tr!("沒自己設定的跟著上一層。改了之後，agent 會在閒下來時接回原本的對話重開。"),
                 })
             });
         }
@@ -348,7 +348,7 @@ impl Window {
                 ui.row().w_fill().h(48).pl(20).pr(12).items_center().children(|ui| {
                     ui.text(&r.title).text_size(14).font_semibold().truncate();
                     ui.spacer();
-                    if tool(ui, icons::CLOSE, "關閉預覽", false).clicked() {
+                    if tool(ui, icons::CLOSE, tr!("關閉預覽"), false).clicked() {
                         ui.close_dialog("reading");
                     }
                 });
@@ -382,19 +382,19 @@ impl Window {
             }
         });
         if tab == Kind::Mcp { self.servers(ui, l) } else { self.library(ui, l, tab) }
-        hint(ui, l, "從 Git repo 收、從資料夾導入和自己寫，在 CPUI 版還沒接上，先在 Recursion 裡做；做好的這裡一樣看得到。");
+        hint(ui, l, tr!("從 Git repo 收、從資料夾導入和自己寫，在 CPUI 版還沒接上，先在 Recursion 裡做；做好的這裡一樣看得到。"));
     }
 
     fn servers(&mut self, ui: &mut Ui<'_>, l: Look) {
-        hint(ui, l, "MCP 是給 agent 的額外工具。這裡是 Recursion 自己的一份；每個專案、聊天和 agent 再各自選要用哪些。");
+        hint(ui, l, tr!("MCP 是給 agent 的額外工具。這裡是 Recursion 自己的一份；每個專案、聊天和 agent 再各自選要用哪些。"));
         let Some(all) = self.model.servers.clone() else {
             ui.spinner();
             return;
         };
         ui.column().w_fill().gap(6).children(|ui| {
-            label(ui, "Recursion 的 MCP");
+            label(ui, tr!("Recursion 的 MCP"));
             if all.is_empty() && self.set.extras.form.is_none() {
-                hint(ui, l, "還沒有。可以從下面導入，或自己新增。");
+                hint(ui, l, tr!("還沒有。可以從下面導入，或自己新增。"));
             }
             for (name, s) in &all {
                 ui.key(name, |ui| {
@@ -413,7 +413,7 @@ impl Window {
                             ui.row().gap(6).items_center().children(|ui| {
                                 ui.text(&line).text_size(12).text_color(if s.state == "failed" { l.err } else { l.dim });
                                 let open = self.set.extras.why.as_ref() == Some(name);
-                                if s.state == "failed" && !s.error.is_empty() && word(ui, if open { "收合" } else { "看原因" }, true) {
+                                if s.state == "failed" && !s.error.is_empty() && word(ui, if open { tr!("收合") } else { tr!("看原因") }, true) {
                                     self.set.extras.why = if open { None } else { Some(name.clone()) };
                                 }
                             });
@@ -421,14 +421,14 @@ impl Window {
                                 ui.text(&s.error).mono().text_size(12).text_color(l.fg2).w_fill();
                             }
                         });
-                        if small(ui, if s.state == "failed" { "重試" } else { "測試" }, s.state != "testing") {
+                        if small(ui, if s.state == "failed" { tr!("重試") } else { tr!("測試") }, s.state != "testing") {
                             self.acts.push(Act::Send(json!({ "t": "mcp_test", "name": name })));
                         }
-                        if tool(ui, icons::EDIT, &format!("編輯 {name}"), false).clicked() {
+                        if tool(ui, icons::EDIT, &tr!("編輯 {name}"), false).clicked() {
                             self.set.extras.form = Some(Form::of(name, s));
                         }
-                        if tool(ui, icons::CLOSE, &format!("刪除 {name}"), false).clicked() {
-                            self.acts.push(Act::Sure { title: format!("刪除 MCP「{name}」？"), text: "用它的 agent 之後就沒有這些工具了。Claude、Codex 自己的設定不受影響。".into(), yes: "刪除".into(), then: json!({ "t": "mcp_remove", "name": name }) });
+                        if tool(ui, icons::CLOSE, &tr!("刪除 {name}"), false).clicked() {
+                            self.acts.push(Act::Sure { title: tr!("刪除 MCP「{name}」？"), text: tr!("用它的 agent 之後就沒有這些工具了。Claude、Codex 自己的設定不受影響。").into(), yes: tr!("刪除").into(), then: json!({ "t": "mcp_remove", "name": name }) });
                         }
                     });
                 });
@@ -436,7 +436,7 @@ impl Window {
             match &self.set.extras.form {
                 Some(f) if f.old.is_none() => self.write_server(ui, l),
                 _ => {
-                    if ui.button("新增 MCP").icon(icons::ADD).ghost().small().clicked() {
+                    if ui.button(tr!("新增 MCP")).icon(icons::ADD).ghost().small().clicked() {
                         self.set.extras.form = Some(Form::default());
                     }
                 }
@@ -444,14 +444,14 @@ impl Window {
         });
         let found = self.model.found_servers.clone();
         ui.column().w_fill().gap(6).children(|ui| {
-            label(ui, "在 Claude、Codex 找到的");
-            hint(ui, l, if found.is_empty() { "Claude 和 Codex 都還沒設定 MCP。" } else { "勾選要複製進來的。這是複製：之後 CLI 那邊改了，這裡會標「有不同」，再導入一次就會更新。" });
+            label(ui, tr!("在 Claude、Codex 找到的"));
+            hint(ui, l, if found.is_empty() { tr!("Claude 和 Codex 都還沒設定 MCP。") } else { tr!("勾選要複製進來的。這是複製：之後 CLI 那邊改了，這裡會標「有不同」，再導入一次就會更新。") });
             for (name, s, state) in &found {
                 let key = format!("{}\n{name}", s.from);
                 ui.key(&key, |ui| self.found(ui, l, &key, name, &from(&s.from), &s.what(), state, None));
             }
             let picks: Vec<Value> = found.iter().filter(|(n, s, _)| self.set.extras.ticks.contains(&format!("{}\n{n}", s.from))).map(|(n, s, _)| json!([n, s.from])).collect();
-            if !found.is_empty() && small(ui, &format!("導入勾選的（{}）", picks.len()), !picks.is_empty()) {
+            if !found.is_empty() && small(ui, &tr!("導入勾選的（{}）", picks.len()), !picks.is_empty()) {
                 self.acts.push(Act::Send(json!({ "t": "mcp_import", "picks": picks })));
                 self.set.extras.ticks.clear();
             }
@@ -474,15 +474,15 @@ impl Window {
                     ui.text(name).text_size(13).font_semibold().truncate();
                     tag(ui, l, from, l.dim);
                     match state {
-                        "same" => tag(ui, l, "已導入", l.dim),
-                        "changed" => tag(ui, l, "有不同", l.warn),
+                        "same" => tag(ui, l, tr!("已導入"), l.dim),
+                        "changed" => tag(ui, l, tr!("有不同"), l.warn),
                         _ => {}
                     }
                 });
                 ui.text(what).text_size(12).text_color(l.dim).truncate().w_fill();
             });
             if let Some(kind) = read {
-                if tool(ui, icons::PREVIEW.at(15.0), &format!("預覽 {name}"), false).clicked() {
+                if tool(ui, icons::PREVIEW.at(15.0), &tr!("預覽 {name}"), false).clicked() {
                     self.acts.push(Act::Quiet(json!({ "t": "library_read", "kind": kind.library(), "name": null, "path": key })));
                     self.acts.push(Act::Read(Reading { key: format!("{}//{key}", kind.library()), title: name.into() }));
                 }
@@ -494,12 +494,12 @@ impl Window {
         let Some(f) = &mut self.set.extras.form else { return };
         let (mut done, mut save) = (false, false);
         ui.column().w_fill().p(14).gap(8).rounded(10).border(1, l.line_strong).children(|ui| {
-            label(ui, "名字");
+            label(ui, tr!("名字"));
             ui.text_input(&mut f.name).placeholder("github").w_fill().autofocus();
             let bad = !f.name.is_empty() && !f.named();
-            ui.text("英文、數字、- 或 _，不能叫 recursion。").text_size(12).text_color(if bad { l.err } else { l.dim });
+            ui.text(tr!("英文、數字、- 或 _，不能叫 recursion。")).text_size(12).text_color(if bad { l.err } else { l.dim });
             ui.row().gap(6).children(|ui| {
-                for (http, name) in [(false, "本機程式"), (true, "網址")] {
+                for (http, name) in [(false, tr!("本機程式")), (true, tr!("網址"))] {
                     let b = ui.button(name).small();
                     if (if f.http == http { b.outline() } else { b.ghost() }).clicked() {
                         f.http = http;
@@ -507,21 +507,21 @@ impl Window {
                 }
             });
             if f.http {
-                label(ui, "網址");
+                label(ui, tr!("網址"));
                 ui.text_input(&mut f.url).placeholder("https://…/mcp").w_fill();
-                ui.checkbox(&mut f.sse, "舊版 SSE 傳輸（Codex 不支援）");
-                pairs(ui, l, "HTTP 標頭", "例如 Authorization：Bearer 你的 key。存進來後不再顯示；留空就是不改。", &mut f.headers);
+                ui.checkbox(&mut f.sse, tr!("舊版 SSE 傳輸（Codex 不支援）"));
+                pairs(ui, l, tr!("HTTP 標頭"), tr!("例如 Authorization：Bearer 你的 key。存進來後不再顯示；留空就是不改。"), &mut f.headers);
             } else {
-                label(ui, "指令");
+                label(ui, tr!("指令"));
                 ui.text_input(&mut f.command).placeholder("npx").w_fill();
-                label(ui, "參數（一行一個）");
+                label(ui, tr!("參數（一行一個）"));
                 ui.text_input(&mut f.args).placeholder("-y\n@modelcontextprotocol/server-github").multiline(3).max_rows(8).w_fill();
-                pairs(ui, l, "環境變數", "像 API key 這類值，存進來後不再顯示；留空就是不改。", &mut f.env);
+                pairs(ui, l, tr!("環境變數"), tr!("像 API key 這類值，存進來後不再顯示；留空就是不改。"), &mut f.env);
             }
             ui.row().w_fill().gap(8).children(|ui| {
                 ui.spacer();
-                done = ui.button("取消").ghost().small().clicked();
-                save = ui.button("儲存並測試").primary().small().disabled(!f.ready()).clicked();
+                done = ui.button(tr!("取消")).ghost().small().clicked();
+                save = ui.button(tr!("儲存並測試")).primary().small().disabled(!f.ready()).clicked();
             });
         });
         if save {
@@ -539,9 +539,9 @@ impl Window {
             return;
         };
         ui.column().w_fill().gap(6).children(|ui| {
-            label(ui, &format!("Recursion 的 {noun}"));
+            label(ui, &tr!("Recursion 的 {noun}"));
             if items.is_empty() {
-                hint(ui, l, "還沒有。從下面勾選導入。");
+                hint(ui, l, tr!("還沒有。從下面勾選導入。"));
             }
             for i in &items {
                 ui.key(&i.name, |ui| {
@@ -550,13 +550,13 @@ impl Window {
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
                                 ui.text(&i.name).text_size(13).font_semibold().truncate();
                                 if i.changed {
-                                    tag(ui, l, if i.repo.is_empty() { "有不同" } else { "有新版" }, l.warn);
+                                    tag(ui, l, if i.repo.is_empty() { tr!("有不同") } else { tr!("有新版") }, l.warn);
                                 }
                                 if i.missing {
-                                    tag(ui, l, "原本的不見了", l.dim);
+                                    tag(ui, l, tr!("原本的不見了"), l.dim);
                                 }
                                 if i.own {
-                                    tag(ui, l, "自己的", l.dim);
+                                    tag(ui, l, tr!("自己的"), l.dim);
                                 }
                                 if !i.repo.is_empty() {
                                     tag(ui, l, &i.repo, l.dim);
@@ -564,15 +564,15 @@ impl Window {
                             });
                             ui.text(i.description.lines().next().unwrap_or("—")).text_size(12).text_color(l.dim).truncate().w_fill();
                         });
-                        if tool(ui, icons::PREVIEW.at(15.0), &format!("預覽 {}", i.name), false).clicked() {
+                        if tool(ui, icons::PREVIEW.at(15.0), &tr!("預覽 {}", i.name), false).clicked() {
                             self.read("", kind, &i.name);
                         }
-                        if i.changed && small(ui, "重新導入", true) {
+                        if i.changed && small(ui, tr!("重新導入"), true) {
                             self.acts.push(Act::Send(json!({ "t": "library_import", "kind": kind.library(), "paths": [i.from] })));
                         }
-                        if tool(ui, icons::CLOSE, &format!("移除 {}", i.name), false).clicked() {
-                            let text = if i.own { "這份是 Recursion 自己的，移除就沒有了。" } else { "只移除 Recursion 這份，原本的檔案還在。" };
-                            self.acts.push(Act::Sure { title: format!("移除「{}」？", i.name), text: text.into(), yes: "移除".into(), then: json!({ "t": "library_remove", "kind": kind.library(), "name": i.name }) });
+                        if tool(ui, icons::CLOSE, &tr!("移除 {}", i.name), false).clicked() {
+                            let text = if i.own { tr!("這份是 Recursion 自己的，移除就沒有了。") } else { tr!("只移除 Recursion 這份，原本的檔案還在。") };
+                            self.acts.push(Act::Sure { title: tr!("移除「{}」？", i.name), text: text.into(), yes: tr!("移除").into(), then: json!({ "t": "library_remove", "kind": kind.library(), "name": i.name }) });
                         }
                     });
                 });
@@ -580,22 +580,22 @@ impl Window {
         });
         ui.column().w_fill().gap(6).children(|ui| {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                label(ui, "在這台電腦找到的");
+                label(ui, tr!("在這台電腦找到的"));
                 ui.spacer();
-                if word(ui, "重新掃描", true) {
+                if word(ui, tr!("重新掃描"), true) {
                     self.acts.push(Act::Send(json!({ "t": "library_list", "kind": kind.library() })));
                 }
             });
             if found.is_empty() {
-                hint(ui, l, &format!("這台電腦上沒找到 {noun}。"));
+                hint(ui, l, &tr!("這台電腦上沒找到 {noun}。"));
                 return;
             }
             let q = self.set.extras.query.trim().to_lowercase();
             let mut import = false;
             let n = found.iter().filter(|f| self.set.extras.ticks.contains(&f.path)).count();
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text_input(&mut self.set.extras.query).placeholder(format_args!("找 {noun}")).small().w_fill();
-                import = small(ui, &format!("導入（{n}）"), n > 0);
+                ui.text_input(&mut self.set.extras.query).placeholder(tr!("找 {noun}")).small().w_fill();
+                import = small(ui, &tr!("導入（{n}）"), n > 0);
             });
             for f in found.iter().filter(|f| f.name.to_lowercase().contains(&q)) {
                 let vendor = match f.vendor.as_str() {
@@ -613,7 +613,7 @@ impl Window {
                 self.acts.push(Act::Send(json!({ "t": "library_import", "kind": kind.library(), "paths": paths })));
                 self.set.extras.ticks.clear();
             }
-            hint(ui, l, "導入會複製一份到 Recursion，之後跟原本的脫鉤：原本的改了，這裡會標「有不同」，想要新版就重新導入。");
+            hint(ui, l, tr!("導入會複製一份到 Recursion，之後跟原本的脫鉤：原本的改了，這裡會標「有不同」，想要新版就重新導入。"));
         });
     }
 }
@@ -624,9 +624,9 @@ fn pairs(ui: &mut Ui<'_>, l: Look, name: &str, about: &str, all: &mut Vec<(Strin
     for (i, (k, v, kept)) in all.iter_mut().enumerate() {
         ui.key((name, i), |ui| {
             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.text_input(k).placeholder("名稱").small().w_fill();
-                ui.text_input(v).placeholder(if *kept { "••••（不改）" } else { "值" }).password().small().w_fill();
-                if tool(ui, icons::CLOSE, &format!("刪除第 {} 個", i + 1), false).clicked() {
+                ui.text_input(k).placeholder(tr!("名稱")).small().w_fill();
+                ui.text_input(v).placeholder(if *kept { tr!("••••（不改）") } else { tr!("值") }).password().small().w_fill();
+                if tool(ui, icons::CLOSE, &tr!("刪除第 {} 個", i + 1), false).clicked() {
                     gone = Some(i);
                 }
             });
@@ -635,7 +635,7 @@ fn pairs(ui: &mut Ui<'_>, l: Look, name: &str, about: &str, all: &mut Vec<(Strin
     if let Some(i) = gone {
         all.remove(i);
     }
-    if ui.button("加一個").icon(icons::ADD).ghost().small().clicked() {
+    if ui.button(tr!("加一個")).icon(icons::ADD).ghost().small().clicked() {
         all.push(Default::default());
     }
     hint(ui, l, about);

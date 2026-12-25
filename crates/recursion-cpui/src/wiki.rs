@@ -58,9 +58,9 @@ fn mss(s: u64) -> String {
 /// The last sorting out: when, what it read and wrote, how long it took.
 fn last_run(l: &Sorting) -> String {
     let t = crate::dash::tokens;
-    let used = if l.tokens_in + l.tokens_out > 0 { format!("{} tokens（讀 {}、寫 {}）", t(l.tokens_in + l.tokens_out), t(l.tokens_in), t(l.tokens_out)) } else { "沒有回報 token 用量".into() };
-    let skipped = if l.skipped > 0 { format!(" · 跨章比對有 {} 批沒做完，有些被推翻的可能沒標到", l.skipped) } else { String::new() };
-    format!("上次整理 {} · {used} · 花了 {}{skipped}", when(l.time), mss(l.secs))
+    let used = if l.tokens_in + l.tokens_out > 0 { tr!("{} tokens（讀 {}、寫 {}）", t(l.tokens_in + l.tokens_out), t(l.tokens_in), t(l.tokens_out)) } else { tr!("沒有回報 token 用量").into() };
+    let skipped = if l.skipped > 0 { tr!(" · 跨章比對有 {} 批沒做完，有些被推翻的可能沒標到", l.skipped) } else { String::new() };
+    tr!("上次整理 {} · {used} · 花了 {}{skipped}", when(l.time), mss(l.secs))
 }
 
 /// The chapters in their order, each with its decisions; under "" those in none.
@@ -74,7 +74,7 @@ fn chapters<'a>(w: &'a Wiki, seen: impl Fn(&Decision) -> bool) -> Vec<(&'a str, 
 }
 
 fn chapter_name(c: &str) -> &str {
-    if c.is_empty() { "其他" } else { c }
+    if c.is_empty() { tr!("其他") } else { c }
 }
 
 /// What a decision replaced, and what those did, in the order they were made.
@@ -131,7 +131,7 @@ fn place(d: Option<&Decision>, here: &str) -> String {
 }
 
 fn why(s: &str) -> String {
-    if s.is_empty() { String::new() } else { format!("：{s}") }
+    if s.is_empty() { String::new() } else { tr!("：{s}") }
 }
 
 /// What there is to know of a decision before it is relied on.
@@ -139,22 +139,22 @@ fn remarks(d: &Decision, items: &[Decision], here: &str) -> Vec<String> {
     let at = |id: &str| place(items.iter().find(|x| x.id == id), here);
     let mut out = Vec::new();
     match d.status.as_str() {
-        "replaced" if d.judged == "check" => out.push(format!("查證後已失效{}", why(&d.why))),
-        "replaced" if !d.by.is_empty() => out.push(format!("可能已被 {} 改掉{}", at(&d.by), why(&d.why))),
-        "out" => out.push(if d.by.is_empty() { d.why.clone() } else { format!("和 {} 重複：{}", at(&d.by), d.why) }),
+        "replaced" if d.judged == "check" => out.push(tr!("查證後已失效{}", why(&d.why))),
+        "replaced" if !d.by.is_empty() => out.push(tr!("可能已被 {} 改掉{}", at(&d.by), why(&d.why))),
+        "out" => out.push(if d.by.is_empty() { d.why.clone() } else { tr!("和 {} 重複：{}", at(&d.by), d.why) }),
         _ => {}
     }
     if let Some(p) = &d.pending {
         let what = match p.kind.as_str() {
-            "no_yes" => "待確認：找不到你答應的那句話".to_string(),
-            "maybe_same" => format!("待確認：可能和 {} 是同一條", at(&p.other)),
-            "replacer_gone" => "待確認：取代它的那條已移出或還不確定".into(),
-            _ => "待確認：看原文還不能確定".into(),
+            "no_yes" => tr!("待確認：找不到你答應的那句話").to_string(),
+            "maybe_same" => tr!("待確認：可能和 {} 是同一條", at(&p.other)),
+            "replacer_gone" => tr!("待確認：取代它的那條已移出或還不確定").into(),
+            _ => tr!("待確認：看原文還不能確定").into(),
         };
         out.push(what + &why(&p.why));
     }
     if d.status != "replaced" {
-        out.extend(d.partly.iter().map(|p| format!("部分被 {} 改了，其餘仍有效{}", at(&p.by), why(&p.why))));
+        out.extend(d.partly.iter().map(|p| tr!("部分被 {} 改了，其餘仍有效{}", at(&p.by), why(&p.why))));
     }
     out.retain(|r| !r.is_empty());
     out
@@ -170,24 +170,24 @@ fn about(d: &Decision, here: &str, past: usize) -> String {
     }
     all.push(format!("#{}", d.at));
     let mut say = |on: bool, s: String| if on { all.push(s) };
-    say(d.gone, "原文已不在".into());
-    say(!d.history.is_empty(), format!("換過 {} 次說法", d.history.len()));
-    say(past > 0, format!("改過 {past} 次"));
-    say(d.judged == "human", "你確認的".into());
-    say(d.important, "重要".into());
-    say(d.rewritten, "已改寫".into());
-    say(d.added, "由查證新增".into());
+    say(d.gone, tr!("原文已不在").into());
+    say(!d.history.is_empty(), tr!("換過 {} 次說法", d.history.len()));
+    say(past > 0, tr!("改過 {past} 次"));
+    say(d.judged == "human", tr!("你確認的").into());
+    say(d.important, tr!("重要").into());
+    say(d.rewritten, tr!("已改寫").into());
+    say(d.added, tr!("由查證新增").into());
     if let Some(s) = &d.stats {
-        say(s.found + s.opened + s.used + s.doubts > 0, format!("查 {} · 引用 {} · 質疑 {} · 錯 {}", s.found + s.opened, s.used, s.doubts, s.wrong));
+        say(s.found + s.opened + s.used + s.doubts > 0, tr!("查 {} · 引用 {} · 質疑 {} · 錯 {}", s.found + s.opened, s.used, s.doubts, s.wrong));
     }
     all.join(" · ")
 }
 
 fn state_of(w: &Wiki) -> String {
     match w {
-        w if !w.sorted => "還沒整理".into(),
-        w if w.stale => "需要更新".into(),
-        w => format!("這個 chat 整理到 #{}", w.upto.unwrap_or(0)),
+        w if !w.sorted => tr!("還沒整理").into(),
+        w if w.stale => tr!("需要更新").into(),
+        w => tr!("這個 chat 整理到 #{}", w.upto.unwrap_or(0)),
     }
 }
 
@@ -200,11 +200,13 @@ fn progress(ui: &mut Ui<'_>, l: Look, run: &Run) {
     let who = if run.model.is_empty() { "LLM" } else { &run.model };
     let part = run.part.map(|p| p.min(0.97));
     meter(ui, l, part.unwrap_or(0.03) as f32);
-    let what = part.map_or(format!("{who} 正在讀取決策…"), |p| format!("{who} 正在判斷 · 約 {:.0}%", p * 100.0));
+    let what = part.map_or(tr!("{who} 正在讀取決策…"), |p| tr!("{who} 正在判斷 · 約 {:.0}%", p * 100.0));
     ui.text(format_args!("{what} · {}", elapsed(run.since))).text_size(12).text_color(l.dim);
 }
 
-const SORT_HINT: &str = "對照原始訊息整理 Wiki：移出一次性或沒同意過的、標出被取代的。檢查過且沒變的不會重查，全部可以復原。";
+fn sort_hint() -> &'static str {
+    tr!("對照原始訊息整理 Wiki：移出一次性或沒同意過的、標出被取代的。檢查過且沒變的不會重查，全部可以復原。")
+}
 
 impl Window {
     pub fn wiki_of(&mut self, project: &str, chat: &str) -> Option<Rc<Wiki>> {
@@ -230,9 +232,9 @@ impl Window {
     pub fn wiki_pane(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let l = look(ui);
         let project = self.project_of(panel).map(|p| p.id.clone()).unwrap_or_default();
-        let Some(w) = self.wiki_of(&project, panel) else { return none(ui, l, "載入中…") };
+        let Some(w) = self.wiki_of(&project, panel) else { return none(ui, l, tr!("載入中…")) };
         if w.items.is_empty() {
-            return none(ui, l, "還沒有 Wiki：封存並總結後就會從 recap 整理出來");
+            return none(ui, l, tr!("還沒有 Wiki：封存並總結後就會從 recap 整理出來"));
         }
         let all = chapters(&w, |_| true);
         let run = self.model.books.runs.get(&project).cloned();
@@ -243,23 +245,23 @@ impl Window {
                 ui.icon(icons::PIN).size(13).text_color(l.dim);
                 ui.text("Wiki").text_size(13.5).font_semibold();
                 ui.spacer();
-                if tool_if(ui, icons::RELOAD.at(14.0), SORT_HINT, false, run.is_none()).clicked() {
+                if tool_if(ui, icons::RELOAD.at(14.0), sort_hint(), false, run.is_none()).clicked() {
                     self.sort_wiki(&project, panel);
                 }
                 let mine = self.recaps_of(panel).map_or(0, |r| r.iter().filter(|r| r.chat == panel).count());
                 let can = !self.model.books.batches.contains_key(panel) && self.model.books.making.get(panel).is_none_or(|m| !m.error.is_empty());
-                let more = tool(ui, icons::MORE.at(14.0), "更多", false);
+                let more = tool(ui, icons::MORE.at(14.0), tr!("更多"), false);
                 ui.dropdown_menu(&more).align(cpui::Align::End).children(|ui| {
-                    if ui.menu_item("全部重新總結").icon(icons::RELOAD).disabled(!can || mine == 0).clicked() {
+                    if ui.menu_item(tr!("全部重新總結")).icon(icons::RELOAD).disabled(!can || mine == 0).clicked() {
                         self.acts.push(Act::Sure {
-                            title: format!("要重新總結這個聊天的全部 {mine} 份 recap 嗎？"),
-                            text: "每份會直接重寫並存檔（每份約幾萬 token），全部完成後 Wiki 整理一次。".into(),
-                            yes: "重新總結".into(),
+                            title: tr!("要重新總結這個聊天的全部 {mine} 份 recap 嗎？"),
+                            text: tr!("每份會直接重寫並存檔（每份約幾萬 token），全部完成後 Wiki 整理一次。").into(),
+                            yes: tr!("重新總結").into(),
                             then: json!({ "t": "recap_summarize_all", "panel": panel }),
                         });
                     }
                 });
-                if tool(ui, icons::NEXT.at(14.0), "打開 Wiki", false).clicked() {
+                if tool(ui, icons::NEXT.at(14.0), tr!("打開 Wiki"), false).clicked() {
                     self.open_wiki(ui, &project, panel, false, None);
                 }
             });
@@ -268,12 +270,12 @@ impl Window {
             }
             ui.column().w_fill().pl(18).gap(6).children(|ui| {
                 let (n, maybe) = (all.iter().map(|c| c.1.len()).sum::<usize>(), w.items.iter().filter(|d| d.status == "replaced").count());
-                let mut words = format!("決定 {n} 條，分成 {} 章", all.iter().filter(|c| !c.0.is_empty()).count());
+                let mut words = tr!("決定 {n} 條，分成 {} 章", all.iter().filter(|c| !c.0.is_empty()).count());
                 if maybe > 0 {
-                    words.push_str(&format!(" · 其中 {maybe} 條可能已被後來改掉"));
+                    words.push_str(&tr!(" · 其中 {maybe} 條可能已被後來改掉"));
                 }
                 if chats(&w) > 1 {
-                    words.push_str(&format!(" · 整個專案 · {} 個 chat", chats(&w)));
+                    words.push_str(&tr!(" · 整個專案 · {} 個 chat", chats(&w)));
                 }
                 if run.is_none() {
                     words.push_str(&format!(" · {}", state_of(&w)));
@@ -304,15 +306,15 @@ impl Window {
                     }
                 }
                 if let Some(k) = w.week.as_ref().filter(|k| k.found + k.opened + k.used + k.doubts > 0) {
-                    ui.text(format_args!("近 7 天：被查 {} 次、被引用 {} 次、被質疑 {} 次、修正 {} 條", k.found + k.opened, k.used, k.doubts, k.fixed)).text_size(11.5).text_color(l.dim).w_fill();
+                    ui.text(tr!("近 7 天：被查 {} 次、被引用 {} 次、被質疑 {} 次、修正 {} 條", k.found + k.opened, k.used, k.doubts, k.fixed)).text_size(11.5).text_color(l.dim).w_fill();
                 }
                 if let Some(p) = w.proposal.as_ref().filter(|_| run.is_none()) {
-                    if ui.button(format_args!("建議移出 {} 條，等你確認", p.moves.len())).outline().small().clicked() {
+                    if ui.button(tr!("建議移出 {} 條，等你確認", p.moves.len())).outline().small().clicked() {
                         self.open_wiki(ui, &project, panel, false, None);
                     }
                 }
                 if let Some((done, total)) = self.model.books.batches.get(panel) {
-                    ui.text(format_args!("重新總結中 {}/{total}…", done + 1)).text_size(11.5).text_color(l.dim);
+                    ui.text(tr!("重新總結中 {}/{total}…", done + 1)).text_size(11.5).text_color(l.dim);
                 }
                 self.run_of(ui, l, &project, &w);
             });
@@ -324,7 +326,7 @@ impl Window {
         if let Some(run) = self.model.books.runs.get(project) {
             progress(ui, l, run);
         } else if let Some(e) = self.model.books.failed.get(project) {
-            ui.text(format_args!("整理失敗：{e}")).text_size(12).text_color(l.err).w_fill();
+            ui.text(tr!("整理失敗：{e}")).text_size(12).text_color(l.err).w_fill();
         } else if let Some(last) = w.log.last() {
             ui.text(last_run(last)).text_size(11.5).text_color(l.dim).w_fill();
         }
@@ -332,16 +334,16 @@ impl Window {
 
     /// For Knowledge's drawer: the chapters, and the way into the Wiki.
     pub fn wiki_summary(&mut self, ui: &mut Ui<'_>, l: Look, project: &str, chat: &str) {
-        let Some(w) = self.wiki_of(project, chat) else { return none(ui, l, "載入中…") };
+        let Some(w) = self.wiki_of(project, chat) else { return none(ui, l, tr!("載入中…")) };
         let all = chapters(&w, |_| true);
-        ui.text(format_args!("決定 {} 條，分成 {} 章 · {}", all.iter().map(|c| c.1.len()).sum::<usize>(), all.iter().filter(|c| !c.0.is_empty()).count(), state_of(&w))).text_size(13.5).w_fill();
+        ui.text(tr!("決定 {} 條，分成 {} 章 · {}", all.iter().map(|c| c.1.len()).sum::<usize>(), all.iter().filter(|c| !c.0.is_empty()).count(), state_of(&w))).text_size(13.5).w_fill();
         self.run_of(ui, l, project, &w);
         for (i, (c, items)) in all.iter().enumerate() {
             ui.key(("chapter", i), |ui| {
                 let (_, r) = ui.row().w_fill().px(8).py(5).gap(8).rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
                     ui.text(i + 1).mono().text_size(11.5).text_color(l.dim);
                     ui.text(chapter_name(c)).text_size(13).w_fill();
-                    ui.text(format_args!("{} 條", items.len())).text_size(12).text_color(l.dim);
+                    ui.text(tr!("{} 條", items.len())).text_size(12).text_color(l.dim);
                 });
                 if r.clicked() {
                     self.open_wiki(ui, project, chat, true, Some(c));
@@ -349,11 +351,11 @@ impl Window {
             });
         }
         ui.row().gap(8).pt(6).children(|ui| {
-            if ui.button("打開 Wiki").icon(icons::WIKI).outline().small().clicked() {
+            if ui.button(tr!("打開 Wiki")).icon(icons::WIKI).outline().small().clicked() {
                 self.open_wiki(ui, project, chat, true, None);
             }
             let busy = self.model.books.runs.contains_key(project);
-            if ui.button("整理 Wiki").icon(icons::RELOAD).outline().small().disabled(busy).tooltip(SORT_HINT).clicked() {
+            if ui.button(tr!("整理 Wiki")).icon(icons::RELOAD).outline().small().disabled(busy).tooltip(sort_hint()).clicked() {
                 self.sort_wiki(project, chat);
             }
         });
@@ -364,7 +366,7 @@ impl Window {
         let l = look(ui);
         let w = self.wiki_of(&v.project, &v.chat);
         ui.dialog("wiki").pane(1100.0, 760.0).children(|ui| {
-            let Some(w) = w else { return none(ui, l, "載入中…") };
+            let Some(w) = w else { return none(ui, l, tr!("載入中…")) };
             // Said outright: a table wider than there is room for would widen it.
                 let side = ui.available_width() - 331.0;
                 ui.row().fill().items_stretch().children(|ui| {
@@ -385,46 +387,46 @@ impl Window {
         });
         let upto = w.upto.unwrap_or(0);
         let state = match w {
-            w if !w.sorted => "還沒整理：在整理之前，全部當作有效。".to_string(),
-            w if w.stale => format!("這個 chat 整理到 #{upto}；之後有 recap 變動，需要更新。"),
-            _ => format!("這個 chat 整理到 #{upto}"),
+            w if !w.sorted => tr!("還沒整理：在整理之前，全部當作有效。").to_string(),
+            w if w.stale => tr!("這個 chat 整理到 #{upto}；之後有 recap 變動，需要更新。"),
+            _ => tr!("這個 chat 整理到 #{upto}"),
         };
         ui.text(state).text_size(11.5).text_color(l.dim).w_fill();
         self.run_of(ui, l, &v.project, w);
         let busy = self.model.books.runs.contains_key(&v.project);
-        if ui.button("整理 Wiki").icon(icons::RELOAD).outline().small().disabled(busy).tooltip(SORT_HINT).clicked() {
+        if ui.button(tr!("整理 Wiki")).icon(icons::RELOAD).outline().small().disabled(busy).tooltip(sort_hint()).clicked() {
             self.sort_wiki(&v.project, &v.chat);
         }
         if let Some(t) = w.log.iter().rev().find(|x| x.kind == "tidy" && !x.batch.is_empty()).filter(|_| !busy) {
             if t.undone {
-                let left = self.model.books.undone.get(&v.project).filter(|n| **n > 0).map_or(String::new(), |n| format!(" · {n} 條之後又改過，保留現在的樣子"));
-                ui.text(format_args!("上次的整理已復原{left}")).text_size(11.5).text_color(l.dim).w_fill();
+                let left = self.model.books.undone.get(&v.project).filter(|n| **n > 0).map_or(String::new(), |n| tr!(" · {n} 條之後又改過，保留現在的樣子"));
+                ui.text(tr!("上次的整理已復原{left}")).text_size(11.5).text_color(l.dim).w_fill();
             } else {
-                ui.text(format_args!("{} 整理：移出 {} 條、標出被取代 {} 條、待確認 {} 條", when(t.time), t.out, t.replaced, t.unsure)).text_size(11.5).text_color(l.dim).w_fill();
-                if ui.button("整批復原").ghost().small().clicked() {
+                ui.text(tr!("{} 整理：移出 {} 條、標出被取代 {} 條、待確認 {} 條", when(t.time), t.out, t.replaced, t.unsure)).text_size(11.5).text_color(l.dim).w_fill();
+                if ui.button(tr!("整批復原")).ghost().small().clicked() {
                     self.acts.push(Act::Sure {
-                        title: "整批復原這次整理？".into(),
-                        text: "把這次整理改過的決策全部復原。之後又改過的會保留現在的樣子。".into(),
-                        yes: "復原".into(),
+                        title: tr!("整批復原這次整理？").into(),
+                        text: tr!("把這次整理改過的決策全部復原。之後又改過的會保留現在的樣子。").into(),
+                        yes: tr!("復原").into(),
                         then: json!({ "t": "decisions_undo", "project": v.project, "chat": v.chat, "batch": t.batch }),
                     });
                 }
             }
         }
         if !busy && w.unread >= 20 {
-            ui.text(format_args!("有 {} 條還沒對照過原文，可以按「整理 Wiki」", w.unread)).text_size(11.5).text_color(l.dim).w_fill();
+            ui.text(tr!("有 {} 條還沒對照過原文，可以按「整理 Wiki」", w.unread)).text_size(11.5).text_color(l.dim).w_fill();
         }
         if !w.trouble.is_empty() {
-            ui.text(format_args!("Wiki 檔案有問題，先不寫入：{}", w.trouble)).text_size(12).text_color(l.err).w_fill();
+            ui.text(tr!("Wiki 檔案有問題，先不寫入：{}", w.trouble)).text_size(12).text_color(l.err).w_fill();
         }
         if w.items.iter().any(|d| d.chat != v.chat) {
-            ui.checkbox(&mut v.only_here, format_args!("只看這個 chat（整個專案 {} 個）", chats(w)));
+            ui.checkbox(&mut v.only_here, tr!("只看這個 chat（整個專案 {} 個）", chats(w)));
         }
-        ui.text_input(&mut v.query).placeholder("搜尋決策").small().w_fill();
+        ui.text_input(&mut v.query).placeholder(tr!("搜尋決策")).small().w_fill();
         let (only, here, searching) = (v.only_here, v.chat.clone(), !v.query.trim().is_empty());
         let seen = |d: &Decision| !only || d.chat == here;
         let all = chapters(w, seen);
-        section(ui, l, "章節", all.len());
+        section(ui, l, tr!("章節"), all.len());
         let now = self.picked(v, w);
         let mut go = None;
         let mut line = |ui: &mut Ui<'_>, no: String, name: &str, n: usize, pick: Pick| {
@@ -433,7 +435,7 @@ impl Window {
                 let (_, r) = ui.row().w_fill().px(8).py(6).gap(8).items_start().rounded(8).when(on, |r| r.bg(l.sel)).hover(|s| s.bg(l.lit(if on { 1.0 } else { 0.5 }))).children_with_response(|ui| {
                     ui.row().w(18).pt(2).justify_end().children(|ui| drop(ui.text(&no).mono().text_size(11.5).text_color(l.dim)));
                     ui.text(name).text_size(13).font_medium().w_fill();
-                    ui.text(format_args!("{n} 條")).text_size(11.5).text_color(l.dim);
+                    ui.text(tr!("{n} 條")).text_size(11.5).text_color(l.dim);
                 });
                 if r.clicked() {
                     go = Some(pick);
@@ -441,7 +443,7 @@ impl Window {
             });
         };
         if let Some(p) = &w.proposal {
-            line(ui, "?".into(), "建議移出，等你確認", p.moves.len(), Pick::First);
+            line(ui, "?".into(), tr!("建議移出，等你確認"), p.moves.len(), Pick::First);
         }
         for (i, (c, items)) in all.iter().enumerate() {
             line(ui, (i + 1).to_string(), chapter_name(c), items.len(), Pick::Chapter(c.to_string()));
@@ -449,13 +451,13 @@ impl Window {
         let count = |f: &dyn Fn(&Decision) -> bool| w.items.iter().filter(|d| seen(d) && f(d)).count();
         let (out, denied) = (count(&|d| d.status == "out"), count(&|d| d.status == "not_decision" && d.judged == "human"));
         if out > 0 {
-            line(ui, "·".into(), "已移出", out, Pick::Out);
+            line(ui, "·".into(), tr!("已移出"), out, Pick::Out);
         }
         if denied > 0 {
-            line(ui, "·".into(), "不是決策（你設定的）", denied, Pick::Denied);
+            line(ui, "·".into(), tr!("不是決策（你設定的）"), denied, Pick::Denied);
         }
         if !w.terms.is_empty() {
-            section(ui, l, "名詞", w.terms.len());
+            section(ui, l, tr!("名詞"), w.terms.len());
             ui.flow().w_fill().gap(5).children(|ui| {
                 for (i, t) in w.terms.iter().enumerate() {
                     ui.key(("term", i), |ui| {
@@ -502,17 +504,17 @@ impl Window {
             _ => vec![],
         };
         let title = match &pick {
-            _ if !q.is_empty() => format!("找到 {} 條", shown.len()),
-            Pick::First => "建議移出，等你確認".into(),
+            _ if !q.is_empty() => tr!("找到 {} 條", shown.len()),
+            Pick::First => tr!("建議移出，等你確認").into(),
             Pick::Chapter(c) => chapter_name(c).into(),
             Pick::Term(t) => t.clone(),
-            Pick::Out => "已移出".into(),
-            Pick::Denied => "不是決策（你設定的）".into(),
+            Pick::Out => tr!("已移出").into(),
+            Pick::Denied => tr!("不是決策（你設定的）").into(),
         };
         ui.row().w_fill().h(48).pl(18).pr(12).gap(8).items_center().children(|ui| {
             ui.text(title).text_size(13).font_semibold().truncate();
             ui.spacer();
-            if tool(ui, icons::CLOSE, "關閉 Wiki", false).clicked() {
+            if tool(ui, icons::CLOSE, tr!("關閉 Wiki"), false).clicked() {
                 ui.close_dialog("wiki");
             }
         });
@@ -524,7 +526,7 @@ impl Window {
                     if let Some(p) = &w.proposal {
                         ui.scroll().fill().px(18).py(14).gap(10).children(|ui| self.proposed(ui, l, v, w, p, &mut go));
                     } else {
-                        none(ui, l, "這裡沒有");
+                        none(ui, l, tr!("這裡沒有"));
                     }
                     shown.clear();
                 }
@@ -532,10 +534,10 @@ impl Window {
                     if let Some(t) = w.terms.iter().find(|t| t.name == *name) {
                         ui.scroll().fill().px(18).py(14).gap(8).children(|ui| {
                             if !t.aliases.is_empty() {
-                                ui.text(format_args!("也叫：{}", t.aliases.join("、"))).text_size(13).text_color(l.dim).w_fill();
+                                ui.text(tr!("也叫：{}", t.aliases.join(tr!("、")))).text_size(13).text_color(l.dim).w_fill();
                             }
                             ui.text(&t.desc).text_size(13.5).line_height(21).w_fill();
-                            ui.text(format_args!("出現在 {} 份 recap：", t.recaps.len())).text_size(13).text_color(l.dim);
+                            ui.text(tr!("出現在 {} 份 recap：", t.recaps.len())).text_size(13).text_color(l.dim);
                             ui.flow().w_fill().gap(6).children(|ui| {
                                 for (i, s) in t.sources.iter().enumerate() {
                                     ui.key(i, |ui| {
@@ -549,11 +551,11 @@ impl Window {
                     }
                     shown.clear();
                 }
-                _ if shown.is_empty() => none(ui, l, "這裡沒有"),
+                _ if shown.is_empty() => none(ui, l, tr!("這裡沒有")),
                 _ => {}
             }
         } else if shown.is_empty() {
-            none(ui, l, "這裡沒有");
+            none(ui, l, tr!("這裡沒有"));
         }
         if !shown.is_empty() {
             ui.key((&title_key(&pick), &q), |ui| {
@@ -586,33 +588,33 @@ impl Window {
             if more && r.clicked() && !v.open.remove(&d.id) {
                 v.open.insert(d.id.clone());
             }
-            if d.status == "out" && ui.button("復原").outline().small().clicked() {
+            if d.status == "out" && ui.button(tr!("復原")).outline().small().clicked() {
                 self.acts.push(set(Some("in_force")));
             }
-            if d.pending.is_some() && ui.button("確認有效").outline().small().clicked() {
+            if d.pending.is_some() && ui.button(tr!("確認有效")).outline().small().clicked() {
                 self.acts.push(set(Some("in_force")));
             }
             if at(ui, l, &place(Some(d), &v.chat), !d.gone) {
                 *go = Some((d.recap, d.at));
             }
-            let menu = tool(ui, icons::MORE.at(14.0), "設定狀態", false);
+            let menu = tool(ui, icons::MORE.at(14.0), tr!("設定狀態"), false);
             ui.dropdown_menu(&menu).align(cpui::Align::End).children(|ui| {
-                if ui.menu_item("有效").clicked() {
+                if ui.menu_item(tr!("有效")).clicked() {
                     self.acts.push(set(Some("in_force")));
                 }
-                if ui.menu_item("不是決策").clicked() {
+                if ui.menu_item(tr!("不是決策")).clicked() {
                     self.acts.push(set(Some("not_decision")));
                 }
-                if d.judged == "human" && ui.menu_item("交給 LLM 判斷").clicked() {
+                if d.judged == "human" && ui.menu_item(tr!("交給 LLM 判斷")).clicked() {
                     self.acts.push(set(None));
                 }
             });
         });
         if !d.offer.is_empty() {
             ui.column().w_fill().px(10).py(8).mb(8).gap(6).rounded(8).bg(l.lit(0.4)).children(|ui| {
-                ui.text(format_args!("recap 重寫後的說法：{}", d.offer)).text_size(12.5).line_height(19).w_fill();
+                ui.text(tr!("recap 重寫後的說法：{}", d.offer)).text_size(12.5).line_height(19).w_fill();
                 ui.row().gap(6).children(|ui| {
-                    for (name, take) in [("採用", true), ("保留原本", false)] {
+                    for (name, take) in [(tr!("採用"), true), (tr!("保留原本"), false)] {
                         if ui.key(name, |ui| ui.button(name).outline().small().clicked()) {
                             self.acts.push(Act::Send(json!({ "t": "decisions_offer", "project": v.project, "chat": v.chat, "id": d.id, "take": take })));
                         }
@@ -637,9 +639,9 @@ impl Window {
                         ui.key(&p.id, |ui| step(ui, format!("{} · {}", p.recap_title, place(Some(p), &v.chat)), &p.text, &p.why));
                     }
                     for (i, h) in d.history.iter().enumerate() {
-                        ui.key(("was", i), |ui| step(ui, format!("{} 以前的說法 · #{}", when(h.until), h.at), &h.text, ""));
+                        ui.key(("was", i), |ui| step(ui, tr!("{} 以前的說法 · #{}", when(h.until), h.at), &h.text, ""));
                     }
-                    step(ui, format!("{} · {} · 現在", d.recap_title, place(Some(d), &v.chat)), &d.text, "");
+                    step(ui, tr!("{} · {} · 現在", d.recap_title, place(Some(d), &v.chat)), &d.text, "");
                 });
             });
         }
@@ -649,7 +651,7 @@ impl Window {
     /// What a sorting out would move out, for the human to go through: those ticked go.
     fn proposed(&mut self, ui: &mut Ui<'_>, l: Look, v: &mut View, w: &Wiki, p: &crate::books::Proposal, go: &mut Option<(u64, u64)>) {
         let moves: Vec<(&Decision, &str)> = p.moves.iter().filter_map(|m| Some((w.items.iter().find(|d| d.id == m.id)?, m.why.as_str()))).collect();
-        ui.text(format_args!("這次整理想移出 {} 條，超過有效決策的一成，所以先給你看。打勾的會移出。", moves.len())).text_size(13).w_fill();
+        ui.text(tr!("這次整理想移出 {} 條，超過有效決策的一成，所以先給你看。打勾的會移出。", moves.len())).text_size(13).w_fill();
         for (d, why) in &moves {
             ui.key(&d.id, |ui| {
                 ui.row().w_fill().gap(8).items_start().children(|ui| {
@@ -670,13 +672,13 @@ impl Window {
         let ids: Vec<&str> = moves.iter().map(|m| m.0.id.as_str()).filter(|id| !v.stay.contains(*id)).collect();
         ui.row().w_fill().pt(6).gap(8).items_center().children(|ui| {
             let answer = |ids: &[&str]| Act::Send(json!({ "t": "decisions_proposal", "project": v.project, "chat": v.chat, "ids": ids }));
-            if ui.button(format_args!("移出打勾的 {} 條", ids.len())).primary().small().disabled(ids.is_empty()).clicked() {
+            if ui.button(tr!("移出打勾的 {} 條", ids.len())).primary().small().disabled(ids.is_empty()).clicked() {
                 self.acts.push(answer(&ids));
             }
-            if ui.button("都不移出").outline().small().clicked() {
+            if ui.button(tr!("都不移出")).outline().small().clicked() {
                 self.acts.push(answer(&[]));
             }
-            ui.text("沒打勾的會記成你確認有效。移出的隨時可以復原。").text_size(12).text_color(l.dim);
+            ui.text(tr!("沒打勾的會記成你確認有效。移出的隨時可以復原。")).text_size(12).text_color(l.dim);
         });
     }
 }
@@ -695,7 +697,7 @@ fn title_key(p: &Pick) -> (u8, String) {
 /// The number of a message, to open it by.
 fn at(ui: &mut Ui<'_>, l: Look, name: &str, can: bool) -> bool {
     let (_, r) = ui.row().px(6).py(2).rounded(6).when(can, |r| r.hover(|s| s.bg(l.lit(0.8)))).children_with_response(|ui| drop(ui.text(name).mono().text_size(11.5).text_color(l.dim)));
-    ui.tooltip(&r, if can { "打開那則訊息" } else { "原文已不在" });
+    ui.tooltip(&r, if can { tr!("打開那則訊息") } else { tr!("原文已不在") });
     can && r.clicked()
 }
 

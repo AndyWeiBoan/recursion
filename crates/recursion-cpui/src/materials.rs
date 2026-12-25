@@ -59,7 +59,7 @@ impl Window {
         let (bg, w) = (ui.theme().background, ui.window_size().0);
         // Not `Ui::resizable`: its panes would take the clicks meant for the chat beside it.
         ui.row().fill().justify_end().items_stretch().children(|ui| {
-            let edge = ui.canvas(5, cpui::Sizing::FILL).aria_role(cpui::accesskit::Role::Splitter).aria_label("素材的寬度").paint(|p| {
+            let edge = ui.canvas(5, cpui::Sizing::FILL).aria_role(cpui::accesskit::Role::Splitter).aria_label(tr!("素材的寬度")).paint(|p| {
                 let (w, h) = p.size();
                 p.rect(Rect::new(0.0, 0.0, w, h), bg);
                 p.rect(Rect::new(2.0, 0.0, 1.0, h), l.line);
@@ -85,16 +85,16 @@ impl Window {
             return self.doc_here(ui, panel, &id, l);
         }
         ui.row().w_fill().h(35).px(12).gap(8).items_center().children(|ui| {
-            ui.text("素材").text_size(13).font_semibold();
+            ui.text(tr!("素材")).text_size(13).font_semibold();
             ui.text(all).text_size(12).text_color(l.dim);
             ui.spacer();
-            if tool(ui, icons::CLOSE, "關閉素材", false).clicked() {
+            if tool(ui, icons::CLOSE, tr!("關閉素材"), false).clicked() {
                 self.materials = None;
             }
         });
         ui.column().w_fill().h(1).bg(l.line).children(|_| {});
         ui.row().w_fill().px(12).pt(9).gap(2).children(|ui| {
-            for (t, name, n) in [(Tab::All, "全部", 0), (Tab::Threads, "討論串", threads.len()), (Tab::Docs, "文件", docs.len()), (Tab::Tasks, "任務", chat.plans.len()), (Tab::Polls, "投票", polls.len()), (Tab::Know, "知識", 0)] {
+            for (t, name, n) in [(Tab::All, tr!("全部"), 0), (Tab::Threads, tr!("討論串"), threads.len()), (Tab::Docs, tr!("many§文件"), docs.len()), (Tab::Tasks, tr!("任務"), chat.plans.len()), (Tab::Polls, tr!("投票"), polls.len()), (Tab::Know, tr!("知識"), 0)] {
                 ui.key(name, |ui| {
                     let on = t == tab;
                     let (_, r) = ui.row().h(24).px(9).gap(4).items_center().rounded(6).when(on, |r| r.bg(l.sel)).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
@@ -120,7 +120,7 @@ impl Window {
             }
         }
         ui.column().w_fill().px(12).pt(10).pb(8).children(|ui| {
-            let hint = if tab == Tab::Tasks { "搜尋計畫和任務…" } else if tab == Tab::Know { "搜尋這個聊天看得到的知識…" } else { "搜尋：#3、@claude、或任何字" };
+            let hint = if tab == Tab::Tasks { tr!("搜尋計畫和任務…") } else if tab == Tab::Know { tr!("搜尋這個聊天看得到的知識…") } else { tr!("搜尋：#3、@claude、或任何字") };
             ui.text_input(&mut self.mat.search).placeholder(hint).small().w_fill();
         });
         let q = self.mat.search.clone();
@@ -135,8 +135,8 @@ impl Window {
             if matches!(tab, Tab::All | Tab::Threads) {
                 for t in threads.iter().rev().filter(|t| found(&q, t.num, &[&t.quote, chat.name(&t.agent)])) {
                     any = true;
-                    let about = format!("{}@{} · {}", if t.status == "running" { "回覆中 · " } else { "" }, chat.name(&t.agent), ago(t.updated));
-                    if ui.key(&t.id, |ui| line(ui, icons::THREAD, t.quote.trim(), "討論串", &about, l)) {
+                    let about = format!("{}@{} · {}", if t.status == "running" { tr!("回覆中 · ") } else { "" }, chat.name(&t.agent), ago(t.updated));
+                    if ui.key(&t.id, |ui| line(ui, icons::THREAD, t.quote.trim(), tr!("one§討論串"), &about, l)) {
                         self.acts.push(Act::Materials(Tab::Threads));
                         self.mat.thread = Some(t.id.clone());
                     }
@@ -146,10 +146,10 @@ impl Window {
                 for a in docs.iter().rev().filter(|a| found(&q, 0, &[&a.title, chat.name(&a.by)])) {
                     any = true;
                     let (icon, kind) = match a.kind.as_str() {
-                        "page" => (icons::PAGE, "網址"),
-                        "file" => (icons::ATTACH, "檔案"),
-                        "diagram" => (icons::OUTPUTS, "圖"),
-                        _ => (icons::DOC, "網頁"),
+                        "page" => (icons::PAGE, tr!("網址")),
+                        "file" => (icons::ATTACH, tr!("檔案")),
+                        "diagram" => (icons::OUTPUTS, tr!("圖")),
+                        _ => (icons::DOC, tr!("網頁")),
                     };
                     if ui.key(&a.id, |ui| line(ui, icon, &a.title, kind, &format!("@{} · {}", chat.name(&a.by), ago(a.updated)), l)) {
                         match a.kind.as_str() {
@@ -163,25 +163,25 @@ impl Window {
                 }
             }
             if matches!(tab, Tab::All | Tab::Polls) {
-                for p in polls.iter().rev().filter(|p| found(&q, p.num, &[&p.question, "投票"])) {
+                for p in polls.iter().rev().filter(|p| found(&q, p.num, &[&p.question, tr!("投票")])) {
                     any = true;
                     if tab == Tab::Polls {
                         ui.key(&p.id, |ui| crate::chat::poll(ui, &mut self.acts, chat, p, panel));
-                    } else if ui.key(&p.id, |ui| line(ui, icons::POLL, &p.question, "投票", if p.status == "open" { "進行中" } else { "已結束" }, l)) {
+                    } else if ui.key(&p.id, |ui| line(ui, icons::POLL, &p.question, tr!("one§投票"), if p.status == "open" { tr!("進行中") } else { tr!("已結束") }, l)) {
                         self.acts.push(Act::Materials(Tab::Polls));
                     }
                 }
             }
-            if tab == Tab::Polls && ui.button("發起投票").icon(icons::ADD).ghost().small().clicked() {
+            if tab == Tab::Polls && ui.button(tr!("發起投票")).icon(icons::ADD).ghost().small().clicked() {
                 self.acts.push(Act::PollForm);
             }
             if !any {
                 let none = match tab {
-                    _ if !q.trim().is_empty() => "沒有符合的",
-                    Tab::Threads => "還沒有討論串。在 agent 的回覆裡反白一段文字，選「討論這段」。",
-                    Tab::Docs => "還沒有文件。agent 寫的文件和分享的檔案會在這裡。",
-                    Tab::Polls => "還沒有投票。",
-                    _ => "還沒有素材。討論串、文件和投票會在這裡。",
+                    _ if !q.trim().is_empty() => tr!("沒有符合的"),
+                    Tab::Threads => tr!("還沒有討論串。在 agent 的回覆裡反白一段文字，選「討論這段」。"),
+                    Tab::Docs => tr!("還沒有文件。agent 寫的文件和分享的檔案會在這裡。"),
+                    Tab::Polls => tr!("還沒有投票。"),
+                    _ => tr!("還沒有素材。討論串、文件和投票會在這裡。"),
                 };
                 ui.column().w_fill().pt(24).px(8).items_center().children(|ui| drop(ui.text(none).text_size(12.5).text_color(l.dim)));
             }
@@ -207,32 +207,32 @@ impl Window {
                 });
             }
             if chat.plans.is_empty() {
-                ui.column().w_fill().pt(20).pb(12).items_center().children(|ui| drop(ui.text("還沒有計畫。").text_size(12.5).text_color(l.dim)));
+                ui.column().w_fill().pt(20).pb(12).items_center().children(|ui| drop(ui.text(tr!("還沒有計畫。")).text_size(12.5).text_color(l.dim)));
             }
-            let enter = ui.text_input(&mut self.mat.list).placeholder("新待辦清單，Enter 建立").small().w_fill().submitted();
+            let enter = ui.text_input(&mut self.mat.list).placeholder(tr!("新待辦清單，Enter 建立")).small().w_fill().submitted();
             if enter && !self.mat.list.trim().is_empty() {
                 self.acts.push(Act::Send(json!({ "t": "todo_list_create", "panel": panel, "name": self.mat.list.trim(), "kind": "todo" })));
                 self.mat.list.clear();
             }
             return;
         };
-        if ui.button("所有計畫").icon(icons::PREV).ghost().small().clicked() {
+        if ui.button(tr!("所有計畫")).icon(icons::PREV).ghost().small().clicked() {
             self.mat.plan = None;
         }
         ui.row().w_fill().px(4).gap(8).items_center().children(|ui| {
             ui.icon(icons::TODO_LIST).size(14).text_color(l.dim);
             ui.text(&plan.name).text_size(13.5).font_semibold().truncate();
-            ui.text(format_args!("（{}/{}）", plan.done(), plan.items.len())).text_size(12.5).text_color(l.dim);
+            ui.text(tr!("（{}/{}）", plan.done(), plan.items.len())).text_size(12.5).text_color(l.dim);
             ui.spacer();
-            if ui.button("自動執行").icon(icons::AUTO).small().clicked() {
-                self.acts.push(Act::NotYet("自動執行"));
+            if ui.button(tr!("自動執行")).icon(icons::AUTO).small().clicked() {
+                self.acts.push(Act::NotYet(tr!("自動執行")));
             }
         });
         ui.column().w_fill().px(4).pb(8).children(|ui| progress(ui, plan, l));
         for (i, t) in plan.items.iter().enumerate().filter(|(_, t)| !t.archived && found(q, t.num, &[&t.text])) {
             ui.key(&t.id, |ui| self.task_line(ui, panel, chat, plan, i, t, l));
         }
-        let enter = ui.text_input(&mut self.mat.task).placeholder("新任務，Enter 加到最後").small().w_fill().submitted();
+        let enter = ui.text_input(&mut self.mat.task).placeholder(tr!("新任務，Enter 加到最後")).small().w_fill().submitted();
         if enter && !self.mat.task.trim().is_empty() {
             self.acts.push(Act::Send(json!({ "t": "todo_add", "panel": panel, "list": plan.id, "text": self.mat.task.trim() })));
             self.mat.task.clear();
@@ -240,7 +240,7 @@ impl Window {
         let away: Vec<&Task> = plan.items.iter().filter(|t| t.archived).collect();
         if !away.is_empty() {
             ui.column().w_fill().pt(10).px(8).gap(4).children(|ui| {
-                ui.text("完成區").text_size(12).font_semibold().text_color(l.dim);
+                ui.text(tr!("完成區")).text_size(12).font_semibold().text_color(l.dim);
                 for t in away {
                     ui.key(&t.id, |ui| drop(ui.text(format_args!("{} {}", t.num, t.text)).text_size(12.5).text_color(l.dim)));
                 }
@@ -254,10 +254,10 @@ impl Window {
         ui.row().w_fill().min_h(32).px(10).py(5).gap(8).items_center().rounded(8).border(1, l.line).children(|ui| {
             ui.row().w(30).justify_end().children(|ui| drop(ui.text(t.num).text_size(11.5).text_color(l.dim)));
             let (icon, tip) = match t.state.as_str() {
-                "done" => (icons::TASK_DONE, "改回未完成"),
-                "doing" => (icons::BUSY, "標成完成"),
-                "failed" => (icons::TASK_FAILED, "失敗了：標成完成"),
-                _ => (icons::TASK_TODO, "標成完成"),
+                "done" => (icons::TASK_DONE, tr!("改回未完成")),
+                "doing" => (icons::BUSY, tr!("標成完成")),
+                "failed" => (icons::TASK_FAILED, tr!("失敗了：標成完成")),
+                _ => (icons::TASK_TODO, tr!("標成完成")),
             };
             if tool(ui, icon, tip, done).clicked() {
                 self.acts.push(Act::Send(json!({ "t": "todo_tick", "panel": panel, "list": plan.id, "ids": [t.id], "done": !done })));
@@ -267,7 +267,7 @@ impl Window {
             if t.state == "doing" && !t.worker.is_empty() {
                 ui.text(format_args!("@{}", chat.name(&t.worker))).text_size(11.5).text_color(l.dim);
             } else if let Some(n) = waits_for(plan, i) {
-                ui.text(format_args!("等 {n}")).text_size(11.5).text_color(l.dim);
+                ui.text(tr!("等 {n}")).text_size(11.5).text_color(l.dim);
             }
         });
     }
@@ -275,12 +275,12 @@ impl Window {
     fn new_thread(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, msg: &str, quote: &str, l: Look) {
         let who = chat.messages.iter().find(|m| m.id == msg).map_or("agent", |m| chat.name(&m.from)).to_string();
         ui.column().w_fill().p(12).gap(10).children(|ui| {
-            if ui.button("所有討論串").icon(icons::PREV).ghost().small().clicked() {
+            if ui.button(tr!("所有討論串")).icon(icons::PREV).ghost().small().clicked() {
                 self.mat.about = None;
             }
             quote_of(ui, quote, l);
-            ui.text(format_args!("和 @{who} 另開一串討論。聊天裡的其他人看不到，也不會被打斷。")).text_size(12.5).text_color(l.dim);
-            if let Some(text) = self.say_box(ui, "想問什麼？Enter 送出") {
+            ui.text(tr!("和 @{who} 另開一串討論。聊天裡的其他人看不到，也不會被打斷。")).text_size(12.5).text_color(l.dim);
+            if let Some(text) = self.say_box(ui, tr!("想問什麼？Enter 送出")) {
                 self.acts.push(Act::Send(json!({ "t": "thread_open", "panel": panel, "msg": msg, "quote": quote, "text": text })));
                 self.mat.about = None;
             }
@@ -289,7 +289,7 @@ impl Window {
 
     fn thread(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, t: &Thread, l: Look) {
         ui.column().w_fill().px(12).pt(10).gap(10).children(|ui| {
-            if ui.button("所有討論串").icon(icons::PREV).ghost().small().clicked() {
+            if ui.button(tr!("所有討論串")).icon(icons::PREV).ghost().small().clicked() {
                 self.mat.thread = None;
             }
             quote_of(ui, &t.quote, l);
@@ -312,7 +312,7 @@ impl Window {
             }
         }));
         ui.column().w_fill().p(12).children(|ui| {
-            if let Some(text) = self.say_box(ui, "回覆這串，Enter 送出") {
+            if let Some(text) = self.say_box(ui, tr!("回覆這串，Enter 送出")) {
                 self.acts.push(Act::Send(json!({ "t": "thread_send", "panel": panel, "thread": t.id, "text": text })));
             }
         });
@@ -325,7 +325,7 @@ impl Window {
 }
 
 fn quote_of(ui: &mut Ui<'_>, quote: &str, l: Look) {
-    let quote = if quote.trim().is_empty() { "整則回覆" } else { quote };
+    let quote = if quote.trim().is_empty() { tr!("整則回覆") } else { quote };
     ui.row().w_fill().gap(10).items_stretch().children(|ui| {
         ui.column().w(3).rounded_full().bg(l.line_strong).children(|_| {});
         ui.text(quote.trim()).text_size(13).text_color(l.fg2).line_clamp(5).w_fill();

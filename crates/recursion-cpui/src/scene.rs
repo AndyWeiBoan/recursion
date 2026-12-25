@@ -671,11 +671,11 @@ pub fn bounds_of(i: &Arc<Item>) -> Option<Bounds> {
 
 /// What an agent drew, with names of its own and below what is there (appendDrawing).
 pub fn append(items: &[Arc<Item>], raw: &Value, mut id: impl FnMut() -> String) -> Result<Items, String> {
-    let raw = raw.as_array().ok_or("物件格式或連線端點有誤")?;
+    let raw = raw.as_array().ok_or(tr!("物件格式或連線端點有誤"))?;
     let mut ids = std::collections::HashMap::new();
     for r in raw {
         if ids.insert(r["id"].to_string(), id()).is_some() {
-            return Err("物件編號重複".into());
+            return Err(tr!("物件編號重複").into());
         }
     }
     let or = |v: &Value, d: Value| if v.is_null() { d } else { v.clone() };
@@ -705,10 +705,10 @@ pub fn append(items: &[Arc<Item>], raw: &Value, mut id: impl FnMut() -> String) 
             m
         })
         .collect();
-    let mut add = read(&add).filter(|a| items.len() + a.len() <= 3000).ok_or("物件格式或連線端點有誤")?;
-    let new = bounds(&add).ok_or("物件格式或連線端點有誤")?;
+    let mut add = read(&add).filter(|a| items.len() + a.len() <= 3000).ok_or(tr!("物件格式或連線端點有誤"))?;
+    let new = bounds(&add).ok_or(tr!("物件格式或連線端點有誤"))?;
     if [new.x, new.y, new.r, new.b].iter().any(|n| n.abs() > 100_000.0) {
-        return Err("超出白板範圍".into());
+        return Err(tr!("超出白板範圍").into());
     }
     let (dx, dy) = bounds(items).map_or((0.0, 0.0), |old| (old.x - new.x, old.b + 72.0 - new.y));
     for i in &mut add {

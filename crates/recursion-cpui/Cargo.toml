@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 cpui = "=0.4.3"
+recursion-tr = { path = "tr" }
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 pulldown-cmark = { version = "0.13", default-features = false }

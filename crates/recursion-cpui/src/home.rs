@@ -113,15 +113,15 @@ impl Window {
         ui.scroll().fill().children(|ui| {
             ui.column().w_fill().px(24).pt(top).pb(40).items_center().children(|ui| {
                 ui.column().w_fill().max_w(720).items_center().children(|ui| {
-                    ui.text("今天想做什麼？").text_size(30).line_height(42).font_medium();
-                    ui.text("每個問題都會在 Home 開一個新的群聊").text_size(13.5).text_color(l.dim);
+                    ui.text(tr!("今天想做什麼？")).text_size(30).line_height(42).font_medium();
+                    ui.text(tr!("每個問題都會在 Home 開一個新的群聊")).text_size(13.5).text_color(l.dim);
                     ui.column().h(26).children(|_| {});
                     let edge = l.line_strong;
                     let rest = edge.alpha(if ui.theme().is_dark() { 0.0 } else { 0.7 });
                     ui.column().w_fill().bg(l.field).rounded(18).border(1, rest).focus_within(|s| s.border(1, edge)).pl(18).pr(14).pt(14).pb(10).gap(8).opacity(if ask.sending { 0.7 } else { 1.0 }).children(|ui| {
                         let mut th = ui.theme().with_font_size(15);
                         th.muted_foreground = l.dim2;
-                        let input = ui.with_theme(th, |ui| ui.text_input(&mut ask.text).placeholder("問點什麼…").unframed().w_fill().autofocus().multiline(2).max_rows(12).response());
+                        let input = ui.with_theme(th, |ui| ui.text_input(&mut ask.text).placeholder(tr!("問點什麼…")).unframed().w_fill().autofocus().multiline(2).max_rows(12).response());
                         if std::mem::take(&mut ask.focus) {
                             ui.focus(&input);
                         }
@@ -150,7 +150,7 @@ impl Window {
                                             let fit = 64.0 / (w.max(h).max(1) as f32);
                                             ui.row().size(64, 64).center().children(|ui| drop(ui.image(b).size(w as f32 * fit, h as f32 * fit)));
                                             ui.row().absolute().top(2).right(2).rounded(6).bg(l.raised).children(|ui| {
-                                                if tool(ui, icons::CLOSE.at(12.0), "移除", false).clicked() {
+                                                if tool(ui, icons::CLOSE.at(12.0), tr!("移除"), false).clicked() {
                                                     gone = Some(i);
                                                 }
                                             });
@@ -165,8 +165,8 @@ impl Window {
                         }
                         ui.row().w_fill().gap(8).items_center().justify_end().children(|ui| {
                             let to = match (picked.len(), all.len()) {
-                                (0, _) => "至少選一位 agent".into(),
-                                (n, m) if n == m => format!("everyone（{n} 位）"),
+                                (0, _) => tr!("至少選一位 agent").into(),
+                                (n, m) if n == m => tr!("everyone（{n} 位）"),
                                 _ => picked.iter().map(|(_, a)| format!("@{a}")).collect::<Vec<_>>().join(" "),
                             };
                             let (_, who) = ui.row().h(28).pl(6).pr(8).gap(6).items_center().rounded_full().hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
@@ -185,7 +185,7 @@ impl Window {
                                     ui.row().size(32, 32).center().children(|ui| drop(ui.spinner()));
                                     return;
                                 }
-                                let send = ui.button("送出").icon(icons::UP).icon_only().small().tooltip("送出（Enter）");
+                                let send = ui.button(tr!("送出")).icon(icons::UP).icon_only().small().tooltip(tr!("送出（Enter）"));
                                 go |= if ready { send.primary().clicked() } else { send.disabled(true).clicked() };
                             });
                             go &= ready;
@@ -210,8 +210,8 @@ fn pick(ui: &mut Ui<'_>, l: Look, who: &cpui::Response, all: &[(&Account, String
     ui.popover(who).w(250).children(|ui| {
         ui.column().w_fill().gap(2).children(|ui| {
             if all.is_empty() {
-                ui.text("先登入帳號，才能問 agent").text_size(13).text_color(l.dim);
-                if ui.button("帳號設定").small().clicked() {
+                ui.text(tr!("先登入帳號，才能問 agent")).text_size(13).text_color(l.dim);
+                if ui.button(tr!("帳號設定")).small().clicked() {
                     acts.push(Act::Settings(Page::Accounts));
                     ui.close_popover();
                 }
@@ -233,7 +233,7 @@ fn pick(ui: &mut Ui<'_>, l: Look, who: &cpui::Response, all: &[(&Account, String
                         }
                     });
                     if let Some(u) = used {
-                        ui.tooltip(&r, format_args!("5 小時用量 {:.0}%", u * 100.0));
+                        ui.tooltip(&r, tr!("5 小時用量 {:.0}%", u * 100.0));
                     }
                     if r.clicked() {
                         if on { off.push(a.id.clone()) } else { off.retain(|x| *x != a.id) }

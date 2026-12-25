@@ -19,7 +19,7 @@ Xvfb :9 -screen 0 1280x820x24 > /dev/null 2>&1 &
 cat > ~/agent.exp <<'X'
 set timeout -1
 spawn pkttyagent --process [lindex $argv 0]
-expect { -re "assword: $" { send_user "ASKED\n"; send "trial\r"; exp_continue } eof }
+expect { -re "assword: " { send_user "ASKED\n"; send "trial\r"; exp_continue } eof }
 X
 feed() {
   rm -f /feed/*; python3 - "$1" "$D" "$K" <<'P'

@@ -21,9 +21,9 @@ fn go(ui: &mut Ui<'_>, icon: Icon, name: &str, on: bool) -> bool {
 
 pub fn close_chat(panel: &str, title: &str) -> Act {
     Act::Sure {
-        title: format!("關閉「{title}」？"),
-        text: "正在做的事會停下。之後可以從左上角的「最近關閉」重新打開。".into(),
-        yes: "關閉".into(),
+        title: tr!("關閉「{title}」？"),
+        text: tr!("正在做的事會停下。之後可以從左上角的「最近關閉」重新打開。").into(),
+        yes: tr!("關閉").into(),
         then: json!({ "t": "panel_close", "panel": panel }),
     }
 }
@@ -40,16 +40,16 @@ pub fn close(model: &crate::model::Model, panel: &str, title: &str) -> Act {
         Kind::Terminal => {}
     }
     match model.running.get(panel).filter(|fg| !SHELLS.contains(&fg.as_str())) {
-        Some(fg) => Act::Sure { title: format!("關閉「{title}」？"), text: format!("{fg} 還在裡面跑，會一起停掉。"), yes: "關閉".into(), then },
+        Some(fg) => Act::Sure { title: tr!("關閉「{title}」？"), text: tr!("{fg} 還在裡面跑，會一起停掉。"), yes: tr!("關閉").into(), then },
         None => Act::Send(then),
     }
 }
 
 pub fn term_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, model: &crate::model::Model, c: &Entry) {
-    if ui.menu_item("重新命名").clicked() {
+    if ui.menu_item(tr!("重新命名")).clicked() {
         acts.push(Act::Rename { panel: true, id: c.panel.clone(), name: c.title.clone() });
     }
-    if ui.menu_item("關閉").danger().clicked() {
+    if ui.menu_item(tr!("關閉")).danger().clicked() {
         acts.push(close(model, &c.panel, &c.title));
     }
 }
@@ -58,55 +58,55 @@ pub fn term_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, model: &crate::model::Mod
 fn of_project(acts: &mut Vec<Act>, p: &Project, of: Of) {
     acts.push(match p.chats.iter().find(|c| c.kind == Kind::Chat) {
         Some(c) => Act::ChatSettings(c.panel.clone(), of),
-        None => Act::Say("這個專案還沒有聊天，先開一個才能設定".into()),
+        None => Act::Say(tr!("這個專案還沒有聊天，先開一個才能設定").into()),
     });
 }
 
 pub fn remove_agent(panel: &str, m: &Member) -> Act {
     Act::Sure {
-        title: format!("把 @{} 移出這個聊天？", m.alias),
-        text: "它正在做的事會停下。之後可以從左上角的「最近關閉」放回來。".into(),
-        yes: "移出".into(),
+        title: tr!("把 @{} 移出這個聊天？", m.alias),
+        text: tr!("它正在做的事會停下。之後可以從左上角的「最近關閉」放回來。").into(),
+        yes: tr!("移出").into(),
         then: json!({ "t": "ws_remove_agent", "panel": panel, "member": m.id }),
     }
 }
 
 fn chat_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, c: &Entry, members: &[Member]) {
     let p = &c.panel;
-    ui.menu_label("加入 agent");
+    ui.menu_label(tr!("加入 agent"));
     add_agent(ui, acts, p, members);
     ui.menu_separator();
-    if ui.menu_item("群聊設定…").clicked() {
+    if ui.menu_item(tr!("群聊設定…")).clicked() {
         acts.push(Act::ChatSettings(p.clone(), Of::Chat));
     }
-    if ui.menu_item("重新命名").clicked() {
+    if ui.menu_item(tr!("重新命名")).clicked() {
         acts.push(Act::Rename { panel: true, id: p.clone(), name: c.title.clone() });
     }
     ui.menu_separator();
-    if ui.menu_item("封存聊天").disabled(members.iter().any(|m| !m.idle())).clicked() {
+    if ui.menu_item(tr!("封存聊天")).disabled(members.iter().any(|m| !m.idle())).clicked() {
         acts.push(Act::Archive { panel: p.clone(), upto: None });
     }
-    if ui.menu_item("只壓縮 agent 的記憶").disabled(!members.iter().any(Member::idle)).clicked() {
+    if ui.menu_item(tr!("只壓縮 agent 的記憶")).disabled(!members.iter().any(Member::idle)).clicked() {
         for m in members.iter().filter(|m| m.idle()) {
             acts.push(Act::Send(json!({ "t": "ws_compact", "panel": p, "member": m.id })));
         }
     }
-    if ui.menu_item("全部靜音").disabled(members.iter().all(|m| m.muted)).clicked() {
+    if ui.menu_item(tr!("全部靜音")).disabled(members.iter().all(|m| m.muted)).clicked() {
         acts.push(Act::Send(json!({ "t": "ws_mute", "panel": p, "on": true })));
     }
-    if ui.menu_item("全部解除靜音").disabled(!members.iter().any(|m| m.muted)).clicked() {
+    if ui.menu_item(tr!("全部解除靜音")).disabled(!members.iter().any(|m| m.muted)).clicked() {
         acts.push(Act::Send(json!({ "t": "ws_mute", "panel": p, "on": false })));
     }
     ui.menu_separator();
-    if ui.menu_item("移除全部 agent").danger().disabled(members.is_empty()).clicked() {
+    if ui.menu_item(tr!("移除全部 agent")).danger().disabled(members.is_empty()).clicked() {
         acts.push(Act::Sure {
-            title: format!("移除「{}」的全部 agent？", c.title),
-            text: "正在做的事會停下。之後可以從左上角的「最近關閉」放回來。".into(),
-            yes: "移除".into(),
+            title: tr!("移除「{}」的全部 agent？", c.title),
+            text: tr!("正在做的事會停下。之後可以從左上角的「最近關閉」放回來。").into(),
+            yes: tr!("移除").into(),
             then: json!({ "t": "ws_remove_all_agents", "panel": p }),
         });
     }
-    if ui.menu_item("關閉").danger().clicked() {
+    if ui.menu_item(tr!("關閉")).danger().clicked() {
         acts.push(close_chat(p, &c.title));
     }
 }
@@ -126,25 +126,25 @@ pub fn add_agent(ui: &mut Ui<'_>, acts: &mut Vec<Act>, panel: &str, members: &[M
 fn project_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, p: &Project) {
     new_window(ui, acts, &p.id);
     ui.menu_separator();
-    if ui.menu_item("重新命名").clicked() {
+    if ui.menu_item(tr!("重新命名")).clicked() {
         acts.push(Act::Rename { panel: false, id: p.id.clone(), name: p.name.clone() });
     }
-    if ui.menu_item("設定…").clicked() {
+    if ui.menu_item(tr!("設定…")).clicked() {
         of_project(acts, p, Of::Project);
     }
-    if ui.menu_item("擴充…").clicked() {
+    if ui.menu_item(tr!("擴充…")).clicked() {
         of_project(acts, p, Of::Extras);
     }
-    if ui.menu_item("複製絕對路徑").clicked() {
+    if ui.menu_item(tr!("複製絕對路徑")).clicked() {
         ui.copy_text(&p.cwd);
-        acts.push(Act::Say("已複製路徑".into()));
+        acts.push(Act::Say(tr!("已複製路徑").into()));
     }
     ui.menu_separator();
-    if ui.menu_item("關閉").danger().clicked() {
+    if ui.menu_item(tr!("關閉")).danger().clicked() {
         acts.push(Act::Sure {
-            title: format!("關閉專案「{}」？", p.name),
-            text: "它的聊天都會關閉，檔案不會動。之後可以從左上角的「最近關閉」重新打開。".into(),
-            yes: "關閉".into(),
+            title: tr!("關閉專案「{}」？", p.name),
+            text: tr!("它的聊天都會關閉，檔案不會動。之後可以從左上角的「最近關閉」重新打開。").into(),
+            yes: tr!("關閉").into(),
             then: json!({ "t": "session_close", "session": p.id }),
         });
     }
@@ -161,10 +161,10 @@ fn home_chats(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, head
     let mut last = "";
     for c in all {
         let day = match today - here(at(c)) {
-            ..=0 => "今天",
-            1 => "昨天",
-            2..=7 => "過去 7 天",
-            _ => "更早",
+            ..=0 => tr!("今天"),
+            1 => tr!("昨天"),
+            2..=7 => tr!("過去 7 天"),
+            _ => tr!("更早"),
         };
         if day != std::mem::replace(&mut last, day) {
             ui.key(day, |ui| ui.row().px(11).pt(8).pb(4).children(|ui| drop(ui.text(day).text_size(12).text_color(l.faint))));
@@ -172,7 +172,7 @@ fn home_chats(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, head
         chat_row(ui, l, acts, model, c, head);
     }
     if last.is_empty() {
-        ui.row().px(11).py(8).children(|ui| drop(ui.text("Home 還沒有聊天：到「歡迎」問第一個問題").text_size(12.5).text_color(l.dim)));
+        ui.row().px(11).py(8).children(|ui| drop(ui.text(tr!("Home 還沒有聊天：到「歡迎」問第一個問題")).text_size(12.5).text_color(l.dim)));
     }
 }
 
@@ -193,7 +193,7 @@ fn chat_row(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, c: &En
                 crate::look::dot(ui, 6.0, if waits { l.warn } else { l.accent });
             }
             ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
-                let more = tool(ui, icons::MORE, "更多", false);
+                let more = tool(ui, icons::MORE, tr!("更多"), false);
                 ui.dropdown_menu(&more).children(|ui| chat_menu(ui, acts, c, members));
             });
         });
@@ -214,26 +214,26 @@ impl Window {
             ui.column().w_fill().px(8).children(|ui| {
                 self.welcome_row(ui, l);
                 let page = self.open.clone().unwrap_or_default();
-                if ui.key("總覽", |ui| go(ui, icons::USAGE.bold(18.0), "總覽", page == DASHBOARD)) {
+                if ui.key(tr!("總覽"), |ui| go(ui, icons::USAGE.bold(18.0), tr!("總覽"), page == DASHBOARD)) {
                     self.acts.push(Act::Open(DASHBOARD.into()));
                 }
-                if ui.key("知識", |ui| go(ui, icons::KNOWLEDGE.bold(18.0), "知識", page == KNOWLEDGE)) {
+                if ui.key(tr!("知識"), |ui| go(ui, icons::KNOWLEDGE.bold(18.0), tr!("知識"), page == KNOWLEDGE)) {
                     self.acts.push(Act::Open(KNOWLEDGE.into()));
                 }
-                if ui.key("任務", |ui| go(ui, icons::TODO_LIST.bold(18.0), "任務", false)) {
-                    self.acts.push(Act::NotYet("任務"));
+                if ui.key(tr!("任務"), |ui| go(ui, icons::TODO_LIST.bold(18.0), tr!("任務"), false)) {
+                    self.acts.push(Act::NotYet(tr!("任務")));
                 }
                 // Chats alone have no projects to add to.
                 if self.prefs.flat {
                     return;
                 }
                 ui.column().w_fill().h(1).mx(8).mt(7).mb(8).bg(l.line).children(|_| {});
-                if go(ui, icons::FOLDER_ADD.bold(18.0), "新增專案", false) {
-                    ui.show_file_dialog("project", cpui::FileDialog::open_folder().title("選擇專案資料夾"));
+                if go(ui, icons::FOLDER_ADD.bold(18.0), tr!("新增專案"), false) {
+                    ui.show_file_dialog("project", cpui::FileDialog::open_folder().title(tr!("選擇專案資料夾")));
                 }
             });
             if let Some(dir) = ui.file_dialog_result("project").and_then(|p| p.first().cloned()) {
-                let name = dir.file_name().map_or("專案".into(), |n| n.to_string_lossy().into_owned());
+                let name = dir.file_name().map_or(tr!("one§專案").into(), |n| n.to_string_lossy().into_owned());
                 self.acts.push(Act::Send(json!({ "t": "session_create", "name": name, "cwd": dir.to_string_lossy(), "kind": "workspace" })));
             }
             self.projects(ui, l);
@@ -246,13 +246,13 @@ impl Window {
                 let row = ui.row().w_fill().h(29).px(8).gap(11).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5)));
                 let (_, r) = row.children_with_response(|ui| {
                     ui.icon(icons::SETTINGS).size(16);
-                    beside(ui, |ui| drop(ui.text("設定").text_size(12.5)));
+                    beside(ui, |ui| drop(ui.text(tr!("設定")).text_size(12.5)));
                     if out > 0 {
                         ui.spacer();
                         dot(ui, 7.0, l.warn);
                     }
                 });
-                if out > 0 { ui.tooltip(&r, format_args!("設定（Ctrl+,）· {out} 個帳號還沒登入")) } else { ui.tooltip(&r, "設定（Ctrl+,）") };
+                if out > 0 { ui.tooltip(&r, tr!("設定（Ctrl+,）· {out} 個帳號還沒登入")) } else { ui.tooltip(&r, tr!("設定（Ctrl+,）")) };
                 if r.clicked() {
                     self.acts.push(Act::Settings(crate::settings::Page::General));
                 }
@@ -268,21 +268,21 @@ impl Window {
         let home = model.projects.iter().find(|p| p.home && p.chats.iter().any(Entry::listed)).filter(|_| !prefs.flat);
         let folded = home.is_some_and(|h| prefs.folded.contains(&h.id));
         let mut turn = false;
-        ui.key("歡迎", |ui| {
+        ui.key(tr!("歡迎"), |ui| {
             let (over, ink) = (ui.local("over", || false), ui.theme().foreground);
             let row = ui.row().w_fill().h(34).pl(7).pr(4).gap(10).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.8))).when(!on, |r| r.hover(|s| s.bg(l.lit(0.5))));
             let (_, r) = row.children_with_response(|ui| {
                 ui.icon(icons::WELCOME.bold(18.0)).size(18).text_color(ink);
-                beside(ui, |ui| drop(ui.text("歡迎").text_size(13.5)));
+                beside(ui, |ui| drop(ui.text(tr!("歡迎")).text_size(13.5)));
                 if home.is_some() {
-                    turn = tool(ui, if folded { icons::EXPAND.at(13.0) } else { icons::DROPDOWN.at(13.0) }, if folded { "展開 Home 的聊天" } else { "收合 Home 的聊天" }, false).clicked();
+                    turn = tool(ui, if folded { icons::EXPAND.at(13.0) } else { icons::DROPDOWN.at(13.0) }, if folded { tr!("展開 Home 的聊天") } else { tr!("收合 Home 的聊天") }, false).clicked();
                 }
                 ui.spacer();
                 if let Some(id) = &model.home {
                     ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
-                        let more = tool(ui, icons::MORE, "Home 的更多", false);
+                        let more = tool(ui, icons::MORE, tr!("Home 的更多"), false);
                         ui.dropdown_menu(&more).children(|ui| {
-                            if ui.menu_item("新聊天").icon(icons::ADD).clicked() {
+                            if ui.menu_item(tr!("新聊天")).icon(icons::ADD).clicked() {
                                 acts.push(Act::Create(id.clone(), "workspace", None));
                             }
                         });
@@ -320,7 +320,7 @@ impl Window {
         let l = look(ui);
         ui.row().absolute().top(0).left(0).h(BAR).gap(2).items_center().drag_window().children(|ui| {
             self.lights(ui);
-            let tip = if self.prefs.side_open { "收起側欄（Ctrl+Shift+B）" } else { "展開側欄（Ctrl+Shift+B）" };
+            let tip = if self.prefs.side_open { tr!("收起側欄（Ctrl+Shift+B）") } else { tr!("展開側欄（Ctrl+Shift+B）") };
             if ui.key("side", |ui| tool(ui, icons::SIDEBAR.bold(18.0), tip, false).clicked()) {
                 self.prefs.side_open = !self.prefs.side_open;
             }
@@ -332,7 +332,7 @@ impl Window {
             }
             let new = self.prefs.closed_seen.as_ref().is_some_and(|seen| self.model.closed.iter().any(|c| !seen.contains(&c.id)));
             let closed = ui.stack().children(|ui| {
-                let button = tool(ui, icons::RECENT.bold(18.0), "最近關閉", false);
+                let button = tool(ui, icons::RECENT.bold(18.0), tr!("最近關閉"), false);
                 if n > 0 {
                     let th = ui.theme();
                     let (bg, ink) = if new { (l.accent, th.accent_foreground) } else { (l.dim, th.background) };
@@ -347,7 +347,7 @@ impl Window {
                 if new {
                     self.prefs.closed_seen = Some(ids());
                 }
-                ui.menu_label("最近關閉");
+                ui.menu_label(tr!("最近關閉"));
                 for c in self.model.closed.iter().take(12) {
                     ui.key(&c.id, |ui| {
                         if ui.menu_item(&c.what).clicked() {
@@ -356,7 +356,7 @@ impl Window {
                     });
                 }
                 if self.model.closed.is_empty() {
-                    ui.menu_item("沒有").disabled(true);
+                    ui.menu_item(tr!("沒有")).disabled(true);
                 }
             });
             if self.sight == 0.0 {
@@ -367,7 +367,7 @@ impl Window {
 
     fn arrows(&mut self, ui: &mut Ui<'_>) {
         let (back, ahead) = self.can_go();
-        for (icon, tip, can, act) in [(icons::PREV.bold(20.0), "上一頁", back, Act::Back), (icons::EXPAND.bold(20.0), "下一頁", ahead, Act::Forward)] {
+        for (icon, tip, can, act) in [(icons::PREV.bold(20.0), tr!("上一頁"), back, Act::Back), (icons::EXPAND.bold(20.0), tr!("下一頁"), ahead, Act::Forward)] {
             if ui.key(tip, |ui| tool_if(ui, icon, tip, false, can).clicked()) {
                 self.acts.push(act);
             }
@@ -385,7 +385,7 @@ impl Window {
             }
             self.arrows(ui);
             ui.row().h(27).px(2).gap(2).items_center().rounded(8).border(1, l.line).children(|ui| {
-                for (icon, tip, flat) in [(icons::CHAT, "Chat mode：只有聊天，沒有專案", true), (icons::FOLDER, "Project mode：專案、代理人和任務", false)] {
+                for (icon, tip, flat) in [(icons::CHAT, tr!("Chat mode：只有聊天，沒有專案"), true), (icons::FOLDER, tr!("Project mode：專案、代理人和任務"), false)] {
                     ui.key(tip, |ui| {
                         let (on, th) = (self.prefs.flat == flat, ui.theme());
                         let half = ui.row().size(28, 22).center().rounded(6).when(on, |r| r.bg(l.lit(0.6))).hover(|s| s.bg(l.lit(0.6)));
@@ -409,7 +409,7 @@ impl Window {
             if prefs.flat {
                 return home_chats(ui, l, acts, model, head.as_deref());
             }
-            ui.row().px(11).py(4).children(|ui| drop(ui.text("專案").text_size(12).text_color(l.faint)));
+            ui.row().px(11).py(4).children(|ui| drop(ui.text(tr!("專案")).text_size(12).text_color(l.faint)));
             // Home's are under Welcome.
             for p in model.projects.iter().filter(|p| !p.home) {
                 ui.key(&p.id, |ui| {
@@ -422,10 +422,10 @@ impl Window {
                             ui.spacer();
                             // Their room is kept, so the name doesn't move.
                             ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
-                                if tool(ui, icons::ADD.bold(14.0), "新聊天", false).clicked() {
+                                if tool(ui, icons::ADD.bold(14.0), tr!("新聊天"), false).clicked() {
                                     acts.push(Act::Create(p.id.clone(), "workspace", None));
                                 }
-                                let more = tool(ui, icons::MORE, "更多", false);
+                                let more = tool(ui, icons::MORE, tr!("更多"), false);
                                 ui.dropdown_menu(&more).children(|ui| project_menu(ui, acts, p));
                             });
                         });
@@ -466,13 +466,13 @@ impl Window {
                 let row = ui.row().w(Sizing::FILL).h(29).px(8).gap(11).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5)));
                 let (_, head) = row.children_with_response(|ui| {
                     ui.icon(icons::USAGE).size(16);
-                    beside(ui, |ui| drop(ui.text("用量").text_size(12.5)));
+                    beside(ui, |ui| drop(ui.text(tr!("用量")).text_size(12.5)));
                 });
-                ui.tooltip(&head, if self.prefs.usage { "收起用量" } else { "展開用量" });
+                ui.tooltip(&head, if self.prefs.usage { tr!("收起用量") } else { tr!("展開用量") });
                 fold = head.clicked();
                 if self.prefs.usage {
                     ui.row().size(28, 28).center().children(|ui| {
-                        if asking { drop(ui.spinner()) } else { again = tool(ui, icons::RELOAD.at(14.0), "重新讀取所有帳號的用量", false).clicked() }
+                        if asking { drop(ui.spinner()) } else { again = tool(ui, icons::RELOAD.at(14.0), tr!("重新讀取所有帳號的用量"), false).clicked() }
                     });
                 }
             });
@@ -488,7 +488,7 @@ impl Window {
                         continue;
                     }
                     ui.key(&a.id, |ui| {
-                        let known: Vec<_> = [("five_hour", "5h"), ("seven_day", "週")].into_iter().filter_map(|(k, name)| Some((name, *a.usage.get(k)?, a.resets.get(k).copied().filter(|t| *t > 0.0)))).collect();
+                        let known: Vec<_> = [("five_hour", "5h"), ("seven_day", tr!("週"))].into_iter().filter_map(|(k, name)| Some((name, *a.usage.get(k)?, a.resets.get(k).copied().filter(|t| *t > 0.0)))).collect();
                         let row = ui.row().w_fill().pl(4).pr(8).py(7).gap(4).rounded(8).hover(|s| s.bg(l.lit(0.5)));
                         let (_, r) = row.children_with_response(|ui| {
                             ring(ui, l, &a.kind, a.usage.get("five_hour").copied(), 24.0, 16);
@@ -507,13 +507,13 @@ impl Window {
                                 }
                                 let n = all.iter().filter(|b| a.same_login(b)).count();
                                 if n > 1 {
-                                    line(&format!("{n} 個帳號共用這個登入"), l.dim);
+                                    line(&tr!("{n} 個帳號共用這個登入"), l.dim);
                                 }
                                 if known.is_empty() {
-                                    return line(if a.logged_in { "讀不到用量" } else { "還沒登入" }, l.dim);
+                                    return line(if a.logged_in { tr!("讀不到用量") } else { tr!("還沒登入") }, l.dim);
                                 }
                                 if a.logged_in && a.expired.is_some() {
-                                    line("已過時，重新登入後才會更新", l.dim);
+                                    line(tr!("已過時，重新登入後才會更新"), l.dim);
                                 }
                                 line(&known.iter().map(|(name, v, _)| format!("{name} {:.0}%", v.min(1.0) * 100.0)).collect::<Vec<_>>().join(" · "), if asking { l.dim } else { ink.mix(l.side, 0.15) });
                                 let anews: Vec<_> = known.iter().filter_map(|(name, _, t)| Some(format!("{name} {}", anew((*t)?)))).collect();
@@ -522,7 +522,7 @@ impl Window {
                                 }
                             });
                         });
-                        ui.tooltip(&r, format_args!("{}　點一下打開帳號設定", if a.email.is_empty() { &a.name } else { &a.email }));
+                        ui.tooltip(&r, tr!("{}　點一下打開帳號設定", if a.email.is_empty() { &a.name } else { &a.email }));
                         if r.clicked() {
                             self.acts.push(Act::Settings(crate::settings::Page::Accounts));
                         }
@@ -572,9 +572,9 @@ impl Window {
             idle.sort_by_key(|(m, ..)| std::cmp::Reverse(m.replied_at));
             let tall = ui.window_size().1 * 0.36;
             ui.scroll().w_fill().max_h(tall).children(|ui| {
-                for (name, list, color) in [("等你", wait, l.warn.mix(l.side, 0.3)), ("執行中", run, l.dim), ("閒置", idle, l.dim)] {
+                for (i, (name, list, color)) in [(tr!("等你"), wait, l.warn.mix(l.side, 0.3)), (tr!("執行中"), run, l.dim), (tr!("閒置"), idle, l.dim)].into_iter().enumerate() {
                     ui.key(name, |ui| {
-                        ui.row().w_fill().h(match name { "等你" => 32, "執行中" => 43, _ => 35 }).px(8).pb(3).items_end().children(|ui| {
+                        ui.row().w_fill().h([32, 43, 35][i]).px(8).pb(3).items_end().children(|ui| {
                             ui.text(name).text_size(11).text_color(color);
                             ui.spacer();
                             ui.text(list.len()).text_size(11.5).text_color(l.dim2);
@@ -590,7 +590,7 @@ impl Window {
                                         ui.text(format_args!("{} › {}{what}", p.name, c.title)).text_size(11).text_color(l.dim).truncate();
                                     });
                                     if m.waits() {
-                                        ui.text("待核准").text_size(11.5).text_color(l.warn);
+                                        ui.text(tr!("待核准")).text_size(11.5).text_color(l.warn);
                                     } else if m.idle() && m.replied_at > 0 {
                                         ui.text(ago(m.replied_at)).text_size(11).text_color(l.dim2);
                                     }

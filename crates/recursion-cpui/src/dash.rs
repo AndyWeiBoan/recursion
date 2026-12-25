@@ -275,7 +275,9 @@ impl State {
     }
 }
 
-const TABS: [(&str, &str); 4] = [("usage", "用量"), ("tools", "工具與資料"), ("project", "專案活動"), ("errors", "錯誤")];
+fn tabs() -> [(&'static str, &'static str); 4] {
+    [("usage", tr!("用量")), ("tools", tr!("工具與資料")), ("project", tr!("專案活動")), ("errors", tr!("錯誤"))]
+}
 /// Below this a rate is marked.
 const LOW: f64 = 0.8;
 
@@ -322,7 +324,7 @@ fn size(b: u64) -> String {
 }
 
 fn cost(s: &Sum) -> String {
-    if s.cost > 0.0 { money(s.cost) } else if s.unpriced > 0 { "訂閱".into() } else { "—".into() }
+    if s.cost > 0.0 { money(s.cost) } else if s.unpriced > 0 { tr!("訂閱").into() } else { "—".into() }
 }
 
 fn or<'a>(s: &'a str, other: &'a str) -> &'a str {
@@ -538,12 +540,12 @@ fn chart(ui: &mut Ui<'_>, l: Look, all: &[Stack], kinds: &[(String, Color)], ave
             });
         }
         if average {
-            ui.text("- - 平均").text_size(11.5).text_color(l.dim);
+            ui.text(tr!("- - 平均")).text_size(11.5).text_color(l.dim);
         }
         if let Some(i) = over {
             let what: Vec<String> = all[i].parts.iter().zip(kinds).filter(|(v, _)| **v > 0.0).map(|(v, (n, _))| format!("{n} {}", show(*v))).collect();
             let what = if what.is_empty() { "—".into() } else { what.join(" · ") };
-            ui.text(format_args!("{}：{what}", all[i].at)).text_size(11.5).text_color(l.fg2);
+            ui.text(tr!("{}：{what}", all[i].at)).text_size(11.5).text_color(l.fg2);
         }
     });
 }
@@ -610,11 +612,11 @@ fn moment(ms: u64, hours: bool) -> String {
 /// What a kind of cause is called, and what it means.
 fn cause(k: &str, l: Look) -> (&'static str, &'static str, Color) {
     match k {
-        "everyone" => ("everyone", "發給 everyone：每位 agent 都回了一次，所以花了好幾倍", l.err),
-        "relay" => ("接力", "agent 之間互相 @，一輪接一輪", Color::hex(TEAL)),
-        "cold" => ("cache 過期", "離上一回合太久才問，整段對話重讀了一次", Color::hex(BLUE)),
-        "context" => ("上下文", "agent 的上下文超過 80%：每回合都要重送全部", l.accent),
-        _ => ("工具", "工具呼叫很多（讀檔、搜尋），結果都進了上下文", l.warn),
+        "everyone" => ("everyone", tr!("發給 everyone：每位 agent 都回了一次，所以花了好幾倍"), l.err),
+        "relay" => (tr!("接力"), tr!("agent 之間互相 @，一輪接一輪"), Color::hex(TEAL)),
+        "cold" => (tr!("cache 過期"), tr!("離上一回合太久才問，整段對話重讀了一次"), Color::hex(BLUE)),
+        "context" => (tr!("上下文"), tr!("agent 的上下文超過 80%：每回合都要重送全部"), l.accent),
+        _ => (tr!("工具"), tr!("工具呼叫很多（讀檔、搜尋），結果都進了上下文"), l.warn),
     }
 }
 
@@ -667,39 +669,39 @@ impl Window {
                 let wide = ui.available_width() > 780.0;
                 let head = if wide { ui.row() } else { ui.flow() };
                 head.w_fill().gap(10).items_center().children(|ui| {
-                    ui.row().pr(8).children(|ui| drop(ui.text("總覽").text_size(18).font_semibold()));
+                    ui.row().pr(8).children(|ui| drop(ui.text(tr!("總覽")).text_size(18).font_semibold()));
                     let mut span = [1, 7, 30].iter().position(|d| *d == pick.days).unwrap_or(1);
-                    if segments(ui, l, &["24 小時", "7 天", "30 天"], &mut span) {
+                    if segments(ui, l, &[tr!("24 小時"), tr!("7 天"), tr!("30 天")], &mut span) {
                         pick.days = [1, 7, 30][span];
                     }
-                    let mut places = vec![(String::new(), "全部".to_string())];
+                    let mut places = vec![(String::new(), tr!("全部").to_string())];
                     places.extend(self.model.projects.iter().map(|p| (p.id.clone(), p.name.clone())));
                     if let Some(s) = ui.key("place", |ui| picker(ui, l, pick.session.as_deref().unwrap_or(""), &places)) {
                         pick.session = Some(s).filter(|s| !s.is_empty());
                     }
                     if pick.tab == "tools" {
-                        let runs = [("all", "含 Run"), ("only", "只看 Run"), ("none", "不含 Run")].map(|(a, b)| (a.to_string(), b.to_string()));
+                        let runs = [("all", tr!("含 Run")), ("only", tr!("只看 Run")), ("none", tr!("不含 Run"))].map(|(a, b)| (a.to_string(), b.to_string()));
                         if let Some(r) = ui.key("runs", |ui| picker(ui, l, &pick.runs, &runs)) {
                             pick.runs = r;
                         }
                     }
                     // In words: something turning would have the window drawn all the while.
                     if waiting {
-                        ui.text("更新中…").text_size(12).text_color(l.dim);
-                    } else if tool(ui, icons::RELOAD.at(14.0), "重新整理", false).clicked() {
+                        ui.text(tr!("更新中…")).text_size(12).text_color(l.dim);
+                    } else if tool(ui, icons::RELOAD.at(14.0), tr!("重新整理"), false).clicked() {
                         again = true;
                     }
                     if let Some(at) = came.filter(|_| !waiting) {
-                        ui.text(format_args!("更新於 {}", crate::look::clock(at))).text_size(12).text_color(l.dim);
+                        ui.text(tr!("更新於 {}", crate::look::clock(at))).text_size(12).text_color(l.dim);
                     }
                     if wide {
                         ui.spacer();
                     }
-                    ui.text("資料只存在本機").text_size(12).text_color(l.dim);
+                    ui.text(tr!("資料只存在本機")).text_size(12).text_color(l.dim);
                 });
                 ui.column().w_fill().children(|ui| {
                     ui.row().gap(18).children(|ui| {
-                        for (id, name) in TABS {
+                        for (id, name) in tabs() {
                             ui.key(id, |ui| {
                                 let on = pick.tab == id;
                                 let ink = if on { ui.theme().foreground } else { l.dim };
@@ -726,28 +728,28 @@ impl Window {
                             self.tools_tab(ui, l, &s);
                             self.model.reports.stats = Some((at, s));
                         }
-                        None => nothing(ui, l, "計算中…"),
+                        None => nothing(ui, l, tr!("計算中…")),
                     },
                     "project" => match self.model.reports.git.take_if(|(_, g)| g.days == pick.days) {
                         Some((at, g)) => {
                             self.git_tab(ui, l, &g, pick.session.as_deref());
                             self.model.reports.git = Some((at, g));
                         }
-                        None => nothing(ui, l, "計算中…"),
+                        None => nothing(ui, l, tr!("計算中…")),
                     },
                     "errors" => match self.model.reports.mistakes.take_if(|(_, m)| m.project == pick.session) {
                         Some((at, m)) => {
                             self.errors_tab(ui, l, &m, &pick);
                             self.model.reports.mistakes = Some((at, m));
                         }
-                        None => nothing(ui, l, "計算中…"),
+                        None => nothing(ui, l, tr!("計算中…")),
                     },
                     _ => match self.model.reports.usage.take_if(|(_, u)| u.days == pick.days && u.session == pick.session) {
                         Some((at, u)) => {
                             self.usage_tab(ui, l, &u);
                             self.model.reports.usage = Some((at, u));
                         }
-                        None => nothing(ui, l, "計算中…"),
+                        None => nothing(ui, l, tr!("計算中…")),
                     },
                 });
             });
@@ -764,8 +766,8 @@ impl Window {
         if u.total.turns == 0 {
             ui.column().w_fill().pt(8).gap(6).items_center().children(|ui| {
                 ui.icon(icons::USAGE).size(30).text_color(l.dim);
-                ui.text("還沒有用量資料").text_size(15).font_semibold();
-                ui.text("聊幾輪之後，每天和每個專案的用量、花費會出現在這裡。").text_size(13).text_color(l.dim);
+                ui.text(tr!("還沒有用量資料")).text_size(15).font_semibold();
+                ui.text(tr!("聊幾輪之後，每天和每個專案的用量、花費會出現在這裡。")).text_size(13).text_color(l.dim);
             });
             return;
         }
@@ -775,24 +777,24 @@ impl Window {
             (Some(n), Some(b)) if b != 0.0 => {
                 let d = if points { (n - b) * 100.0 } else { (n - b) / b * 100.0 };
                 let up = d >= 0.0;
-                let by = if points { format!("{:.0} 個百分點", d.abs()) } else { format!("{:.0}%", d.abs()) };
-                vec![(format!("{} {by}", if up { "▲" } else { "▼" }), if up != points { l.err } else { l.ok }), ("比前一段".into(), l.dim)]
+                let by = if points { tr!("{:.0} 個百分點", d.abs()) } else { format!("{:.0}%", d.abs()) };
+                vec![(format!("{} {by}", if up { "▲" } else { "▼" }), if up != points { l.err } else { l.ok }), (tr!("比前一段").into(), l.dim)]
             }
-            _ => vec![("沒有可比較的資料".into(), l.dim)],
+            _ => vec![(tr!("沒有可比較的資料").into(), l.dim)],
         };
         let dim = |s: String| vec![(s, l.dim)];
         kpis(ui, l, vec![
-            Kpi { name: "總 tokens".into(), big: tokens(t.tokens), ink: None, under: delta(Some(t.tokens as f64), Some(u.prev.tokens as f64), false) },
-            Kpi { name: "API 花費".into(), big: money(t.cost), ink: None, under: dim(if t.unpriced > 0 { format!("另有訂閱 {} tokens", tokens(t.unpriced)) } else { " ".into() }) },
-            Kpi { name: "Cache 命中率".into(), big: pct(t.cache_rate), ink: t.cache_rate.filter(|r| *r < 0.6).map(|_| l.warn), under: delta(t.cache_rate, u.prev.cache_rate, true) },
-            Kpi { name: "每個問題平均".into(), big: u.per_msg.map_or("—".into(), tokens), ink: None, under: dim(format!("{} 個問題 · {} 回合", u.asked, t.turns)) },
+            Kpi { name: tr!("總 tokens").into(), big: tokens(t.tokens), ink: None, under: delta(Some(t.tokens as f64), Some(u.prev.tokens as f64), false) },
+            Kpi { name: tr!("API 花費").into(), big: money(t.cost), ink: None, under: dim(if t.unpriced > 0 { tr!("另有訂閱 {} tokens", tokens(t.unpriced)) } else { " ".into() }) },
+            Kpi { name: tr!("Cache 命中率").into(), big: pct(t.cache_rate), ink: t.cache_rate.filter(|r| *r < 0.6).map(|_| l.warn), under: delta(t.cache_rate, u.prev.cache_rate, true) },
+            Kpi { name: tr!("每個問題平均").into(), big: u.per_msg.map_or("—".into(), tokens), ink: None, under: dim(tr!("{} 個問題 · {} 回合", u.asked, t.turns)) },
         ], None);
         beside(ui, 700.0, |ui, wide| {
             let hours = u.bucket == "hour";
-            card(ui, l, part(wide, 0.61), if hours { "每小時用量" } else { "每日用量" }, "", |ui| {
+            card(ui, l, part(wide, 0.61), if hours { tr!("每小時用量") } else { tr!("每日用量") }, "", |ui| {
                 let mut kinds = vec![("claude", "Claude", l.accent), ("codex", "Codex", Color::hex(TEAL))];
                 if u.series.iter().any(|b| b.by.get("other").is_some_and(|n| *n > 0)) {
-                    kinds.push(("other", "其他", Color::hex(BLUE)));
+                    kinds.push(("other", tr!("其他"), Color::hex(BLUE)));
                 }
                 let all: Vec<Stack> = u.series.iter().map(|b| Stack { at: moment(b.at, hours), parts: kinds.iter().map(|k| b.by.get(k.0).copied().unwrap_or(0) as f64).collect() }).collect();
                 let kinds: Vec<(String, Color)> = kinds.iter().map(|k| (k.1.into(), k.2)).collect();
@@ -800,14 +802,14 @@ impl Window {
             });
             self.quotas(ui, l, if wide { Sizing::FILL } else { part(false, 1.0) });
         });
-        card(ui, l, Sizing::FILL, "依群聊", "點一列，打開那個群聊", |ui| {
-            const COLS: [Col; 9] = [("群聊", 0.0, false), ("位置", 96.0, false), ("tokens", 56.0, true), ("花費", 58.0, true), ("問題數", 46.0, true), ("每題平均", 58.0, true), ("Cache", 44.0, true), ("上下文", 84.0, false), ("原因", 150.0, false)];
-            heads(ui, l, &COLS);
+        card(ui, l, Sizing::FILL, tr!("依群聊"), tr!("點一列，打開那個群聊"), |ui| {
+            let cols: [Col; 9] = [(tr!("群聊"), 0.0, false), (tr!("位置"), 96.0, false), ("tokens", 56.0, true), (tr!("花費"), 58.0, true), (tr!("問題數"), 46.0, true), (tr!("每題平均"), 58.0, true), ("Cache", 44.0, true), (tr!("上下文"), 84.0, false), (tr!("原因"), 150.0, false)];
+            heads(ui, l, &cols);
             for c in u.chats.iter().take(12) {
                 ui.key(&c.panel, |ui| {
                     let (ink, dim) = if c.open { (ink, l.dim) } else { (ink.alpha(0.55), l.dim.alpha(0.55)) };
-                    let r = line(ui, l, &COLS, false, |ui, i| match i {
-                        0 => word(ui, or(&c.title, "群聊"), ink),
+                    let r = line(ui, l, &cols, false, |ui, i| match i {
+                        0 => word(ui, or(&c.title, tr!("群聊")), ink),
                         1 => word(ui, or(&c.place, "Home"), dim),
                         2 => figure(ui, &tokens(c.sum.tokens), ink),
                         3 => figure(ui, &cost(&c.sum), ink),
@@ -828,47 +830,47 @@ impl Window {
             }
         });
         beside(ui, 1050.0, |ui, wide| {
-            card(ui, l, part(wide, 0.494), "依模型", "", |ui| {
-                const COLS: [Col; 6] = [("模型", 0.0, false), ("回合", 46.0, true), ("平均輸入", 62.0, true), ("平均輸出", 62.0, true), ("平均耗時", 58.0, true), ("每回合", 96.0, true)];
-                heads(ui, l, &COLS);
+            card(ui, l, part(wide, 0.494), tr!("依模型"), "", |ui| {
+                let cols: [Col; 6] = [(tr!("模型"), 0.0, false), (tr!("回合"), 46.0, true), (tr!("平均輸入"), 62.0, true), (tr!("平均輸出"), 62.0, true), (tr!("平均耗時"), 58.0, true), (tr!("每回合"), 96.0, true)];
+                heads(ui, l, &cols);
                 for m in &u.models {
                     ui.key(&m.model, |ui| {
                         // Turns from before the model was kept say which kind of agent ran them.
                         let name = match m.model.strip_prefix('?') {
-                            Some("claude") => "Claude（未記錄模型）",
-                            Some("codex") => "Codex（未記錄模型）",
-                            Some(_) => "未記錄模型",
+                            Some("claude") => tr!("Claude（未記錄模型）"),
+                            Some("codex") => tr!("Codex（未記錄模型）"),
+                            Some(_) => tr!("未記錄模型"),
                             None => &m.model,
                         };
-                        let r = line(ui, l, &COLS, false, |ui, i| match i {
+                        let r = line(ui, l, &cols, false, |ui, i| match i {
                             0 => word(ui, name, if m.model.starts_with('?') { l.dim } else { ink }),
                             1 => figure(ui, &m.turns.to_string(), ink),
                             2 => figure(ui, &tokens(m.avg_in), ink),
                             3 => figure(ui, &tokens(m.avg_out), ink),
                             4 => figure(ui, &m.avg_ms.map_or("—".into(), |ms| format!("{}s", (ms + 500) / 1000)), if m.avg_ms.is_some() { ink } else { l.dim }),
                             _ => match m.cost_per_turn {
-                                None => word(ui, "訂閱", l.dim),
+                                None => word(ui, tr!("訂閱"), l.dim),
                                 Some(c) => {
                                     figure(ui, &money(c), ink);
                                     if m.priced < m.turns {
-                                        ui.text("不完整").text_size(11).text_color(l.dim);
+                                        ui.text(tr!("不完整")).text_size(11).text_color(l.dim);
                                     }
                                 }
                             },
                         });
                         if m.cost_per_turn.is_some() && m.priced < m.turns {
-                            ui.tooltip(&r, format_args!("價格資料不完整：{} 個回合裡只有 {} 個有價格，這是它們的平均", m.turns, m.priced));
+                            ui.tooltip(&r, tr!("價格資料不完整：{} 個回合裡只有 {} 個有價格，這是它們的平均", m.turns, m.priced));
                         }
                     });
                 }
             });
-            card(ui, l, if wide { Sizing::FILL } else { part(false, 1.0) }, "最花的問題", "點一下，打開那個群聊", |ui| {
-                const COLS: [Col; 4] = [("問題", 0.0, false), ("發給", 96.0, false), ("tokens", 84.0, true), ("原因", 150.0, false)];
-                heads(ui, l, &COLS);
+            card(ui, l, if wide { Sizing::FILL } else { part(false, 1.0) }, tr!("最花的問題"), tr!("點一下，打開那個群聊"), |ui| {
+                let cols: [Col; 4] = [(tr!("問題"), 0.0, false), (tr!("發給"), 96.0, false), ("tokens", 84.0, true), (tr!("原因"), 150.0, false)];
+                heads(ui, l, &cols);
                 for m in &u.top {
                     ui.key(&m.msg, |ui| {
                         let ink = if m.open { ink } else { ink.alpha(0.55) };
-                        let r = line(ui, l, &COLS, false, |ui, i| match i {
+                        let r = line(ui, l, &cols, false, |ui, i| match i {
                             0 => word(ui, &m.text, ink),
                             1 => word(ui, &if m.to.is_empty() { "everyone".into() } else { m.to.iter().map(|a| format!("@{a}")).collect::<Vec<_>>().join(" ") }, ink),
                             2 => {
@@ -877,7 +879,7 @@ impl Window {
                             }
                             _ => drop(ui.flow().w_fill().gap(4).children(|ui| m.why.iter().for_each(|w| why(ui, l, &w.k, w.n)))),
                         });
-                        self.to_chat(ui, &r, &m.panel, m.open, &format!("{} · {}", or(&m.title, "群聊"), or(&m.place, "Home")));
+                        self.to_chat(ui, &r, &m.panel, m.open, &format!("{} · {}", or(&m.title, tr!("群聊")), or(&m.place, "Home")));
                     });
                 }
             });
@@ -887,7 +889,7 @@ impl Window {
     /// A row pressed opens its chat; one of a chat that is closed says so.
     fn to_chat(&mut self, ui: &mut Ui<'_>, r: &Response, panel: &str, open: bool, tip: &str) {
         if !open {
-            ui.tooltip(r, "已關閉：從「最近關閉」可以再打開");
+            ui.tooltip(r, tr!("已關閉：從「最近關閉」可以再打開"));
         } else if !tip.is_empty() {
             ui.tooltip(r, tip);
         }
@@ -900,15 +902,15 @@ impl Window {
     fn quotas(&mut self, ui: &mut Ui<'_>, l: Look, w: Sizing) {
         ui.column().w(w).px(16).py(14).gap(10).rounded(12).border(1, l.line).bg(l.raised).children(|ui| {
             ui.row().w_fill().h(22).items_center().children(|ui| {
-                ui.text("帳號額度").text_size(13).font_semibold();
+                ui.text(tr!("帳號額度")).text_size(13).font_semibold();
                 ui.spacer();
-                if tool(ui, icons::RELOAD.at(14.0), "重新讀取所有帳號的用量", false).clicked() {
+                if tool(ui, icons::RELOAD.at(14.0), tr!("重新讀取所有帳號的用量"), false).clicked() {
                     self.acts.push(Act::Send(json!({ "t": "accounts_refresh" })));
                 }
             });
             let all: Vec<_> = self.model.accounts.iter().flatten().filter(|a| a.logged_in).collect();
             if all.is_empty() {
-                ui.text("還沒有登入的帳號").text_size(12.5).text_color(l.dim);
+                ui.text(tr!("還沒有登入的帳號")).text_size(12.5).text_color(l.dim);
             }
             for (i, a) in all.iter().enumerate() {
                 if all[..i].iter().any(|b| a.same_login(b)) {
@@ -918,19 +920,19 @@ impl Window {
                     ui.column().w_fill().gap(5).children(|ui| {
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
                             avatar(ui, &a.kind, 14);
-                            let kind = match a.kind.as_str() { "claude" => "Claude", "codex" => "Codex", _ => "本機模型" };
+                            let kind = match a.kind.as_str() { "claude" => "Claude", "codex" => "Codex", _ => tr!("本機模型") };
                             let who = or(&a.name, or(&a.email, "")).to_string();
                             ui.text(if who.is_empty() { kind.into() } else { format!("{kind} · {who}") }).text_size(12.5).truncate();
                             let n = all.iter().filter(|b| a.same_login(b)).count();
                             if n > 1 {
-                                ui.text(format_args!("{n} 個帳號共用")).text_size(11).text_color(l.dim);
+                                ui.text(tr!("{n} 個帳號共用")).text_size(11).text_color(l.dim);
                             }
                             ui.spacer();
                             if a.usage_at > 0 {
-                                ui.text(format_args!("更新於 {}", ago(a.usage_at))).text_size(11).text_color(l.dim);
+                                ui.text(tr!("更新於 {}", ago(a.usage_at))).text_size(11).text_color(l.dim);
                             }
                         });
-                        for (key, name) in [("five_hour", "5h"), ("seven_day", "週")] {
+                        for (key, name) in [("five_hour", "5h"), ("seven_day", tr!("週"))] {
                             let Some(v) = a.usage.get(key) else { continue };
                             ui.key(key, |ui| {
                                 let (when, old) = resets(a.resets.get(key).copied());
@@ -943,7 +945,7 @@ impl Window {
                             });
                         }
                         if a.usage.is_empty() {
-                            ui.text("讀不到用量").text_size(12).text_color(l.dim);
+                            ui.text(tr!("讀不到用量")).text_size(12).text_color(l.dim);
                         }
                     });
                 });
@@ -952,22 +954,22 @@ impl Window {
     }
 
     fn tools_tab(&mut self, ui: &mut Ui<'_>, l: Look, s: &Stats) {
-        const KINDS: [(&str, &str, &str, &str); 4] = [("cli", "CLI 指令", "CLI", "指令"), ("mcp", "MCP 呼叫", "MCP", "工具"), ("skill", "Skill 載入", "Skill", "Skill"), ("know", "資料目錄查看", "資料目錄", "項目")];
+        let kinds: [(&str, &str, &str, &str); 4] = [("cli", tr!("CLI 指令"), "CLI", tr!("指令")), ("mcp", tr!("MCP 呼叫"), "MCP", tr!("工具")), ("skill", tr!("Skill 載入"), "Skill", "Skill"), ("know", tr!("資料目錄查看"), tr!("資料目錄"), tr!("項目"))];
         let ink = ui.theme().foreground;
         let none = vec![];
         let of = |k: &str| s.kinds.get(k).unwrap_or(&none);
-        let all = KINDS.iter().map(|&(k, name, ..)| {
+        let all = kinds.iter().map(|&(k, name, ..)| {
             let rows = of(k);
             let sum = |f: fn(&Used) -> u64| rows.iter().map(f).sum::<u64>();
             let (calls, fails, refused) = (sum(|x| x.calls), sum(|x| x.fails), sum(|x| x.refused));
             let counted = calls.saturating_sub(refused);
             let (big, under, low) = match k {
-                "skill" => (calls, format!("{} 種", rows.len()), false),
-                "know" => (calls + sum(|x| x.views), format!("被引用 {} 項", rows.iter().filter(|x| x.refs > 0).count()), false),
+                "skill" => (calls, tr!("{} 種", rows.len()), false),
+                "know" => (calls + sum(|x| x.views), tr!("被引用 {} 項", rows.iter().filter(|x| x.refs > 0).count()), false),
                 _ if counted == 0 => (calls, "—".into(), false),
                 _ => {
                     let rate = counted.saturating_sub(fails) as f64 / counted as f64;
-                    (calls, format!("成功率 {} · 錯誤 {}", pct(Some(rate)), num(fails as i64)), rate < LOW)
+                    (calls, tr!("成功率 {} · 錯誤 {}", pct(Some(rate)), num(fails as i64)), rate < LOW)
                 }
             };
             Kpi { name: name.into(), big: num(big as i64), ink: None, under: vec![(under, if low { l.err } else { l.dim }), (format!("· {} token", about(sum(|x| x.tok))), l.dim)] }
@@ -978,24 +980,24 @@ impl Window {
         }
         card(ui, l, Sizing::FILL, "", "", |ui| {
             ui.row().w_fill().pb(6).items_center().children(|ui| {
-                if segments(ui, l, &KINDS.map(|k| k.2), &mut self.dash.kind) {
+                if segments(ui, l, &kinds.map(|k| k.2), &mut self.dash.kind) {
                     self.dash.open = None;
                 }
                 ui.spacer();
-                ui.row().w(180).children(|ui| ui.text_input(&mut self.dash.query).placeholder("篩選名稱…").small().w_fill().response());
+                ui.row().w(180).children(|ui| ui.text_input(&mut self.dash.query).placeholder(tr!("篩選名稱…")).small().w_fill().response());
             });
-            let (kind, _, _, name) = KINDS[self.dash.kind.min(3)];
+            let (kind, _, _, name) = kinds[self.dash.kind.min(3)];
             let q = self.dash.query.to_lowercase();
             let rows: Vec<&Used> = of(kind).iter().filter(|x| q.is_empty() || format!("{}/{}", x.srv, x.name).to_lowercase().contains(&q)).collect();
             if rows.is_empty() {
-                return nothing(ui, l, "這段時間沒有紀錄");
+                return nothing(ui, l, tr!("這段時間沒有紀錄"));
             }
             let max = rows.iter().map(|x| x.calls + x.views + x.refs).max().unwrap_or(1).max(1) as f32;
             let calls = kind == "cli" || kind == "mcp";
             let cols: [Col; 6] = match kind {
-                "skill" => [(name, 0.0, false), ("載入", 56.0, true), ("查看", 56.0, true), ("引用", 56.0, true), ("≈ token", 72.0, true), ("最近使用", 130.0, false)],
-                "know" => [(name, 0.0, false), ("引用", 56.0, true), ("查看", 56.0, true), ("搜尋命中", 60.0, true), ("≈ token", 72.0, true), ("最近使用", 130.0, false)],
-                _ => [(name, 0.0, false), (if kind == "cli" { "執行" } else { "呼叫" }, 56.0, true), ("錯誤", 56.0, true), ("成功率", 60.0, true), ("≈ token", 72.0, true), ("最常見錯誤", 170.0, false)],
+                "skill" => [(name, 0.0, false), (tr!("載入"), 56.0, true), (tr!("查看"), 56.0, true), (tr!("引用"), 56.0, true), ("≈ token", 72.0, true), (tr!("最近使用"), 130.0, false)],
+                "know" => [(name, 0.0, false), (tr!("引用"), 56.0, true), (tr!("查看"), 56.0, true), (tr!("搜尋命中"), 60.0, true), ("≈ token", 72.0, true), (tr!("最近使用"), 130.0, false)],
+                _ => [(name, 0.0, false), (if kind == "cli" { tr!("執行") } else { tr!("呼叫") }, 56.0, true), (tr!("錯誤"), 56.0, true), (tr!("成功率"), 60.0, true), ("≈ token", 72.0, true), (tr!("最常見錯誤"), 170.0, false)],
             };
             heads(ui, l, &cols);
             for x in rows {
@@ -1018,7 +1020,7 @@ impl Window {
                         3 => n(ui, if kind == "know" { x.hits } else { x.refs }),
                         4 => figure(ui, &about(x.tok), ink),
                         _ if calls => match x.cats.iter().max_by_key(|c| c.1) {
-                            Some((c, n)) => drop(pill(ui, &format!("{}（{n}）", fault(c)), l.err, l.err.alpha(0.12))),
+                            Some((c, n)) => drop(pill(ui, &tr!("{}（{n}）", fault(c)), l.err, l.err.alpha(0.12))),
                             None => word(ui, "—", l.dim),
                         },
                         _ => word(ui, &if x.last > 0 { ago(x.last) } else { "—".into() }, ink),
@@ -1032,7 +1034,7 @@ impl Window {
                 });
             }
         });
-        note(ui, l, "≈ token 依內容長度估算（英數 ÷4、中日韓字 ×1），是佔用的 context，不是花費；花費看「用量」。成功率不含你拒絕或停止的呼叫，低於 80% 標紅。保留六個月。");
+        note(ui, l, tr!("≈ token 依內容長度估算（英數 ÷4、中日韓字 ×1），是佔用的 context，不是花費；花費看「用量」。成功率不含你拒絕或停止的呼叫，低於 80% 標紅。保留六個月。"));
     }
 
     fn tool_detail(&mut self, ui: &mut Ui<'_>, l: Look, x: &Used, kind: &str, calls: bool) {
@@ -1046,20 +1048,20 @@ impl Window {
         beside(ui, 620.0, |ui, wide| {
             ui.column().w(part(wide, 0.5)).children(|ui| {
                 if calls {
-                    sub(ui, l, "錯誤類別");
+                    sub(ui, l, tr!("錯誤類別"));
                     let mut cats: Vec<_> = x.cats.iter().collect();
                     cats.sort_by_key(|c| std::cmp::Reverse(*c.1));
                     if cats.is_empty() {
-                        ui.text("沒有錯誤").text_size(12).text_color(l.dim);
+                        ui.text(tr!("沒有錯誤")).text_size(12).text_color(l.dim);
                     }
                     for (c, n) in &cats {
                         ui.key(c, |ui| count(ui, fault(c), **n, *cats[0].1, l.err.alpha(0.75)));
                     }
                     if x.refused > 0 {
-                        note(ui, l, &format!("另有 {} 次被你拒絕或停止，不算進成功率", x.refused));
+                        note(ui, l, &tr!("另有 {} 次被你拒絕或停止，不算進成功率", x.refused));
                     }
                     if !x.errs.is_empty() {
-                        sub(ui, l, "最近的錯誤（已遮蔽敏感內容）");
+                        sub(ui, l, tr!("最近的錯誤（已遮蔽敏感內容）"));
                     }
                     for (i, e) in x.errs.iter().enumerate() {
                         ui.key(i, |ui| {
@@ -1068,7 +1070,7 @@ impl Window {
                                 ui.row().w_fill().gap(6).items_center().children(|ui| {
                                     ui.text(format_args!("{} · {}", if e.who == "run" { "Run" } else { &e.who }, ago(e.at))).text_size(12).text_color(l.dim);
                                     if !e.chat.is_empty() && self.model.projects.iter().any(|p| p.chats.iter().any(|c| c.panel == e.chat)) {
-                                        let (_, r) = ui.row().children_with_response(|ui| drop(ui.text(format_args!("{} ↗", or(&e.chat_title, "群聊"))).text_size(12).text_color(l.accent)));
+                                        let (_, r) = ui.row().children_with_response(|ui| drop(ui.text(format_args!("{} ↗", or(&e.chat_title, tr!("群聊")))).text_size(12).text_color(l.accent)));
                                         if r.clicked() {
                                             self.acts.push(Act::Open(e.chat.clone()));
                                         }
@@ -1078,20 +1080,20 @@ impl Window {
                         });
                     }
                 } else if kind == "know" {
-                    sub(ui, l, "查看者");
-                    ui.text(format_args!("你 {} · agent {}", x.views, x.calls)).text_size(12);
+                    sub(ui, l, tr!("查看者"));
+                    ui.text(tr!("你 {} · agent {}", x.views, x.calls)).text_size(12);
                 } else {
-                    note(ui, l, "載入：用到這個 skill；查看：讀了它資料夾裡的其他檔案；引用：你在訊息裡附上它。");
+                    note(ui, l, tr!("載入：用到這個 skill；查看：讀了它資料夾裡的其他檔案；引用：你在訊息裡附上它。"));
                 }
             });
             ui.column().w(Sizing::FILL).children(|ui| {
-                sub(ui, l, "每日次數");
+                sub(ui, l, tr!("每日次數"));
                 let days: Vec<_> = x.daily.iter().map(|(n, f)| vec![(*f as f64, l.err), (n.saturating_sub(*f) as f64, l.line_strong)]).collect();
                 spark(ui, 42.0, &days);
-                sub(ui, l, "誰最常用");
+                sub(ui, l, tr!("誰最常用"));
                 let max = x.who.iter().map(|w| w.1).max().unwrap_or(1);
                 for (w, n) in &x.who {
-                    ui.key(w, |ui| count(ui, match w.as_str() { "you" => "你", "run" => "Run", w => w }, *n, max, l.line_strong));
+                    ui.key(w, |ui| count(ui, match w.as_str() { "you" => tr!("你"), "run" => "Run", w => w }, *n, max, l.line_strong));
                 }
             });
         });
@@ -1107,18 +1109,18 @@ impl Window {
         let bytes = |t: &[(&Repo, &Tree)]| size(t.iter().map(|t| t.1.bytes).sum());
         let (commits, agent, add, del) = (sum(|p| p.commits), sum(|p| p.agent), sum(|p| p.add), sum(|p| p.del));
         kpis(ui, l, vec![
-            Kpi { name: "Commit".into(), big: num(commits), ink: None, under: vec![(format!("agent {} · 你 {}", num(agent), num(commits - agent)), l.dim)] },
-            Kpi { name: "改動檔案".into(), big: num(sum(|p| p.files)), ink: None, under: vec![(format!("{} 個專案", repos.len()), l.dim)] },
-            Kpi { name: "改動行數".into(), big: format!("+{}", num(add)), ink: Some(l.ok), under: vec![(format!("−{}", num(del)), l.err), (format!("· 淨增 {}", num(add - del)), l.dim)] },
-            Kpi { name: "Worktree".into(), big: bytes(&trees), ink: None, under: vec![(format!("可釋放 {}（{}/{} 個）", bytes(&free), free.len(), trees.len()), if free.is_empty() { l.dim } else { l.ok })] },
+            Kpi { name: "Commit".into(), big: num(commits), ink: None, under: vec![(tr!("agent {} · 你 {}", num(agent), num(commits - agent)), l.dim)] },
+            Kpi { name: tr!("改動檔案").into(), big: num(sum(|p| p.files)), ink: None, under: vec![(tr!("{} 個專案", repos.len()), l.dim)] },
+            Kpi { name: tr!("改動行數").into(), big: format!("+{}", num(add)), ink: Some(l.ok), under: vec![(format!("−{}", num(del)), l.err), (tr!("· 淨增 {}", num(add - del)), l.dim)] },
+            Kpi { name: "Worktree".into(), big: bytes(&trees), ink: None, under: vec![(tr!("可釋放 {}（{}/{} 個）", bytes(&free), free.len(), trees.len()), if free.is_empty() { l.dim } else { l.ok })] },
         ], None);
         card(ui, l, Sizing::FILL, "", "", |ui| {
-            const COLS: [Col; 6] = [("專案", 0.0, false), ("Commit", 60.0, true), ("agent 佔", 60.0, true), ("改動檔案", 64.0, true), ("改動行數", 150.0, true), ("Worktree", 110.0, true)];
-            heads(ui, l, &COLS);
+            let cols: [Col; 6] = [(tr!("one§專案"), 0.0, false), ("Commit", 60.0, true), (tr!("agent 佔"), 60.0, true), (tr!("col§改動檔案"), 64.0, true), (tr!("改動行數"), 150.0, true), ("Worktree", 110.0, true)];
+            heads(ui, l, &cols);
             for p in &all {
                 ui.key(&p.id, |ui| {
                     let open = p.git && (session.is_some() || self.dash.project.as_ref() == Some(&p.id));
-                    let r = line(ui, l, &COLS, open, |ui, i| match i {
+                    let r = line(ui, l, &cols, open, |ui, i| match i {
                         0 => {
                             if p.git {
                                 ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
@@ -1128,7 +1130,7 @@ impl Window {
                                 ui.text(format_args!("⎇ {}", p.trunk)).text_size(11).text_color(l.dim);
                             }
                         }
-                        5 if !p.git => word(ui, "沒有 git", l.dim),
+                        5 if !p.git => word(ui, tr!("沒有 git"), l.dim),
                         _ if !p.git => {}
                         1 => figure(ui, &num(p.commits), ink),
                         2 => figure(ui, &if p.commits > 0 { pct(Some(p.agent as f64 / p.commits as f64)) } else { "—".into() }, ink),
@@ -1147,7 +1149,7 @@ impl Window {
             }
         });
         self.trees(ui, l, &trees, &free, repos.len() > 1, g.days);
-        note(ui, l, "commit 以 .git 裡現在找得到的為準：squash 或 rebase 後只算留下來的，已併進主線的分支不重算。有 Co-Authored-By: Claude／Codex 的算 agent。worktree 大小在背景估算，十分鐘更新一次。");
+        note(ui, l, tr!("commit 以 .git 裡現在找得到的為準：squash 或 rebase 後只算留下來的，已併進主線的分支不重算。有 Co-Authored-By: Claude／Codex 的算 agent。worktree 大小在背景估算，十分鐘更新一次。"));
     }
 
     /// One project: each day, the files changed most, its latest commits.
@@ -1156,15 +1158,15 @@ impl Window {
         beside(ui, 620.0, |ui, wide| {
             ui.column().w(part(wide, 0.5)).gap(4).children(|ui| {
                 ui.row().w_fill().items_center().children(|ui| {
-                    ui.text("每天").text_size(11.5).text_color(l.dim);
+                    ui.text(tr!("每天")).text_size(11.5).text_color(l.dim);
                     ui.spacer();
-                    segments(ui, l, &["commit", "行數", "檔案"], &mut self.dash.metric);
+                    segments(ui, l, &["commit", tr!("行數"), tr!("many§檔案")], &mut self.dash.metric);
                 });
                 let blue = Color::hex(BLUE);
                 let (legend, f): (Vec<(&str, Color)>, fn(&[i64; 5]) -> Vec<i64>) = match self.dash.metric {
-                    0 => (vec![("agent", l.accent), ("你", blue)], |d| vec![d[1], d[0] - d[1]]),
-                    1 => (vec![("新增行", l.ok), ("刪除行", l.err)], |d| vec![d[2], d[3]]),
-                    _ => (vec![("檔案", l.line_strong)], |d| vec![d[4]]),
+                    0 => (vec![("agent", l.accent), (tr!("你"), blue)], |d| vec![d[1], d[0] - d[1]]),
+                    1 => (vec![(tr!("新增行"), l.ok), (tr!("刪除行"), l.err)], |d| vec![d[2], d[3]]),
+                    _ => (vec![(tr!("many§檔案"), l.line_strong)], |d| vec![d[4]]),
                 };
                 let days: Vec<_> = p.daily.iter().map(|d| f(d).into_iter().zip(&legend).map(|(v, k)| (v.max(0) as f64, k.1)).collect()).collect();
                 spark(ui, 74.0, &days);
@@ -1180,7 +1182,7 @@ impl Window {
                 });
             });
             ui.column().w(Sizing::FILL).children(|ui| {
-                sub(ui, l, "最常改的檔案");
+                sub(ui, l, tr!("最常改的檔案"));
                 if p.top.is_empty() {
                     ui.text("—").text_color(l.dim);
                 }
@@ -1188,16 +1190,16 @@ impl Window {
                     ui.key(f, |ui| {
                         ui.row().w_fill().h(22).gap(10).items_center().children(|ui| {
                             ui.text(f).mono().text_size(11.5).truncate().w_fill();
-                            ui.text(format_args!("{n} 次")).text_size(12).text_color(l.dim);
+                            ui.text(tr!("{n} 次")).text_size(12).text_color(l.dim);
                             plus_minus(ui, l, *a, *d);
                         });
                     });
                 }
             });
         });
-        sub(ui, l, "最近的 commit");
+        sub(ui, l, tr!("最近的 commit"));
         if p.recent.is_empty() {
-            ui.text("這段時間沒有 commit").text_size(12.5).text_color(l.dim);
+            ui.text(tr!("這段時間沒有 commit")).text_size(12.5).text_color(l.dim);
         }
         const COLS: [Col; 5] = [("", 0.0, false), ("", 52.0, false), ("", 70.0, true), ("", 130.0, true), ("", 80.0, true)];
         for c in &p.recent {
@@ -1209,10 +1211,10 @@ impl Window {
                         word(ui, &c.subject, ink);
                     }
                     1 => {
-                        let (name, c) = if c.agent { ("agent", l.accent) } else { ("你", Color::hex(BLUE)) };
+                        let (name, c) = if c.agent { ("agent", l.accent) } else { (tr!("你"), Color::hex(BLUE)) };
                         pill(ui, name, c, c.alpha(0.15));
                     }
-                    2 => figure(ui, &format!("{} 檔", c.n), ink),
+                    2 => figure(ui, &tr!("{} 檔", c.n), ink),
                     3 => plus_minus(ui, l, c.add, c.del),
                     _ => word(ui, &ago(c.at), l.dim),
                 });
@@ -1230,7 +1232,7 @@ impl Window {
                             });
                         }
                         if c.n > c.files.len() {
-                            ui.text(format_args!("另外 {} 個檔案", c.n - c.files.len())).text_size(11.5).text_color(l.dim);
+                            ui.text(tr!("另外 {} 個檔案", c.n - c.files.len())).text_size(11.5).text_color(l.dim);
                         }
                     });
                 }
@@ -1248,12 +1250,12 @@ impl Window {
             Value::Array(list)
         };
         let release = |list: &[(&Repo, &Tree)]| Act::Sure {
-            title: format!("釋放 {} 個 worktree（約 {}）？", list.len(), size(list.iter().map(|t| t.1.bytes).sum())),
-            text: format!("只刪資料夾，分支都保留，之後可以開回來。\n\n{}", list.iter().map(|(_, x)| format!("• {}  ⎇ {}", x.path, x.branch.as_deref().unwrap_or("會先建分支"))).collect::<Vec<_>>().join("\n")),
-            yes: "釋放".into(),
+            title: tr!("釋放 {} 個 worktree（約 {}）？", list.len(), size(list.iter().map(|t| t.1.bytes).sum())),
+            text: tr!("只刪資料夾，分支都保留，之後可以開回來。\n\n{}", list.iter().map(|(_, x)| format!("• {}  ⎇ {}", x.path, x.branch.as_deref().unwrap_or(tr!("會先建分支")))).collect::<Vec<_>>().join("\n")),
+            yes: tr!("釋放").into(),
             then: and(list.iter().map(|t| one("worktree_release", t)).collect()),
         };
-        const CLEAN: &str = "只刪 target/、node_modules/ 這類能重新產生的資料夾；worktree、分支和程式碼都留著，下次編譯會重新產生（比較慢）。";
+        let clean: &str = tr!("只刪 target/、node_modules/ 這類能重新產生的資料夾；worktree、分支和程式碼都留著，下次編譯會重新產生（比較慢）。");
         let can_clean = |x: &Tree| x.build > 0 && x.state != "use" && x.state != "gone";
         let builds: Vec<_> = all.iter().filter(|t| can_clean(t.1)).copied().collect();
         let built = |t: &[(&Repo, &Tree)]| size(t.iter().map(|t| t.1.build).sum());
@@ -1265,7 +1267,7 @@ impl Window {
             head.w_fill().pb(6).gap(8).items_center().children(|ui| {
                 ui.text("Worktree").text_size(13).font_semibold();
                 if !all.is_empty() {
-                    ui.text(format_args!("{} 個 · {} · 可釋放 {} 個（{}）", all.len(), size(all.iter().map(|t| t.1.bytes).sum()), free.len(), size(free.iter().map(|t| t.1.bytes).sum()))).text_size(12.5).text_color(l.dim);
+                    ui.text(tr!("{} 個 · {} · 可釋放 {} 個（{}）", all.len(), size(all.iter().map(|t| t.1.bytes).sum()), free.len(), size(free.iter().map(|t| t.1.bytes).sum()))).text_size(12.5).text_color(l.dim);
                 }
                 if wide {
                     ui.spacer();
@@ -1273,35 +1275,35 @@ impl Window {
                 let mut gone: Vec<&str> = all.iter().filter(|t| t.1.state == "gone").map(|t| t.0.repo.as_str()).collect();
                 gone.sort();
                 gone.dedup();
-                if !gone.is_empty() && button(ui, "清掉遺失的紀錄", true, "") {
+                if !gone.is_empty() && button(ui, tr!("清掉遺失的紀錄"), true, "") {
                     self.acts.extend(gone.iter().map(|r| Act::Send(json!({ "t": "worktree_prune", "repo": r }))).chain([Act::Send(again.clone())]));
                 }
-                if button(ui, &format!("清全部編譯產物（{}）", built(&builds)), !builds.is_empty(), CLEAN) {
+                if button(ui, &tr!("清全部編譯產物（{}）", built(&builds)), !builds.is_empty(), clean) {
                     self.acts.push(Act::Sure {
-                        title: format!("清掉 {} 個 worktree 的編譯產物（約 {}）？", builds.len(), built(&builds)),
-                        text: "正在使用的不會動；被其他 worktree 共用的 node_modules 也會保留。".into(),
-                        yes: "清掉".into(),
+                        title: tr!("清掉 {} 個 worktree 的編譯產物（約 {}）？", builds.len(), built(&builds)),
+                        text: tr!("正在使用的不會動；被其他 worktree 共用的 node_modules 也會保留。").into(),
+                        yes: tr!("清掉").into(),
                         then: and(builds.iter().map(|t| one("worktree_clean_build", t)).collect()),
                     });
                 }
-                if button(ui, "釋放全部可釋放的", !free.is_empty(), "") {
+                if button(ui, tr!("釋放全部可釋放的"), !free.is_empty(), "") {
                     self.acts.push(release(free));
                 }
             });
             if all.is_empty() {
-                ui.text("沒有其他 worktree").text_size(12.5).text_color(l.dim);
+                ui.text(tr!("沒有其他 worktree")).text_size(12.5).text_color(l.dim);
                 return;
             }
-            const COLS: [Col; 7] = [("資料夾 / 分支", 0.0, false), ("最後使用", 82.0, true), ("大小", 60.0, true), ("編譯產物", 104.0, true), ("已併進主線", 66.0, false), ("狀態", 128.0, false), ("", 104.0, true)];
-            heads(ui, l, &COLS);
+            let cols: [Col; 7] = [(tr!("資料夾 / 分支"), 0.0, false), (tr!("最後使用"), 82.0, true), (tr!("大小"), 60.0, true), (tr!("編譯產物"), 104.0, true), (tr!("已併進主線"), 66.0, false), (tr!("狀態"), 128.0, false), ("", 104.0, true)];
+            heads(ui, l, &cols);
             for t in &rows {
                 let (p, x) = *t;
                 ui.key(&x.path, |ui| {
-                    cells(ui, l, &COLS, (46.0, false, true), |ui, i| match i {
+                    cells(ui, l, &cols, (46.0, false, true), |ui, i| match i {
                         0 => {
                             let (_, r) = ui.column().w_fill().gap(1).children_with_response(|ui| {
                                 ui.text(&x.path).mono().text_size(11.5).truncate().w_fill();
-                                let branch = x.branch.clone().unwrap_or_else(|| format!("沒有分支（{}），釋放時會先建一個", x.head));
+                                let branch = x.branch.clone().unwrap_or_else(|| tr!("沒有分支（{}），釋放時會先建一個", x.head));
                                 let of = if many { format!("{} · ", p.name) } else { String::new() };
                                 ui.text(format_args!("{of}⎇ {branch}")).text_size(12).text_color(l.dim).truncate().w_fill();
                             });
@@ -1311,29 +1313,29 @@ impl Window {
                         2 => figure(ui, &size(x.bytes), ink),
                         3 => {
                             figure(ui, &size(x.build), ink);
-                            if can_clean(x) && button(ui, "清掉", true, CLEAN) {
+                            if can_clean(x) && button(ui, tr!("清掉"), true, clean) {
                                 self.acts.push(Act::Sure {
-                                    title: format!("清掉編譯產物（約 {}）？", size(x.build)),
-                                    text: format!("{}\nworktree 和程式碼都留著，下次編譯會重新產生。", x.path),
-                                    yes: "清掉".into(),
+                                    title: tr!("清掉編譯產物（約 {}）？", size(x.build)),
+                                    text: tr!("{}\nworktree 和程式碼都留著，下次編譯會重新產生。", x.path),
+                                    yes: tr!("清掉").into(),
                                     then: and(vec![one("worktree_clean_build", t)]),
                                 });
                             }
                         }
-                        4 => word(ui, match x.merged { None => "—", Some(true) => "是", Some(false) => "否" }, l.dim),
+                        4 => word(ui, match x.merged { None => "—", Some(true) => tr!("是"), Some(false) => tr!("否") }, l.dim),
                         5 => {
                             let (name, c) = match x.state.as_str() {
-                                "free" => ("可釋放", l.ok),
-                                "young" => ("閒置未滿 7 天", l.dim),
-                                "dirty" => ("有沒提交的改動", l.warn),
-                                "ignored" => ("有機密或資料檔", l.warn),
-                                "use" => ("使用中", Color::hex(BLUE)),
-                                "lock" => ("已鎖定", l.dim),
-                                _ => ("資料夾已遺失", l.err),
+                                "free" => (tr!("可釋放"), l.ok),
+                                "young" => (tr!("閒置未滿 7 天"), l.dim),
+                                "dirty" => (tr!("有沒提交的改動"), l.warn),
+                                "ignored" => (tr!("有機密或資料檔"), l.warn),
+                                "use" => (tr!("使用中"), Color::hex(BLUE)),
+                                "lock" => (tr!("已鎖定"), l.dim),
+                                _ => (tr!("資料夾已遺失"), l.err),
                             };
                             let r = pill(ui, name, c, c.alpha(0.14));
                             let why = match (x.state.as_str(), serde_json::from_str::<Value>(&x.why)) {
-                                ("dirty", Ok(w)) => format!("{} 個改動、{} 個未追蹤", w["changed"], w["untracked"]),
+                                ("dirty", Ok(w)) => tr!("{} 個改動、{} 個未追蹤", w["changed"], w["untracked"]),
                                 _ => x.why.clone(),
                             };
                             if !why.is_empty() {
@@ -1341,11 +1343,11 @@ impl Window {
                             }
                         }
                         _ => {
-                            if x.state == "free" && button(ui, "釋放", true, "") {
+                            if x.state == "free" && button(ui, tr!("釋放"), true, "") {
                                 self.acts.push(release(&[*t]));
                             }
                             let locked = x.state == "lock";
-                            if x.state != "gone" && button(ui, if locked { "解鎖" } else { "鎖定" }, true, if locked { "解除鎖定" } else { "標成不要碰" }) {
+                            if x.state != "gone" && button(ui, if locked { tr!("解鎖") } else { tr!("鎖定") }, true, if locked { tr!("解除鎖定") } else { tr!("標成不要碰") }) {
                                 let mut m = one("worktree_lock", t);
                                 m["on"] = json!(!locked);
                                 self.acts.extend([Act::Send(m), Act::Send(again.clone())]);
@@ -1361,7 +1363,7 @@ impl Window {
         const DAY: u64 = 86_400_000;
         let ink = ui.theme().foreground;
         let since = now().saturating_sub(pick.days * DAY);
-        let of = |m: &Mistake| or(&m.model, "沒記錄模型").to_string();
+        let of = |m: &Mistake| or(&m.model, tr!("沒記錄模型")).to_string();
         let span: Vec<&Mistake> = all.mistakes.iter().filter(|m| m.at >= since).collect();
         let mut models: Vec<String> = span.iter().map(|m| of(m)).collect();
         models.sort();
@@ -1373,16 +1375,16 @@ impl Window {
         ms.sort_by_key(|m| std::cmp::Reverse(m.at));
         let (groups, unsorted) = kinds(&ms);
         ui.flow().w_fill().gap(10).items_center().children(|ui| {
-            let list: Vec<(String, String)> = std::iter::once((String::new(), "所有模型".into())).chain(models.iter().map(|m| (m.clone(), m.clone()))).collect();
+            let list: Vec<(String, String)> = std::iter::once((String::new(), tr!("所有模型").into())).chain(models.iter().map(|m| (m.clone(), m.clone()))).collect();
             if let Some(m) = picker(ui, l, &self.dash.model, &list) {
                 self.dash.model = m;
             }
             if unsorted > 0 {
-                ui.text(format_args!("{unsorted} 筆還沒分類：在 Recursion 的 知識 › 記憶 按「整理記憶」會分好")).text_size(12).text_color(l.dim);
+                ui.text(tr!("{unsorted} 筆還沒分類：在 Recursion 的 知識 › 記憶 按「整理記憶」會分好")).text_size(12).text_color(l.dim);
             }
         });
         if ms.is_empty() {
-            return nothing(ui, l, "這段時間沒有錯誤記錄。");
+            return nothing(ui, l, tr!("這段時間沒有錯誤記錄。"));
         }
         let turns: HashMap<String, u64> = self.model.reports.usage.iter().filter(|(_, u)| u.days == pick.days && u.session == pick.session).flat_map(|(_, u)| &u.models).filter(|m| !m.model.starts_with('?')).map(|m| (m.model.clone(), m.turns)).collect();
         // Fewer turns than this say too little for a rate.
@@ -1404,18 +1406,18 @@ impl Window {
         let learned = ms.iter().filter(|m| !m.lesson.is_empty()).count();
         let dim = |s: String| vec![(s, l.dim)];
         kpis(ui, l, vec![
-            Kpi { name: "錯誤次數".into(), big: ms.len().to_string(), ink: None, under: dim(format!("{} 有寫成教訓", part_of(learned))) },
-            Kpi { name: "最常犯".into(), big: groups.first().map_or("—".into(), |g| g.0.to_string()), ink: None, under: dim(groups.first().map_or(" ".into(), |g| format!("{} 次 · 佔 {}", g.1, part_of(g.1)))) },
-            Kpi { name: "錯最多的模型".into(), big: worst.map_or("—".into(), |w| w.0.into()), ink: None, under: dim(match worst {
+            Kpi { name: tr!("錯誤次數").into(), big: ms.len().to_string(), ink: None, under: dim(tr!("{} 有寫成教訓", part_of(learned))) },
+            Kpi { name: tr!("最常犯").into(), big: groups.first().map_or("—".into(), |g| g.0.to_string()), ink: None, under: dim(groups.first().map_or(" ".into(), |g| tr!("{} 次 · 佔 {}", g.1, part_of(g.1)))) },
+            Kpi { name: tr!("錯最多的模型").into(), big: worst.map_or("—".into(), |w| w.0.into()), ink: None, under: dim(match worst {
                 None => " ".into(),
-                Some((m, n, Some(r))) => format!("每 100 回合 {} 次（{n} 次 / {} 回合）", per(*r), turns[*m]),
-                Some((_, n, None)) => format!("{n} 次 · 佔 {}", part_of(*n)),
+                Some((m, n, Some(r))) => tr!("每 100 回合 {} 次（{n} 次 / {} 回合）", per(*r), turns[*m]),
+                Some((_, n, None)) => tr!("{n} 次 · 佔 {}", part_of(*n)),
             }) },
-            Kpi { name: "有教訓後又犯".into(), big: again.iter().map(|a| a.1).sum::<usize>().to_string(), ink: (!again.is_empty()).then_some(l.warn), under: dim(if again.is_empty() { "寫了教訓的錯都沒再犯".into() } else { format!("教訓 {} 之後又犯", again.iter().map(|a| a.0.label.as_str()).collect::<Vec<_>>().join("、")) }) },
+            Kpi { name: tr!("有教訓後又犯").into(), big: again.iter().map(|a| a.1).sum::<usize>().to_string(), ink: (!again.is_empty()).then_some(l.warn), under: dim(if again.is_empty() { tr!("寫了教訓的錯都沒再犯").into() } else { tr!("教訓 {} 之後又犯", again.iter().map(|a| a.0.label.as_str()).collect::<Vec<_>>().join(tr!("、"))) }) },
         ], None);
         const SHOWN: usize = 8;
         let top: Vec<&str> = groups.iter().take(SHOWN).map(|g| g.0).collect();
-        card(ui, l, Sizing::FILL, "最常犯的錯", "點一類看小類和每一次", |ui| {
+        card(ui, l, Sizing::FILL, tr!("最常犯的錯"), tr!("點一類看小類和每一次"), |ui| {
             let mut list: Vec<(&str, usize)> = groups.iter().take(if self.dash.all { usize::MAX } else { SHOWN }).copied().collect();
             if unsorted > 0 {
                 list.push(("", unsorted));
@@ -1428,7 +1430,7 @@ impl Window {
                     let (_, r) = ui.row().w_fill().min_h(32).px(8).gap(12).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.6))).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
                         ui.row().w(200).gap(5).items_center().children(|ui| {
                             ui.icon(if on { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
-                            ui.text(or(g, "還沒分類")).text_size(13).text_color(if g.is_empty() { l.dim } else { ink }).truncate();
+                            ui.text(or(g, tr!("還沒分類"))).text_size(13).text_color(if g.is_empty() { l.dim } else { ink }).truncate();
                         });
                         ui.canvas(Sizing::FILL, 8).paint(|p| {
                             let w = p.size().0;
@@ -1441,7 +1443,7 @@ impl Window {
                                 return;
                             }
                             if mine.is_empty() {
-                                pill(ui, "沒教訓", l.err, l.err.alpha(0.12));
+                                pill(ui, tr!("沒教訓"), l.err, l.err.alpha(0.12));
                             }
                             for x in &mine {
                                 ui.key(&x.id, |ui| {
@@ -1462,7 +1464,7 @@ impl Window {
                 });
             }
             if groups.len() > SHOWN {
-                let name = if self.dash.all { "收起".into() } else { format!("其他 {} 類", groups.len() - SHOWN) };
+                let name = if self.dash.all { tr!("less§收起").into() } else { tr!("其他 {} 類", groups.len() - SHOWN) };
                 if ui.button(name).ghost().small().clicked() {
                     self.dash.all = !self.dash.all;
                 }
@@ -1470,10 +1472,10 @@ impl Window {
         });
         beside(ui, 1050.0, |ui, wide| {
             let hours = pick.days == 1;
-            card(ui, l, part(wide, 0.56), if hours { "每小時" } else { "每天" }, "", |ui| {
+            card(ui, l, part(wide, 0.56), if hours { tr!("每小時") } else { tr!("每天") }, "", |ui| {
                 let hues = [l.err, l.accent, Color::hex(BLUE), Color::hex(TEAL), l.warn];
                 let mut kinds: Vec<(String, Color)> = top.iter().zip(hues).map(|(t, c)| (t.to_string(), c)).collect();
-                kinds.push(("其他".into(), l.line_strong));
+                kinds.push((tr!("其他").into(), l.line_strong));
                 let (step, n) = if hours { (DAY / 24, 24) } else { (DAY, pick.days) };
                 let zone = zone() * 60_000;
                 // The day or hour it is here now, the last of them.
@@ -1490,10 +1492,10 @@ impl Window {
             });
             card(ui, l, Sizing::FILL, "", "", |ui| {
                 ui.row().w_fill().pb(8).items_center().children(|ui| {
-                    ui.text(if self.dash.by_agent { "Agent × 類別" } else { "模型 × 類別" }).text_size(13).font_semibold();
+                    ui.text(if self.dash.by_agent { tr!("Agent × 類別") } else { tr!("模型 × 類別") }).text_size(13).font_semibold();
                     ui.spacer();
                     let mut at = self.dash.by_agent as usize;
-                    if segments(ui, l, &["模型", "Agent"], &mut at) {
+                    if segments(ui, l, &[tr!("模型"), "Agent"], &mut at) {
                         self.dash.by_agent = at == 1;
                     }
                 });
@@ -1523,12 +1525,12 @@ impl Window {
                 let end = |ui: &mut Ui<'_>, s: &str, w: u32, ink: Color| ui.row().w(w).justify_end().children(|ui| drop(ui.text(s).text_size(12).text_color(ink)));
                 line(ui, "", true, &mut |ui, i| match used.get(i) {
                     Some(&k) => {
-                        let name = top.get(k).copied().unwrap_or("其他");
+                        let name = top.get(k).copied().unwrap_or(tr!("其他"));
                         let (_, r) = ui.row().w(Sizing::FILL).center().overflow_hidden().children_with_response(|ui| drop(ui.text(name).text_size(11.5).text_color(l.dim).truncate()));
                         ui.tooltip(&r, name);
                     }
-                    None if i == used.len() => end(ui, "合計", 34, l.dim),
-                    None => end(ui, "每百回合", 54, l.dim),
+                    None if i == used.len() => end(ui, tr!("合計"), 34, l.dim),
+                    None => end(ui, tr!("每百回合"), 54, l.dim),
                 });
                 for (name, counts) in &rows {
                     let total = counts.iter().sum::<usize>();
@@ -1563,14 +1565,14 @@ impl Window {
         cats.sort_by_key(|c| std::cmp::Reverse(c.1));
         ui.column().w_fill().pl(30).py(6).gap(8).children(|ui| {
             if let [(only, _)] = cats[..] {
-                ui.text(or(only, "（沒有小類）")).text_size(12).text_color(l.dim);
+                ui.text(or(only, tr!("（沒有小類）"))).text_size(12).text_color(l.dim);
             } else {
                 ui.flow().w_fill().gap(6).children(|ui| {
                     for (c, n) in &cats {
                         ui.key(c, |ui| {
                             let on = self.dash.category.as_deref() == Some(*c);
                             let (_, r) = ui.row().h(26).px(10).gap(6).items_center().rounded_full().border(1, if on { l.accent } else { l.line }).when(on, |r| r.bg(l.sel)).children_with_response(|ui| {
-                                ui.text(or(c, "（沒有小類）")).text_size(12);
+                                ui.text(or(c, tr!("（沒有小類）"))).text_size(12);
                                 ui.text(n).text_size(12).font_semibold();
                             });
                             if r.clicked() {
@@ -1585,20 +1587,20 @@ impl Window {
                 None if cats.len() == 1 => ms.iter().collect(),
                 None => return,
             };
-            const COLS: [Col; 5] = [("時間", 84.0, false), ("種類", 56.0, false), ("誰", 150.0, false), ("教訓", 70.0, false), ("內容", 0.0, false)];
-            heads(ui, l, &COLS);
+            let cols: [Col; 5] = [(tr!("時間"), 84.0, false), (tr!("種類"), 56.0, false), (tr!("誰"), 150.0, false), (tr!("教訓"), 70.0, false), (tr!("內容"), 0.0, false)];
+            heads(ui, l, &cols);
             for m in shown {
                 ui.key(&m.id, |ui| {
                     let ink = if m.chat_open { ink } else { ink.alpha(0.6) };
-                    let r = line(ui, l, &COLS, false, |ui, i| match i {
+                    let r = line(ui, l, &cols, false, |ui, i| match i {
                         0 => {
                             let (mo, d, h, mi) = date(m.at);
                             figure(ui, &format!("{mo}/{d} {h:02}:{mi:02}"), l.dim);
                         }
-                        1 => drop(pill(ui, match m.kind.as_str() { "task_failed" => "失敗", "task_back" => "退回", "doubt" => "質疑", "thumbs_down" => "倒讚", _ => "出錯" }, l.err, l.err.alpha(0.12))),
+                        1 => drop(pill(ui, match m.kind.as_str() { "task_failed" => tr!("失敗"), "task_back" => tr!("退回"), "doubt" => tr!("質疑"), "thumbs_down" => tr!("倒讚"), _ => tr!("出錯") }, l.err, l.err.alpha(0.12))),
                         2 => {
                             word(ui, &format!("@{}", or(&m.alias, "?")), ink);
-                            word(ui, or(&m.model, "沒記錄模型"), l.dim);
+                            word(ui, or(&m.model, tr!("沒記錄模型")), l.dim);
                         }
                         3 => match lessons.iter().find(|x| x.id == m.lesson) {
                             Some(x) => drop(pill(ui, &x.label, l.fg2, l.lit(0.6))),
@@ -1643,13 +1645,13 @@ fn after_lessons<'a>(ms: &[&Mistake], lessons: &[&'a Lesson]) -> Vec<(&'a Lesson
 
 fn fault(c: &str) -> &'static str {
     match c {
-        "notfound" => "找不到指令或檔案",
-        "auth" => "權限或登入",
-        "timeout" => "逾時",
-        "network" => "網路或連線",
-        "args" => "參數錯誤",
-        "exit" => "指令本身失敗",
-        _ => "其他",
+        "notfound" => tr!("找不到指令或檔案"),
+        "auth" => tr!("權限或登入"),
+        "timeout" => tr!("逾時"),
+        "network" => tr!("網路或連線"),
+        "args" => tr!("參數錯誤"),
+        "exit" => tr!("指令本身失敗"),
+        _ => tr!("其他"),
     }
 }
 
@@ -1658,10 +1660,10 @@ fn fault(c: &str) -> &'static str {
 fn resets(at: Option<f64>) -> (String, bool) {
     let Some(at) = at.filter(|a| *a > 0.0) else { return (String::new(), false) };
     match ((at * 1000.0 - now() as f64) / 60_000.0).round() as i64 {
-        ..=0 => ("已重置".into(), true),
-        m @ 1..60 => (format!("{m} 分後重置"), false),
-        m if (m + 30) / 60 < 48 => (format!("{} 小時後重置", (m + 30) / 60), false),
-        m => (format!("{} 天後重置", (m + 720) / 1440), false),
+        ..=0 => (tr!("已重置").into(), true),
+        m @ 1..60 => (tr!("{m} 分後重置"), false),
+        m if (m + 30) / 60 < 48 => (tr!("{} 小時後重置", (m + 30) / 60), false),
+        m => (tr!("{} 天後重置", (m + 720) / 1440), false),
     }
 }
 
