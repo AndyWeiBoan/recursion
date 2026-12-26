@@ -370,6 +370,7 @@ pub struct Window {
     pub set: crate::settings::State,
     pub ask: crate::home::Ask,
     pub dash: crate::dash::State,
+    pub tasks: crate::tasks::State,
     pub asked_accounts: bool,
     /// When their numbers were last asked for again.
     pub asked_usage: u64,
@@ -470,6 +471,7 @@ impl Window {
             renaming: Renaming::default(),
             set: Default::default(),
             ask: Default::default(),
+            tasks: Default::default(),
             dash: Default::default(),
             asked_accounts: false,
             asked_usage: 0,
@@ -4423,6 +4425,140 @@ mod tests {
             "polls": [{ "id": "q", "num": 1, "question": "先做哪個？", "options": ["聊天", "素材"], "voters": ["a", "b"], "votes": [], "status": "open" }]
         } }));
         h
+    }
+
+    /// The Tasks page over three projects: two agents at work in the first, one in the second.
+    fn with_tasks(size: (u32, u32)) -> Harness<Window> {
+        let mut h = sample();
+        h.resize(size.0, size.1);
+        let panel = |t: &str| json!({ "kind": "workspace", "title": t });
+        let project = |id: &str, name: &str, p: &str| json!({ "id": id, "name": name, "windows": [{ "id": format!("w{id}"), "root": { "panel": p } }] });
+        h.app.model.apply(json!({ "t": "state", "state": { "panels": { "p": panel("dev"), "q": panel("首頁"), "r": panel("筆記") }, "sessions": [project("s", "Recursion", "p"), project("t", "網站改版", "q"), project("u", "讀書", "r")] } }));
+        let now = crate::look::now();
+        let day = 86_400_000;
+        let done = |i: u64, text: &str| json!({ "msg": format!("m{i}"), "step": 0, "text": text, "from": if i % 2 == 0 { "a" } else { "b" }, "at": now - i * day / 2, "took": 36_000 });
+        let names = json!({ "a": { "alias": "claude", "kind": "claude" }, "b": { "alias": "codex", "kind": "codex" } });
+        let many: Vec<Value> = (0..40).map(|i| done(i * 20, &format!("第 {i} 件"))).collect();
+        h.app.model.apply(json!({ "t": "tasks", "mark": "1", "chats": [
+            { "panel": "p", "names": names, "done": many, "runs": [
+                { "from": "a", "status": "thinking", "since": now - 185_000, "msg": "l", "step": 1, "text": "寫任務頁", "done": 1, "of": 3 },
+                { "from": "b", "status": "thinking", "since": now - 61_000, "msg": "", "asked": "↩#12\n> 引用的\n看一下 分頁列" }] },
+            { "panel": "q", "names": names, "done": [done(1, "換大圖")], "runs": [{ "from": "a", "status": "waiting_permission", "since": now - 5_000, "msg": "x", "step": 0, "text": "刪掉舊圖", "done": 0, "of": 2 }] },
+            { "panel": "r", "names": names, "done": [done(6, "整理第三章")], "runs": [] }] }));
+        h.app.open(crate::home::TASKS);
+        h.settle();
+        h
+    }
+
+    /// Whether these words are anywhere, once or more.
+    fn seen(h: &Harness<Window>, words: &str) -> bool {
+        h.all(Role::Label).iter().any(|x| x.name() == Some(words))
+    }
+
+    #[test]
+    fn the_tasks_page_shows_who_is_on_what_and_all_it_did() {
+        let mut h = with_tasks((1280, 820));
+        assert!(!h.app.sent.borrow().iter().all(|m| m["t"] != "tasks"));
+        for there in ["寫任務頁", "看一下 分頁列", "@claude · dev", "等你核准：刪掉舊圖", "沒有人在跑", "剛完成：整理第三章", "第 0 件"] {
+            assert!(seen(&h, there), "{there}");
+        }
+        // The first is looked at at once; it is asked for by its turn.
+        let ask = sent(&h, "task_turn").pop().unwrap();
+        assert_eq!((&ask["panel"], &ask["from"], &ask["msg"]), (&json!("p"), &json!("b"), &json!("")));
+        h.click(Role::Label, "寫任務頁");
+        h.settle();
+        let ask = sent(&h, "task_turn").pop().unwrap();
+        assert_eq!((&ask["from"], &ask["msg"]), (&json!("a"), &json!("l")));
+        let t0 = crate::look::now() - 180_000;
+        let step = |id: u32, text: &str, state: &str, spans: Value| json!({ "id": id, "text": text, "state": state, "spans": spans });
+        let tool = |id: &str, at: u64, sum: &str, result: &str| json!({ "id": id, "from": "a", "kind": "tool", "name": "Bash", "ts": t0 + at, "ended": t0 + at + 900, "summary": sum, "detail": sum, "result": result });
+        let turn = json!({ "t": "task_turn", "mark": "1", "panel": "p", "from": "a", "msg": "l", "asked": { "text": "> ↩#3\n> 舊的\n做任務頁" }, "messages": [
+            { "id": "l", "from": "a", "kind": "todo", "ts": t0, "turn": true, "todos": [step(1, "看舊版", "done", json!([[t0 + 2_000, t0 + 60_000]])), step(2, "寫任務頁", "doing", json!([[t0 + 60_000, 0]])), step(3, "測試", "todo", json!([]))] },
+            tool("t0", 500, "ls 之前", "a"),
+            tool("t1", 3_000, "cat 舊版.rs", "舊版的內容"),
+            { "id": "w", "from": "a", "kind": "text", "ts": t0 + 61_000, "text": "先做**左邊**。" },
+            tool("t2", 62_000, "cargo check", "沒有錯"),
+        ] });
+        h.app.model.apply(turn);
+        h.settle();
+        picture(&mut h, "tasks");
+        for there in ["你交代的", "做任務頁", "看舊版", "測試", "先做左邊。", "cargo check"] {
+            assert!(seen(&h, there), "{there}");
+        }
+        assert!(!seen(&h, "cat 舊版.rs") && !seen(&h, "沒有錯") && !seen(&h, "ls 之前"), "another step's, and what is unfolded by a click");
+        h.click(Role::Label, "cargo check");
+        h.settle();
+        assert!(seen(&h, "沒有錯"));
+        h.click(Role::Label, "看舊版");
+        h.settle();
+        assert!(seen(&h, "cat 舊版.rs"));
+        assert!(!h.output().repaint, "nothing moves of itself");
+        // Something done, then down to the next by the key.
+        h.click(Role::Label, "第 0 件");
+        h.settle();
+        assert_eq!(sent(&h, "task_turn").pop().unwrap()["msg"], "m0");
+        h.key(Key::Down);
+        h.settle();
+        assert_eq!(sent(&h, "task_turn").pop().unwrap()["msg"], "m20");
+        // Its agent goes on to the next step: so does what is looked at, and to the end.
+        h.click(Role::Button, "到聊天看");
+        h.settle();
+        assert_eq!(h.app.open.as_deref(), Some("p"));
+    }
+
+    #[test]
+    fn tasks_are_of_one_project_or_by_agent_and_fold() {
+        let mut h = with_tasks((1280, 820));
+        h.click(Role::Label, "Agent 3");
+        h.settle();
+        assert!(seen(&h, "1 / 3") && seen(&h, "Recursion › dev") && !seen(&h, "第 0 件"));
+        picture(&mut h, "tasks-agents");
+        // The sidebar has the same word.
+        let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("專案")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        h.click_at((at.x + 4.0, at.y + 4.0));
+        h.settle();
+        // Folded, only its faces are left.
+        h.click(Role::Label, "2 位在跑");
+        h.settle();
+        assert!(!seen(&h, "寫任務頁") && !seen(&h, "第 0 件") && seen(&h, "2 位在跑"));
+        let named = |h: &Harness<Window>| h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).collect::<Vec<_>>();
+        let before = named(&h);
+        h.click(Role::Label, "所有專案");
+        h.settle();
+        // The list's own, not one it opened over.
+        let at = named(&h).into_iter().find(|r| !before.contains(r)).unwrap();
+        h.click_at((at.x + 4.0, at.y + 4.0));
+        h.settle();
+        picture(&mut h, "tasks-project");
+        assert!(seen(&h, "所有聊天") && seen(&h, "寫任務頁") && seen(&h, "第 6 件") && !seen(&h, "刪掉舊圖"));
+        // The day stays above what is of it.
+        let y = h.find(Role::Label, "第 0 件").unwrap().rect().y;
+        h.scroll_at((500.0, y + 60.0), 0.0, 700.0);
+        h.settle();
+        picture(&mut h, "tasks-scrolled");
+        assert!(!seen(&h, "第 0 件"));
+    }
+
+    #[test]
+    fn in_a_narrow_window_the_details_take_the_lists_place() {
+        let mut h = with_tasks((900, 700));
+        assert!(seen(&h, "寫任務頁") && !seen(&h, "到聊天看"));
+        h.click(Role::Label, "寫任務頁");
+        h.settle();
+        assert!(h.find(Role::Button, "到聊天看").is_some() && !seen(&h, "看一下 分頁列"));
+        h.click(Role::Button, "返回");
+        h.settle();
+        assert!(seen(&h, "看一下 分頁列"));
+    }
+
+    #[test]
+    fn a_daemon_of_before_the_tasks_page_is_asked_once_and_no_error_is_shown() {
+        let mut h = sample();
+        h.app.open(crate::home::TASKS);
+        h.settle();
+        h.app.model.apply(json!({ "t": "error", "msg": "bad message: unknown variant `tasks`, expected one of `x`" }));
+        h.settle();
+        assert!(h.app.model.error.is_none() && seen(&h, "背景程式還是舊版，更新後就看得到任務"));
     }
 
     #[test]

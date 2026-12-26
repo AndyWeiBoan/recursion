@@ -1,6 +1,6 @@
 //! The sidebar: where to go, the projects with their chats, and every agent by what it is doing.
 
-use crate::home::{ring, DASHBOARD, KNOWLEDGE, WELCOME};
+use crate::home::{ring, DASHBOARD, KNOWLEDGE, TASKS, WELCOME};
 use crate::icons;
 use crate::look::{ago, anew, beside, dot, look, now, tool, tool_if, zone, Icon, Look};
 use crate::model::{Entry, Kind, Member, Model, Project};
@@ -224,8 +224,8 @@ impl Window {
                 if ui.key(tr!("知識"), |ui| go(ui, icons::KNOWLEDGE.bold(18.0), tr!("知識"), page == KNOWLEDGE)) {
                     self.acts.push(Act::Open(KNOWLEDGE.into()));
                 }
-                if ui.key(tr!("任務"), |ui| go(ui, icons::TODO_LIST.bold(18.0), tr!("任務"), false)) {
-                    self.acts.push(Act::NotYet(tr!("任務")));
+                if ui.key(tr!("任務"), |ui| go(ui, icons::TODO_LIST.bold(18.0), tr!("任務"), page == TASKS)) {
+                    self.acts.push(Act::Open(TASKS.into()));
                 }
                 // Chats alone have no projects to add to.
                 if self.prefs.flat {

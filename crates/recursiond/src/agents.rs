@@ -1017,6 +1017,11 @@ impl Hub {
         let _ = self.tx.send(v.to_string());
     }
 
+    /// A chat as it is in memory, not kept there for this; false if it isn't there.
+    pub fn peek(&self, panel: &str, f: &mut dyn FnMut(&Workspace)) -> bool {
+        self.workspaces.lock().unwrap().get(panel).map(|ws| f(ws)).is_some()
+    }
+
     fn with_ws<R>(&self, panel: &str, f: impl FnOnce(&mut Workspace) -> R) -> R {
         let mut map = self.workspaces.lock().unwrap();
         self.used.lock().unwrap().insert(panel.to_string(), std::time::Instant::now());

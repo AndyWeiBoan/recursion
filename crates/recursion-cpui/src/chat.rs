@@ -369,7 +369,7 @@ impl Window {
                             let m = &chat.messages[*at];
                             // The last it wrote in a turn still going.
                             let live = at_work(&m.from) && chat.messages.iter().rev().find(|x| x.from == m.from && (x.kind == "todo" || x.turn)).is_some_and(|x| x.id == m.id);
-                            let plan = Plan { chat, m, calls: calls.iter().map(|&i| &chat.messages[i]).filter(|c| !keeps_list(c)).collect(), thoughts: thought.map(|i| &chat.messages[i]), live, panel };
+                            let plan = Plan { chat, m, calls: calls.iter().map(|&i| &chat.messages[i]).filter(|c| !keeps_list(c)).collect(), thoughts: thought.map(|i| &chat.messages[i]), said: vec![], live, panel };
                             ui.column().w_fill().pl(IN).pt(4).children(|ui| plan.show(ui, acts, unfolded));
                         }
                         Row::Earlier(at) => ui.column().w_fill().pl(IN - 8).pt(14).children(|ui| {
@@ -713,7 +713,7 @@ impl Say<'_> {
             ui.row().w(IN - 12).pl(2).children(|ui| avatar(ui, who.map_or("acp", |w| &w.kind), 22));
             ui.row().gap(7).items_center().children(|ui| {
                 ui.text(format_args!("@{}", self.chat.name(&m.from))).text_size(13).font_semibold().text_color(color);
-                if newest {
+                if newest && !turns {
                     ui.stack().size(12, 12).children(|ui| {
                         ui.column().size(12, 12).rounded_full().bg(color.alpha(0.16)).children(|_| {});
                         ui.column().size(6, 6).rounded_full().bg(color).self_center().justify_self_center().children(|_| {});

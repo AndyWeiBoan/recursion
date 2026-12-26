@@ -38,6 +38,7 @@ mod split;
 mod term;
 mod themes;
 mod tabs;
+mod tasks;
 mod update;
 mod view;
 mod web;

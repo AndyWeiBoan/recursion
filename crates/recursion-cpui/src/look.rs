@@ -377,6 +377,23 @@ pub fn date(ms: u64) -> (i32, i32, i32, i32) {
     (month as i32, (doy - (153 * mp + 2) / 5 + 1) as i32, (ms / 3_600_000 % 24) as i32, (ms / 60_000 % 60) as i32)
 }
 
+/// Which day it is here, counted from 1970, and its year, month and day.
+pub fn day(ms: u64) -> (i64, i64, u32, u32) {
+    let n = (ms as i64 / 60_000 + zone()).div_euclid(1440);
+    // Howard Hinnant's `civil_from_days`.
+    let z = n + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (n, yoe + era * 400 + (m <= 2) as i64, m as u32, (doy - (153 * mp + 2) / 5 + 1) as u32)
+}
+
+pub fn today() -> i64 {
+    day(now()).0
+}
+
 /// A time of day here, of milliseconds since 1970.
 #[cfg(unix)]
 pub fn clock(ms: u64) -> String {

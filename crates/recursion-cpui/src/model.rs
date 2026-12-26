@@ -770,6 +770,7 @@ pub struct Model {
     /// Done as asked, to be said once.
     pub said: Vec<String>,
     pub reports: crate::dash::Reports,
+    pub tasks: crate::tasks::Told,
     /// Knowledge, recaps and what goes with them.
     pub books: crate::books::Books,
     pub chats: HashMap<String, Chat>,
@@ -869,7 +870,10 @@ impl Model {
             return self.state(&state);
         }
         if kind == "error" {
-            self.error = Some(m["msg"].as_str().unwrap_or("?").into());
+            let why = m["msg"].as_str().unwrap_or("?");
+            if !self.tasks.unknown(why) {
+                self.error = Some(why.into());
+            }
             return;
         }
         if self.books.apply(&kind, &mut m) {
@@ -885,6 +889,8 @@ impl Model {
                 self.recent = m["chats"].as_array().into_iter().flatten().filter_map(|c| Some((c["panel"].as_str()?.into(), c["ts"].as_u64()?))).collect();
                 return;
             }
+            "tasks" => return self.tasks.report(&mut m),
+            "task_turn" => return self.tasks.turn(&mut m),
             "usage_report" => return self.reports.usage = Some((crate::look::now(), read(&mut m))),
             "stats_report" => return self.reports.stats = Some((crate::look::now(), read(&mut m))),
             "git_report" => return self.reports.git = Some((crate::look::now(), read(&mut m))),

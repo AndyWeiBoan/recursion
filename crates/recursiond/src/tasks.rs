@@ -1,0 +1,268 @@
+//! The Tasks page: what every agent at work is on, what the to-do lists of every chat had done, and
+//! one turn with all it took.
+
+use crate::recaps::{self, RecapRef};
+use crate::workspace::{Body, Member, MemberStatus, Message, Workspace};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+/// How much is sent of what a tool was given and gave: the page shows a dozen lines of it.
+const CUT: usize = 2000;
+/// How many of what is done are listed, the latest.
+const MOST: usize = 3000;
+
+/// A step of a list, done.
+#[derive(Debug, Clone, PartialEq)]
+struct Done {
+    msg: String,
+    step: usize,
+    text: String,
+    from: String,
+    at: u64,
+    took: u64,
+    recap: Option<u64>,
+}
+
+/// The steps done in these messages. One that a later turn's list has again is told once.
+fn done(messages: &[Message], recap: Option<u64>) -> Vec<Done> {
+    let mut last: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut out = Vec::new();
+    for m in messages {
+        let Body::Todo { todos } = &m.body else { continue };
+        let was = last.remove(m.from.as_str()).unwrap_or_default();
+        for (i, t) in todos.iter().enumerate().filter(|(_, t)| t.state == "done" && !was.contains(&t.text.as_str())) {
+            let at = t.spans.iter().map(|s| s.1.max(s.0)).max().unwrap_or(m.ts);
+            let took = t.spans.iter().map(|s| s.1.saturating_sub(s.0)).sum();
+            out.push(Done { msg: m.id.clone(), step: i, text: t.text.clone(), from: m.from.clone(), at, took, recap });
+        }
+        last.insert(&m.from, todos.iter().filter(|t| t.state == "done").map(|t| t.text.as_str()).collect());
+    }
+    out
+}
+
+/// Where an agent's turn that has this message (none: its latest) begins and ends in `all`.
+fn turn(all: &[Message], who: &str, msg: &str) -> Option<(usize, usize)> {
+    let own = |i: &usize| all[*i].from == who;
+    let at = if msg.is_empty() { (0..all.len()).rev().find(own)? } else { all.iter().position(|m| m.id == msg)? };
+    let from = (0..=at).rev().filter(own).find(|&i| all[i].turn).unwrap_or(at);
+    let to = (at + 1..all.len()).filter(own).find(|&i| all[i].turn).unwrap_or(all.len());
+    Some((from, to))
+}
+
+/// The human's words a turn answers.
+fn asked<'a>(all: &'a [Message], who: &str, from: usize) -> Option<&'a Message> {
+    all[..from].iter().rev().find(|m| m.from == "you" && matches!(m.body, Body::Text { .. }) && (m.to.is_empty() || m.to.iter().any(|t| t == who)))
+}
+
+fn words(m: &Message) -> &str {
+    if let Body::Text { text } = &m.body { text } else { "" }
+}
+
+/// What those at work in a chat are on.
+fn runs(ws: &Workspace) -> Vec<Value> {
+    let at_work = |m: &&Member| m.status != MemberStatus::Idle;
+    ws.members.iter().filter(at_work).map(|m| {
+        let (from, to) = turn(&ws.messages, &m.id, "").filter(|&(from, _)| ws.messages[from].ts >= m.busy_at).unwrap_or((ws.messages.len(), ws.messages.len()));
+        let list = ws.messages[from..to].iter().rev().find_map(|x| match &x.body {
+            Body::Todo { todos } if x.from == m.id && !todos.is_empty() => Some((x, todos)),
+            _ => None,
+        });
+        let on = list.and_then(|(_, t)| t.iter().position(|s| s.state == "doing").or(t.iter().position(|s| s.state != "done")));
+        json!({
+            "from": m.id, "status": m.status, "since": m.busy_at,
+            "msg": list.map_or("", |l| &l.0.id), "step": on,
+            "text": on.and_then(|i| Some(&list?.1[i].text)),
+            "done": list.map_or(0, |l| l.1.iter().filter(|s| s.state == "done").count()), "of": list.map_or(0, |l| l.1.len()),
+            "asked": asked(&ws.messages, &m.id, from).map(|a| words(a).chars().take(120).collect::<String>()),
+        })
+    }).collect()
+}
+
+/// What is known of a chat, by what it was read from.
+struct Read {
+    runs: Vec<Value>,
+    done: Vec<Done>,
+    names: Value,
+}
+
+fn read(ws: &Workspace) -> Read {
+    let former = ws.former.iter().map(|(id, f)| (id.clone(), json!({ "alias": f.alias, "kind": f.kind })));
+    let names = former.chain(ws.members.iter().map(|m| (m.id.clone(), json!({ "alias": m.alias, "kind": m.kind })))).collect::<serde_json::Map<_, _>>();
+    let mut all: Vec<Done> = ws.recaps.iter().filter(|r| !r.deleted).flat_map(put_away).collect();
+    all.extend(done(&ws.messages, None));
+    Read { runs: runs(ws), done: all, names: names.into() }
+}
+
+/// What a stretch put away had done: it doesn't change, so it is read once.
+fn put_away(r: &RecapRef) -> Vec<Done> {
+    static KEPT: OnceLock<Mutex<HashMap<(String, u64), Vec<Done>>>> = OnceLock::new();
+    let (kept, key) = (KEPT.get_or_init(Default::default), (r.project.clone(), r.id));
+    if let Some(d) = kept.lock().unwrap().get(&key) {
+        return d.clone();
+    }
+    let Ok(all) = recaps::messages(&r.project, r.id) else { return vec![] };
+    let d = done(&all, Some(r.id));
+    kept.lock().unwrap().insert(key, d.clone());
+    d
+}
+
+/// A chat no one looks at is not kept in memory for this: its file is read when it has changed.
+fn from_file(panel: &str) -> Value {
+    static KEPT: OnceLock<Mutex<HashMap<String, (Option<SystemTime>, Value)>>> = OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    let when = std::fs::metadata(Workspace::path(panel)).and_then(|m| m.modified()).ok();
+    if let Some((w, v)) = kept.lock().unwrap().get(panel) {
+        if *w == when {
+            return v.clone();
+        }
+    }
+    let v = told(panel, read(&Workspace::load(panel)));
+    kept.lock().unwrap().insert(panel.into(), (when, v.clone()));
+    v
+}
+
+fn told(panel: &str, r: Read) -> Value {
+    let done: Vec<Value> = r.done.iter().map(|d| json!({ "msg": d.msg, "step": d.step, "text": d.text, "from": d.from, "at": d.at, "took": d.took, "recap": d.recap })).collect();
+    json!({ "panel": panel, "names": r.names, "runs": r.runs, "done": done })
+}
+
+/// Marks an answer by what is in it; only the mark if the page has it already.
+fn marked(mut v: Value, have: &str) -> Value {
+    let mut h = DefaultHasher::new();
+    v.to_string().hash(&mut h);
+    let mark = format!("{:x}", h.finish());
+    if mark == have {
+        return json!({ "t": v["t"], "mark": mark, "same": true });
+    }
+    v["mark"] = mark.into();
+    v
+}
+
+/// Every chat's; `open`: looks in one that is in memory.
+pub fn report(panels: &[String], have: &str, open: impl Fn(&str, &mut dyn FnMut(&Workspace)) -> bool) -> Value {
+    let mut chats: Vec<Value> = panels.iter().map(|p| {
+        let mut out = None;
+        open(p, &mut |ws| out = Some(told(p, read(ws))));
+        out.unwrap_or_else(|| from_file(p))
+    }).collect();
+    // Of too many, the latest.
+    let mut at: Vec<u64> = chats.iter().flat_map(|c| c["done"].as_array().into_iter().flatten()).filter_map(|d| d["at"].as_u64()).collect();
+    if at.len() > MOST {
+        at.sort_unstable_by(|a, b| b.cmp(a));
+        let least = at[MOST - 1];
+        chats.iter_mut().filter_map(|c| c["done"].as_array_mut()).for_each(|d| d.retain(|d| d["at"].as_u64() >= Some(least)));
+    }
+    marked(json!({ "t": "tasks", "chats": chats }), have)
+}
+
+fn cut(s: &mut String) {
+    if let Some((at, _)) = s.char_indices().nth(CUT) {
+        s.truncate(at);
+        s.push_str("\n…");
+    }
+}
+
+/// A turn, and what the human asked for it: its words, thoughts, tools and list.
+/// `since`: when its agent began what it is on, for its latest: it may have said nothing yet.
+pub fn one(all: &[Message], who: &str, msg: &str, since: u64) -> Value {
+    let here = turn(all, who, msg).filter(|&(from, _)| !msg.is_empty() || all[from].ts >= since);
+    let (from, to) = match here {
+        Some(at) => at,
+        None if msg.is_empty() => (all.len(), all.len()),
+        None => return json!({}),
+    };
+    let mut out: Vec<Message> = all[from..to].iter().filter(|m| m.from == who && matches!(m.body, Body::Text { .. } | Body::Tool { .. } | Body::Think { .. } | Body::Todo { .. } | Body::Permission { .. })).cloned().collect();
+    for m in &mut out {
+        if let Body::Tool { detail, result, .. } = &mut m.body {
+            cut(detail);
+            result.iter_mut().for_each(cut);
+        }
+    }
+    let asked = asked(all, who, from).map(|m| json!({ "seq": m.seq, "ts": m.ts, "text": words(m) }));
+    json!({ "messages": out, "asked": asked })
+}
+
+/// The turn asked for, out of a chat or a stretch of it put away.
+pub fn detail(mut found: Value, panel: &str, who: &str, msg: &str, have: &str) -> Value {
+    (found["t"], found["panel"], found["from"], found["msg"]) = ("task_turn".into(), panel.into(), who.into(), msg.into());
+    let mut v = marked(found, have);
+    (v["panel"], v["from"], v["msg"]) = (panel.into(), who.into(), msg.into());
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msgs(v: Value) -> Vec<Message> {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn step(text: &str, state: &str, spans: Value) -> Value {
+        json!({ "text": text, "state": state, "id": 1, "spans": spans })
+    }
+
+    #[test]
+    fn what_is_done_is_told_once_though_a_later_list_has_it_again() {
+        let all = msgs(json!([
+            { "id": "1", "ts": 10, "from": "a", "turn": true, "kind": "todo", "todos": [step("讀", "done", json!([[10, 15], [20, 26]])), step("寫", "doing", json!([[26, 0]]))] },
+            { "id": "2", "ts": 40, "from": "b", "turn": true, "kind": "todo", "todos": [step("讀", "done", json!([]))] },
+            { "id": "3", "ts": 50, "from": "a", "turn": true, "kind": "todo", "todos": [step("讀", "done", json!([])), step("寫", "done", json!([[50, 60]]))] },
+        ]));
+        let got: Vec<_> = done(&all, None).into_iter().map(|d| (d.msg, d.text, d.at, d.took)).collect();
+        assert_eq!(got, [("1".into(), "讀".into(), 26, 11), ("2".into(), "讀".into(), 40, 0), ("3".to_string(), "寫".to_string(), 60, 10)]);
+    }
+
+    #[test]
+    fn a_turn_is_its_agents_own_with_the_words_it_answers() {
+        let text = |id: &str, from: &str, turn: bool, to: Value| json!({ "id": id, "ts": 1, "from": from, "turn": turn, "to": to, "kind": "text", "text": id });
+        let long = "字".repeat(CUT + 5);
+        let all = msgs(json!([
+            text("q1", "you", false, json!([])),
+            text("a1", "a", true, json!([])),
+            text("b1", "b", true, json!([])),
+            { "id": "a2", "ts": 2, "from": "a", "kind": "tool", "tool_use_id": "x", "name": "Bash", "summary": "", "result": long },
+            text("q2", "you", false, json!(["b"])),
+            text("a3", "a", true, json!([])),
+        ]));
+        let ids = |v: &Value| v["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let first = one(&all, "a", "a2", 0);
+        assert_eq!(ids(&first), ["a1", "a2"]);
+        assert_eq!(first["messages"][1]["result"].as_str().unwrap().chars().count(), CUT + 2);
+        let last = one(&all, "a", "", 0);
+        // The later words weren't for it.
+        assert_eq!((ids(&last), &last["asked"]["text"]), (vec!["a3".to_string()], &json!("q1")));
+        let whole = detail(last.clone(), "p", "a", "", "");
+        let again = detail(last, "p", "a", "", whole["mark"].as_str().unwrap());
+        assert!(again["same"] == true && again["messages"].is_null() && again["panel"] == "p");
+    }
+
+    #[test]
+    fn an_agent_that_said_nothing_yet_has_only_the_words_it_was_given() {
+        let all = msgs(json!([{ "id": "old", "ts": 1, "from": "a", "turn": true, "kind": "text", "text": "以前" }, { "id": "q", "ts": 5, "from": "you", "kind": "text", "text": "做" }]));
+        let v = one(&all, "a", "", 6);
+        assert_eq!((v["messages"].as_array().unwrap().len(), &v["asked"]["text"]), (0, &json!("做")));
+    }
+
+    #[test]
+    fn who_is_at_work_is_on_the_step_of_the_turn_it_is_in() {
+        let mut ws = Workspace::default();
+        ws.members = serde_json::from_value(json!([
+            { "id": "a", "kind": "claude", "alias": "claude", "status": "thinking", "busy_at": 30 },
+            { "id": "b", "kind": "codex", "alias": "codex", "status": "thinking", "busy_at": 90 },
+            { "id": "c", "kind": "codex", "alias": "idle" },
+        ])).unwrap();
+        ws.messages = msgs(json!([
+            { "id": "q", "ts": 20, "from": "you", "kind": "text", "text": "做" },
+            { "id": "l", "ts": 40, "from": "a", "turn": true, "kind": "todo", "todos": [step("讀", "done", json!([[40, 41]])), step("寫", "doing", json!([[41, 0]]))] },
+            { "id": "old", "ts": 40, "from": "b", "turn": true, "kind": "todo", "todos": [step("以前的", "doing", json!([]))] },
+        ]));
+        let r = runs(&ws);
+        assert_eq!(r.len(), 2);
+        assert_eq!((&r[0]["text"], &r[0]["done"], &r[0]["of"], &r[0]["asked"]), (&json!("寫"), &json!(1), &json!(2), &json!("做")));
+        assert!(r[1]["text"].is_null() && r[1]["msg"] == "", "its last turn's list is over");
+    }
+}

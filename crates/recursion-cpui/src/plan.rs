@@ -4,6 +4,7 @@
 //! time. 👎 sends the agent back to a step.
 use crate::chat::{call, flip, more, one_open, stands, sub_name, subs, took, Stands, TOOLS_SHOWN};
 use crate::icons;
+use crate::markdown;
 use crate::look::{RUNS, clock, look, now, tool};
 use crate::model::{Chat, Msg, Step, Thought};
 use crate::view::Act;
@@ -30,13 +31,15 @@ enum Bit<'a> {
     Thought(&'a Thought, String),
     Call(&'a Msg),
     Sub(&'a Msg),
+    /// Its words, where they aren't told apart (the Tasks page).
+    Said(&'a Msg),
 }
 
 impl Bit<'_> {
     fn ts(&self) -> u64 {
         match self {
             Bit::Thought(t, _) => t.start,
-            Bit::Call(m) | Bit::Sub(m) => m.ts,
+            Bit::Call(m) | Bit::Sub(m) | Bit::Said(m) => m.ts,
         }
     }
     fn key(&self) -> String {
@@ -44,6 +47,7 @@ impl Bit<'_> {
             Bit::Thought(_, k) => k.clone(),
             Bit::Call(m) => format!("one:{}", m.id),
             Bit::Sub(m) => format!("sub:{}", m.id),
+            Bit::Said(m) => format!("said:{}", m.id),
         }
     }
 }
@@ -79,6 +83,8 @@ pub struct Plan<'a> {
     /// The turn's calls and thoughts, whichever step they are of.
     pub calls: Vec<&'a Msg>,
     pub thoughts: Option<&'a Msg>,
+    /// Its words, to stand among what it did.
+    pub said: Vec<&'a Msg>,
     /// Its agent is on it now.
     pub live: bool,
     pub panel: &'a str,
@@ -139,6 +145,52 @@ impl Plan<'_> {
         }
     }
 
+    /// The step that is looked at opened, with all it took.
+    pub fn open_at(&self, step: Option<usize>, unfolded: &mut HashSet<String>) {
+        let keys = self.m.todos.iter().map(|s| self.key(s)).chain([self.loose()]);
+        unfolded.extend(keys.map(|k| format!("all:{k}")));
+        for s in &self.m.todos {
+            unfolded.remove(&self.key(s));
+        }
+        match step.and_then(|i| self.m.todos.get(i)).filter(|_| step.is_some_and(|i| !self.bits(Some(i)).is_empty())) {
+            Some(s) => unfolded.insert(self.key(s)),
+            // Of before steps had times, or with no list: all of the turn.
+            None => unfolded.insert(self.loose()),
+        };
+    }
+
+    fn loose(&self) -> String {
+        format!("loose:{}", self.m.id)
+    }
+
+    /// The whole turn with nothing of it left out: what was of no step, then each step.
+    pub fn whole(&self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, unfolded: &mut HashSet<String>) {
+        let (l, bits, key) = (look(ui), self.bits(None), self.loose());
+        if self.m.todos.is_empty() && bits.is_empty() {
+            ui.text(if self.live { tr!("才剛開始") } else { tr!("沒有留下明細") }).text_size(12.5).text_color(l.dim);
+        }
+        if !bits.is_empty() {
+            let open = unfolded.contains(&key);
+            let (_, r) = ui.row().w_fill().ml(-5).h(28).px(8).gap(9).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+                ui.row().w(12).children(|ui| drop(ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim)));
+                ui.text(if self.m.todos.is_empty() { tr!("它做的事") } else { tr!("沒列在待辦裡的") }).text_size(13).text_color(l.dim);
+                ui.text(self.words(&Step::default(), &bits, open)).text_size(12).text_color(l.dim2).truncate().w_fill();
+            });
+            if r.clicked() {
+                flip(unfolded, &key);
+            }
+            if open {
+                ui.key("loose", |ui| self.all(ui, &bits, &key, unfolded));
+            }
+        }
+        for i in 0..self.m.todos.len() {
+            ui.key(i, |ui| self.step(ui, i, acts, unfolded));
+        }
+        if self.live {
+            ui.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    }
+
     /// Whether its subagents may be at work: one in the background goes on after its turn.
     fn alive(&self) -> bool {
         self.live || self.chat.members.iter().any(|m| m.id == self.m.from && !m.bg_tasks.is_empty())
@@ -181,12 +233,14 @@ impl Plan<'_> {
         format!("step:{}:{}", self.m.id, s.id)
     }
 
-    fn bits(&self, i: usize) -> Vec<Bit<'_>> {
-        let of = |ts| step_at(&self.m.todos, ts) == Some(i);
+    /// What a step took; none: what was of no step.
+    fn bits(&self, i: Option<usize>) -> Vec<Bit<'_>> {
+        let of = |ts| step_at(&self.m.todos, ts) == i;
         let mut all: Vec<Bit> = self.calls.iter().filter(|c| of(c.ts)).map(|c| if c.sub.is_some() { Bit::Sub(c) } else { Bit::Call(c) }).collect();
         if let Some(m) = self.thoughts {
             all.extend(m.steps.iter().filter(|t| !t.text.trim().is_empty() && of(t.start)).map(|t| Bit::Thought(t, format!("thought:{}:{}", m.id, t.start))));
         }
+        all.extend(self.said.iter().filter(|m| of(m.ts)).map(|m| Bit::Said(m)));
         all.sort_by_key(Bit::ts);
         all
     }
@@ -200,6 +254,7 @@ impl Plan<'_> {
                 Bit::Thought(t, _) => t.end.is_none(),
                 Bit::Call(c) => c.under_way(),
                 Bit::Sub(c) => stands(self.chat, c, true) == Stands::Runs,
+                Bit::Said(m) => m.streaming,
             };
             let out = bits.iter().filter(|b| matches!(b, Bit::Sub(_)) && going(b)).count();
             // Open, it stands right under.
@@ -207,6 +262,7 @@ impl Plan<'_> {
                 Some(Bit::Sub(_)) if out > 1 => tr!("{out} 個 subagent 在做"),
                 Some(Bit::Sub(c)) => format!("subagent · {}", sub_name(c)),
                 Some(Bit::Call(c)) => named(c),
+                Some(Bit::Said(m)) => plain(m.text.trim().lines().next().unwrap_or("")),
                 Some(Bit::Thought(t, _)) => tr!("在想：{}", plain(t.text.trim().rsplit("\n\n").next().unwrap_or(""))),
                 None => String::new(),
             };
@@ -237,7 +293,7 @@ impl Plan<'_> {
         let (doing, over) = (s.state == "doing" && self.live, s.state == "done");
         let wrong = self.open_redo(s) || s.redo == "unchecked";
         let color = if wrong { l.err } else if doing { ink } else if over { l.faint } else { l.dim };
-        let (bits, key) = (self.bits(i), self.key(s));
+        let (bits, key) = (self.bits(Some(i)), self.key(s));
         let open = unfolded.contains(&key);
         ui.row().w_fill().ml(-5).h(28).gap(6).items_center().children(|ui| {
             let (_, r) = ui.row().w_fill().h(28).px(8).gap(9).items_center().rounded(6).when(!bits.is_empty(), |r| r.hover(|s| s.bg(l.lit(0.5)))).children_with_response(|ui| {
@@ -287,7 +343,7 @@ impl Plan<'_> {
             }
             // Its room is kept where there is none, for the times to stand under each other.
             ui.row().w(24).justify_center().children(|ui| {
-                if s.id != 0 && (over || doing) && !self.open_redo(s) && tool(ui, icons::THUMB_DOWN.at(14.0), tr!("不對：要它回來重查這一項"), false).clicked() {
+                if s.id != 0 && !self.panel.is_empty() && (over || doing) && !self.open_redo(s) && tool(ui, icons::THUMB_DOWN.at(14.0), tr!("不對：要它回來重查這一項"), false).clicked() {
                     acts.push(Act::Send(json!({ "t": "step_wrong", "panel": self.panel, "msg": self.m.id, "step": s.id })));
                 }
             });
@@ -313,6 +369,7 @@ impl Plan<'_> {
                     ui.key(b.key(), |ui| match b {
                         Bit::Call(c) => call(ui, c, self.live, true, unfolded),
                         Bit::Thought(t, key) => self.thought(ui, t, key, unfolded),
+                        Bit::Said(m) => drop(ui.column().w_fill().px(6).py(5).children(|ui| drop(markdown::show(ui, &markdown::parse(&m.text), 13.0)))),
                         Bit::Sub(_) => {}
                     });
                 }

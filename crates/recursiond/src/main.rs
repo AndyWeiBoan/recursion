@@ -44,6 +44,7 @@ mod repos;
 mod termtool;
 mod reposcan;
 mod stats;
+mod tasks;
 mod usage;
 mod workspace;
 
@@ -528,6 +529,11 @@ enum In {
     /// Home's Dashboard: what the agents used over the last `days` days, for one session or all
     /// (`tz`: the human's minutes east of UTC, for where days begin).
     UsageReport { days: u64, #[serde(default)] session: Option<String>, #[serde(default)] tz: i64 },
+    /// The Tasks page (tasks.rs): what those at work are on and what was done, in every open chat;
+    /// `have`: the mark of the answer the page has, which isn't sent again.
+    Tasks { #[serde(default)] have: String },
+    /// One turn of an agent's, by a message of it ("": its latest), `recap`: in a stretch put away.
+    TaskTurn { panel: String, from: String, #[serde(default)] msg: String, #[serde(default)] recap: Option<u64>, #[serde(default)] have: String },
     /// Home's Dashboard, "Tools & data" (stats.rs): `runs` "all", "only" or "none".
     StatsReport { days: u64, #[serde(default)] session: Option<String>, #[serde(default)] tz: i64, #[serde(default)] runs: String },
     /// Home's Dashboard, "Project activity" (gitstats.rs): every project's commits and worktrees.
@@ -1766,6 +1772,33 @@ impl App {
                 .await
                 .map_err(|e| e.to_string())?;
                 reply = Some(report.to_string());
+                changed = false;
+            }
+            Tasks { have } => {
+                let panels: Vec<String> = self.every_chat().into_iter().filter(|c| c.4).map(|c| c.0).collect();
+                let hub = self.hub.clone();
+                let report = tokio::task::spawn_blocking(move || tasks::report(&panels, &have, |p, f| hub.peek(p, f))).await.map_err(|e| e.to_string())?;
+                reply = Some(report.to_string());
+                changed = false;
+            }
+            TaskTurn { panel, from, msg, recap, have } => {
+                let project = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()).ok_or("panel not found")?;
+                let hub = self.hub.clone();
+                let turn = tokio::task::spawn_blocking(move || {
+                    let mut found = serde_json::json!({});
+                    if let Some(id) = recap {
+                        found = recaps::messages(&project, id).map_or(found, |all| tasks::one(&all, &from, &msg, 0));
+                    } else {
+                        let mut look = |ws: &workspace::Workspace| found = tasks::one(&ws.messages, &from, &msg, ws.members.iter().find(|m| m.id == from).map_or(0, |m| m.busy_at));
+                        if !hub.peek(&panel, &mut look) {
+                            look(&workspace::Workspace::load(&panel));
+                        }
+                    }
+                    tasks::detail(found, &panel, &from, &msg, &have)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                reply = Some(turn.to_string());
                 changed = false;
             }
             StatsReport { days, session, tz, runs } => {

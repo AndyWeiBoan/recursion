@@ -15,9 +15,10 @@ use serde_json::{json, Value};
 pub const WELCOME: &str = "page:welcome";
 pub const DASHBOARD: &str = "page:dashboard";
 pub const KNOWLEDGE: &str = "page:knowledge";
+pub const TASKS: &str = "page:tasks";
 
 pub fn is_page(panel: &str) -> bool {
-    [WELCOME, DASHBOARD, KNOWLEDGE].contains(&panel)
+    [WELCOME, DASHBOARD, KNOWLEDGE, TASKS].contains(&panel)
 }
 
 /// The question being written.
@@ -96,6 +97,7 @@ impl Window {
         match page {
             WELCOME => self.welcome(ui),
             KNOWLEDGE => self.know_page(ui),
+            TASKS => self.tasks_page(ui),
             _ => self.dashboard(ui),
         }
     }

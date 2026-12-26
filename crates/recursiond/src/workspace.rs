@@ -1829,8 +1829,12 @@ impl Workspace {
         }
     }
 
+    pub fn path(panel: &str) -> std::path::PathBuf {
+        dir().join(format!("{panel}.json"))
+    }
+
     pub fn load(panel: &str) -> Self {
-        let path = dir().join(format!("{panel}.json"));
+        let path = Self::path(panel);
         std::fs::read(&path)
             .ok()
             .and_then(|b| match serde_json::from_slice::<Workspace>(&b) {
