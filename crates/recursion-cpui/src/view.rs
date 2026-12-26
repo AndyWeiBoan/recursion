@@ -39,6 +39,8 @@ pub enum Act {
     Back,
     Forward,
     Say(String),
+    /// What was chosen to be saved was, or not all of it.
+    Saved(String, bool),
     /// A chat put away up to a message, or as far as it goes: asked first.
     Archive { panel: String, upto: Option<u64> },
     /// A recap to read, at a message of it.
@@ -267,6 +269,12 @@ pub struct Window {
     /// The keyboard was the input box's in the last frame.
     pub typing: bool,
     pub home: PathBuf,
+    /// The computer it is of, when not this one (remote.rs).
+    pub far: Option<String>,
+    pub hosts: crate::hosts::Hosts,
+    pub browse: crate::browse::Browse,
+    /// What is done in the background says, once it is.
+    later: (std::sync::mpsc::Sender<Act>, std::sync::mpsc::Receiver<Act>),
     /// It draws the lights that close and minimize it.
     bare: bool,
     daemon: Option<Daemon>,
@@ -376,6 +384,10 @@ impl Window {
         Window {
             boards_at: if home.as_os_str().is_empty() { home.clone() } else { home.join("board-drafts") },
             home,
+            far: None,
+            hosts: Default::default(),
+            browse: Default::default(),
+            later: std::sync::mpsc::channel(),
             bare,
             daemon: None,
             model: Model::default(),
@@ -523,6 +535,37 @@ impl Window {
         self.model.projects.iter().find(|p| p.chats.iter().any(|c| c.panel == panel))
     }
 
+    /// Where the files a chat speaks of are read from.
+    pub fn root_of(&self, panel: &str) -> PathBuf {
+        crate::remote::root(panel, self.project_of(panel).map_or("", |p| &p.cwd))
+    }
+
+    /// Does something that may wait for another computer (`far`) without the window waiting for it.
+    pub fn soon(&mut self, waker: cpui::Waker, far: bool, f: impl FnOnce() -> Option<Act> + Send + 'static) {
+        if !far {
+            return self.acts.extend(f());
+        }
+        let to = self.later.0.clone();
+        let _ = std::thread::Builder::new().name("soon".into()).spawn(move || {
+            if let Some(a) = f() {
+                let _ = to.send(a);
+                waker.wake();
+            }
+        });
+    }
+
+    /// Files of this computer dropped on another's chat: its agents can't read them here. Pictures
+    /// are sent over as pasted ones are.
+    pub fn take_over(&mut self, waker: cpui::Waker, panel: &str, files: Vec<PathBuf>) {
+        for f in files {
+            let (panel, name) = (panel.to_string(), f.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            self.soon(waker.clone(), true, move || Some(match crate::remote::picture(&panel, &f) {
+                Some(m) => Act::Send(m),
+                None => Act::Say(tr!("「{name}」在這台電腦上，那台的 agent 讀不到：只有圖片能直接丟過去")),
+            }));
+        }
+    }
+
     pub fn entry(&self, panel: &str) -> Option<&Entry> {
         self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.panel == panel)
     }
@@ -551,6 +594,7 @@ impl Window {
             match e {
                 Event::Joined => {
                     self.away = None;
+                    self.media.again();
                     self.asked_accounts = true;
                     d.send(json!({ "t": if self.prefs.usage { "accounts_refresh" } else { "accounts_list" } }));
                     self.dash.again();
@@ -606,6 +650,9 @@ impl Window {
 
     /// One of the daemon's messages; and whether what was sent is there by it.
     pub fn got(&mut self, m: Value) {
+        if m["t"] == "dir_list" {
+            return self.looked_in(m);
+        }
         if m["t"] == "ws_unqueued" {
             return self.taken_back(m);
         }
@@ -961,6 +1008,12 @@ impl Window {
             Act::Know(key) => self.show_known(key),
             Act::Propose { panel, msg, by, item } => self.propose(ui, panel, msg, &by, *item),
             Act::Say(s) => drop(ui.toast(s)),
+            Act::Saved(s, all) => {
+                if all {
+                    self.mat.done_picking();
+                }
+                ui.toast(s);
+            }
             Act::NotYet(what) => drop(ui.toast(tr!("「{what}」在 CPUI 版還沒接上")).key("not yet")),
             Act::Settings(page) => self.open_settings(ui, page),
             Act::Read(what) => {
@@ -1076,14 +1129,20 @@ impl Window {
             Act::File { panel, path } => {
                 // Looked at, never run: only kinds that a viewer opens.
                 const SEEN: [&str; 16] = ["md", "txt", "log", "csv", "json", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg", "mp4", "webm", "mp3", "wav"];
-                let file = std::path::Path::new(self.project_of(&panel).map_or("", |p| &p.cwd)).join(&path);
+                let file = crate::remote::at(&self.root_of(&panel), &path);
                 let kind = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
                 if !SEEN.contains(&kind.as_str()) {
                     ui.toast(tr!("這種檔案不從這裡打開：{path}"));
-                } else if !file.is_file() {
-                    ui.toast(tr!("檔案不在了：{path}"));
                 } else {
-                    crate::chat::open_with_system(&file.to_string_lossy());
+                    let far = self.far.is_some();
+                    self.soon(ui.waker(), far, move || match crate::remote::ready(&file) {
+                        Err(why) => Some(Act::Say(why)),
+                        Ok(()) if !file.is_file() => Some(Act::Say(tr!("檔案不在了：{path}"))),
+                        Ok(()) => {
+                            crate::chat::open_with_system(&file.to_string_lossy());
+                            None
+                        }
+                    });
                 }
             }
             Act::Attach { panel, path } => {
@@ -1160,6 +1219,10 @@ impl Window {
             let corner = (self.corner_width(ui) - self.sight * self.prefs.side - 3.0).max(0.0);
             if corner > 0.0 {
                 ui.row().w(corner).children(|_| {});
+            }
+            // With the sidebar away, here.
+            if !self.prefs.side_open {
+                self.far_mark(ui, l);
             }
             // Home's pages have no tabs.
             if self.open.as_ref().is_some_and(|o| is_page(o)) {
@@ -1291,6 +1354,7 @@ impl Window {
             }
         }
         self.poll_form(ui);
+        self.browse_dialog(ui);
         self.split_keys(ui);
         self.settings(ui);
         self.reading(ui);
@@ -1346,6 +1410,9 @@ impl Window {
     fn main(&mut self, ui: &mut Ui<'_>) {
         ui.column().fill().overflow_hidden().children(|ui| {
             self.bar(ui);
+            if self.far_first(ui) {
+                return;
+            }
             if let Some(page) = self.open.clone().filter(|o| is_page(o)) {
                 return self.home_page(ui, &page);
             }
@@ -1482,6 +1549,8 @@ impl App for Window {
             self.boards_left();
         }
         self.media.news(ui);
+        self.acts.extend(self.later.1.try_iter());
+        self.hosts_news(ui);
         self.term_keys(ui);
         self.take_in(ui);
         self.send_held();
@@ -4477,5 +4546,108 @@ mod tests {
         h.click(Role::Button, "改一下再同意");
         h.settle();
         assert!(h.find(Role::Label, "修改 @claude 的提案後同意").is_some());
+    }
+
+    /// Another computer's window: which one it is, folders and files picked there, and what of this
+    /// computer is dropped on it.
+    #[test]
+    fn another_computers_window() {
+        let mut h = window(vec![]);
+        h.app.far = Some("x1".into());
+        h.app.away = Some("正在連到 x1…".into());
+        h.app.model.projects.clear();
+        h.advance(std::time::Duration::from_millis(300));
+        assert!(h.find(Role::Label, "正在連到 x1…").is_some(), "why it isn't there yet");
+        picture(&mut h, "far-first");
+        h.app.away = None;
+        h.app.got(json!({ "t": "state", "state": { "theme": "claude-dark", "panels": { "p": { "kind": "workspace", "title": "dev" } }, "sessions": [{ "id": "s", "name": "Recursion", "cwd": "/src", "windows": [{ "id": "w", "root": { "panel": "p" } }] }] } }));
+        h.app.model.chats.insert("p".into(), Default::default());
+        (h.app.open, h.app.tabs) = (Some("p".into()), vec!["p".into()]);
+        h.settle();
+
+        let last = |h: &Harness<Window>, t: &str| h.app.sent.borrow().iter().rev().find(|m| m["t"] == t).cloned().unwrap_or_default();
+        let answer = |h: &mut Harness<Window>, path: &str, all: Value| {
+            let req = last(h, "dir_list")["req"].clone();
+            h.app.got(json!({ "t": "dir_list", "req": req, "home": "/home/me", "path": path, "parent": "/home", "entries": all }));
+            h.advance(std::time::Duration::from_millis(300));
+            h.settle();
+        };
+        h.click(Role::Label, "新增專案");
+        h.advance(std::time::Duration::from_millis(300));
+        let asked = last(&h, "dir_list");
+        assert_eq!((&asked["path"], &asked["files"]), (&json!(""), &json!(false)));
+        // One that comes after another was asked for is not it.
+        h.app.got(json!({ "t": "dir_list", "req": "0", "path": "/wrong", "entries": [] }));
+        answer(&mut h, "/home/me", json!([{ "name": "code", "path": "/home/me/code", "is_git": false, "is_dir": true }, { "name": "site", "path": "/home/me/site", "is_git": true, "is_dir": true }]));
+        picture(&mut h, "far-folders");
+        h.click(Role::Label, "code");
+        h.advance(Duration::from_millis(300));
+        assert_eq!(last(&h, "dir_list")["path"], "/home/me/code");
+        answer(&mut h, "/home/me/code", json!([]));
+        h.click(Role::Button, "用這個資料夾");
+        h.settle();
+        assert_eq!(last(&h, "session_create"), json!({ "t": "session_create", "name": "code", "cwd": "/home/me/code", "kind": "workspace" }));
+
+        h.click(Role::Button, "引用檔案（也可以把檔案拖進來）");
+        h.advance(Duration::from_millis(300));
+        let asked = last(&h, "dir_list");
+        assert_eq!((&asked["path"], &asked["files"]), (&json!("/home/me/code"), &json!(true)), "where the last was picked");
+        answer(&mut h, "/home/me/code", json!([{ "name": "a.pdf", "path": "/home/me/code/a.pdf", "is_dir": false }, { "name": "b.csv", "path": "/home/me/code/b.csv", "is_dir": false }]));
+        h.click(Role::Label, "a.pdf");
+        h.settle();
+        picture(&mut h, "far-files");
+        h.click(Role::Button, "引用 1 個");
+        h.settle();
+        assert_eq!(last(&h, "files_grant")["paths"], json!(["/home/me/code/a.pdf"]));
+
+        let dir = std::env::temp_dir().join(format!("recursion-far-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.png"), "png").unwrap();
+        std::fs::write(dir.join("x.zip"), "zip").unwrap();
+        let begun = Instant::now();
+        h.app.take_over(cpui::Waker::new(|| {}), "p", vec![dir.join("x.png"), dir.join("x.zip")]);
+        while last(&h, "image_paste").is_null() && begun.elapsed() < Duration::from_secs(5) {
+            h.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(last(&h, "image_paste"), json!({ "t": "image_paste", "panel": "p", "data": "cG5n", "mime": "image/png" }));
+        assert!(h.app.sent.borrow().iter().all(|m| m["t"] != "files_grant" || !m.to_string().contains("x.zip")));
+        std::fs::remove_dir_all(dir).unwrap();
+
+        // The line drops: said by its mark, and with the sidebar away too.
+        h.app.away = Some("跟 x1 的連線斷了，正在重連…".into());
+        h.app.prefs.side_open = false;
+        h.advance(Duration::from_millis(600));
+        assert!(h.all(Role::Label).iter().any(|e| e.name() == Some("x1")));
+        picture(&mut h, "far-dropped");
+    }
+
+    /// Settings › 遠端主機: kept for the next time, tested where it stands, and a wrong name taken for none.
+    #[test]
+    fn remote_hosts_page() {
+        let home = std::env::temp_dir().join(format!("recursion-hosts-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("remotes.json"), r#"["-bad"]"#).unwrap();
+        let mut h = window(vec![]);
+        h.app.home = home.clone();
+        h.app.acts.push(Act::Settings(Page::Remote));
+        h.frame();
+        h.advance(Duration::from_millis(300));
+        assert!(h.find(Role::Label, "-bad").is_some());
+        h.click(Role::Button, "測試連線");
+        let begun = Instant::now();
+        while h.find(Role::Label, "這不是主機的名字").is_none() && begun.elapsed() < Duration::from_secs(5) {
+            h.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(h.find(Role::Label, "這不是主機的名字").is_some());
+        h.click(Role::TextInput, "主機");
+        h.type_text("me@x1");
+        h.click(Role::Button, "新增");
+        h.settle();
+        assert_eq!(crate::remote::saved(&home), ["-bad", "me@x1"]);
+        picture(&mut h, "hosts");
+        drop(h);
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

@@ -412,7 +412,7 @@ impl Window {
                             Page::Keys => keys(ui, l),
                             Page::About => self.about(ui, l),
                             Page::Extras => self.resources(ui, l),
-                            Page::Remote => hint(ui, l, tr!("遠端主機在 CPUI 版還沒接上，先在 Recursion 裡設定。")),
+                            Page::Remote => self.hosts(ui, l),
                         });
                     });
                 });
@@ -740,7 +740,9 @@ impl Window {
     fn about(&mut self, ui: &mut Ui<'_>, l: Look) {
         let Some(i) = &self.model.info else {
             // With no daemon to say of itself, an update may be the way out.
-            self.release_box(ui);
+            if self.far.is_none() {
+                self.release_box(ui);
+            }
             return;
         };
         let rows = [
@@ -760,7 +762,10 @@ impl Window {
                 });
             }
         });
-        self.release_box(ui);
+        // Another computer's Recursion is updated there, and this program from its own window.
+        if self.far.is_none() {
+            self.release_box(ui);
+        }
         ui.row().w_fill().px(16).py(14).gap(16).items_center().rounded(10).border(1, l.line).children(|ui| {
             ui.column().w_fill().gap(4).children(|ui| {
                 ui.text(tr!("重啟背景服務")).text_size(13).font_semibold();

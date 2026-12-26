@@ -53,6 +53,10 @@ fn exe() -> Option<&'static Path> {
 }
 
 fn bundled() -> Option<Bundled> {
+    // Another computer's daemon is its own to keep.
+    if crate::remote::on() {
+        return None;
+    }
     let beside = |name: &str, var: &str| {
         let p = std::env::var_os(var).map(PathBuf::from).or_else(|| Some(exe()?.parent()?.join(name)))?;
         p.exists().then_some(p)
@@ -371,6 +375,16 @@ fn ask(what: &str, home: &Path, mut line: impl FnMut(Value)) -> Result<(), Strin
 
 /// This window's program again, as it now is on disk.
 fn again() -> std::io::Result<()> {
+    begun(&std::env::args_os().skip(1).filter(|_| !cfg!(target_os = "macos")).collect::<Vec<_>>())
+}
+
+/// Another window of this program, of the Recursion on `host`.
+pub fn window_of(host: &str) -> std::io::Result<()> {
+    let live = std::env::args_os().skip(1).filter(|a| a == "--live");
+    begun(&live.chain(["--remote".into(), host.into()]).collect::<Vec<_>>())
+}
+
+fn begun(args: &[std::ffi::OsString]) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
     let mut c = match installed() {
         // Told its folder by a variable, it is to be told again: what `open` starts isn't.
@@ -378,10 +392,13 @@ fn again() -> std::io::Result<()> {
         Some(("app", app)) => {
             let mut c = Command::new("/usr/bin/open");
             c.arg("-n").arg(app);
+            if !args.is_empty() {
+                c.arg("--args");
+            }
             c
         }
         Some((_, app)) => Command::new(app),
-        None => return Err(std::io::Error::other("not installed")),
+        None => Command::new(exe().ok_or(std::io::Error::other("no program"))?),
     };
     if std::env::var_os("APPIMAGE").is_some() {
         // The new one says its own.
@@ -389,8 +406,10 @@ fn again() -> std::io::Result<()> {
             c.env_remove(k);
         }
     }
-    c.args(std::env::args_os().skip(1).filter(|_| !cfg!(target_os = "macos")));
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ())
+    let mut c = c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    // Not left behind as a dead one when it ends before this window.
+    let _ = std::thread::Builder::new().name("beside".into()).spawn(move || c.wait());
+    Ok(())
 }
 
 impl Window {

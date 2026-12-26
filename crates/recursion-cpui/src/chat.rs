@@ -234,7 +234,7 @@ impl Window {
         if self.read.len() > READ {
             self.read.clear();
         }
-        let root = std::path::PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
+        let root = self.root_of(panel);
         let (lines, read, unfolded, acts, shown) = (&self.lines[panel].1, &mut self.read, &mut self.unfolded, &mut self.acts, &mut self.media);
         let (books, chip, cards) = (&mut self.model.books, &mut self.know.chip, &mut self.cards);
         // Each agent's latest turn is marked, by where its name is.

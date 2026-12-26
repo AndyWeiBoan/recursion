@@ -208,8 +208,13 @@ impl Window {
         let away = self.away.is_some();
         // Dropped on the window, wherever: the daemon lets them in to the chat and says so.
         if !ui.dropped_files().is_empty() {
-            let paths: Vec<_> = ui.dropped_files().iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            self.acts.push(Act::Send(json!({ "t": "files_grant", "panel": panel, "paths": paths })));
+            let files = ui.dropped_files().to_vec();
+            if self.far.is_some() {
+                self.take_over(ui.waker(), panel, files);
+            } else {
+                let paths: Vec<_> = files.iter().map(|p| p.to_string_lossy()).collect();
+                self.acts.push(Act::Send(json!({ "t": "files_grant", "panel": panel, "paths": paths })));
+            }
         }
         let mut draft = self.drafts.remove(panel).unwrap_or_default();
         // Out of the model while the box is drawn: its parts change the window.
@@ -390,7 +395,7 @@ impl Window {
         if d.files.is_empty() && d.spells.is_empty() && d.skill.is_none() && d.refs.is_empty() && d.asks.is_empty() {
             return;
         }
-        let root = std::path::PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
+        let root = self.root_of(panel);
         ui.flow().w_fill().px(6).gap(6).children(|ui| {
             let media = &mut self.media;
             // A picture is seen, not named; its cross always there, as nothing else says it can go.
@@ -451,7 +456,11 @@ impl Window {
             self.formats = !self.formats;
         }
         if tool(ui, icons::ATTACH, tr!("引用檔案（也可以把檔案拖進來）"), false).clicked() {
-            ui.show_file_dialog(("files", panel), FileDialog::open_files().title(tr!("選擇檔案")));
+            if self.far.is_some() {
+                self.pick(ui, crate::browse::For::Files(panel.into()));
+            } else {
+                ui.show_file_dialog(("files", panel), FileDialog::open_files().title(tr!("選擇檔案")));
+            }
         }
         if let Some(paths) = ui.file_dialog_result(("files", panel)) {
             let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();

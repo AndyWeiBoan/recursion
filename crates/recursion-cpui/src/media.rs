@@ -6,6 +6,7 @@ use crate::icons;
 use crate::look::{look, Icon};
 use crate::model::Msg;
 use crate::play::{self, Do, Player};
+use crate::remote;
 use crate::view::{Act, Window};
 use cpui::{Bitmap, ClipboardImage, Color, CursorIcon, FileDialog, FillRule, Gradient, Key, Painter, Path as Line, Place, Rect, Response, Sizing, Ui, Waker};
 use std::collections::HashMap;
@@ -286,6 +287,12 @@ fn sign(p: &mut Painter<'_>, playing: bool, size: f32, color: Color) {
 }
 
 impl Media {
+    /// What couldn't be had while the line was down is tried again.
+    pub fn again(&mut self) {
+        self.pics.retain(|_, p| !matches!(p.got, Some(None)));
+        self.plays.retain(|_, p| p.failed.is_none());
+    }
+
     fn job(&mut self, waker: Waker, job: Job) {
         let back = self.back.0.clone();
         let to = self.to.get_or_insert_with(|| {
@@ -294,8 +301,8 @@ impl Media {
             let _ = std::thread::Builder::new().name("media".into()).spawn(move || {
                 for j in jobs {
                     let done = match j {
-                        Job::Picture(p, want) => { let got = read(&p, want); Done::Picture(p, want, got) }
-                        Job::Wave(p) => { let got = play::wave(&p); Done::Wave(p, got) }
+                        Job::Picture(p, want) => { let got = remote::ready(&p).ok().and_then(|_| read(&p, want)); Done::Picture(p, want, got) }
+                        Job::Wave(p) => { let got = remote::ready(&p).ok().and_then(|_| play::wave(&p)); Done::Wave(p, got) }
                     };
                     if back.send(done).is_err() {
                         return;
@@ -419,7 +426,7 @@ impl Media {
         let px = |x: f32| (x * k).round() as u32;
         let (w, h) = if one { (ui.available_width().min(360.0), 270.0) } else { (128.0, 128.0) };
         let want = if one { Want::Within(px(360.0), px(270.0)) } else { Want::Square(px(128.0)) };
-        let got: Vec<_> = pics.iter().map(|p| self.picture(ui, &root.join(&p.path), want)).collect();
+        let got: Vec<_> = pics.iter().map(|p| self.picture(ui, &remote::at(root, &p.path), want)).collect();
         let mark = |i: usize| got[i].as_ref().and_then(|g| g.as_ref()).map(|g| g.1);
         // The same picture by two names is there once.
         let shown: Vec<usize> = (0..pics.len()).filter(|&i| mark(i).is_none_or(|m| (0..i).all(|j| mark(j) != Some(m)))).collect();
@@ -466,7 +473,7 @@ impl Media {
     /// A picture the human sends or sent, small (in `within`) among what goes with the words: whether it can be shown, and was pressed.
     pub fn chip(&mut self, ui: &mut Ui<'_>, path: &str, root: &Path, within: (f32, f32)) -> (bool, bool) {
         let (l, k) = (look(ui), ui.scale_factor());
-        let b = self.picture(ui, &root.join(path), Want::Within((within.0 * k) as u32, (within.1 * k) as u32));
+        let b = self.picture(ui, &remote::at(root, path), Want::Within((within.0 * k) as u32, (within.1 * k) as u32));
         let Some(Some((b, _))) = b else {
             if b.is_none() {
                 ui.row().size(within.1, within.1).rounded(7).bg(l.raised).children(|_| {});
@@ -487,7 +494,7 @@ impl Media {
         let (l, k, room) = (look(ui), ui.scale_factor(), ui.available_width());
         // In steps: the panel made wider would have it made anew at each point.
         let want = Want::Within(((room * k / 64.0).ceil() * 64.0) as u32, 4096);
-        match self.picture(ui, &root.join(&s.path), want) {
+        match self.picture(ui, &remote::at(root, &s.path), want) {
             None => ui.row().w_fill().h(120).center().children(|ui| drop(ui.spinner())),
             Some(None) => drop(ui.text(tr!("這張圖打不開。")).text_size(13).text_color(l.dim)),
             Some(Some((b, _))) => {
@@ -511,7 +518,7 @@ impl Media {
             acts.push(Act::Attach { panel: panel.into(), path: s.path.clone() });
         }
         if ui.menu_item(tr!("另存新檔")).icon(icons::DOWNLOAD).clicked() {
-            self.save(ui, root.join(&s.path));
+            self.save(ui, remote::at(root, &s.path));
         }
         if ui.menu_item(tr!("用系統的程式打開")).icon(icons::OPEN).clicked() {
             acts.push(Act::File { panel: panel.into(), path: s.path.clone() });
@@ -544,7 +551,7 @@ impl Media {
 
     fn video(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, s: &Share, panel: &str, root: &Path) {
         let l = look(ui);
-        let path = root.join(&s.path);
+        let path = remote::at(root, &s.path);
         let w = ui.available_width().min(480.0);
         let whole = self.full.as_ref().is_some_and(|f| f.0 == s.id);
         ui.column().w(w).gap(6).children(|ui| {
@@ -692,7 +699,7 @@ impl Media {
     fn sound(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, s: &Share, panel: &str, root: &Path) {
         let l = look(ui);
         let ink = ui.theme().foreground;
-        let path = root.join(&s.path);
+        let path = remote::at(root, &s.path);
         let waker = ui.waker();
         if !std::mem::replace(&mut self.play_of(&s.id, &path).asked, true) {
             self.job(waker.clone(), Job::Wave(path.clone()));
@@ -834,11 +841,14 @@ impl Window {
     pub fn media_over(&mut self, ui: &mut Ui<'_>) {
         if let Some(to) = ui.file_dialog_result("media-save").and_then(|p| p.first().cloned()) {
             if let Some(from) = self.media.saving.take().filter(|f| *f != to) {
-                let told = match std::fs::copy(&from, &to) {
-                    Ok(_) => tr!("已存到 {}", to.display()),
-                    Err(e) => tr!("存不了：{e}"),
-                };
-                self.acts.push(Act::Say(told));
+                let far = self.far.is_some();
+                self.soon(ui.waker(), far, move || {
+                    let done = remote::ready(&from).and_then(|_| std::fs::copy(&from, &to).map_err(|e| e.to_string()));
+                    Some(Act::Say(match done {
+                        Ok(_) => tr!("已存到 {}", to.display()),
+                        Err(e) => tr!("存不了：{e}"),
+                    }))
+                });
             }
         }
         let size = ui.window_size();
@@ -854,7 +864,7 @@ impl Window {
         let Some(mut o) = self.media.open.take() else { return };
         let k = ui.scale_factor();
         let s = o.all[o.at].clone();
-        let path = o.root.join(&s.path);
+        let path = remote::at(&o.root, &s.path);
         let got = self.media.picture(ui, &path, WHOLE);
         let (many, mut shut, mut zoom, mut about) = (o.all.len() > 1, false, o.zoom, (0.0, 0.0));
         // Its name begins after the window's own buttons.

@@ -7,7 +7,7 @@ use crate::model::{Entry, Kind, Member, Model, Project};
 use crate::settings::Of;
 use crate::view::{new_window, Act, Window, BAR};
 use cpui::{Sizing, Ui};
-use serde_json::json;
+use serde_json::{json, Value};
 
 fn go(ui: &mut Ui<'_>, icon: Icon, name: &str, on: bool) -> bool {
     let (l, th) = (look(ui), ui.theme());
@@ -201,11 +201,20 @@ fn chat_row(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, c: &En
     });
 }
 
+/// A new project of a folder, by its name.
+pub fn project_in(dir: &str) -> Value {
+    let name = dir.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(tr!("one§專案"));
+    json!({ "t": "session_create", "name": name, "cwd": dir, "kind": "workspace" })
+}
+
 impl Window {
     pub fn sidebar(&mut self, ui: &mut Ui<'_>) {
         let l = look(ui);
         ui.column().fill().bg(l.side).children(|ui| {
             self.side_top(ui, l);
+            if self.far.is_some() {
+                ui.row().w_fill().px(10).pb(6).children(|ui| self.far_mark(ui, l));
+            }
             ui.column().w_fill().px(8).children(|ui| {
                 self.welcome_row(ui, l);
                 let page = self.open.clone().unwrap_or_default();
@@ -224,12 +233,15 @@ impl Window {
                 }
                 ui.column().w_fill().h(1).mx(8).mt(7).mb(8).bg(l.line).children(|_| {});
                 if go(ui, icons::FOLDER_ADD.bold(18.0), tr!("新增專案"), false) {
-                    ui.show_file_dialog("project", cpui::FileDialog::open_folder().title(tr!("選擇專案資料夾")));
+                    if self.far.is_some() {
+                        self.pick(ui, crate::browse::For::Project);
+                    } else {
+                        ui.show_file_dialog("project", cpui::FileDialog::open_folder().title(tr!("選擇專案資料夾")));
+                    }
                 }
             });
             if let Some(dir) = ui.file_dialog_result("project").and_then(|p| p.first().cloned()) {
-                let name = dir.file_name().map_or(tr!("one§專案").into(), |n| n.to_string_lossy().into_owned());
-                self.acts.push(Act::Send(json!({ "t": "session_create", "name": name, "cwd": dir.to_string_lossy(), "kind": "workspace" })));
+                self.acts.push(Act::Send(project_in(&dir.to_string_lossy())));
             }
             self.projects(ui, l);
             self.agents(ui, l);

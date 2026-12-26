@@ -277,7 +277,7 @@ impl Player {
         let now = Arc::new(Mutex::new(Now { at: from, ..Now::default() }));
         let (path, seen) = (path.to_path_buf(), now.clone());
         let _ = std::thread::Builder::new().name("player".into()).spawn(move || {
-            if let Err(why) = play(&path, size, from, &seen, &rx, &waker) {
+            if let Err(why) = crate::remote::ready(&path).map_err(|_| cannot()).and_then(|_| play(&path, size, from, &seen, &rx, &waker)) {
                 let mut n = seen.lock().unwrap();
                 (n.failed, n.playing) = (Some(why), false);
             }

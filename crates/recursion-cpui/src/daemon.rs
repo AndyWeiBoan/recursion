@@ -48,8 +48,22 @@ impl Daemon {
 }
 
 async fn run(home: PathBuf, tx: Sender<Event>, mut out: UnboundedReceiver<String>, waker: Waker) {
-    let mut wait = 200;
+    let (mut wait, mut told) = (200, String::new());
     loop {
+        // Another computer's: not till there is a line to it, which says itself what is in the way.
+        if let Some(Err(why)) = crate::remote::daemon_there() {
+            if why != told {
+                told.clone_from(&why);
+                if tx.send(Event::Dropped(why)).is_err() {
+                    return;
+                }
+                waker.wake();
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            wait = 200;
+            continue;
+        }
+        told.clear();
         // Another language than this window's: not till it is changed for one that has it.
         if !crate::update::speaks(&home) {
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -73,8 +87,13 @@ async fn run(home: PathBuf, tx: Sender<Event>, mut out: UnboundedReceiver<String
 
 async fn talk(home: &std::path::Path, tx: &Sender<Event>, out: &mut UnboundedReceiver<String>, waker: &Waker, wait: &mut u64) -> Result<(), String> {
     // Read each time: a daemon started again has another port and token.
-    let info = std::fs::read(home.join("daemon.json")).map_err(|e| format!("{}: {e}", home.join("daemon.json").display()))?;
-    let info: Value = serde_json::from_slice(&info).map_err(|e| e.to_string())?;
+    let info: Value = match crate::remote::daemon_there() {
+        Some(there) => there?,
+        None => {
+            let info = std::fs::read(home.join("daemon.json")).map_err(|e| format!("{}: {e}", home.join("daemon.json").display()))?;
+            serde_json::from_slice(&info).map_err(|e| e.to_string())?
+        }
+    };
     let url = format!("ws://127.0.0.1:{}/ws?token={}", info["port"], info["token"].as_str().unwrap_or_default());
     // A chat can come in one message of many MB.
     let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default().max_message_size(None).max_frame_size(None);

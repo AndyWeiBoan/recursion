@@ -6,6 +6,7 @@ extern crate recursion_tr;
 
 mod board;
 mod books;
+mod browse;
 mod scene;
 mod chat;
 mod composer;
@@ -14,6 +15,7 @@ mod dash;
 mod extras;
 mod file_icons;
 mod home;
+mod hosts;
 mod i18n;
 mod icons;
 mod join;
@@ -26,6 +28,7 @@ mod media;
 mod model;
 mod play;
 mod recaps;
+mod remote;
 mod settings;
 mod side;
 mod split;
@@ -73,10 +76,25 @@ fn main() {
         eprintln!("A trial build: RECURSION_HOME=<a folder of its own>");
         std::process::exit(2);
     }
-    let window = view::Window::new(home, bare());
+    // Another computer's, reached over SSH: its own window, with a folder of its own beside this one's data.
+    let whole = update::whole();
+    let far = std::env::args().skip_while(|a| a != "--remote").nth(1);
+    let home = match &far {
+        Some(host) => match remote::begin(&home, host) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("{host}: {e}");
+                std::process::exit(2);
+            }
+        },
+        None => home,
+    };
+    let mut window = view::Window::new(home, bare());
+    window.far = far;
     let [light, dark] = look::pair(look::chosen(Some(&window.prefs.theme)));
-    let title = if update::whole() { "Recursion" } else if live { "Recursion (CPUI)" } else { "[DEV] Recursion (CPUI)" };
-    let options = Options::new(title).app_id(if update::whole() { "Recursion" } else { "recursion-cpui" }).size(1280, 820).min_size(560, 400).themes(look::theme(light), look::theme(dark)).integrated_title_bar(true).decorations(!bare());
+    let title = if whole { "Recursion" } else if live { "Recursion (CPUI)" } else { "[DEV] Recursion (CPUI)" };
+    let title = window.far.as_ref().map_or(title.to_string(), |h| format!("{title} — {h}"));
+    let options = Options::new(title).app_id(if whole { "Recursion" } else { "recursion-cpui" }).size(1280, 820).min_size(560, 400).themes(look::theme(light), look::theme(dark)).integrated_title_bar(true).decorations(!bare());
     let options = options.fonts(look::fonts(&window.prefs.font, &window.prefs.mono));
     if let Err(e) = cpui::run(options, window) {
         eprintln!("{e}");

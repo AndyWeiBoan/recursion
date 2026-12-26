@@ -6,6 +6,7 @@ use crate::look::{ago, look, tool, Icon, slide, Look};
 use crate::markdown::{self, Block, Run};
 use crate::media::{self, Share};
 use crate::model::{Artifact, Chat, Plan, Poll, Task, Thread};
+use crate::remote;
 use crate::view::{Act, Window};
 use cpui::{Color, Key, Motion, Rect, Response, Ui};
 use serde_json::json;
@@ -130,7 +131,7 @@ impl State {
         (self.open, self.folding, self.from, self.file, self.about) = (None, false, None, None, None);
     }
 
-    fn done_picking(&mut self) {
+    pub fn done_picking(&mut self) {
         (self.picking, self.last, self.sweep) = (false, None, None);
         self.picked.clear();
     }
@@ -627,8 +628,8 @@ impl Window {
                 self.mat.done_picking();
             }
             Some(1) => {
-                let root = PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
-                self.mat.saving = picked.iter().filter(|a| a.kind == "file").map(|a| root.join(&a.target)).collect();
+                let root = self.root_of(panel);
+                self.mat.saving = picked.iter().filter(|a| a.kind == "file").map(|a| remote::at(&root, &a.target)).collect();
                 ui.show_file_dialog("mat-save", cpui::FileDialog::open_folder().title(tr!("存到哪個資料夾")));
             }
             Some(_) => self.acts.push(Act::Sure {
@@ -648,12 +649,12 @@ impl Window {
         if files.is_empty() {
             return;
         }
-        let bad = copy_all(&files, &to);
-        let n = files.len() - bad.len();
-        self.acts.push(Act::Say(if bad.is_empty() { tr!("已存 {n} 個檔案到 {}", to.display()) } else { tr!("存了 {n} 個，{} 個存不了：{}", bad.len(), bad.join(tr!("、"))) }));
-        if bad.is_empty() {
-            self.mat.done_picking();
-        }
+        let far = self.far.is_some();
+        self.soon(ui.waker(), far, move || {
+            let bad = copy_all(&files, &to);
+            let n = files.len() - bad.len();
+            Some(Act::Saved(if bad.is_empty() { tr!("已存 {n} 個檔案到 {}", to.display()) } else { tr!("存了 {n} 個，{} 個存不了：{}", bad.len(), bad.join(tr!("、"))) }, bad.is_empty()))
+        });
     }
 
     /// What can be done with a thing besides reading it here; whether the pointer is on any of it.
@@ -802,7 +803,7 @@ impl Window {
 
     /// A file, seen in its card.
     fn file(&mut self, ui: &mut Ui<'_>, panel: &str, path: &str, l: Look) {
-        let root = std::path::PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
+        let root = self.root_of(panel);
         if let Some(s) = Share::of(path, path) {
             ui.scroll().fill().p(10).children(|ui| match s.kind {
                 media::Kind::Picture => self.media.whole(ui, &s, panel, &root),
@@ -810,7 +811,13 @@ impl Window {
             });
             return;
         }
-        let file = root.join(path);
+        let file = remote::at(&root, path);
+        // Another computer's comes first; one that came before is shown meanwhile.
+        let came = remote::want(&file, ui.waker());
+        if came.is_none() && !file.is_file() {
+            ui.column().fill().center().children(|ui| drop(ui.spinner()));
+            return;
+        }
         // Read again only when it was written.
         let when = file.metadata().and_then(|m| m.modified()).ok();
         if self.mat.file.as_ref().is_none_or(|(p, w, _)| p != path || *w != when) {
@@ -867,7 +874,7 @@ fn copy_all(files: &[PathBuf], to: &Path) -> Vec<String> {
     for f in files {
         let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let (stem, end) = name.rsplit_once('.').filter(|x| !x.0.is_empty()).map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
-        let copied = (1..1000).map(|n| to.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){end}") })).find(|p| !p.exists()).is_some_and(|p| std::fs::copy(f, p).is_ok());
+        let copied = (1..1000).map(|n| to.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){end}") })).find(|p| !p.exists()).is_some_and(|p| remote::ready(f).is_ok() && std::fs::copy(f, p).is_ok());
         if !copied {
             bad.push(name);
         }

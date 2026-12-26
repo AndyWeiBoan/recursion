@@ -548,7 +548,11 @@ impl Term {
         }
         let dropped = &ui.input().dropped;
         if !dropped.is_empty() {
-            acts.push(input(panel, &self.paste(&paths(dropped))));
+            if crate::remote::on() {
+                acts.push(Act::Say(tr!("這是另一台電腦的終端機，它看不到這台的檔案").into()));
+            } else {
+                acts.push(input(panel, &self.paste(&paths(dropped))));
+            }
             self.focus = true;
         }
         r
