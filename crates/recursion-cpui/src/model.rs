@@ -27,6 +27,8 @@ pub struct Msg {
     pub result: Option<String>,
     pub is_error: bool,
     pub ended: Option<u64>,
+    /// What a subagent did under it, if it started one.
+    pub sub: Option<Sub>,
     pub files: Vec<String>,
     /// Brought over from a thread: stands alone.
     pub from_thread: Option<Value>,
@@ -59,6 +61,31 @@ pub struct Msg {
     pub change: Option<crate::books::Change>,
     /// Of a turn's first, once it is over.
     pub usage: Option<Spent>,
+}
+
+/// A subagent's work, as the daemon keeps it (Sub in crates/recursiond/src/workspace.rs).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Sub {
+    pub tools: usize,
+    pub report: String,
+    pub done: bool,
+    pub ended: Option<u64>,
+    /// The latest of its calls; those of a chat of before weren't kept.
+    pub calls: Vec<SubCall>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SubCall {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub ts: u64,
+    pub ended: Option<u64>,
+    pub is_error: bool,
+    pub result: String,
+    pub ask: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

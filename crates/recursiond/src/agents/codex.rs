@@ -412,7 +412,7 @@ impl Reader {
         self.hub.update_msg(&self.panel, id, |m| {
             m.streaming = false;
             if let Body::Tool { result, is_error, sub, .. } = &mut m.body {
-                sub.get_or_insert_with(Default::default).done = true;
+                sub.get_or_insert_with(Default::default).finish();
                 if result.is_none() {
                     *result = Some(if failed { "interrupted".into() } else { sub.as_ref().map(|s| s.report.chars().take(4000).collect()).unwrap_or_default() });
                 }
@@ -424,15 +424,32 @@ impl Reader {
     /// Something on a spawned agent's own thread.
     fn sub_event(&mut self, method: &str, params: &Value, thread: &str) {
         let item = &params["item"];
-        let (tools, report) = match method {
-            "item/started" if matches!(item["type"].as_str(), Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch")) => (1, None),
-            "item/completed" if item["type"] == "agentMessage" => (0, item["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from)),
+        let call = match item["type"].as_str() {
+            Some("commandExecution") => Some(("Shell".to_string(), display_command(item))),
+            Some("fileChange") => Some(("Edit".into(), file_changes(item, &self.cwd).0)),
+            Some("mcpToolCall" | "dynamicToolCall") => {
+                let name = item["server"].as_str().map_or(String::new(), |s| format!("{s}.")) + item["tool"].as_str().unwrap_or("tool");
+                Some((display_tool_name(&name), summarize_tool(&name, &item["arguments"], &self.cwd).0))
+            }
+            Some("webSearch") => Some(("WebSearch".into(), item["query"].as_str().unwrap_or("").to_string())),
+            _ => None,
+        };
+        let item_id = item["id"].as_str().unwrap_or("").to_string();
+        let mut over = None;
+        if let (true, Some(_)) = (method == "item/completed", &call) {
+            let bad = matches!(item["status"].as_str(), Some("failed" | "declined")) || item["exitCode"].as_i64().is_some_and(|c| c != 0);
+            over = Some((bad, item["aggregatedOutput"].as_str().or(item["error"]["message"].as_str()).unwrap_or("").to_string()));
+        }
+        let (call, report) = match method {
+            "item/started" if call.is_some() => (call, None),
+            "item/completed" if item["type"] == "agentMessage" => (None, item["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from)),
             "item/completed" if item["type"] == "fileChange" => {
                 for c in item["changes"].as_array().into_iter().flatten() {
                     self.hub.note_edit_with(&self.panel, &self.member, c["path"].as_str().unwrap_or(""), |now| codex_before(c, now));
                 }
-                (0, None)
+                (None, None)
             }
+            "item/completed" if over.is_some() => (None, None),
             "turn/completed" => {
                 let id = self.sub_card(thread, "");
                 self.sub_done(&id, params["turn"]["status"] == "failed");
@@ -444,7 +461,12 @@ impl Reader {
         self.hub.update_msg(&self.panel, &id, |m| {
             if let Body::Tool { sub, .. } = &mut m.body {
                 let sub = sub.get_or_insert_with(Default::default);
-                sub.tools += tools;
+                if let Some((name, summary)) = call {
+                    sub.call(&item_id, name, &summary);
+                }
+                if let Some((bad, said)) = over {
+                    sub.came_back(&item_id, &said, bad);
+                }
                 if let Some(r) = report {
                     sub.report = r;
                 }

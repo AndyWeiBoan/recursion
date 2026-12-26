@@ -3277,6 +3277,71 @@ mod tests {
     }
 
     #[test]
+    fn the_subagents_of_a_turn_have_a_line_each_and_open() {
+        let t = 1_766_000_000_000u64;
+        let agent = |id: &str, seq: u64, what: &str, result: Value, sub: Value| {
+            let mut m = msg(id, seq, "a", "tool", "");
+            (m["name"], m["summary"], m["detail"], m["result"], m["sub"]) = ("Agent".into(), what.into(), format!("{what}，寫下在哪一行。").into(), result, sub);
+            (m["ts"], m["ended"]) = (t.into(), Value::Null);
+            m
+        };
+        let call = |i: u64, name: &str, what: &str| json!({ "id": format!("c{i}"), "name": name, "summary": what, "ts": t + i * 1000, "ended": t + i * 1000 + 1200 });
+        let mut m = msg("2", 2, "a", "text", "我分三路去查，查完再動手。");
+        m["turn"] = true.into();
+        let mut bad = call(7, "Read", "missing.rs");
+        (bad["is_error"], bad["result"]) = (true.into(), "File does not exist.".into());
+        let mut done: Vec<Value> = (1..7).map(|i| call(i, "Grep", &format!("第{i}次"))).collect();
+        done.push(bad);
+        let mut now = call(1, "Read", "panelDrag.tsx");
+        now["ended"] = Value::Null;
+        let mut asking = call(1, "Bash", "sqlite3 state.db .schema");
+        (asking["ended"], asking["ask"]) = (Value::Null, "q".into());
+        let mut ask = msg("7", 7, "a", "permission", "");
+        (ask["request_id"], ask["state"], ask["tool"], ask["summary"]) = ("q".into(), "pending".into(), "Bash".into(), "sqlite3 state.db .schema".into());
+        let mut h = window(vec![
+            msg("1", 1, "you", "text", "做"), m,
+            agent("3", 3, "找分頁列的寫法", "回來了".into(), json!({ "tools": 7, "done": true, "ended": t + 42_000, "report": "分頁列在 view.rs 的 bar()。", "calls": done })),
+            // In the background: its call came back at once.
+            agent("4", 4, "找拖曳的寫法", "Async agent launched successfully.".into(), json!({ "tools": 1, "calls": [now] })),
+            agent("5", 5, "確認舊版資料格式", Value::Null, json!({ "tools": 1, "calls": [asking] })),
+            msg("6", 6, "a", "tool", ""), ask,
+        ]);
+        h.app.model.chats.get_mut("p").unwrap().members[0].status = "thinking".into();
+        let calm = |h: &mut Harness<Window>| drop(h.advance(Duration::from_millis(600)));
+        calm(&mut h);
+        assert!(h.app.lines["p"].1.contains(&Row::Subs(vec![2, 3, 4])) && h.app.lines["p"].1.contains(&Row::Tools(vec![5])));
+        for words in ["3 個 subagent", "1 個等你", "1 個進行中", "1 個完成", "7 個工具 · 42s", "Read panelDrag.tsx", "等你同意"] {
+            assert!(shows(&h, words), "{words}");
+        }
+        assert!(!shows(&h, "第6次"));
+        h.click(Role::Label, "找分頁列的寫法");
+        calm(&mut h);
+        assert!(shows(&h, "第6次") && !shows(&h, "第2次") && shows(&h, "File does not exist.") && shows(&h, "分頁列在 view.rs 的 bar()。"));
+        assert!(!shows(&h, "找分頁列的寫法，寫下在哪一行。"));
+        h.click(Role::Button, "交代了什麼");
+        calm(&mut h);
+        assert!(shows(&h, "找分頁列的寫法，寫下在哪一行。"));
+        picture(&mut h, "subagents");
+        h.click(Role::Button, "顯示前面 2 個（共 7 個）");
+        calm(&mut h);
+        assert!(shows(&h, "第1次"));
+        h.scroll_at((700.0, 300.0), 0.0, -3000.0);
+        calm(&mut h);
+        h.click(Role::Label, "找分頁列的寫法");
+        calm(&mut h);
+        picture(&mut h, "subagents-shut");
+        // All folded, what waits for the human is still told.
+        h.click(Role::Label, "3 個 subagent");
+        calm(&mut h);
+        assert!(!shows(&h, "找拖曳的寫法") && shows(&h, "1 個等你"));
+        // Its agent stopped with it at work.
+        h.click(Role::Label, "3 個 subagent");
+        h.app.model.chats.get_mut("p").unwrap().members[0].status = "idle".into();
+        calm(&mut h);
+        assert!(shows(&h, "1 個已停止"));
+    }
+
+    #[test]
     fn tools_at_work_can_be_opened() {
         let mut m = msg("2", 2, "a", "text", "我來做。");
         m["turn"] = true.into();

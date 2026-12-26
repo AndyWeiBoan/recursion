@@ -303,6 +303,54 @@ pub struct Sub {
     pub report: String,
     #[serde(default)]
     pub done: bool,
+    /// When it finished (ms since epoch): one in the background goes on after its call came back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+    /// Its latest tool calls (`tools` counts them all).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<SubCall>,
+}
+
+/// A tool call of a subagent's. `result`: only how it begins, for the whole card is sent anew with
+/// each of them; `ask`: the permission it waits, or waited, for (its `request_id`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SubCall {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    pub ts: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+}
+
+impl Sub {
+    const KEPT: usize = 60;
+
+    pub fn call(&mut self, id: &str, name: String, summary: &str) {
+        self.tools += 1;
+        if self.calls.len() >= Self::KEPT {
+            self.calls.remove(0);
+        }
+        self.calls.push(SubCall { id: id.into(), name, summary: summary.lines().next().unwrap_or("").chars().take(200).collect(), ts: now_ms(), ..Default::default() });
+    }
+
+    pub fn came_back(&mut self, id: &str, result: &str, is_error: bool) {
+        if let Some(c) = self.calls.iter_mut().find(|c| c.id == id) {
+            (c.ended, c.is_error, c.result) = (Some(now_ms()), is_error, result.trim().chars().take(300).collect());
+        }
+    }
+
+    pub fn finish(&mut self) {
+        self.done = true;
+        self.ended.get_or_insert_with(now_ms);
+    }
 }
 
 /// Lines selected in an editor: where (inside the project), the function they are in, and the text.
@@ -2003,6 +2051,7 @@ pub fn summarize_tool(name: &str, input: &serde_json::Value, cwd: &str) -> (Stri
         }
     };
     let detail = match name {
+        "Task" | "Agent" => s("prompt"),
         "Bash" => {
             let d = s("description");
             if d.is_empty() { s("command") } else { format!("{}\n\n{}", d, s("command")) }

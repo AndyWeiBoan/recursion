@@ -71,6 +71,8 @@ pub enum Row {
     Redo(usize),
     /// A turn's tool calls, folded into one line under its words.
     Tools(Vec<usize>),
+    /// The subagents a turn sent out.
+    Subs(Vec<usize>),
     /// What can be done with an agent's turn, below it: with its last words.
     End(usize),
     /// An agent asks whether it may.
@@ -89,7 +91,7 @@ impl Row {
     fn at(&self) -> (usize, u8) {
         match self {
             Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) | Row::Change(at) => (*at, 0),
-            Row::Tools(calls) => (calls[0], 0),
+            Row::Tools(calls) | Row::Subs(calls) => (calls[0], 0),
             Row::Name(at) => (*at, 1),
             Row::Think { at, .. } => (*at, 0),
             Row::Todo(at) | Row::Earlier(at) | Row::Redo(at) => (*at, 4),
@@ -181,6 +183,10 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
             out.push(Row::Media { at: calls[0], all });
         }
         out.extend(plans.into_iter().map(Row::Todo));
+        let (subs, calls): (Vec<usize>, Vec<usize>) = calls.into_iter().partition(|&i| messages[i].sub.is_some());
+        if !subs.is_empty() {
+            out.push(Row::Subs(subs));
+        }
         if !calls.is_empty() {
             out.push(Row::Tools(calls));
         }
@@ -362,6 +368,14 @@ impl Window {
                             let going = turning.get(chat.messages[calls[0]].from.as_str()).is_some_and(|t| calls[0] >= t.0);
                             let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
                             tools(ui, &calls, going, unfolded)
+                        }),
+                        Row::Subs(all) => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
+                            let who = chat.members.iter().find(|m| m.id == chat.messages[all[0]].from);
+                            let going = turning.get(chat.messages[all[0]].from.as_str()).is_some_and(|t| all[0] >= t.0);
+                            // One in the background goes on after its turn.
+                            let alive = going || who.is_some_and(|w| !w.bg_tasks.is_empty());
+                            let all: Vec<&Msg> = all.iter().map(|i| &chat.messages[*i]).collect();
+                            subs(ui, chat, &all, alive, unfolded)
                         }),
                         Row::Ask(at) => ui.column().w_fill().pl(IN).py(6).children(|ui| ask(ui, acts, chat, &chat.messages[*at])),
                         Row::Poll(at) => ui.column().w_fill().pl(IN).py(8).children(|ui| match chat.polls.iter().find(|p| p.id == chat.messages[*at].poll) {
@@ -913,6 +927,169 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
             unfolded.remove(id);
             unfolded.remove(&every);
         }
+    });
+}
+
+/// How a subagent stands: what it waits for the human for comes before all else.
+#[derive(Clone, Copy, PartialEq)]
+enum Stands {
+    Asks,
+    Runs,
+    Failed,
+    Done,
+    /// Cut off with its agent.
+    Stopped,
+}
+
+fn stands(chat: &Chat, m: &Msg, alive: bool) -> Stands {
+    let Some(s) = &m.sub else { return Stands::Done };
+    let pending = |id: &str| chat.messages.iter().rev().any(|p| p.kind == "permission" && p.request_id == id && p.state == "pending");
+    // Of a chat of before `done` was told: its call came back.
+    let over = s.done || m.result.as_ref().is_some_and(|r| !r.starts_with("Async agent launched"));
+    match over {
+        true if m.is_error => Stands::Failed,
+        true => Stands::Done,
+        false if s.calls.iter().any(|c| c.ended.is_none() && c.ask.as_deref().is_some_and(pending)) => Stands::Asks,
+        false if alive => Stands::Runs,
+        false => Stands::Stopped,
+    }
+}
+
+/// The subagents of a turn, a line each: what for, how it stands and what it does now. A click opens
+/// what it was told, its latest calls and what it told back. Of several, one line says how all stand,
+/// folded too.
+fn subs(ui: &mut Ui<'_>, chat: &Chat, all: &[&Msg], alive: bool, unfolded: &mut HashSet<String>) {
+    let (l, ink) = (look(ui), ui.theme().foreground);
+    let how: Vec<Stands> = all.iter().map(|m| stands(chat, m, alive)).collect();
+    let shut = format!("subs:{}", all[0].id);
+    if all.len() > 1 {
+        let folded = unfolded.contains(&shut);
+        let (_, r) = ui.row().w_fill().h(26).px(6).gap(8).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+            ui.icon(if folded { icons::EXPAND } else { icons::DROPDOWN }).size(12).text_color(l.dim);
+            ui.text(tr!("{} 個 subagent", all.len())).text_size(13).text_color(ink);
+            let count = |s| how.iter().filter(|h| **h == s).count();
+            for (n, words, color) in [
+                (count(Stands::Asks), tr!("{} 個等你", count(Stands::Asks)), l.warn),
+                (count(Stands::Failed), tr!("{} 個失敗", count(Stands::Failed)), l.err),
+                (count(Stands::Runs), tr!("{} 個進行中", count(Stands::Runs)), l.dim),
+                (count(Stands::Done), tr!("{} 個完成", count(Stands::Done)), l.dim),
+                (count(Stands::Stopped), tr!("{} 個已停止", count(Stands::Stopped)), l.dim),
+            ] {
+                if n > 0 {
+                    ui.text(words).text_size(12.5).text_color(color);
+                }
+            }
+        });
+        if r.clicked() {
+            flip(unfolded, &shut);
+        }
+        if folded {
+            return;
+        }
+    }
+    ui.column().w_fill().pl(if all.len() > 1 { 14 } else { 0 }).children(|ui| {
+        for (m, how) in all.iter().zip(how) {
+            ui.key(&m.id, |ui| sub(ui, m, how, unfolded));
+        }
+    });
+}
+
+fn flip(unfolded: &mut HashSet<String>, key: &str) {
+    if !unfolded.remove(key) {
+        unfolded.insert(key.into());
+    }
+}
+
+fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
+    let (l, ink) = (look(ui), ui.theme().foreground);
+    let Some(s) = &m.sub else { return };
+    let key = format!("sub:{}", m.id);
+    let open = unfolded.contains(&key);
+    let (_, r) = ui.row().w_fill().h(28).px(6).gap(8).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+        ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
+        match how {
+            Stands::Runs => drop(ui.spinner().size(11)),
+            _ => {
+                let color = match how { Stands::Asks => l.warn, Stands::Failed => l.err, Stands::Done => l.ok, _ => l.faint };
+                ui.row().w(11).justify_center().children(|ui| ui.column().size(8, 8).rounded(4).bg(color).children(|_| {}));
+            }
+        }
+        let name = m.summary.lines().next().filter(|n| !n.trim().is_empty()).unwrap_or(&m.name);
+        ui.text(name).text_size(13).text_color(ink).truncate();
+        ui.spacer();
+        let used = (s.tools > 0).then(|| tr!("{} 個工具", s.tools));
+        let ran = s.ended.or(m.ended).map(|e| took(e.saturating_sub(m.ts)));
+        let (words, color) = match how {
+            Stands::Asks => (tr!("等你同意").to_string(), l.warn),
+            Stands::Failed => (tr!("失敗").to_string(), l.err),
+            Stands::Stopped => (tr!("已停止").to_string(), l.dim),
+            Stands::Runs => (s.calls.last().map_or_else(|| tr!("執行中…").to_string(), |c| {
+                let what: String = c.summary.chars().take(40).collect();
+                format!("{} {what}", c.name)
+            }), l.dim),
+            Stands::Done => ([used, ran].into_iter().flatten().collect::<Vec<_>>().join(" · "), l.dim),
+        };
+        ui.text(words).text_size(12.5).text_color(color).truncate();
+    });
+    if r.clicked() {
+        flip(unfolded, &key);
+    }
+    if !open {
+        return;
+    }
+    let small = |ui: &mut Ui<'_>, words: String, icon| {
+        let mut th = ui.theme();
+        th.foreground = l.dim;
+        ui.with_theme(th, |ui| {
+            let b = ui.button(words).ghost().small();
+            match icon { Some(i) => b.icon(i), None => b }.clicked()
+        })
+    };
+    ui.row().w_fill().pl(11).pb(6).gap(8).children(|ui| {
+        ui.column().w(1).h_fill().bg(l.line).children(|_| {});
+        ui.column().w_fill().children(|ui| {
+            if !m.detail.trim().is_empty() {
+                let told = format!("told:{}", m.id);
+                let shown = unfolded.contains(&told);
+                if small(ui, tr!("交代了什麼").into(), Some(if shown { icons::DROPDOWN } else { icons::EXPAND })) {
+                    flip(unfolded, &told);
+                }
+                if shown {
+                    ui.scroll().w_fill().max_h(220).children(|ui| ui.column().w_fill().px(8).pb(6).children(|ui| drop(ui.text(m.detail.trim()).text_size(12.5).line_height(19).text_color(l.dim).selectable().w_fill())));
+                }
+            }
+            let every = format!("all:{}", m.id);
+            let hidden = if unfolded.contains(&every) { 0 } else { s.calls.len().saturating_sub(TOOLS_SHOWN) };
+            if hidden > 0 && small(ui, tr!("顯示前面 {hidden} 個（共 {} 個）", s.calls.len()), None) {
+                unfolded.insert(every);
+            }
+            for c in &s.calls[hidden..] {
+                ui.key(&c.id, |ui| {
+                    ui.row().w_fill().h(24).px(8).gap(8).items_center().children(|ui| {
+                        ui.text(&c.name).text_size(12.5).font_semibold().text_color(if c.is_error { l.err } else { ink });
+                        ui.text(&c.summary).text_size(12.5).text_color(l.dim).truncate();
+                        ui.spacer();
+                        let ran = c.ended.map_or(if how == Stands::Runs || how == Stands::Asks { "…".into() } else { "—".into() }, |e| took(e.saturating_sub(c.ts)));
+                        ui.text(ran).mono().text_size(11.5).text_color(l.dim2);
+                    });
+                    if c.is_error && !c.result.is_empty() {
+                        ui.row().w_fill().px(8).pb(4).children(|ui| drop(ui.text(c.result.lines().next().unwrap_or("")).mono().text_size(12).text_color(l.err).truncate()));
+                    }
+                });
+            }
+            if s.calls.is_empty() && s.tools > 0 {
+                ui.row().px(8).py(3).children(|ui| drop(ui.text(tr!("用了 {} 個工具，沒有留下明細", s.tools)).text_size(12.5).text_color(l.dim)));
+            }
+            // What it says on its way is no report yet.
+            let over = matches!(how, Stands::Done | Stands::Failed);
+            let said = [s.report.trim(), m.result.as_deref().unwrap_or("").trim()].into_iter().find(|t| !t.is_empty() && !t.starts_with("Async agent launched"));
+            if let Some(said) = said.filter(|_| over) {
+                ui.column().w_fill().px(8).pt(5).gap(2).children(|ui| {
+                    ui.text(tr!("回報")).text_size(12.5).font_semibold().text_color(ink);
+                    ui.scroll().w_fill().max_h(260).children(|ui| drop(ui.text(said).text_size(13).line_height(20).text_color(ink).selectable().w_fill()));
+                });
+            }
+        });
     });
 }
 

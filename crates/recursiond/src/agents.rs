@@ -3482,6 +3482,8 @@ struct ClaudeReader {
     /// A subagent's own tool calls (an Agent call inside a subagent too) → the message of the call
     /// that started the outermost one: whatever runs under it folds into that card.
     sub_root: HashMap<String, String>,
+    /// What starting each background subagent came back with (its task's id is in it) → its card.
+    launched: Vec<(String, String)>,
     /// Each call's tool and input as the CLI named them, for the Dashboard's counts (stats.rs).
     calls: HashMap<String, (String, Value)>,
     /// A tool call's input as it streams in, by its block: (tool, the JSON so far), to see an edit's file before the edit runs.
@@ -3509,7 +3511,7 @@ fn end_steps(steps: &mut [crate::workspace::ThinkStep], now: u64) {
 
 impl ClaudeReader {
     fn new(hub: Arc<Hub>, panel: String, member: String, generation: u64, cwd: String) -> Self {
-        Self { hub, panel, member, generation, cwd, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), sub_root: HashMap::new(), calls: HashMap::new(), tool_json: HashMap::new(), thinking: HashSet::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
+        Self { hub, panel, member, generation, cwd, last_cost: 0.0, blocks: HashMap::new(), tools: HashMap::new(), sub_root: HashMap::new(), launched: Vec::new(), calls: HashMap::new(), tool_json: HashMap::new(), thinking: HashSet::new(), streamed_api_ids: HashSet::new(), turn_text: String::new(), turn_text_ids: Vec::new(), compacted: None, last_uuid: None }
     }
 
     fn new_msg(&mut self, body: Body, streaming: bool) -> String {
@@ -3530,6 +3532,17 @@ impl ClaudeReader {
     /// Its process is still the one running for this agent.
     fn current(&self) -> bool {
         self.hub.procs.lock().unwrap().get(&(self.panel.clone(), self.member.clone())).is_some_and(|p| p.generation == self.generation)
+    }
+
+    /// A background subagent is over: its card, by its task's id.
+    fn sub_over(&self, task: &str, failed: bool) {
+        let Some((_, card)) = self.launched.iter().find(|(said, _)| !task.is_empty() && said.contains(task)) else { return };
+        self.hub.update_msg(&self.panel, card, |m| {
+            if let Body::Tool { sub, is_error, .. } = &mut m.body {
+                sub.get_or_insert_with(Default::default).finish();
+                *is_error |= failed;
+            }
+        });
     }
 
     fn handle(&mut self, v: Value) {
@@ -3568,10 +3581,12 @@ impl ClaudeReader {
                     let ended: Vec<BgTask> = before.into_iter().filter(|b| !tasks.iter().any(|t| t.id == b.id)).collect();
                     hub.update_member(&panel, &member, |m| m.bg_tasks = tasks);
                     for t in &ended {
+                        self.sub_over(&t.id, false);
                         hub.bg_ended(&panel, &member, t, false);
                     }
                 }
             }
+            "system" if v["subtype"] == "task_notification" => self.sub_over(v["task_id"].as_str().unwrap_or(""), matches!(v["status"].as_str(), Some("failed" | "stopped" | "killed"))),
             "system" if v["subtype"] == "compact_boundary" => {
                 hub.history_compacted(&panel, &member);
                 let meta = &v["compact_metadata"];
@@ -3682,12 +3697,13 @@ impl ClaudeReader {
                 hub.touch(&panel, &member);
                 let parent = v["parent_tool_use_id"].as_str().unwrap_or("");
                 let Some(root) = self.tools.get(parent).or_else(|| self.sub_root.get(parent)).cloned() else { return };
-                let (mut tools, mut report) = (0u32, None);
+                let (mut calls, mut report) = (Vec::new(), None);
                 for block in v["message"]["content"].as_array().cloned().unwrap_or_default() {
                     match block["type"].as_str().unwrap_or("") {
                         "tool_use" => {
-                            tools += 1;
-                            self.sub_root.insert(block["id"].as_str().unwrap_or("").to_string(), root.clone());
+                            let (id, name) = (block["id"].as_str().unwrap_or("").to_string(), block["name"].as_str().unwrap_or("tool"));
+                            calls.push((id.clone(), display_tool_name(name), summarize_tool(name, &block["input"], &self.cwd).0));
+                            self.sub_root.insert(id, root.clone());
                             // Its edits are this member's changes all the same.
                             let input = &block["input"];
                             if matches!(block["name"].as_str(), Some("Edit" | "Write" | "MultiEdit" | "NotebookEdit")) {
@@ -3703,11 +3719,13 @@ impl ClaudeReader {
                         _ => {}
                     }
                 }
-                if tools > 0 || report.is_some() {
+                if !calls.is_empty() || report.is_some() {
                     hub.update_msg(&panel, &root, |m| {
                         if let Body::Tool { sub, .. } = &mut m.body {
                             let sub = sub.get_or_insert_with(Default::default);
-                            sub.tools += tools;
+                            for (id, name, summary) in calls {
+                                sub.call(&id, name, &summary);
+                            }
                             if let Some(r) = report {
                                 sub.report = r;
                             }
@@ -3756,7 +3774,16 @@ impl ClaudeReader {
                                 }),
                                 None => {
                                     let id = self.new_msg(Body::Tool { ended: None, tool_use_id: tid.clone(), name: display_tool_name(&name), summary, detail, result: None, is_error: false, size: None, sub: None }, false);
-                                    self.tools.insert(tid, id);
+                                    self.tools.insert(tid.clone(), id);
+                                }
+                            }
+                            if matches!(name.as_str(), "Agent" | "Task") {
+                                if let Some(id) = self.tools.get(&tid) {
+                                    hub.update_msg(&panel, id, |m| {
+                                        if let Body::Tool { sub, .. } = &mut m.body {
+                                            sub.get_or_insert_with(Default::default);
+                                        }
+                                    });
                                 }
                             }
                         }
@@ -3774,11 +3801,24 @@ impl ClaudeReader {
                 for block in v["message"]["content"].as_array().cloned().unwrap_or_default() {
                     if block["type"] == "tool_result" {
                         let tid = block["tool_use_id"].as_str().unwrap_or("");
+                        if let Some(root) = self.sub_root.get(tid) {
+                            let (text, bad) = (tool_result_text(&block["content"]), block["is_error"] == true);
+                            hub.update_msg(&panel, root, |m| {
+                                if let Body::Tool { sub: Some(sub), .. } = &mut m.body {
+                                    sub.came_back(tid, &text, bad);
+                                }
+                            });
+                        }
                         if let Some(id) = self.tools.get(tid).cloned() {
                             let text = tool_result_text(&block["content"]);
                             let is_err = block["is_error"].as_bool().unwrap_or(false);
                             if let Some((tool, input)) = self.calls.remove(tid) {
                                 hub.stat_call(&panel, &member, &id, &tool, &input, &text, is_err, None);
+                            }
+                            // One in the background has only been started; its id is in what came back.
+                            let started = v["tool_use_result"]["isAsync"] == true || text.starts_with("Async agent launched");
+                            if started {
+                                self.launched.push((text.clone(), id.clone()));
                             }
                             hub.update_msg(&panel, &id, |m| {
                                 m.streaming = false;
@@ -3786,6 +3826,9 @@ impl ClaudeReader {
                                     *size = Some(text.chars().count() as u64);
                                     *result = Some(text.chars().take(4000).collect());
                                     *is_error = is_err;
+                                }
+                                if let (Body::Tool { sub: Some(sub), .. }, false) = (&mut m.body, started) {
+                                    sub.finish();
                                 }
                             });
                         }
@@ -3811,6 +3854,16 @@ impl ClaudeReader {
                     let (summary, detail) = summarize_tool(req["tool_name"].as_str().unwrap_or(""), &req["input"], &self.cwd);
                     let waiting = if summary.is_empty() { tool.clone() } else { summary.clone() };
                     hub.auto_member_asks(&panel, &member, Some(&waiting));
+                    let asks = req["tool_use_id"].as_str().unwrap_or("").to_string();
+                    if let Some(root) = self.sub_root.get(&asks) {
+                        hub.update_msg(&panel, root, |m| {
+                            if let Body::Tool { sub: Some(sub), .. } = &mut m.body {
+                                if let Some(c) = sub.calls.iter_mut().find(|c| c.id == asks) {
+                                    c.ask = Some(request_id.clone());
+                                }
+                            }
+                        });
+                    }
                     let msg_id = self.new_msg(Body::Permission { request_id: request_id.clone(), tool, summary, detail, state: PermState::Pending }, false);
                     hub.perms.lock().unwrap().insert(request_id, PendingPerm { panel: panel.clone(), member: member.clone(), msg_id, input: req["input"].clone(), suggestions: req["permission_suggestions"].clone(), codex_request: None, acp_options: None });
                     hub.update_member(&panel, &member, |m| {
@@ -4521,6 +4574,20 @@ mod subagent_fold {
         assert_eq!(card["sub"]["tools"], 3, "{card}");
         assert_eq!(card["sub"]["report"], "STATUS: DONE\nUNIT: T14");
         assert_eq!(msgs.iter().filter(|m| m["kind"] == "tool").count(), 1, "its tool calls are counted, not listed");
+        // Each of its calls, as it stands.
+        r.handle(json!({"type":"user","parent_tool_use_id":"agent1","message":{"content":[{"type":"tool_result","tool_use_id":"g1","is_error":true,"content":"no such file"}]}}));
+        r.handle(json!({"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"r1","input":{"command":"ls"}}}));
+        let card = |hub: &Hub| hub.snapshot(&panel)["ws"]["messages"].as_array().unwrap().iter().find(|m| m["name"] == "Agent").unwrap().clone();
+        let c = card(&hub);
+        assert_eq!(c["detail"], "go");
+        assert_eq!((c["sub"]["calls"][0]["name"].clone(), c["sub"]["calls"][0]["is_error"].clone(), c["sub"]["calls"][0]["result"].clone()), (json!("Grep"), json!(true), json!("no such file")), "{c}");
+        assert!(c["sub"]["calls"][0]["ended"].is_u64() && c["sub"]["calls"][1]["ended"].is_null());
+        assert_eq!((c["sub"]["calls"][2]["ask"].clone(), c["sub"]["done"].clone()), (json!("q1"), json!(false)));
+        // In the background its call comes back at once, and it is over when its task is.
+        r.handle(json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"agent1","content":"Async agent launched successfully.\nagentId: t77 (internal)"}]}}));
+        assert_eq!(card(&hub)["sub"]["done"], false);
+        r.handle(json!({"type":"system","subtype":"task_notification","task_id":"t77","status":"completed"}));
+        assert!(card(&hub)["sub"]["done"] == true && card(&hub)["sub"]["ended"].is_u64());
     }
     // The CLI's total_cost_usd is its conversation's, a resumed one's too: the first turn of a
     // restarted process was charged the whole history ($106 for a short turn).
