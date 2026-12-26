@@ -2955,6 +2955,107 @@ mod tests {
     }
 
     #[test]
+    fn several_documents_are_chosen_and_quoted_or_taken_off_at_once() {
+        let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
+        let names = ["a.png", "b.png", "c.md", "d.json", "e.rs", "f.mp4"];
+        let mut all: Vec<_> = names.iter().map(|n| json!({ "id": n, "kind": "file", "target": format!("out/{n}"), "title": format!("檔 {}", &n[..1]), "by": "a" })).collect();
+        all.push(json!({ "id": "x", "kind": "doc", "target": "x", "title": "報告", "by": "a" }));
+        let state = |all: &[Value]| json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": "idle" }], "messages": [msg("1", 1, "you", "text", "hi")], "artifacts": all } });
+        h.app.model.apply(state(&all));
+        h.app.materials = Some(Tab::Docs);
+        h.settle();
+        let on = |h: &Harness<Window>| h.app.mat.chosen(&h.app.model.chats["p"]);
+        h.click(Role::Label, "選取");
+        h.settle();
+        assert!(shows(&h, "選取項目") && on(&h).is_empty());
+        // A press chooses one and opens nothing; another lets go of it.
+        h.click(Role::CheckBox, "檔 e");
+        h.click(Role::CheckBox, "檔 c");
+        h.settle();
+        assert_eq!(on(&h), ["檔 e", "檔 c"]);
+        assert!(shows(&h, "已選 2 項") && h.app.mat.nothing());
+        picture(&mut h, "mat-picking");
+        h.click(Role::CheckBox, "檔 e");
+        h.settle();
+        assert_eq!(on(&h), ["檔 c"]);
+        // Held and moved, all it passes; back again, those let go of are as they were.
+        let mid = |h: &Harness<Window>, n: &str| { let r = h.find(Role::CheckBox, n).unwrap().rect(); (r.x + 10.0, r.y + r.h / 2.0) };
+        let (from, far, near) = (mid(&h, "報告"), mid(&h, "檔 d"), mid(&h, "檔 f"));
+        h.press_at(from);
+        h.frame();
+        h.move_to(far);
+        h.frame();
+        assert_eq!(on(&h), ["報告", "檔 f", "檔 e", "檔 d", "檔 c"]);
+        h.move_to(near);
+        h.frame();
+        h.release_at(near);
+        h.settle();
+        assert_eq!(on(&h), ["報告", "檔 f", "檔 c"]);
+        // Only those listed count.
+        h.click(Role::Label, "圖片");
+        h.settle();
+        assert!(shows(&h, "選取項目"));
+        h.click(Role::Label, "全選");
+        h.settle();
+        assert_eq!(on(&h), ["檔 b", "檔 a"]);
+        h.click(Role::Label, "取消全選");
+        h.settle();
+        assert!(on(&h).is_empty());
+        let chip = h.all(Role::Label).iter().filter(|e| e.name() == Some("全部")).map(|e| e.rect()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        h.click_at((chip.x + 3.0, chip.y + 3.0));
+        h.settle();
+        assert_eq!(on(&h), ["報告", "檔 f", "檔 c"]);
+        h.app.model.theme = Some(Some("default-dark".into()));
+        h.settle();
+        picture(&mut h, "mat-picking-dark");
+        // Taken off the list only once said yes to.
+        h.click(Role::Label, "移除");
+        h.settle();
+        picture(&mut h, "mat-picking-sure");
+        assert!(h.app.sure.0 == "從清單移除 3 項？" && h.find(Role::Button, "取消").is_some() && h.app.sent.borrow().iter().all(|m| m["t"] != "output_remove"));
+        h.click(Role::Button, "取消");
+        h.settle();
+        assert_eq!(on(&h).len(), 3);
+        h.click(Role::Label, "引用");
+        h.settle();
+        assert!(!h.app.mat.picking);
+        let d = &h.app.drafts["p"];
+        assert_eq!((d.files.as_slice(), &d.refs[0]["id"]), (["out/c.md".to_string(), "out/f.mp4".into()].as_slice(), &json!("x")));
+        h.click(Role::Label, "選取");
+        h.settle();
+        h.click(Role::CheckBox, "檔 a");
+        h.settle();
+        h.click(Role::Label, "移除");
+        h.settle();
+        h.click(Role::Button, "移除");
+        h.settle();
+        let gone: Vec<Value> = h.app.sent.borrow().iter().filter(|m| m["t"] == "output_remove").cloned().collect();
+        assert_eq!(gone, [json!({ "t": "output_remove", "panel": "p", "id": "a.png" })]);
+        all.remove(0);
+        h.app.model.apply(state(&all));
+        h.settle();
+        assert!(!h.app.mat.picking && !shows(&h, "檔 a"));
+        // One pressed with Ctrl begins it, and with Shift all to the next are chosen.
+        h.hold_command(true);
+        h.click(Role::Label, "檔 f");
+        h.hold_command(false);
+        h.settle();
+        assert_eq!(on(&h), ["檔 f"]);
+        h.hold_shift(true);
+        h.click(Role::CheckBox, "檔 c");
+        h.hold_shift(false);
+        h.settle();
+        assert_eq!(on(&h), ["檔 f", "檔 e", "檔 d", "檔 c"]);
+        // Escape ends it too, and a card opens as ever.
+        h.key(Key::Escape);
+        h.settle();
+        assert!(!h.app.mat.picking);
+        h.click(Role::Label, "檔 b");
+        h.settle();
+        assert!(!h.app.mat.nothing());
+    }
+
+    #[test]
     fn a_picture_sent_opens_beside_the_chat_and_from_there_whole() {
         let dir = std::env::temp_dir().join(format!("rq-sent-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

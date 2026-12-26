@@ -7,10 +7,11 @@ use crate::markdown::{self, Block, Run};
 use crate::media::{self, Share};
 use crate::model::{Artifact, Chat, Plan, Poll, Task, Thread};
 use crate::view::{Act, Window};
-use cpui::{Color, Motion, Rect, Response, Ui};
+use cpui::{Color, Key, Motion, Rect, Response, Ui};
 use serde_json::json;
+use std::collections::HashSet;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -85,6 +86,14 @@ pub struct State {
     file: Option<(String, Option<SystemTime>, Rc<Words>)>,
     /// The words a thread is to be begun about: the message, and what of it.
     pub about: Option<(String, String)>,
+    /// Several of the documents are being chosen, to do something with all of them.
+    pub picking: bool,
+    picked: HashSet<String>,
+    /// The one pressed last: with Shift, all from it to the next.
+    last: Option<String>,
+    sweep: Option<Sweep>,
+    /// What a folder is asked for, to be copied to.
+    saving: Vec<PathBuf>,
     pub search: String,
     only: Only,
     say: String,
@@ -92,10 +101,23 @@ pub struct State {
     list: String,
 }
 
+/// Several chosen, or let go of, in one go: the pointer held and moved over them.
+struct Sweep {
+    from: usize,
+    on: bool,
+    before: HashSet<String>,
+}
+
 impl State {
     pub fn show(&mut self, it: Thing) {
         self.clear();
+        self.done_picking();
         self.open = Some(it);
+    }
+
+    #[cfg(test)]
+    pub fn chosen(&self, chat: &Chat) -> Vec<String> {
+        self.listed(chat, Tab::Docs).iter().filter(|a| self.picked.contains(&a.id)).map(|a| a.title.clone()).collect()
     }
 
     #[cfg(test)]
@@ -106,6 +128,20 @@ impl State {
     /// Nothing unfolded.
     pub fn clear(&mut self) {
         (self.open, self.folding, self.from, self.file, self.about) = (None, false, None, None, None);
+    }
+
+    fn done_picking(&mut self) {
+        (self.picking, self.last, self.sweep) = (false, None, None);
+        self.picked.clear();
+    }
+
+    /// The documents listed now, the newest first.
+    fn listed<'a>(&self, chat: &'a Chat, tab: Tab) -> Vec<&'a Artifact> {
+        let only = if tab == Tab::Docs { self.only } else { Only::All };
+        chat.artifacts.iter().rev().filter(|a| !a.removed)
+            .filter(|a| only == Only::All || is_picture(a) == (only == Only::Pictures))
+            .filter(|a| found(&self.search, 0, &[&a.title, chat.name(&a.by), &kind_of(a).1]))
+            .collect()
     }
 
     /// Where it begins, across the window.
@@ -186,10 +222,24 @@ impl Window {
         let threads: Vec<&Thread> = chat.threads.iter().filter(|t| !t.removed).collect();
         let polls: Vec<&Poll> = chat.polls.iter().filter(|p| !p.removed).collect();
         let all = docs.len() + threads.len() + polls.len();
+        if tab != Tab::Docs || self.mat.picking && !self.mat.picked.is_empty() && !docs.iter().any(|a| self.mat.picked.contains(&a.id)) {
+            // Looked at something else, or what was chosen is all gone from the list.
+            self.mat.done_picking();
+        }
+        if self.mat.picking && self.mat.open.is_none() && self.media.still() && ui.take_key(Key::Escape) {
+            self.mat.done_picking();
+        }
+        self.saved(ui);
         ui.row().w_fill().h(35).px(12).gap(8).items_center().children(|ui| {
+            if self.mat.picking {
+                return self.pick_head(ui, chat, l);
+            }
             ui.text(tr!("素材")).text_size(13).font_semibold();
             ui.text(all).text_size(12).text_color(l.dim);
             ui.spacer();
+            if tab == Tab::Docs && !docs.is_empty() && self.mat.open.is_none() && word(ui, tr!("選取"), false, l) {
+                self.mat.picking = true;
+            }
             if tool(ui, icons::CLOSE, tr!("關閉素材"), false).clicked() {
                 self.materials = None;
                 self.mat.leaving = true;
@@ -199,6 +249,7 @@ impl Window {
         let (_, r) = ui.stack().fill().children_with_response(|ui| {
             ui.column().fill().children(|ui| self.cards(ui, tab, panel, chat, l));
             self.unfolded_card(ui, panel, chat, l);
+            self.pick_foot(ui, panel, chat, l);
         });
         self.mat.area = r.rect();
     }
@@ -246,8 +297,9 @@ impl Window {
             });
         }
         let only = if tab == Tab::Docs { self.mat.only } else { Only::All };
+        let picking = ui.animate_with("picking", if self.mat.picking { 1.0 } else { 0.0 }, slide());
         let q = self.mat.search.clone();
-        ui.key((panel, tab as u8, only as u8), |ui| ui.scroll().fill().px(12).pb(16).gap(6).children(|ui| {
+        ui.key((panel, tab as u8, only as u8), |ui| ui.scroll().fill().px(12).pb(16.0 + 72.0 * picking).gap(6).children(|ui| {
             if tab == Tab::Know {
                 return self.know_pane(ui, panel, chat, &q);
             }
@@ -263,13 +315,13 @@ impl Window {
                     self.card(ui, panel, chat, Thing::Thread(t.id.clone()), icons::THREAD, quote, tr!("one§討論串"), &about, l);
                 }
             }
-            if matches!(tab, Tab::All | Tab::Docs) {
-                for a in docs.iter().rev().filter(|a| only == Only::All || is_picture(a) == (only == Only::Pictures)) {
+            let listed = if matches!(tab, Tab::All | Tab::Docs) { self.mat.listed(chat, tab) } else { vec![] };
+            any |= !listed.is_empty();
+            if tab == Tab::Docs && picking > 0.0 {
+                self.pick_rows(ui, chat, &listed, picking, l);
+            } else {
+                for a in listed {
                     let (icon, kind) = kind_of(a);
-                    if !found(&q, 0, &[&a.title, chat.name(&a.by), &kind]) {
-                        continue;
-                    }
-                    any = true;
                     let about = format!("@{} · {}", chat.name(&a.by), ago(a.updated));
                     let it = match a.kind.as_str() {
                         "doc" | "diagram" if crate::web::there() => Some(Thing::Doc(a.target.clone())),
@@ -320,7 +372,7 @@ impl Window {
                         });
                         progress(ui, p, l);
                     });
-                    self.at_card(Thing::Plan(p.id.clone()), &r);
+                    self.at_card(ui, chat, Thing::Plan(p.id.clone()), &r);
                 });
             }
             if chat.plans.is_empty() {
@@ -450,7 +502,158 @@ impl Window {
             }
             r
         }));
-        self.at_card(it, &r);
+        self.at_card(ui, chat, it, &r);
+    }
+
+    /// While several are chosen, what stands over the list: all of them, how many, and the end of it.
+    fn pick_head(&mut self, ui: &mut Ui<'_>, chat: &Chat, l: Look) {
+        let ids: Vec<&String> = self.mat.listed(chat, Tab::Docs).into_iter().map(|a| &a.id).collect();
+        let n = ids.iter().filter(|id| self.mat.picked.contains(**id)).count();
+        let all = n > 0 && n == ids.len();
+        if word(ui, if all { tr!("取消全選") } else { tr!("全選") }, false, l) {
+            for id in ids {
+                if all { self.mat.picked.remove(id); } else { self.mat.picked.insert(id.clone()); }
+            }
+        }
+        ui.spacer();
+        ui.text(if n == 0 { tr!("選取項目").into() } else { tr!("已選 {} 項", n) }).text_size(13).font_semibold();
+        ui.spacer();
+        if word(ui, tr!("完成"), true, l) {
+            self.mat.done_picking();
+        }
+    }
+
+    /// The documents to choose from: a press chooses one, or lets go of it, and the pointer held and
+    /// moved does the same to all it passes.
+    fn pick_rows(&mut self, ui: &mut Ui<'_>, chat: &Chat, listed: &[&Artifact], part: f32, l: Look) {
+        let (mut rects, mut hit) = (Vec::with_capacity(listed.len()), None);
+        for (i, a) in listed.iter().enumerate() {
+            let on = self.mat.picked.contains(&a.id);
+            let (icon, kind) = kind_of(a);
+            let about = format!("@{} · {}", chat.name(&a.by), ago(a.updated));
+            let r = ui.key((&a.id, "pick"), |ui| {
+                let mut hit = None;
+                ui.stack().w_fill().children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.row().w(30.0 * part).h(20).overflow_hidden().children(|ui| tick(ui, on, l));
+                        ui.column().w(cpui::Sizing::FILL).children(|ui| line(ui, icon, &a.title, &kind, &about, None, l));
+                    });
+                    // Over all of it: it is one thing to press.
+                    ui.column().absolute().top(0).left(0).fill().children(|ui| {
+                        let c = ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL).aria_role(cpui::accesskit::Role::CheckBox).aria_label(&a.title).aria_value(if on { tr!("已選") } else { tr!("未選") });
+                        hit = Some(c.paint(|p| if on {
+                            let (w, h) = p.size();
+                            p.rounded(Rect::new(30.0 * part, 0.0, w - 30.0 * part, h), 10.0, l.accent.alpha(0.09));
+                        }));
+                    });
+                });
+                hit.unwrap()
+            });
+            if r.hovered() {
+                ui.set_cursor(cpui::CursorIcon::Pointer);
+            }
+            if self.mat.picking && ui.input().pressed && (r.pressed() || r.clicked()) {
+                hit = Some(i);
+            }
+            rects.push(r.rect());
+        }
+        let (down, shift) = (ui.input().down, ui.input().shift);
+        if let Some(i) = hit {
+            let id = &listed[i].id;
+            let last = self.mat.last.as_ref().filter(|_| shift).and_then(|x| listed.iter().position(|a| a.id == *x));
+            let on = last.is_some() || !self.mat.picked.contains(id);
+            self.mat.sweep = Some(Sweep { from: last.unwrap_or(i), on, before: self.mat.picked.clone() });
+            self.mat.last = Some(id.clone());
+        }
+        let Some(s) = &self.mat.sweep else { return };
+        // The one under the pointer, or the nearest above it.
+        let to = hit.or_else(|| ui.pointer().map(|(_, y)| rects.iter().rposition(|r| r.y <= y).unwrap_or(0)));
+        if let Some(to) = to.filter(|_| s.from < listed.len()) {
+            let mut now = s.before.clone();
+            for a in &listed[s.from.min(to)..=s.from.max(to)] {
+                if s.on { now.insert(a.id.clone()); } else { now.remove(&a.id); }
+            }
+            if now != self.mat.picked {
+                self.mat.picked = now;
+                ui.request_repaint();
+            }
+        }
+        if !down {
+            self.mat.sweep = None;
+        }
+    }
+
+    /// What is done with all that is chosen, in a bar that comes up from below.
+    fn pick_foot(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, l: Look) {
+        let part = ui.animate_with("pick foot", if self.mat.picking && self.mat.open.is_none() { 1.0 } else { 0.0 }, slide());
+        let area = self.mat.area;
+        if part == 0.0 || area.h < 100.0 {
+            return;
+        }
+        let picked: Vec<&Artifact> = self.mat.listed(chat, Tab::Docs).into_iter().filter(|a| self.mat.picked.contains(&a.id)).collect();
+        let files = picked.iter().filter(|a| a.kind == "file").count();
+        let (tall, wide) = (56.0, (area.w - 24.0).min(380.0));
+        let bar = ui.row().absolute().left((area.w - wide) / 2.0).top(area.h - (tall + 12.0) * part).w(wide).h(tall).px(6).gap(4).items_center().rounded(16).border(1, l.line_strong).bg(l.menu).shadow_lg().hover(|s| s);
+        let mut pressed = None;
+        bar.children(|ui| {
+            for (i, (icon, name, can, ink)) in [
+                (icons::REPLY, tr!("to§引用"), !picked.is_empty(), l.fg2),
+                (icons::DOWNLOAD, tr!("儲存"), files > 0, l.fg2),
+                (icons::TRASH, tr!("移除"), !picked.is_empty(), l.err),
+            ].into_iter().enumerate() {
+                let ink = if can { ink } else { l.faint };
+                let (_, r) = ui.key(name, |ui| ui.column().w(cpui::Sizing::FILL).h(44).gap(3).center().rounded(11).when(can, |c| c.hover(|s| s.bg(l.lit(0.7)))).children_with_response(|ui| {
+                    ui.icon(icon).size(17).text_color(ink);
+                    ui.text(name).text_size(11).text_color(ink);
+                }));
+                if can && r.clicked() {
+                    pressed = Some(i);
+                }
+            }
+        });
+        match pressed {
+            Some(0) => {
+                let d = self.drafts.entry(panel.into()).or_default();
+                // As they are listed, the oldest first.
+                for a in picked.iter().rev() {
+                    if a.kind == "file" {
+                        if !d.files.contains(&a.target) {
+                            d.files.push(a.target.clone());
+                        }
+                    } else if !d.refs.iter().any(|r| r["id"] == a.id.as_str()) {
+                        d.refs.push(json!({ "kind": a.kind, "id": a.id, "title": a.title }));
+                    }
+                }
+                self.mat.done_picking();
+            }
+            Some(1) => {
+                let root = PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
+                self.mat.saving = picked.iter().filter(|a| a.kind == "file").map(|a| root.join(&a.target)).collect();
+                ui.show_file_dialog("mat-save", cpui::FileDialog::open_folder().title(tr!("存到哪個資料夾")));
+            }
+            Some(_) => self.acts.push(Act::Sure {
+                title: tr!("從清單移除 {} 項？", picked.len()),
+                text: tr!("只是不再列在素材裡，對話裡還看得到，檔案也不會刪除。").into(),
+                yes: tr!("移除").into(),
+                then: picked.iter().map(|a| json!({ "t": "output_remove", "panel": panel, "id": a.id })).collect(),
+            }),
+            None => {}
+        }
+    }
+
+    /// Copies what was chosen, once a folder was.
+    fn saved(&mut self, ui: &mut Ui<'_>) {
+        let Some(to) = ui.file_dialog_result("mat-save").and_then(|p| p.first().cloned()) else { return };
+        let files = std::mem::take(&mut self.mat.saving);
+        if files.is_empty() {
+            return;
+        }
+        let bad = copy_all(&files, &to);
+        let n = files.len() - bad.len();
+        self.acts.push(Act::Say(if bad.is_empty() { tr!("已存 {n} 個檔案到 {}", to.display()) } else { tr!("存了 {n} 個，{} 個存不了：{}", bad.len(), bad.join(tr!("、"))) }));
+        if bad.is_empty() {
+            self.mat.done_picking();
+        }
     }
 
     /// What can be done with a thing besides reading it here; whether the pointer is on any of it.
@@ -495,9 +698,18 @@ impl Window {
         a.hovered() || b.hovered()
     }
 
-    fn at_card(&mut self, it: Thing, r: &Response) {
+    fn at_card(&mut self, ui: &Ui<'_>, chat: &Chat, it: Thing, r: &Response) {
         if r.clicked() {
-            self.mat.show(it.clone());
+            match &it {
+                // One pressed with Ctrl or ⌘ begins to choose several.
+                Thing::Doc(id) | Thing::File(id) if ui.input().command && self.materials == Some(Tab::Docs) => {
+                    let Some(a) = chat.artifacts.iter().find(|a| !a.removed && (a.id == *id || a.target == *id)) else { return };
+                    self.mat.picking = true;
+                    self.mat.picked = HashSet::from([a.id.clone()]);
+                    self.mat.last = Some(a.id.clone());
+                }
+                _ => self.mat.show(it.clone()),
+            }
         }
         if self.mat.open.as_ref() == Some(&it) {
             self.mat.from = Some(r.rect());
@@ -626,6 +838,41 @@ impl Window {
         let enter = ui.text_input(&mut self.mat.say).placeholder(hint).w_fill().submitted();
         (enter && !self.mat.say.trim().is_empty() && self.away.is_none()).then(|| std::mem::take(&mut self.mat.say).trim().into())
     }
+}
+
+/// Words to press, in the app's colour.
+fn word(ui: &mut Ui<'_>, name: &str, strong: bool, l: Look) -> bool {
+    let (_, r) = ui.key((name, "word"), |ui| ui.row().h(26).px(6).items_center().rounded(7).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
+        let t = ui.text(name).text_size(13).text_color(l.accent);
+        if strong {
+            t.font_semibold();
+        }
+    }));
+    r.clicked()
+}
+
+/// The circle before a thing to choose, filled once it is.
+fn tick(ui: &mut Ui<'_>, on: bool, l: Look) {
+    let row = ui.row().size(20, 20).center().rounded_full();
+    let row = if on { row.bg(l.accent) } else { row.border(1.5, l.line_strong) };
+    row.children(|ui| if on {
+        ui.icon(icons::CHECK).size(12).text_color(Color::hex(0xffffff));
+    });
+}
+
+/// Copies files into a folder, beside what is there: none is written over. The names of those it
+/// couldn't.
+fn copy_all(files: &[PathBuf], to: &Path) -> Vec<String> {
+    let mut bad = vec![];
+    for f in files {
+        let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let (stem, end) = name.rsplit_once('.').filter(|x| !x.0.is_empty()).map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+        let copied = (1..1000).map(|n| to.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){end}") })).find(|p| !p.exists()).is_some_and(|p| std::fs::copy(f, p).is_ok());
+        if !copied {
+            bad.push(name);
+        }
+    }
+    bad
 }
 
 fn quote_of(ui: &mut Ui<'_>, quote: &str, l: Look) {
@@ -765,5 +1012,21 @@ mod tests {
         assert!(found("#3", 3, &["x"]) && !found("#3", 4, &["3"]));
         assert!(found("@Cla 規格", 0, &["視窗規格", "claude"]) && !found("規格 y", 0, &["視窗規格"]));
         assert!(found("", 1, &[]), "nothing asked: all");
+    }
+
+    #[test]
+    fn copies_stand_beside_what_is_there() {
+        let dir = std::env::temp_dir().join(format!("rq-copy-{}", std::process::id()));
+        let (a, b, to) = (dir.join("a"), dir.join("b"), dir.join("to"));
+        for d in [&a, &b, &to] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(a.join("x.png"), "1").unwrap();
+        std::fs::write(b.join("x.png"), "2").unwrap();
+        std::fs::write(to.join("x.png"), "old").unwrap();
+        assert_eq!(super::copy_all(&[a.join("x.png"), b.join("x.png"), a.join("gone.md")], &to), ["gone.md"]);
+        let read = |n: &str| std::fs::read_to_string(to.join(n)).unwrap();
+        assert_eq!([read("x.png"), read("x (2).png"), read("x (3).png")], ["old", "1", "2"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

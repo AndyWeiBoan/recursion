@@ -454,6 +454,11 @@ impl Media {
         });
     }
 
+    /// None is looked at whole.
+    pub fn still(&self) -> bool {
+        self.open.is_none() && self.full.is_none()
+    }
+
     pub fn look_at(&mut self, all: Vec<Share>, at: usize, panel: &str, root: &Path) {
         self.open = Some(Open { panel: panel.into(), root: root.into(), all, at, zoom: 1.0, pan: (0.0, 0.0), from: None, area: Rect::default() });
     }
