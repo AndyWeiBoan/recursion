@@ -29,6 +29,8 @@ pub enum Tab {
 pub enum Thing {
     Doc(String),
     File(String),
+    /// A picture the human sent, by its path.
+    Sent(String),
     Thread(String),
     Poll(String),
     Plan(String),
@@ -477,6 +479,17 @@ impl Window {
                 }
                 (a, b)
             }
+            Thing::Sent(path) => {
+                let a = tool(ui, icons::REPLY.at(14.0), tr!("引用到對話"), false);
+                if a.clicked() {
+                    self.acts.push(Act::Attach { panel: panel.into(), path: path.clone() });
+                }
+                let b = tool(ui, icons::OPEN.at(14.0), tr!("用系統的程式打開"), false);
+                if b.clicked() {
+                    self.acts.push(Act::File { panel: panel.into(), path: path.clone() });
+                }
+                (a, b)
+            }
             _ => return false,
         };
         a.hovered() || b.hovered()
@@ -513,6 +526,11 @@ impl Window {
                 let (icon, kind) = kind_of(a);
                 (icon, a.title.clone(), kind, by(a))
             }),
+            Thing::Sent(path) => {
+                let (icon, kind) = file_mark(path);
+                let when = chat.messages.iter().rev().find(|m| m.files.contains(path)).map(|m| format!(" · {}", ago(m.ts))).unwrap_or_default();
+                Some((icon, path.rsplit(['/', '\\']).next().unwrap_or(path).into(), kind, format!("{}{when}", tr!("你"))))
+            }
             Thing::Thread(id) => chat.threads.iter().find(|t| t.id == *id).map(|t| (icons::THREAD.into(), if t.quote.trim().is_empty() { tr!("整則回覆").into() } else { t.quote.trim().to_string() }, tr!("one§討論串").into(), format!("@{} · {}", chat.name(&t.agent), ago(t.updated)))),
             Thing::Poll(id) => chat.polls.iter().find(|p| p.id == *id).map(|p| (icons::POLL.into(), p.question.clone(), tr!("one§投票").into(), outcome(p))),
             Thing::Plan(id) => chat.plans.iter().find(|p| p.id == *id).map(|p| (icons::TODO_LIST.into(), p.name.clone(), tr!("任務").into(), format!("{}/{}", p.done(), p.items.len()))),
@@ -558,6 +576,7 @@ impl Window {
             body.children(|ui| ui.key(format!("{it:?}"), |ui| match &it {
                 Thing::Doc(id) => self.doc_here(ui, panel, id, l),
                 Thing::File(id) => if let Some(a) = file(id) { self.file(ui, panel, &a.target, l) },
+                Thing::Sent(path) => self.file(ui, panel, path, l),
                 Thing::Thread(id) => if let Some(t) = chat.threads.iter().find(|t| t.id == *id) { self.thread(ui, panel, chat, t, l) },
                 Thing::Poll(id) => if let Some(p) = chat.polls.iter().find(|p| p.id == *id) {
                     ui.scroll().fill().p(10).children(|ui| crate::chat::poll(ui, &mut self.acts, chat, p, panel));
@@ -663,15 +682,17 @@ fn line(ui: &mut Ui<'_>, Mark(icon, ink): Mark, title: &str, kind: &str, about: 
 /// Its mark, and what it is in a word: of a file, what its name ends in.
 fn kind_of(a: &Artifact) -> (Mark, String) {
     let (icon, kind) = match a.kind.as_str() {
-        "file" => {
-            let (icon, ink) = file_icons::of(&a.target);
-            return (Mark(icon, ink.map(Color::hex)), ending(&a.target).unwrap_or(tr!("檔案").into()));
-        }
+        "file" => return file_mark(&a.target),
         "page" => (icons::PAGE, tr!("網址")),
         "diagram" => (icons::OUTPUTS, tr!("圖")),
         _ => (icons::DOC, tr!("網頁")),
     };
     (icon.into(), kind.into())
+}
+
+fn file_mark(path: &str) -> (Mark, String) {
+    let (icon, ink) = file_icons::of(path);
+    (Mark(icon, ink.map(Color::hex)), ending(path).unwrap_or(tr!("檔案").into()))
 }
 
 /// What a file's name ends in, as it is spoken of: PNG.

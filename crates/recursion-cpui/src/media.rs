@@ -458,23 +458,23 @@ impl Media {
         self.open = Some(Open { panel: panel.into(), root: root.into(), all, at, zoom: 1.0, pan: (0.0, 0.0), from: None, area: Rect::default() });
     }
 
-    /// A picture the human sends or sent, small (in `within`) among what goes with the words; false if it can't be shown.
-    pub fn chip(&mut self, ui: &mut Ui<'_>, path: &str, panel: &str, root: &Path, within: (f32, f32)) -> bool {
+    /// A picture the human sends or sent, small (in `within`) among what goes with the words: whether it can be shown, and was pressed.
+    pub fn chip(&mut self, ui: &mut Ui<'_>, path: &str, root: &Path, within: (f32, f32)) -> (bool, bool) {
         let (l, k) = (look(ui), ui.scale_factor());
         let b = self.picture(ui, &root.join(path), Want::Within((within.0 * k) as u32, (within.1 * k) as u32));
         let Some(Some((b, _))) = b else {
             if b.is_none() {
                 ui.row().size(within.1, within.1).rounded(7).bg(l.raised).children(|_| {});
             }
-            return b.is_none();
+            return (b.is_none(), false);
         };
         let (w, h) = b.size();
         let (_, r) = ui.row().rounded(7).p(2).border(1, l.line_strong).hover(|s| s.border(1, l.dim)).children_with_response(|ui| drop(ui.image(&b).alt(path).size(w as f32 / k, h as f32 / k)));
         ui.tooltip(&r, path);
-        if r.clicked() {
-            self.look_at(Share::of(path, path).into_iter().collect(), 0, panel, root);
+        if r.hovered() {
+            ui.set_cursor(CursorIcon::Pointer);
         }
-        true
+        (true, r.clicked())
     }
 
     /// One picture as wide as there is room for; a click looks at it closer.
@@ -488,7 +488,9 @@ impl Media {
             Some(Some((b, _))) => {
                 let (w, h) = (b.size().0 as f32 / k, b.size().1 as f32 / k);
                 let by = (room / w).min(1.0);
-                let r = ui.image(&b).alt(s.name()).size(w * by, h * by).response();
+                // A picture by itself takes no clicks.
+                let (_, r) = ui.row().hover(|s| s).children_with_response(|ui| drop(ui.image(&b).alt(s.name()).size(w * by, h * by)));
+                ui.tooltip(&r, tr!("點一下放大"));
                 if r.hovered() {
                     ui.set_cursor(CursorIcon::Pointer);
                 }

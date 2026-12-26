@@ -398,7 +398,10 @@ impl Window {
                 ui.key(("picture", f), |ui| {
                     let mut off = false;
                     let shown = ui.stack().children(|ui| {
-                        let shown = media.chip(ui, f, panel, &root, (120.0, 60.0));
+                        let (shown, pressed) = media.chip(ui, f, &root, (120.0, 60.0));
+                        if pressed {
+                            media.look_at(crate::media::Share::of(f, f).into_iter().collect(), 0, panel, &root);
+                        }
                         if shown {
                             let name = f.rsplit('/').next().unwrap_or(f);
                             let ink = ui.theme().foreground;

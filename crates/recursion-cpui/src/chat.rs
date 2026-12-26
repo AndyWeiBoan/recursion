@@ -610,8 +610,14 @@ impl Say<'_> {
             }
             for f in &m.files {
                 ui.key(f, |ui| {
-                    if media::kind_of(f) == Some(media::Kind::Picture) && self.media.chip(ui, f, self.panel, self.root, (70.0, 44.0)) {
-                        return;
+                    if media::kind_of(f) == Some(media::Kind::Picture) {
+                        let (shown, pressed) = self.media.chip(ui, f, self.root, (70.0, 44.0));
+                        if pressed {
+                            self.acts.push(Act::Picture { panel: self.panel.into(), path: f.clone() });
+                        }
+                        if shown {
+                            return;
+                        }
                     }
                     let name = f.rsplit(['/', '\\']).next().unwrap_or(f);
                     if ui.button(name).icon(icons::ATTACH).ghost().small().tooltip(f).clicked() {

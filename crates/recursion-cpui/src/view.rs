@@ -76,6 +76,8 @@ pub enum Act {
     /// A page an agent has open, in the system's browser: its address.
     Page(String),
     File { panel: String, path: String },
+    /// A picture sent with a message, beside the chat.
+    Picture { panel: String, path: String },
     /// A file into what is sent next.
     Attach { panel: String, path: String },
     Materials(Tab),
@@ -1047,6 +1049,10 @@ impl Window {
                     self.materials.get_or_insert(Tab::Docs);
                     self.mat.show(Thing::Doc(id));
                 }
+            }
+            Act::Picture { panel, path } => if self.open.as_ref() == Some(&panel) {
+                self.materials.get_or_insert(Tab::Docs);
+                self.mat.show(Thing::Sent(path));
             }
             Act::DocWindow { panel, id } => {
                 let Some(p) = self.project_of(&panel) else { return };
@@ -2945,6 +2951,43 @@ mod tests {
         h.app.mat.show(Thing::File("z".into()));
         h.settle();
         assert!(shows(&h, &format!("檔案不在了：{}", at("gone.md"))));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_picture_sent_opens_beside_the_chat_and_from_there_whole() {
+        let dir = std::env::temp_dir().join(format!("rq-sent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbImage::from_fn(900, 500, |x, y| image::Rgb([x as u8, y as u8, 120])).save(dir.join("shot.png")).unwrap();
+        let path = dir.join("shot.png").to_string_lossy().into_owned();
+        let mut m = msg("1", 1, "you", "text", "看這張");
+        m["files"] = json!([path]);
+        let mut h = window(vec![m]);
+        let until = |h: &mut Harness<Window>, name: &str| {
+            for _ in 0..200 {
+                h.frame();
+                if h.find(Role::Image, name).is_some() { break; }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            h.settle();
+            h.find(Role::Image, name).unwrap().rect()
+        };
+        let small = until(&mut h, &path);
+        h.click(Role::Image, &path);
+        h.settle();
+        let beside = until(&mut h, "shot.png");
+        picture(&mut h, "sent-beside");
+        // In the panel at the right: the chat is there, its picture too.
+        assert!(beside.x > h.app.mat.left() && beside.w > small.w && h.find(Role::Button, "放大（+）").is_none());
+        assert!(h.find(Role::Image, &path).is_some() && shows(&h, "PNG"));
+        h.click(Role::Image, "shot.png");
+        h.settle();
+        assert!(h.find(Role::Button, "放大（+）").is_some());
+        h.key(Key::Escape);
+        h.settle();
+        h.click(Role::Button, "收起");
+        h.settle();
+        assert!(h.app.mat.nothing() && h.find(Role::Image, "shot.png").is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 
