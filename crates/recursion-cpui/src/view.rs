@@ -3246,7 +3246,7 @@ mod tests {
             until(&mut h, tab, &|w| match name { "real-tools" => w.model.reports.stats.is_some(), "real-git" => w.model.reports.git.is_some(), _ => w.model.reports.mistakes.is_some() });
             h.settle();
             h.assert_snapshot(name);
-            assert!(h.find(Role::Label, "計算中…").is_none(), "{tab} could be read");
+            assert!(h.find(Role::Label, "更新中…").is_none(), "{tab} could be read");
         }
         assert!(h.app.model.error.is_none());
     }
