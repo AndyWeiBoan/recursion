@@ -1,8 +1,8 @@
 //! An agent's to-do list in its turn. What it thinks, runs and sends out stands under the step it
-//! was on, folded into that step's one line: what is new changes the words of a line, and moves
-//! nothing in the chat. Three steps show, always as many, and all of them when the first line is
-//! clicked; a step clicked shows all it took. 👎 sends the agent back to a step.
-use crate::chat::{call, flip, stands, sub, sub_name, took, Stands};
+//! was on, folded into that step's one line. Every list here folds the same way: its first line
+//! shuts it, opened it shows the few that matter now, and a button all of it. One step is open at a
+//! time. 👎 sends the agent back to a step.
+use crate::chat::{call, flip, more, one_open, stands, sub_name, subs, took, Stands, TOOLS_SHOWN};
 use crate::icons;
 use crate::look::{clock, look, now, tool};
 use crate::model::{Chat, Msg, Step, Thought};
@@ -11,9 +11,9 @@ use cpui::Ui;
 use serde_json::json;
 use std::collections::HashSet;
 
-/// How many steps show while folded, and how much of what a step took.
+/// Of more steps than `FEW`, how many show until all are asked for.
 const STEPS: usize = 3;
-const LATEST: usize = 6;
+const FEW: usize = 5;
 
 /// The step that was being done then.
 pub fn step_at(todos: &[Step], ts: u64) -> Option<usize> {
@@ -87,45 +87,69 @@ pub struct Plan<'a> {
 impl Plan<'_> {
     pub fn show(&self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, unfolded: &mut HashSet<String>) {
         let (l, m, n) = (look(ui), self.m, self.m.todos.len());
-        let open = unfolded.contains(&m.id);
         let done = m.todos.iter().filter(|t| t.state == "done").count();
         let stopped = if !self.live && done < n { tr!(" · 已停止") } else { "" };
-        // Of before a step was told from another, a list has neither times nor 👎.
-        let old = m.todos.iter().all(|t| t.id == 0);
+        // Of before a step was told from another, a list has neither times nor 👎, and is shut once over.
+        let old = m.todos.iter().all(|t| t.id == 0) && !self.live;
+        let shut = unfolded.contains(&m.id) != old;
         let whole: u64 = m.todos.iter().map(|t| spent(t, self.live)).sum();
         let mut head = tr!("待辦 {done} / {}{stopped}", n);
         if whole > 0 {
             head += &format!(" · {}", long(whole));
         }
         let again = m.todos.iter().filter(|t| self.open_redo(t)).count();
-        ui.row().ml(-8).gap(4).items_center().children(|ui| {
+        ui.row().w_fill().ml(-8).gap(4).items_center().children(|ui| {
             let mut th = ui.theme();
             th.foreground = l.dim;
-            if ui.with_theme(th, |ui| ui.button(head).icon(if open { icons::DROPDOWN } else { icons::EXPAND }).small().ghost().clicked()) {
+            if ui.with_theme(th, |ui| ui.button(head).icon(if shut { icons::EXPAND } else { icons::DROPDOWN }).small().ghost().clicked()) {
                 flip(unfolded, &m.id);
+            }
+            if shut {
+                if let Some(on) = m.todos.iter().find(|t| self.live && t.state == "doing") {
+                    ui.text(&on.text).text_size(12.5).text_color(l.dim2).truncate();
+                }
+                let asks = self.calls.iter().filter(|c| step_at(&m.todos, c.ts).is_some() && self.stands(c) == Some(Stands::Asks)).count();
+                if asks > 0 {
+                    ui.text(tr!("{asks} 個 subagent 等你同意")).text_size(12.5).text_color(l.warn);
+                }
             }
             if again > 0 {
                 ui.text(tr!("{again} 項重查中")).text_size(12.5).text_color(l.err);
             }
         });
-        let shown = match self.from(unfolded) {
-            _ if open => 0..n,
-            _ if old && !self.live => 0..0,
-            from => from..(from + STEPS).min(n),
-        };
-        for i in shown {
-            ui.key(i, |ui| self.step(ui, i, acts, unfolded));
+        if !shut {
+            let every = format!("all:{}", m.id);
+            let all = unfolded.contains(&every);
+            let shown = if n <= FEW || all { 0..n } else { let from = self.from(unfolded); from..from + STEPS };
+            if n > FEW {
+                ui.row().pl(12).children(|ui| more(ui, if all { tr!("只看目前 {STEPS} 項") } else { tr!("顯示全部 {n} 項") }, &every, unfolded));
+            }
+            let keys: Vec<String> = m.todos.iter().map(|s| self.key(s)).collect();
+            let before: Vec<bool> = keys.iter().map(|k| unfolded.contains(k)).collect();
+            for i in shown {
+                ui.key(i, |ui| self.step(ui, i, acts, unfolded));
+            }
+            one_open(unfolded, &keys, &before);
         }
         if self.live && whole > 0 {
             ui.request_repaint_after(std::time::Duration::from_millis(1000 - whole % 1000));
         }
     }
 
+    /// Whether its subagents may be at work: one in the background goes on after its turn.
+    fn alive(&self) -> bool {
+        self.live || self.chat.members.iter().any(|m| m.id == self.m.from && !m.bg_tasks.is_empty())
+    }
+
+    fn stands(&self, c: &Msg) -> Option<Stands> {
+        c.sub.is_some().then(|| stands(self.chat, c, self.alive()))
+    }
+
     fn open_redo(&self, s: &Step) -> bool {
         self.live && s.redo == "again" || matches!(s.redo.as_str(), "bad" | "asked") && self.chat.members.iter().any(|m| m.id == self.m.from && !m.idle())
     }
 
-    /// The first step shown while folded: the one said wrong, else the one it is on, with the next
+    /// The first step shown of many: the one said wrong, else the one it is on, with the next
     /// two; as many when few are left. While one is open they stay as they were.
     fn from(&self, unfolded: &mut HashSet<String>) -> usize {
         let t = &self.m.todos;
@@ -209,11 +233,12 @@ impl Plan<'_> {
         let color = if wrong { l.err } else if doing { ink } else if over { l.faint } else { l.dim };
         let (bits, key) = (self.bits(i), self.key(s));
         let open = unfolded.contains(&key);
-        // One of its subagents turns right under it.
-        let turns = !open || !bits.iter().any(|b| matches!(b, Bit::Sub(c) if stands(self.chat, c, true) == Stands::Runs));
-        ui.row().w_fill().pl(10).h(28).gap(6).items_center().children(|ui| {
+        ui.row().w_fill().ml(-5).h(28).gap(6).items_center().children(|ui| {
             let (_, r) = ui.row().w_fill().h(28).px(8).gap(9).items_center().rounded(6).when(!bits.is_empty(), |r| r.hover(|s| s.bg(l.lit(0.5)))).children_with_response(|ui| {
-                if doing && turns && !self.chat.members.iter().any(|m| m.id == self.m.from && m.waits()) {
+                ui.row().w(12).children(|ui| if !bits.is_empty() {
+                    ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
+                });
+                if doing && !self.chat.members.iter().any(|m| m.id == self.m.from && m.waits()) {
                     ui.spinner().size(10);
                 } else {
                     ui.canvas(10, 10).pointer_events_none().paint(|p| {
@@ -236,6 +261,14 @@ impl Plan<'_> {
                     let run = x.text(&s.text);
                     if over { run.line_through(); }
                 }).text_size(13).text_color(if wrong { ink } else { color }).truncate();
+                let of = |how| bits.iter().filter(|b| matches!(b, Bit::Sub(c) if self.stands(c) == Some(how))).count();
+                let (asks, failed) = if open { (0, 0) } else { (of(Stands::Asks), of(Stands::Failed)) };
+                if asks > 0 {
+                    ui.text(tr!("{asks} 個 subagent 等你同意")).text_size(12).text_color(l.warn);
+                }
+                if failed > 0 {
+                    ui.text(tr!("{failed} 個 subagent 失敗")).text_size(12).text_color(l.err);
+                }
                 ui.text(self.words(s, &bits, open)).text_size(12).text_color(if wrong { l.err } else { l.dim2 }).truncate().w_fill();
                 let ms = spent(s, self.live);
                 if ms > 0 {
@@ -257,33 +290,28 @@ impl Plan<'_> {
         }
     }
 
-    /// All a step took, the latest few first; what is open among them stays in sight.
+    /// What a step took: the latest few of what the agent did itself, then whom it sent out.
     fn all(&self, ui: &mut Ui<'_>, bits: &[Bit], key: &str, unfolded: &mut HashSet<String>) {
         let l = look(ui);
-        let every = format!("all:{key}");
-        let hidden = if unfolded.contains(&every) { 0 } else { bits.len().saturating_sub(LATEST).min(bits.iter().position(|b| unfolded.contains(&b.key())).unwrap_or(usize::MAX)) };
-        ui.row().w_fill().pl(22).pr(32).pb(6).gap(8).children(|ui| {
+        let (out, own): (Vec<&Bit>, Vec<&Bit>) = bits.iter().partition(|b| matches!(b, Bit::Sub(_)));
+        let (every, n) = (format!("all:{key}"), own.len());
+        let whole = unfolded.contains(&every);
+        ui.row().w_fill().pl(29).pr(35).pb(6).gap(8).children(|ui| {
             ui.column().w(1).h_fill().bg(l.line).children(|_| {});
             ui.column().w_fill().children(|ui| {
-                if hidden > 0 {
-                    ui.row().w_fill().h(26).items_center().children(|ui| {
-                        let mut th = ui.theme();
-                        th.foreground = l.dim;
-                        if ui.with_theme(th, |ui| ui.button(tr!("顯示前面 {hidden} 個（共 {} 個）", bits.len())).ghost().small().clicked()) {
-                            unfolded.insert(every);
-                        }
-                    });
+                if n > TOOLS_SHOWN {
+                    more(ui, if whole { tr!("只看最後 {TOOLS_SHOWN} 個") } else { tr!("顯示前面 {} 個（共 {} 個）", n - TOOLS_SHOWN, n) }, &every, unfolded);
                 }
-                for b in &bits[hidden..] {
+                for b in &own[if whole { 0 } else { n.saturating_sub(TOOLS_SHOWN) }..] {
                     ui.key(b.key(), |ui| match b {
                         Bit::Call(c) => call(ui, c, self.live, true, unfolded),
-                        Bit::Sub(c) => {
-                            // One in the background goes on after its turn.
-                            let alive = self.live || self.chat.members.iter().any(|m| m.id == self.m.from && !m.bg_tasks.is_empty());
-                            sub(ui, c, stands(self.chat, c, alive), unfolded)
-                        }
                         Bit::Thought(t, key) => self.thought(ui, t, key, unfolded),
+                        Bit::Sub(_) => {}
                     });
+                }
+                let out: Vec<&Msg> = out.iter().filter_map(|b| if let Bit::Sub(c) = b { Some(*c) } else { None }).collect();
+                if !out.is_empty() {
+                    subs(ui, self.chat, &out, self.alive(), unfolded);
                 }
             });
         });

@@ -2279,7 +2279,7 @@ mod tests {
         let step = |text: &str, state: &str| json!({ "text": text, "state": state });
         let mut m = msg("2", 2, "a", "text", "我來做。");
         m["turn"] = true.into();
-        let list = json!({ "id": "3", "seq": 3, "from": "a", "kind": "todo", "todos": [step("讀原版", "done"), step("寫程式", "doing"), step("測試", "todo"), step("裝進 dev", "todo"), step("回報", "todo")] });
+        let list = json!({ "id": "3", "seq": 3, "from": "a", "kind": "todo", "todos": [step("讀原版", "done"), step("寫程式", "doing"), step("測試", "todo"), step("裝進 dev", "todo"), step("回報", "todo"), step("收工", "todo")] });
         let mut h = window(vec![msg("1", 1, "you", "text", "做"), m, list, msg("4", 4, "a", "tool", "")]);
         h.app.model.apply(json!({ "t": "ws_status", "panel": "p", "agent": "a", "status": "thinking" }));
         let mut busy = h.app.model.chats["p"].clone();
@@ -2291,14 +2291,18 @@ mod tests {
         if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
             h.assert_snapshot("todo");
         }
-        h.click(Role::Button, "待辦 1 / 5");
+        h.click(Role::Button, "顯示全部 6 項");
         h.frame();
         assert_eq!(there(&h), [true; 5]);
-        h.click(Role::Button, "待辦 1 / 5");
+        h.click(Role::Button, "只看目前 3 項");
+        h.click(Role::Button, "待辦 1 / 6");
+        h.frame();
+        assert_eq!(there(&h), [false, true, false, false, false], "shut: only which it is on");
+        h.click(Role::Button, "待辦 1 / 6");
         h.app.model.chats.get_mut("p").unwrap().members[0].status = "idle".into();
         h.settle();
         assert_eq!(there(&h), [false; 5]);
-        h.get(Role::Button, "待辦 1 / 5 · 已停止");
+        h.get(Role::Button, "待辦 1 / 6 · 已停止");
     }
 
     #[test]
@@ -2312,8 +2316,8 @@ mod tests {
         let mut sent = tool(5, 30_000, "Agent", "查畫面怎麼傳過來", 70_000);
         sent["sub"] = json!({ "tools": 2, "report": "每次都傳整張畫面", "done": true, "ended": t0 + 70_000, "calls": [{ "id": "c1", "name": "Read", "summary": "main.rs", "ts": t0 + 31_000, "ended": t0 + 33_000 }] });
         let list = |s: Vec<Value>| json!({ "id": "l", "seq": 12, "ts": t0 + 5_000, "from": "a", "kind": "todo", "todos": s });
-        let steps = |doing: usize| ["找出為什麼卡", "修好捲軸", "跑測試", "推上 GitHub"].iter().enumerate().map(|(i, t)| {
-            let ends = [5_000, 80_000, 120_000, 150_000, 190_000];
+        let steps = |doing: usize| ["找出為什麼卡", "修好捲軸", "跑測試", "推上 GitHub", "寫說明", "發版"].iter().enumerate().map(|(i, t)| {
+            let ends = [5_000, 80_000, 120_000, 150_000, 190_000, 191_000, 192_000];
             step(i as u32 + 1, t, if i < doing { "done" } else if i == doing { "doing" } else { "todo" }, if i < doing { json!([[t0 + ends[i], t0 + ends[i + 1]]]) } else if i == doing { json!([[t0 + ends[i], 0]]) } else { json!([]) })
         }).collect::<Vec<_>>();
         let kept = tool(9, 5_000, "mcp__recursion__todo_update", "#1", 5_010);
@@ -2359,11 +2363,11 @@ mod tests {
         // The next step begins: as many show.
         h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": list(steps(3)) }));
         (0..4).for_each(|_| drop(h.frame()));
-        assert_eq!((place(&h, "修好捲軸"), place(&h, "推上 GitHub").is_some()), (Some(at), true));
+        assert_eq!((place(&h, "推上 GitHub"), place(&h, "發版").is_some()), (Some(at), true));
         // 👎 on the first shown.
         let r = h.all(Role::Button).iter().filter(|e| e.name() == Some("不對：要它回來重查這一項")).map(|e| e.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
         h.click_at((r.x + 5.0, r.y + 5.0));
-        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "step_wrong", "panel": "p", "msg": "l", "step": 2 }));
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "step_wrong", "panel": "p", "msg": "l", "step": 4 }));
         let mut wrong = steps(3);
         (wrong[1]["redo"], wrong[1]["state"]) = ("again".into(), "doing".into());
         wrong[1]["spans"] = json!([[t0 + 80_000, t0 + 120_000], [t0 + 195_000, 0]]);
@@ -2373,19 +2377,31 @@ mod tests {
         assert!(shows(&h, "1 項重查中") && place(&h, "修好捲軸") == Some(at));
         picture(&mut h, "steps-again");
         // Done: they stay, and one opens to all it took.
-        let mut done = steps(4);
+        let mut done = steps(6);
         done[1]["redo"] = "checked".into();
         h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": list(done) }));
         busy(&mut h, "idle");
         h.settle();
-        assert_eq!(place(&h, "修好捲軸"), Some(at));
-        let head = h.all(Role::Button).iter().find_map(|e| e.name().filter(|n| n.starts_with("待辦 4 / 4")).map(str::to_string)).unwrap();
-        h.click(Role::Button, &head);
+        assert!(place(&h, "推上 GitHub") == Some(at) && place(&h, "修好捲軸").is_none());
+        let head = h.all(Role::Button).iter().find_map(|e| e.name().filter(|n| n.starts_with("待辦 6 / 6")).map(str::to_string)).unwrap();
+        h.click(Role::Button, "顯示全部 6 項");
+        h.settle();
+        h.click(Role::Label, "跑測試");
+        h.settle();
+        // One is open at a time.
+        h.click(Role::Label, "找出為什麼卡");
+        h.settle();
+        assert_eq!(h.app.unfolded.iter().filter(|k| k.starts_with("step:")).count(), 1);
+        h.click(Role::Label, "找出為什麼卡");
         h.settle();
         h.click(Role::Label, "找出為什麼卡");
         h.settle();
         assert!(["先分清楚是畫得慢，還是傳得慢", "查畫面怎麼傳過來", "scrollbar"].iter().all(|t| shows(&h, t)));
         picture(&mut h, "steps-done");
+        // Shut whole, a line.
+        h.click(Role::Button, &head);
+        h.settle();
+        assert!(place(&h, "找出為什麼卡").is_none() && place(&h, "發版").is_none());
     }
 
     #[test]
@@ -3434,24 +3450,33 @@ mod tests {
         let calm = |h: &mut Harness<Window>| drop(h.advance(Duration::from_millis(600)));
         calm(&mut h);
         assert!(h.app.lines["p"].1.contains(&Row::Subs(vec![2, 3, 4])) && h.app.lines["p"].1.contains(&Row::Tools(vec![5])));
-        for words in ["3 個 subagent", "1 個等你", "1 個進行中", "1 個完成", "7 個工具 · 42s", "Read panelDrag.tsx", "等你同意"] {
+        for words in ["3 個 subagent", "1 個等你", "1 個進行中", "1 個完成", "完成 · 42s", "Read panelDrag.tsx", "等你同意"] {
             assert!(shows(&h, words), "{words}");
         }
         assert!(!shows(&h, "第6次"));
         h.click(Role::Label, "找分頁列的寫法");
         calm(&mut h);
-        assert!(shows(&h, "第6次") && !shows(&h, "第2次") && shows(&h, "File does not exist.") && shows(&h, "分頁列在 view.rs 的 bar()。"));
+        assert!(!shows(&h, "第6次") && shows(&h, "分頁列在 view.rs 的 bar()。"), "what it told back; the rest when asked for");
         assert!(!shows(&h, "找分頁列的寫法，寫下在哪一行。"));
         h.click(Role::Button, "交代了什麼");
         calm(&mut h);
         assert!(shows(&h, "找分頁列的寫法，寫下在哪一行。"));
+        h.click(Role::Button, "跑了 7 個工具（1 個失敗）");
+        calm(&mut h);
+        assert!(shows(&h, "第6次") && !shows(&h, "第2次") && shows(&h, "File does not exist."));
         picture(&mut h, "subagents");
         h.click(Role::Button, "顯示前面 2 個（共 7 個）");
         calm(&mut h);
         assert!(shows(&h, "第1次"));
         h.scroll_at((700.0, 300.0), 0.0, -3000.0);
         calm(&mut h);
-        h.click(Role::Label, "找分頁列的寫法");
+        // Another opened: the one that was is shut.
+        h.scroll_at((700.0, 300.0), 0.0, 3000.0);
+        calm(&mut h);
+        h.click(Role::Label, "確認舊版資料格式");
+        calm(&mut h);
+        assert!(!shows(&h, "第6次") && shows(&h, "還沒回報"));
+        h.click(Role::Label, "確認舊版資料格式");
         calm(&mut h);
         picture(&mut h, "subagents-shut");
         // All folded, what waits for the human is still told.

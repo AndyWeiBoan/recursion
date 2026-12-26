@@ -32,7 +32,7 @@ pub const WIDE: u32 = 780;
 const IN: u32 = 38;
 
 /// How many of a turn's tool calls show when they are opened: the latest.
-const TOOLS_SHOWN: usize = 5;
+pub const TOOLS_SHOWN: usize = 5;
 
 /// What turns while an agent is at work: one thing of its turn, always.
 #[derive(Clone, Copy, PartialEq)]
@@ -880,7 +880,7 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
         ui.with_theme(th, |ui| ui.button(words).ghost().small().clicked())
     };
     ui.column().w_fill().pl(8).pt(2).children(|ui| {
-        if hidden > 0 && small(ui, tr!("顯示前面 {hidden} 個（共 {} 個）", calls.len())) {
+        if hidden > 0 && small(ui, tr!("顯示前面 {} 個（共 {} 個）", hidden, calls.len())) {
             unfolded.insert(every.clone());
         }
         for c in &calls[hidden..] {
@@ -918,10 +918,28 @@ pub fn stands(chat: &Chat, m: &Msg, alive: bool) -> Stands {
     }
 }
 
-/// The subagents of a turn, a line each: what for, how it stands and what it does now. A click opens
-/// what it was told, its latest calls and what it told back. Of several, one line says how all stand,
-/// folded too.
-fn subs(ui: &mut Ui<'_>, chat: &Chat, all: &[&Msg], alive: bool, unfolded: &mut HashSet<String>) {
+/// The latest few of a list, or all of it: `words` turns to the other.
+pub fn more(ui: &mut Ui<'_>, words: String, every: &str, unfolded: &mut HashSet<String>) {
+    let mut th = ui.theme();
+    th.foreground = look(ui).dim;
+    if ui.with_theme(th, |ui| ui.button(words).ghost().small().clicked()) {
+        flip(unfolded, every);
+    }
+}
+
+/// Of `keys` one is open at a time: the one opened since they were `before`.
+pub fn one_open(unfolded: &mut HashSet<String>, keys: &[String], before: &[bool]) {
+    if let Some(new) = keys.iter().zip(before).find(|(k, was)| !**was && unfolded.contains(*k)).map(|(k, _)| k) {
+        for k in keys.iter().filter(|k| *k != new) {
+            unfolded.remove(k);
+        }
+    }
+}
+
+/// The subagents of a turn, or of a step of it, a line each: what for, how it stands and what it does
+/// now. Of several, one line says how all stand, folded too; of many, those to look at first show. A
+/// click opens one, and shuts the one that was.
+pub fn subs(ui: &mut Ui<'_>, chat: &Chat, all: &[&Msg], alive: bool, unfolded: &mut HashSet<String>) {
     let (l, ink) = (look(ui), ui.theme().foreground);
     let how: Vec<Stands> = all.iter().map(|m| stands(chat, m, alive)).collect();
     let shut = format!("subs:{}", all[0].id);
@@ -939,7 +957,7 @@ fn subs(ui: &mut Ui<'_>, chat: &Chat, all: &[&Msg], alive: bool, unfolded: &mut 
                 (count(Stands::Stopped), tr!("{} 個已停止", count(Stands::Stopped)), l.dim),
             ] {
                 if n > 0 {
-                    ui.text(words).text_size(12.5).text_color(color);
+                    ui.text(words).text_size(12.5).text_color(color).truncate();
                 }
             }
         });
@@ -950,11 +968,33 @@ fn subs(ui: &mut Ui<'_>, chat: &Chat, all: &[&Msg], alive: bool, unfolded: &mut 
             return;
         }
     }
+    let keys: Vec<String> = all.iter().map(|m| format!("sub:{}", m.id)).collect();
+    let before: Vec<bool> = keys.iter().map(|k| unfolded.contains(k)).collect();
+    let every = format!("all:{shut}");
+    let whole = unfolded.contains(&every);
+    let mut shown: Vec<usize> = (0..all.len()).collect();
+    if all.len() > TOOLS_SHOWN && !whole {
+        shown.sort_by_key(|&i| match how[i] {
+            _ if before[i] => 0,
+            Stands::Asks => 1,
+            Stands::Failed => 2,
+            Stands::Runs => 3,
+            _ => 4,
+        });
+        shown.truncate(TOOLS_SHOWN);
+    }
     ui.column().w_fill().pl(if all.len() > 1 { 14 } else { 0 }).children(|ui| {
-        for (m, how) in all.iter().zip(how) {
-            ui.key(&m.id, |ui| sub(ui, m, how, unfolded));
+        if all.len() > TOOLS_SHOWN {
+            more(ui, if whole { tr!("只看 {TOOLS_SHOWN} 個") } else { tr!("顯示全部 {} 個", all.len()) }, &every, unfolded);
+        }
+        for i in shown {
+            ui.key(&all[i].id, |ui| sub(ui, all[i], how[i], unfolded));
         }
     });
+    one_open(unfolded, &keys, &before);
+    if how.contains(&Stands::Runs) {
+        ui.request_repaint_after(std::time::Duration::from_secs(1));
+    }
 }
 
 pub fn flip(unfolded: &mut HashSet<String>, key: &str) {
@@ -969,35 +1009,28 @@ pub fn sub_name(m: &Msg) -> &str {
     name.strip_prefix("/root/").unwrap_or(name)
 }
 
-pub fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
+/// One subagent: opened, what it told back; what it was told and what it ran are a line each until asked for.
+fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
     let (l, ink) = (look(ui), ui.theme().foreground);
     let Some(s) = &m.sub else { return };
     let key = format!("sub:{}", m.id);
     let open = unfolded.contains(&key);
     let (_, r) = ui.row().w_fill().h(28).px(6).gap(8).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
         ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
-        match how {
-            Stands::Runs => drop(ui.spinner().size(11)),
-            _ => {
-                let color = match how { Stands::Asks => l.warn, Stands::Failed => l.err, Stands::Done => l.ok, _ => l.faint };
-                ui.row().w(11).justify_center().children(|ui| ui.column().size(8, 8).rounded(4).bg(color).children(|_| {}));
-            }
-        }
-        ui.text(sub_name(m)).text_size(13).text_color(ink).truncate();
-        ui.spacer();
-        let used = (s.tools > 0).then(|| tr!("{} 個工具", s.tools));
-        let ran = s.ended.or(m.ended).map(|e| took(e.saturating_sub(m.ts)));
-        let (words, color) = match how {
-            Stands::Asks => (tr!("等你同意").to_string(), l.warn),
-            Stands::Failed => (tr!("失敗").to_string(), l.err),
-            Stands::Stopped => (tr!("已停止").to_string(), l.dim),
-            Stands::Runs => (s.calls.last().map_or_else(|| tr!("執行中…").to_string(), |c| {
-                let what: String = c.summary.chars().take(40).collect();
-                format!("{} {what}", c.name)
-            }), l.dim),
-            Stands::Done => ([used, ran].into_iter().flatten().collect::<Vec<_>>().join(" · "), l.dim),
+        let (word, color) = match how {
+            Stands::Asks => (tr!("等你同意"), l.warn),
+            Stands::Failed => (tr!("失敗"), l.err),
+            Stands::Stopped => (tr!("已停止"), l.dim),
+            Stands::Runs => (tr!("執行中"), cpui::Color::hex(0x4a90d9)),
+            Stands::Done => (tr!("完成"), l.dim),
         };
-        ui.text(words).text_size(12.5).text_color(color).truncate();
+        ui.icon(icons::ROBOT).size(15).text_color(color);
+        ui.text(sub_name(m)).text_size(13).text_color(ink).truncate();
+        let now = s.calls.last().filter(|_| matches!(how, Stands::Asks | Stands::Runs)).map(|c| format!("{} {}", c.name, c.summary.lines().next().unwrap_or("")));
+        ui.text(now.unwrap_or_default()).text_size(12).text_color(l.dim2).truncate().w_fill();
+        let end = s.ended.or(m.ended).or((how == Stands::Runs).then(crate::look::now));
+        let ran = end.map(|e| format!(" · {}", took(e.saturating_sub(m.ts) / 1000 * 1000)));
+        ui.text(format!("{word}{}", ran.unwrap_or_default())).text_size(12).text_color(if how == Stands::Runs { l.dim } else { color });
     });
     if r.clicked() {
         flip(unfolded, &key);
@@ -1005,60 +1038,67 @@ pub fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>
     if !open {
         return;
     }
-    let small = |ui: &mut Ui<'_>, words: String, icon| {
+    // A line that opens what it names.
+    let line = |ui: &mut Ui<'_>, words: String, key: &str, unfolded: &mut HashSet<String>| {
+        let shown = unfolded.contains(key);
         let mut th = ui.theme();
         th.foreground = l.dim;
-        ui.with_theme(th, |ui| {
-            let b = ui.button(words).ghost().small();
-            match icon { Some(i) => b.icon(i), None => b }.clicked()
-        })
+        if ui.with_theme(th, |ui| ui.button(words).ghost().small().icon(if shown { icons::DROPDOWN } else { icons::EXPAND }).clicked()) {
+            flip(unfolded, key);
+        }
+        shown
     };
     ui.row().w_fill().pl(11).pb(6).gap(8).children(|ui| {
         ui.column().w(1).h_fill().bg(l.line).children(|_| {});
         ui.column().w_fill().children(|ui| {
-            if !m.detail.trim().is_empty() {
-                let told = format!("told:{}", m.id);
-                let shown = unfolded.contains(&told);
-                if small(ui, tr!("交代了什麼").into(), Some(if shown { icons::DROPDOWN } else { icons::EXPAND })) {
-                    flip(unfolded, &told);
-                }
-                if shown {
-                    ui.scroll().w_fill().max_h(220).children(|ui| ui.column().w_fill().px(8).pb(6).children(|ui| drop(ui.text(m.detail.trim()).text_size(12.5).line_height(19).text_color(l.dim).selectable().w_fill())));
-                }
+            if !m.detail.trim().is_empty() && line(ui, tr!("交代了什麼").into(), &format!("told:{}", m.id), unfolded) {
+                ui.scroll().w_fill().max_h(220).children(|ui| ui.column().w_fill().px(8).pb(6).children(|ui| drop(ui.text(m.detail.trim()).text_size(12.5).line_height(19).text_color(l.dim).selectable().w_fill())));
             }
-            let every = format!("all:{}", m.id);
-            let hidden = if unfolded.contains(&every) { 0 } else { s.calls.len().saturating_sub(TOOLS_SHOWN) };
-            if hidden > 0 && small(ui, tr!("顯示前面 {hidden} 個（共 {} 個）", s.calls.len()), None) {
-                unfolded.insert(every);
-            }
-            for c in &s.calls[hidden..] {
-                ui.key(&c.id, |ui| {
-                    ui.row().w_fill().h(24).px(8).gap(8).items_center().children(|ui| {
-                        ui.text(&c.name).text_size(12.5).font_semibold().text_color(if c.is_error { l.err } else { ink });
-                        ui.text(&c.summary).text_size(12.5).text_color(l.dim).truncate();
-                        ui.spacer();
-                        let ran = c.ended.map_or(if how == Stands::Runs || how == Stands::Asks { "…".into() } else { "—".into() }, |e| took(e.saturating_sub(c.ts)));
-                        ui.text(ran).mono().text_size(11.5).text_color(l.dim2);
-                    });
-                    if c.is_error && !c.result.is_empty() {
-                        ui.row().w_fill().px(8).pb(4).children(|ui| drop(ui.text(c.result.lines().next().unwrap_or("")).mono().text_size(12).text_color(l.err).truncate()));
-                    }
-                });
-            }
-            if s.calls.is_empty() && s.tools > 0 {
-                ui.row().px(8).py(3).children(|ui| drop(ui.text(tr!("用了 {} 個工具，沒有留下明細", s.tools)).text_size(12.5).text_color(l.dim)));
+            let used = s.calls.len().max(s.tools as usize);
+            let n = s.calls.iter().filter(|c| c.is_error).count();
+            let words = if n > 0 { tr!("跑了 {} 個工具（{n} 個失敗）", used) } else { tr!("跑了 {} 個工具", used) };
+            if used > 0 && line(ui, words, &format!("ran:{}", m.id), unfolded) {
+                ran(ui, m, how, unfolded);
             }
             // What it says on its way is no report yet.
             let over = matches!(how, Stands::Done | Stands::Failed);
             let said = [s.report.trim(), m.result.as_deref().unwrap_or("").trim()].into_iter().find(|t| !t.is_empty() && !t.starts_with("Async agent launched"));
-            if let Some(said) = said.filter(|_| over) {
-                ui.column().w_fill().px(8).pt(5).gap(2).children(|ui| {
+            ui.column().w_fill().px(8).pt(5).gap(2).children(|ui| match said.filter(|_| over) {
+                Some(said) => {
                     ui.text(tr!("回報")).text_size(12.5).font_semibold().text_color(ink);
                     ui.scroll().w_fill().max_h(260).children(|ui| drop(ui.text(said).text_size(13).line_height(20).text_color(ink).selectable().w_fill()));
-                });
-            }
+                }
+                None => drop(ui.text(if over || how == Stands::Stopped { tr!("沒有回報") } else { tr!("還沒回報") }).text_size(12.5).text_color(l.dim)),
+            });
         });
     });
+}
+
+/// What a subagent ran, the latest few first.
+fn ran(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
+    let (l, ink) = (look(ui), ui.theme().foreground);
+    let Some(s) = &m.sub else { return };
+    let (every, n) = (format!("all:{}", m.id), s.calls.len());
+    let whole = unfolded.contains(&every);
+    if n > TOOLS_SHOWN {
+        more(ui, if whole { tr!("只看最後 {TOOLS_SHOWN} 個") } else { tr!("顯示前面 {} 個（共 {} 個）", n - TOOLS_SHOWN, n) }, &every, unfolded);
+    }
+    for c in &s.calls[if whole { 0 } else { n.saturating_sub(TOOLS_SHOWN) }..] {
+        ui.key(&c.id, |ui| {
+            ui.row().w_fill().h(24).px(8).gap(8).items_center().children(|ui| {
+                ui.text(&c.name).text_size(12.5).font_semibold().text_color(if c.is_error { l.err } else { ink });
+                ui.text(&c.summary).text_size(12.5).text_color(l.dim).truncate().w_fill();
+                let ran = c.ended.map_or(if how == Stands::Runs || how == Stands::Asks { "…".into() } else { "—".into() }, |e| took(e.saturating_sub(c.ts)));
+                ui.text(ran).text_size(12).text_color(l.dim2);
+            });
+            if c.is_error && !c.result.is_empty() {
+                ui.row().w_fill().px(8).pb(4).children(|ui| drop(ui.text(c.result.lines().next().unwrap_or("")).mono().text_size(12).text_color(l.err).truncate()));
+            }
+        });
+    }
+    if s.calls.is_empty() {
+        ui.row().px(8).py(3).children(|ui| drop(ui.text(tr!("用了 {} 個工具，沒有留下明細", s.tools)).text_size(12.5).text_color(l.dim)));
+    }
 }
 
 /// A tool call on a line: when it began, for how long it ran, and what it was. A click opens what
