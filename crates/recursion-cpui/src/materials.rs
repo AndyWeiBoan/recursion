@@ -1,7 +1,7 @@
 //! What a chat left beside its words: threads, documents, plans, polls. On the right, over the chat.
 
 use crate::icons;
-use crate::look::{ago, look, tool, Icon, Look};
+use crate::look::{ago, look, tool, Icon, slide, Look};
 use crate::markdown::{self, Block, Run};
 use crate::media::{self, Share};
 use crate::model::{Artifact, Chat, Plan, Poll, Task, Thread};
@@ -52,6 +52,11 @@ pub struct State {
     /// Where its card is in the list, which it grows from.
     from: Option<Rect>,
     area: Rect,
+    /// What it shows, or showed: on its way out too.
+    tab: Option<Tab>,
+    pub there: bool,
+    /// Closed by its own button: nothing is unfolded when it is opened again.
+    leaving: bool,
     file: Option<(String, Option<SystemTime>, Rc<Words>)>,
     /// The words a thread is to be begun about: the message, and what of it.
     pub about: Option<(String, String)>,
@@ -70,6 +75,11 @@ impl State {
     /// Nothing unfolded.
     pub fn clear(&mut self) {
         (self.open, self.folding, self.from, self.file, self.about) = (None, false, None, None, None);
+    }
+
+    /// Where it begins, across the window.
+    pub fn left(&self) -> f32 {
+        self.area.x
     }
 
     pub fn doc(&self) -> Option<&str> {
@@ -97,7 +107,19 @@ fn waits_for(plan: &Plan, i: usize) -> Option<u64> {
 
 impl Window {
     pub fn materials(&mut self, ui: &mut Ui<'_>, panel: &str) {
-        let Some(tab) = self.materials else { return };
+        if self.materials.is_some() {
+            (self.mat.tab, self.mat.there) = (self.materials, true);
+        }
+        // It comes from the edge and goes back to it, as it was.
+        let part = ui.animate_with("materials", if self.materials.is_some() { 1.0 } else { 0.0 }, slide());
+        if part == 0.0 && self.materials.is_none() {
+            self.mat.there = false;
+            if std::mem::take(&mut self.mat.leaving) {
+                self.mat.clear();
+            }
+            return;
+        }
+        let Some(tab) = self.mat.tab else { return };
         let panel = panel.to_string();
         let Some(chat) = self.model.chats.remove(&panel) else { return };
         let l = look(ui);
@@ -107,7 +129,10 @@ impl Window {
         let wide = self.prefs.materials.clamp(280.0, most.min(720.0));
         let bg = ui.theme().background;
         // Not `Ui::resizable`: its panes would take the clicks meant for the chat beside it.
-        ui.row().fill().justify_end().items_stretch().children(|ui| {
+        let whole = ui.row().fill().justify_end().items_stretch();
+        // Cut off at the edge only as it moves: a press is not for what is in something cut.
+        let whole = if part < 1.0 { whole.overflow_hidden() } else { whole };
+        whole.children(|ui| {
             let edge = ui.canvas(5, cpui::Sizing::FILL).aria_role(cpui::accesskit::Role::Splitter).aria_label(tr!("素材的寬度")).paint(|p| {
                 let (w, h) = p.size();
                 p.rect(Rect::new(0.0, 0.0, w, h), bg);
@@ -120,7 +145,7 @@ impl Window {
                 self.prefs.materials = (wide + edge.rect().x + 2.0 - x).clamp(280.0, most.min(720.0));
             }
             // Nothing of the chat is pressed through it.
-            ui.column().w(wide).h_fill().bg(bg).hover(|s| s).children(|ui| self.panel(ui, tab, &panel, &chat, l));
+            ui.column().w(wide).h_fill().mr(-(wide + 5.0) * (1.0 - part)).bg(bg).hover(|s| s).children(|ui| self.panel(ui, tab, &panel, &chat, l));
         });
         self.model.chats.insert(panel, chat);
     }
@@ -136,7 +161,7 @@ impl Window {
             ui.spacer();
             if tool(ui, icons::CLOSE, tr!("關閉素材"), false).clicked() {
                 self.materials = None;
-                self.mat.clear();
+                self.mat.leaving = true;
             }
         });
         ui.column().w_fill().h(1).bg(l.line).children(|_| {});

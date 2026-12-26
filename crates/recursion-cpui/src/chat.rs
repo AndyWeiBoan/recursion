@@ -4,7 +4,7 @@ use crate::icons;
 use crate::look::{avatar, clock, color_of, look, tool};
 use crate::markdown::{self, Block};
 use crate::media::{self, Media, Share};
-use crate::model::{Chat, Msg, Poll, Waiting};
+use crate::model::{named_model, Chat, Member, Msg, Poll, Waiting};
 use crate::view::{Act, Selected, Window};
 use cpui::{Place, Rect, Response, Ui};
 use serde_json::json;
@@ -228,13 +228,24 @@ impl Window {
             self.hushed = ui.selected_text().map(|(t, ..)| t.trim().to_string());
         }
         let picked = self.menu_quote.clone();
+        let accounts = self.model.accounts.as_deref().unwrap_or_default();
+        let logins: HashMap<&str, String> = chat.members.iter().filter_map(|m| {
+            let a = accounts.iter().find(|a| a.id == m.account && a.kind == m.kind).or(accounts.iter().find(|a| a.kind == m.kind && a.id == format!("{}-default", m.kind)))?;
+            Some((m.id.as_str(), if a.name.is_empty() { a.email.clone() } else { a.name.clone() }))
+        }).collect();
         let cut = self.rewinding.as_ref().filter(|r| r.0 == panel).and_then(|r| chat.messages.iter().position(|m| m.id == r.1));
         // Where each message drawn is, for whose words are selected.
         let mut places: Vec<(usize, Rect)> = Vec::new();
         let mut link = None;
         let mut opened = false;
         // Its own place for each chat: one goes back to where it was read.
+        let logins = &logins;
+        let covered = self.materials.map(|_| self.mat.left());
         let (top, away) = ui.key(panel, |ui| ui.column().fill().children(|ui| {
+            // The turn the pointer is on, by its first line.
+            let over = ui.local("turn", || None::<usize>);
+            let mut on = None;
+            let at = ui.pointer();
             let log = ui.list(lines.len()).fill().estimated_row_height(90).stick_to_end().row_key(|i| {
                 let (at, part) = lines[i].at();
                 (chat.messages.get(at).map_or("", |m| m.id.as_str()), part)
@@ -242,7 +253,7 @@ impl Window {
             let log = log.show(|ui, i| {
                 let doomed = cut.is_some_and(|c| lines[i].at().0 >= c);
                 let first = doomed && (i == 0 || cut.is_some_and(|c| lines[i - 1].at().0 < c));
-                ui.column().w_fill().children(|ui| {
+                let (_, row) = ui.column().w_fill().children_with_response(|ui| {
                 if first {
                     ui.column().w_fill().px(20).pt(10).gap(6).items_center().children(|ui| {
                         ui.column().w_fill().max_w(WIDE).h(1).bg(l.err.alpha(0.7)).children(|_| {});
@@ -253,11 +264,11 @@ impl Window {
                     ui.column().w_fill().max_w(WIDE).children(|ui| match &lines[i] {
                         Row::Name(at) => {
                             let m = &chat.messages[*at];
-                            Say { chat, m, read, acts, panel, media: shown, root: &root, cards }.named(ui, newest.get(m.from.as_str()) == Some(at));
+                            Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins }.named(ui, newest.get(m.from.as_str()) == Some(at));
                         }
                         Row::Text { at, head } => {
                             let m = &chat.messages[*at];
-                            let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root, cards };
+                            let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins };
                             let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at)) };
                             link = link.take().or(clicked);
                             places.push((*at, r.rect()));
@@ -270,7 +281,7 @@ impl Window {
                             if m.streaming || at_work(&m.from) && last.get(m.from.as_str()) == Some(at) {
                                 ui.column().h(34).children(|_| {});
                             } else {
-                                Say { chat, m, read, acts, panel, media: shown, root: &root, cards }.actions(ui);
+                                Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: false, logins }.actions(ui);
                             }
                         }
                         Row::Media { all, .. } => ui.column().w_fill().pl(IN).pt(6).children(|ui| shown.show(ui, acts, all, panel, &root)),
@@ -353,7 +364,21 @@ impl Window {
                     });
                 });
                 });
+                let r = row.rect();
+                if at.is_some_and(|(x, y)| (r.x..r.right()).contains(&x) && (r.y..r.bottom()).contains(&y)) {
+                    on = lines[..=i].iter().rev().find_map(|r| match r {
+                        Row::Name(at) | Row::Text { at, head: true } => Some(*at),
+                        _ => None,
+                    });
+                }
             });
+            // Not of what lies under the box, or under the materials.
+            let r = log.rect();
+            let on = on.filter(|_| at.is_some_and(|(x, y)| (r.y..r.bottom()).contains(&y) && covered.is_none_or(|left| x < left)));
+            if on != over {
+                ui.local_mut("turn", || None, |o| *o = on);
+                ui.request_repaint();
+            }
             let away = !ui.is_scrolled_to_end(&log);
             // Over the log, taking none of its room.
             if away {
@@ -463,6 +488,10 @@ struct Say<'a> {
     media: &'a mut Media,
     root: &'a std::path::Path,
     cards: &'a mut crate::openui::Kept,
+    /// The pointer is on this turn, wherever in it: what ran it is told.
+    over: bool,
+    /// Whose login each agent has.
+    logins: &'a HashMap<&'a str, String>,
 }
 
 impl Say<'_> {
@@ -564,8 +593,8 @@ impl Say<'_> {
     }
 
     /// Over an agent's turn: its face and name, and while the pointer is there what ran it, and when.
-    fn title(&mut self, ui: &mut Ui<'_>, newest: bool, over: bool) {
-        let (l, m) = (look(ui), self.m);
+    fn title(&mut self, ui: &mut Ui<'_>, newest: bool) {
+        let (l, m, over) = (look(ui), self.m, self.over);
         let who = self.chat.members.iter().find(|x| x.id == m.from);
         let color = color_of(&m.from);
         ui.row().w_fill().h(24).gap(12).items_center().children(|ui| {
@@ -581,29 +610,41 @@ impl Say<'_> {
                 if m.streaming {
                     ui.spinner();
                 }
-                ui.text(format_args!("#{} · {} · {}", m.seq, who.map_or("", |w| w.runs()), clock(m.ts))).text_size(12).text_color(if over { l.dim } else { l.dim.alpha(0.0) });
+                if over {
+                    ui.text(self.about(who)).text_size(12).text_color(l.dim).truncate();
+                }
             });
         });
     }
 
+    /// What ran a turn, when, for how long, and what it took.
+    fn about(&self, who: Option<&Member>) -> String {
+        let (m, none) = (self.m, crate::model::Spent::default());
+        let u = m.usage.as_ref().unwrap_or(&none);
+        // The one it ran on: the agent may have another by now.
+        let model = u.model.as_deref().map(named_model).or(who.map(|w| w.model_name())).unwrap_or_default();
+        let began = u.started.unwrap_or(m.ts);
+        let took = u.ended.map(|e| e.saturating_sub(began) / 1000).map(|s| match s {
+            0..60 => format!("{s}s"),
+            60..3600 => format!("{}m {}s", s / 60, s % 60),
+            _ => format!("{}h {}m", s / 3600, s / 60 % 60),
+        });
+        let tokens = (u.input + u.output > 0).then(|| format!("{} tokens", crate::dash::tokens(u.input + u.output)));
+        let cost = u.cost_usd.map(|c| if c < 0.01 { "<$0.01".into() } else { format!("${c:.2}") });
+        let all = [Some(format!("#{}", m.seq)), Some(model), self.logins.get(m.from.as_str()).cloned(), Some(clock(began)), took, tokens, cost];
+        all.into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    }
+
     fn named(&mut self, ui: &mut Ui<'_>, newest: bool) {
-        let over = ui.local("over", || false);
-        let (_, r) = ui.column().w_fill().pt(22).pb(2).children_with_response(|ui| self.title(ui, newest, over));
-        let now = r.hovered();
-        ui.local_mut("over", || false, |o| *o = now);
+        ui.column().w_fill().pt(22).pb(2).children(|ui| self.title(ui, newest));
     }
 
     fn theirs(&mut self, ui: &mut Ui<'_>, head: bool, newest: bool) -> (Option<String>, Response) {
         ui.column().w_fill().pt(if head { 22 } else { 6 }).children_with_response(|ui| {
-            let over = ui.local("over", || false);
             if head {
-                self.title(ui, newest, over);
+                self.title(ui, newest);
             }
             ui.column().w_fill().pl(IN).pt(if head { 5 } else { 0 }).gap(9).children(|ui| self.words(ui, 15.0))
-        })
-        .also(ui, |ui, r| {
-            let now = r.hovered();
-            ui.local_mut("over", || false, |o| *o = now);
         })
     }
 
@@ -633,16 +674,6 @@ impl Say<'_> {
                 self.acts.push(Act::Send(json!({ "t": "ws_translate", "panel": panel, "msg": m.id, "quote": m.text })));
             }
         });
-    }
-}
-
-trait Also: Sized {
-    fn also(self, ui: &mut Ui<'_>, f: impl FnOnce(&mut Ui<'_>, &Response)) -> Self;
-}
-impl<T> Also for (T, Response) {
-    fn also(self, ui: &mut Ui<'_>, f: impl FnOnce(&mut Ui<'_>, &Response)) -> Self {
-        f(ui, &self.1);
-        self
     }
 }
 

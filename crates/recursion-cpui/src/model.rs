@@ -54,6 +54,8 @@ pub struct Msg {
     pub reply_to: Option<ReplyTo>,
     /// What an agent would change of Knowledge, or did.
     pub change: Option<crate::books::Change>,
+    /// Of a turn's first, once it is over.
+    pub usage: Option<Spent>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -122,12 +124,46 @@ pub struct Member {
     pub rule_picks: Value,
 }
 
+/// A model's name as one says it: "claude-opus-5-6-20260101[1m]" is "opus 5.6".
+pub fn named_model(raw: &str) -> String {
+    let raw = raw.split('[').next().unwrap_or(raw);
+    let Some(own) = raw.strip_prefix("claude-") else { return raw.into() };
+    let number = |s: &str| s.len() < 4 && s.bytes().all(|b| b.is_ascii_digit());
+    let mut out = String::new();
+    let mut last = "";
+    // A date of eight figures says nothing here.
+    for part in own.split('-').filter(|p| !p.is_empty() && !(p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit()))) {
+        if !out.is_empty() {
+            out.push(if number(part) && number(last) { '.' } else { ' ' });
+        }
+        out.push_str(part);
+        last = part;
+    }
+    out
+}
+
+/// What an agent's turn took.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Spent {
+    pub input: u64,
+    pub output: u64,
+    pub cost_usd: Option<f64>,
+    pub started: Option<u64>,
+    pub ended: Option<u64>,
+    pub model: Option<String>,
+}
+
 impl Member {
     pub fn passing(&self) -> bool {
         [&self.temp_task, &self.temp_run].iter().any(|v| !matches!(v, Value::Null | Value::Bool(false)))
     }
     pub fn runs(&self) -> &str {
         if self.running_model.is_empty() { &self.model } else { &self.running_model }
+    }
+    /// The model it runs, as one says it.
+    pub fn model_name(&self) -> String {
+        named_model(self.runs())
     }
     /// How full its context is, 0 to 1, if that is known.
     pub fn context(&self) -> Option<f32> {
@@ -1084,6 +1120,13 @@ mod tests {
     }
     fn seqs(m: &Model) -> Vec<u64> {
         m.chats["p"].messages.iter().map(|m| m.seq).collect()
+    }
+
+    #[test]
+    fn a_model_is_named_as_one_says_it() {
+        for (raw, name) in [("claude-opus-5-6", "opus 5.6"), ("claude-sonnet-5-20260101[1m]", "sonnet 5"), ("claude-3-5-haiku-20241022", "3.5 haiku"), ("opus", "opus"), ("gpt-6.3-astra", "gpt-6.3-astra"), ("", "")] {
+            assert_eq!(named_model(raw), name);
+        }
     }
 
     #[test]

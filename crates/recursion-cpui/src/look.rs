@@ -176,6 +176,11 @@ pub fn flick(ui: &mut Ui<'_>, on: bool, label: &str) -> bool {
     ui.with_theme(t, |ui| ui.switch(&mut now, "").aria_label(label).changed())
 }
 
+/// As the sidebar slides, so does all that comes from an edge or folds.
+pub fn slide() -> cpui::Motion {
+    cpui::Motion::new(0.18).cubic_bezier(0.4, 0.0, 0.2, 1.0)
+}
+
 /// The human asked the system for less movement: things are where they go at once.
 pub fn still() -> bool {
     static STILL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

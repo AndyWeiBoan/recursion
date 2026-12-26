@@ -700,7 +700,7 @@ impl Window {
                         }
                         ui.text(format_args!("@{name}")).text_size(12.5);
                         ui.spacer();
-                        ui.text(m.map_or(tr!("所有 agent"), |m| m.runs())).text_size(11).text_color(l.dim).truncate();
+                        ui.text(m.map_or(tr!("所有 agent").to_string(), |m| m.model_name())).text_size(11).text_color(l.dim).truncate();
                     });
                     if r.clicked() {
                         clicked = Some(i);

@@ -366,7 +366,7 @@ impl Window {
         }
         let shown: HashSet<&str> = self.web.pages.keys().map(|k| k.rsplit(':').next().unwrap_or(k)).collect();
         let open: HashSet<&str> = self.model.projects.iter().flat_map(|p| &p.chats).filter_map(|c| c.doc()).collect();
-        let beside = self.mat.doc().filter(|_| self.materials.is_some());
+        let beside = self.mat.doc().filter(|_| self.materials.is_some() || self.mat.there);
         self.web.docs.retain(|id, _| beside == Some(id.as_str()) || shown.contains(id.as_str()) || open.contains(id.as_str()));
     }
 
@@ -787,6 +787,8 @@ mod tests {
         until(&mut h, "drawn", &|w| w.web.pages.get(HERE).is_some_and(|p| p.picture.is_some()));
         assert_eq!(sent(&h, "doc_get").len(), 1);
         std::thread::sleep(Duration::from_millis(200));
+        // The panel has slid in.
+        h.advance(Duration::from_millis(400));
         let at = h.only(Role::WebView).rect();
         let on = |x: f32, y: f32| (at.x + x, at.y + y);
         h.click_at(on(60.0, 75.0));
@@ -832,7 +834,7 @@ mod tests {
         until(&mut h, "its new edition", &|w| dot(w, HERE, 100, 300) == [0, 0, 200]);
         // With the panel closed nothing of it is left running.
         h.click(Role::Button, "關閉素材");
-        h.frame();
+        h.advance(Duration::from_millis(400));
         assert!(!h.app.web.runs() && h.app.web.docs.is_empty());
     }
 
@@ -864,6 +866,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
+        // The panel has slid in.
+        h.advance(Duration::from_millis(400));
         let at = h.only(Role::WebView).rect();
         let on = |x: f32, y: f32| (at.x + x, at.y + y);
         h.click_at(on(60.0, 35.0));

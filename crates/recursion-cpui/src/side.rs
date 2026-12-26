@@ -470,9 +470,8 @@ impl Window {
                     });
                 }
             });
-            if !self.prefs.usage {
-                return;
-            }
+            let open = self.prefs.usage;
+            ui.fold("usage", open, crate::look::slide(), |ui| {
             // "3 分鐘前" goes on.
             ui.request_repaint_after(std::time::Duration::from_secs(30));
             let tall = ui.window_size().1 * 0.36;
@@ -523,6 +522,7 @@ impl Window {
                     });
                 }
             });
+            });
         });
         if fold {
             self.prefs.usage = !self.prefs.usage;
@@ -561,9 +561,7 @@ impl Window {
             if head.clicked() {
                 prefs.agents = !prefs.agents;
             }
-            if !prefs.agents {
-                return;
-            }
+            ui.fold("agents", prefs.agents, crate::look::slide(), |ui| {
             // The latest first in each: since it began to wait or to work, since it last replied.
             let (mut wait, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(m, ..)| m.waits());
             let (mut idle, mut run): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(m, ..)| m.idle());
@@ -602,6 +600,7 @@ impl Window {
                         }
                     });
                 }
+            });
             });
         });
     }

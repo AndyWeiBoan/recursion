@@ -752,3 +752,26 @@ diff -ruN a/src/ui/feedback.rs b/src/ui/feedback.rs
      pub(super) fn spinner_leaf(&mut self, size: f32, color: Color) {
          // In f64 until it is a part of one turn: a window open for days would jerk.
          let elapsed = (self.ctx.now()).saturating_duration_since(self.ctx.epoch).as_secs_f64();
+diff -ruN a/src/ui/collapsible.rs b/src/ui/collapsible.rs
+--- a/src/ui/collapsible.rs	2026-12-26 12:16:54.950486177 +0800
++++ b/src/ui/collapsible.rs	2026-12-26 12:17:26.171636963 +0800
+@@ -176,6 +176,19 @@
+ }
+ 
+ impl<'a> Ui<'a> {
++    /// Content under a head of the app's own that slides open and shut: `f` runs until it is shut.
++    pub fn fold<R>(
++        &mut self,
++        key: impl std::hash::Hash,
++        open: bool,
++        motion: crate::Motion,
++        f: impl FnOnce(&mut Ui<'a>) -> R,
++    ) -> Option<R> {
++        let id = self.parent.with(("fold", key));
++        let turn = (self.ctx).animate_with(id, 0, if open { 1.0 } else { 0.0 }, motion);
++        self.revealed(id, (open, turn), Style::column().w_fill(), f)
++    }
++
+     /// Declares content that opens and closes with a transition: `f` in a `body` container whose
+     /// height follows `turn`, the progress from closed (0) to open (1). Returns the result of
+     /// `f`, or `None` once closed.

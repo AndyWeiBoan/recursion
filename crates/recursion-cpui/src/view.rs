@@ -8,7 +8,7 @@ use crate::look::{look, tool};
 use crate::markdown::Block;
 use crate::materials::{Tab, Thing};
 use crate::model::{Entry, Kind, Model, Spell};
-use cpui::{App, Appearance, Motion, Response, Shortcut, Ui};
+use cpui::{App, Appearance, Response, Shortcut, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -1525,12 +1525,15 @@ impl App for Window {
         }
         // Softer at its start than the app's (ui/src/styles.css, .side-slot), which is most of the way
         // there within three frames; the chat goes along.
-        self.sight = ui.animate_with("side", if self.prefs.side_open { 1.0 } else { 0.0 }, Motion::new(0.18).cubic_bezier(0.4, 0.0, 0.2, 1.0));
+        self.sight = ui.animate_with("side", if self.prefs.side_open { 1.0 } else { 0.0 }, crate::look::slide());
         ui.stack().fill().children(|ui| {
             // The panes borrow the window one after the other.
-            let (mut side, sight) = (self.prefs.side, self.sight);
+            let sight = self.sight;
+            // As narrow as its row of buttons: none of them is cut off.
+            let least = (self.lights_width(ui) + 200.0).max(220.0);
+            let mut side = self.prefs.side.max(least);
             let me = std::cell::RefCell::new(&mut *self);
-            ui.resizable(&mut side).min(220).max(440).unfolded(sight).first(|ui| me.borrow_mut().sidebar(ui)).second(|ui| me.borrow_mut().main(ui));
+            ui.resizable(&mut side).min(least).max(440).unfolded(sight).first(|ui| me.borrow_mut().sidebar(ui)).second(|ui| me.borrow_mut().main(ui));
             self.prefs.side = side;
             self.corner(ui);
             self.update_card(ui);
@@ -2908,6 +2911,69 @@ mod tests {
         h.settle();
         assert!(shows(&h, &format!("檔案不在了：{}", at("gone.md"))));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_turn_the_pointer_is_on_tells_what_ran_it_and_what_it_took() {
+        let mut m = msg("2", 2, "a", "text", "第一段字。");
+        m["turn"] = true.into();
+        m["usage"] = json!({ "input": 44_000, "output": 1_000, "cost_usd": 0.5, "started": 1_000, "ended": 124_000, "model": "claude-opus-5-6-20260101" });
+        let mut h = window(vec![msg("1", 1, "you", "text", "問"), m, msg("3", 3, "a", "tool", ""), msg("4", 4, "a", "text", "最後一段字。")]);
+        h.app.model.accounts = Some(vec![serde_json::from_value(json!({ "id": "claude-default", "kind": "claude", "name": "工作" })).unwrap()]);
+        h.app.model.chats.get_mut("p").unwrap().members[0].kind = "claude".into();
+        h.settle();
+        let told = |h: &Harness<Window>| h.all(Role::Label).iter().filter_map(|e| e.name().map(String::from)).find(|n| n.starts_with("#2 · "));
+        assert_eq!(told(&h), None);
+        // On its words, and on the last of them, below its tools.
+        for words in ["第一段字。", "最後一段字。"] {
+            let at = h.find(Role::Label, words).unwrap().rect();
+            h.move_to((at.x + 20.0, at.y + 8.0));
+            h.settle();
+            let t = told(&h).unwrap();
+            assert!(t.starts_with("#2 · opus 5.6 · 工作 · ") && t.ends_with(" · 2m 3s · 45k tokens · $0.50"), "{t}");
+        }
+        picture(&mut h, "turn-about");
+        h.move_to((700.0, 660.0));
+        h.settle();
+        assert_eq!(told(&h), None, "not from the box");
+    }
+
+    #[test]
+    fn folds_and_the_materials_slide() {
+        let mut h = Harness::with(Setup::new().size(1280, 820).motion(true).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), sample().app);
+        h.settle();
+        let top = |h: &Harness<Window>| h.find(Role::Label, "Agents").unwrap().rect().y;
+        let open = top(&h);
+        h.click(Role::Label, "Agents");
+        h.advance(Duration::from_millis(80));
+        let half = top(&h);
+        h.settle();
+        assert!(open < half && half < top(&h), "{open} {half} {}", top(&h));
+        h.app.materials = Some(Tab::All);
+        h.advance(Duration::from_millis(80));
+        let at = |h: &Harness<Window>| h.find(Role::Label, "素材").map(|e| e.rect().x);
+        let half = at(&h).unwrap();
+        picture(&mut h, "mat-slide");
+        h.settle();
+        let there = at(&h).unwrap();
+        assert!(half > there + 20.0, "{half} {there}");
+        h.click(Role::Button, "關閉素材");
+        h.advance(Duration::from_millis(80));
+        assert!(at(&h).unwrap() > there, "on its way out");
+        h.settle();
+        assert!(at(&h).is_none());
+    }
+
+    #[test]
+    fn the_sidebar_is_never_narrower_than_its_buttons() {
+        let mut h = sample();
+        h.app.bare = true;
+        h.app.prefs.side = 220.0;
+        h.settle();
+        let r = h.all(Role::Label).iter().filter(|e| e.name() == Some("專案")).count();
+        let folder = h.app.prefs.side;
+        picture(&mut h, "side-narrow");
+        assert!(folder >= 280.0 && r > 0, "{folder}");
     }
 
     #[test]
