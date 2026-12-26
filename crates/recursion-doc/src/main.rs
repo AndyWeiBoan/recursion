@@ -15,7 +15,7 @@ use blitz_traits::shell::{ClipboardError, ColorScheme, ShellProvider, Viewport};
 use blitz_traits::time::Timestamp;
 use blitz_vibey_script::ScriptDocument;
 use keyboard_types::{Code, Key, Location, Modifiers};
-use peniko::{color::palette::css::WHITE, kurbo::{Affine, Rect}, Fill};
+use peniko::{color::palette::css::WHITE, kurbo::{Affine, Rect}, Color, Fill};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -106,6 +106,31 @@ fn a_word_is_letters_of_a_kind() {
     assert_eq!(word("a.", 2), (2, 2));
 }
 
+/// The bar down a page's side, Blitz having none for the page itself: where its thumb begins and how
+/// long it is, in a place `tall` that shows as much of a page that goes on for `more`.
+fn thumb(tall: f64, more: f64, down: f64, least: f64) -> (f64, f64) {
+    let long = (tall * tall / (tall + more)).max(least).min(tall);
+    ((down / more).clamp(0.0, 1.0) * (tall - long), long)
+}
+
+/// How far down the page is with its thumb begun at `y`.
+fn down_at(tall: f64, more: f64, y: f64, least: f64) -> f64 {
+    let play = tall - thumb(tall, more, 0.0, least).1;
+    if play > 0.0 { (y / play).clamp(0.0, 1.0) * more } else { 0.0 }
+}
+
+#[test]
+fn the_thumb_is_where_the_page_is() {
+    assert_eq!(thumb(500.0, 500.0, 0.0, 32.0), (0.0, 250.0));
+    assert_eq!(thumb(500.0, 500.0, 500.0, 32.0), (250.0, 250.0));
+    // A very long page's can still be taken hold of, and goes all the way.
+    assert_eq!(thumb(500.0, 99_500.0, 99_500.0, 32.0), (468.0, 32.0));
+    for y in [0.0, 100.0, 468.0] {
+        assert!((thumb(500.0, 99_500.0, down_at(500.0, 99_500.0, y, 32.0), 32.0).0 - y).abs() < 0.001);
+    }
+    assert_eq!(down_at(500.0, 500.0, 900.0, 32.0), 500.0);
+}
+
 struct Page {
     doc: ScriptDocument,
     around: Arc<Around>,
@@ -122,6 +147,9 @@ struct Page {
     sent: Instant,
     heard: Instant,
     dirty: bool,
+    /// The bar is held, so far below its thumb's top; the hand is on it.
+    held: Option<f64>,
+    on_bar: bool,
     shown: bool,
     loaded: bool,
     /// That something of it doesn't work is told once.
@@ -212,7 +240,7 @@ impl Page {
         if let Some(e) = doc.take_js_errors().first() {
             return Err(e.clone());
         }
-        let mut p = Page { doc, around, born: Instant::now(), drawer: VelloCpuImageRenderer::new(size.0, size.1), last: vec![], next: vec![], size, scale, zoom: 1.0, ready: true, sent: Instant::now() - APART, heard: Instant::now() - APART, dirty: true, shown: true, loaded: false, hurt: false, selects: false, list: None, field: None, buttons: MouseEventButtons::None, mods: Modifiers::empty(), at: (0.0, 0.0), over: "", press: (Instant::now(), (-99.0, 0.0), 0) };
+        let mut p = Page { doc, around, born: Instant::now(), drawer: VelloCpuImageRenderer::new(size.0, size.1), last: vec![], next: vec![], size, scale, zoom: 1.0, ready: true, sent: Instant::now() - APART, heard: Instant::now() - APART, dirty: true, held: None, on_bar: false, shown: true, loaded: false, hurt: false, selects: false, list: None, field: None, buttons: MouseEventButtons::None, mods: Modifiers::empty(), at: (0.0, 0.0), over: "", press: (Instant::now(), (-99.0, 0.0), 0) };
         // Laid out before its scripts, which ask how big things are.
         p.settle();
         p.selects = m["html"].as_str().is_some_and(|h| h.to_ascii_lowercase().contains("select"));
@@ -355,9 +383,59 @@ impl Page {
         BlitzPointerEvent { id: BlitzPointerId::MOUSE, is_primary: true, coords: self.coords(), button, buttons: self.buttons, mods: self.mods, details: PointerDetails::default(), element: Default::default(), active_pointers: Default::default() }
     }
 
+    /// How much of the page is out of sight, in its own measure; nothing where it all fits, or it is
+    /// not to be scrolled.
+    fn more(&self) -> Option<f64> {
+        let doc = self.doc.inner();
+        let root = doc.try_root_element()?;
+        let tall = (root.final_layout().size.height).max(root.scroll_height()) as f64;
+        let more = tall - self.size.1 as f64 / (self.scale * self.zoom) as f64;
+        (more > 0.5).then_some(more)
+    }
+
+    /// The bar is the hand's, not the page's. Whether it was.
+    fn bar(&mut self, k: &str, main: bool) -> bool {
+        let (wide, tall, s) = (self.size.0 as f64, self.size.1 as f64, self.scale as f64);
+        let Some(more) = self.more() else {
+            self.held = None;
+            return false;
+        };
+        let k1 = (self.scale * self.zoom) as f64;
+        let now = self.doc.inner().viewport_scroll().y;
+        let least = 32.0 * s;
+        let (top, long) = thumb(tall, more, now, least);
+        let on = k != "leave" && self.at.0 >= wide - 14.0 * s && self.at.0 < wide;
+        if on != self.on_bar && self.held.is_none() {
+            (self.on_bar, self.dirty) = (on, true);
+        }
+        match k {
+            "down" if main && on => {
+                let y = self.at.1 - top;
+                // Beside the thumb, it comes to the hand.
+                self.held = Some(if (0.0..long).contains(&y) { y } else { long / 2.0 });
+            }
+            "up" if main && self.held.take().is_some() => {
+                (self.on_bar, self.dirty) = (on, true);
+                return true;
+            }
+            _ => {}
+        }
+        let Some(hold) = self.held else { return on && k == "move" && !self.buttons.contains(MouseEventButton::Main.into()) };
+        let to = down_at(tall, more, self.at.1 - hold, least);
+        // In whole dots, or the letters are drawn anew between them.
+        let to = (to * k1).round() / k1;
+        // It counts as a wheel does: up is more.
+        self.doc.inner_mut().scroll_viewport_by(0.0, now - to);
+        (self.heard, self.dirty) = (Instant::now(), true);
+        true
+    }
+
     fn mouse(&mut self, m: &Value) {
         let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
         (self.at, self.mods) = ((n("x"), n("y")), mods(n("mods") as u64));
+        if self.bar(m["k"].as_str().unwrap_or_default(), !matches!(n("b") as u32, 2 | 3)) {
+            return;
+        }
         let button = match n("b") as u32 {
             3 => MouseEventButton::Secondary,
             2 => MouseEventButton::Auxiliary,
@@ -556,12 +634,23 @@ impl Page {
     /// Sends what of its picture is new.
     fn draw(&mut self) {
         let (w, h) = self.size;
+        let bar = self.more().map(|more| {
+            let s = self.scale as f64;
+            let (top, long) = thumb(h as f64, more, self.doc.inner().viewport_scroll().y, 32.0 * s);
+            let thick = if self.on_bar || self.held.is_some() { 9.0 } else { 6.0 } * s;
+            // Seen on a light page and on a dark one.
+            let color = Color::from_rgba8(128, 128, 128, if self.held.is_some() { 230 } else if self.on_bar { 190 } else { 130 });
+            (Rect::new(w as f64 - 2.0 * s - thick, top + 2.0 * s, w as f64 - 2.0 * s, top + long - 2.0 * s).to_rounded_rect(thick / 2.0), color)
+        });
         self.drawer.reset();
         let doc = &mut *self.doc.inner_mut();
         self.drawer.render_to_vec(
             |s| {
                 s.fill(Fill::NonZero, Affine::IDENTITY, WHITE, None, &Rect::new(0.0, 0.0, w as f64, h as f64), anyrender::AntiAliasing::Enabled);
                 blitz_paint::paint_scene(s, doc, 1.0, w, h, 0, 0);
+                if let Some((at, color)) = &bar {
+                    s.fill(Fill::NonZero, Affine::IDENTITY, *color, None, at, anyrender::AntiAliasing::Enabled);
+                }
             },
             &mut self.next,
         );
