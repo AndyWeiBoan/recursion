@@ -162,7 +162,8 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
         let plans: Vec<usize> = of("todo").into_iter().filter(|&i| !messages[i].todos.is_empty()).collect();
         let cards: Vec<Row> = t.iter().filter_map(|&i| match messages[i].kind.as_str() {
             "permission" => Some(Row::Ask(i)),
-            "doc" => Some(Row::Doc(i)),
+            // Written anew in the same turn, it is one document: the card of its latest writing.
+            "doc" => (!t.iter().any(|&j| j > i && messages[j].kind == "doc" && messages[j].doc == messages[i].doc)).then_some(Row::Doc(i)),
             "error" => Some(Row::Note(i)),
             _ => None,
         }).collect();

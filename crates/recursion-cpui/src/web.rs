@@ -855,8 +855,8 @@ impl Window {
         }
         let shown: HashSet<&str> = self.web.pages.keys().map(|k| k.rsplit(':').next().unwrap_or(k)).collect();
         let open: HashSet<&str> = self.model.projects.iter().flat_map(|p| &p.chats).filter_map(|c| c.doc()).collect();
-        let beside = self.mat.doc().filter(|_| self.materials.is_some() || self.mat.there);
-        self.web.docs.retain(|id, _| beside == Some(id.as_str()) || shown.contains(id.as_str()) || open.contains(id.as_str()));
+        let beside: Vec<&str> = std::iter::once((&self.mat, self.materials)).chain(self.panes.values().map(|p| (&p.mat, p.materials))).filter(|(m, t)| t.is_some() || m.there).filter_map(|(m, _)| m.doc()).collect();
+        self.web.docs.retain(|id, _| beside.contains(&id.as_str()) || shown.contains(id.as_str()) || open.contains(id.as_str()));
     }
 
     /// The page, in all of its place.
@@ -1347,7 +1347,8 @@ impl Window {
         if !on_net(url) {
             return;
         }
-        let from = self.open.as_ref().map(|o| self.head(o).to_string());
+        // A sub-window of the chat it is opened from.
+        let from = self.open.as_ref().map(|o| if self.is_chat(self.base(o)) { self.base(o) } else { self.head(o) }.to_string());
         let Some((session, from)) = from.and_then(|f| Some((self.project_of(&f)?.id.clone(), f))).filter(|_| kit() && self.away.is_none() && !(self.web.offered && self.web.kit != Kit::There)) else {
             return crate::chat::open_with_system(url);
         };

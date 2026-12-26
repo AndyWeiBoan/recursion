@@ -2468,8 +2468,13 @@ impl Hub {
             self.kick(&panel);
         }
         self.turn_finished(&panel, &member);
-        // The marker only ever opens the turn's first message; the rest of the turn's text stays.
         let marked = text_ids.first().is_some_and(|first| self.take_reply_marker(&panel, first).is_some());
+        // Said after words on the way, the answer opens with the marker in a later message.
+        for id in text_ids.iter().skip(1) {
+            if self.with_ws(&panel, |ws| ws.messages.iter().any(|x| x.id == *id && matches!(&x.body, Body::Text { text } if parse_reply_marker(text).is_some()))) {
+                self.take_reply_marker(&panel, id);
+            }
+        }
         let text = if marked { parse_reply_marker(&text).map(|(_, rest)| rest.to_string()).or_else(|| leading_quote(&text).map(|(_, rest)| rest.to_string())).unwrap_or(text) } else { text };
         let trimmed = text.trim();
         let passed = trimmed == "[PASS]" || (trimmed.starts_with("[PASS]") && trimmed.len() < 40);
@@ -4448,6 +4453,22 @@ mod quote_tests {
         });
         assert!(hub.rt(&panel, |rt| rt.queue.is_empty()));
         assert_eq!(hub.decisions_view(&project, &panel)["week"]["doubts"], 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_after_words_on_the_way_still_answers_the_one_it_names() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let asked = hub.push_msg(&panel, msg("you", Body::Text { text: "Why?".into() }, false));
+        let first = hub.push_msg(&panel, msg("a", Body::Text { text: "Looking.".into() }, false));
+        let last = hub.push_msg(&panel, msg("a", Body::Text { text: format!("↩#{}\nBecause.", asked.seq) }, false));
+        hub.turn_ended(panel.clone(), "a".into(), String::new(), vec![first.id.clone(), last.id.clone()], "/tmp".into()).await;
+        hub.with_ws(&panel, |ws| {
+            let of = |id: &str| ws.messages.iter().find(|m| m.id == id).unwrap();
+            assert!(matches!(&of(&first.id).body, Body::Text { text } if text == "Looking."));
+            assert!(matches!(&of(&last.id).body, Body::Text { text } if text == "Because."));
+            assert_eq!(of(&last.id).reply_to.as_ref().unwrap().msg, asked.id);
+        });
     }
 
     #[tokio::test]

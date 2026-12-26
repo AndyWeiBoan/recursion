@@ -77,6 +77,7 @@ pub const UP: Icon = Icon::new(&[M(5., 12.), L(12., 5.), L(19., 12.), M(12., 19.
 pub const DOWN: Icon = Icon::new(&[M(12., 5.), L(12., 19.), M(19., 12.), L(12., 19.), L(5., 12.)]);
 pub const STOP: Icon = Icon::new(&[M(5., 3.), L(19., 3.), C(20.105, 3., 21., 3.895, 21., 5.), L(21., 19.), C(21., 20.105, 20.105, 21., 19., 21.), L(5., 21.), C(3.895, 21., 3., 20.105, 3., 19.), L(3., 5.), C(3., 3.895, 3.895, 3., 5., 3.), Z]);
 pub const EXPAND: Icon = Icon::new(&[M(9., 18.), L(15., 12.), L(9., 6.)]);
+pub const FOLD: Icon = Icon::new(&[M(15., 18.), L(9., 12.), L(15., 6.)]);
 pub const PREV: Icon = Icon::new(&[M(15., 18.), L(9., 12.), L(15., 6.)]);
 pub const NEXT: Icon = Icon::new(&[M(9., 18.), L(15., 12.), L(9., 6.)]);
 pub const DROPDOWN: Icon = Icon::new(&[M(6., 9.), L(12., 15.), L(18., 9.)]);

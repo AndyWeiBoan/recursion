@@ -73,6 +73,18 @@ pub enum Act {
     Discuss { panel: String, msg: String, quote: String },
     /// A document beside its chat; in a window of its own; in the system's browser.
     Doc { panel: String, id: String },
+    /// The materials of the chat in use, or none.
+    Drawer(Option<Tab>),
+    /// A chat out of the window it is a part of, and off the tabs.
+    Off(String),
+    /// A part of a window to another window, or to one of its own.
+    Out { panel: String, into: Option<String> },
+    /// Two parts of a window take each other's place.
+    Swap(String, String),
+    /// A window's panels become parts of the one on screen.
+    Join { panel: String, beside: String, side: &'static str },
+    /// A tab beside another.
+    Reorder { panel: String, by: String, after: bool },
     DocWindow { panel: String, id: String },
     DocOutside { panel: String, id: String },
     /// Who is to draw a document.
@@ -223,6 +235,8 @@ pub struct Prefs {
     /// The accounts' limits under it, unfolded.
     pub usage: bool,
     pub folded: Vec<String>,
+    /// Chats whose sub-windows are icons beside their tab.
+    pub subs_folded: Vec<String>,
     pub materials: f32,
     /// How large everything is drawn; 1: as the app at 100%.
     pub zoom: f32,
@@ -247,7 +261,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
     }
 }
 
@@ -307,6 +321,10 @@ pub struct Window {
     pub panes: HashMap<String, crate::split::Pane>,
     pub spots: HashMap<String, String>,
     pub splitting: bool,
+    /// The sub-window looked at in the place of each chat, not the chat.
+    pub shown: HashMap<String, String>,
+    /// One that leaves the window it is a part of, one that stays there, and whether it has a tab then.
+    loose: Option<(String, String, bool)>,
     /// The window each panel was in, as of `Model::told`.
     homes: (u64, HashMap<String, String>),
     pub read: HashMap<String, (u64, Rc<Vec<Block>>)>,
@@ -412,6 +430,8 @@ impl Window {
             lines: Default::default(),
             panes: HashMap::new(),
             spots: HashMap::new(),
+            shown: Default::default(),
+            loose: None,
             splitting: true,
             homes: Default::default(),
             read: HashMap::new(),
@@ -482,11 +502,13 @@ impl Window {
     }
 
     fn show_chat(&mut self, panel: &str) {
-        let beside = self.mat_chat();
+        let of = |w: &Window, p: &str| w.base(p).to_string();
+        // Beside each other, each chat keeps its own.
+        let keeps = self.open.as_ref().is_some_and(|o| self.together(o, panel) || of(self, o) == of(self, panel));
         self.turn_to(panel);
         self.selected = None;
         self.set.chat = None;
-        if beside.is_none() || self.mat_chat() != beside {
+        if !keeps {
             self.mat = Default::default();
         }
         if is_page(panel) {
@@ -499,7 +521,7 @@ impl Window {
         if !self.tabs.contains(&head) {
             self.tabs.push(head.clone());
         }
-        self.over = Some(head);
+        self.over = Some(self.base(panel).to_string());
         if !self.is_chat(panel) {
             if let Some(t) = self.terms.get_mut(panel) {
                 t.focus = true;
@@ -898,8 +920,27 @@ impl Window {
                 self.tabs.push(h);
             }
         }
+        // A part that left its window: what stays there keeps the tab.
+        if let Some((gone, stays, keeps)) = self.loose.clone() {
+            if !is(&gone) || !is(&stays) {
+                self.loose = None;
+            } else if !self.together(&gone, &stays) {
+                self.loose = None;
+                let (own, rest) = (self.head(&gone).to_string(), self.head(&stays).to_string());
+                let at = self.tabs.iter().position(|t| *t == own).unwrap_or(self.tabs.len());
+                if !self.tabs.contains(&rest) {
+                    self.tabs.insert(at, rest);
+                }
+                if !keeps {
+                    self.tabs.retain(|t| *t != own);
+                } else if !self.tabs.contains(&own) {
+                    self.tabs.push(own);
+                }
+            }
+        }
         self.been.retain(is);
         self.ahead.retain(is);
+        self.prefs.subs_folded.retain(|p| is(p));
         self.terms.retain(|p, _| is(p) || p.starts_with("setup-"));
         self.prefs.boards.retain(|p, _| is(p));
         self.prefs.web_zoom.retain(|p, _| is(p));
@@ -918,7 +959,7 @@ impl Window {
             // A sub-window closed leaves its chat.
             let first = self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.listed()).map_or(chats[0], |c| &c.panel);
             let next = self.over.as_ref().filter(|p| is(p)).or(self.tabs.last()).unwrap_or(first).clone();
-            let next = self.head(&next).to_string();
+            let next = self.base(&next).to_string();
             self.show_chat(&next);
         }
         // A terminal or a browser is in no list, so its tab is always there: beside its project's chats, or with
@@ -936,7 +977,7 @@ impl Window {
     }
 
     /// A page's says who draws it.
-    fn icon_of(&self, c: &Entry) -> crate::look::Icon {
+    pub fn icon_of(&self, c: &Entry) -> crate::look::Icon {
         match self.web.by(&c.panel) {
             Some((by, _)) if c.kind == Kind::Browser => if by { icons::ZAP } else { icons::COMPASS },
             _ => c.icon(),
@@ -955,6 +996,15 @@ impl Window {
         std::fs::write(&file, html)?;
         crate::chat::open_with_system(&file.to_string_lossy());
         Ok(())
+    }
+
+    /// Notes that a part leaves its window, for its tab; one that stays there.
+    fn loosen(&mut self, panel: &str, keeps: bool) -> Option<String> {
+        let stays = self.model.splits.get(&self.entry(panel)?.window)?.panels().into_iter().find(|p| *p != panel)?.to_string();
+        if self.away.is_none() {
+            self.loose = Some((panel.into(), stays.clone(), keeps));
+        }
+        Some(stays)
     }
 
     fn act(&mut self, ui: &mut Ui<'_>, act: Act) {
@@ -999,6 +1049,38 @@ impl Window {
                 let Some(s) = self.project_of(&panel).map(|p| p.id.clone()) else { return };
                 self.coming = Some((s, self.model.projects.iter().flat_map(|p| &p.chats).map(|c| c.panel.clone()).collect()));
                 self.act(ui, Act::Send(json!({ "t": "panel_split", "panel": panel, "dir": if row { "row" } else { "column" }, "kind": kind })));
+            }
+            Act::Drawer(tab) => self.materials = tab,
+            Act::Off(p) => {
+                let Some(next) = self.loosen(&p, false) else { return };
+                if self.open.as_ref().is_some_and(|o| self.base(o) == p) {
+                    self.open(&next);
+                }
+                self.act(ui, Act::Send(json!({ "t": "panel_to_window", "panel": p, "window": null })));
+            }
+            Act::Out { panel, into } => {
+                self.loosen(&panel, true);
+                self.act(ui, Act::Send(json!({ "t": "panel_to_window", "panel": panel, "window": into })));
+            }
+            Act::Swap(panel, with) => self.act(ui, Act::Send(json!({ "t": "panel_move", "panel": panel, "target": with, "side": "center" }))),
+            Act::Join { panel, beside, side } => {
+                let Some(into) = self.entry(&beside).map(|e| e.window.clone()) else { return };
+                let all = self.entry(&panel).and_then(|e| self.model.splits.get(&e.window)).map_or(vec![panel.clone()], |n| n.panels().into_iter().map(str::to_string).collect());
+                let one = all.len() == 1;
+                for p in all {
+                    self.act(ui, Act::Send(json!({ "t": "panel_to_window", "panel": p, "window": into })));
+                }
+                if one {
+                    self.act(ui, Act::Send(json!({ "t": "panel_move", "panel": panel, "target": beside, "side": side })));
+                }
+            }
+            Act::Reorder { panel, by, after } => {
+                let (panel, by) = (self.head(&panel).to_string(), self.head(&by).to_string());
+                if panel != by && self.tabs.contains(&by) {
+                    self.tabs.retain(|t| *t != panel);
+                    let at = self.tabs.iter().position(|t| *t == by).unwrap_or(0) + usize::from(after);
+                    self.tabs.insert(at, panel);
+                }
             }
             Act::PutAway(p) => {
                 self.tabs.retain(|x| *x != p);
@@ -1237,120 +1319,6 @@ impl Window {
         });
     }
 
-    /// The row over the chat: the chats opened, and what stands beside them.
-    fn bar(&mut self, ui: &mut Ui<'_>) {
-        let l = look(ui);
-        ui.row().w_fill().h(BAR).pl(5).pr(14).gap(2).items_center().drag_window().children(|ui| {
-            // Clear of the window's corner, as far as the sidebar no longer keeps them so.
-            let corner = (self.corner_width(ui) - self.sight * self.prefs.side - 3.0).max(0.0);
-            if corner > 0.0 {
-                ui.row().w(corner).children(|_| {});
-            }
-            // With the sidebar away, here.
-            if !self.prefs.side_open {
-                self.far_mark(ui, l);
-            }
-            // Home's pages have no tabs.
-            if self.open.as_ref().is_some_and(|o| is_page(o)) {
-                ui.spacer();
-                if let Some(why) = &self.away {
-                    ui.badge(tr!("未連線")).tooltip(why);
-                }
-                return;
-            }
-            // Many tabs share what room there is.
-            let room = ui.available_width() - 170.0 - corner;
-            let most = (room / self.tabs.len().max(1) as f32 - 4.0).clamp(64.0, 220.0);
-            let head = self.open.as_ref().map(|o| self.head(o).to_string());
-            for panel in &self.tabs.clone() {
-                ui.key(panel, |ui| {
-                    let on = head.as_ref() == Some(panel);
-                    let own = self.entry(panel).filter(|c| c.kind != Kind::Chat).cloned();
-                    let th = ui.theme();
-                    let tab = ui.row().h(31).max_w(most).pl(11).pr(5).gap(5).items_center().rounded(8).border(1, if on { l.line } else { th.background.alpha(0.0) });
-                    let tab = tab.when(on, |t| t.bg(l.raised)).hover(|s| s.bg(l.raised));
-                    let (_, r) = tab.children_with_response(|ui| {
-                        ui.icon(own.as_ref().map_or(icons::CHAT, |c| self.icon_of(c)).bold(16.0)).size(16).text_color(if on { th.foreground } else { l.dim });
-                        ui.text(self.title_of(panel)).text_size(14).text_color(if on { th.foreground } else { l.dim }).truncate();
-                        let mut small = th;
-                        (small.control_height_sm, small.font_size_sm) = (20.0, 14.0);
-                        ui.with_theme(small, |ui| {
-                            let (name, tip) = match own.as_ref().map(|c| c.kind) {
-                                None | Some(Kind::Chat) => (tr!("收起"), tr!("從分頁收起，還在側欄裡")),
-                                Some(k) => (tr!("關閉"), shut(k)),
-                            };
-                            if ui.button(format_args!("{name} {}", self.title_of(panel))).icon(icons::CLOSE.bold(16.0)).icon_only().ghost().small().tooltip(tip).clicked() {
-                                self.acts.push(if own.is_some() && self.is_split(panel) { self.close_split(panel) } else if own.is_some() { crate::side::close(&self.model, panel, self.title_of(panel)) } else { Act::PutAway(panel.clone()) });
-                            }
-                        });
-                    });
-                    if let Some(c) = &own {
-                        ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
-                    }
-                    if r.clicked() {
-                        self.acts.push(Act::Tab(panel.clone()));
-                    }
-                });
-            }
-            let plus = tool(ui, icons::ADD.thick(18.0), tr!("新 window"), false);
-            if let Some(p) = self.open.as_ref().and_then(|o| self.project_of(o)).map(|p| p.id.clone()) {
-                let chat = head.filter(|h| self.is_chat(h));
-                kinds(ui, &plus, &mut self.acts, &mut self.prefs, &p, chat);
-            }
-            ui.spacer();
-            if let Some(why) = &self.away {
-                ui.badge(tr!("未連線")).tooltip(why);
-            }
-            if let Some(p) = self.open.clone().filter(|p| self.is_chat(p)) {
-                self.recap_status(ui, &p);
-            }
-            let mat = tool(ui, icons::OUTPUTS.bold(17.0), tr!("素材：討論串、文件、任務、投票"), self.materials.is_some());
-            if mat.clicked() {
-                self.materials = if self.materials.is_some() { None } else { Some(Tab::All) };
-            }
-            // Split, each part has these of its own.
-            if let Some(p) = self.open.clone().filter(|p| !self.is_split(p)) {
-                self.split_tools(ui, &p, 17.0);
-                let p = &p;
-                if tool(ui, icons::CLOSE.bold(17.0), shut(self.entry(p).map_or(Kind::Chat, |c| c.kind)), false).clicked() {
-                    self.acts.push(crate::side::close(&self.model, p, self.title_of(p)));
-                }
-            }
-        });
-        ui.column().w_fill().h(1).bg(l.line).children(|_| {});
-    }
-
-    /// Under the tabs, a chat's own row: its settings while they are open, and its sub-windows
-    /// (ui/src/SubTabs.tsx).
-    fn sub_bar(&mut self, ui: &mut Ui<'_>) {
-        let Some(open) = self.open.clone() else { return };
-        let head = self.head(&open).to_string();
-        let subs: Vec<Entry> = self.model.projects.iter().flat_map(|p| &p.chats).filter(|c| c.under.is_some() && c.leads() && self.head(&c.panel) == head).cloned().collect();
-        let set = self.set.chat.as_ref().is_some_and(|(of, _)| *of == open);
-        if subs.is_empty() && !set {
-            return;
-        }
-        let l = look(ui);
-        ui.row().w_fill().h(35).px(8).gap(4).items_center().overflow_hidden().children(|ui| {
-            if set && sub_tab(ui, icons::SETTINGS, tr!("設定"), tr!("關閉設定，回到聊天"), true).1 {
-                self.set.chat = None;
-            }
-            for c in &subs {
-                ui.key(&c.panel, |ui| {
-                    let on = !set && self.together(&c.panel, &open);
-                    let (r, close) = sub_tab(ui, self.icon_of(c), &c.title, &tr!("關閉 {}", c.title), on);
-                    ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
-                    if close {
-                        self.acts.push(crate::side::close(&self.model, &c.panel, &c.title));
-                    } else if r.clicked() {
-                        self.acts.push(Act::Tab(c.panel.clone()));
-                    }
-                });
-            }
-        });
-        ui.column().w_fill().h(1).bg(l.line).children(|_| {});
-    }
-
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
         ui.dialog("rename").title(tr!("重新命名")).children(|ui| {
             let enter = ui.text_input(&mut self.renaming.name).autofocus().submitted();
@@ -1436,16 +1404,14 @@ impl Window {
 
     fn main(&mut self, ui: &mut Ui<'_>) {
         ui.column().fill().overflow_hidden().children(|ui| {
-            self.bar(ui);
-            if self.far_first(ui) {
-                return;
-            }
+            // Home's pages have no tabs.
             if let Some(page) = self.open.clone().filter(|o| is_page(o)) {
-                return self.home_page(ui, &page);
+                self.bar(ui, None);
+                return if self.far_first(ui) { () } else { self.home_page(ui, &page) };
             }
-            self.sub_bar(ui);
             self.panes(ui);
         });
+        self.carried(ui);
     }
 }
 
@@ -1464,9 +1430,7 @@ impl Window {
                         self.log(ui, &p);
                         self.composer(ui, &p);
                     });
-                    if self.mat_chat().as_ref() == Some(&p) {
-                        self.materials(ui, &p);
-                    }
+                    self.materials(ui, &p);
                 });
             }
             open => {
@@ -1479,7 +1443,7 @@ impl Window {
     }
 }
 
-fn shut(kind: Kind) -> &'static str {
+pub fn shut(kind: Kind) -> &'static str {
     match kind {
         Kind::Chat => tr!("關閉這個聊天"),
         Kind::Terminal => tr!("關閉這個終端"),
@@ -1492,24 +1456,9 @@ pub fn shortcut(name: &str) -> Shortcut {
     Shortcut::parse(name).expect("a key")
 }
 
-/// One of a chat's sub-windows on its row, and whether its × was pressed.
-fn sub_tab(ui: &mut Ui<'_>, icon: crate::look::Icon, name: &str, shut: &str, on: bool) -> (Response, bool) {
-    let l = look(ui);
-    let mut th = ui.theme();
-    let ink = if on { th.foreground } else { l.dim };
-    let row = ui.row().h(27).max_w(240).pl(10).pr(4).gap(6).items_center().rounded(8).border(1, if on { l.line } else { th.background.alpha(0.0) }).when(on, |r| r.bg(l.raised));
-    let (close, r) = row.children_with_response(|ui| {
-        ui.icon(icon).size(14).text_color(ink);
-        ui.text(name).text_size(13).text_color(ink).truncate();
-        th.control_height_sm = 20.0;
-        ui.with_theme(th, |ui| tool(ui, icons::CLOSE.at(14.0), shut, false).clicked())
-    });
-    (r, close)
-}
-
 /// The menu of the ＋ beside the tabs (ui/src/KindPicker.tsx): what to open, by a click or by its
 /// letter; from a chat, as a window or as one of its sub-windows.
-fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Prefs, session: &str, chat: Option<String>) {
+pub fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Prefs, session: &str, chat: Option<String>) {
     let (l, th) = (look(ui), ui.theme());
     let mut menu = th;
     // Its edges are twice the spacing.
@@ -2060,8 +2009,8 @@ mod tests {
         let mut h = window(vec![]);
         h.app.model.apply(with_sub(true));
         h.settle();
-        let under = |h: &Harness<Window>| h.find(Role::Button, "關閉 under").is_some();
-        assert!(under(&h), "on its chat's row");
+        let under = |h: &Harness<Window>| h.find(Role::Label, "under").is_some();
+        assert!(under(&h), "beside its chat's tab");
         assert!(h.find(Role::Label, "alone").is_none(), "the sidebar lists chats alone");
         h.app.follow();
         h.settle();
@@ -2250,6 +2199,17 @@ mod tests {
     fn tools_between_words_fold_into_one_line() {
         let m: Vec<Msg> = [msg("1", 1, "you", "text", "hi"), msg("2", 2, "a", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "a", "text", "done")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
         assert_eq!(rows(&m, false, &Default::default(), &[]), [Row::Text { at: 0, head: true }, Row::Text { at: 3, head: true }, Row::Tools(vec![1, 2]), Row::End(3)]);
+    }
+
+    #[test]
+    fn a_document_written_twice_in_a_turn_has_one_card() {
+        let doc = |id: &str, seq: u64, doc: &str| {
+            let mut m = msg(id, seq, "a", "doc", "");
+            (m["doc"], m["title"]) = (json!(doc), json!("Plan"));
+            m
+        };
+        let m: Vec<Msg> = [msg("1", 1, "you", "text", "hi"), msg("2", 2, "a", "text", "done"), doc("3", 3, "d1"), doc("4", 4, "d2"), doc("5", 5, "d1")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
+        assert_eq!(rows(&m, false, &Default::default(), &[]), [Row::Text { at: 0, head: true }, Row::Text { at: 1, head: true }, Row::Doc(3), Row::Doc(4), Row::End(1)]);
     }
 
     fn shows(h: &Harness<Window>, words: &str) -> bool {

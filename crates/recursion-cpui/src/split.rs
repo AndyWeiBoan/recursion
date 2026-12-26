@@ -1,6 +1,7 @@
 //! A window divided among several panels (ui/src/Layout.tsx): the one in use is `Window::open`, and
 //! what the others' boxes to write in were at waits beside it.
 use crate::look::{look, tool};
+use crate::tabs::{tops, Part};
 use crate::model::{Entry, Kind, Node};
 use crate::view::{shortcut, Act, Prefs, Window};
 use crate::icons;
@@ -17,6 +18,8 @@ pub struct Pane {
     pub typing: bool,
     pub tall: bool,
     pub formats: bool,
+    pub materials: Option<crate::materials::Tab>,
+    pub mat: crate::materials::State,
 }
 
 /// The keys that split: beside, and one under the other. In a terminal Ctrl+D is its own.
@@ -58,10 +61,21 @@ pub fn choose(ui: &mut Ui<'_>, prefs: &mut Prefs, chats: bool, changed: bool) ->
 }
 
 impl Window {
-    /// The panels on screen: those of the window `panel` is in.
+    /// The window on screen with a panel: its own, or for a chat's sub-window that of the chat where
+    /// this one is divided, whose place there it takes.
+    fn stage(&self, panel: &str) -> Option<&str> {
+        let e = self.entry(panel)?;
+        let of = e.under.as_ref().filter(|_| !self.model.splits.contains_key(&e.window)).and_then(|c| self.entry(c)).filter(|c| self.model.splits.contains_key(&c.window));
+        Some(&of.unwrap_or(e).window)
+    }
+
+    /// The panels on screen: those of the window `panel` is in, and itself.
     pub fn beside(&self, panel: &str) -> Vec<String> {
-        let split = self.entry(panel).and_then(|e| self.model.splits.get(&e.window));
-        split.map_or_else(|| vec![panel.to_string()], |n| n.panels().into_iter().map(str::to_string).collect())
+        let mut all: Vec<String> = self.stage(panel).and_then(|w| self.model.splits.get(w)).map_or(vec![], |n| n.panels().into_iter().map(str::to_string).collect());
+        if !all.iter().any(|p| p == panel) {
+            all.push(panel.into());
+        }
+        all
     }
 
     pub fn is_split(&self, panel: &str) -> bool {
@@ -69,23 +83,13 @@ impl Window {
     }
 
     pub fn together(&self, a: &str, b: &str) -> bool {
-        a == b || self.entry(a).zip(self.entry(b)).is_some_and(|(a, b)| a.window == b.window)
+        a == b || self.stage(a).zip(self.stage(b)).is_some_and(|(a, b)| a == b)
     }
 
     /// Where one was in the window a tab or a row is of.
     pub fn last_in(&self, lead: &str) -> String {
         let last = self.entry(lead).and_then(|e| self.spots.get(&e.window)).filter(|p| self.together(p, lead));
         last.map_or(lead, |p| p).to_string()
-    }
-
-    /// The chat whose materials are shown: the one in use, or else the one last in use beside it.
-    pub fn mat_chat(&self) -> Option<String> {
-        let open = self.open.as_ref()?;
-        if self.is_chat(open) {
-            return Some(open.clone());
-        }
-        let there = self.beside(open);
-        self.recent.iter().rev().chain(&there).find(|p| there.contains(p) && self.is_chat(p)).cloned()
     }
 
     /// The chats on screen are all listened to, and kept.
@@ -106,6 +110,10 @@ impl Window {
             self.swap(&mut new);
             self.panes.insert(was, new);
         }
+        match self.entry(panel).and_then(|e| e.under.clone()) {
+            Some(chat) => drop(self.shown.insert(chat, panel.into())),
+            None => drop(self.shown.remove(panel)),
+        }
         if let Some(w) = self.entry(panel).map(|e| e.window.clone()) {
             self.spots.insert(w, panel.into());
         }
@@ -116,23 +124,36 @@ impl Window {
         std::mem::swap(&mut self.typing, &mut p.typing);
         std::mem::swap(&mut self.tall, &mut p.tall);
         std::mem::swap(&mut self.formats, &mut p.formats);
+        std::mem::swap(&mut self.materials, &mut p.materials);
+        std::mem::swap(&mut self.mat, &mut p.mat);
     }
 
     /// What is open, alone or beside others.
     pub fn panes(&mut self, ui: &mut Ui<'_>) {
-        let split = self.open.as_ref().and_then(|o| self.entry(o)).map(|e| e.window.clone()).and_then(|w| Some((self.model.splits.get(&w)?.clone(), w)));
-        match split {
-            Some((node, window)) => self.node(ui, &node, &window),
-            None => {
-                self.panes.clear();
-                self.pane(ui, self.open.clone());
+        let split = self.open.as_ref().and_then(|o| self.stage(o)).and_then(|w| Some((self.model.splits.get(w)?.clone(), w.to_string())));
+        let Some((node, window)) = split else {
+            self.panes.clear();
+            let part = self.open.clone().map(|leaf| Part { leaf, top: true, lead: true, first: true });
+            self.bar(ui, part.as_ref());
+            if self.far_first(ui) {
+                return;
             }
-        }
+            let (_, area) = ui.column().fill().children_with_response(|ui| self.pane(ui, self.open.clone()));
+            if let Some(p) = part {
+                let of = self.base(&p.leaf).to_string();
+                self.landing(ui, &of, &area);
+            }
+            return;
+        };
+        let at = tops(&node);
+        // The tabs are over the chat the window is of, where that is at the top.
+        let lead = self.entry(at[0]).map(|e| e.lead.as_str()).filter(|l| at.contains(l)).unwrap_or(at[0]).to_string();
+        self.node(ui, &node, &window, &lead, true, true);
     }
 
-    fn node(&mut self, ui: &mut Ui<'_>, node: &Node, window: &str) {
+    fn node(&mut self, ui: &mut Ui<'_>, node: &Node, window: &str, lead: &str, top: bool, first: bool) {
         let Node::Split { id, row, children, sizes } = node else {
-            return node.panels().first().map_or((), |p| self.framed(ui, p));
+            return node.panels().first().map_or((), |p| self.framed(ui, Part { leaf: p.to_string(), top, lead: *p == lead, first }));
         };
         let l = look(ui);
         let bg = ui.theme().background;
@@ -166,7 +187,7 @@ impl Window {
                                 }
                             }
                         }
-                        ui.column().fill().overflow_hidden().children(|ui| self.node(ui, child, window));
+                        ui.column().fill().overflow_hidden().children(|ui| self.node(ui, child, window, lead, top && (*row || i == 0), first && i == 0));
                     });
                 });
             }
@@ -187,47 +208,29 @@ impl Window {
         }
     }
 
-    /// One of several, under a line that says which it is.
-    fn framed(&mut self, ui: &mut Ui<'_>, panel: &str) {
-        let Some(c) = self.entry(panel).cloned() else { return };
-        let used = self.open.as_deref() == Some(panel);
+    /// One of several, under a row of its own.
+    fn framed(&mut self, ui: &mut Ui<'_>, part: Part) {
+        let panel = &self.shown_at(&part.leaf);
+        let used = self.open.as_ref() == Some(panel);
         let (_, r) = ui.column().fill().overflow_hidden().children_with_response(|ui| {
-            self.pane_head(ui, &c, used);
-            if used {
-                return self.pane(ui, Some(panel.into()));
-            }
-            // As if it were the one in use, for as long as it is drawn.
-            let mut own = self.panes.remove(panel).unwrap_or_default();
-            self.swap(&mut own);
-            self.pane(ui, Some(panel.into()));
-            self.swap(&mut own);
-            self.panes.insert(panel.into(), own);
+            self.bar(ui, Some(&part));
+            let (_, area) = ui.column().fill().overflow_hidden().children_with_response(|ui| ui.key(panel, |ui| {
+                if used {
+                    return self.pane(ui, Some(panel.clone()));
+                }
+                // As if it were the one in use, for as long as it is drawn.
+                let mut own = self.panes.remove(panel).unwrap_or_default();
+                self.swap(&mut own);
+                self.pane(ui, Some(panel.clone()));
+                self.swap(&mut own);
+                self.panes.insert(panel.clone(), own);
+            }));
+            self.landing(ui, &part.leaf, &area);
         });
         let input = ui.input();
         if !used && r.hovered() && (input.pressed || input.secondary) || !used && input.pressed && r.pressed() {
-            self.acts.push(Act::Use(panel.into()));
+            self.acts.push(Act::Use(panel.clone()));
         }
-    }
-
-    fn pane_head(&mut self, ui: &mut Ui<'_>, c: &Entry, used: bool) {
-        let l = look(ui);
-        let ink = if used { ui.theme().foreground } else { l.dim };
-        let (_, r) = ui.row().w_fill().h(30).pl(12).pr(6).gap(6).items_center().children_with_response(|ui| {
-            ui.icon(c.icon()).size(14).text_color(ink);
-            ui.text(&c.title).text_size(12.5).text_color(ink).truncate();
-            ui.spacer();
-            self.split_tools(ui, &c.panel, 15.0);
-            if tool(ui, icons::CLOSE.at(15.0), &tr!("關閉 {}", c.title), false).clicked() {
-                self.acts.push(crate::side::close(&self.model, &c.panel, &c.title));
-            }
-        });
-        ui.context_menu(&r).children(|ui| {
-            if ui.menu_item(tr!("移到自己的分頁")).clicked() {
-                self.acts.push(Act::Send(json!({ "t": "panel_to_window", "panel": c.panel, "window": null })));
-            }
-            crate::side::term_menu(ui, &mut self.acts, &self.model, c);
-        });
-        ui.column().w_fill().h(1).bg(l.line).children(|_| {});
     }
 
     /// The two buttons that divide a panel, each with what the new half is.
@@ -266,7 +269,8 @@ impl Window {
         }
         ui.dialog("split").title(if self.splitting { tr!("左右分割") } else { tr!("上下分割") }).children(|ui| {
             let kind = choose(ui, &mut self.prefs, true, false);
-            if let Some((kind, panel)) = kind.zip(self.open.clone()) {
+            // A chat's sub-window isn't divided: its chat is.
+            if let Some((kind, panel)) = kind.zip(self.open.as_ref().map(|o| self.base(o).to_string())) {
                 self.acts.push(Act::Split { panel, row: self.splitting, kind });
                 ui.close_dialog("split");
             }
@@ -359,7 +363,7 @@ mod tests {
         assert!(h.app.terms.contains_key("t"));
         // A chat under the second one is on the row of the window's tab.
         assert_eq!((h.app.head("u"), h.app.head("q"), h.app.head("t")), ("p", "p", "p"));
-        assert!(h.find(Role::Button, "關閉 under").is_some());
+        assert_eq!((h.app.base("u"), h.app.shown_at("q").as_str()), ("q", "q"));
         picture(&mut h, "split");
     }
 
@@ -381,11 +385,8 @@ mod tests {
         h.settle();
         assert_eq!(sent(&h, "ws_send").iter().map(|m| (m["panel"].clone(), m["text"].clone())).collect::<Vec<_>>(), [(json!("q"), json!("右"))]);
         assert!(!h.app.can_go().0, "no step to go back by");
-        // Its tab goes back to where one was.
-        h.app.open("u");
-        h.settle();
-        let tab = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("dev")).map(|e| e.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-        h.click_at((tab.x + 5.0, tab.y + tab.h / 2.0));
+        // A window's tab goes back to where one was.
+        h.app.acts.push(Act::Tab("p".into()));
         h.settle();
         assert_eq!(h.app.open.as_deref(), Some("q"));
     }
@@ -449,9 +450,198 @@ mod tests {
         h.settle();
         assert_eq!((h.app.open.as_deref(), h.app.tabs.len()), (Some("t"), 1));
         // What is beside a chat stays with it while the terminal is in use.
+        h.app.open("p");
         h.app.materials = Some(crate::materials::Tab::All);
+        h.app.open("t");
         h.settle();
         assert!(h.find(Role::Splitter, "素材的寬度").is_some());
+    }
+
+    /// Where a tab is, by the words on it.
+    fn tab(h: &Harness<Window>, name: &str) -> (f32, f32) {
+        let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some(name)).map(|e| e.rect()).filter(|r| r.x > 280.0).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        (r.x + 5.0, r.y + r.h / 2.0)
+    }
+
+    fn beside() -> Value {
+        json!({ "type": "split", "id": "out", "dir": "row", "children": [leaf("p"), leaf("t")], "sizes": [0.5, 0.5] })
+    }
+
+    /// A chat with a sub-window beside a terminal, and another chat.
+    fn two() -> Harness<Window> {
+        let mut h = split();
+        h.app.got(json!({ "t": "state", "state": { "panels": {
+            "p": { "kind": "workspace", "title": "dev" }, "q": { "kind": "workspace", "title": "review" }, "t": { "kind": "terminal", "title": "shell" }, "u": { "kind": "terminal", "title": "a very long name of a sub-window", "from": "p" }, "v": { "kind": "terminal", "title": "tests", "from": "p" }
+        }, "sessions": [{ "id": "s", "name": "Recursion", "windows": [{ "id": "w", "root": beside(), "focus": "p" }, { "id": "y", "root": leaf("q") }, { "id": "x", "root": leaf("u") }, { "id": "z", "root": leaf("v") }] }] } }));
+        h.app.follow();
+        h.app.open("q");
+        h.app.open("p");
+        h.settle();
+        assert_eq!(h.app.tabs, ["p", "q"]);
+        h
+    }
+
+    #[test]
+    fn the_line_goes_to_the_top_and_each_side_has_its_tab() {
+        let mut h = two();
+        let edge = h.find(Role::Splitter, "左右的分隔線").unwrap().rect();
+        assert!(edge.y < 1.0 && edge.h > 750.0, "{edge:?}");
+        assert!(tab(&h, "review").0 < edge.x && tab(&h, "shell").0 > edge.x);
+        assert!((tab(&h, "dev").1 - tab(&h, "shell").1).abs() < 2.0, "on one line");
+        // Its materials are over the chat alone.
+        let all: Vec<_> = h.all(Role::Button).into_iter().filter(|e| e.name() == Some("素材：討論串、文件、任務、投票")).map(|e| e.rect()).collect();
+        assert!(all.len() == 1 && all[0].right() <= edge.x, "{all:?}");
+        assert!(h.find(Role::Button, "關閉這個聊天").is_none());
+        picture(&mut h, "split-subs");
+        h.click(Role::Button, "關閉 shell");
+        h.frame();
+        assert_eq!(sent(&h, "panel_close"), [json!({ "t": "panel_close", "panel": "t" })]);
+    }
+
+    #[test]
+    fn a_sub_window_takes_its_chats_place_and_what_is_beside_it_stays() {
+        let mut h = two();
+        h.app.acts.push(Act::Open("u".into()));
+        h.settle();
+        assert_eq!(h.app.open.as_deref(), Some("u"));
+        assert!(h.find(Role::Splitter, "左右的分隔線").is_some() && h.find(Role::Label, "在左邊的回答").is_none());
+        picture(&mut h, "split-sub-open");
+        // The terminal in use, it is still there; its chat's tab goes back to the chat.
+        let at = tab(&h, "shell");
+        h.click_at(at);
+        h.settle();
+        assert_eq!((h.app.open.as_deref(), h.app.shown_at("p").as_str()), (Some("t"), "u"));
+        let at = tab(&h, "dev");
+        h.click_at(at);
+        h.settle();
+        assert_eq!((h.app.open.as_deref(), h.app.shown_at("p").as_str()), (Some("p"), "p"));
+        assert!(h.find(Role::Label, "在左邊的回答").is_some());
+        // Closed, its chat is there again.
+        h.app.open("u");
+        h.app.got(state(beside(), vec![json!({ "id": "y", "root": leaf("q") })]));
+        h.app.follow();
+        h.settle();
+        assert_eq!(h.app.open.as_deref(), Some("p"));
+    }
+
+    #[test]
+    fn sub_windows_are_as_wide_and_fold() {
+        let mut h = two();
+        h.app.got(state(leaf("p"), vec![json!({ "id": "x", "root": leaf("t") })]));
+        h.app.got(json!({ "t": "state", "state": { "panels": { "p": { "kind": "workspace", "title": "dev" }, "u": { "kind": "terminal", "title": "a very long name of a sub-window", "from": "p" }, "v": { "kind": "terminal", "title": "tests", "from": "p" } },
+            "sessions": [{ "id": "s", "name": "Recursion", "windows": [{ "id": "w", "root": leaf("p"), "focus": "p" }, { "id": "x", "root": leaf("u") }, { "id": "z", "root": leaf("v") }] }] } }));
+        h.app.follow();
+        h.settle();
+        let (a, b) = (tab(&h, "a very long name of a sub-window").0, tab(&h, "tests").0);
+        assert!((b - a - 126.0).abs() < 1.0, "{a} {b}");
+        picture(&mut h, "subs");
+        h.click(Role::Button, "折疊 sub-window");
+        h.settle();
+        assert_eq!(h.app.prefs.subs_folded, ["p"]);
+        assert!(h.all(Role::Label).iter().all(|e| e.name() != Some("tests")));
+        h.app.open("v");
+        h.settle();
+        assert!(h.all(Role::Label).iter().any(|e| e.name() == Some("tests")), "the one looked at keeps its name");
+        picture(&mut h, "subs-folded");
+        h.click(Role::Button, "展開 sub-window");
+        h.settle();
+        assert!(h.app.prefs.subs_folded.is_empty());
+    }
+
+    #[test]
+    fn a_part_is_carried_to_the_other_side_and_out() {
+        let mut h = two();
+        let at = tab(&h, "shell");
+        h.press_at(at);
+        h.move_to((at.0 - 30.0, at.1 + 60.0));
+        h.move_to((500.0, 400.0));
+        h.settle();
+        assert!(h.find(Role::Label, "放開就交換位置").is_some());
+        picture(&mut h, "split-carried");
+        h.release_at((500.0, 400.0));
+        h.settle();
+        assert_eq!(sent(&h, "panel_move"), [json!({ "t": "panel_move", "panel": "t", "target": "p", "side": "center" })]);
+        // The tabs go with the chat.
+        h.app.got(state(json!({ "type": "split", "id": "out", "dir": "row", "children": [leaf("t"), leaf("p")], "sizes": [0.5, 0.5] }), vec![json!({ "id": "y", "root": leaf("q") })]));
+        h.app.follow();
+        h.settle();
+        assert!(tab(&h, "shell").0 < tab(&h, "review").0 && tab(&h, "review").0 > 700.0);
+        // To the empty part of the row: a window of its own.
+        let at = tab(&h, "shell");
+        h.press_at(at);
+        h.move_to((at.0 + 40.0, at.1));
+        h.move_to((600.0, at.1));
+        h.release_at((600.0, at.1));
+        h.settle();
+        assert_eq!(sent(&h, "panel_to_window"), [json!({ "t": "panel_to_window", "panel": "t", "window": null })]);
+        h.app.got(state(leaf("p"), vec![json!({ "id": "n", "root": leaf("t") }), json!({ "id": "y", "root": leaf("q") })]));
+        h.app.follow();
+        h.settle();
+        let mut tabs = h.app.tabs.clone();
+        tabs.sort();
+        assert_eq!((tabs, h.app.open.as_deref()), (vec!["p".to_string(), "q".into(), "t".into()], Some("t")));
+    }
+
+    #[test]
+    fn a_tab_is_carried_along_the_row_and_into_the_window() {
+        let mut h = two();
+        let (from, to) = (tab(&h, "review"), tab(&h, "shell"));
+        h.press_at(from);
+        h.move_to((from.0 + 20.0, 200.0));
+        h.move_to((to.0, 740.0));
+        h.settle();
+        h.release_at((to.0 + 150.0, 740.0));
+        h.settle();
+        assert_eq!(sent(&h, "panel_to_window"), [json!({ "t": "panel_to_window", "panel": "q", "window": "w" })]);
+        assert_eq!(sent(&h, "panel_move"), [json!({ "t": "panel_move", "panel": "q", "target": "t", "side": "bottom" })]);
+        // On a tab of another window, a part joins it.
+        let at = tab(&h, "shell");
+        h.press_at(at);
+        h.move_to((at.0 - 40.0, at.1));
+        h.move_to(tab(&h, "review"));
+        h.release_at(tab(&h, "review"));
+        h.settle();
+        assert_eq!(sent(&h, "panel_to_window")[1], json!({ "t": "panel_to_window", "panel": "t", "window": "y" }));
+        // Windows that aren't divided change places.
+        h.app.got(state(leaf("p"), vec![json!({ "id": "y", "root": leaf("q") })]));
+        h.app.follow();
+        h.settle();
+        assert_eq!(h.app.tabs, ["p", "q"]);
+        let (from, to) = (tab(&h, "review"), tab(&h, "dev"));
+        h.press_at(from);
+        h.move_to((from.0 - 20.0, from.1));
+        h.move_to((to.0 - 20.0, to.1));
+        h.release_at((to.0 - 20.0, to.1));
+        h.settle();
+        assert_eq!(h.app.tabs, ["q", "p"]);
+    }
+
+    #[test]
+    fn a_chat_taken_off_leaves_what_is_beside_it() {
+        let mut h = two();
+        h.click(Role::Button, "收起 dev");
+        h.settle();
+        assert_eq!(h.app.open.as_deref(), Some("t"));
+        assert_eq!(sent(&h, "panel_to_window"), [json!({ "t": "panel_to_window", "panel": "p", "window": null })]);
+        h.app.got(state(leaf("t"), vec![json!({ "id": "n", "root": leaf("p") }), json!({ "id": "y", "root": leaf("q") })]));
+        h.app.follow();
+        h.settle();
+        assert_eq!((&h.app.tabs[..], h.app.open.as_deref()), (&["t".to_string(), "q".into()][..], Some("t")));
+    }
+
+    #[test]
+    fn each_chat_beside_another_has_its_own_materials() {
+        let mut h = split();
+        h.app.materials = Some(crate::materials::Tab::All);
+        h.settle();
+        h.app.open("q");
+        h.settle();
+        assert_eq!(h.all(Role::Splitter).iter().filter(|e| e.name() == Some("素材的寬度")).count(), 1);
+        h.app.materials = Some(crate::materials::Tab::Docs);
+        h.settle();
+        assert_eq!(h.all(Role::Splitter).iter().filter(|e| e.name() == Some("素材的寬度")).count(), 2);
+        h.app.open("p");
+        assert_eq!(h.app.materials, Some(crate::materials::Tab::All));
     }
 
     #[test]

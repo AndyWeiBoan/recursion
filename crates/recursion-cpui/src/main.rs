@@ -36,6 +36,7 @@ mod side;
 mod split;
 mod term;
 mod themes;
+mod tabs;
 mod update;
 mod view;
 mod web;

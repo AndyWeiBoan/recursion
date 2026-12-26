@@ -1,4 +1,8 @@
 {
+ "放開就交換位置": "Let go to swap places",
+ "折疊 sub-window": "Fold sub-windows",
+ "展開 sub-window": "Unfold sub-windows",
+ "其他 window": "Other windows",
  "已存到 {path}": "Saved to {path}",
  "存不了檔案：{}": "Couldn't save the file: {}",
  "這個網頁當掉了": "This page crashed",
