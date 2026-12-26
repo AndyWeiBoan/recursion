@@ -2,7 +2,7 @@
 //! was on, folded into that step's one line: what is new changes the words of a line, and moves
 //! nothing in the chat. Three steps show, always as many, and all of them when the first line is
 //! clicked; a step clicked shows all it took. 👎 sends the agent back to a step.
-use crate::chat::{call, flip, stands, sub, took, Stands};
+use crate::chat::{call, flip, stands, sub, sub_name, took, Stands};
 use crate::icons;
 use crate::look::{clock, look, now, tool};
 use crate::model::{Chat, Msg, Step, Thought};
@@ -162,7 +162,7 @@ impl Plan<'_> {
     }
 
     /// What it does now, or what it took, on the step's line.
-    fn words(&self, s: &Step, bits: &[Bit]) -> String {
+    fn words(&self, s: &Step, bits: &[Bit], open: bool) -> String {
         let count = |f: fn(&Bit) -> bool| bits.iter().filter(|b| f(b)).count();
         let subs = count(|b| matches!(b, Bit::Sub(_)));
         if self.live && s.state == "doing" {
@@ -172,9 +172,10 @@ impl Plan<'_> {
                 Bit::Sub(c) => stands(self.chat, c, true) == Stands::Runs,
             };
             let out = bits.iter().filter(|b| matches!(b, Bit::Sub(_)) && going(b)).count();
-            let word = match bits.iter().rev().find(going).or(bits.last()) {
+            // Open, it stands right under.
+            let word = match bits.iter().rev().find(going).or(bits.last()).filter(|_| !open) {
                 Some(Bit::Sub(_)) if out > 1 => tr!("{out} 個 subagent 在做"),
-                Some(Bit::Sub(c)) => format!("subagent · {}", c.summary.lines().next().unwrap_or("")),
+                Some(Bit::Sub(c)) => format!("subagent · {}", sub_name(c)),
                 Some(Bit::Call(c)) => named(c),
                 Some(Bit::Thought(t, _)) => tr!("在想：{}", plain(t.text.trim().rsplit("\n\n").next().unwrap_or(""))),
                 None => String::new(),
@@ -208,9 +209,11 @@ impl Plan<'_> {
         let color = if wrong { l.err } else if doing { ink } else if over { l.faint } else { l.dim };
         let (bits, key) = (self.bits(i), self.key(s));
         let open = unfolded.contains(&key);
+        // One of its subagents turns right under it.
+        let turns = !open || !bits.iter().any(|b| matches!(b, Bit::Sub(c) if stands(self.chat, c, true) == Stands::Runs));
         ui.row().w_fill().pl(10).h(28).gap(6).items_center().children(|ui| {
             let (_, r) = ui.row().w_fill().h(28).px(8).gap(9).items_center().rounded(6).when(!bits.is_empty(), |r| r.hover(|s| s.bg(l.lit(0.5)))).children_with_response(|ui| {
-                if doing && !self.chat.members.iter().any(|m| m.id == self.m.from && m.waits()) {
+                if doing && turns && !self.chat.members.iter().any(|m| m.id == self.m.from && m.waits()) {
                     ui.spinner().size(10);
                 } else {
                     ui.canvas(10, 10).pointer_events_none().paint(|p| {
@@ -233,7 +236,7 @@ impl Plan<'_> {
                     let run = x.text(&s.text);
                     if over { run.line_through(); }
                 }).text_size(13).text_color(if wrong { ink } else { color }).truncate();
-                ui.text(self.words(s, &bits)).text_size(12).text_color(if wrong { l.err } else { l.dim2 }).truncate().w_fill();
+                ui.text(self.words(s, &bits, open)).text_size(12).text_color(if wrong { l.err } else { l.dim2 }).truncate().w_fill();
                 let ms = spent(s, self.live);
                 if ms > 0 {
                     ui.text(long(ms)).text_size(12).text_color(if doing { l.dim } else { l.dim2 });
@@ -259,27 +262,30 @@ impl Plan<'_> {
         let l = look(ui);
         let every = format!("all:{key}");
         let hidden = if unfolded.contains(&every) { 0 } else { bits.len().saturating_sub(LATEST).min(bits.iter().position(|b| unfolded.contains(&b.key())).unwrap_or(usize::MAX)) };
-        ui.column().w_fill().pl(28).pr(30).pb(6).children(|ui| {
-            if hidden > 0 {
-                ui.row().w_fill().h(26).items_center().children(|ui| {
-                    let mut th = ui.theme();
-                    th.foreground = l.dim;
-                    if ui.with_theme(th, |ui| ui.button(tr!("顯示前面 {hidden} 個（共 {} 個）", bits.len())).ghost().small().clicked()) {
-                        unfolded.insert(every);
-                    }
-                });
-            }
-            for b in &bits[hidden..] {
-                ui.key(b.key(), |ui| match b {
-                    Bit::Call(c) => call(ui, c, self.live, unfolded),
-                    Bit::Sub(c) => {
-                        // One in the background goes on after its turn.
-                        let alive = self.live || self.chat.members.iter().any(|m| m.id == self.m.from && !m.bg_tasks.is_empty());
-                        sub(ui, c, stands(self.chat, c, alive), unfolded)
-                    }
-                    Bit::Thought(t, key) => self.thought(ui, t, key, unfolded),
-                });
-            }
+        ui.row().w_fill().pl(22).pr(32).pb(6).gap(8).children(|ui| {
+            ui.column().w(1).h_fill().bg(l.line).children(|_| {});
+            ui.column().w_fill().children(|ui| {
+                if hidden > 0 {
+                    ui.row().w_fill().h(26).items_center().children(|ui| {
+                        let mut th = ui.theme();
+                        th.foreground = l.dim;
+                        if ui.with_theme(th, |ui| ui.button(tr!("顯示前面 {hidden} 個（共 {} 個）", bits.len())).ghost().small().clicked()) {
+                            unfolded.insert(every);
+                        }
+                    });
+                }
+                for b in &bits[hidden..] {
+                    ui.key(b.key(), |ui| match b {
+                        Bit::Call(c) => call(ui, c, self.live, true, unfolded),
+                        Bit::Sub(c) => {
+                            // One in the background goes on after its turn.
+                            let alive = self.live || self.chat.members.iter().any(|m| m.id == self.m.from && !m.bg_tasks.is_empty());
+                            sub(ui, c, stands(self.chat, c, alive), unfolded)
+                        }
+                        Bit::Thought(t, key) => self.thought(ui, t, key, unfolded),
+                    });
+                }
+            });
         });
     }
 
@@ -288,11 +294,11 @@ impl Plan<'_> {
         let open = unfolded.contains(key);
         let (_, r) = ui.row().w_fill().h(26).px(6).gap(8).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
             ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
-            ui.text(format_args!("{}:{:02}", clock(t.start), t.start / 1000 % 60)).mono().text_size(11.5).text_color(l.dim2);
-            ui.text(t.end.map_or("…".into(), |e| took(e.saturating_sub(t.start)))).mono().text_size(11.5).text_color(l.dim2);
             ui.text(tr!("思考")).text_size(12.5).font_semibold().text_color(l.dim);
-            ui.text(plain(&t.text)).text_size(12.5).italic().text_color(l.dim).truncate();
+            ui.text(plain(&t.text)).text_size(12.5).italic().text_color(l.dim).truncate().w_fill();
+            ui.text(t.end.map_or("…".into(), |e| took(e.saturating_sub(t.start)))).text_size(12).text_color(l.dim2);
         });
+        ui.tooltip(&r, format!("{}:{:02}", clock(t.start), t.start / 1000 % 60));
         if r.clicked() {
             flip(unfolded, key);
         }

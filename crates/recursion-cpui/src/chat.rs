@@ -884,7 +884,7 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
             unfolded.insert(every.clone());
         }
         for c in &calls[hidden..] {
-            ui.key(&c.id, |ui| call(ui, c, busy, unfolded));
+            ui.key(&c.id, |ui| call(ui, c, busy, false, unfolded));
         }
         if small(ui, tr!("收起").into()) {
             unfolded.remove(id);
@@ -963,6 +963,12 @@ pub fn flip(unfolded: &mut HashSet<String>, key: &str) {
     }
 }
 
+/// What a subagent is called: Codex's go by their path.
+pub fn sub_name(m: &Msg) -> &str {
+    let name = m.summary.lines().next().filter(|n| !n.trim().is_empty()).unwrap_or(&m.name);
+    name.strip_prefix("/root/").unwrap_or(name)
+}
+
 pub fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
     let (l, ink) = (look(ui), ui.theme().foreground);
     let Some(s) = &m.sub else { return };
@@ -977,8 +983,7 @@ pub fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>
                 ui.row().w(11).justify_center().children(|ui| ui.column().size(8, 8).rounded(4).bg(color).children(|_| {}));
             }
         }
-        let name = m.summary.lines().next().filter(|n| !n.trim().is_empty()).unwrap_or(&m.name);
-        ui.text(name).text_size(13).text_color(ink).truncate();
+        ui.text(sub_name(m)).text_size(13).text_color(ink).truncate();
         ui.spacer();
         let used = (s.tools > 0).then(|| tr!("{} 個工具", s.tools));
         let ran = s.ended.or(m.ended).map(|e| took(e.saturating_sub(m.ts)));
@@ -1057,20 +1062,30 @@ pub fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>
 }
 
 /// A tool call on a line: when it began, for how long it ran, and what it was. A click opens what
-/// it was given and what came back; one that failed says why at once.
-pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, unfolded: &mut HashSet<String>) {
+/// it was given and what came back; one that failed says why at once. Under a step (`step`) what it was comes
+/// first, and when it began is told on hover.
+pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, step: bool, unfolded: &mut HashSet<String>) {
     let (l, ink) = (look(ui), ui.theme().foreground);
     let key = format!("one:{}", c.id);
     let open = unfolded.contains(&key);
     let result = c.result.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    let began = format!("{}:{:02}", clock(c.ts), c.ts / 1000 % 60);
     let (_, r) = ui.row().w_fill().h(26).px(6).gap(8).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
         ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
-        ui.text(format_args!("{}:{:02}", clock(c.ts), c.ts / 1000 % 60)).mono().text_size(11.5).text_color(l.dim2);
         let ran = c.ended.map(|e| took(e.saturating_sub(c.ts))).unwrap_or(if busy && c.under_way() { "…".into() } else { "—".into() });
-        ui.text(ran).mono().text_size(11.5).text_color(l.dim2);
+        if !step {
+            ui.text(&began).mono().text_size(11.5).text_color(l.dim2);
+            ui.text(&ran).mono().text_size(11.5).text_color(l.dim2);
+        }
         ui.text(&c.name).text_size(12.5).font_semibold().text_color(if c.is_error { l.err } else { ink });
-        ui.text(c.summary.lines().next().unwrap_or("")).text_size(12.5).text_color(l.dim).truncate();
+        ui.text(c.summary.lines().next().unwrap_or("")).text_size(12.5).text_color(l.dim).truncate().w_fill();
+        if step {
+            ui.text(&ran).text_size(12).text_color(l.dim2);
+        }
     });
+    if step {
+        ui.tooltip(&r, &began);
+    }
     if r.clicked() {
         if open {
             unfolded.remove(&key);

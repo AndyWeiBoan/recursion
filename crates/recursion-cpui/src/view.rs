@@ -2347,6 +2347,13 @@ mod tests {
         picture(&mut h, "steps-open");
         let gap = place(&h, "跑測試").unwrap() - at;
         assert!(gap < 28.0 + 3.0 * 26.0 + 12.0, "{gap}");
+        // A subagent at work under it: named once, by its own name.
+        let mut out = tool(20, 97_000, "Agent", "/root/todo_spacing", 0);
+        out["sub"] = json!({ "tools": 0, "report": "", "done": false, "calls": [] });
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": out }));
+        (0..4).for_each(|_| drop(h.frame()));
+        assert_eq!(h.all(Role::Label).iter().filter(|e| e.name().is_some_and(|n| n.contains("todo_spacing"))).map(|e| e.name().unwrap().to_string()).collect::<Vec<_>>(), ["todo_spacing"]);
+        picture(&mut h, "steps-sub");
         h.click(Role::Label, "修好捲軸");
         (0..4).for_each(|_| drop(h.frame()));
         // The next step begins: as many show.
