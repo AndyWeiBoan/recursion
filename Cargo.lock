@@ -4292,7 +4292,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "recursion-agent"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -4313,7 +4313,7 @@ dependencies = [
 
 [[package]]
 name = "recursion-app"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -4343,7 +4343,7 @@ dependencies = [
 
 [[package]]
 name = "recursiond"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "anyhow",
  "axum",
