@@ -503,6 +503,12 @@ pub fn named(text: &str) -> Vec<String> {
 }
 
 impl Chat {
+    /// Those a message may name, and the colour each is named in.
+    pub fn names(&self, all: cpui::Color) -> Vec<(String, cpui::Color)> {
+        let everyone = ["all", "全部", "所有人"].map(|n| (n.to_string(), all));
+        self.members.iter().map(|m| (m.alias.to_lowercase(), crate::look::color_of(&m.id))).chain(everyone).collect()
+    }
+
     /// Who a text would go to (the daemon decides in the same way): those named, else those quoted,
     /// else everyone. The flag: they were not picked, it is everyone.
     pub fn to(&self, text: &str) -> (Vec<&Member>, bool) {

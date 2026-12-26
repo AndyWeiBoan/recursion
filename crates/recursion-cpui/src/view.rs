@@ -2846,6 +2846,15 @@ mod tests {
     }
 
     #[test]
+    fn agents_named_in_messages_are_coloured() {
+        let mut h = window(vec![msg("1", 1, "you", "text", "測試 @claude"), msg("2", 2, "a", "text", "@all 收到，寄到 me@claude.ai")]);
+        h.settle();
+        picture(&mut h, "named");
+        let coloured = |id: &str| h.app.read[id].1.iter().flat_map(|b| match b { crate::markdown::Block::Para(r) => r.clone(), _ => vec![] }).filter(|r| r.color.is_some()).map(|r| r.text).collect::<Vec<_>>();
+        assert_eq!((coloured("1"), coloured("2")), (vec!["@claude".to_string()], vec!["@all".to_string()]));
+    }
+
+    #[test]
     fn tools_at_work_can_be_opened() {
         let mut m = msg("2", 2, "a", "text", "我來做。");
         m["turn"] = true.into();

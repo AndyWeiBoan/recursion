@@ -302,7 +302,9 @@ impl Window {
                 ui.key(i, |ui| {
                     ui.column().w_fill().gap(4).children(|ui| {
                         ui.text(format_args!("{}{}", if m.from == "you" { "" } else { "@" }, chat.name(&m.from))).text_size(12.5).font_semibold().text_color(if m.from == "you" { l.dim } else { crate::look::color_of(&m.from) });
-                        if let Some(url) = markdown::show(ui, &markdown::parse(&m.text), 13.5) {
+                        let mut words = markdown::parse(&m.text);
+                        markdown::name(&mut words, &chat.names(l.accent));
+                        if let Some(url) = markdown::show(ui, &words, 13.5) {
                             if url.starts_with("https://") || url.starts_with("http://") {
                                 crate::chat::open_with_system(&url);
                             }

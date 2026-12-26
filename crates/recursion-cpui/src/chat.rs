@@ -470,11 +470,15 @@ impl Say<'_> {
         let m = self.m;
         let mut h = DefaultHasher::new();
         m.text.hash(&mut h);
+        let who = self.chat.names(look(ui).accent);
+        format!("{who:?}").hash(&mut h);
         let h = h.finish();
         let blocks = match self.read.get(&m.id) {
             Some((was, b)) if *was == h => b.clone(),
             _ => {
-                let b = Rc::new(markdown::parse(&m.text));
+                let mut b = markdown::parse(&m.text);
+                markdown::name(&mut b, &who);
+                let b = Rc::new(b);
                 self.read.insert(m.id.clone(), (h, b.clone()));
                 b
             }

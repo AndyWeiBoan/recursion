@@ -12,6 +12,8 @@ pub struct Run {
     pub strike: bool,
     pub code: bool,
     pub link: Option<String>,
+    /// Of an agent named in it.
+    pub color: Option<Color>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +149,56 @@ pub fn parse(text: &str) -> Vec<Block> {
     out
 }
 
+/// Each `@name` of these in its colour, but in code and links.
+pub fn name(blocks: &mut [Block], who: &[(String, Color)]) {
+    for b in blocks {
+        match b {
+            Block::Para(r) | Block::Head(_, r) | Block::Item { runs: r, .. } | Block::Quote(r) => named(r, who),
+            Block::Table(rows) => rows.iter_mut().flatten().for_each(|r| named(r, who)),
+            Block::Code { .. } | Block::Rule => {}
+        }
+    }
+}
+
+fn named(runs: &mut Vec<Run>, who: &[(String, Color)]) {
+    if !runs.iter().any(|r| r.text.contains('@')) {
+        return;
+    }
+    let mut whole: Vec<Run> = Vec::new();
+    for r in runs.drain(..) {
+        match whole.last_mut() {
+            // The parser cuts words at a `_`, which a name may have.
+            Some(w) if !w.code && Run { text: String::new(), ..w.clone() } == (Run { text: String::new(), ..r.clone() }) => w.text.push_str(&r.text),
+            _ => whole.push(r),
+        }
+    }
+    for r in whole {
+        if r.code || r.link.is_some() {
+            runs.push(r);
+            continue;
+        }
+        let (text, mut done) = (r.text.as_str(), 0);
+        for (at, _) in text.match_indices('@') {
+            // Not of an address: me@claude.
+            if text[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+                continue;
+            }
+            let rest = &text[at + 1..];
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c) || ('一'..='鿿').contains(&c))).unwrap_or(rest.len());
+            let said = rest[..end].to_lowercase();
+            let Some((_, color)) = who.iter().find(|w| w.0 == said) else { continue };
+            if done < at {
+                runs.push(Run { text: text[done..at].into(), ..r.clone() });
+            }
+            done = at + 1 + end;
+            runs.push(Run { text: text[at..done].into(), bold: true, color: Some(*color), ..r.clone() });
+        }
+        if done < text.len() {
+            runs.push(Run { text: text[done..].into(), ..r.clone() });
+        }
+    }
+}
+
 /// Words with their styles; the link clicked, if one was.
 fn words(ui: &mut Ui<'_>, runs: &[Run], size: f32, color: Option<Color>, bold: bool) -> Option<String> {
     let t = ui.rich_text(|t| {
@@ -158,8 +210,9 @@ fn words(ui: &mut Ui<'_>, runs: &[Run], size: f32, color: Option<Color>, bold: b
             };
             let x = if r.bold || bold { x.font_weight(FontWeight::BOLD) } else { x };
             let x = if r.italic { x.italic() } else { x };
-            if r.strike {
-                x.line_through();
+            let x = if r.strike { x.line_through() } else { x };
+            if let Some(c) = r.color {
+                x.text_color(c);
             }
         }
     });
@@ -283,6 +336,22 @@ mod tests {
         assert!(matches!(&b[5], Block::Quote(r) if plain(r) == "引用"));
         assert!(matches!(&b[6], Block::Table(t) if t.len() == 2 && t[1][1][0].bold));
         assert_eq!(b[7], Block::Code { lang: "rust".into(), text: "fn f() {}".into() });
+    }
+
+    #[test]
+    fn those_named_are_in_their_colours() {
+        let red = Color::hex(0xff0000);
+        let who = [("claude".to_string(), red), ("my_bot".to_string(), red)];
+        let read = |t: &str| {
+            let mut b = parse(t);
+            name(&mut b, &who);
+            let Block::Para(r) = b.remove(0) else { panic!() };
+            assert_eq!(plain(&r), plain(&match parse(t).remove(0) { Block::Para(r) => r, _ => panic!() }));
+            r.into_iter().filter(|r| r.color == Some(red)).map(|r| r.text).collect::<Vec<_>>()
+        };
+        assert_eq!(read("測試 @claude"), ["@claude"]);
+        assert_eq!(read("@Claude、@my_bot 看 @nobody"), ["@Claude", "@my_bot"]);
+        assert!(read("me@claude.ai `@claude` @claudette").is_empty());
     }
 
     #[test]
