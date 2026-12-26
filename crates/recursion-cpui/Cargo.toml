@@ -1,6 +1,6 @@
 # The chat window drawn with CPUI (issue #73), an experiment beside the app: the daemon as it is.
 # Documents are drawn by Blitz in a process of its own, `recursion-doc`, begun when the first is shown;
-# pages of the net are the system's browser's. A workspace of its own, so the app's build and releases know nothing of it.
+# pages of the net, and what Blitz can't draw, by the system's WebKit in another, `recursion-web`. A workspace of its own, so the app's build and releases know nothing of it.
 # Run it with `pnpm dev:cpui` (scripts/dev-cpui.sh), which also fetches `vendor/cpui`.
 [package]
 name = "recursion-cpui"

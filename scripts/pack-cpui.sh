@@ -20,7 +20,9 @@ die() { echo "pack: $*" >&2; exit 1; }
 
 # --- what goes in it
 bash scripts/vendor-cpui.sh
-want=(recursion-cpui recursion-doc recursion-updater recursiond recursion-agent recursion-rules recursion-stt)
+# recursion-web needs the computer's own WebKit, which no package carries or asks for: the window offers
+# to install it where it isn't there.
+want=(recursion-cpui recursion-doc recursion-web recursion-updater recursiond recursion-agent recursion-rules recursion-stt)
 missing() { [ ! -f "${PREBUILT:-/nonexistent}/$1" ]; }
 built() { for d in "$@"; do [ -f "$d/$p" ] && { echo "$d/$p"; return; }; done; die "$p wasn't built"; }
 # Each has a folder of its own to build in. Most of the time goes to linking (LTO), which takes one
@@ -30,6 +32,7 @@ one() { ! missing "$1" || cargo build --release --manifest-path "$2/$1/Cargo.tom
 daemon() { ! { missing recursiond || missing recursion-agent; } || cargo build --release -p recursiond -p recursion-agent; }
 window() { one recursion-cpui crates; }
 doc() { one recursion-doc crates; }
+web() { one recursion-web crates; }
 small() {
   one recursion-updater crates
   one recursion-rules tools
@@ -43,7 +46,7 @@ small() {
   case " $* " in *" deb "* | *" rpm "*) cargo build --release --manifest-path tools/recursion-pack/Cargo.toml ;; esac
 }
 going=()
-for g in daemon window doc small; do
+for g in daemon window doc web small; do
   if [ -n "${ONE_BY_ONE:-}" ]; then
     $g "$@"
   else

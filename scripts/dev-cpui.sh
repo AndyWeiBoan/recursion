@@ -20,9 +20,11 @@ from=""
 app=crates/recursion-cpui
 bash scripts/vendor-cpui.sh
 bin=$app/target/debug/recursion-cpui
-# Its documents are drawn by a small program of its own (Blitz), begun by the window.
+# Its documents are drawn by a small program of its own (Blitz), its web pages by another (the
+# system's WebKit), begun by the window.
 build() {
   cargo build -q --manifest-path crates/recursion-doc/Cargo.toml || return
+  cargo build -q --manifest-path crates/recursion-web/Cargo.toml || return
   cargo build -q --manifest-path "$app/Cargo.toml"
 }
 build
@@ -46,7 +48,7 @@ stamp=$(mktemp)
 window=$!
 while kill -0 $window 2>/dev/null; do
   sleep 0.5
-  [ -n "$(find "$app/src" "$app/Cargo.toml" crates/recursion-doc/src -newer "$stamp" -print -quit)" ] || continue
+  [ -n "$(find "$app/src" "$app/Cargo.toml" crates/recursion-doc/src crates/recursion-web/src -newer "$stamp" -print -quit)" ] || continue
   touch "$stamp"
   # One that doesn't build leaves the window that did.
   if build; then

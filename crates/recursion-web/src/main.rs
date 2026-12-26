@@ -140,14 +140,16 @@ document.getElementById("f").srcdoc = SRC;
         let kept = [];
         try { kept = Object.entries(sessionStorage); } catch {}
         const held = TYPED ? fields.map((e, i) => [i, e.tagName + e.type + e.name, /^(checkbox|radio)$/.test(e.type) ? e.checked : e.value]).filter((_, i) => plain(fields[i]) && fields[i].type !== 'file') : [];
-        return JSON.stringify([location.origin, kept, location.href, held]);
+        return JSON.stringify([location.origin, kept, location.href, held, scrollY]);
     })()";
 
     /// Puts back what `LEAVING` found, once the fields are there; a page that makes them itself may
     /// take a while.
     const BACK: &str = "(() => {
-        const [, , href, held] = KEPT;
-        if (!held.length || location.href !== href) return;
+        const [, , href, held, down] = KEPT;
+        if (!(held.length || down) || location.href !== href) return;
+        let moved = false;
+        for (const t of ['wheel', 'mousedown', 'keydown']) addEventListener(t, () => moved = true, { once: true, capture: true });
         let left = held, tries = 0;
         const put = () => {
             const fields = document.querySelectorAll('input,textarea,select');
@@ -161,7 +163,10 @@ document.getElementById("f").srcdoc = SRC;
                 for (const t of ['input', 'change']) e.dispatchEvent(new Event(t, { bubbles: true }));
                 return false;
             });
-            if (left.length && tries++ < 20) setTimeout(put, 250);
+            // Long enough by now, and no hand at it since.
+            const back = down && !moved && Math.abs(scrollY - down) > 2;
+            if (back) scrollTo({ top: down, behavior: 'instant' });
+            if ((left.length || (back && Math.abs(scrollY - down) > 2)) && tries++ < 20) setTimeout(put, 250);
         };
         put();
     })()";
@@ -1017,6 +1022,10 @@ document.getElementById("f").srcdoc = SRC;
             eprintln!("recursion-web: {e}");
             std::process::exit(1);
         }
+        // Under X11, GTK asks where the pointer is in a window that is no window of X's, and by itself
+        // ends the program for the answer.
+        // SAFETY: after `init`; never taken back.
+        unsafe { gdk::ffi::gdk_error_trap_push() };
         let kept = std::env::args().nth(1).unwrap_or_default();
         // What GTK and the pictures leave behind goes back to the system at once.
         // SAFETY: one of the allocator's settings, before there is a second thread.

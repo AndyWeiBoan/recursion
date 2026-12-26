@@ -1079,7 +1079,7 @@ impl Window {
     /// Who draws a document or a page, by a mark at its head; pressed, the other does.
     pub fn mark(&mut self, ui: &mut Ui<'_>, name: &str, id: Option<&str>) {
         let Some((by, asleep)) = self.web.by(name) else {
-            tool_if(ui, icons::DOC.at(14.0), tr!("還沒打開"), false, false);
+            tool_if(ui, if id.is_some() { icons::DOC } else { icons::COMPASS }.at(14.0), tr!("還沒打開"), false, false);
             return;
         };
         let icon = if by { icons::ZAP } else { icons::COMPASS };

@@ -118,6 +118,7 @@ jobs:
             . -> target
             crates/recursion-cpui -> target
             crates/recursion-doc -> target
+            crates/recursion-web -> target
             crates/recursion-updater -> target
             tools/recursion-pack -> target
             tools/recursion-rules -> target
@@ -145,7 +146,7 @@ jobs:
       - name: Collect
         shell: bash
         run: |
-          programs="recursion-cpui recursion-doc recursion-updater recursiond recursion-agent recursion-rules recursion-stt"
+          programs="recursion-cpui recursion-doc recursion-web recursion-updater recursiond recursion-agent recursion-rules recursion-stt"
           mkdir out
           cd target/release/bundle
           if [ -d macos ]; then
