@@ -331,6 +331,8 @@ pub struct Window {
     homes: (u64, HashMap<String, String>),
     pub read: HashMap<String, (u64, Rc<Vec<Block>>)>,
     pub unfolded: HashSet<String>,
+    /// The chat something was just unfolded in, which doesn't keep to its end till it is back there.
+    pub kept: Option<(String, u8)>,
     pub cards: crate::openui::Kept,
     pub prefs: Prefs,
     /// The theme set last.
@@ -440,6 +442,7 @@ impl Window {
             homes: Default::default(),
             read: HashMap::new(),
             unfolded: HashSet::new(),
+            kept: None,
             cards: HashMap::new(),
             saved: prefs.clone(),
             prefs,
@@ -2405,6 +2408,46 @@ mod tests {
     }
 
     #[test]
+    fn what_is_unfolded_at_the_end_stays_under_the_pointer() {
+        let t0 = 1_766_000_000_000u64;
+        let steps: Vec<Value> = (0..6u64).map(|i| json!({ "id": i + 1, "text": format!("第{i}項"), "state": "done", "spans": [[t0 + i * 10_000, t0 + (i + 1) * 10_000]] })).collect();
+        let tool = |n: u64, at: u64| json!({ "id": format!("t{n}"), "seq": 40 + n, "ts": t0 + at, "from": "a", "kind": "tool", "name": "Read", "summary": format!("檔{n}"), "ended": t0 + at + 100, "result": "ok" });
+        let mut sent = tool(9, 5_000);
+        (sent["name"], sent["summary"], sent["sub"]) = ("Agent".into(), "查做法".into(), json!({ "tools": 1, "report": "", "done": true, "ended": t0 + 9_000, "calls": [] }));
+        sent["result"] = "[Subagent hand-back] Not from the user. The report follows:\n  - **找到了**\n  - 第二點".into();
+        let mut all: Vec<Value> = (1..30).map(|i| msg(&i.to_string(), i, "you", "text", "前面的話")).collect();
+        all.push(json!({ "id": "l", "seq": 35, "ts": t0, "from": "a", "kind": "todo", "turn": true, "todos": steps }));
+        all.extend((1..5).map(|n| tool(n, n * 1_000)));
+        all.push(sent);
+        let mut h = window(all);
+        h.settle();
+        let y = |h: &Harness<Window>, name: &str| h.all(Role::Label).iter().find(|e| e.name() == Some(name)).map(|e| e.rect().y);
+        h.click(Role::Button, "顯示全部 6 項");
+        h.settle();
+        let at = y(&h, "第0項").unwrap();
+        h.click(Role::Label, "第0項");
+        h.settle();
+        assert!(y(&h, "第0項") == Some(at) && shows(&h, "檔4"));
+        h.scroll_at((700.0, 300.0), 0.0, 150.0);
+        h.settle();
+        let at = y(&h, "第0項").unwrap();
+        // What Claude Code says to the agent before the report isn't of it.
+        h.click(Role::Label, "查做法");
+        h.settle();
+        assert!(y(&h, "第0項") == Some(at) && shows(&h, "第二點") && !shows(&h, "hand-back"));
+        // The few again: the one that is open among them.
+        h.click(Role::Button, "只看目前 3 項");
+        h.settle();
+        assert!(y(&h, "第0項") == Some(at) && y(&h, "第5項").is_none());
+        // Back at the end, it is kept to again.
+        h.scroll_at((700.0, 300.0), 0.0, 9000.0);
+        h.settle();
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": msg("99", 99, "you", "text", "新的一句") }));
+        h.settle();
+        assert!(shows(&h, "新的一句") && h.app.kept.is_none() && h.app.at.0 >= h.app.at.1 - 1.0, "{:?}", h.app.at);
+    }
+
+    #[test]
     fn two_agents_at_work_have_a_line_of_tools_each() {
         let m: Vec<Msg> = [msg("1", 1, "a", "tool", ""), msg("2", 2, "b", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "b", "tool", "")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
         assert_eq!(rows(&m, false, &Default::default(), &[]), [Row::Name(0), Row::Tools(vec![0, 2]), Row::Name(1), Row::Tools(vec![1, 3])]);
@@ -3546,6 +3589,8 @@ mod tests {
         h.click(Role::Button, "顯示前面 3 個（共 8 個）");
         calm(&mut h);
         assert!(shows(&h, "ls 4"));
+        h.scroll_at((700.0, 300.0), 0.0, 3000.0);
+        calm(&mut h);
         h.click(Role::Button, "收起");
         set(&mut h, "waiting_permission");
         h.settle();

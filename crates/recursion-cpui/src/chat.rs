@@ -306,6 +306,9 @@ impl Window {
         let mut places: Vec<(usize, Rect)> = Vec::new();
         let mut link = None;
         let mut opened = false;
+        // Something was just folded or unfolded: what was clicked stays where it is, the end isn't kept to.
+        let folds = unfolded.clone();
+        let held = self.kept.as_ref().is_some_and(|h| h.0 == panel);
         // Its own place for each chat: one goes back to where it was read.
         let logins = &logins;
         let covered = self.materials.map(|_| self.mat.left());
@@ -314,7 +317,9 @@ impl Window {
             let over = ui.local("turn", || None::<usize>);
             let mut on = None;
             let at = ui.pointer();
-            let log = ui.list(lines.len()).fill().estimated_row_height(90).stick_to_end().row_key(|i| {
+            let log = ui.list(lines.len()).fill().estimated_row_height(90);
+            let log = if held { log } else { log.stick_to_end() };
+            let log = log.row_key(|i| {
                 let (at, part) = lines[i].at();
                 (chat.messages.get(at).map_or("", |m| m.id.as_str()), part)
             });
@@ -478,6 +483,18 @@ impl Window {
             }
             (ui.top_row(&log).0, away)
         }));
+        if self.unfolded.symmetric_difference(&folds).any(|k| !k.starts_with("hold:")) {
+            self.kept = Some((panel.into(), 0));
+            ui.request_repaint();
+        } else if let Some(h) = self.kept.as_mut().filter(|h| h.0 == panel) {
+            // Until the end is come back to: not told right after the click, before the lines are laid out.
+            h.1 = if away { 3 } else { h.1 + 1 };
+            if !away && h.1 > 3 {
+                self.kept = None;
+            } else if !away {
+                ui.request_repaint();
+            }
+        }
         if opened {
             // Its lines are worked out again.
             self.lines.remove(panel);
@@ -1009,6 +1026,14 @@ pub fn sub_name(m: &Msg) -> &str {
     name.strip_prefix("/root/").unwrap_or(name)
 }
 
+/// What a subagent told back, without what Claude Code puts before it for the agent.
+fn report(said: &str) -> String {
+    match said.strip_prefix("[Subagent hand-back]").and_then(|s| s.split_once("The report follows:\n")) {
+        Some((_, r)) => r.lines().map(|l| l.strip_prefix("  ").unwrap_or(l)).collect::<Vec<_>>().join("\n"),
+        None => said.into(),
+    }
+}
+
 /// One subagent: opened, what it told back; what it was told and what it ran are a line each until asked for.
 fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
     let (l, ink) = (look(ui), ui.theme().foreground);
@@ -1066,7 +1091,7 @@ fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
             ui.column().w_fill().px(8).pt(5).gap(2).children(|ui| match said.filter(|_| over) {
                 Some(said) => {
                     ui.text(tr!("回報")).text_size(12.5).font_semibold().text_color(ink);
-                    ui.scroll().w_fill().max_h(260).children(|ui| drop(ui.text(said).text_size(13).line_height(20).text_color(ink).selectable().w_fill()));
+                    ui.scroll().w_fill().max_h(260).children(|ui| ui.column().w_fill().children(|ui| drop(markdown::show(ui, &markdown::parse(&report(said)), 13.0))));
                 }
                 None => drop(ui.text(if over || how == Stands::Stopped { tr!("沒有回報") } else { tr!("還沒回報") }).text_size(12.5).text_color(l.dim)),
             });

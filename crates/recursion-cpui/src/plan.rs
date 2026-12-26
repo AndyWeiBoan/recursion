@@ -156,7 +156,8 @@ impl Plan<'_> {
         let last = t.len().saturating_sub(STEPS);
         let hold = |i: usize| format!("hold:{}:{i}", self.m.id);
         let held = (0..=last).find(|&i| unfolded.contains(&hold(i)));
-        let any = t.iter().any(|s| unfolded.contains(&self.key(s)));
+        let opened = t.iter().position(|s| unfolded.contains(&self.key(s)));
+        let any = opened.is_some();
         match held {
             Some(i) if any => return i,
             Some(i) => drop(unfolded.remove(&hold(i))),
@@ -165,6 +166,8 @@ impl Plan<'_> {
         let at = |f: &dyn Fn(&Step) -> bool| t.iter().position(f);
         let on = at(&|s| self.open_redo(s)).or(at(&|s| s.state == "doing")).or(at(&|s| s.state != "done"));
         let from = on.unwrap_or(last).min(last);
+        // One opened among all of them stays in sight.
+        let from = opened.filter(|i| !(from..from + STEPS).contains(i)).map_or(from, |i| i.min(last));
         if any {
             unfolded.insert(hold(from));
         }
