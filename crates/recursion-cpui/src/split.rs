@@ -638,6 +638,36 @@ mod tests {
     }
 
     #[test]
+    fn one_more_sub_window_leaves_the_names() {
+        let mut h = split();
+        let docs = ["任務可視化的底子", "任務的航跡", "Recursion 任務", "Recursion 畫面 mock", "待辦清單的讚和倒讚", "現在的 todo 加上讚和倒讚"];
+        let give = |h: &mut Harness<Window>, n: usize| {
+            let mut panels = json!({ "p": { "kind": "workspace", "title": "dev" }, "q": { "kind": "workspace", "title": "review" } });
+            let mut windows = vec![json!({ "id": "w", "root": leaf("p") }), json!({ "id": "y", "root": leaf("q") })];
+            for (i, d) in docs[..n].iter().enumerate() {
+                panels[format!("d{i}")] = json!({ "kind": "terminal", "title": d, "from": "p" });
+                windows.push(json!({ "id": format!("w{i}"), "root": leaf(&format!("d{i}")) }));
+            }
+            h.app.got(json!({ "t": "state", "state": { "panels": panels, "sessions": [{ "id": "s", "name": "Recursion", "windows": windows }] } }));
+            h.app.follow();
+        };
+        give(&mut h, 5);
+        h.app.open("q");
+        h.app.open("p");
+        h.settle();
+        picture(&mut h, "subs-five");
+        give(&mut h, 6);
+        h.app.open("d5");
+        for _ in 0..4 {
+            h.frame();
+        }
+        picture(&mut h, "subs-six");
+        for d in docs {
+            assert!(h.all(Role::Label).iter().any(|e| e.name() == Some(d)), "{d}");
+        }
+    }
+
+    #[test]
     fn a_tab_is_carried_along_the_row_and_into_the_window() {
         let mut h = two();
         let (from, to) = (tab(&h, "review"), tab(&h, "shell"));

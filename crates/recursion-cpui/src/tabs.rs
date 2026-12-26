@@ -8,9 +8,11 @@ use crate::model::{Entry, Kind, Node};
 use crate::view::{kinds, shut, Act, Window, BAR};
 use cpui::{Response, Sizing, Ui};
 
-/// How wide each sub-window's tab is: with its name, with little room, and as its icon alone.
+/// How wide each sub-window's tab is: with its name, the least for the one looked at and for the
+/// others, and as its icon alone.
 const SUB: f32 = 124.0;
 const SUB_LEAST: f32 = 98.0;
+const SUB_NAMED: f32 = 56.0;
 const SUB_ICON: f32 = 24.0;
 /// A tab as its icon alone.
 const ICON: f32 = 34.0;
@@ -42,6 +44,8 @@ struct Room {
     icons: bool,
     /// Sub-windows not looked at as icons, for want of room.
     tight: bool,
+    /// How wide those with their name are.
+    sub: f32,
     /// How many other windows have a tab.
     others: usize,
 }
@@ -71,14 +75,22 @@ fn share(all: f32, asked: &[f32], subs: usize, folded: bool, lit: bool) -> Room 
     let others = asked.len().saturating_sub(1);
     // The frame and, where names can be folded away, the button for it.
     let small = |frame: f32, least: f32| if subs == 0 { 0.0 } else { frame + if lit { least + 2.0 } else { 0.0 } + (subs - usize::from(lit)) as f32 * (SUB_ICON + 2.0) };
-    let wide = if folded || subs == 0 { small(38.0, SUB) } else { 38.0 + subs as f32 * (SUB + 2.0) };
     let each = |taken: f32| cap(all - taken, asked);
-    if each(wide) >= if subs == 0 { 64.0 } else { 100.0 } {
-        return Room { most: each(wide).min(220.0), icons: false, tight: false, others };
+    // One more makes them all a little narrower. Whether one is looked at changes nothing.
+    let mut sub = SUB;
+    while sub >= SUB_NAMED {
+        let wide = if folded || subs == 0 { small(38.0, SUB) } else { 38.0 + (subs - 1) as f32 * (sub + 2.0) + sub.max(SUB_LEAST) + 2.0 };
+        if each(wide) >= if subs == 0 { 64.0 } else { 100.0 } {
+            return Room { most: each(wide).min(220.0), icons: false, tight: false, sub, others };
+        }
+        if folded || subs == 0 {
+            break;
+        }
+        sub -= 2.0;
     }
     let tight = small(10.0, SUB_LEAST);
     if each(tight) >= 64.0 {
-        return Room { most: each(tight).min(220.0), icons: false, tight: true, others };
+        return Room { most: each(tight).min(220.0), icons: false, tight: true, sub: SUB_ICON, others };
     }
     // The others as icons, as many as there is room for beside its own.
     let left = all - tight - 84.0;
@@ -86,7 +98,7 @@ fn share(all: f32, asked: &[f32], subs: usize, folded: bool, lit: bool) -> Room 
     // Those left out are in a menu.
     let fits = if fits < others { fits.saturating_sub(1) } else { fits };
     let most = (all - tight - (fits + usize::from(fits < others)) as f32 * (ICON + 4.0) - 4.0).clamp(60.0, 220.0);
-    Room { most, icons: true, tight: true, others: fits }
+    Room { most, icons: true, tight: true, sub: SUB_ICON, others: fits }
 }
 
 impl Window {
@@ -245,7 +257,7 @@ impl Window {
         }
         ui.row().h(35).px(3).gap(2).items_center().rounded(10).border(1, l.line).children(|ui| {
             self.tab(ui, panel, Some((part, looked == panel && !set)), room);
-            let wide = |on: bool| if on { if room.tight { SUB_LEAST } else { SUB } } else if folded || room.tight { SUB_ICON } else { SUB };
+            let wide = |on: bool| if on { room.sub.max(SUB_LEAST) } else if folded { SUB_ICON } else { room.sub };
             if set {
                 let (r, close) = sub_tab(ui, icons::SETTINGS, tr!("設定"), tr!("關閉設定，回到聊天"), true, wide(true));
                 ui.tooltip(&r, tr!("設定"));
@@ -458,6 +470,12 @@ mod tests {
         assert!(r.icons && r.others < 9 && r.most >= 60.0);
         assert!(r.most + 10.0 + 100.0 + 26.0 + (r.others + 1) as f32 * 38.0 <= 300.0 + 1.0);
         assert_eq!(share(300.0, &[90.0], 0, false, false).most, 220.0);
+        // One more sub-window narrows them all, before any loses its name.
+        let wide = |subs| share(990.0, &[121.0, 121.0, 105.0], subs, false, true);
+        assert_eq!((wide(4).sub, wide(5).tight, wide(6).tight), (SUB, false, false));
+        assert!(wide(5).sub > wide(6).sub && wide(6).sub >= SUB_NAMED);
+        assert!(38.0 + 5.0 * (wide(6).sub + 2.0) + 100.0 + 3.0 * 104.0 <= 990.0);
+        assert!(wide(20).tight);
         // What a short name leaves goes to a longer one.
         assert_eq!(cap(300.0, &[90.0, 210.0]), 300.0 - 94.0 - 4.0);
     }
