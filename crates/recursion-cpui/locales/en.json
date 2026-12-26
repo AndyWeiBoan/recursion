@@ -1,4 +1,8 @@
 {
+ "顯示前面 {hidden} 個（共 {} 個）": "Show {hidden} earlier ({} in all)",
+ "沒有輸出": "No output",
+ "執行中…": "Running…",
+ "想了 {} 段 · {}": "Thought {} {0#time|times} · {}",
  "這張圖打不開。": "This picture can't be opened.",
  "這種檔案不能在這裡看。": "This kind of file can't be shown here.",
  " · {n} 個聊天引用": " · used by {n} {n#chat|chats}",

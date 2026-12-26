@@ -30,6 +30,28 @@ const READ: usize = 300;
 pub const WIDE: u32 = 780;
 const IN: u32 = 38;
 
+/// How many of a turn's tool calls show when they are opened: the latest.
+const TOOLS_SHOWN: usize = 5;
+
+/// What turns while an agent is at work: one thing of its turn, always.
+#[derive(Clone, Copy, PartialEq)]
+enum Turning {
+    Tool,
+    Thought,
+    Name,
+    /// It waits for the human.
+    Nothing,
+}
+
+fn took(ms: u64) -> String {
+    match ms / 1000 {
+        s @ 0..10 if ms % 1000 >= 50 => format!("{:.1}s", s as f64 + (ms % 1000) as f64 / 1000.0),
+        s @ 0..60 => format!("{s}s"),
+        s @ 60..3600 => format!("{}m {}s", s / 60, s % 60),
+        s => format!("{}h {}m", s / 3600, s / 60 % 60),
+    }
+}
+
 /// A line of the log.
 #[derive(Debug, PartialEq)]
 pub enum Row {
@@ -37,6 +59,8 @@ pub enum Row {
     Name(usize),
     /// A message in words, by its place; `head`: with its author's name above.
     Text { at: usize, head: bool },
+    /// What its agent thought in a turn, right under its name, and the turn's tool calls.
+    Think { at: usize, calls: Vec<usize> },
     /// What they shared: pictures, sounds, videos.
     Media { at: usize, all: Vec<Share> },
     /// What its agent means to do in a turn.
@@ -67,6 +91,7 @@ impl Row {
             Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) | Row::Change(at) => (*at, 0),
             Row::Tools(calls) => (calls[0], 0),
             Row::Name(at) => (*at, 1),
+            Row::Think { at, .. } => (*at, 0),
             Row::Todo(at) | Row::Earlier(at) | Row::Redo(at) => (*at, 4),
             Row::End(at) => (*at, 2),
             Row::Media { at, .. } => (*at, 3),
@@ -141,13 +166,15 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
             "error" => Some(Row::Note(i)),
             _ => None,
         }).collect();
-        if words.is_empty() && (calls.is_empty() && cards.is_empty() && plans.is_empty() || all > 1 && cut.contains(&n)) {
+        let thought = of("think").into_iter().find(|&i| messages[i].steps.iter().any(|s| !s.text.trim().is_empty()));
+        if words.is_empty() && (calls.is_empty() && thought.is_none() && cards.is_empty() && plans.is_empty() || all > 1 && cut.contains(&n)) {
             continue;
         }
-        if words.is_empty() {
+        if words.is_empty() || thought.is_some() {
             out.push(Row::Name(t[0]));
         }
-        out.extend(words.iter().enumerate().map(|(k, &at)| Row::Text { at, head: k == 0 }));
+        out.extend(thought.map(|at| Row::Think { at, calls: calls.clone() }));
+        out.extend(words.iter().enumerate().map(|(k, &at)| Row::Text { at, head: k == 0 && thought.is_none() }));
         let all = media::shared(calls.iter().map(|&i| &messages[i]));
         if !all.is_empty() {
             out.push(Row::Media { at: calls[0], all });
@@ -222,6 +249,24 @@ impl Window {
             }
         }
         let at_work = |from: &str| chat.members.iter().any(|m| m.id == from && !m.idle());
+        // Where the turn of each at work begins, and what turns there: the tool it runs, else what
+        // it thought, else its name.
+        let turning: HashMap<&str, (usize, Turning)> = chat.members.iter().filter(|m| !m.idle()).map(|who| {
+            let (mut began, mut on) = (0, if who.waits() { Turning::Nothing } else { Turning::Name });
+            for (i, m) in chat.messages.iter().enumerate().rev().filter(|(_, m)| m.from == who.id && m.run.is_none()) {
+                on = match on {
+                    Turning::Name | Turning::Thought if m.kind == "tool" && m.under_way() => Turning::Tool,
+                    Turning::Name if m.steps.iter().any(|s| !s.text.trim().is_empty()) => Turning::Thought,
+                    on => on,
+                };
+                if m.turn {
+                    began = i;
+                    break;
+                }
+            }
+            (who.id.as_str(), (began, on))
+        }).collect();
+        let turns_on = |at: usize, on: Turning| turning.get(chat.messages[at].from.as_str()).is_some_and(|t| at >= t.0 && t.1 == on);
         // A press of the other button: what is selected then is what its menu is about.
         if used && ui.input().secondary {
             self.menu_quote = self.selected.take().map(|s| (s.msg, s.text));
@@ -264,12 +309,12 @@ impl Window {
                     ui.column().w_fill().max_w(WIDE).children(|ui| match &lines[i] {
                         Row::Name(at) => {
                             let m = &chat.messages[*at];
-                            Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins }.named(ui, newest.get(m.from.as_str()) == Some(at));
+                            Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins }.named(ui, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name));
                         }
                         Row::Text { at, head } => {
                             let m = &chat.messages[*at];
                             let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins };
-                            let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at)) };
+                            let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name)) };
                             link = link.take().or(clicked);
                             places.push((*at, r.rect()));
                             let quote = picked.as_ref().filter(|p| p.0 == m.id).map_or("", |p| &p.1);
@@ -284,6 +329,12 @@ impl Window {
                                 Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: false, logins }.actions(ui);
                             }
                         }
+                        Row::Think { at, calls } => ui.column().w_fill().pl(IN - 8).children(|ui| {
+                            let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
+                            let m = &chat.messages[*at];
+                            let going = turning.get(m.from.as_str()).is_some_and(|t| *at >= t.0);
+                            thought(ui, m, &calls, going, turns_on(*at, Turning::Thought), unfolded);
+                        }),
                         Row::Media { all, .. } => ui.column().w_fill().pl(IN).pt(6).children(|ui| shown.show(ui, acts, all, panel, &root)),
                         Row::Todo(at) => {
                             let m = &chat.messages[*at];
@@ -307,8 +358,9 @@ impl Window {
                             ui.text(tr!("已請 @{} 重新回答", who.map_or("agent".into(), |w| chat.name(w)))).text_size(12.5).text_color(l.dim);
                         }),
                         Row::Tools(calls) => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
+                            let going = turning.get(chat.messages[calls[0]].from.as_str()).is_some_and(|t| calls[0] >= t.0);
                             let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
-                            tools(ui, &calls, at_work(&calls[0].from), unfolded)
+                            tools(ui, &calls, going, unfolded)
                         }),
                         Row::Ask(at) => ui.column().w_fill().pl(IN).py(6).children(|ui| ask(ui, acts, chat, &chat.messages[*at])),
                         Row::Poll(at) => ui.column().w_fill().pl(IN).py(8).children(|ui| match chat.polls.iter().find(|p| p.id == chat.messages[*at].poll) {
@@ -593,7 +645,7 @@ impl Say<'_> {
     }
 
     /// Over an agent's turn: its face and name, and while the pointer is there what ran it, and when.
-    fn title(&mut self, ui: &mut Ui<'_>, newest: bool) {
+    fn title(&mut self, ui: &mut Ui<'_>, newest: bool, turns: bool) {
         let (l, m, over) = (look(ui), self.m, self.over);
         let who = self.chat.members.iter().find(|x| x.id == m.from);
         let color = color_of(&m.from);
@@ -607,8 +659,8 @@ impl Say<'_> {
                         ui.column().size(6, 6).rounded_full().bg(color).self_center().justify_self_center().children(|_| {});
                     });
                 }
-                if m.streaming {
-                    ui.spinner();
+                if turns {
+                    ui.spinner().size(12);
                 }
                 if over {
                     ui.text(self.about(who)).text_size(12).text_color(l.dim).truncate();
@@ -620,29 +672,28 @@ impl Say<'_> {
     /// What ran a turn, when, for how long, and what it took.
     fn about(&self, who: Option<&Member>) -> String {
         let (m, none) = (self.m, crate::model::Spent::default());
-        let u = m.usage.as_ref().unwrap_or(&none);
+        // Kept with the first of its turn, which may be a thought or a tool.
+        let i = self.chat.messages.iter().rposition(|x| x.id == m.id).unwrap_or(0);
+        let mut turn = self.chat.messages[..=i].iter().rev().filter(|x| x.from == m.from);
+        let u = turn.find(|x| x.turn || x.usage.is_some()).and_then(|x| x.usage.as_ref()).unwrap_or(&none);
         // The one it ran on: the agent may have another by now.
         let model = u.model.as_deref().map(named_model).or(who.map(|w| w.model_name())).unwrap_or_default();
         let began = u.started.unwrap_or(m.ts);
-        let took = u.ended.map(|e| e.saturating_sub(began) / 1000).map(|s| match s {
-            0..60 => format!("{s}s"),
-            60..3600 => format!("{}m {}s", s / 60, s % 60),
-            _ => format!("{}h {}m", s / 3600, s / 60 % 60),
-        });
+        let took = u.ended.map(|e| took(e.saturating_sub(began)));
         let tokens = (u.input + u.output > 0).then(|| format!("{} tokens", crate::dash::tokens(u.input + u.output)));
         let cost = u.cost_usd.map(|c| if c < 0.01 { "<$0.01".into() } else { format!("${c:.2}") });
         let all = [Some(format!("#{}", m.seq)), Some(model), self.logins.get(m.from.as_str()).cloned(), Some(clock(began)), took, tokens, cost];
         all.into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 
-    fn named(&mut self, ui: &mut Ui<'_>, newest: bool) {
-        ui.column().w_fill().pt(22).pb(2).children(|ui| self.title(ui, newest));
+    fn named(&mut self, ui: &mut Ui<'_>, newest: bool, turns: bool) {
+        ui.column().w_fill().pt(22).pb(2).children(|ui| self.title(ui, newest, turns));
     }
 
-    fn theirs(&mut self, ui: &mut Ui<'_>, head: bool, newest: bool) -> (Option<String>, Response) {
+    fn theirs(&mut self, ui: &mut Ui<'_>, head: bool, newest: bool, turns: bool) -> (Option<String>, Response) {
         ui.column().w_fill().pt(if head { 22 } else { 6 }).children_with_response(|ui| {
             if head {
-                self.title(ui, newest);
+                self.title(ui, newest, turns);
             }
             ui.column().w_fill().pl(IN).pt(if head { 5 } else { 0 }).gap(9).children(|ui| self.words(ui, 15.0))
         })
@@ -803,7 +854,7 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
     let l = look(ui);
     let id = &calls[0].id;
     let open = unfolded.contains(id);
-    let now = calls.iter().position(|c| busy && c.result.is_none() && c.ended.is_none());
+    let now = calls.iter().position(|c| busy && c.under_way());
     let running = now.is_some();
     let failed = calls.iter().filter(|c| c.is_error).count();
     let label = match (now, failed) {
@@ -833,23 +884,115 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
     if !open {
         return;
     }
-    ui.column().w_fill().pl(8).pt(4).gap(6).children(|ui| {
-        for c in calls {
-            ui.key(&c.id, |ui| {
-                ui.column().w_fill().border(1, l.line).rounded(8).px(10).py(6).gap(4).children(|ui| {
-                    ui.row().w_fill().gap(8).children(|ui| {
-                        ui.text(&c.name).text_size(12.5).font_semibold();
-                        ui.text(&c.summary).text_size(12.5).text_color(l.dim).truncate();
-                    });
-                    if let Some(r) = c.result.as_deref().filter(|r| !r.is_empty()) {
-                        let t = ui.text(r).mono().text_size(12).selectable().line_clamp(12);
-                        if c.is_error {
-                            t.text_color(l.err);
-                        }
-                    }
-                });
-            });
+    // The latest few, a line each; the rest, and what one was given and gave, when asked for.
+    let every = format!("all:{id}");
+    let hidden = if unfolded.contains(&every) { 0 } else { calls.len().saturating_sub(TOOLS_SHOWN) };
+    let small = |ui: &mut Ui<'_>, words: String| {
+        let mut th = ui.theme();
+        th.foreground = l.dim;
+        ui.with_theme(th, |ui| ui.button(words).ghost().small().clicked())
+    };
+    ui.column().w_fill().pl(8).pt(2).children(|ui| {
+        if hidden > 0 && small(ui, tr!("顯示前面 {hidden} 個（共 {} 個）", calls.len())) {
+            unfolded.insert(every.clone());
         }
+        for c in &calls[hidden..] {
+            ui.key(&c.id, |ui| call(ui, c, busy, unfolded));
+        }
+        if small(ui, tr!("收起").into()) {
+            unfolded.remove(id);
+            unfolded.remove(&every);
+        }
+    });
+}
+
+/// A tool call on a line: when it began, for how long it ran, and what it was. A click opens what
+/// it was given and what came back; one that failed says why at once.
+fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, unfolded: &mut HashSet<String>) {
+    let (l, ink) = (look(ui), ui.theme().foreground);
+    let key = format!("one:{}", c.id);
+    let open = unfolded.contains(&key);
+    let result = c.result.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    let (_, r) = ui.row().w_fill().h(26).px(6).gap(8).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+        ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
+        ui.text(format_args!("{}:{:02}", clock(c.ts), c.ts / 1000 % 60)).mono().text_size(11.5).text_color(l.dim2);
+        let ran = c.ended.map(|e| took(e.saturating_sub(c.ts))).unwrap_or(if busy && c.under_way() { "…".into() } else { "—".into() });
+        ui.text(ran).mono().text_size(11.5).text_color(l.dim2);
+        ui.text(&c.name).text_size(12.5).font_semibold().text_color(if c.is_error { l.err } else { ink });
+        ui.text(c.summary.lines().next().unwrap_or("")).text_size(12.5).text_color(l.dim).truncate();
+    });
+    if r.clicked() {
+        if open {
+            unfolded.remove(&key);
+        } else {
+            unfolded.insert(key);
+        }
+    }
+    if !open {
+        if let Some(why) = result.filter(|_| c.is_error) {
+            ui.row().w_fill().pl(26).pb(4).children(|ui| drop(ui.text(why.lines().next().unwrap_or("")).mono().text_size(12).text_color(l.err).truncate()));
+        }
+        return;
+    }
+    ui.column().w_fill().pl(26).pt(2).pb(8).children(|ui| ui.column().w_fill().border(1, l.line).rounded(8).px(10).py(7).gap(7).children(|ui| {
+        if !c.detail.is_empty() {
+            ui.text(&c.detail).mono().text_size(12).text_color(l.dim).selectable().line_clamp(12);
+        }
+        match result {
+            Some(r) => drop(ui.text(r).mono().text_size(12).text_color(if c.is_error { l.err } else { ink }).selectable().line_clamp(12)),
+            None => drop(ui.text(if busy && c.under_way() { tr!("執行中…") } else { tr!("沒有輸出") }).text_size(12).text_color(l.dim)),
+        }
+    }));
+}
+
+/// What an agent thought in its turn, in a line under its name (ThinkLine in
+/// ui/src/WorkspaceView.tsx): while the turn goes on, the newest of it; then how much and for how
+/// long. A click opens all of it, each stretch with the tool call that came after.
+fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, turns: bool, unfolded: &mut HashSet<String>) {
+    let l = look(ui);
+    let open = unfolded.contains(&m.id);
+    let steps: Vec<_> = m.steps.iter().filter(|s| !s.text.trim().is_empty()).collect();
+    let live = m.live && going;
+    let head = if live {
+        tr!("思考中…").to_string()
+    } else {
+        let ms = steps.iter().map(|s| s.end.unwrap_or(s.start).saturating_sub(s.start)).sum::<u64>();
+        tr!("想了 {} 段 · {}", steps.len(), took(ms.max(1000) / 1000 * 1000))
+    };
+    let mut th = ui.theme();
+    th.foreground = l.dim;
+    let clicked = ui.row().w_fill().gap(2).items_center().children(|ui| {
+        let b = ui.with_theme(th, |ui| ui.button(head).ghost().small().icon(if open { icons::DROPDOWN } else { icons::EXPAND }).busy(turns).clicked());
+        if going && !open {
+            let last = steps.last().and_then(|s| s.text.trim().rsplit("\n\n").next()).unwrap_or("");
+            let line = last.replace("**", "").replace('`', "").split_whitespace().collect::<Vec<_>>().join(" ");
+            ui.text(line).text_size(12.5).italic().text_color(l.dim).truncate();
+        }
+        b
+    });
+    if clicked {
+        if open {
+            unfolded.remove(&m.id);
+        } else {
+            unfolded.insert(m.id.clone());
+        }
+    }
+    if !open {
+        return;
+    }
+    ui.row().w_fill().pl(14).pt(2).pb(4).gap(12).children(|ui| {
+        ui.column().w(2).h_fill().bg(l.line).children(|_| {});
+        ui.scroll().w_fill().max_h(260).children(|ui| ui.column().w_fill().gap(10).children(|ui| {
+            for (i, s) in steps.iter().enumerate() {
+                ui.key(i, |ui| ui.column().w_fill().gap(3).children(|ui| {
+                    ui.text(s.text.trim().replace("**", "")).text_size(13).line_height(20).italic().text_color(l.dim).selectable().w_fill();
+                    let until = steps.get(i + 1).map_or(u64::MAX, |n| n.start);
+                    if let Some(c) = calls.iter().find(|c| c.ts >= s.end.unwrap_or(s.start) && c.ts < until) {
+                        ui.text(format_args!("→ {} {}", c.name, c.summary.lines().next().unwrap_or(""))).text_size(12).text_color(l.dim2).truncate();
+                    }
+                }));
+            }
+        }));
     });
 }
 

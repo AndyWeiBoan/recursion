@@ -2611,7 +2611,7 @@ mod tests {
     #[test]
     fn who_is_at_work_is_said_over_the_box_and_escape_there_stops_them() {
         let mut h = sample();
-        h.settle();
+        h.advance(Duration::from_millis(600));
         let there = |h: &Harness<Window>, t: &str| h.find(Role::Label, t).is_some();
         assert!(!there(&h, "esc 全部停止"));
         let stops = |h: &Harness<Window>| h.app.sent.borrow().iter().filter(|m| m["t"] == "ws_stop").count();
@@ -2619,7 +2619,7 @@ mod tests {
         assert_eq!(stops(&h), 0, "nothing to stop");
         let chat = h.app.model.chats.get_mut("p").unwrap();
         (chat.members[0].status, chat.members[1].status) = ("thinking".into(), "thinking".into());
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert!(there(&h, "@claude、@codex 思考中…"));
         // The step it is on turns: nothing comes to rest until the turn is over.
         let calm = |h: &mut Harness<Window>| drop(h.advance(std::time::Duration::from_millis(600)));
@@ -2648,7 +2648,7 @@ mod tests {
         assert_eq!(stops(&h), 1);
         // Another turn has no list yet.
         h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "next", "seq": 30, "from": "a", "kind": "text", "turn": true, "text": "好" } }));
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert!(there(&h, "@claude、@codex 思考中…"));
     }
 
@@ -2727,11 +2727,11 @@ mod tests {
     #[test]
     fn a_message_has_its_menu() {
         let mut h = sample();
-        h.settle();
+        h.advance(Duration::from_millis(600));
         let on = |h: &mut Harness<Window>, words: &str| {
             let r = h.find(Role::Label, words).unwrap().rect();
             h.secondary_click_at((r.x + 20.0, r.y + 6.0));
-            h.settle();
+            h.advance(Duration::from_millis(600));
         };
         let theirs = "我會再測一次中文輸入。選字時按 Enter 只確認候選字，選完後再按才送出。";
         on(&mut h, theirs);
@@ -2740,36 +2740,36 @@ mod tests {
         }
         assert!(h.find(Role::MenuItem, "從這則重新開始（Rewind）").is_none(), "an agent's is not to begin from");
         h.click(Role::MenuItem, "引用回覆");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert_eq!(h.app.drafts["p"].text, "> ↩#5 @claude\n");
         on(&mut h, theirs);
         h.click(Role::MenuItem, "標記有疑慮");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         h.type_text("真的嗎");
         let d = h.app.drafts["p"].clone();
         assert_eq!(crate::composer::message("p", &d)["doubts"], json!([5]));
         assert_eq!(crate::composer::message("p", &Draft { text: "> ↩#51 @claude\n真的嗎".into(), ..d })["doubts"], Value::Null, "no longer quoted");
         on(&mut h, theirs);
         h.click(Role::MenuItem, "討論整則");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert_eq!(h.app.mat.about, Some(("5".into(), String::new())));
         assert!(h.find(Role::Label, "整則回覆").is_some());
         h.app.materials = None;
-        h.settle();
+        h.advance(Duration::from_millis(600));
         on(&mut h, theirs);
         assert_eq!(h.click(Role::MenuItem, "複製整則").clipboard.as_deref(), Some(theirs));
-        h.settle();
+        h.advance(Duration::from_millis(600));
         on(&mut h, theirs);
         h.click(Role::MenuItem, "封存到這裡");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert_eq!(h.app.recaps.asking.as_ref().unwrap().upto, Some(5));
         assert!(h.find(Role::Button, "封存").is_some());
         assert!(!h.app.sent.borrow().iter().any(|m| m["t"] == "recap_clear"), "asked first");
         h.click(Role::Button, "取消");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         // Not under an agent's hands.
         h.app.model.chats.get_mut("p").unwrap().members[0].status = "thinking".into();
-        h.settle();
+        h.advance(Duration::from_millis(600));
         on(&mut h, theirs);
         assert!(h.find(Role::MenuItem, "封存到這裡（等 @claude 做完）").is_some());
     }
@@ -2991,7 +2991,61 @@ mod tests {
         assert!(!shows(&h, "裡面的字"));
         h.click(Role::Button, "Bash · ls · 第 2 個");
         calm(&mut h, 600);
+        assert!(!shows(&h, "裡面的字") && shows(&h, "x.rs"), "a line each");
+        h.click(Role::Label, "x.rs");
+        calm(&mut h, 600);
         assert!(shows(&h, "裡面的字"));
+    }
+
+    #[test]
+    fn what_an_agent_thought_is_a_line_under_its_name_and_tools_are_the_latest_five() {
+        let mut m = msg("2", 2, "a", "think", "");
+        (m["turn"], m["live"], m["ts"]) = (true.into(), true.into(), 1_766_000_000_000u64.into());
+        m["steps"] = json!([{ "text": "先看**舊版**怎麼畫。", "start": 1_766_000_000_000u64, "end": 1_766_000_004_000u64 }, { "text": "第一段\n\n再補回那一行。", "start": 1_766_000_009_000u64 }]);
+        m["usage"] = json!({ "input": 44_000, "output": 1_000, "model": "claude-opus-5-6" });
+        let tool = |i: u64| {
+            let mut t = msg(&i.to_string(), i, "a", "tool", "");
+            (t["summary"], t["detail"], t["result"]) = (format!("ls {i}").into(), format!("看第 {i} 個\n\nls {i}").into(), format!("第 {i} 個的結果").into());
+            (t["ts"], t["ended"]) = ((1_766_000_005_000 + i).into(), (1_766_000_007_300 + i).into());
+            t
+        };
+        let mut all = vec![msg("1", 1, "you", "text", "做"), m, msg("3", 3, "a", "text", "我來看。")];
+        all.extend((4..12).map(tool));
+        (all[10]["is_error"], all[10]["result"]) = (true.into(), "找不到檔案".into());
+        let mut h = window(all);
+        let set = |h: &mut Harness<Window>, s: &str| h.app.model.chats.get_mut("p").unwrap().members[0].status = s.into();
+        let calm = |h: &mut Harness<Window>| drop(h.advance(Duration::from_millis(600)));
+        set(&mut h, "thinking");
+        calm(&mut h);
+        assert_eq!(h.app.lines["p"].1[1..], [Row::Name(1), Row::Think { at: 1, calls: (3..11).collect() }, Row::Text { at: 2, head: false }, Row::Tools((3..11).collect()), Row::End(2)]);
+        h.get(Role::Button, "思考中…");
+        assert!(shows(&h, "再補回那一行。"), "the newest of it");
+        assert!(h.output().repaint, "something turns though no tool runs");
+        picture(&mut h, "think-live");
+        h.click(Role::Button, "跑了 8 個工具（1 個失敗）");
+        calm(&mut h);
+        assert!(!shows(&h, "ls 6") && shows(&h, "ls 7") && shows(&h, "ls 11") && shows(&h, "找不到檔案") && !shows(&h, "第 7 個的結果"));
+        h.click(Role::Label, "ls 7");
+        calm(&mut h);
+        assert!(shows(&h, "第 7 個的結果"));
+        picture(&mut h, "tools-lines");
+        h.click(Role::Button, "顯示前面 3 個（共 8 個）");
+        calm(&mut h);
+        assert!(shows(&h, "ls 4"));
+        h.click(Role::Button, "收起");
+        set(&mut h, "waiting_permission");
+        h.settle();
+        set(&mut h, "idle");
+        h.settle();
+        assert!(!shows(&h, "ls 4") && !shows(&h, "再補回那一行。"));
+        h.click(Role::Button, "想了 2 段 · 4s");
+        h.settle();
+        assert!(shows(&h, "先看舊版怎麼畫。") && shows(&h, "→ Bash ls 4"));
+        let at = h.find(Role::Label, "我來看。").unwrap().rect();
+        h.move_to((at.x + 10.0, at.y + 8.0));
+        h.settle();
+        assert!(h.all(Role::Label).iter().any(|e| e.name().is_some_and(|n| n.starts_with("#2 · opus 5.6") && n.ends_with("45k tokens"))));
+        picture(&mut h, "think-open");
     }
 
     #[test]
@@ -3482,9 +3536,9 @@ mod tests {
             }
         }
         let open = |h: &mut Harness<Window>| {
-            h.settle();
+            h.advance(Duration::from_millis(600));
             h.click_at((1000.0, 779.0));
-            h.settle();
+            h.advance(Duration::from_millis(600));
         };
         open(&mut h);
         assert!(h.find(Role::Label, "思考中").is_some() && h.find(Role::Label, "Context 37%").is_some());
@@ -3492,27 +3546,27 @@ mod tests {
         picture(&mut h, "who");
         h.app.sent.borrow_mut().clear();
         h.click(Role::Button, "停止它");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         h.click(Role::Label, "Context 37%");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert_eq!(h.app.sent.borrow()[0]["t"], "ws_stop_agent");
         assert_eq!(h.app.set.member.as_ref(), Some(&h.app.model.chats["p"].members[1].id), "its settings");
         let mut h = sample();
         with_settings(&mut h);
         open(&mut h);
         h.click(Role::Label, "Agent");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         picture(&mut h, "who-add");
         h.app.sent.borrow_mut().clear();
         h.click(Role::Label, "Codex");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert_eq!((h.app.sent.borrow()[0]["t"].clone(), h.app.sent.borrow()[0]["account"].clone()), (json!("ws_add_agent"), json!("y")));
         h.key(Key::Escape);
         open(&mut h);
         h.click(Role::Label, "Agent");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         h.click(Role::Label, "更多選項…");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert!(h.app.set.join.is_some());
     }
 
@@ -4000,24 +4054,24 @@ mod tests {
         let mut h = window(vec![msg("a", 4, "you", "text", "hi"), msg("b", 5, "a", "text", "yo")]);
         let ask = |h: &mut Harness<Window>, upto| {
             h.app.acts.push(Act::Archive { panel: "p".into(), upto });
-            h.settle();
+            h.advance(Duration::from_millis(600));
         };
         ask(&mut h, Some(4));
         picture(&mut h, "know_archive");
         assert!(h.app.recaps.asking.is_some());
         h.click(Role::Button, "取消");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert!(sent(&h, "recap_clear").is_empty());
         ask(&mut h, None);
         h.click(Role::Button, "封存");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert_eq!(sent(&h, "recap_clear"), [json!({ "t": "recap_clear", "panel": "p", "upto": 5, "summarize": false, "compact": false })]);
         assert_eq!(h.app.materials, Some(Tab::Know), "its card is shown");
         // Not under an agent's hands.
         h.app.model.apply(json!({ "t": "ws_member", "panel": "p", "member": { "id": "a", "alias": "claude", "status": "working" } }));
         ask(&mut h, None);
         h.click(Role::Button, "知道了");
-        h.settle();
+        h.advance(Duration::from_millis(600));
         assert_eq!(sent(&h, "recap_clear").len(), 1);
     }
 

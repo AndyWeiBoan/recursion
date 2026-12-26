@@ -42,6 +42,9 @@ pub struct Msg {
     pub translations: Vec<Translation>,
     /// What an agent means to do in its turn.
     pub todos: Vec<Step>,
+    /// What it thought in its turn, as its CLI sums it up; `live`: it thinks now.
+    pub steps: Vec<Thought>,
+    pub live: bool,
     /// What the human's was sent with.
     pub spells: Vec<Spell>,
     pub skill: Option<String>,
@@ -70,6 +73,15 @@ pub struct Waiting {
 pub struct ReplyTo {
     pub msg: String,
     pub from: String,
+}
+
+/// One stretch of an agent's thinking, and when.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Thought {
+    pub text: String,
+    pub start: u64,
+    pub end: Option<u64>,
 }
 
 /// `state`: "todo", "doing" or "done".
@@ -152,6 +164,13 @@ pub struct Spent {
     pub started: Option<u64>,
     pub ended: Option<u64>,
     pub model: Option<String>,
+}
+
+impl Msg {
+    /// A tool's, that hasn't come back.
+    pub fn under_way(&self) -> bool {
+        self.result.is_none() && self.ended.is_none()
+    }
 }
 
 impl Member {
