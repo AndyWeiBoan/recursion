@@ -831,11 +831,6 @@ fn plan(ui: &mut Ui<'_>, m: &Msg, live: bool, unfolded: &mut HashSet<String>) {
             let color = match t.state.as_str() { "doing" => ink, "done" => l.faint, _ => l.dim };
             let (doing, over) = (t.state == "doing" && live, t.state == "done");
             ui.row().h(20).items_center().children(|ui| {
-                if doing {
-                    let mut th = ui.theme();
-                    th.muted_foreground = ink;
-                    return ui.with_theme(th, |ui| drop(ui.spinner().size(11)));
-                }
                 ui.canvas(10, 10).pointer_events_none().paint(|p| {
                 let mut line = cpui::Path::new();
                 if over {
@@ -846,6 +841,10 @@ fn plan(ui: &mut Ui<'_>, m: &Msg, live: bool, unfolded: &mut HashSet<String>) {
                     line.arc((5.0, 5.0), 4.3, 0.0, std::f32::consts::TAU);
                 }
                 p.stroke_path(&line, cpui::StrokeStyle::new(if over { 1.5 } else { 1.0 }), color);
+                // The one it is on is marked and stays still: what runs turns, once in a message.
+                if doing {
+                    p.rounded(cpui::Rect::new(2.75, 2.75, 4.5, 4.5), 2.25, color);
+                }
             }); });
             ui.rich_text::<()>(|x| {
                 let run = x.text(&t.text);
