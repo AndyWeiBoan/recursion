@@ -601,6 +601,10 @@ impl Window {
                                     });
                                     if m.waits() {
                                         ui.text(tr!("待核准")).text_size(11.5).text_color(l.warn);
+                                    } else if !m.idle() && m.busy_at > 0 {
+                                        let ms = crate::look::now().saturating_sub(m.busy_at);
+                                        ui.text(crate::chat::took(ms / 1000 * 1000)).text_size(11).text_color(l.dim2);
+                                        ui.request_repaint_after(std::time::Duration::from_millis(1000 - ms % 1000));
                                     } else if m.idle() && m.replied_at > 0 {
                                         ui.text(ago(m.replied_at)).text_size(11).text_color(l.dim2);
                                     }

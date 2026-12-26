@@ -4,6 +4,7 @@ use crate::icons;
 use crate::look::{avatar, clock, color_of, look, tool};
 use crate::markdown::{self, Block};
 use crate::media::{self, Media, Share};
+use crate::plan::{keeps_list, step_at, Plan};
 use crate::model::{named_model, Chat, Member, Msg, Poll, Waiting};
 use crate::view::{Act, Selected, Window};
 use cpui::{Place, Rect, Response, Ui};
@@ -43,7 +44,7 @@ enum Turning {
     Nothing,
 }
 
-fn took(ms: u64) -> String {
+pub fn took(ms: u64) -> String {
     match ms / 1000 {
         s @ 0..10 if ms % 1000 >= 50 => format!("{:.1}s", s as f64 + (ms % 1000) as f64 / 1000.0),
         s @ 0..60 => format!("{s}s"),
@@ -60,11 +61,12 @@ pub enum Row {
     /// A message in words, by its place; `head`: with its author's name above.
     Text { at: usize, head: bool },
     /// What its agent thought in a turn, right under its name, and the turn's tool calls.
-    Think { at: usize, calls: Vec<usize> },
+    Think { at: usize, calls: Vec<usize>, plans: Vec<usize> },
     /// What they shared: pictures, sounds, videos.
     Media { at: usize, all: Vec<Share> },
-    /// What its agent means to do in a turn.
-    Todo(usize),
+    /// What its agent means to do in a turn, with the turn's calls and thoughts, which stand under
+    /// the step they were for (plan.rs).
+    Todo { at: usize, calls: Vec<usize>, thought: Option<usize> },
     /// An answer asked for again: only this line of it, until opened.
     Earlier(usize),
     /// The human asked for one again.
@@ -94,7 +96,7 @@ impl Row {
             Row::Tools(calls) | Row::Subs(calls) => (calls[0], 0),
             Row::Name(at) => (*at, 1),
             Row::Think { at, .. } => (*at, 0),
-            Row::Todo(at) | Row::Earlier(at) | Row::Redo(at) => (*at, 4),
+            Row::Todo { at, .. } | Row::Earlier(at) | Row::Redo(at) => (*at, 4),
             Row::End(at) => (*at, 2),
             Row::Media { at, .. } => (*at, 3),
             Row::Away { at, .. } => (*at, 5),
@@ -169,20 +171,25 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
             "error" => Some(Row::Note(i)),
             _ => None,
         }).collect();
-        let thought = of("think").into_iter().find(|&i| messages[i].steps.iter().any(|s| !s.text.trim().is_empty()));
+        // What is under a step isn't told again beside the list.
+        let apart = |ts: u64| !plans.iter().any(|&p| step_at(&messages[p].todos, ts).is_some());
+        let told = plans.iter().any(|&p| messages[p].todos.iter().any(|t| t.id != 0));
+        let mind = of("think").into_iter().find(|&i| messages[i].steps.iter().any(|s| !s.text.trim().is_empty()));
+        let thought = mind.filter(|&i| messages[i].steps.iter().any(|s| !s.text.trim().is_empty() && apart(s.start)));
         if words.is_empty() && (calls.is_empty() && thought.is_none() && cards.is_empty() && plans.is_empty() || all > 1 && cut.contains(&n)) {
             continue;
         }
         if words.is_empty() || thought.is_some() {
             out.push(Row::Name(t[0]));
         }
-        out.extend(thought.map(|at| Row::Think { at, calls: calls.clone() }));
+        out.extend(thought.map(|at| Row::Think { at, calls: calls.clone(), plans: plans.clone() }));
         out.extend(words.iter().enumerate().map(|(k, &at)| Row::Text { at, head: k == 0 && thought.is_none() }));
         let all = media::shared(calls.iter().map(|&i| &messages[i]));
         if !all.is_empty() {
             out.push(Row::Media { at: calls[0], all });
         }
-        out.extend(plans.into_iter().map(Row::Todo));
+        let lists: Vec<Row> = plans.iter().map(|&at| Row::Todo { at, calls: calls.clone(), thought: mind }).collect();
+        let calls: Vec<usize> = calls.into_iter().filter(|&i| apart(messages[i].ts) && !(told && !messages[i].is_error && keeps_list(&messages[i]))).collect();
         let (subs, calls): (Vec<usize>, Vec<usize>) = calls.into_iter().partition(|&i| messages[i].sub.is_some());
         if !subs.is_empty() {
             out.push(Row::Subs(subs));
@@ -190,6 +197,8 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
         if !calls.is_empty() {
             out.push(Row::Tools(calls));
         }
+        // Last: what was done before there was a list stays over it.
+        out.extend(lists);
         out.extend(cards);
         if let Some(&last) = words.last() {
             out.push(Row::End(last));
@@ -259,17 +268,24 @@ impl Window {
         // Where the turn of each at work begins, and what turns there: the tool it runs, else what
         // it thought, else its name.
         let turning: HashMap<&str, (usize, Turning)> = chat.members.iter().filter(|m| !m.idle()).map(|who| {
-            let (mut began, mut on) = (0, if who.waits() { Turning::Nothing } else { Turning::Name });
+            let (mut began, mut listed, mut on) = (0, false, if who.waits() { Turning::Nothing } else { Turning::Name });
             for (i, m) in chat.messages.iter().enumerate().rev().filter(|(_, m)| m.from == who.id && m.run.is_none()) {
                 on = match on {
                     Turning::Name | Turning::Thought if m.kind == "tool" && m.under_way() => Turning::Tool,
                     Turning::Name if m.steps.iter().any(|s| !s.text.trim().is_empty()) => Turning::Thought,
                     on => on,
                 };
+                if m.kind == "todo" && m.todos.iter().any(|t| t.state == "doing") {
+                    listed = true;
+                }
                 if m.turn {
                     began = i;
                     break;
                 }
+            }
+            // The step it is on turns, and nothing else.
+            if listed {
+                on = Turning::Nothing;
             }
             (who.id.as_str(), (began, on))
         }).collect();
@@ -336,18 +352,20 @@ impl Window {
                                 Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: false, logins }.actions(ui);
                             }
                         }
-                        Row::Think { at, calls } => ui.column().w_fill().pl(IN - 8).children(|ui| {
+                        Row::Think { at, calls, plans } => ui.column().w_fill().pl(IN - 8).children(|ui| {
                             let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
                             let m = &chat.messages[*at];
                             let going = turning.get(m.from.as_str()).is_some_and(|t| *at >= t.0);
-                            thought(ui, m, &calls, going, turns_on(*at, Turning::Thought), unfolded);
+                            let apart = |ts| !plans.iter().any(|&p| step_at(&chat.messages[p].todos, ts).is_some());
+                            thought(ui, m, &calls, going, turns_on(*at, Turning::Thought), unfolded, apart);
                         }),
                         Row::Media { all, .. } => ui.column().w_fill().pl(IN).pt(6).children(|ui| shown.show(ui, acts, all, panel, &root)),
-                        Row::Todo(at) => {
+                        Row::Todo { at, calls, thought } => {
                             let m = &chat.messages[*at];
                             // The last it wrote in a turn still going.
                             let live = at_work(&m.from) && chat.messages.iter().rev().find(|x| x.from == m.from && (x.kind == "todo" || x.turn)).is_some_and(|x| x.id == m.id);
-                            ui.column().w_fill().pl(IN).pt(4).children(|ui| plan(ui, m, live, unfolded));
+                            let plan = Plan { chat, m, calls: calls.iter().map(|&i| &chat.messages[i]).filter(|c| !keeps_list(c)).collect(), thoughts: thought.map(|i| &chat.messages[i]), live, panel };
+                            ui.column().w_fill().pl(IN).pt(4).children(|ui| plan.show(ui, acts, unfolded));
                         }
                         Row::Earlier(at) => ui.column().w_fill().pl(IN - 8).pt(14).children(|ui| {
                             let m = &chat.messages[*at];
@@ -818,61 +836,6 @@ fn menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, quote: &str,
     }
 }
 
-/// An agent's to-do list (TodoPlan in ui/src/WorkspaceView.tsx): while it works the step it is on
-/// and the next two, the rest behind its first line; afterwards only that line.
-fn plan(ui: &mut Ui<'_>, m: &Msg, live: bool, unfolded: &mut HashSet<String>) {
-    let (l, ink) = (look(ui), ui.theme().foreground);
-    let open = unfolded.contains(&m.id);
-    let done = m.todos.iter().filter(|t| t.state == "done").count();
-    let stopped = if !live && done < m.todos.len() { tr!(" · 已停止") } else { "" };
-    let mut th = ui.theme();
-    th.foreground = l.dim;
-    let head = tr!("待辦 {done} / {}{stopped}", m.todos.len());
-    let icon = if open { icons::DROPDOWN } else { icons::EXPAND };
-    let clicked = ui.row().ml(-8).children(|ui| ui.with_theme(th, |ui| ui.button(head).icon(icon).small().ghost().clicked()));
-    if clicked {
-        if open {
-            unfolded.remove(&m.id);
-        } else {
-            unfolded.insert(m.id.clone());
-        }
-    }
-    // An agent may skip ahead, leaving earlier ones not done.
-    let first = m.todos.iter().position(|t| t.state == "doing").or(m.todos.iter().position(|t| t.state != "done"));
-    let shown = match first {
-        _ if open => 0..m.todos.len(),
-        Some(i) if live => i..(i + 3).min(m.todos.len()),
-        _ => 0..0,
-    };
-    for i in shown {
-        let t = &m.todos[i];
-        ui.key(i, |ui| ui.row().w_fill().pl(18).py(1).gap(9).children(|ui| {
-            let color = match t.state.as_str() { "doing" => ink, "done" => l.faint, _ => l.dim };
-            let (doing, over) = (t.state == "doing" && live, t.state == "done");
-            ui.row().h(20).items_center().children(|ui| {
-                ui.canvas(10, 10).pointer_events_none().paint(|p| {
-                let mut line = cpui::Path::new();
-                if over {
-                    line.move_to(0.8, 5.4);
-                    line.line_to(3.6, 8.0);
-                    line.line_to(9.2, 2.2);
-                } else {
-                    line.arc((5.0, 5.0), 4.3, 0.0, std::f32::consts::TAU);
-                }
-                p.stroke_path(&line, cpui::StrokeStyle::new(if over { 1.5 } else { 1.0 }), color);
-                // The one it is on is marked and stays still: what runs turns, once in a message.
-                if doing {
-                    p.rounded(cpui::Rect::new(2.75, 2.75, 4.5, 4.5), 2.25, color);
-                }
-            }); });
-            ui.rich_text::<()>(|x| {
-                let run = x.text(&t.text);
-                if over { run.line_through(); }
-            }).text_size(13).line_height(20).text_color(color).w_fill();
-        }));
-    }
-}
-
 /// `busy`: their agent is at work; one that was stopped leaves calls with no end.
 fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<String>) {
     let l = look(ui);
@@ -932,7 +895,7 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
 
 /// How a subagent stands: what it waits for the human for comes before all else.
 #[derive(Clone, Copy, PartialEq)]
-enum Stands {
+pub enum Stands {
     Asks,
     Runs,
     Failed,
@@ -941,7 +904,7 @@ enum Stands {
     Stopped,
 }
 
-fn stands(chat: &Chat, m: &Msg, alive: bool) -> Stands {
+pub fn stands(chat: &Chat, m: &Msg, alive: bool) -> Stands {
     let Some(s) = &m.sub else { return Stands::Done };
     let pending = |id: &str| chat.messages.iter().rev().any(|p| p.kind == "permission" && p.request_id == id && p.state == "pending");
     // Of a chat of before `done` was told: its call came back.
@@ -994,13 +957,13 @@ fn subs(ui: &mut Ui<'_>, chat: &Chat, all: &[&Msg], alive: bool, unfolded: &mut 
     });
 }
 
-fn flip(unfolded: &mut HashSet<String>, key: &str) {
+pub fn flip(unfolded: &mut HashSet<String>, key: &str) {
     if !unfolded.remove(key) {
         unfolded.insert(key.into());
     }
 }
 
-fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
+pub fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
     let (l, ink) = (look(ui), ui.theme().foreground);
     let Some(s) = &m.sub else { return };
     let key = format!("sub:{}", m.id);
@@ -1095,7 +1058,7 @@ fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
 
 /// A tool call on a line: when it began, for how long it ran, and what it was. A click opens what
 /// it was given and what came back; one that failed says why at once.
-fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, unfolded: &mut HashSet<String>) {
+pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, unfolded: &mut HashSet<String>) {
     let (l, ink) = (look(ui), ui.theme().foreground);
     let key = format!("one:{}", c.id);
     let open = unfolded.contains(&key);
@@ -1135,11 +1098,11 @@ fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, unfolded: &mut HashSet<String>) {
 /// What an agent thought in its turn, in a line under its name (ThinkLine in
 /// ui/src/WorkspaceView.tsx): while the turn goes on, the newest of it; then how much and for how
 /// long. A click opens all of it, each stretch with the tool call that came after.
-fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, turns: bool, unfolded: &mut HashSet<String>) {
+fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, turns: bool, unfolded: &mut HashSet<String>, apart: impl Fn(u64) -> bool) {
     let l = look(ui);
     let open = unfolded.contains(&m.id);
-    let steps: Vec<_> = m.steps.iter().filter(|s| !s.text.trim().is_empty()).collect();
-    let live = m.live && going;
+    let steps: Vec<_> = m.steps.iter().filter(|s| !s.text.trim().is_empty() && apart(s.start)).collect();
+    let live = m.live && going && steps.iter().any(|s| s.end.is_none());
     let head = if live {
         tr!("思考中…").to_string()
     } else {

@@ -15,6 +15,7 @@ mod diagram;
 mod dirlist;
 mod docs;
 mod files;
+mod gate;
 mod guides;
 mod library;
 mod i18n;
@@ -65,7 +66,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, Notify};
 
 /// Bump whenever the client↔daemon protocol changes; the app restarts an older daemon.
-pub const PROTOCOL: u32 = 31;
+pub const PROTOCOL: u32 = 32;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
@@ -319,6 +320,8 @@ enum In {
     DoubtClear { panel: String, msg: String },
     /// 👍 (up true), 👎 (up false, with what is wrong) or neither (no up) on an agent's answer (agents/rate.rs).
     MsgRate { panel: String, msg: String, #[serde(default)] up: Option<bool>, #[serde(default)] note: String },
+    /// The human's 👎 on a step of an agent's to-do list.
+    StepWrong { panel: String, msg: String, step: u32 },
     /// The same agent answers again.
     MsgRedo { panel: String, msg: String },
     /// A chat's decisions in force (decisions.rs), with their states.
@@ -2094,6 +2097,11 @@ impl App {
                 self.hub.rate(&panel, &msg, up, note, cwd).await?;
                 changed = false;
             }
+            StepWrong { panel, msg, step } => {
+                let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
+                self.hub.step_wrong(&panel, &msg, step, cwd).await?;
+                changed = false;
+            }
             MsgRedo { panel, msg } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 self.hub.redo(&panel, &msg, cwd).await?;
@@ -3094,6 +3102,10 @@ fn main() -> anyhow::Result<()> {
     // Asked by recursion-updater before it stops the daemon there is: whether this one runs here.
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("recursiond {} protocol {PROTOCOL}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("gate") {
+        gate::run();
         return Ok(());
     }
     drop_appimage_mounts();

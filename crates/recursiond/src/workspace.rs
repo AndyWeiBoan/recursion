@@ -246,10 +246,31 @@ pub struct ThinkStep {
 }
 
 /// One thing an agent means to do. `state`: "todo", "doing" or "done".
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TodoStep {
     pub text: String,
     pub state: String,
+    /// Which one it is in its list, whatever its words and place (agents/steps.rs). 0: of a list
+    /// of before they were told apart.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub id: u32,
+    /// When it was being done: from, to (ms since epoch; to 0: still is).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<(u64, u64)>,
+    /// The human's 👎: "bad" (its agent doesn't know yet), "asked" (a message tells it), "again"
+    /// (it is checking), "checked" (it ran something and ticked it again), "unchecked" (it didn't).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub redo: String,
+    /// Since when it is checking.
+    #[serde(default, skip_serializing_if = "none_yet")]
+    pub redo_at: u64,
+}
+
+fn zero(n: &u32) -> bool {
+    *n == 0
+}
+fn none_yet(n: &u64) -> bool {
+    *n == 0
 }
 
 impl TodoStep {
@@ -261,7 +282,28 @@ impl TodoStep {
             "in_progress" | "inProgress" | "doing" => "doing",
             _ => "todo",
         };
-        TodoStep { text: text.trim().to_string(), state: state.into() }
+        TodoStep { text: text.trim().to_string(), state: state.into(), ..Default::default() }
+    }
+
+    /// Said wrong by the human, and not looked at again yet.
+    pub fn open_redo(&self) -> bool {
+        matches!(self.redo.as_str(), "bad" | "asked" | "again")
+    }
+
+    /// Its time runs while it is being done.
+    pub fn timed(&mut self, at: u64) {
+        let open = self.spans.last().is_some_and(|s| s.1 == 0);
+        match (self.state == "doing", open) {
+            (true, false) => self.spans.push((at, 0)),
+            (false, true) => self.stopped(at),
+            _ => {}
+        }
+    }
+
+    pub fn stopped(&mut self, at: u64) {
+        if let Some(s) = self.spans.last_mut().filter(|s| s.1 == 0) {
+            s.1 = at.max(s.0);
+        }
     }
 }
 

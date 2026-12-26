@@ -33,38 +33,14 @@ pub(crate) mod project;
 mod worktree;
 mod translate;
 mod tidy;
+mod steps;
 pub use auto::{allow_workflow_checks, pick_parts, run_dir, run_rule, try_check, try_star_script};
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;
 pub use recap::tools as recap_tools;
 
-/// The `todo_update` MCP tool.
-pub fn progress_tools() -> Value {
-    json!([{
-        "name": "todo_update",
-        "description": "Show your to-do list for the work you are doing now, in your reply in the chat. Send the whole list each \
-time: when you plan the steps, and again as each one starts or ends. state: todo, doing or done.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "steps": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "text": { "type": "string", "description": "The step, a few words" },
-                            "state": { "type": "string", "enum": ["todo", "doing", "done"] }
-                        },
-                        "required": ["text", "state"]
-                    }
-                }
-            },
-            "required": ["steps"]
-        }
-    }])
-}
-
+pub use steps::tool as progress_tools;
 pub use models::ModelOption;
 
 /// PATH and binaries resolved from the user's login shell (GUI apps start with a bare PATH).
@@ -1384,24 +1360,6 @@ impl Hub {
         f(map.entry(panel.to_string()).or_default())
     }
 
-    /// An agent's to-do list in its turn: the turn's one card, updated in place (a new one if the
-    /// turn has none yet). An empty list is left out (nothing to show).
-    fn set_todo(&self, panel: &str, member: &str, todos: Vec<crate::workspace::TodoStep>) {
-        let todos: Vec<_> = todos.into_iter().filter(|t| !t.text.is_empty()).collect();
-        if todos.is_empty() {
-            return;
-        }
-        let id = self.rt(panel, |r| r.turn_todo.get(member).cloned());
-        let here = id.as_deref().is_some_and(|id| self.with_ws(panel, |ws| ws.message_mut(id).is_some()));
-        match id.filter(|_| here) {
-            Some(id) => self.update_msg(panel, &id, |m| m.body = Body::Todo { todos }),
-            None => {
-                let m = self.push_msg(panel, msg(member, Body::Todo { todos }, false));
-                self.rt(panel, |r| r.turn_todo.insert(member.to_string(), m.id.clone()));
-            }
-        }
-    }
-
     /// A stretch of thinking starts (`key`: which one, as the CLI names it; Codex's may overlap):
     /// a new step on the turn's thinking card, or, before the turn has one, only when it began.
     /// The card is made with the first words of a summary, never empty: a card taken away again
@@ -1507,6 +1465,7 @@ impl Hub {
     /// The member's thinking in this turn is over, however the turn went (ended, stopped,
     /// killed): its card's stretches end, empty ones left out, and nothing of it is carried on.
     fn think_over(&self, panel: &str, member: &str) {
+        self.steps_over(panel, member);
         let card = self.rt(panel, |r| {
             r.think_wait.retain(|(m, _), _| m != member);
             r.turn_think.remove(member)
@@ -1523,22 +1482,6 @@ impl Hub {
                 }
             });
         }
-    }
-
-    /// The `todo_update` MCP tool: any agent's to-do list, whatever its own tools are.
-    pub fn todo_list_tool(&self, panel: &str, member: &str, args: &Value) -> Result<String, String> {
-        let steps = args["steps"].as_array().ok_or("Give `steps`: a list of {text, state}.")?;
-        let todos: Vec<_> = steps
-            .iter()
-            .map(|s| crate::workspace::TodoStep::new(s["text"].as_str().unwrap_or("").trim(), s["state"].as_str().unwrap_or("")))
-            .collect();
-        let done = todos.iter().filter(|t| t.state == "done").count();
-        let n = todos.iter().filter(|t| !t.text.is_empty()).count();
-        if n == 0 {
-            return Err("The list is empty.".into());
-        }
-        self.set_todo(panel, member, todos);
-        Ok(format!("To-do list shown: {done} / {n} done."))
     }
 
     fn update_msg(&self, panel: &str, id: &str, f: impl FnOnce(&mut Message)) {
@@ -2458,6 +2401,10 @@ impl Hub {
         if self.rt(panel, |r| r.busy.remove(member)) {
             self.pump(panel, cwd).await;
         }
+        // A 👎 it never came to in its turn.
+        if let Err(e) = Box::pin(self.step_wake(panel, member, cwd.to_string())).await {
+            tracing::warn!(panel, error = e, "sending an agent back to a step");
+        }
     }
 
     /// Called when an agent's turn ends: hide [PASS], then either re-deliver (it was interrupted
@@ -2572,6 +2519,7 @@ impl Hub {
             return;
         };
         self.rt(panel, |r| r.pending.remove(member));
+        self.steps_dropped(panel, member);
         self.interrupt(panel, member).await;
         self.system(panel, "system", &tr!("agent.stopped", alias = alias), false);
     }
@@ -2726,6 +2674,8 @@ impl Hub {
 
     /// Stop everything: interrupt agents, end the round, drop queued messages' delivery.
     pub async fn stop(self: &Arc<Self>, panel: &str) {
+        let all: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).collect());
+        all.iter().for_each(|m| self.steps_dropped(panel, m));
         self.interrupt_all(panel).await;
         self.rt(panel, |r| {
             r.pending.clear();
@@ -3254,6 +3204,7 @@ impl Hub {
                 r.held.insert(m.id.clone(), held);
                 r.turn_start.insert(m.id.clone(), (crate::workspace::now_ms(), trigger));
             });
+            self.steps_begin(panel, &m.id);
             let turn = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone()).and_then(|rpc| rpc.turn_id.lock().unwrap().clone());
             self.turn_started(panel, &m.id, m.kind, upto.max(m.seen), turn);
             if m.kind == AgentKind::Claude {
@@ -3386,6 +3337,10 @@ impl Hub {
         if crate::agenttools::on("claude.thinking") {
             settings["showThinkingSummaries"] = json!(true);
         }
+        // Asked before each of its tools: a list out of date, or a 👎, comes first.
+        if let Some(gate) = crate::gate::command() {
+            settings["hooks"] = json!({ "PreToolUse": [{ "matcher": "", "hooks": [{ "type": "command", "command": gate, "timeout": 5 }] }] });
+        }
         cmd.args(["--settings", &settings.to_string()]);
         if let Some(sid) = &m.cli_session_id {
             cmd.args(["--resume", sid]);
@@ -3395,7 +3350,7 @@ impl Hub {
             }
         }
         let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
-        cmd.current_dir(&dir).env("PATH", &env.path).env("CLAUDE_CODE_ENTRYPOINT", "recursion");
+        cmd.current_dir(&dir).env("PATH", &env.path).env("CLAUDE_CODE_ENTRYPOINT", "recursion").env(crate::gate::ENV, crate::gate::file(panel, &m.id));
         self.accounts.apply(&mut cmd, m.kind, m.account.as_deref());
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         self.update_member(panel, &m.id, |m| m.status = MemberStatus::Starting);
@@ -4078,7 +4033,7 @@ fn spawn_trigger(hub: Arc<Hub>, panel: String, member: String, cwd: String) {
 
 /// What the composer's menu can ask of the agents: anything else sent is dropped. The one list,
 /// kept with the words for each (a missing one silently lost Let me pick and Show me, 1.2.13–1.2.16).
-const ASKS: &[&str] = &["doc", "todo", "workflow", "nvim", "vscode", "pick", "show", "redo"];
+const ASKS: &[&str] = &["doc", "todo", "workflow", "nvim", "vscode", "pick", "show", "redo", "recheck"];
 
 /// What a pick from the composer's menu asks of the agents, said plainly after the message.
 fn ask_brief(a: &str) -> &'static str {
@@ -4091,6 +4046,7 @@ fn ask_brief(a: &str) -> &'static str {
         "pick" => "\n(the human asks to pick: answer with an ```openui card in your reply, not a document: the options as `Choices`, or `Compare` of `Option`s when they differ in more than a word, `Ask` for several questions at once, or `Form` for several things to fill in; a line or two of advice after it at most. Their pick comes back as their reply)",
         "show" => "\n(the human asks to be shown how it will look: draw it in your reply as an ```openui card with the components there are (`Card`, `Steps`, `Table`, `Progress`, `Callout`, `Bars`, `Columns`, `Line`, `Pie`, `Form`...), as close to the real thing as they allow, so the two of you agree on it before anything is built; if it can't be drawn with them, make a small `doc_write` mock-up instead and say so)",
         "redo" => "\n(the human set your answer quoted here aside and asks you to answer what it answered again: think it over afresh rather than repeat it; they still see the earlier one)",
+        "recheck" => steps::recheck_brief(),
         _ => "",
     }
 }
@@ -4623,7 +4579,8 @@ mod ask_brief_tests {
             assert!(ASKS.contains(a), "the UI sends \"{a}\" but the daemon drops it");
             assert!(!ask_brief(a).is_empty(), "\"{a}\" is kept but tells the agents nothing");
         }
-        for a in ASKS {
+        // A 👎 on a step says it by itself (agents/steps.rs).
+        for a in ASKS.iter().filter(|a| **a != "recheck") {
             assert!(ui.contains(a), "\"{a}\" is kept but the UI can't send it");
         }
     }

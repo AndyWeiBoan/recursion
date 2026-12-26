@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
@@ -135,6 +135,36 @@ pub(super) fn file_changes(item: &Value, cwd: &str) -> (String, String) {
     (paths.join(", "), diff.chars().take(8000).collect())
 }
 
+/// What gives Codex the hook (gate.rs), and has it trust that one alone: it runs no hook the human
+/// hasn't trusted, and those of their own, or of a project's, stay as they are. Trust goes by the
+/// hook's name and hash, which this Codex is asked for first (a tenth of a second).
+async fn gate_args(mut ask: Command, gate: &str, cwd: &str) -> Option<Vec<String>> {
+    let text = |s: &str| serde_json::to_string(s).unwrap_or_default();
+    let hook = format!("hooks.PreToolUse=[{{matcher=\".*\",hooks=[{{type=\"command\",command={},timeout=5}}]}}]", text(gate));
+    ask.args(["-c", &hook, "app-server"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    let listed = async {
+        let mut child = ask.spawn().ok()?;
+        let (mut to, from) = (child.stdin.take()?, child.stdout.take()?);
+        let said = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "recursion", "title": "Recursion", "version": env!("CARGO_PKG_VERSION") }, "capabilities": null } }),
+            json!({ "jsonrpc": "2.0", "method": "initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "hooks/list", "params": { "cwds": [cwd] } }),
+        ];
+        to.write_all(said.map(|v| format!("{v}\n")).concat().as_bytes()).await.ok()?;
+        let mut lines = BufReader::new(from).lines();
+        while let Ok(Some(l)) = lines.next_line().await {
+            let v: Value = serde_json::from_str(&l).unwrap_or_default();
+            if v["id"] == 2 {
+                let own = v["result"]["data"].as_array()?.iter().flat_map(|c| c["hooks"].as_array().cloned().unwrap_or_default()).find(|h| h["command"] == gate)?;
+                return Some((own["key"].as_str()?.to_string(), own["currentHash"].as_str()?.to_string()));
+            }
+        }
+        None
+    };
+    let (key, hash) = tokio::time::timeout(std::time::Duration::from_secs(5), listed).await.ok()??;
+    Some(vec!["-c".into(), hook, "-c".into(), format!("hooks.state={{{}={{trusted_hash={}}}}}", text(&key), text(&hash))])
+}
+
 impl Hub {
     pub(super) async fn spawn_codex(self: &Arc<Self>, panel: &str, m: &Member, cwd: &str) -> Result<(), String> {
         let env = self.env().await;
@@ -162,6 +192,16 @@ impl Hub {
         cmd.args(["-c", &format!("tools.update_plan.enabled={plan}")]);
         cmd.current_dir(&dir).env("PATH", &env.path);
         self.accounts.apply(&mut cmd, m.kind, m.account.as_deref());
+        // Asked before each of its tools: a list out of date, or a 👎, comes first.
+        if let Some(gate) = crate::gate::command() {
+            let mut ask = Command::new(cmd.as_std().get_program());
+            ask.current_dir(&dir).env("PATH", &env.path);
+            self.accounts.apply(&mut ask, m.kind, m.account.as_deref());
+            match gate_args(ask, &gate, &dir).await {
+                Some(args) => drop(cmd.args(args).env(crate::gate::ENV, crate::gate::file(panel, &m.id))),
+                None => tracing::warn!(panel, "this Codex doesn't take the hook that keeps its to-do list up to date"),
+            }
+        }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         self.update_member(panel, &m.id, |m| m.status = MemberStatus::Starting);
         let mut child = cmd.spawn().map_err(|e| tr!("err.spawn", cli = "codex", error = e))?;
@@ -1007,7 +1047,8 @@ mod issue_regressions {
         reader.handle(plan("completed", "inProgress")).await;
         let cards = todos(&hub);
         assert_eq!(cards.len(), 1, "one card per turn: {cards:?}");
-        assert_eq!(cards[0]["todos"], json!([{"text":"read","state":"done"},{"text":"fix","state":"doing"}]));
+        let steps: Vec<_> = cards[0]["todos"].as_array().unwrap().iter().map(|t| (t["text"].as_str().unwrap(), t["state"].as_str().unwrap())).collect();
+        assert_eq!(steps, [("read", "done"), ("fix", "doing")]);
         reader.handle(json!({"method":"turn/completed","params":{"turn":{"id":"t1","status":"completed"}}})).await;
         reader.handle(plan("pending", "pending")).await;
         assert_eq!(todos(&hub).len(), 2, "the next turn's plan is a card of its own");

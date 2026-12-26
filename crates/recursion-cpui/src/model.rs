@@ -117,6 +117,12 @@ pub struct Thought {
 pub struct Step {
     pub text: String,
     pub state: String,
+    /// Which it is, whatever its words; 0 in a list of before they were told apart.
+    pub id: u32,
+    /// When it was being done: from, to (0: still is).
+    pub spans: Vec<(u64, u64)>,
+    /// The human's 👎 and what came of it (recursiond's agents/steps.rs).
+    pub redo: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -2302,6 +2302,73 @@ mod tests {
     }
 
     #[test]
+    fn a_step_holds_what_was_done_for_it_and_moves_nothing() {
+        let t0 = crate::look::now() - 200_000;
+        let step = |id: u32, text: &str, state: &str, spans: Value| json!({ "id": id, "text": text, "state": state, "spans": spans });
+        let tool = |n: u64, at: u64, name: &str, what: &str, end: u64| json!({ "id": format!("t{n}"), "seq": 10 + n, "ts": t0 + at, "from": "a", "kind": "tool", "name": name, "summary": what, "ended": if end > 0 { json!(t0 + end) } else { Value::Null }, "result": if end > 0 { json!("ok") } else { Value::Null } });
+        let mut first = tool(1, 1_000, "Read", "AGENTS.md", 2_000);
+        first["turn"] = true.into();
+        let mind = json!({ "id": "m", "seq": 20, "ts": t0 + 6_000, "from": "a", "kind": "think", "live": false, "steps": [{ "text": "先分清楚是畫得慢，還是傳得慢", "start": t0 + 6_000, "end": t0 + 9_000 }] });
+        let mut sent = tool(5, 30_000, "Agent", "查畫面怎麼傳過來", 70_000);
+        sent["sub"] = json!({ "tools": 2, "report": "每次都傳整張畫面", "done": true, "ended": t0 + 70_000, "calls": [{ "id": "c1", "name": "Read", "summary": "main.rs", "ts": t0 + 31_000, "ended": t0 + 33_000 }] });
+        let list = |s: Vec<Value>| json!({ "id": "l", "seq": 12, "ts": t0 + 5_000, "from": "a", "kind": "todo", "todos": s });
+        let steps = |doing: usize| ["找出為什麼卡", "修好捲軸", "跑測試", "推上 GitHub"].iter().enumerate().map(|(i, t)| {
+            let ends = [5_000, 80_000, 120_000, 150_000, 190_000];
+            step(i as u32 + 1, t, if i < doing { "done" } else if i == doing { "doing" } else { "todo" }, if i < doing { json!([[t0 + ends[i], t0 + ends[i + 1]]]) } else if i == doing { json!([[t0 + ends[i], 0]]) } else { json!([]) })
+        }).collect::<Vec<_>>();
+        let kept = tool(9, 5_000, "mcp__recursion__todo_update", "#1", 5_010);
+        let mut h = window(vec![msg("1", 1, "you", "text", "捲軸很卡"), first, list(steps(1)), kept, mind, tool(3, 10_000, "Grep", "scrollbar", 11_000), sent, tool(6, 90_000, "Edit", "main.rs", 91_000), tool(7, 95_000, "Bash", "cargo build", 0)]);
+        let busy = |h: &mut Harness<Window>, status: &str| {
+            let c = h.app.model.chats.get_mut("p").unwrap();
+            (c.members[0].status, c.members[0].busy_at) = (status.into(), t0);
+            c.rev += 1;
+            (0..4).for_each(|_| drop(h.frame()));
+        };
+        busy(&mut h, "thinking");
+        picture(&mut h, "steps-going");
+        // Beside the list only what was done before it; what keeps the list isn't told.
+        assert!(h.app.lines["p"].1.iter().any(|r| matches!(r, Row::Tools(c) if c.len() == 1)));
+        assert!(!h.app.lines["p"].1.iter().any(|r| matches!(r, Row::Think { .. } | Row::Subs(_))));
+        let place = |h: &Harness<Window>, name: &str| h.all(Role::Label).iter().find(|e| e.name() == Some(name)).map(|e| e.rect().y);
+        let at = place(&h, "修好捲軸").unwrap();
+        assert!(place(&h, "找出為什麼卡").is_none() && place(&h, "推上 GitHub").is_some());
+        // More of it: other words on its line, and nothing moves.
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": tool(8, 96_000, "Bash", "cargo test", 0) }));
+        (0..4).for_each(|_| drop(h.frame()));
+        assert!(place(&h, "修好捲軸") == Some(at) && shows(&h, "Bash · cargo test"));
+        // The next step begins: as many show.
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": list(steps(3)) }));
+        (0..4).for_each(|_| drop(h.frame()));
+        assert_eq!((place(&h, "修好捲軸"), place(&h, "推上 GitHub").is_some()), (Some(at), true));
+        // 👎 on the first shown.
+        let r = h.all(Role::Button).iter().filter(|e| e.name() == Some("不對：要它回來重查這一項")).map(|e| e.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        h.click_at((r.x + 5.0, r.y + 5.0));
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "step_wrong", "panel": "p", "msg": "l", "step": 2 }));
+        let mut wrong = steps(3);
+        (wrong[1]["redo"], wrong[1]["state"]) = ("again".into(), "doing".into());
+        wrong[1]["spans"] = json!([[t0 + 80_000, t0 + 120_000], [t0 + 195_000, 0]]);
+        (wrong[3]["state"], wrong[3]["spans"]) = ("todo".into(), json!([[t0 + 150_000, t0 + 195_000]]));
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": list(wrong) }));
+        (0..4).for_each(|_| drop(h.frame()));
+        assert!(shows(&h, "1 項重查中") && place(&h, "修好捲軸") == Some(at));
+        picture(&mut h, "steps-again");
+        // Done: they stay, and one opens to all it took.
+        let mut done = steps(4);
+        done[1]["redo"] = "checked".into();
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": list(done) }));
+        busy(&mut h, "idle");
+        h.settle();
+        assert_eq!(place(&h, "修好捲軸"), Some(at));
+        let head = h.all(Role::Button).iter().find_map(|e| e.name().filter(|n| n.starts_with("待辦 4 / 4")).map(str::to_string)).unwrap();
+        h.click(Role::Button, &head);
+        h.settle();
+        h.click(Role::Label, "找出為什麼卡");
+        h.settle();
+        assert!(["先分清楚是畫得慢，還是傳得慢", "查畫面怎麼傳過來", "scrollbar"].iter().all(|t| shows(&h, t)));
+        picture(&mut h, "steps-done");
+    }
+
+    #[test]
     fn two_agents_at_work_have_a_line_of_tools_each() {
         let m: Vec<Msg> = [msg("1", 1, "a", "tool", ""), msg("2", 2, "b", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "b", "tool", "")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
         assert_eq!(rows(&m, false, &Default::default(), &[]), [Row::Name(0), Row::Tools(vec![0, 2]), Row::Name(1), Row::Tools(vec![1, 3])]);
@@ -3419,7 +3486,7 @@ mod tests {
         let calm = |h: &mut Harness<Window>| drop(h.advance(Duration::from_millis(600)));
         set(&mut h, "thinking");
         calm(&mut h);
-        assert_eq!(h.app.lines["p"].1[1..], [Row::Name(1), Row::Think { at: 1, calls: (3..11).collect() }, Row::Text { at: 2, head: false }, Row::Tools((3..11).collect()), Row::End(2)]);
+        assert_eq!(h.app.lines["p"].1[1..], [Row::Name(1), Row::Think { at: 1, calls: (3..11).collect(), plans: vec![] }, Row::Text { at: 2, head: false }, Row::Tools((3..11).collect()), Row::End(2)]);
         h.get(Role::Button, "思考中…");
         assert!(shows(&h, "再補回那一行。"), "the newest of it");
         assert!(h.output().repaint, "something turns though no tool runs");

@@ -1,0 +1,308 @@
+//! An agent's to-do list in its turn. What it thinks, runs and sends out stands under the step it
+//! was on, folded into that step's one line: what is new changes the words of a line, and moves
+//! nothing in the chat. Three steps show, always as many, and all of them when the first line is
+//! clicked; a step clicked shows all it took. 👎 sends the agent back to a step.
+use crate::chat::{call, flip, stands, sub, took, Stands};
+use crate::icons;
+use crate::look::{clock, look, now, tool};
+use crate::model::{Chat, Msg, Step, Thought};
+use crate::view::Act;
+use cpui::Ui;
+use serde_json::json;
+use std::collections::HashSet;
+
+/// How many steps show while folded, and how much of what a step took.
+const STEPS: usize = 3;
+const LATEST: usize = 6;
+
+/// The step that was being done then.
+pub fn step_at(todos: &[Step], ts: u64) -> Option<usize> {
+    todos.iter().position(|s| s.spans.iter().any(|&(from, to)| from <= ts && (to == 0 || ts < to)))
+}
+
+/// Whether a tool only keeps the list, which shows it.
+pub fn keeps_list(m: &Msg) -> bool {
+    m.name.ends_with("todo_update") || m.name == "TodoWrite"
+}
+
+/// One thing a step took.
+enum Bit<'a> {
+    Thought(&'a Thought, String),
+    Call(&'a Msg),
+    Sub(&'a Msg),
+}
+
+impl Bit<'_> {
+    fn ts(&self) -> u64 {
+        match self {
+            Bit::Thought(t, _) => t.start,
+            Bit::Call(m) | Bit::Sub(m) => m.ts,
+        }
+    }
+    fn key(&self) -> String {
+        match self {
+            Bit::Thought(_, k) => k.clone(),
+            Bit::Call(m) => format!("one:{}", m.id),
+            Bit::Sub(m) => format!("sub:{}", m.id),
+        }
+    }
+}
+
+fn plain(s: &str) -> String {
+    s.trim().replace("**", "").replace('`', "").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whole seconds: these run while one looks.
+fn long(ms: u64) -> String {
+    took(ms / 1000 * 1000)
+}
+
+/// What a call is, and what for, in a few words.
+fn named(c: &Msg) -> String {
+    let said = c.detail.split_once("\n\n").filter(|_| c.name == "Bash").map_or(c.summary.as_str(), |d| d.0);
+    let line = said.lines().next().unwrap_or("").trim();
+    if line.is_empty() { c.name.clone() } else { format!("{} · {line}", c.name) }
+}
+
+/// How long a step took, or has so far.
+fn spent(s: &Step, live: bool) -> u64 {
+    s.spans.iter().map(|&(from, to)| match to {
+        0 if live => now().saturating_sub(from),
+        0 => 0,
+        to => to.saturating_sub(from),
+    }).sum()
+}
+
+pub struct Plan<'a> {
+    pub chat: &'a Chat,
+    pub m: &'a Msg,
+    /// The turn's calls and thoughts, whichever step they are of.
+    pub calls: Vec<&'a Msg>,
+    pub thoughts: Option<&'a Msg>,
+    /// Its agent is on it now.
+    pub live: bool,
+    pub panel: &'a str,
+}
+
+impl Plan<'_> {
+    pub fn show(&self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, unfolded: &mut HashSet<String>) {
+        let (l, m, n) = (look(ui), self.m, self.m.todos.len());
+        let open = unfolded.contains(&m.id);
+        let done = m.todos.iter().filter(|t| t.state == "done").count();
+        let stopped = if !self.live && done < n { tr!(" · 已停止") } else { "" };
+        // Of before a step was told from another, a list has neither times nor 👎.
+        let old = m.todos.iter().all(|t| t.id == 0);
+        let whole: u64 = m.todos.iter().map(|t| spent(t, self.live)).sum();
+        let mut head = tr!("待辦 {done} / {}{stopped}", n);
+        if whole > 0 {
+            head += &format!(" · {}", long(whole));
+        }
+        let again = m.todos.iter().filter(|t| self.open_redo(t)).count();
+        ui.row().ml(-8).gap(4).items_center().children(|ui| {
+            let mut th = ui.theme();
+            th.foreground = l.dim;
+            if ui.with_theme(th, |ui| ui.button(head).icon(if open { icons::DROPDOWN } else { icons::EXPAND }).small().ghost().clicked()) {
+                flip(unfolded, &m.id);
+            }
+            if again > 0 {
+                ui.text(tr!("{again} 項重查中")).text_size(12.5).text_color(l.err);
+            }
+        });
+        let shown = match self.from(unfolded) {
+            _ if open => 0..n,
+            _ if old && !self.live => 0..0,
+            from => from..(from + STEPS).min(n),
+        };
+        for i in shown {
+            ui.key(i, |ui| self.step(ui, i, acts, unfolded));
+        }
+        if self.live && whole > 0 {
+            ui.request_repaint_after(std::time::Duration::from_millis(1000 - whole % 1000));
+        }
+    }
+
+    fn open_redo(&self, s: &Step) -> bool {
+        self.live && s.redo == "again" || matches!(s.redo.as_str(), "bad" | "asked") && self.chat.members.iter().any(|m| m.id == self.m.from && !m.idle())
+    }
+
+    /// The first step shown while folded: the one said wrong, else the one it is on, with the next
+    /// two; as many when few are left. While one is open they stay as they were.
+    fn from(&self, unfolded: &mut HashSet<String>) -> usize {
+        let t = &self.m.todos;
+        let last = t.len().saturating_sub(STEPS);
+        let hold = |i: usize| format!("hold:{}:{i}", self.m.id);
+        let held = (0..=last).find(|&i| unfolded.contains(&hold(i)));
+        let any = t.iter().any(|s| unfolded.contains(&self.key(s)));
+        match held {
+            Some(i) if any => return i,
+            Some(i) => drop(unfolded.remove(&hold(i))),
+            None => {}
+        }
+        let at = |f: &dyn Fn(&Step) -> bool| t.iter().position(f);
+        let on = at(&|s| self.open_redo(s)).or(at(&|s| s.state == "doing")).or(at(&|s| s.state != "done"));
+        let from = on.unwrap_or(last).min(last);
+        if any {
+            unfolded.insert(hold(from));
+        }
+        from
+    }
+
+    fn key(&self, s: &Step) -> String {
+        format!("step:{}:{}", self.m.id, s.id)
+    }
+
+    fn bits(&self, i: usize) -> Vec<Bit<'_>> {
+        let of = |ts| step_at(&self.m.todos, ts) == Some(i);
+        let mut all: Vec<Bit> = self.calls.iter().filter(|c| of(c.ts)).map(|c| if c.sub.is_some() { Bit::Sub(c) } else { Bit::Call(c) }).collect();
+        if let Some(m) = self.thoughts {
+            all.extend(m.steps.iter().filter(|t| !t.text.trim().is_empty() && of(t.start)).map(|t| Bit::Thought(t, format!("thought:{}:{}", m.id, t.start))));
+        }
+        all.sort_by_key(Bit::ts);
+        all
+    }
+
+    /// What it does now, or what it took, on the step's line.
+    fn words(&self, s: &Step, bits: &[Bit]) -> String {
+        let count = |f: fn(&Bit) -> bool| bits.iter().filter(|b| f(b)).count();
+        let subs = count(|b| matches!(b, Bit::Sub(_)));
+        if self.live && s.state == "doing" {
+            let going = |b: &&Bit| match b {
+                Bit::Thought(t, _) => t.end.is_none(),
+                Bit::Call(c) => c.under_way(),
+                Bit::Sub(c) => stands(self.chat, c, true) == Stands::Runs,
+            };
+            let out = bits.iter().filter(|b| matches!(b, Bit::Sub(_)) && going(b)).count();
+            let word = match bits.iter().rev().find(going).or(bits.last()) {
+                Some(Bit::Sub(_)) if out > 1 => tr!("{out} 個 subagent 在做"),
+                Some(Bit::Sub(c)) => format!("subagent · {}", c.summary.lines().next().unwrap_or("")),
+                Some(Bit::Call(c)) => named(c),
+                Some(Bit::Thought(t, _)) => tr!("在想：{}", plain(t.text.trim().rsplit("\n\n").next().unwrap_or(""))),
+                None => String::new(),
+            };
+            return if s.redo == "again" { tr!("重查中　{word}") } else { word };
+        }
+        let mut all = Vec::new();
+        match s.redo.as_str() {
+            _ if self.open_redo(s) => return tr!("你說不對，等它回來查").into(),
+            "checked" => all.push(tr!("重查過，已記進錯誤").to_string()),
+            "" => {}
+            _ => all.push(tr!("你說不對，它沒有真的重查").to_string()),
+        }
+        let (thoughts, calls) = (count(|b| matches!(b, Bit::Thought(..))), count(|b| matches!(b, Bit::Call(_))));
+        if thoughts > 0 {
+            all.push(tr!("想了 {thoughts} 次"));
+        }
+        if calls > 0 {
+            all.push(tr!("{calls} 個工具"));
+        }
+        if subs > 0 {
+            all.push(tr!("{} 個 subagent", subs));
+        }
+        all.join(" · ")
+    }
+
+    fn step(&self, ui: &mut Ui<'_>, i: usize, acts: &mut Vec<Act>, unfolded: &mut HashSet<String>) {
+        let (l, ink, s) = (look(ui), ui.theme().foreground, &self.m.todos[i]);
+        let (doing, over) = (s.state == "doing" && self.live, s.state == "done");
+        let wrong = self.open_redo(s) || s.redo == "unchecked";
+        let color = if wrong { l.err } else if doing { ink } else if over { l.faint } else { l.dim };
+        let (bits, key) = (self.bits(i), self.key(s));
+        let open = unfolded.contains(&key);
+        ui.row().w_fill().pl(10).h(28).gap(6).items_center().children(|ui| {
+            let (_, r) = ui.row().w_fill().h(28).px(8).gap(9).items_center().rounded(6).when(!bits.is_empty(), |r| r.hover(|s| s.bg(l.lit(0.5)))).children_with_response(|ui| {
+                if doing && !self.chat.members.iter().any(|m| m.id == self.m.from && m.waits()) {
+                    ui.spinner().size(10);
+                } else {
+                    ui.canvas(10, 10).pointer_events_none().paint(|p| {
+                        let mut line = cpui::Path::new();
+                        if over {
+                            line.move_to(0.8, 5.4);
+                            line.line_to(3.6, 8.0);
+                            line.line_to(9.2, 2.2);
+                        } else {
+                            line.arc((5.0, 5.0), 4.3, 0.0, std::f32::consts::TAU);
+                        }
+                        p.stroke_path(&line, cpui::StrokeStyle::new(if over { 1.5 } else { 1.0 }), color);
+                        if doing {
+                            p.rounded(cpui::Rect::new(2.75, 2.75, 4.5, 4.5), 2.25, color);
+                        }
+                    });
+                }
+                ui.rich_text::<()>(|x| {
+                    let run = x.text(&s.text);
+                    if over { run.line_through(); }
+                }).text_size(13).text_color(if wrong { ink } else { color }).truncate();
+                ui.text(self.words(s, &bits)).text_size(12).text_color(if wrong { l.err } else { l.dim2 }).truncate();
+                ui.spacer();
+                let ms = spent(s, self.live);
+                if ms > 0 {
+                    ui.text(long(ms)).text_size(12).text_color(if doing { l.dim } else { l.dim2 });
+                }
+            });
+            if r.clicked() && !bits.is_empty() {
+                flip(unfolded, &key);
+                // Opened while it goes on: its room is kept, whatever comes.
+                if !unfolded.remove(&format!("room:{key}")) && doing {
+                    unfolded.insert(format!("room:{key}"));
+                }
+            }
+            // Its room is kept where there is none, for the times to stand under each other.
+            ui.row().w(24).justify_center().children(|ui| {
+                if s.id != 0 && (over || doing) && !self.open_redo(s) && tool(ui, icons::THUMB_DOWN.at(14.0), tr!("不對：要它回來重查這一項"), false).clicked() {
+                    acts.push(Act::Send(json!({ "t": "step_wrong", "panel": self.panel, "msg": self.m.id, "step": s.id })));
+                }
+            });
+        });
+        if open && !bits.is_empty() {
+            self.all(ui, &bits, &key, unfolded);
+        }
+    }
+
+    /// All a step took, the latest few first; what is open among them stays in sight.
+    fn all(&self, ui: &mut Ui<'_>, bits: &[Bit], key: &str, unfolded: &mut HashSet<String>) {
+        let l = look(ui);
+        let every = format!("all:{key}");
+        let room = unfolded.contains(&format!("room:{key}"));
+        let hidden = if unfolded.contains(&every) { 0 } else { bits.len().saturating_sub(LATEST).min(bits.iter().position(|b| unfolded.contains(&b.key())).unwrap_or(usize::MAX)) };
+        ui.column().w_fill().pl(28).pr(30).pb(6).when(room, |c| c.min_h((LATEST as u32 + 1) * 26 + 6)).children(|ui| {
+            if hidden > 0 || room {
+                ui.row().w_fill().h(26).items_center().children(|ui| {
+                    let mut th = ui.theme();
+                    th.foreground = l.dim;
+                    if hidden > 0 && ui.with_theme(th, |ui| ui.button(tr!("顯示前面 {hidden} 個（共 {} 個）", bits.len())).ghost().small().clicked()) {
+                        unfolded.insert(every);
+                    }
+                });
+            }
+            for b in &bits[hidden..] {
+                ui.key(b.key(), |ui| match b {
+                    Bit::Call(c) => call(ui, c, self.live, unfolded),
+                    Bit::Sub(c) => {
+                        // One in the background goes on after its turn.
+                        let alive = self.live || self.chat.members.iter().any(|m| m.id == self.m.from && !m.bg_tasks.is_empty());
+                        sub(ui, c, stands(self.chat, c, alive), unfolded)
+                    }
+                    Bit::Thought(t, key) => self.thought(ui, t, key, unfolded),
+                });
+            }
+        });
+    }
+
+    fn thought(&self, ui: &mut Ui<'_>, t: &Thought, key: &str, unfolded: &mut HashSet<String>) {
+        let l = look(ui);
+        let open = unfolded.contains(key);
+        let (_, r) = ui.row().w_fill().h(26).px(6).gap(8).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+            ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
+            ui.text(format_args!("{}:{:02}", clock(t.start), t.start / 1000 % 60)).mono().text_size(11.5).text_color(l.dim2);
+            ui.text(t.end.map_or("…".into(), |e| took(e.saturating_sub(t.start)))).mono().text_size(11.5).text_color(l.dim2);
+            ui.text(tr!("思考")).text_size(12.5).font_semibold().text_color(l.dim);
+            ui.text(plain(&t.text)).text_size(12.5).italic().text_color(l.dim).truncate();
+        });
+        if r.clicked() {
+            flip(unfolded, key);
+        }
+        if open {
+            ui.column().w_fill().pl(26).pt(2).pb(8).children(|ui| drop(ui.text(t.text.trim().replace("**", "")).text_size(13).line_height(20).italic().text_color(l.dim).selectable().w_fill()));
+        }
+    }
+}
