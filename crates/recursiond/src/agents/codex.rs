@@ -452,7 +452,7 @@ impl Reader {
             "item/completed" if over.is_some() => (None, None),
             "turn/completed" => {
                 let id = self.sub_card(thread, "");
-                self.sub_done(&id, params["turn"]["status"] == "failed");
+                self.sub_done(&id, matches!(params["turn"]["status"].as_str(), Some("failed" | "interrupted")));
                 return;
             }
             _ => return,
@@ -510,6 +510,14 @@ impl Reader {
                         detail = if detail.is_empty() { reason.to_string() } else { format!("{reason}\n\n{detail}") };
                     }
                     let request_id = crate::model::new_id();
+                    // Asked for by a spawned agent: its card says so.
+                    if let Some(card) = params["threadId"].as_str().and_then(|t| self.subs.get(t)) {
+                        hub.update_msg(&panel, card, |m| {
+                            if let Body::Tool { sub: Some(sub), .. } = &mut m.body {
+                                sub.asks(&item_id, &request_id);
+                            }
+                        });
+                    }
                     let waiting = if summary.is_empty() { tool.clone() } else { summary.clone() };
                     hub.auto_member_asks(&panel, &member, Some(&waiting));
                     let msg_id = hub.push_msg(&panel, msg(&member, Body::Permission { request_id: request_id.clone(), tool, summary, detail, state: PermState::Pending }, false)).id;
@@ -1095,6 +1103,26 @@ mod issue_regressions {
         let state = hub.snapshot(&panel);
         let row = state["ws"]["messages"].as_array().unwrap().iter().find(|m| m["name"] == "Shell").cloned().unwrap();
         assert_eq!(row["result"], "FINISHED\r\n", "the card shows its result: {row}");
+    }
+
+    #[tokio::test]
+    async fn a_spawned_agent_that_asks_or_is_interrupted_says_so_on_its_card() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"x","alias":"x","kind":"codex","status":"thinking"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        let rpc = Arc::new(Rpc::new());
+        *rpc.thread_id.lock().unwrap() = Some("main".into());
+        let mut r = Reader::new(hub.clone(), panel.clone(), "x".into(), "/tmp".into(), rpc);
+        let find = |k: &str, v: &str| hub.snapshot(&panel)["ws"]["messages"].as_array().unwrap().iter().find(|m| m[k] == v).unwrap().clone();
+        r.handle(json!({"method":"item/started","params":{"threadId":"kid","item":{"type":"commandExecution","id":"k1","command":"rm x"}}})).await;
+        r.handle(json!({"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"kid","itemId":"k1","command":"rm x"}})).await;
+        let (card, ask) = (find("name", "Agent"), find("kind", "permission"));
+        assert!(ask["request_id"].is_string());
+        assert_eq!(card["sub"]["calls"][0]["ask"], ask["request_id"], "{card}");
+        r.handle(json!({"method":"turn/completed","params":{"threadId":"kid","turn":{"id":"kt","status":"interrupted"}}})).await;
+        let card = find("name", "Agent");
+        assert_eq!((card["is_error"].clone(), card["result"].clone(), card["sub"]["done"].clone()), (json!(true), json!("interrupted"), json!(true)), "{card}");
     }
 
     // Codex runs a spawned agent on its own thread, over this same connection: its words folded

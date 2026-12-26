@@ -3858,9 +3858,7 @@ impl ClaudeReader {
                     if let Some(root) = self.sub_root.get(&asks) {
                         hub.update_msg(&panel, root, |m| {
                             if let Body::Tool { sub: Some(sub), .. } = &mut m.body {
-                                if let Some(c) = sub.calls.iter_mut().find(|c| c.id == asks) {
-                                    c.ask = Some(request_id.clone());
-                                }
+                                sub.asks(&asks, &request_id);
                             }
                         });
                     }

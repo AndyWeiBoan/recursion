@@ -347,6 +347,13 @@ impl Sub {
         }
     }
 
+    /// That call waits for the human's yes to this request.
+    pub fn asks(&mut self, id: &str, request: &str) {
+        if let Some(c) = self.calls.iter_mut().find(|c| c.id == id) {
+            c.ask = Some(request.into());
+        }
+    }
+
     pub fn finish(&mut self) {
         self.done = true;
         self.ended.get_or_insert_with(now_ms);
