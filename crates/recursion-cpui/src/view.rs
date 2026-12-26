@@ -2336,6 +2336,19 @@ mod tests {
         h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": tool(8, 96_000, "Bash", "cargo test", 0) }));
         (0..4).for_each(|_| drop(h.frame()));
         assert!(place(&h, "修好捲軸") == Some(at) && shows(&h, "Bash · cargo test"));
+        // Opened while it goes on: what it took right under it, the next step right after. A long command
+        // leaves the step's own words whole.
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": tool(8, 96_000, "Bash", &"cargo test --workspace ".repeat(12), 0) }));
+        (0..4).for_each(|_| drop(h.frame()));
+        let wide = |h: &Harness<Window>| h.all(Role::Label).iter().find(|e| e.name() == Some("修好捲軸")).unwrap().rect().w;
+        assert!(wide(&h) > 50.0, "{}", wide(&h));
+        h.click(Role::Label, "修好捲軸");
+        (0..4).for_each(|_| drop(h.frame()));
+        picture(&mut h, "steps-open");
+        let gap = place(&h, "跑測試").unwrap() - at;
+        assert!(gap < 28.0 + 3.0 * 26.0 + 12.0, "{gap}");
+        h.click(Role::Label, "修好捲軸");
+        (0..4).for_each(|_| drop(h.frame()));
         // The next step begins: as many show.
         h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": list(steps(3)) }));
         (0..4).for_each(|_| drop(h.frame()));

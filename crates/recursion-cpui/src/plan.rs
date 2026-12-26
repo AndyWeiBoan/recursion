@@ -228,12 +228,12 @@ impl Plan<'_> {
                         }
                     });
                 }
+                // The step's own words first: what it runs takes what they leave.
                 ui.rich_text::<()>(|x| {
                     let run = x.text(&s.text);
                     if over { run.line_through(); }
                 }).text_size(13).text_color(if wrong { ink } else { color }).truncate();
-                ui.text(self.words(s, &bits)).text_size(12).text_color(if wrong { l.err } else { l.dim2 }).truncate();
-                ui.spacer();
+                ui.text(self.words(s, &bits)).text_size(12).text_color(if wrong { l.err } else { l.dim2 }).truncate().w_fill();
                 let ms = spent(s, self.live);
                 if ms > 0 {
                     ui.text(long(ms)).text_size(12).text_color(if doing { l.dim } else { l.dim2 });
@@ -241,10 +241,6 @@ impl Plan<'_> {
             });
             if r.clicked() && !bits.is_empty() {
                 flip(unfolded, &key);
-                // Opened while it goes on: its room is kept, whatever comes.
-                if !unfolded.remove(&format!("room:{key}")) && doing {
-                    unfolded.insert(format!("room:{key}"));
-                }
             }
             // Its room is kept where there is none, for the times to stand under each other.
             ui.row().w(24).justify_center().children(|ui| {
@@ -262,14 +258,13 @@ impl Plan<'_> {
     fn all(&self, ui: &mut Ui<'_>, bits: &[Bit], key: &str, unfolded: &mut HashSet<String>) {
         let l = look(ui);
         let every = format!("all:{key}");
-        let room = unfolded.contains(&format!("room:{key}"));
         let hidden = if unfolded.contains(&every) { 0 } else { bits.len().saturating_sub(LATEST).min(bits.iter().position(|b| unfolded.contains(&b.key())).unwrap_or(usize::MAX)) };
-        ui.column().w_fill().pl(28).pr(30).pb(6).when(room, |c| c.min_h((LATEST as u32 + 1) * 26 + 6)).children(|ui| {
-            if hidden > 0 || room {
+        ui.column().w_fill().pl(28).pr(30).pb(6).children(|ui| {
+            if hidden > 0 {
                 ui.row().w_fill().h(26).items_center().children(|ui| {
                     let mut th = ui.theme();
                     th.foreground = l.dim;
-                    if hidden > 0 && ui.with_theme(th, |ui| ui.button(tr!("顯示前面 {hidden} 個（共 {} 個）", bits.len())).ghost().small().clicked()) {
+                    if ui.with_theme(th, |ui| ui.button(tr!("顯示前面 {hidden} 個（共 {} 個）", bits.len())).ghost().small().clicked()) {
                         unfolded.insert(every);
                     }
                 });
