@@ -4,7 +4,7 @@
 //! a document is a press away there.
 
 use crate::icons;
-use crate::look::{look, tool, Look};
+use crate::look::{look, Look};
 use crate::view::{Act, Window};
 use cpui::{Bitmap, Key, KeyCode, Place, Rect, Response, Sizing, Typed, Ui, Waker};
 use serde_json::{json, Value};
@@ -366,8 +366,8 @@ impl Window {
         }
         let shown: HashSet<&str> = self.web.pages.keys().map(|k| k.rsplit(':').next().unwrap_or(k)).collect();
         let open: HashSet<&str> = self.model.projects.iter().flat_map(|p| &p.chats).filter_map(|c| c.doc()).collect();
-        let beside = self.mat.doc.as_ref().filter(|_| self.materials.is_some());
-        self.web.docs.retain(|id, _| beside == Some(id) || shown.contains(id.as_str()) || open.contains(id.as_str()));
+        let beside = self.mat.doc().filter(|_| self.materials.is_some());
+        self.web.docs.retain(|id, _| beside == Some(id.as_str()) || shown.contains(id.as_str()) || open.contains(id.as_str()));
     }
 
     /// The document, in all of its place; over it, if some of it can't be drawn here, where it can.
@@ -556,28 +556,9 @@ impl Window {
     }
 
     /// A document beside its chat, where the list of them was.
+    /// A document in its card of the materials.
     pub fn doc_here(&mut self, ui: &mut Ui<'_>, panel: &str, id: &str, l: Look) {
-        let Some(p) = self.project_of(panel) else { return };
-        let project = p.id.clone();
-        let title = p.docs.iter().find(|d| d.id == id).map_or(tr!("文件").into(), |d| d.title.clone());
-        ui.row().w_fill().h(37).px(8).gap(4).items_center().children(|ui| {
-            if tool(ui, icons::BACK.at(15.0), tr!("回到素材清單"), false).clicked() {
-                self.mat.doc = None;
-            }
-            ui.text(&title).text_size(13).font_semibold().truncate();
-            ui.spacer();
-            if tool(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false).clicked() {
-                self.acts.push(Act::DocWindow { panel: panel.into(), id: id.into() });
-            }
-            if tool(ui, icons::BROWSER.at(14.0), tr!("用系統瀏覽器打開"), false).clicked() {
-                self.acts.push(Act::DocOutside { panel: panel.into(), id: id.into() });
-            }
-            if tool(ui, icons::CLOSE, tr!("關閉素材"), false).clicked() {
-                self.materials = None;
-                self.mat.doc = None;
-            }
-        });
-        ui.column().w_fill().h(1).bg(l.line).children(|_| {});
+        let Some(project) = self.project_of(panel).map(|p| p.id.clone()) else { return };
         let name = format!("beside:{id}");
         ui.key(&name, |ui| self.sheet(ui, &name, panel, &project, id, l));
     }

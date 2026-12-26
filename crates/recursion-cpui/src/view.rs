@@ -6,7 +6,7 @@ use crate::icons;
 use crate::settings::{step, Of, Page};
 use crate::look::{look, tool};
 use crate::markdown::Block;
-use crate::materials::Tab;
+use crate::materials::{Tab, Thing};
 use crate::model::{Entry, Kind, Model, Spell};
 use cpui::{App, Appearance, Motion, Response, Shortcut, Ui};
 use serde::{Deserialize, Serialize};
@@ -597,7 +597,7 @@ impl Window {
         if let Some((panel, id)) = self.model.thread.take() {
             if self.open.as_ref() == Some(&panel) {
                 self.materials = Some(Tab::Threads);
-                self.mat.thread = Some(id);
+                self.mat.show(Thing::Thread(id));
             }
         }
     }
@@ -999,7 +999,7 @@ impl Window {
             }
             Act::Thread(id) => {
                 self.materials = Some(Tab::Threads);
-                (self.mat.thread, self.mat.about) = (Some(id), None);
+                self.mat.show(Thing::Thread(id));
             }
             Act::Quote { panel, seq, who, text, doubt } => {
                 let d = self.drafts.entry(panel).or_default();
@@ -1035,7 +1035,7 @@ impl Window {
             Act::Discuss { panel, msg, quote } => {
                 if self.open.as_ref() == Some(&panel) {
                     self.materials = Some(Tab::Threads);
-                    self.mat.thread = None;
+                    self.mat.clear();
                     self.mat.about = Some((msg, quote));
                 }
             }
@@ -1045,7 +1045,7 @@ impl Window {
                 }
                 if self.open.as_ref() == Some(&panel) {
                     self.materials.get_or_insert(Tab::Docs);
-                    self.mat.doc = Some(id);
+                    self.mat.show(Thing::Doc(id));
                 }
             }
             Act::DocWindow { panel, id } => {
@@ -2864,6 +2864,53 @@ mod tests {
     }
 
     #[test]
+    fn a_material_unfolds_to_the_end_of_the_panel_and_folds_again() {
+        let dir = std::env::temp_dir().join(format!("rq-mat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.csv"), "元件,結果\nTabs,\"通過, 快\"\n").unwrap();
+        image::RgbImage::from_fn(400, 900, |x, y| image::Rgb([x as u8, y as u8, 120])).save(dir.join("b.png")).unwrap();
+        let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
+        let art = |id: &str, kind: &str, target: String, title: &str| json!({ "id": id, "kind": kind, "target": target, "title": title, "by": "a", "updated": 1 });
+        let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": "idle" }], "messages": [msg("1", 1, "you", "text", "hi")],
+            "artifacts": [art("x", "file", at("b.png"), "圖片"), art("y", "file", at("a.csv"), "表格"), art("z", "file", at("gone.md"), "不見的")],
+            "threads": [{ "id": "t", "num": 1, "quote": "這段", "agent": "a", "status": "idle", "updated": 1, "messages": [{ "from": "a", "text": "回在這裡" }] }] } }));
+        h.app.materials = Some(Tab::All);
+        h.settle();
+        picture(&mut h, "mat-list");
+        let row = h.find(Role::Label, "表格").unwrap().rect();
+        h.click(Role::Label, "表格");
+        // On its way: higher than it was, not at the top yet.
+        h.advance(std::time::Duration::from_millis(80));
+        picture(&mut h, "mat-moving");
+        h.settle();
+        assert!(shows(&h, "通過, 快"));
+        picture(&mut h, "mat-csv");
+        let head = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("表格")).map(|e| e.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        assert!(head.y < row.y);
+        // A click on its head folds it, back to where it was.
+        h.click_at((head.x + 5.0, head.y + 5.0));
+        h.settle();
+        assert!(!shows(&h, "通過, 快") && h.find(Role::Label, "表格").unwrap().rect().y == row.y);
+        h.click(Role::Label, "圖片");
+        for _ in 0..200 {
+            h.frame();
+            if h.find(Role::Image, "b.png").is_some() { break; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.settle();
+        picture(&mut h, "mat-picture");
+        assert!(h.find(Role::Image, "b.png").is_some());
+        h.app.mat.show(Thing::Thread("t".into()));
+        h.settle();
+        assert!(shows(&h, "回在這裡"));
+        h.app.mat.show(Thing::File("z".into()));
+        h.settle();
+        assert!(shows(&h, &format!("檔案不在了：{}", at("gone.md"))));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn tools_at_work_can_be_opened() {
         let mut m = msg("2", 2, "a", "text", "我來做。");
         m["turn"] = true.into();
@@ -3814,7 +3861,8 @@ mod tests {
         if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
             h.assert_snapshot("detail");
         }
-        h.click(Role::Button, "所有計畫");
+        let head = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("CPUI 介面驗收")).map(|e| e.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        h.click_at((head.x + 3.0, head.y + 3.0));
         h.settle();
         assert!(h.find(Role::Label, "等 2").is_none());
         h.app.materials = None;

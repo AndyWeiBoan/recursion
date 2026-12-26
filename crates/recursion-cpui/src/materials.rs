@@ -2,11 +2,16 @@
 
 use crate::icons;
 use crate::look::{ago, look, tool, Icon, Look};
-use crate::markdown;
+use crate::markdown::{self, Block, Run};
+use crate::media::{self, Share};
 use crate::model::{Artifact, Chat, Plan, Poll, Task, Thread};
 use crate::view::{Act, Window};
-use cpui::{Rect, Ui};
+use cpui::{Motion, Rect, Response, Ui};
 use serde_json::json;
+use std::io::Read;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -18,20 +23,61 @@ pub enum Tab {
     Know,
 }
 
+/// One of the materials, by its id: of a document, that of the document itself.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Thing {
+    Doc(String),
+    File(String),
+    Thread(String),
+    Poll(String),
+    Plan(String),
+}
+
+/// What a file has to read, as far as it is shown here.
+enum Words {
+    Blocks(Vec<Block>),
+    Plain(String),
+    Gone,
+    /// Of a kind its own program shows.
+    Not,
+}
+
 /// What is looked at in the panel, and written in it.
 #[derive(Default)]
 pub struct State {
-    /// The thread and the plan open in it.
-    pub thread: Option<String>,
-    plan: Option<String>,
-    /// The document looked at in it.
-    pub doc: Option<String>,
+    /// The one whose card is unfolded, down to the end of the panel.
+    open: Option<Thing>,
+    /// Folding again: it is let go of once it is as small as it was.
+    folding: bool,
+    /// Where its card is in the list, which it grows from.
+    from: Option<Rect>,
+    area: Rect,
+    file: Option<(String, Option<SystemTime>, Rc<Words>)>,
     /// The words a thread is to be begun about: the message, and what of it.
     pub about: Option<(String, String)>,
     pub search: String,
     say: String,
     task: String,
     list: String,
+}
+
+impl State {
+    pub fn show(&mut self, it: Thing) {
+        self.clear();
+        self.open = Some(it);
+    }
+
+    /// Nothing unfolded.
+    pub fn clear(&mut self) {
+        (self.open, self.folding, self.from, self.file, self.about) = (None, false, None, None, None);
+    }
+
+    pub fn doc(&self) -> Option<&str> {
+        match &self.open {
+            Some(Thing::Doc(id)) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 /// Whether a thing is among those searched for: all words of it, or its number.
@@ -84,18 +130,28 @@ impl Window {
         let threads: Vec<&Thread> = chat.threads.iter().filter(|t| !t.removed).collect();
         let polls: Vec<&Poll> = chat.polls.iter().filter(|p| !p.removed).collect();
         let all = docs.len() + threads.len() + polls.len();
-        if let Some(id) = self.mat.doc.clone() {
-            return self.doc_here(ui, panel, &id, l);
-        }
         ui.row().w_fill().h(35).px(12).gap(8).items_center().children(|ui| {
             ui.text(tr!("素材")).text_size(13).font_semibold();
             ui.text(all).text_size(12).text_color(l.dim);
             ui.spacer();
             if tool(ui, icons::CLOSE, tr!("關閉素材"), false).clicked() {
                 self.materials = None;
+                self.mat.clear();
             }
         });
         ui.column().w_fill().h(1).bg(l.line).children(|_| {});
+        let (_, r) = ui.stack().fill().children_with_response(|ui| {
+            ui.column().fill().children(|ui| self.cards(ui, tab, panel, chat, l));
+            self.unfolded_card(ui, panel, chat, l);
+        });
+        self.mat.area = r.rect();
+    }
+
+    /// The list, each thing folded.
+    fn cards(&mut self, ui: &mut Ui<'_>, tab: Tab, panel: &str, chat: &Chat, l: Look) {
+        let docs: Vec<&Artifact> = chat.artifacts.iter().filter(|a| !a.removed).collect();
+        let threads: Vec<&Thread> = chat.threads.iter().filter(|t| !t.removed).collect();
+        let polls: Vec<&Poll> = chat.polls.iter().filter(|p| !p.removed).collect();
         ui.row().w_fill().px(12).pt(9).gap(2).children(|ui| {
             for (t, name, n) in [(Tab::All, tr!("全部"), 0), (Tab::Threads, tr!("討論串"), threads.len()), (Tab::Docs, tr!("many§文件"), docs.len()), (Tab::Tasks, tr!("任務"), chat.plans.len()), (Tab::Polls, tr!("投票"), polls.len()), (Tab::Know, tr!("知識"), 0)] {
                 ui.key(name, |ui| {
@@ -109,7 +165,7 @@ impl Window {
                     });
                     if r.clicked() {
                         self.acts.push(Act::Materials(t));
-                        (self.mat.thread, self.mat.plan, self.mat.about) = (None, None, None);
+                        self.mat.clear();
                     }
                 });
             }
@@ -118,16 +174,13 @@ impl Window {
             if let Some((msg, quote)) = self.mat.about.clone() {
                 return self.new_thread(ui, panel, chat, &msg, &quote, l);
             }
-            if let Some(t) = self.mat.thread.as_ref().and_then(|id| threads.iter().find(|t| t.id == *id)) {
-                return self.thread(ui, panel, chat, t, l);
-            }
         }
         ui.column().w_fill().px(12).pt(10).pb(8).children(|ui| {
             let hint = if tab == Tab::Tasks { tr!("搜尋計畫和任務…") } else if tab == Tab::Know { tr!("搜尋這個聊天看得到的知識…") } else { tr!("搜尋：#3、@claude、或任何字") };
             ui.text_input(&mut self.mat.search).placeholder(hint).small().w_fill();
         });
         let q = self.mat.search.clone();
-        ui.key((panel, tab as u8, self.mat.plan.is_some()), |ui| ui.scroll().fill().px(12).pb(16).gap(6).children(|ui| {
+        ui.key((panel, tab as u8), |ui| ui.scroll().fill().px(12).pb(16).gap(6).children(|ui| {
             if tab == Tab::Know {
                 return self.know_pane(ui, panel, chat, &q);
             }
@@ -139,28 +192,25 @@ impl Window {
                 for t in threads.iter().rev().filter(|t| found(&q, t.num, &[&t.quote, chat.name(&t.agent)])) {
                     any = true;
                     let about = format!("{}@{} · {}", if t.status == "running" { tr!("回覆中 · ") } else { "" }, chat.name(&t.agent), ago(t.updated));
-                    if ui.key(&t.id, |ui| line(ui, icons::THREAD, t.quote.trim(), tr!("one§討論串"), &about, l)) {
-                        self.acts.push(Act::Materials(Tab::Threads));
-                        self.mat.thread = Some(t.id.clone());
-                    }
+                    let quote = if t.quote.trim().is_empty() { tr!("整則回覆") } else { t.quote.trim() };
+                    self.card(ui, Thing::Thread(t.id.clone()), icons::THREAD, quote, tr!("one§討論串"), &about, l);
                 }
             }
             if matches!(tab, Tab::All | Tab::Docs) {
                 for a in docs.iter().rev().filter(|a| found(&q, 0, &[&a.title, chat.name(&a.by)])) {
                     any = true;
-                    let (icon, kind) = match a.kind.as_str() {
-                        "page" => (icons::PAGE, tr!("網址")),
-                        "file" => (icons::ATTACH, tr!("檔案")),
-                        "diagram" => (icons::OUTPUTS, tr!("圖")),
-                        _ => (icons::DOC, tr!("網頁")),
+                    let (icon, kind) = kind_of(a);
+                    let about = format!("@{} · {}", chat.name(&a.by), ago(a.updated));
+                    let it = match a.kind.as_str() {
+                        "doc" | "diagram" if crate::web::there() => Some(Thing::Doc(a.target.clone())),
+                        "file" => Some(Thing::File(a.id.clone())),
+                        _ => None,
                     };
-                    if ui.key(&a.id, |ui| line(ui, icon, &a.title, kind, &format!("@{} · {}", chat.name(&a.by), ago(a.updated)), l)) {
-                        match a.kind.as_str() {
-                            "page" => self.acts.push(Act::Page(a.target.clone())),
-                            "doc" => self.acts.push(Act::Doc { panel: panel.into(), id: a.target.clone() }),
-                            "file" => self.acts.push(Act::File { panel: panel.into(), path: a.target.clone() }),
-                            "diagram" => self.acts.push(Act::Doc { panel: panel.into(), id: a.target.clone() }),
-                            _ => {}
+                    match it {
+                        Some(it) => self.card(ui, it, icon, &a.title, kind, &about, l),
+                        // Seen in a browser alone.
+                        None => if ui.key(&a.id, |ui| line(ui, icon, &a.title, kind, &about, None, l)).clicked() {
+                            self.acts.push(if a.kind == "page" { Act::Page(a.target.clone()) } else { Act::Doc { panel: panel.into(), id: a.target.clone() } });
                         }
                     }
                 }
@@ -170,8 +220,8 @@ impl Window {
                     any = true;
                     if tab == Tab::Polls {
                         ui.key(&p.id, |ui| crate::chat::poll(ui, &mut self.acts, chat, p, panel));
-                    } else if ui.key(&p.id, |ui| line(ui, icons::POLL, &p.question, tr!("one§投票"), if p.status == "open" { tr!("進行中") } else { tr!("已結束") }, l)) {
-                        self.acts.push(Act::Materials(Tab::Polls));
+                    } else {
+                        self.card(ui, Thing::Poll(p.id.clone()), icons::POLL, &p.question, tr!("one§投票"), if p.status == "open" { tr!("進行中") } else { tr!("已結束") }, l);
                     }
                 }
             }
@@ -192,7 +242,6 @@ impl Window {
     }
 
     fn tasks(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, q: &str, l: Look) {
-        let Some(plan) = self.mat.plan.as_ref().and_then(|id| chat.plans.iter().find(|p| p.id == *id)) else {
             for p in chat.plans.iter().filter(|p| found(q, p.num, &[&p.name]) || p.items.iter().any(|t| found(q, t.num, &[&t.text]))) {
                 ui.key(&p.id, |ui| {
                     let (_, r) = ui.column().w_fill().px(10).py(9).gap(7).rounded(8).border(1, l.line).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
@@ -204,9 +253,7 @@ impl Window {
                         });
                         progress(ui, p, l);
                     });
-                    if r.clicked() {
-                        self.mat.plan = Some(p.id.clone());
-                    }
+                    self.at_card(Thing::Plan(p.id.clone()), &r);
                 });
             }
             if chat.plans.is_empty() {
@@ -217,22 +264,17 @@ impl Window {
                 self.acts.push(Act::Send(json!({ "t": "todo_list_create", "panel": panel, "name": self.mat.list.trim(), "kind": "todo" })));
                 self.mat.list.clear();
             }
-            return;
-        };
-        if ui.button(tr!("所有計畫")).icon(icons::PREV).ghost().small().clicked() {
-            self.mat.plan = None;
-        }
+    }
+
+    fn plan(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, plan: &Plan, l: Look) {
         ui.row().w_fill().px(4).gap(8).items_center().children(|ui| {
-            ui.icon(icons::TODO_LIST).size(14).text_color(l.dim);
-            ui.text(&plan.name).text_size(13.5).font_semibold().truncate();
-            ui.text(tr!("（{}/{}）", plan.done(), plan.items.len())).text_size(12.5).text_color(l.dim);
             ui.spacer();
             if ui.button(tr!("自動執行")).icon(icons::AUTO).small().clicked() {
                 self.acts.push(Act::NotYet(tr!("自動執行")));
             }
         });
         ui.column().w_fill().px(4).pb(8).children(|ui| progress(ui, plan, l));
-        for (i, t) in plan.items.iter().enumerate().filter(|(_, t)| !t.archived && found(q, t.num, &[&t.text])) {
+        for (i, t) in plan.items.iter().enumerate().filter(|(_, t)| !t.archived) {
             ui.key(&t.id, |ui| self.task_line(ui, panel, chat, plan, i, t, l));
         }
         let enter = ui.text_input(&mut self.mat.task).placeholder(tr!("新任務，Enter 加到最後")).small().w_fill().submitted();
@@ -292,9 +334,6 @@ impl Window {
 
     fn thread(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, t: &Thread, l: Look) {
         ui.column().w_fill().px(12).pt(10).gap(10).children(|ui| {
-            if ui.button(tr!("所有討論串")).icon(icons::PREV).ghost().small().clicked() {
-                self.mat.thread = None;
-            }
             quote_of(ui, &t.quote, l);
         });
         ui.key(&t.id, |ui| ui.scroll().fill().px(12).py(10).gap(14).stick_to_end().children(|ui| {
@@ -323,6 +362,145 @@ impl Window {
         });
     }
 
+    /// A thing in the list; a click unfolds it.
+    #[allow(clippy::too_many_arguments)]
+    fn card(&mut self, ui: &mut Ui<'_>, it: Thing, icon: Icon, title: &str, kind: &str, about: &str, l: Look) {
+        let r = ui.key(format!("{it:?}"), |ui| line(ui, icon, title, kind, about, Some(false), l));
+        self.at_card(it, &r);
+    }
+
+    fn at_card(&mut self, it: Thing, r: &Response) {
+        if r.clicked() {
+            self.mat.show(it.clone());
+        }
+        if self.mat.open.as_ref() == Some(&it) {
+            self.mat.from = Some(r.rect());
+        }
+    }
+
+    /// The one unfolded, over the list: it grows from its card to the end of the panel, and back.
+    fn unfolded_card(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, l: Look) {
+        let goal = if self.mat.open.is_some() && !self.mat.folding { 1.0 } else { 0.0 };
+        let part = ui.animate_with("unfold", goal, Motion::new(0.26).ease_out());
+        if part == 0.0 && self.mat.folding {
+            self.mat.clear();
+        }
+        let Some(it) = self.mat.open.clone() else { return };
+        let file = |id: &str| chat.artifacts.iter().find(|a| a.id == id);
+        let by = |a: &Artifact| format!("@{} · {}", chat.name(&a.by), ago(a.updated));
+        // Of another chat, or taken away since: nothing to show.
+        let head = match &it {
+            Thing::Doc(id) => {
+                let a = chat.artifacts.iter().find(|a| a.target == *id && a.kind != "file");
+                let named = self.project_of(panel).and_then(|p| p.docs.iter().find(|d| d.id == *id)).map(|d| d.title.clone());
+                let (icon, kind) = a.map_or((icons::DOC, tr!("網頁")), kind_of);
+                Some((icon, named.or(a.map(|a| a.title.clone())).unwrap_or(tr!("文件").into()), kind, a.map(by).unwrap_or_default()))
+            }
+            Thing::File(id) => file(id).map(|a| (icons::ATTACH, a.title.clone(), tr!("檔案"), by(a))),
+            Thing::Thread(id) => chat.threads.iter().find(|t| t.id == *id).map(|t| (icons::THREAD, if t.quote.trim().is_empty() { tr!("整則回覆").into() } else { t.quote.trim().to_string() }, tr!("one§討論串"), format!("@{} · {}", chat.name(&t.agent), ago(t.updated)))),
+            Thing::Poll(id) => chat.polls.iter().find(|p| p.id == *id).map(|p| (icons::POLL, p.question.clone(), tr!("one§投票"), if p.status == "open" { tr!("進行中") } else { tr!("已結束") }.to_string())),
+            Thing::Plan(id) => chat.plans.iter().find(|p| p.id == *id).map(|p| (icons::TODO_LIST, p.name.clone(), tr!("任務"), format!("{}/{}", p.done(), p.items.len()))),
+        };
+        let Some((icon, title, kind, about)) = head else { return };
+        let area = self.mat.area;
+        // The panel was just opened with it: its place is known from the next frame.
+        if area.h < 100.0 {
+            return ui.request_repaint();
+        }
+        let (top, tall) = (8.0, (area.h - 16.0).max(60.0));
+        // From where it is in the list, or, not in sight there, from the top.
+        let from = self.mat.from.map_or((top, 52.0), |r| ((r.y - area.y).clamp(top, area.h), r.h));
+        let (y, h) = (from.0 + (top - from.0) * part, from.1 + (tall - from.1) * part);
+        let still = part == 1.0;
+        let bg = ui.theme().background;
+        if still {
+            // Covered, not gone: the list is where it was as it folds.
+            ui.column().absolute().top(0).left(0).fill().bg(bg).hover(|s| s).children(|_| {});
+        }
+        let card = ui.column().absolute().top(y).left(8).w((area.w - 16.0).max(100.0)).h(h).rounded(10).border(1, l.line_strong).bg(bg).hover(|s| s);
+        // Cut off only as it moves: a press is not for what is in something cut.
+        let card = if still { card } else { card.overflow_hidden() };
+        card.children(|ui| {
+            ui.row().w_fill().pr(6).gap(2).items_center().children(|ui| {
+                let r = ui.column().w(cpui::Sizing::FILL).children(|ui| line(ui, icon, &title, kind, &about, Some(true), l));
+                ui.tooltip(&r, tr!("收起"));
+                if r.clicked() {
+                    self.mat.folding = true;
+                }
+                match &it {
+                    Thing::Doc(id) => {
+                        if tool(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false).clicked() {
+                            self.acts.push(Act::DocWindow { panel: panel.into(), id: id.into() });
+                        }
+                        if tool(ui, icons::BROWSER.at(14.0), tr!("用系統瀏覽器打開"), false).clicked() {
+                            self.acts.push(Act::DocOutside { panel: panel.into(), id: id.into() });
+                        }
+                    }
+                    Thing::File(id) => if let Some(a) = file(id) {
+                        if tool(ui, icons::REPLY.at(14.0), tr!("引用到對話"), false).clicked() {
+                            self.acts.push(Act::Attach { panel: panel.into(), path: a.target.clone() });
+                        }
+                        if tool(ui, icons::OPEN.at(14.0), tr!("用系統的程式打開"), false).clicked() {
+                            self.acts.push(Act::File { panel: panel.into(), path: a.target.clone() });
+                        }
+                    },
+                    _ => {}
+                }
+            });
+            ui.column().w_fill().h(1).bg(l.line).children(|_| {});
+            // Of its last size from the first: a page isn't laid out anew at each step.
+            let rest = (tall - 2.0 - 54.0).max(20.0);
+            // Its edge is seen, and its round corners.
+            let body = ui.column().w_fill().px(1).pb(7);
+            let body = if still { body.h(cpui::Sizing::FILL) } else { body.h(rest).min_h(rest) };
+            body.children(|ui| ui.key(format!("{it:?}"), |ui| match &it {
+                Thing::Doc(id) => self.doc_here(ui, panel, id, l),
+                Thing::File(id) => if let Some(a) = file(id) { self.file(ui, panel, &a.target, l) },
+                Thing::Thread(id) => if let Some(t) = chat.threads.iter().find(|t| t.id == *id) { self.thread(ui, panel, chat, t, l) },
+                Thing::Poll(id) => if let Some(p) = chat.polls.iter().find(|p| p.id == *id) {
+                    ui.scroll().fill().p(10).children(|ui| crate::chat::poll(ui, &mut self.acts, chat, p, panel));
+                },
+                Thing::Plan(id) => if let Some(p) = chat.plans.iter().find(|p| p.id == *id) {
+                    ui.scroll().fill().px(10).py(10).gap(6).children(|ui| self.plan(ui, panel, chat, p, l));
+                },
+            }));
+        });
+    }
+
+    /// A file, seen in its card.
+    fn file(&mut self, ui: &mut Ui<'_>, panel: &str, path: &str, l: Look) {
+        let root = std::path::PathBuf::from(self.project_of(panel).map_or("", |p| &p.cwd));
+        if let Some(s) = Share::of(path, path) {
+            ui.scroll().fill().p(10).children(|ui| match s.kind {
+                media::Kind::Picture => self.media.whole(ui, &s, panel, &root),
+                _ => self.media.show(ui, &mut self.acts, &[s], panel, &root),
+            });
+            return;
+        }
+        let file = root.join(path);
+        // Read again only when it was written.
+        let when = file.metadata().and_then(|m| m.modified()).ok();
+        if self.mat.file.as_ref().is_none_or(|(p, w, _)| p != path || *w != when) {
+            self.mat.file = Some((path.into(), when, Rc::new(words_of(&file))));
+        }
+        let Some((_, _, words)) = self.mat.file.clone() else { return };
+        ui.scroll().fill().p(12).gap(10).children(|ui| match &*words {
+            Words::Blocks(b) => if let Some(url) = markdown::show(ui, b, 13.0) {
+                if crate::web::on_net(&url) {
+                    crate::chat::open_with_system(&url);
+                }
+            },
+            Words::Plain(t) => drop(ui.text(t).mono().text_size(12).line_height(19).selectable().w_fill()),
+            w => ui.column().w_fill().py(40).gap(12).items_center().children(|ui| {
+                let gone = matches!(w, Words::Gone);
+                ui.text(if gone { tr!("檔案不在了：{path}") } else { tr!("這種檔案不能在這裡看。").into() }).text_size(13).text_color(l.dim);
+                if !gone && ui.button(tr!("用系統的程式打開")).small().clicked() {
+                    self.acts.push(Act::File { panel: panel.into(), path: path.into() });
+                }
+            }),
+        });
+    }
+
     fn say_box(&mut self, ui: &mut Ui<'_>, hint: &str) -> Option<String> {
         let enter = ui.text_input(&mut self.mat.say).placeholder(hint).w_fill().submitted();
         (enter && !self.mat.say.trim().is_empty() && self.away.is_none()).then(|| std::mem::take(&mut self.mat.say).trim().into())
@@ -343,9 +521,11 @@ fn progress(ui: &mut Ui<'_>, p: &Plan, l: Look) {
     ui.row().w_fill().h(3).rounded_full().bg(l.sel).children(|ui| ui.column().w(w * part).h(3).rounded_full().bg(l.accent).children(|_| {}));
 }
 
-/// One thing of the list; whether it was clicked.
-fn line(ui: &mut Ui<'_>, icon: Icon, title: &str, kind: &str, about: &str, l: Look) -> bool {
-    let (_, r) = ui.row().w_fill().px(10).py(8).gap(12).rounded(8).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+/// One thing of the list, or the head of its card (`open`); its response.
+fn line(ui: &mut Ui<'_>, icon: Icon, title: &str, kind: &str, about: &str, open: Option<bool>, l: Look) -> Response {
+    let row = ui.row().w_fill().px(10).py(8).gap(12).items_center().rounded(10);
+    let row = if open == Some(true) { row } else { row.border(1, l.line).bg(l.raised).hover(|s| s.border(1, l.line_strong)) };
+    row.children_with_response(|ui| {
         ui.icon(icon).size(14).text_color(l.dim);
         ui.column().w_fill().gap(4).children(|ui| {
             ui.text(title).text_size(12.5).line_clamp(2);
@@ -354,8 +534,70 @@ fn line(ui: &mut Ui<'_>, icon: Icon, title: &str, kind: &str, about: &str, l: Lo
                 ui.text(about).text_size(11.5).text_color(l.dim).truncate();
             });
         });
-    });
-    r.clicked()
+        if let Some(open) = open {
+            ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(13).text_color(l.dim);
+        }
+    }).1
+}
+
+fn kind_of(a: &Artifact) -> (Icon, &'static str) {
+    match a.kind.as_str() {
+        "page" => (icons::PAGE, tr!("網址")),
+        "file" => (icons::ATTACH, tr!("檔案")),
+        "diagram" => (icons::OUTPUTS, tr!("圖")),
+        _ => (icons::DOC, tr!("網頁")),
+    }
+}
+
+/// A file's words, by its kind; the first of a long one.
+fn words_of(file: &Path) -> Words {
+    const MOST: u64 = 400_000;
+    let kind = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !["md", "txt", "log", "csv", "json"].contains(&kind.as_str()) {
+        return if file.is_file() { Words::Not } else { Words::Gone };
+    }
+    let mut b = Vec::new();
+    if std::fs::File::open(file).and_then(|f| f.take(MOST).read_to_end(&mut b)).is_err() {
+        return Words::Gone;
+    }
+    let mut text = String::from_utf8_lossy(&b).into_owned();
+    if b.len() as u64 == MOST {
+        text.push_str("\n…");
+    }
+    match kind.as_str() {
+        "md" => Words::Blocks(markdown::parse(&text)),
+        "csv" => Words::Blocks(vec![Block::Table(csv(&text, 200))]),
+        _ => Words::Plain(text),
+    }
+}
+
+/// A CSV's rows, at most so many: cells between quotes may have commas and lines in them.
+fn csv(text: &str, most: usize) -> Vec<Vec<Vec<Run>>> {
+    let (mut rows, mut row, mut cell, mut quoted) = (Vec::new(), Vec::new(), String::new(), false);
+    let run = |s: &mut String| vec![Run { text: std::mem::take(s), ..Run::default() }];
+    let mut all = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(c) = all.next() {
+        match c {
+            '"' if quoted && all.peek() == Some(&'"') => cell.extend(all.next()),
+            '"' if quoted || cell.is_empty() => quoted = !quoted,
+            ',' if !quoted => row.push(run(&mut cell)),
+            '\r' if !quoted => {}
+            '\n' if !quoted => {
+                row.push(run(&mut cell));
+                rows.push(std::mem::take(&mut row));
+                if rows.len() == most {
+                    rows.push(vec![run(&mut "…".to_string())]);
+                    return rows;
+                }
+            }
+            c => cell.push(c),
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(run(&mut cell));
+        rows.push(row);
+    }
+    rows
 }
 
 #[cfg(test)]

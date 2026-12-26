@@ -1,4 +1,6 @@
 {
+ "這張圖打不開。": "This picture can't be opened.",
+ "這種檔案不能在這裡看。": "This kind of file can't be shown here.",
  " · {n} 個聊天引用": " · used by {n} {n#chat|chats}",
  " · {n} 條之後又改過，保留現在的樣子": " · {n} changed since, kept as they are",
  " · {} 個重點": " · {} {0#point|points}",

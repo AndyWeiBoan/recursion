@@ -468,6 +468,28 @@ impl Media {
         true
     }
 
+    /// One picture as wide as there is room for; a click looks at it closer.
+    pub fn whole(&mut self, ui: &mut Ui<'_>, s: &Share, panel: &str, root: &Path) {
+        let (l, k, room) = (look(ui), ui.scale_factor(), ui.available_width());
+        // In steps: the panel made wider would have it made anew at each point.
+        let want = Want::Within(((room * k / 64.0).ceil() * 64.0) as u32, 4096);
+        match self.picture(ui, &root.join(&s.path), want) {
+            None => ui.row().w_fill().h(120).center().children(|ui| drop(ui.spinner())),
+            Some(None) => drop(ui.text(tr!("這張圖打不開。")).text_size(13).text_color(l.dim)),
+            Some(Some((b, _))) => {
+                let (w, h) = (b.size().0 as f32 / k, b.size().1 as f32 / k);
+                let by = (room / w).min(1.0);
+                let r = ui.image(&b).alt(s.name()).size(w * by, h * by).response();
+                if r.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if r.clicked() {
+                    self.look_at(vec![s.clone()], 0, panel, root);
+                }
+            }
+        }
+    }
+
     fn menu(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, s: &Share, panel: &str, root: &Path) {
         if ui.menu_item(tr!("引用到對話")).icon(icons::REPLY).clicked() {
             acts.push(Act::Attach { panel: panel.into(), path: s.path.clone() });
