@@ -2949,6 +2949,29 @@ mod tests {
     }
 
     #[test]
+    fn polls_are_a_card_each_until_one_is_unfolded() {
+        let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
+        let poll = |id: &str, num: u64, status: &str, votes: &[usize]| json!({ "id": id, "num": num, "question": format!("題目{num}"), "options": ["選項甲", "選項乙"], "voters": ["a", "b", "c"], "status": status,
+            "votes": votes.iter().zip(["a", "b", "c"]).map(|(o, v)| json!({ "voter": v, "option": o, "reason": "理由" })).collect::<Vec<_>>() });
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": "idle" }], "messages": [msg("1", 1, "you", "text", "hi")],
+            "polls": [poll("x", 1, "closed", &[1, 1, 0]), poll("y", 2, "closed", &[0, 1]), poll("z", 3, "open", &[0]), poll("w", 4, "closed", &[])] } }));
+        h.app.materials = Some(Tab::Polls);
+        h.settle();
+        picture(&mut h, "polls-cards");
+        for about in ["已結束 · B 勝出（2 票）", "已結束 · A、B 平手（各 1 票）", "進行中 · 1/3 已投", "已結束 · 沒有人投票"] {
+            assert!(shows(&h, about), "{about}");
+        }
+        assert!(!shows(&h, "選項甲"));
+        h.click(Role::Label, "題目1");
+        h.settle();
+        assert!(shows(&h, "選項甲") && shows(&h, "選項乙"));
+        picture(&mut h, "polls-open");
+        h.click(Role::Button, "收起");
+        h.settle();
+        assert!(!shows(&h, "選項甲"));
+    }
+
+    #[test]
     fn a_turn_the_pointer_is_on_tells_what_ran_it_and_what_it_took() {
         let mut m = msg("2", 2, "a", "text", "第一段字。");
         m["turn"] = true.into();

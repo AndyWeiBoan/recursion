@@ -1,4 +1,8 @@
 {
+ "進行中 · {done}/{} 已投": "Open · {done}/{} voted",
+ "已結束 · 沒有人投票": "Closed · nobody voted",
+ "已結束 · {} 勝出（{top} 票）": "Closed · {} won ({top} {top#vote|votes})",
+ "已結束 · {} 平手（各 {top} 票）": "Closed · {} tied ({top} {top#vote|votes} each)",
  "顯示前面 {hidden} 個（共 {} 個）": "Show {hidden} earlier ({} in all)",
  "沒有輸出": "No output",
  "執行中…": "Running…",

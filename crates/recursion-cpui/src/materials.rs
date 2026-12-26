@@ -251,11 +251,7 @@ impl Window {
             if matches!(tab, Tab::All | Tab::Polls) {
                 for p in polls.iter().rev().filter(|p| found(&q, p.num, &[&p.question, tr!("投票")])) {
                     any = true;
-                    if tab == Tab::Polls {
-                        ui.key(&p.id, |ui| crate::chat::poll(ui, &mut self.acts, chat, p, panel));
-                    } else {
-                        self.card(ui, panel, chat, Thing::Poll(p.id.clone()), icons::POLL, &p.question, tr!("one§投票"), if p.status == "open" { tr!("進行中") } else { tr!("已結束") }, l);
-                    }
+                    self.card(ui, panel, chat, Thing::Poll(p.id.clone()), icons::POLL, &p.question, tr!("one§投票"), &outcome(p), l);
                 }
             }
             if tab == Tab::Polls && ui.button(tr!("發起投票")).icon(icons::ADD).ghost().small().clicked() {
@@ -478,7 +474,7 @@ impl Window {
             }
             Thing::File(id) => file(id).map(|a| (icons::ATTACH, a.title.clone(), tr!("檔案"), by(a))),
             Thing::Thread(id) => chat.threads.iter().find(|t| t.id == *id).map(|t| (icons::THREAD, if t.quote.trim().is_empty() { tr!("整則回覆").into() } else { t.quote.trim().to_string() }, tr!("one§討論串"), format!("@{} · {}", chat.name(&t.agent), ago(t.updated)))),
-            Thing::Poll(id) => chat.polls.iter().find(|p| p.id == *id).map(|p| (icons::POLL, p.question.clone(), tr!("one§投票"), if p.status == "open" { tr!("進行中") } else { tr!("已結束") }.to_string())),
+            Thing::Poll(id) => chat.polls.iter().find(|p| p.id == *id).map(|p| (icons::POLL, p.question.clone(), tr!("one§投票"), outcome(p))),
             Thing::Plan(id) => chat.plans.iter().find(|p| p.id == *id).map(|p| (icons::TODO_LIST, p.name.clone(), tr!("任務"), format!("{}/{}", p.done(), p.items.len()))),
         };
         let Some((icon, title, kind, about)) = head else { return };
@@ -585,6 +581,22 @@ fn progress(ui: &mut Ui<'_>, p: &Plan, l: Look) {
     let part = p.done() as f32 / p.items.len().max(1) as f32;
     let w = ui.available_width();
     ui.row().w_fill().h(3).rounded_full().bg(l.sel).children(|ui| ui.column().w(w * part).h(3).rounded_full().bg(l.accent).children(|_| {}));
+}
+
+/// How a poll stands, in a line: nothing of the votes while it is open.
+fn outcome(p: &Poll) -> String {
+    if p.status == "open" {
+        let done = p.voters.iter().filter(|v| p.votes.iter().any(|x| x.voter == **v)).count();
+        return tr!("進行中 · {done}/{} 已投", p.voters.len());
+    }
+    let n: Vec<usize> = (0..p.options.len()).map(|i| p.votes.iter().filter(|v| v.option == i).count()).collect();
+    let top = n.iter().copied().max().unwrap_or(0);
+    let won: Vec<String> = n.iter().zip('A'..).filter(|(n, _)| **n == top).map(|(_, c)| c.to_string()).collect();
+    match won.len() {
+        _ if top == 0 => tr!("已結束 · 沒有人投票").into(),
+        1 => tr!("已結束 · {} 勝出（{top} 票）", won[0]),
+        _ => tr!("已結束 · {} 平手（各 {top} 票）", won.join(tr!("、"))),
+    }
 }
 
 /// One thing of the list, or the head of its card (`open`); its response.
