@@ -2775,6 +2775,21 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_beside_selected_words_is_a_line_each_in_english() {
+        let mut h = sample();
+        h.app.model.lang = Some("en".into());
+        h.app.prefs.lang = "en".into();
+        h.settle();
+        h.double_click(Role::Label, "我會再測一次中文輸入。選字時按 Enter 只確認候選字，選完後再按才送出。");
+        h.settle();
+        let (a, b) = (h.find(Role::Label, "Quote and reply").unwrap().rect(), h.find(Role::Label, "Discuss this").unwrap().rect());
+        let menu = h.app.selected.as_ref().unwrap().menu;
+        picture(&mut h, "select-en");
+        assert!((a.h - b.h).abs() < 1.0, "{a:?} {b:?}");
+        assert!(a.w > 95.0 && a.right() + 20.0 < menu.right(), "whole, with room for its key: {a:?} {menu:?}");
+    }
+
+    #[test]
     fn words_selected_are_what_the_menu_is_about() {
         let mut h = sample();
         h.settle();

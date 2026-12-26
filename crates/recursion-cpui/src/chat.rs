@@ -497,10 +497,10 @@ impl Window {
         }
         let l = look(ui);
         let (w, h) = ui.window_size();
-        let at = Place::At(s.at.0.min(w - 170.0), (s.at.1 + 6.0).min(h - 90.0));
+        let at = Place::At(s.at.0.min(w - s.menu.w.max(160.0) - 10.0), (s.at.1 + 6.0).min(h - 90.0));
         let key = ui.input().text == "r" && ui.selected_text().is_some();
         let mut done = false;
-        let (_, menu) = ui.overlay(at).p(5).gap(1).w(160).bg(l.menu).border(1, l.line_strong).rounded(12).shadow(18, 6, cpui::Color::hex(0).alpha(0.35)).children_with_response(|ui| {
+        let (_, menu) = ui.overlay(at).p(5).gap(1).min_w(160).bg(l.menu).border(1, l.line_strong).rounded(12).shadow(18, 6, cpui::Color::hex(0).alpha(0.35)).children_with_response(|ui| {
             for (icon, name, hint) in [(icons::REPLY, tr!("引用回覆"), "R"), (icons::THREAD, tr!("討論這段"), "")] {
                 ui.key(name, |ui| {
                     // An agent's words alone have a conversation to go back to.
@@ -509,7 +509,7 @@ impl Window {
                     }
                     let (_, r) = ui.row().w_fill().h(32).px(10).gap(8).items_center().rounded(8).hover(|s| s.bg(l.sel)).children_with_response(|ui| {
                         ui.icon(icon).size(14).text_color(l.dim);
-                        ui.text(name).text_size(13.5);
+                        ui.text(name).text_size(13.5).truncate();
                         ui.spacer();
                         ui.text(hint).text_size(11).text_color(l.dim);
                     });
