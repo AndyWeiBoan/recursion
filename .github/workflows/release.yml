@@ -5,9 +5,12 @@
 #   gh workflow run release.yml -f version=0.1.57            # from main
 #   gh workflow run release.yml -f version=0.1.57 -f publish=false   # build only, to try it
 #   gh workflow run release.yml -f version=0.1.57 -f from_run=ID     # publish what that run built
-# Linux x86_64 is built on x1, a computer of ours that may be asleep: its job then waits for it. See first:
+# The Mac build waits for the Mac mini to be awake. See first:
 #   gh api repos/AndyWeiBoan/recursion/actions/runners -q '.runners[]|.name+" "+.status'
-# and with x1 offline add `-f x86=github` (slower). How x1 was made a runner: .github/runner/Dockerfile.
+# Linux x86_64 is built on GitHub (8 minutes; x1, a computer of ours, took 20: `-f x86=x1`,
+# how it was made a runner: .github/runner/Dockerfile).
+# If the Mac's packages don't get to GitHub in 3 minutes nothing is published: they are still in its
+# work folder's `out`, to be taken from there.
 # A tag `release-test-*` pushed builds that commit without publishing anything.
 #
 # Secrets: TAURI_SIGNING_PRIVATE_KEY (the updater key, ~/.tauri/recursion-updater.key: never a new
@@ -35,8 +38,8 @@ on:
       x86:
         description: Where Linux x86_64 is built (x1 must be awake)
         type: choice
-        options: [x1, github]
-        default: x1
+        options: [github, x1]
+        default: github
   push:
     tags: ["release-test-*"]
 
@@ -163,7 +166,24 @@ jobs:
           # What `from_run` goes by.
           git rev-parse HEAD > ../../../out/commit-${{ matrix.name }}
           ls -l ../../../out
+      - name: The Mac mini sends by its own Wi-Fi
+        id: wifi
+        if: matrix.os == 'macos'
+        run: |
+          if ipconfig getifaddr en1 && ! route -n get default | grep -q 'interface: en1'; then
+            nohup python3 .github/runner/wifi_proxy.py en1 8899 >/dev/null 2>&1 &
+            sleep 1
+            if curl -sf -m 15 -o /dev/null -x http://127.0.0.1:8899 https://api.github.com/zen; then
+              echo "proxy=http://127.0.0.1:8899" >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - uses: actions/upload-artifact@v4
+        # 90 MB: slower than this and it is better taken from here.
+        timeout-minutes: 3
+        env:
+          HTTPS_PROXY: ${{ steps.wifi.outputs.proxy }}
+        # The other packages are still built, for whoever takes this one from here.
+        continue-on-error: ${{ matrix.os == 'macos' }}
         with:
           name: ${{ matrix.name }}
           path: out/*
@@ -177,6 +197,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+          # The version is committed on top of main, which `ref` may be ahead of.
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: out
