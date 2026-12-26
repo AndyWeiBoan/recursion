@@ -73,8 +73,8 @@ fn asks(title: &str) -> f32 {
 /// `asked`: how wide the tabs of the other windows and its own would be.
 fn share(all: f32, asked: &[f32], subs: usize, folded: bool, lit: bool) -> Room {
     let others = asked.len().saturating_sub(1);
-    // The frame and, where names can be folded away, the button for it.
-    let small = |frame: f32, least: f32| if subs == 0 { 0.0 } else { frame + if lit { least + 2.0 } else { 0.0 } + (subs - usize::from(lit)) as f32 * (SUB_ICON + 2.0) };
+    // The frame and, where they can be folded away, the button for it: folded, that and the one looked at are all.
+    let small = |frame: f32, least: f32| if subs == 0 { 0.0 } else { frame + if lit { least + 2.0 } else { 0.0 } + if folded { 0.0 } else { (subs - usize::from(lit)) as f32 * (SUB_ICON + 2.0) } };
     let each = |taken: f32| cap(all - taken, asked);
     // One more makes them all a little narrower. Whether one is looked at changes nothing.
     let mut sub = SUB;
@@ -88,7 +88,7 @@ fn share(all: f32, asked: &[f32], subs: usize, folded: bool, lit: bool) -> Room 
         }
         sub -= 2.0;
     }
-    let tight = small(14.0, SUB_LEAST);
+    let tight = small(if folded { 42.0 } else { 14.0 }, SUB_LEAST);
     if each(tight) >= if subs == 0 { 64.0 } else { 84.0 } {
         return Room { most: each(tight).min(220.0), icons: false, tight: true, sub: SUB_ICON, others };
     }
@@ -260,7 +260,7 @@ impl Window {
             self.tab(ui, panel, Some((part, looked == panel && !set)), room);
             // On a ground of their own, which a window's tab is never on.
             ui.row().h(33).px(3).gap(2).items_center().rounded(9).bg(ground).children(|ui| {
-            let wide = |on: bool| if on { room.sub.max(SUB_LEAST) } else if folded { SUB_ICON } else { room.sub };
+            let wide = |on: bool| if on { room.sub.max(SUB_LEAST) } else { room.sub };
             if set {
                 let (r, close) = sub_tab(ui, icons::SETTINGS, tr!("設定"), tr!("關閉設定，回到聊天"), true, wide(true));
                 ui.tooltip(&r, tr!("設定"));
@@ -268,7 +268,7 @@ impl Window {
                     self.set.chat = None;
                 }
             }
-            for c in subs {
+            for c in subs.iter().filter(|c| !folded || !set && looked == c.panel) {
                 ui.key(&c.panel, |ui| {
                     let on = !set && looked == c.panel;
                     let (r, close) = sub_tab(ui, self.icon_of(c), &c.title, &tr!("關閉 {}", c.title), on, wide(on));
@@ -281,8 +281,8 @@ impl Window {
                     }
                 });
             }
-            // With no room for their names, there is nothing to unfold.
-            if !subs.is_empty() && !room.tight {
+            // With no room for their names, there is nothing to fold.
+            if !subs.is_empty() && (folded || !room.tight) {
                 let (icon, name) = if folded { (icons::EXPAND, tr!("展開 sub-window")) } else { (icons::FOLD, tr!("折疊 sub-window")) };
                 if tool(ui, icon.at(14.0), name, false).clicked() {
                     if folded { self.prefs.subs_folded.retain(|p| p != panel) } else { self.prefs.subs_folded.push(panel.into()) }

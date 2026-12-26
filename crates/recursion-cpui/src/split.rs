@@ -594,6 +594,9 @@ mod tests {
         h.settle();
         assert_eq!(h.app.prefs.subs_folded, ["p"]);
         assert!(h.all(Role::Label).iter().all(|e| e.name() != Some("tests")));
+        let (open, dev) = (h.get(Role::Button, "展開 sub-window").rect(), h.get(Role::Button, "收起 dev").rect());
+        assert!(open.x - dev.right() < 16.0, "nothing but what unfolds them: {open:?} {dev:?}");
+        picture(&mut h, "subs-away");
         h.app.open("v");
         h.settle();
         assert!(h.all(Role::Label).iter().any(|e| e.name() == Some("tests")), "the one looked at keeps its name");
