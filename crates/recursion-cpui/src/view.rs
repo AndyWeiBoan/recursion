@@ -4650,4 +4650,32 @@ mod tests {
         drop(h);
         std::fs::remove_dir_all(home).unwrap();
     }
+
+    #[test]
+    fn up_brings_back_what_was_sent() {
+        let mut h = window(vec![msg("1", 1, "you", "text", "first"), msg("2", 2, "a", "text", "an answer"), msg("3", 3, "you", "text", "two\nlines"), msg("4", 4, "you", "text", "last")]);
+        h.settle();
+        let press = |h: &mut Harness<Window>, k: Key, want: &str| {
+            h.key(k);
+            h.settle();
+            assert_eq!(h.app.drafts["p"].text, want, "{k:?}");
+        };
+        press(&mut h, Key::Up, "last");
+        press(&mut h, Key::Up, "two\nlines");
+        // Through its lines first.
+        press(&mut h, Key::Up, "two\nlines");
+        press(&mut h, Key::Up, "first");
+        press(&mut h, Key::Up, "first");
+        press(&mut h, Key::Down, "two\nlines");
+        press(&mut h, Key::Down, "last");
+        press(&mut h, Key::Down, "");
+        // Something written stays.
+        h.type_text("draft");
+        press(&mut h, Key::Up, "draft");
+        h.app.drafts.get_mut("p").unwrap().text.clear();
+        h.settle();
+        press(&mut h, Key::Up, "last");
+        h.type_text("!");
+        press(&mut h, Key::Up, "last!");
+    }
 }

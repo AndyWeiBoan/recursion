@@ -26,6 +26,11 @@ pub struct Mention {
     adding: bool,
     /// And its caret goes here; the end, if not said.
     caret: Option<usize>,
+    /// Where the caret was, with nothing selected.
+    stood: Option<usize>,
+    /// Going back through what was sent: the chat, how many back, and the words as they were put in
+    /// the box; changed, they are a draft of their own.
+    past: Option<(String, usize, String)>,
 }
 
 /// An agent's mark in a thin ring that fills as its context does (ui/src/RingFace.tsx).
@@ -238,6 +243,9 @@ impl Window {
                 self.mention.not = Some(self.mention.at.start);
             }
         }
+        if self.typing && !composing && self.mention.names.is_empty() {
+            self.step_back(ui, panel, &chat, &mut draft.text);
+        }
         // Where it begins again from; gone from the chat meanwhile, there is nothing to go back to.
         let back = self.rewinding.as_ref().filter(|r| r.0 == panel).map(|r| chat.messages.iter().position(|m| m.id == r.1));
         if back == Some(None) {
@@ -308,6 +316,9 @@ impl Window {
                         ui.select_text(&input, to..to);
                     }
                     self.typing = input.focused();
+                    if self.typing {
+                        self.mention.stood = ui.text_selection(&input).map(|s| s.range()).filter(|r| r.is_empty()).map(|r| r.start);
+                    }
                     // A picture on the clipboard: the daemon keeps it, and it comes back as a file of the chat's.
                     if input.pasted() && !away {
                         if let Some(png) = ui.clipboard_image().map(|i| i.into_png()) {
@@ -388,6 +399,30 @@ impl Window {
         }
         self.drafts.insert(panel.into(), draft);
         self.model.chats.insert(panel.into(), chat);
+    }
+
+    /// Up in an empty box: what was sent last, and before that with each more; Down goes the other way.
+    /// Never over a draft, and within a text of several lines the arrows go through them first.
+    fn step_back(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, text: &mut String) {
+        self.mention.past.take_if(|(p, _, t)| p != panel || t != text);
+        let now = self.mention.past.as_ref().map(|p| p.1);
+        let i = ui.input();
+        if i.shift || !(i.keys.contains(&Key::Up) || i.keys.contains(&Key::Down)) || (now.is_none() && !text.is_empty()) {
+            return;
+        }
+        let Some(caret) = self.mention.stood.filter(|c| text.is_char_boundary(*c)).or(text.is_empty().then_some(0)) else { return };
+        let mut sent: Vec<&str> = chat.messages.iter().filter(|m| m.from == "you" && m.kind == "text" && !m.text.trim().is_empty()).map(|m| m.text.as_str()).collect();
+        sent.dedup();
+        let to = if !text[..caret].contains('\n') && !sent.is_empty() && ui.take_key(Key::Up) {
+            Some(now.map_or(0, |n| n + 1).min(sent.len() - 1))
+        } else if let Some(n) = now.filter(|_| !text[caret..].contains('\n') && ui.take_key(Key::Down)) {
+            n.checked_sub(1)
+        } else {
+            return;
+        };
+        *text = to.and_then(|n| sent.iter().rev().nth(n)).map_or(String::new(), |s| s.to_string());
+        self.mention.past = to.map(|n| (panel.into(), n, text.clone()));
+        (self.mention.focus, self.mention.caret) = (true, None);
     }
 
     /// What goes with the words: files, spells, a Skill. Each is taken off by a click.
