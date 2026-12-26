@@ -551,7 +551,7 @@ fn words(ui: &mut Ui<'_>, text: &str) {
 }
 
 /// Words to press, lit while they are what is shown.
-fn chip(ui: &mut Ui<'_>, l: Look, icon: Option<Icon>, name: &str, n: Option<usize>, on: bool) -> bool {
+pub fn chip(ui: &mut Ui<'_>, l: Look, icon: Option<Icon>, name: &str, n: Option<usize>, on: bool) -> bool {
     let ink = if on { ui.theme().foreground } else { l.dim };
     let (_, r) = ui.row().h(26).px(9).gap(5).items_center().rounded(7).when(on, |r| r.bg(l.sel)).hover(|s| s.bg(l.lit(if on { 1.0 } else { 0.6 }))).children_with_response(|ui| {
         if let Some(i) = icon {

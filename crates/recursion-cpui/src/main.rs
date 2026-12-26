@@ -12,6 +12,7 @@ mod composer;
 mod daemon;
 mod dash;
 mod extras;
+mod file_icons;
 mod home;
 mod i18n;
 mod icons;

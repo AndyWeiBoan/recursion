@@ -1,12 +1,13 @@
 //! What a chat left beside its words: threads, documents, plans, polls. On the right, over the chat.
 
 use crate::icons;
+use crate::file_icons;
 use crate::look::{ago, look, tool, Icon, slide, Look};
 use crate::markdown::{self, Block, Run};
 use crate::media::{self, Share};
 use crate::model::{Artifact, Chat, Plan, Poll, Task, Thread};
 use crate::view::{Act, Window};
-use cpui::{Motion, Rect, Response, Ui};
+use cpui::{Color, Motion, Rect, Response, Ui};
 use serde_json::json;
 use std::io::Read;
 use std::path::Path;
@@ -31,6 +32,25 @@ pub enum Thing {
     Thread(String),
     Poll(String),
     Plan(String),
+}
+
+/// Which of the documents are listed.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Only {
+    #[default]
+    All,
+    Files,
+    Pictures,
+}
+
+/// What marks a thing in the list: its icon, in a colour of its own if it has one.
+#[derive(Clone, Copy)]
+struct Mark(Icon, Option<Color>);
+
+impl From<Icon> for Mark {
+    fn from(icon: Icon) -> Mark {
+        Mark(icon, None)
+    }
 }
 
 /// How far from its card's edge the buttons beside the arrow end.
@@ -64,6 +84,7 @@ pub struct State {
     /// The words a thread is to be begun about: the message, and what of it.
     pub about: Option<(String, String)>,
     pub search: String,
+    only: Only,
     say: String,
     task: String,
     list: String,
@@ -212,8 +233,19 @@ impl Window {
             let hint = if tab == Tab::Tasks { tr!("搜尋計畫和任務…") } else if tab == Tab::Know { tr!("搜尋這個聊天看得到的知識…") } else { tr!("搜尋：#3、@claude、或任何字") };
             ui.text_input(&mut self.mat.search).placeholder(hint).small().w_fill();
         });
+        if tab == Tab::Docs {
+            let pictures = docs.iter().filter(|a| is_picture(a)).count();
+            ui.row().w_fill().px(12).pb(8).gap(2).children(|ui| {
+                for (only, name, n) in [(Only::All, tr!("全部"), docs.len()), (Only::Files, tr!("many§檔案"), docs.len() - pictures), (Only::Pictures, tr!("many§圖片"), pictures)] {
+                    if ui.key(name, |ui| crate::know::chip(ui, l, None, name, Some(n), self.mat.only == only)) {
+                        self.mat.only = only;
+                    }
+                }
+            });
+        }
+        let only = if tab == Tab::Docs { self.mat.only } else { Only::All };
         let q = self.mat.search.clone();
-        ui.key((panel, tab as u8), |ui| ui.scroll().fill().px(12).pb(16).gap(6).children(|ui| {
+        ui.key((panel, tab as u8, only as u8), |ui| ui.scroll().fill().px(12).pb(16).gap(6).children(|ui| {
             if tab == Tab::Know {
                 return self.know_pane(ui, panel, chat, &q);
             }
@@ -230,9 +262,12 @@ impl Window {
                 }
             }
             if matches!(tab, Tab::All | Tab::Docs) {
-                for a in docs.iter().rev().filter(|a| found(&q, 0, &[&a.title, chat.name(&a.by)])) {
-                    any = true;
+                for a in docs.iter().rev().filter(|a| only == Only::All || is_picture(a) == (only == Only::Pictures)) {
                     let (icon, kind) = kind_of(a);
+                    if !found(&q, 0, &[&a.title, chat.name(&a.by), &kind]) {
+                        continue;
+                    }
+                    any = true;
                     let about = format!("@{} · {}", chat.name(&a.by), ago(a.updated));
                     let it = match a.kind.as_str() {
                         "doc" | "diagram" if crate::web::there() => Some(Thing::Doc(a.target.clone())),
@@ -240,9 +275,9 @@ impl Window {
                         _ => None,
                     };
                     match it {
-                        Some(it) => self.card(ui, panel, chat, it, icon, &a.title, kind, &about, l),
+                        Some(it) => self.card(ui, panel, chat, it, icon, &a.title, &kind, &about, l),
                         // Seen in a browser alone.
-                        None => if ui.key(&a.id, |ui| line(ui, icon, &a.title, kind, &about, None, l)).clicked() {
+                        None => if ui.key(&a.id, |ui| line(ui, icon, &a.title, &kind, &about, None, l)).clicked() {
                             self.acts.push(if a.kind == "page" { Act::Page(a.target.clone()) } else { Act::Doc { panel: panel.into(), id: a.target.clone() } });
                         }
                     }
@@ -261,6 +296,7 @@ impl Window {
                 let none = match tab {
                     _ if !q.trim().is_empty() => tr!("沒有符合的"),
                     Tab::Threads => tr!("還沒有討論串。在 agent 的回覆裡反白一段文字，選「討論這段」。"),
+                    Tab::Docs if only == Only::Pictures => tr!("還沒有圖片。agent 分享的圖片會在這裡。"),
                     Tab::Docs => tr!("還沒有文件。agent 寫的文件和分享的檔案會在這裡。"),
                     Tab::Polls => tr!("還沒有投票。"),
                     _ => tr!("還沒有素材。討論串、文件和投票會在這裡。"),
@@ -394,7 +430,8 @@ impl Window {
     /// A thing in the list; a click unfolds it. What else can be done with it is there while the
     /// pointer is on it, where it is once unfolded.
     #[allow(clippy::too_many_arguments)]
-    fn card(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, it: Thing, icon: Icon, title: &str, kind: &str, about: &str, l: Look) {
+    fn card(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, it: Thing, icon: impl Into<Mark>, title: &str, kind: &str, about: &str, l: Look) {
+        let icon = icon.into();
         let r = ui.key(format!("{it:?}"), |ui| ui.column().w_fill().children(|ui| {
             let r = line(ui, icon, title, kind, about, Some(false), l);
             let over = ui.local("over", || false);
@@ -469,13 +506,16 @@ impl Window {
             Thing::Doc(id) => {
                 let a = chat.artifacts.iter().find(|a| a.target == *id && a.kind != "file");
                 let named = self.project_of(panel).and_then(|p| p.docs.iter().find(|d| d.id == *id)).map(|d| d.title.clone());
-                let (icon, kind) = a.map_or((icons::DOC, tr!("網頁")), kind_of);
+                let (icon, kind) = a.map_or((icons::DOC.into(), tr!("網頁").into()), kind_of);
                 Some((icon, named.or(a.map(|a| a.title.clone())).unwrap_or(tr!("文件").into()), kind, a.map(by).unwrap_or_default()))
             }
-            Thing::File(id) => file(id).map(|a| (icons::ATTACH, a.title.clone(), tr!("檔案"), by(a))),
-            Thing::Thread(id) => chat.threads.iter().find(|t| t.id == *id).map(|t| (icons::THREAD, if t.quote.trim().is_empty() { tr!("整則回覆").into() } else { t.quote.trim().to_string() }, tr!("one§討論串"), format!("@{} · {}", chat.name(&t.agent), ago(t.updated)))),
-            Thing::Poll(id) => chat.polls.iter().find(|p| p.id == *id).map(|p| (icons::POLL, p.question.clone(), tr!("one§投票"), outcome(p))),
-            Thing::Plan(id) => chat.plans.iter().find(|p| p.id == *id).map(|p| (icons::TODO_LIST, p.name.clone(), tr!("任務"), format!("{}/{}", p.done(), p.items.len()))),
+            Thing::File(id) => file(id).map(|a| {
+                let (icon, kind) = kind_of(a);
+                (icon, a.title.clone(), kind, by(a))
+            }),
+            Thing::Thread(id) => chat.threads.iter().find(|t| t.id == *id).map(|t| (icons::THREAD.into(), if t.quote.trim().is_empty() { tr!("整則回覆").into() } else { t.quote.trim().to_string() }, tr!("one§討論串").into(), format!("@{} · {}", chat.name(&t.agent), ago(t.updated)))),
+            Thing::Poll(id) => chat.polls.iter().find(|p| p.id == *id).map(|p| (icons::POLL.into(), p.question.clone(), tr!("one§投票").into(), outcome(p))),
+            Thing::Plan(id) => chat.plans.iter().find(|p| p.id == *id).map(|p| (icons::TODO_LIST.into(), p.name.clone(), tr!("任務").into(), format!("{}/{}", p.done(), p.items.len()))),
         };
         let Some((icon, title, kind, about)) = head else { return };
         let area = self.mat.area;
@@ -498,7 +538,7 @@ impl Window {
         let card = if still { card } else { card.overflow_hidden() };
         card.children(|ui| {
             ui.row().w_fill().pr(7).gap(2).items_center().children(|ui| {
-                let r = ui.column().w(cpui::Sizing::FILL).children(|ui| line(ui, icon, &title, kind, &about, Some(true), l));
+                let r = ui.column().w(cpui::Sizing::FILL).children(|ui| line(ui, icon, &title, &kind, &about, Some(true), l));
                 ui.tooltip(&r, tr!("收起"));
                 if r.clicked() {
                     self.mat.folding = true;
@@ -600,11 +640,13 @@ fn outcome(p: &Poll) -> String {
 }
 
 /// One thing of the list, or the head of its card (`open`); its response.
-fn line(ui: &mut Ui<'_>, icon: Icon, title: &str, kind: &str, about: &str, open: Option<bool>, l: Look) -> Response {
+fn line(ui: &mut Ui<'_>, Mark(icon, ink): Mark, title: &str, kind: &str, about: &str, open: Option<bool>, l: Look) -> Response {
     let row = ui.row().w_fill().px(10).py(8).gap(12).items_center().rounded(10);
     let row = if open == Some(true) { row } else { row.border(1, l.line).bg(l.raised).hover(|s| s.border(1, l.line_strong)) };
     row.children_with_response(|ui| {
-        ui.icon(icon).size(14).text_color(l.dim);
+        // A dark one is made lighter where it is on something dark.
+        let ink = ink.map_or(l.dim, |c| if ui.theme().is_dark() { c.mix(Color::hex(0xffffff), 0.3) } else { c });
+        ui.icon(icon).size(16).text_color(ink);
         ui.column().w_fill().gap(4).children(|ui| {
             ui.text(title).text_size(12.5).line_clamp(2);
             ui.row().gap(8).items_center().children(|ui| {
@@ -618,13 +660,28 @@ fn line(ui: &mut Ui<'_>, icon: Icon, title: &str, kind: &str, about: &str, open:
     }).1
 }
 
-fn kind_of(a: &Artifact) -> (Icon, &'static str) {
-    match a.kind.as_str() {
+/// Its mark, and what it is in a word: of a file, what its name ends in.
+fn kind_of(a: &Artifact) -> (Mark, String) {
+    let (icon, kind) = match a.kind.as_str() {
+        "file" => {
+            let (icon, ink) = file_icons::of(&a.target);
+            return (Mark(icon, ink.map(Color::hex)), ending(&a.target).unwrap_or(tr!("檔案").into()));
+        }
         "page" => (icons::PAGE, tr!("網址")),
-        "file" => (icons::ATTACH, tr!("檔案")),
         "diagram" => (icons::OUTPUTS, tr!("圖")),
         _ => (icons::DOC, tr!("網頁")),
-    }
+    };
+    (icon.into(), kind.into())
+}
+
+/// What a file's name ends in, as it is spoken of: PNG.
+fn ending(path: &str) -> Option<String> {
+    let (name, kind) = path.rsplit(['/', '\\']).next()?.rsplit_once('.')?;
+    (!name.is_empty() && (1..=8).contains(&kind.len()) && kind.chars().all(|c| c.is_ascii_alphanumeric())).then(|| kind.to_uppercase())
+}
+
+fn is_picture(a: &Artifact) -> bool {
+    a.kind == "file" && media::is_picture(&a.target)
 }
 
 /// A file's words, by its kind; the first of a long one.

@@ -2972,6 +2972,42 @@ mod tests {
     }
 
     #[test]
+    fn files_are_marked_by_their_kind_and_pictures_are_listed_apart() {
+        let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
+        let names = ["a.png", "b.JPG", "c.heic", "d.md", "e.json", "f.mp4", "g.mp3", "h.rs", "i.cs", "j.csv", "k.pdf", "l.zip", "m.txt", "NOTICE"];
+        let mut all: Vec<_> = names.iter().map(|n| json!({ "id": n, "kind": "file", "target": format!("out/{n}"), "title": format!("檔 {}", &n[..1]), "by": "a" })).collect();
+        all.push(json!({ "id": "x", "kind": "doc", "target": "x", "title": "報告", "by": "a" }));
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": "idle" }], "messages": [msg("1", 1, "you", "text", "hi")], "artifacts": all } }));
+        h.app.materials = Some(Tab::Docs);
+        h.settle();
+        picture(&mut h, "mat-kinds");
+        for kind in ["PNG", "JPG", "HEIC", "MD", "JSON", "MP4", "RS"] {
+            h.app.mat.search = kind.into();
+            h.settle();
+            assert!(shows(&h, kind), "{kind}");
+        }
+        h.app.mat.search.clear();
+        h.settle();
+        assert!(shows(&h, "圖片") && shows(&h, "3") && shows(&h, "12"));
+        h.click(Role::Label, "圖片");
+        h.settle();
+        picture(&mut h, "mat-pictures");
+        assert!(shows(&h, "檔 a") && shows(&h, "檔 b") && shows(&h, "檔 c") && !shows(&h, "檔 d") && !shows(&h, "報告"));
+        h.click(Role::Label, "檔案");
+        h.settle();
+        assert!(!shows(&h, "檔 a") && shows(&h, "報告"));
+        // The chip, and one whose name ends in nothing.
+        assert_eq!(h.all(Role::Label).iter().filter(|e| e.name() == Some("檔案")).count(), 2);
+        // Its card says the same once it is unfolded.
+        h.app.model.theme = Some(Some("default-dark".into()));
+        h.settle();
+        picture(&mut h, "mat-files");
+        h.app.mat.show(Thing::File("e.json".into()));
+        h.settle();
+        assert_eq!(h.all(Role::Label).iter().filter(|e| e.name() == Some("JSON")).count(), 2);
+    }
+
+    #[test]
     fn a_turn_the_pointer_is_on_tells_what_ran_it_and_what_it_took() {
         let mut m = msg("2", 2, "a", "text", "第一段字。");
         m["turn"] = true.into();

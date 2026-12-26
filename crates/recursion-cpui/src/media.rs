@@ -32,6 +32,12 @@ pub fn kind_of(path: &str) -> Option<Kind> {
     })
 }
 
+/// Whether a file is a picture by its name, also of a kind that can't be shown here.
+pub fn is_picture(path: &str) -> bool {
+    let kind = path.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
+    kind_of(path) == Some(Kind::Picture) || ["bmp", "avif", "heic", "tif", "tiff"].contains(&kind.as_str())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Share {
     pub id: String,
