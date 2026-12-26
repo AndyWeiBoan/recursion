@@ -434,7 +434,13 @@ mod tests {
         h.app.got(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [], "messages": [{ "id": "p1", "seq": 1, "from": "you", "kind": "text", "text": "| 甲欄 | 乙欄 |\n|---|---|\n| 一 | 二 |" }] } }));
         h.settle();
         let words = h.all(Role::Label).into_iter().filter(|e| e.name().is_some_and(|n| n.contains("乙欄"))).map(|e| e.rect()).next().unwrap();
-        assert!(words.w > 20.0, "{words:?}");
+        // The bubble ends 24 before the part does: all of the table is in it.
+        let edge = h.find(Role::Splitter, "左右的分隔線").unwrap().rect().x;
+        assert!(words.w > 20.0 && words.right() < edge - 24.0, "{words:?} {edge}");
+        picture(&mut h, "bubble-table");
+        h.app.got(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [], "messages": [{ "id": "p1", "seq": 1, "from": "you", "kind": "text", "text": "| 甲欄很長的一個標題 | 乙欄也是很長的一個標題 | 丙 |\n|---|---|---|\n| 一 | 二二二二二二二二二二二二二二二二二二二二二二二二二二二二二二 | 三 |" }] } }));
+        h.settle();
+        picture(&mut h, "bubble-table-wide");
     }
 
     #[test]

@@ -253,6 +253,13 @@ fn columns(rows: &[Vec<Vec<Run>>], size: f32, room: f32) -> Vec<f32> {
     w
 }
 
+/// How wide what has a table in it would be, with all the room there is; none without one. Beside
+/// words it takes all of it.
+pub fn table_width(blocks: &[Block], size: f32) -> Option<f32> {
+    let each: Vec<Option<f32>> = blocks.iter().map(|b| if let Block::Table(rows) = b { Some(columns(rows, size - 1.0, f32::MAX).iter().sum()) } else { None }).collect();
+    each.iter().any(Option::is_some).then(|| each.iter().map(|w| w.unwrap_or(f32::MAX)).fold(0.0, f32::max))
+}
+
 /// Draws the blocks, their text of `size`; the link clicked, if one was.
 pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32) -> Option<String> {
     let mut clicked = None;

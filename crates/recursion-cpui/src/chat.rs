@@ -635,7 +635,11 @@ impl Say<'_> {
         let most = ui.available_width() * 0.78;
         ui.column().w_fill().pt(22).pb(6).gap(2).items_end().children_with_response(|ui| {
             let over = ui.local("over", || false);
-            let link = ui.column().max_w(most).px(15).py(11).gap(6).rounded(16).bg(l.bubble).children(|ui| self.words(ui, 13.5));
+            // A table takes the room it is given and asks for none, so its bubble is given it.
+            let table = Some(&self.m.text).filter(|t| t.contains('|')).and_then(|t| crate::markdown::table_width(&crate::markdown::parse(t), 13.5));
+            let bubble = ui.column().max_w(most);
+            let bubble = if let Some(w) = table { bubble.w((w + 31.0).min(most)) } else { bubble };
+            let link = bubble.px(15).py(11).gap(6).rounded(16).bg(l.bubble).children(|ui| self.words(ui, 13.5));
             let (_, r) = ui.row().h(28).gap(4).items_center().opacity(if over { 1.0 } else { 0.0 }).children_with_response(|ui| {
                 ui.text(format_args!("#{} · {}", self.m.seq, clock(self.m.ts))).text_size(11.5).text_color(l.dim);
                 if tool(ui, icons::COPY.at(15.0), tr!("複製文字"), false).clicked() {
