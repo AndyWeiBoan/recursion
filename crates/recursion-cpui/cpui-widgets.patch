@@ -901,3 +901,29 @@ diff -ruN a/src/ui.rs b/src/ui.rs
      /// Draws a frame once `delay` has passed, and none before it unless something else changes:
      /// for a clock, a countdown, or a time such as "5 min ago". The earliest of a frame's
      /// requests wins.
+--- a/src/ui/feedback.rs	2026-12-27 01:44:35.319382908 +0800
++++ b/src/ui/feedback.rs	2026-12-27 01:44:35.306039531 +0800
+@@ -476,9 +476,14 @@
+     }
+ 
+     pub(super) fn spinner_leaf(&mut self, size: f32, color: Color) {
++        // In steps, all spinners in the same: each step draws the whole window anew.
++        const STEP: u128 = 100;
++        let now = self.ctx.now();
++        let ms = now.saturating_duration_since(self.ctx.epoch).as_millis();
+         // In f64 until it is a part of one turn: a window open for days would jerk.
+-        let elapsed = (self.ctx.now()).saturating_duration_since(self.ctx.epoch).as_secs_f64();
++        let elapsed = (ms / STEP * STEP) as f64 / 1000.0;
+         let from = ((elapsed / SECONDS_PER_TURN).fract() * std::f64::consts::TAU) as f32;
++        self.ctx.wake_at(now + std::time::Duration::from_millis((STEP - ms % STEP) as u64));
+         self.canvas(size, size).decoration().paint(|p| {
+             let (c, w) = (size / 2.0, (size * 0.12).max(1.2));
+             let r = c - w / 2.0 - 0.3;
+@@ -487,7 +492,6 @@
+             arc.arc((c, c), r, from, from + std::f32::consts::TAU * 0.28);
+             p.stroke_path(&arc, crate::StrokeStyle::new(w).cap(crate::LineCap::Round), color);
+         });
+-        self.ctx.repaint = true;
+     }
+ }
+ 

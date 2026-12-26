@@ -1793,7 +1793,6 @@ mod tests {
         let whole = "看看：\n\n```openui\nroot = Choices(\"哪個？\",[\"甲乙\",\"丙丁\"])\n```";
         for (i, _) in whole.char_indices().skip(8) {
             h.app.got(talk(json!([part(&whole[..i], true)])));
-            // What is at work turns round and round: it doesn't settle.
             h.advance(Duration::from_millis(40));
             assert!(h.find(Role::Button, "複製").is_none(), "its source showed at {}", &whole[..i]);
         }
@@ -2896,7 +2895,6 @@ mod tests {
         (chat.members[0].status, chat.members[1].status) = ("thinking".into(), "thinking".into());
         h.advance(Duration::from_millis(600));
         assert!(there(&h, "@claude、@codex 思考中…"));
-        // The step it is on turns: nothing comes to rest until the turn is over.
         let calm = |h: &mut Harness<Window>| drop(h.advance(std::time::Duration::from_millis(600)));
         for (seq, state) in [(20, "doing"), (21, "done")] {
             h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "todo", "seq": 20, "from": "a", "kind": "todo", "todos": [{ "text": "看原版", "state": state }, { "text": "補提示", "state": if seq == 20 { "todo" } else { "doing" } }] } }));
@@ -3601,7 +3599,7 @@ mod tests {
         assert_eq!(h.app.lines["p"].1[1..], [Row::Name(1), Row::Think { at: 1, calls: (3..11).collect(), plans: vec![] }, Row::Text { at: 2, head: false }, Row::Tools((3..11).collect()), Row::End(2)]);
         h.get(Role::Button, "思考中…");
         assert!(shows(&h, "再補回那一行。"), "the newest of it");
-        assert!(h.output().repaint, "something turns though no tool runs");
+        assert!(!h.output().repaint, "nothing moves while it works: each frame draws the whole window");
         picture(&mut h, "think-live");
         h.click(Role::Button, "跑了 8 個工具（1 個失敗）");
         calm(&mut h);

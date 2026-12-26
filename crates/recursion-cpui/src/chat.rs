@@ -1,7 +1,7 @@
 //! The log: what was said, by whom, and what can be done with it.
 
 use crate::icons;
-use crate::look::{avatar, clock, color_of, look, tool};
+use crate::look::{RUNS, avatar, clock, color_of, look, tool};
 use crate::markdown::{self, Block};
 use crate::media::{self, Media, Share};
 use crate::plan::{keeps_list, step_at, Plan};
@@ -720,7 +720,7 @@ impl Say<'_> {
                     });
                 }
                 if turns {
-                    ui.spinner().size(12);
+                    ui.column().size(7, 7).rounded_full().bg(cpui::Color::hex(RUNS)).children(|_| {});
                 }
                 if over {
                     ui.text(self.about(who)).text_size(12).text_color(l.dim).truncate();
@@ -876,8 +876,8 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
     };
     let icon = if open { icons::DROPDOWN } else { icons::EXPAND };
     let mut th = ui.theme();
-    th.foreground = l.dim;
-    let clicked = ui.with_theme(th, |ui| ui.button(label).ghost().small().icon(icon).busy(running).clicked());
+    th.foreground = if running { cpui::Color::hex(RUNS) } else { l.dim };
+    let clicked = ui.with_theme(th, |ui| ui.button(label).ghost().small().icon(icon).clicked());
     if clicked {
         if open {
             unfolded.remove(id);
@@ -1046,7 +1046,7 @@ fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
             Stands::Asks => (tr!("等你同意"), l.warn),
             Stands::Failed => (tr!("失敗"), l.err),
             Stands::Stopped => (tr!("已停止"), l.dim),
-            Stands::Runs => (tr!("執行中"), cpui::Color::hex(0x4a90d9)),
+            Stands::Runs => (tr!("執行中"), cpui::Color::hex(RUNS)),
             Stands::Done => (tr!("完成"), l.dim),
         };
         ui.icon(icons::ROBOT).size(15).text_color(color);
@@ -1190,9 +1190,9 @@ fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, turns: bool, u
         tr!("想了 {} 段 · {}", steps.len(), took(ms.max(1000) / 1000 * 1000))
     };
     let mut th = ui.theme();
-    th.foreground = l.dim;
+    th.foreground = if turns { cpui::Color::hex(RUNS) } else { l.dim };
     let clicked = ui.row().w_fill().gap(2).items_center().children(|ui| {
-        let b = ui.with_theme(th, |ui| ui.button(head).ghost().small().icon(if open { icons::DROPDOWN } else { icons::EXPAND }).busy(turns).clicked());
+        let b = ui.with_theme(th, |ui| ui.button(head).ghost().small().icon(if open { icons::DROPDOWN } else { icons::EXPAND }).clicked());
         if going && !open {
             let last = steps.last().and_then(|s| s.text.trim().rsplit("\n\n").next()).unwrap_or("");
             let line = last.replace("**", "").replace('`', "").split_whitespace().collect::<Vec<_>>().join(" ");

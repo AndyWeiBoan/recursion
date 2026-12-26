@@ -2,7 +2,7 @@
 
 use crate::home::{ring, DASHBOARD, KNOWLEDGE, WELCOME};
 use crate::icons;
-use crate::look::{ago, anew, avatar, beside, dot, look, now, tool, tool_if, zone, Icon, Look};
+use crate::look::{ago, anew, beside, dot, look, now, tool, tool_if, zone, Icon, Look};
 use crate::model::{Entry, Kind, Member, Model, Project};
 use crate::settings::Of;
 use crate::view::{new_window, Act, Window, BAR};
@@ -593,7 +593,7 @@ impl Window {
                             ui.key((&c.panel, &m.id), |ui| {
                                 let row = ui.row().w_fill().h(41).px(8).gap(8).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5)));
                                 let (_, r) = row.children_with_response(|ui| {
-                                    avatar(ui, &m.kind, 16);
+                                    crate::look::agent(ui, &m.kind, 16, !m.idle());
                                     ui.column().w_fill().children(|ui| {
                                         ui.text(format_args!("@{}", m.alias)).text_size(12.5).font_semibold().truncate();
                                         let what = if m.waits() && !m.waiting_for.is_empty() { format!(" · {}", m.waiting_for) } else { String::new() };

@@ -4,7 +4,7 @@
 //! time. 👎 sends the agent back to a step.
 use crate::chat::{call, flip, more, one_open, stands, sub_name, subs, took, Stands, TOOLS_SHOWN};
 use crate::icons;
-use crate::look::{clock, look, now, tool};
+use crate::look::{RUNS, clock, look, now, tool};
 use crate::model::{Chat, Msg, Step, Thought};
 use crate::view::Act;
 use cpui::Ui;
@@ -121,15 +121,18 @@ impl Plan<'_> {
             let every = format!("all:{}", m.id);
             let all = unfolded.contains(&every);
             let shown = if n <= FEW || all { 0..n } else { let from = self.from(unfolded); from..from + STEPS };
-            if n > FEW {
-                ui.row().pl(12).children(|ui| more(ui, if all { tr!("只看目前 {STEPS} 項") } else { tr!("顯示全部 {n} 項") }, &every, unfolded));
-            }
-            let keys: Vec<String> = m.todos.iter().map(|s| self.key(s)).collect();
-            let before: Vec<bool> = keys.iter().map(|k| unfolded.contains(k)).collect();
-            for i in shown {
-                ui.key(i, |ui| self.step(ui, i, acts, unfolded));
-            }
-            one_open(unfolded, &keys, &before);
+            // Under the words of the list's own line, not beside its arrow.
+            ui.column().w_fill().pl(18).children(|ui| {
+                if n > FEW {
+                    ui.row().ml(-5).children(|ui| more(ui, if all { tr!("只看目前 {STEPS} 項") } else { tr!("顯示全部 {n} 項") }, &every, unfolded));
+                }
+                let keys: Vec<String> = m.todos.iter().map(|s| self.key(s)).collect();
+                let before: Vec<bool> = keys.iter().map(|k| unfolded.contains(k)).collect();
+                for i in shown {
+                    ui.key(i, |ui| self.step(ui, i, acts, unfolded));
+                }
+                one_open(unfolded, &keys, &before);
+            });
         }
         if self.live && whole > 0 {
             ui.request_repaint_after(std::time::Duration::from_millis(1000 - whole % 1000));
@@ -241,9 +244,10 @@ impl Plan<'_> {
                 ui.row().w(12).children(|ui| if !bits.is_empty() {
                     ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
                 });
-                if doing && !self.chat.members.iter().any(|m| m.id == self.m.from && m.waits()) {
-                    ui.spinner().size(10);
-                } else {
+                {
+                    // In colour while its agent is at it, not while that waits for the human.
+                    let on = doing && !self.chat.members.iter().any(|m| m.id == self.m.from && m.waits());
+                    let color = if on { cpui::Color::hex(RUNS) } else { color };
                     ui.canvas(10, 10).pointer_events_none().paint(|p| {
                         let mut line = cpui::Path::new();
                         if over {

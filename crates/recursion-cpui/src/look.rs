@@ -203,6 +203,25 @@ pub fn color_of(id: &str) -> Color {
     Color::hex(COLORS[h as usize % COLORS.len()])
 }
 
+/// What is being done now, wherever that is told by a colour. Nothing turns for it: what moves has
+/// the whole window drawn anew.
+pub const RUNS: u32 = 0x4a90d9;
+
+/// An agent's mark by whether it is at work: at rest it is gray and faint, as what is disabled.
+pub fn agent(ui: &mut Ui<'_>, kind: &str, size: u32, works: bool) {
+    thread_local! {
+        static GRAY: [Bitmap; 2] = [include_bytes!("../assets/claude-rest.png").as_slice(), include_bytes!("../assets/acp-rest.png")].map(|b| Bitmap::from_png(b).expect("a mark of ours"));
+    }
+    ui.row().opacity(if works { 1.0 } else { 0.38 }).children(|ui| match kind {
+        // Black and white as it is.
+        _ if works || kind == "codex" => avatar(ui, kind, size),
+        _ => {
+            let mark = GRAY.with(|m| m[(kind != "claude") as usize].clone());
+            ui.image(&mark).size(size, size);
+        }
+    });
+}
+
 /// An agent's mark: its maker's.
 pub fn avatar(ui: &mut Ui<'_>, kind: &str, size: u32) {
     thread_local! {
