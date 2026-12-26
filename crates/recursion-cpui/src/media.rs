@@ -135,14 +135,17 @@ struct Open {
     zoom: f32,
     pan: (f32, f32),
     from: Option<((f32, f32), (f32, f32))>,
+    /// Where it is shown, as last drawn.
+    area: Rect,
 }
 
 impl Open {
-    fn closer(&mut self, to: f32) {
-        self.zoom = to.clamp(1.0, 8.0);
-        if self.zoom == 1.0 {
-            self.pan = (0.0, 0.0);
-        }
+    /// What is at `about`, told from the middle of the stage, stays there.
+    fn closer(&mut self, to: f32, about: (f32, f32)) {
+        let to = to.clamp(0.25, 8.0);
+        let by = to / self.zoom;
+        self.zoom = to;
+        self.pan = if to <= 1.0 { (0.0, 0.0) } else { (about.0 - (about.0 - self.pan.0) * by, about.1 - (about.1 - self.pan.1) * by) };
     }
 }
 
@@ -340,7 +343,7 @@ impl Media {
                 (o.at, o.zoom, o.pan) = ((o.at + step) % n, 1.0, (0.0, 0.0));
             }
             for c in ui.input().text.chars() {
-                o.closer(match c { '+' | '=' => o.zoom * 1.25, '-' => o.zoom / 1.25, '0' => 1.0, _ => o.zoom });
+                o.closer(match c { '+' | '=' => o.zoom * 1.25, '-' => o.zoom / 1.25, '0' => 1.0, _ => o.zoom }, (0.0, 0.0));
             }
             if ui.take_key(Key::Escape) {
                 self.open = None;
@@ -446,7 +449,7 @@ impl Media {
     }
 
     pub fn look_at(&mut self, all: Vec<Share>, at: usize, panel: &str, root: &Path) {
-        self.open = Some(Open { panel: panel.into(), root: root.into(), all, at, zoom: 1.0, pan: (0.0, 0.0), from: None });
+        self.open = Some(Open { panel: panel.into(), root: root.into(), all, at, zoom: 1.0, pan: (0.0, 0.0), from: None, area: Rect::default() });
     }
 
     /// A picture the human sends or sent, small (in `within`) among what goes with the words; false if it can't be shown.
@@ -840,29 +843,17 @@ impl Window {
         let s = o.all[o.at].clone();
         let path = o.root.join(&s.path);
         let got = self.media.picture(ui, &path, WHOLE);
-        let (many, mut shut, mut zoom) = (o.all.len() > 1, false, o.zoom);
+        let (many, mut shut, mut zoom, mut about) = (o.all.len() > 1, false, o.zoom, (0.0, 0.0));
+        // Its name begins after the window's own buttons.
+        let left = self.lights_width(ui).max(12.0);
         let white = Color::hex(0xf2f2f2);
-        ui.overlay(Place::Fill).bg(Color::hex(0).alpha(0.82)).children(|ui| {
-            ui.row().w_fill().h(46).px(12).gap(2).items_center().children(|ui| {
+        ui.overlay(Place::Fill).bg(Color::hex(0).alpha(0.9)).children(|ui| {
+            ui.row().w_fill().h(46).pl(left).pr(12).gap(2).items_center().children(|ui| {
                 ui.text(s.name()).text_size(13).text_color(white).truncate();
                 if many {
                     ui.text(tr!("　{} / {}", o.at + 1, o.all.len())).text_size(13).text_color(white.alpha(0.6));
                 }
                 ui.spacer();
-                if glass(ui, tr!("縮小（−）"), icons::MINUS, 30.0, 0.0).clicked() {
-                    zoom /= 1.25;
-                }
-                let now = format!("{:.0}%", o.zoom * 100.0);
-                if button(ui, tr!("符合視窗（0）"), (48.0, 30.0), |p, _| {
-                    let f = cpui::Font::new(cpui::FontKind::Ui, 12.0);
-                    let w = p.measure(f, &now);
-                    p.text(f, ((48.0 - w) / 2.0, 6.0), &now, white);
-                }).clicked() {
-                    zoom = 1.0;
-                }
-                if glass(ui, tr!("放大（+）"), icons::ADD, 30.0, 0.0).clicked() {
-                    zoom *= 1.25;
-                }
                 if glass(ui, tr!("複製圖片"), icons::COPY, 30.0, 0.0).clicked() {
                     if let Some(i) = got.as_ref().and_then(|g| g.as_ref()).and_then(|g| ClipboardImage::from_bitmap(&g.0)) {
                         ui.copy_image(i);
@@ -879,23 +870,34 @@ impl Window {
             });
             let mut stage = None;
             ui.stack().fill().overflow_hidden().children(|ui| {
-                let r = ui.canvas(Sizing::FILL, Sizing::FILL).aria_label(tr!("圖片")).keys(&[Key::Escape, Key::Left, Key::Right]).track_pointer().paint(|_| {});
-                let area = r.rect();
+                let area = o.area;
+                let mut shown = None;
                 match &got {
                     Some(Some((b, _))) => {
                         let (bw, bh) = (b.size().0 as f32 / k, b.size().1 as f32 / k);
-                        let fit = ((area.w - 96.0) / bw).min(area.h / bh).min(1.0).max(0.01) * o.zoom;
-                        let (iw, ih) = (bw * fit, bh * fit);
-                        let at = ((area.w - iw) / 2.0 + o.pan.0, (area.h - ih) / 2.0 + o.pan.1);
-                        // A click beside it closes it.
-                        if r.clicked() && o.zoom == 1.0 && ui.pointer().is_some_and(|(x, y)| { let (x, y) = (x - area.x - at.0, y - area.y - at.1); x < 0.0 || y < 0.0 || x > iw || y > ih }) {
-                            shut = true;
+                        // All of it, and no larger than a point for each of its own.
+                        let fit = ((area.w - 96.0) / bw).min(area.h / bh).min(k).max(0.01) * o.zoom;
+                        let size = (bw * fit, bh * fit);
+                        let at = ((area.w - size.0) / 2.0 + o.pan.0, (area.h - size.1) / 2.0 + o.pan.1);
+                        shown = Some((at, size));
+                        if area.w > 0.0 {
+                            ui.column().absolute().left(at.0).top(at.1).children(|ui| drop(ui.image(b).alt(s.name()).size(size.0, size.1)));
                         }
-                        ui.column().absolute().left(at.0).top(at.1).children(|ui| drop(ui.image(b).alt(s.name()).size(iw, ih)));
                     }
                     Some(None) => ui.column().fill().center().children(|ui| drop(ui.text(tr!("無法顯示這張圖片")).text_size(13).text_color(white.alpha(0.75)))),
                     None => ui.column().fill().center().children(|ui| drop(ui.spinner())),
                 }
+                // Over the picture, which would take the wheel and the hand.
+                let r = ui.canvas(Sizing::FILL, Sizing::FILL).aria_label(tr!("圖片")).keys(&[Key::Escape, Key::Left, Key::Right]).track_pointer().paint(|_| {});
+                if r.rect() != area {
+                    o.area = r.rect();
+                    ui.request_repaint();
+                }
+                // A click beside it closes it.
+                shut |= r.clicked() && o.zoom <= 1.0 && shown.zip(ui.pointer()).is_some_and(|((at, size), (x, y))| {
+                    let (x, y) = (x - area.x - at.0, y - area.y - at.1);
+                    x < 0.0 || y < 0.0 || x > size.0 || y > size.1
+                });
                 if many {
                     for (name, icon, by, right) in [(tr!("上一張（←）"), icons::PREV, o.all.len() - 1, false), (tr!("下一張（→）"), icons::NEXT, 1, true)] {
                         let side = ui.column().fill().justify_center().px(12);
@@ -907,6 +909,22 @@ impl Window {
                         });
                     }
                 }
+                ui.column().fill().justify_end().items_center().pb(14).children(|ui| ui.row().p(3).gap(2).items_center().rounded(11).bg(Color::hex(0x141416).alpha(0.72)).border(1, white.alpha(0.14)).children(|ui| {
+                    if glass(ui, tr!("縮小（−）"), icons::MINUS, 30.0, 0.0).clicked() {
+                        zoom /= 1.25;
+                    }
+                    let now = format!("{:.0}%", o.zoom * 100.0);
+                    if button(ui, tr!("符合視窗（0）"), (48.0, 30.0), |p, _| {
+                        let f = cpui::Font::new(cpui::FontKind::Ui, 12.0);
+                        let w = p.measure(f, &now);
+                        p.text(f, ((48.0 - w) / 2.0, 6.0), &now, white);
+                    }).clicked() {
+                        zoom = 1.0;
+                    }
+                    if glass(ui, tr!("放大（+）"), icons::ADD, 30.0, 0.0).clicked() {
+                        zoom *= 1.25;
+                    }
+                }));
                 stage = Some(r);
             });
             if !s.prompt.is_empty() {
@@ -918,9 +936,17 @@ impl Window {
                 ui.focus(&r);
             }
             let i = ui.input();
+            let middle = |(x, y): (f32, f32)| (x - o.area.x - o.area.w / 2.0, y - o.area.y - o.area.h / 2.0);
+            // By how far, as a trackpad tells it in many small steps.
             if i.scroll != 0.0 && r.hovered() {
-                zoom *= if i.scroll < 0.0 { 1.1 } else { 1.0 / 1.1 };
+                zoom *= (-i.scroll * 0.002).exp();
+                about = ui.pointer().map_or(about, middle);
             }
+            if let Some(p) = ui.pinch_on(&r) {
+                zoom *= p.factor;
+                about = (p.center.0 - o.area.w / 2.0, p.center.1 - o.area.h / 2.0);
+            }
+            let i = ui.input();
             // Held, it is moved about.
             let (pointer, down) = (ui.pointer(), i.down);
             match (pointer, o.from) {
@@ -934,7 +960,7 @@ impl Window {
             }
         });
         if zoom != o.zoom {
-            o.closer(zoom);
+            o.closer(zoom, about);
             ui.request_repaint();
         }
         if !shut {
@@ -1041,6 +1067,56 @@ mod tests {
         }
         h.app.open = Some("p".into());
         until(&mut h, "its first picture", |m| m.plays.values().any(|p| p.picture.is_some()));
+    }
+
+    #[test]
+    fn a_picture_looked_at_whole_is_made_larger_and_smaller_where_the_pointer_is() {
+        let dir = std::env::temp_dir().join(format!("rq-look-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbImage::from_fn(600, 400, |x, y| image::Rgb([x as u8, y as u8, 120])).save(dir.join("a.png")).unwrap();
+        let mut h = window(&dir.to_string_lossy(), vec![call("1", 1, "a.png", "一張圖")]);
+        let s = Share::of("1", "a.png").unwrap();
+        h.app.media.look_at(vec![s], 0, "p", &dir);
+        until(&mut h, "it whole", |m| m.pics.iter().any(|(k, p)| k.1 == WHOLE && p.got.is_some()));
+        h.advance(Duration::from_millis(300));
+        let zoom = |h: &Harness<Window>| h.app.media.open.as_ref().map(|o| o.zoom).unwrap();
+        // In the middle of it, not beside it.
+        h.scroll_at((550.0, 520.0), 0.0, -120.0);
+        h.advance(Duration::from_millis(100));
+        assert!(zoom(&h) > 1.1, "{}", zoom(&h));
+        let rect = |h: &Harness<Window>| h.get(Role::Image, "a.png").rect();
+        // What is under the pointer stays there.
+        let (was, at) = (rect(&h), (650.0, 600.0));
+        h.scroll_at(at, 0.0, -300.0);
+        h.advance(Duration::from_millis(100));
+        let now = rect(&h);
+        assert!(now.w > was.w * 1.7);
+        for (a, b) in [((at.0 - was.x) / was.w, (at.0 - now.x) / now.w), ((at.1 - was.y) / was.h, (at.1 - now.y) / now.h)] {
+            assert!((a - b).abs() < 0.01, "{a} {b}");
+        }
+        // Held, it is moved about.
+        h.drag_at((550.0, 500.0), (600.0, 530.0));
+        h.advance(Duration::from_millis(100));
+        let then = rect(&h);
+        assert!((then.x - now.x - 50.0).abs() < 1.5 && (then.y - now.y - 30.0).abs() < 1.5, "{now:?} {then:?}");
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            h.assert_snapshot("look-closer");
+        }
+        h.click(Role::Button, "符合視窗（0）");
+        h.click(Role::Button, "縮小（−）");
+        assert!((zoom(&h) - 0.8).abs() < 0.01);
+        h.click(Role::Button, "放大（+）");
+        h.type_text("0");
+        assert_eq!(zoom(&h), 1.0);
+        // On it nothing closes; beside it, all does.
+        h.click_at((550.0, 520.0));
+        assert!(h.app.media.open.is_some());
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            h.assert_snapshot("look-whole");
+        }
+        h.click_at((60.0, 200.0));
+        assert!(h.app.media.open.is_none());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Pictures, a sound and a video in a chat, looked at and played, with files of `MEDIA`.
