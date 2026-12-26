@@ -75,8 +75,12 @@ pub enum Act {
     Doc { panel: String, id: String },
     DocWindow { panel: String, id: String },
     DocOutside { panel: String, id: String },
-    /// A page an agent has open, in the system's browser: its address.
+    /// Who is to draw a document.
+    DocBy { id: String, webkit: bool },
+    /// An address of the net's, in a browser here.
     Page(String),
+    /// How putting WebKit on the computer went.
+    WebKit(Result<(), String>),
     File { panel: String, path: String },
     /// A picture sent with a message, beside the chat.
     Picture { panel: String, path: String },
@@ -233,11 +237,17 @@ pub struct Prefs {
     pub dash: crate::dash::Pick,
     /// Where each chat's whiteboard was put, and its size.
     pub boards: std::collections::BTreeMap<String, [f32; 4]>,
+    /// How large each browser's page is drawn, where not at 100%; and as how wide a page or a document
+    /// is, where not as its place.
+    pub web_zoom: std::collections::BTreeMap<String, f32>,
+    pub web_wide: std::collections::BTreeMap<String, u16>,
+    /// Documents to be drawn by WebKit (true) or by Blitz, whatever is in them.
+    pub doc_by: std::collections::BTreeMap<String, bool>,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
     }
 }
 
@@ -600,6 +610,10 @@ impl Window {
                     self.dash.again();
                     self.model.books.again();
                     d.send(json!({ "t": "ws_roster" }));
+                    // Agents' browsers are here.
+                    if crate::web::kit() {
+                        d.send(json!({ "t": "browser_host" }));
+                    }
                     d.send(json!({ "t": "recent_chats" }));
                     // What was missed while away comes with the chat.
                     for p in self.open.as_ref().map_or(vec![], |p| self.beside(p)).iter().filter(|p| self.is_chat(p) && !is_page(p)) {
@@ -888,12 +902,16 @@ impl Window {
         self.ahead.retain(is);
         self.terms.retain(|p, _| is(p) || p.starts_with("setup-"));
         self.prefs.boards.retain(|p, _| is(p));
+        self.prefs.web_zoom.retain(|p, _| is(p));
         self.boards.retain(is);
         self.web.keep(|p| is(&p.to_string()));
         // The window asked for a moment ago: shown now that it is there.
         let new = self.coming.as_ref().and_then(|(s, had)| self.model.projects.iter().find(|p| p.id == *s)?.chats.iter().find(|c| !had.contains(&c.panel)));
         if let Some(p) = new.map(|c| c.panel.clone()) {
             self.coming = None;
+            if let Some(url) = self.web.bound.take() {
+                self.acts.push(Act::Quiet(json!({ "t": "panel_url", "panel": p, "url": url })));
+            }
             return self.open(&p);
         }
         if self.open.as_ref().is_none_or(|o| !is(o)) {
@@ -914,6 +932,14 @@ impl Window {
                     }
                 }
             }
+        }
+    }
+
+    /// A page's says who draws it.
+    fn icon_of(&self, c: &Entry) -> crate::look::Icon {
+        match self.web.by(&c.panel) {
+            Some((by, _)) if c.kind == Kind::Browser => if by { icons::ZAP } else { icons::COMPASS },
+            _ => c.icon(),
         }
     }
 
@@ -1122,10 +1148,10 @@ impl Window {
                 self.act(ui, Act::Send(json!({ "t": "doc_get", "session": p, "doc": id })));
             }
             Act::Page(url) => {
-                if crate::web::on_net(&url) {
-                    crate::chat::open_with_system(&url);
-                }
+                self.go_page(ui, &url);
             }
+            Act::DocBy { id, webkit } => self.doc_by(ui, &id, webkit),
+            Act::WebKit(r) => self.webkit_done(ui, r),
             Act::File { panel, path } => {
                 // Looked at, never run: only kinds that a viewer opens.
                 const SEEN: [&str; 16] = ["md", "txt", "log", "csv", "json", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg", "mp4", "webm", "mp3", "wav"];
@@ -1244,7 +1270,7 @@ impl Window {
                     let tab = ui.row().h(31).max_w(most).pl(11).pr(5).gap(5).items_center().rounded(8).border(1, if on { l.line } else { th.background.alpha(0.0) });
                     let tab = tab.when(on, |t| t.bg(l.raised)).hover(|s| s.bg(l.raised));
                     let (_, r) = tab.children_with_response(|ui| {
-                        ui.icon(own.as_ref().map_or(icons::CHAT, Entry::icon).bold(16.0)).size(16).text_color(if on { th.foreground } else { l.dim });
+                        ui.icon(own.as_ref().map_or(icons::CHAT, |c| self.icon_of(c)).bold(16.0)).size(16).text_color(if on { th.foreground } else { l.dim });
                         ui.text(self.title_of(panel)).text_size(14).text_color(if on { th.foreground } else { l.dim }).truncate();
                         let mut small = th;
                         (small.control_height_sm, small.font_size_sm) = (20.0, 14.0);
@@ -1312,7 +1338,7 @@ impl Window {
             for c in &subs {
                 ui.key(&c.panel, |ui| {
                     let on = !set && self.together(&c.panel, &open);
-                    let (r, close) = sub_tab(ui, c.icon(), &c.title, &tr!("關閉 {}", c.title), on);
+                    let (r, close) = sub_tab(ui, self.icon_of(c), &c.title, &tr!("關閉 {}", c.title), on);
                     ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
                     if close {
                         self.acts.push(crate::side::close(&self.model, &c.panel, &c.title));
@@ -1355,6 +1381,7 @@ impl Window {
         }
         self.poll_form(ui);
         self.browse_dialog(ui);
+        self.webkit_dialog(ui);
         self.split_keys(ui);
         self.settings(ui);
         self.reading(ui);
@@ -1530,6 +1557,9 @@ pub fn new_window(ui: &mut Ui<'_>, acts: &mut Vec<Act>, session: &str) {
     if ui.menu_item(tr!("群聊")).icon(icons::CHAT.thick(16.0)).clicked() {
         acts.push(Act::Create(session.into(), "workspace", None));
     }
+    if crate::web::kit() && ui.menu_item(tr!("瀏覽器")).icon(icons::PAGE.thick(16.0)).clicked() {
+        acts.push(Act::Create(session.into(), "browser", None));
+    }
 }
 
 impl App for Window {
@@ -1556,6 +1586,7 @@ impl App for Window {
         self.send_held();
         self.take_docs(ui);
         self.web_news(ui);
+        self.web_steps(ui);
         self.board_news(ui);
         self.know_news(ui);
         // The daemon keeps the choice for every window; here it is for the next start.

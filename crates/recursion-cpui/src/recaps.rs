@@ -734,7 +734,7 @@ impl Window {
             }
         });
         if let Some(url) = link.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
-            crate::chat::open_with_system(&url);
+            self.acts.push(Act::Page(url));
         }
     }
 }

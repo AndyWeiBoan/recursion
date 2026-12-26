@@ -778,6 +778,8 @@ pub struct Model {
     pub closed: Vec<Closed>,
     /// Come for the window to take: documents asked for, files let in to a chat, a thread opened.
     pub docs: Vec<(String, Option<String>)>,
+    /// What agents are to do in their browsers.
+    pub steps: Vec<Value>,
     /// Answers about whiteboards, and drawings for them.
     pub boards: Vec<Value>,
     pub granted: Vec<(String, Vec<String>)>,
@@ -913,6 +915,7 @@ impl Model {
                 return;
             }
             "canvas" | "canvas_draw" => return self.boards.push(m),
+            "browse_req" => return self.steps.push(m),
             "daemon_info" => return self.info = Some(read(&mut m)),
             "doc" => {
                 if let Some(id) = m["doc"].as_str() {

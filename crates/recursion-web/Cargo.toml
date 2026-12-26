@@ -1,0 +1,29 @@
+# Pages of the net, and documents Blitz can't draw, for the CPUI window (crates/recursion-cpui): drawn
+# out of sight by the WebKit the computer has, in a process of its own, begun with the first page
+# and ended with the last. The packages don't carry WebKit: without it this program alone doesn't
+# start, and the window offers to install it. Its own workspace, as the window's.
+[package]
+name = "recursion-web"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde_json = "1"
+base64 = "0.22"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+cairo-rs = { version = "0.18", features = ["png"] }
+webkit2gtk = { version = "2.0", features = ["v2_40"] }
+javascriptcore-rs = "1.1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+strip = "debuginfo"
+lto = true
+codegen-units = 1

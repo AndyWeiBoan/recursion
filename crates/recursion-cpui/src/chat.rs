@@ -453,7 +453,7 @@ impl Window {
         if let Some(url) = link {
             // Only the web's: a message must not open whatever program a link names.
             if url.starts_with("https://") || url.starts_with("http://") {
-                open_with_system(&url);
+                self.acts.push(Act::Page(url));
             }
         }
         if used {

@@ -504,7 +504,7 @@ fn item_view(ui: &mut Ui<'_>, l: Look, most: u32, i: &Item, shown: Option<&Optio
                         }),
                         "url" if f.value.starts_with("https://") || f.value.starts_with("http://") => {
                             if ui.rich_text(|x| drop(x.link(&f.value, ()))).text_size(13).clicked_key().is_some() {
-                                crate::chat::open_with_system(&f.value);
+                                crate::web::visit(&f.value);
                             }
                         }
                         "code" => drop(ui.text(&f.value).mono().text_size(12.5).line_height(19).selectable().w_fill()),
@@ -545,7 +545,7 @@ fn item_view(ui: &mut Ui<'_>, l: Look, most: u32, i: &Item, shown: Option<&Optio
 fn words(ui: &mut Ui<'_>, text: &str) {
     if let Some(url) = markdown::show(ui, &markdown::parse(text), 13.5) {
         if url.starts_with("https://") || url.starts_with("http://") {
-            crate::chat::open_with_system(&url);
+            crate::web::visit(&url);
         }
     }
 }

@@ -35,9 +35,9 @@ pub fn choose(ui: &mut Ui<'_>, prefs: &mut Prefs, chats: bool, changed: bool) ->
     let (at, last) = (ui.pointer(), ui.pointer());
     let moved = ui.local("pointer", || last) != at;
     ui.local_mut("pointer", || last, |p| *p = at);
-    let pick = if !chats || prefs.kind != "workspace" { "terminal".into() } else { prefs.kind.clone() };
-    for (name, letter, kind, icon) in [(tr!("終端"), 't', "terminal", icons::TERMINAL), (tr!("群聊"), 'g', "workspace", icons::CHAT)] {
-        if !chats && kind == "workspace" {
+    let pick = if !chats && prefs.kind == "workspace" || !crate::web::kit() && prefs.kind == "browser" { "terminal".into() } else { prefs.kind.clone() };
+    for (name, letter, kind, icon) in [(tr!("終端"), 't', "terminal", icons::TERMINAL), (tr!("群聊"), 'g', "workspace", icons::CHAT), (tr!("瀏覽器"), 'b', "browser", icons::PAGE)] {
+        if !chats && kind == "workspace" || kind == "browser" && !crate::web::kit() {
             continue;
         }
         ui.key(kind, |ui| {

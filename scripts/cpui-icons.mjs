@@ -25,6 +25,8 @@ async function nodes(name) {
 const names = [...src.match(/const ICONS = \{([\s\S]*?)\n\}/)[1].matchAll(/^ {2}(\w+): (\w+),/gm)].map((m) => [m[1], m[2]]);
 names.push(["board", "Presentation"]); // the whiteboard's, named by itself in the app
 names.push(["forward", "ArrowRight"]); // a browser's
+// Who draws a page: WebKit, Blitz; and how wide it is drawn.
+for (const [n, from] of [["compass", "Compass"], ["zap", "Zap"], ["phone", "Smartphone"], ["tablet", "Tablet"], ["monitor", "Monitor"]]) names.push([n, from]);
 // Those of the whiteboard's own page (ui/src/canvasEditor.html).
 for (const n of ["MousePointer2", "Square", "MoveUpRight", "Pencil", "Hand", "Spline", "ArrowUpRight", "BrushCleaning", "FileBraces", "ImageDown", "Undo2", "Redo2", "Group", "Ungroup", "Send"]) names.push([`board${n}`, n]);
 let out = `//! The app's icons by the names they have in ui/src/icons.tsx, on a grid of 24. Written by

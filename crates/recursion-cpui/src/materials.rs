@@ -465,7 +465,7 @@ impl Window {
                         markdown::name(&mut words, &chat.names(l.accent));
                         if let Some(url) = markdown::show(ui, &words, 13.5) {
                             if url.starts_with("https://") || url.starts_with("http://") {
-                                crate::chat::open_with_system(&url);
+                                self.acts.push(Act::Page(url));
                             }
                         }
                     });
@@ -661,6 +661,7 @@ impl Window {
     fn doors(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, it: &Thing) -> bool {
         let (a, b) = match it {
             Thing::Doc(id) => {
+                self.widths(ui, id);
                 let a = tool(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false);
                 if a.clicked() {
                     self.acts.push(Act::DocWindow { panel: panel.into(), id: id.into() });
@@ -769,6 +770,9 @@ impl Window {
         let card = if still { card } else { card.overflow_hidden() };
         card.children(|ui| {
             ui.row().w_fill().pr(7).gap(2).items_center().children(|ui| {
+                if let Thing::Doc(id) = &it {
+                    ui.row().pl(7).children(|ui| self.mark(ui, &format!("beside:{id}"), Some(id)));
+                }
                 let r = ui.column().w(cpui::Sizing::FILL).children(|ui| line(ui, icon, &title, &kind, &about, Some(true), l));
                 ui.tooltip(&r, tr!("收起"));
                 if r.clicked() {
@@ -827,7 +831,7 @@ impl Window {
         ui.scroll().fill().p(12).gap(10).children(|ui| match &*words {
             Words::Blocks(b) => if let Some(url) = markdown::show(ui, b, 13.0) {
                 if crate::web::on_net(&url) {
-                    crate::chat::open_with_system(&url);
+                    self.acts.push(Act::Page(url));
                 }
             },
             Words::Plain(t) => drop(ui.text(t).mono().text_size(12).line_height(19).selectable().w_fill()),
