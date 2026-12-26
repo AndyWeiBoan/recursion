@@ -5,5 +5,13 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Recursion listens only while you dictate into the chat box, and turns your speech into text on this Mac.</string>
+  <!-- Pages of the net may be http, as in any browser. -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoadsInWebContent</key>
+    <true/>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
 </dict>
 </plist>

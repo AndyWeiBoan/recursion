@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#fff}iframe{border:0;width:100%;height:100%;display:block}</style>
+<iframe id="f" sandbox="allow-scripts allow-forms allow-modals"></iframe><script>
+const say = (m) => webkit.messageHandlers.recursion.postMessage(JSON.stringify(m));
+addEventListener("message", (e) => {
+  const f = document.getElementById("f"), d = e.data;
+  if (e.source !== f.contentWindow || !d || d.recursion !== 1) return;
+  if (d.action === "download" && d.data instanceof ArrayBuffer) {
+    const r = new FileReader();
+    r.onload = () => say({ action: "download", name: String(d.name), data: String(r.result).split(",")[1] || "" });
+    return r.readAsDataURL(new Blob([d.data]));
+  }
+  say({ action: String(d.action), data: typeof d.data === "string" ? d.data : null, x: d.x, y: d.y, text: d.text, image: d.image });
+});
+document.getElementById("f").srcdoc = SRC;
+</script>

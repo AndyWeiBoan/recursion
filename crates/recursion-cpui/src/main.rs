@@ -21,6 +21,8 @@ mod icons;
 mod join;
 mod know;
 mod look;
+#[cfg(all(target_os = "macos", not(test)))]
+mod mac;
 mod markdown;
 mod openui;
 mod materials;

@@ -2,6 +2,7 @@
 //! (../recursion-doc), at a small part of the memory; a browser's page, and a document Blitz can't do,
 //! by the WebKit the computer has (../recursion-web). Each is a process of its own, begun with its first
 //! page and ended with its last; here their pictures are shown, and the hand and the keyboard passed on.
+//! On the Mac WebKit's pages are views of the system's over the window instead (mac.rs), told the same.
 //! WebKit's pages take much memory: `MOST` of them are awake at once, those not looked at asleep.
 
 use crate::icons;
@@ -73,20 +74,36 @@ pub fn there() -> bool {
     light_program().is_some() || kit()
 }
 
+/// Whether WebKit's pages are views over the window, which the system draws and works by itself. A
+/// test has no window for them.
+const OVER: bool = cfg!(all(target_os = "macos", not(test)));
+
 /// Whether pages of the net can be, once WebKit is there.
 pub fn kit() -> bool {
-    program().is_some()
+    OVER || program().is_some()
 }
 
 struct Engine {
-    child: std::process::Child,
-    to: Sender<String>,
+    by: By,
     from: Receiver<(Value, Vec<u8>)>,
+}
+
+/// Who draws: a program beside this one, or the system in this one.
+enum By {
+    Program(std::process::Child, Sender<String>),
+    #[cfg(all(target_os = "macos", not(test)))]
+    Here(crate::mac::Pages),
 }
 
 impl Engine {
     fn begin(light: bool, home: &Path, waker: Waker) -> std::io::Result<Engine> {
         use std::process::{Command, Stdio};
+        #[cfg(all(target_os = "macos", not(test)))]
+        if !light {
+            let (tx, from) = channel();
+            let pages = crate::mac::Pages::begin(tx, waker, !home.as_os_str().is_empty()).ok_or(std::io::ErrorKind::NotFound)?;
+            return Ok(Engine { by: By::Here(pages), from });
+        }
         let at = if light { light_program() } else { program() }.ok_or(std::io::ErrorKind::NotFound)?;
         let mut child = Command::new(at).args(Some(home.join("cpui-web")).filter(|_| !light && !home.as_os_str().is_empty())).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (mut stdin, stdout) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
@@ -114,19 +131,50 @@ impl Engine {
             let _ = tx.send((json!({ "t": "end" }), vec![]));
             waker.wake();
         });
-        Ok(Engine { child, to, from })
+        Ok(Engine { by: By::Program(child, to), from })
     }
 
     fn tell(&self, m: Value) {
-        let _ = self.to.send(format!("{m}\n"));
+        match &self.by {
+            By::Program(_, to) => drop(to.send(format!("{m}\n"))),
+            #[cfg(all(target_os = "macos", not(test)))]
+            By::Here(pages) => pages.tell(&m),
+        }
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
         // It holds nothing but what it draws; what its pages keep is on disk.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        #[allow(irrefutable_let_patterns)] // But for the Mac.
+        if let By::Program(child, _) = &mut self.by {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(test)]
+impl Engine {
+    fn child(&self) -> &std::process::Child {
+        let By::Program(c, _) = &self.by;
+        c
+    }
+
+    fn end(&mut self) -> std::io::Result<()> {
+        let By::Program(c, _) = &mut self.by;
+        c.kill()
+    }
+}
+
+impl Engine {
+    /// It is there no more; why, if it said so by a number.
+    fn code(&mut self) -> Option<i32> {
+        match &mut self.by {
+            By::Program(child, _) => child.wait().ok()?.code(),
+            #[cfg(all(target_os = "macos", not(test)))]
+            By::Here(_) => None,
+        }
     }
 }
 
@@ -191,6 +239,9 @@ struct Page {
     focus: bool,
     seen: bool,
     shown: bool,
+    /// Where it is over the window this frame, and as it was last told (`OVER`).
+    place: Option<Value>,
+    placed: Option<Value>,
 }
 
 /// A document's text: which edition was asked for, and what came.
@@ -498,7 +549,7 @@ impl Window {
                     let (url, why) = (text("url"), text("why"));
                     p.failed = Some(if why == "gone" { tr!("這個網頁當掉了").into() } else { tr!("打不開 {url}\n{why}") });
                 }
-                "asleep" => (p.asleep, p.napping, p.stays) = (true, None, 0),
+                "asleep" => (p.asleep, p.napping, p.stays, p.placed) = (true, None, 0, None),
                 "stays" => (p.napping, p.stays, p.stayed) = (None, (p.stays + 1).min(2), Some(Instant::now())),
                 "cant" => {
                     let name = name.clone();
@@ -517,6 +568,16 @@ impl Window {
                     p.field = m["h"].is_number().then(|| Rect::new(n("x"), n("y"), n("w"), n("h")));
                 }
                 "over" => p.over = text("what"),
+                // Pressed there, past the window.
+                "focused" => p.focus = true,
+                "menu" if m["what"] == "again" => p.rev = 0,
+                "menu" => {
+                    let (doc, pick) = (name.rsplit(':').next().unwrap_or_default().to_string(), p.pick.clone());
+                    let of = self.doc_of_panel(&doc);
+                    if let (Some((project, id)), Some((text, _))) = (of, pick) {
+                        self.acts.push(Act::QuoteDoc { project, id, text });
+                    }
+                }
                 "asks" => p.asks = Some((text("kind"), text("text"), text("had"))),
                 "options" => {
                     // It says where in the picture's dots.
@@ -531,11 +592,8 @@ impl Window {
                     let (what, data) = (&m["what"], m["what"]["data"].as_str().unwrap_or_default());
                     match what["action"].as_str().unwrap_or_default() {
                         act @ ("reply" | "prompt") => {
-                            let doc = name.rsplit(':').next().unwrap_or_default();
-                            let of = self.model.projects.iter().find(|p| p.docs.iter().any(|d| d.id == doc)).map(|p| p.id.clone());
-                            // A browser's panel has its document from its address.
-                            let own = self.model.projects.iter().find_map(|p| p.chats.iter().find(|c| c.panel == *name).and_then(|c| Some((p.id.clone(), c.doc()?.to_string()))));
-                            if let Some((s, d)) = own.or(of.map(|s| (s, doc.into()))) {
+                            let doc = name.rsplit(':').next().unwrap_or_default().to_string();
+                            if let Some((s, d)) = self.doc_of_panel(&doc) {
                                 self.acts.push(Act::Send(json!({ "t": "doc_action", "session": s, "doc": d, "action": act, "data": data })));
                             }
                         }
@@ -556,6 +614,13 @@ impl Window {
         }
     }
 
+    /// The project and the document of a page: a document's own, or a browser's panel, which has it
+    /// from its address.
+    fn doc_of_panel(&self, name: &str) -> Option<(String, String)> {
+        let own = self.model.projects.iter().find_map(|p| p.chats.iter().find(|c| c.panel == name).and_then(|c| Some((p.id.clone(), c.doc()?.to_string()))));
+        own.or_else(|| self.model.projects.iter().find(|p| p.docs.iter().any(|d| d.id == name)).map(|p| (p.id.clone(), name.into())))
+    }
+
     /// One of the programs that draw ended.
     fn ended(&mut self, ui: &mut Ui<'_>, by: bool) {
         if by {
@@ -571,7 +636,7 @@ impl Window {
             return ui.request_repaint();
         }
         // What starts a program says so where a library of it isn't there: WebKit.
-        let missing = self.web.engine.take().and_then(|mut e| e.child.wait().ok()).is_some_and(|s| s.code() == Some(127));
+        let missing = self.web.engine.take().is_some_and(|mut e| e.code() == Some(127));
         for (id, _) in std::mem::take(&mut self.web.going) {
             self.acts.push(refuse(&id, "The browser went away before answering; try again."));
         }
@@ -766,9 +831,23 @@ impl Window {
                     e.tell(json!({ "t": "show", "id": p.id, "on": seen }));
                 }
             }
+            // Over the window it is only where it was given a place this frame.
+            let place = p.place.take();
+            if OVER && !light(p.id) && place != p.placed {
+                if let Some(e) = &self.web.engine {
+                    let mut m = place.clone().unwrap_or_else(|| json!({}));
+                    (m["t"], m["id"]) = ("place".into(), p.id.into());
+                    e.tell(m);
+                }
+                p.placed = place;
+            }
         }
         gone.iter().for_each(|k| self.web.close(k));
-        if self.web.pages.values().all(|p| light(p.id)) && self.web.going.is_empty() {
+        #[cfg(all(target_os = "macos", not(test)))]
+        let busy = crate::mac::at_work();
+        #[cfg(not(all(target_os = "macos", not(test))))]
+        let busy = false;
+        if !busy && self.web.pages.values().all(|p| light(p.id)) && self.web.going.is_empty() {
             self.web.engine = None;
         }
         if !self.web.pages.values().any(|p| light(p.id)) {
@@ -990,7 +1069,7 @@ impl Window {
                 p.id = web.next * 2 + by as u64;
             }
             (p.rev, p.size, p.shown, p.loading, p.focused) = (rev, size, true, true, false);
-            (p.lacks, p.used, p.asleep, p.looked) = (lacks, false, false, Some(Instant::now()));
+            (p.lacks, p.used, p.asleep, p.looked, p.placed) = (lacks, false, false, Some(Instant::now()), None);
             if let Of::Web(url) = of {
                 (p.of, p.told, p.url, p.focus) = (url.into(), url.into(), url.into(), true);
             }
@@ -1008,7 +1087,18 @@ impl Window {
                 }
             }
         }
-        if p.size != size {
+        let over = OVER && !by;
+        if over {
+            // The system's view goes there, and leaves out what is painted over it.
+            let (clip, covers) = ui.covers(&r);
+            let dots = |a: Rect| [a.x * scale, a.y * scale, a.w * scale, a.h * scale];
+            let holes: Vec<[f32; 5]> = covers.iter().map(|c| {
+                let [x, y, w, h] = dots(c.rect);
+                [x, y, w, h, c.radius * scale]
+            }).collect();
+            p.size = size;
+            p.place = Some(json!({ "at": dots(at), "clip": dots(clip), "holes": holes, "scale": size.2 }));
+        } else if p.size != size {
             // One size at a time: an edge being dragged has many.
             let ready = p.wide == (p.size.0 as u32, p.size.1 as u32) || p.asked.is_none_or(|t| t.elapsed() > HOLD);
             if ready {
@@ -1025,17 +1115,23 @@ impl Window {
             p.focused = r.focused();
             web.tell(p.id, json!({ "t": "focus", "on": p.focused }));
         }
-        p.hand(ui, web, &r, scale);
+        if !over {
+            p.hand(ui, web, &r, scale);
+        }
         let making = making.into_inner();
         if by && making != p.making {
             web.tell(p.id, json!({ "t": "compose", "text": making }));
             p.making = making;
         }
         if r.focused() && p.asks.is_none() {
-            p.typing(ui, web);
+            if !over {
+                p.typing(ui, web);
+            }
             self.in_term = true;
         }
-        self.page_menu(ui, &r, &mut p, of);
+        if !over {
+            self.page_menu(ui, &r, &mut p, of);
+        }
         p.choose(ui, &self.web, (at.x, at.y), l);
         p.asked(ui, &self.web, at, l);
         self.web.pages.insert(name.into(), p);
@@ -1117,7 +1213,7 @@ impl Window {
         };
         let (icon, _) = WIDTHS.iter().find(|w| w.1 == now && now != 0).map_or((icons::MONITOR, ""), |w| name(w.0));
         let r = tool(ui, icon.at(14.0), tr!("用多寬來看"), now != 0);
-        ui.popover(&r).w(190).children(|ui| {
+        ui.popover(&r).w(240).children(|ui| {
             for (k, w) in WIDTHS {
                 let (icon, text) = name(k);
                 let text = if w == 0 { text.to_string() } else { format!("{text} · {w}") };
@@ -1127,6 +1223,7 @@ impl Window {
                     } else {
                         self.prefs.web_wide.insert(of.into(), w);
                     }
+                    ui.close_popover();
                 }
             }
         });
@@ -1724,10 +1821,10 @@ mod tests {
         asked(&mut h, 3);
         h.app.model.apply(json!({ "t": "doc", "session": "s", "doc": "d1", "html": "<body style='background:rgb(0,200,0)'>" }));
         until(&mut h, "Blitz's again", &|w| w.web.light.is_some() && w.web.pages.contains_key(HERE) && dot(w, HERE, 100, 300) == [0, 200, 0]);
-        let _ = h.app.web.light.as_mut().unwrap().child.kill();
+        let _ = h.app.web.light.as_mut().unwrap().end();
         until(&mut h, "WebKit after it ended", &|w| w.web.light.is_none() && w.web.engine.is_some() && w.web.pages.contains_key(HERE) && dot(w, HERE, 100, 300) == [0, 200, 0]);
         // That ends too: said, with ways on.
-        let _ = h.app.web.engine.as_mut().unwrap().child.kill();
+        let _ = h.app.web.engine.as_mut().unwrap().end();
         until(&mut h, "ended", &|w| w.web.pages.get(HERE).is_some_and(|p| p.failed.is_some()));
         h.frame();
         look_at(&h, "doc-failed");
@@ -1878,7 +1975,7 @@ mod tests {
 
     /// WebKit's own processes, one to each page awake.
     fn alive(w: &Window) -> usize {
-        let engine = w.web.engine.as_ref().map_or(0, |e| e.child.id());
+        let engine = w.web.engine.as_ref().map_or(0, |e| e.child().id());
         let all = std::fs::read_to_string(format!("/proc/{engine}/task/{engine}/children")).unwrap_or_default();
         all.split_whitespace().filter(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.starts_with("WebKitWeb"))).count()
     }
@@ -1974,7 +2071,7 @@ mod tests {
             let (to, _) = channel();
             let (tx, from) = channel();
             tx.send((json!({ "t": "end" }), vec![])).unwrap();
-            h.app.web.engine = Some(Engine { child, to, from });
+            h.app.web.engine = Some(Engine { by: By::Program(child, to), from });
         };
         h.app.model.apply(state("https://example.com/a", 1));
         gone(&mut h);

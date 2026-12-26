@@ -146,7 +146,7 @@ jobs:
       - name: Collect
         shell: bash
         run: |
-          programs="recursion-cpui recursion-doc recursion-web recursion-updater recursiond recursion-agent recursion-rules recursion-stt"
+          programs="recursion-cpui recursion-doc recursion-updater recursiond recursion-agent recursion-rules recursion-stt"
           mkdir out
           cd target/release/bundle
           if [ -d macos ]; then
@@ -158,7 +158,7 @@ jobs:
           else
             cp appimage/*.AppImage appimage/*.AppImage.sig rpm/*.rpm rpm/*.rpm.sig deb/*.deb deb/*.deb.sig ../../../out/
             dpkg -c deb/*.deb > /tmp/deb-files
-            for p in $programs; do grep -q "usr/bin/$p\$" /tmp/deb-files || { echo "$p is missing from the packages"; exit 1; }; done
+            for p in $programs recursion-web; do grep -q "usr/bin/$p\$" /tmp/deb-files || { echo "$p is missing from the packages"; exit 1; }; done
           fi
           # What `from_run` goes by.
           git rev-parse HEAD > ../../../out/commit-${{ matrix.name }}

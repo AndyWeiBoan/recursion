@@ -46,21 +46,7 @@ mod linux {
     const BRIDGE: &str = include_str!("bridge.html");
     /// Around a document: its own page in a sandbox, as the app has it (DocBody in
     /// ui/src/Layout.tsx), whose messages are passed on.
-    const AROUND: &str = r#"<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#fff}iframe{border:0;width:100%;height:100%;display:block}</style>
-<iframe id="f" sandbox="allow-scripts allow-forms allow-modals"></iframe><script>
-const say = (m) => webkit.messageHandlers.recursion.postMessage(JSON.stringify(m));
-addEventListener("message", (e) => {
-  const f = document.getElementById("f"), d = e.data;
-  if (e.source !== f.contentWindow || !d || d.recursion !== 1) return;
-  if (d.action === "download" && d.data instanceof ArrayBuffer) {
-    const r = new FileReader();
-    r.onload = () => say({ action: "download", name: String(d.name), data: String(r.result).split(",")[1] || "" });
-    return r.readAsDataURL(new Blob([d.data]));
-  }
-  say({ action: String(d.action), data: typeof d.data === "string" ? d.data : null, x: d.x, y: d.y, text: d.text, image: d.image });
-});
-document.getElementById("f").srcdoc = SRC;
-</script>"#;
+    const AROUND: &str = include_str!("around.html");
 
     pub struct Page {
         window: gtk::OffscreenWindow,
@@ -128,48 +114,11 @@ document.getElementById("f").srcdoc = SRC;
 
     /// What a page kept and what its fields hold, or that it is to stay: written in where that can't be
     /// put back, or, not pressed for room, written in at all.
-    const LEAVING: &str = "(() => {
-        const all = [...document.querySelectorAll('*')], at = document.activeElement;
-        const fields = [...document.querySelectorAll('input,textarea,select')];
-        const plain = (e) => !/^(hidden|button|submit|reset|image)$/.test(e.type);
-        const words = (e) => /^(textarea|input)$/i.test(e.tagName) && plain(e) && !/^(checkbox|radio|range|color)$/.test(e.type) && e.getClientRects().length && e.value;
-        if (TYPED) {
-            if ((at && at.tagName === 'IFRAME') || all.some((e) => e.shadowRoot || (e.isContentEditable && e.textContent.trim())) || fields.some((e) => e.type === 'file' && e.files.length)) return 'stay';
-            if (!PRESSED && fields.some(words)) return 'stay';
-        }
-        let kept = [];
-        try { kept = Object.entries(sessionStorage); } catch {}
-        const held = TYPED ? fields.map((e, i) => [i, e.tagName + e.type + e.name, /^(checkbox|radio)$/.test(e.type) ? e.checked : e.value]).filter((_, i) => plain(fields[i]) && fields[i].type !== 'file') : [];
-        return JSON.stringify([location.origin, kept, location.href, held, scrollY]);
-    })()";
+    const LEAVING: &str = include_str!("leaving.js");
 
     /// Puts back what `LEAVING` found, once the fields are there; a page that makes them itself may
     /// take a while.
-    const BACK: &str = "(() => {
-        const [, , href, held, down] = KEPT;
-        if (!(held.length || down) || location.href !== href) return;
-        let moved = false;
-        for (const t of ['wheel', 'mousedown', 'keydown']) addEventListener(t, () => moved = true, { once: true, capture: true });
-        let left = held, tries = 0;
-        const put = () => {
-            const fields = document.querySelectorAll('input,textarea,select');
-            left = left.filter(([i, what, value]) => {
-                const e = fields[i];
-                if (!e || e.tagName + e.type + e.name !== what) return true;
-                const key = typeof value === 'boolean' ? 'checked' : 'value';
-                if (e[key] === value) return false;
-                const own = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), key);
-                own && own.set ? own.set.call(e, value) : (e[key] = value);
-                for (const t of ['input', 'change']) e.dispatchEvent(new Event(t, { bubbles: true }));
-                return false;
-            });
-            // Long enough by now, and no hand at it since.
-            const back = down && !moved && Math.abs(scrollY - down) > 2;
-            if (back) scrollTo({ top: down, behavior: 'instant' });
-            if ((left.length || (back && Math.abs(scrollY - down) > 2)) && tries++ < 20) setTimeout(put, 250);
-        };
-        put();
-    })()";
+    const BACK: &str = include_str!("back.js");
 
     /// Has a page let go of, unless it does something or would lose something; `pressed`: there is no
     /// other to do it, and what can be put back is.

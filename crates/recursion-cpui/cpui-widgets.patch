@@ -775,3 +775,129 @@ diff -ruN a/src/ui/collapsible.rs b/src/ui/collapsible.rs
      /// Declares content that opens and closes with a transition: `f` in a `body` container whose
      /// height follows `turn`, the progress from closed (0) to open (1). Returns the result of
      /// `f`, or `None` once closed.
+diff -ruN a/src/context.rs b/src/context.rs
+--- a/src/context.rs	2026-12-26 16:44:11.267592756 +0800
++++ b/src/context.rs	2026-12-26 17:08:20.979281408 +0800
+@@ -649,6 +649,11 @@
+ 
+     /// Previous frame: visible rect and layer of each widget, in declaration order.
+     hits: Vec<(Id, Rect, u16)>,
++    /// Widgets asked about this frame by [`Ui::covers`], and what lies over each.
++    ///
++    /// [`Ui::covers`]: crate::Ui::covers
++    pub(crate) watched: Vec<Id>,
++    pub(crate) covers: IdMap<Id, Vec<crate::Cover>>,
+     /// Previous frame: visible and full rects.
+     rects: IdMap<Id, (Rect, Rect)>,
+     /// Previous frame: local full rect and transform for widgets inside transformed subtrees.
+@@ -1016,6 +1021,8 @@
+             keys: IdSet::default(),
+             warned: IdSet::default(),
+             hits: Vec::new(),
++            watched: Vec::new(),
++            covers: IdMap::default(),
+             rects: IdMap::default(),
+             local_rects: IdMap::default(),
+             overlay_anchors: Vec::new(),
+@@ -1377,6 +1384,9 @@
+         self.wrap_texts(renderer);
+         self.tree.layout_heights(self.scale);
+         let ime_area = self.after_layout();
++        if !self.watched.is_empty() || !self.covers.is_empty() {
++            self.find_covers();
++        }
+         self.select_text(renderer);
+         self.touch_end_pass();
+         // Another pass tells a widget that it lost the keyboard, and what follows from that.
+@@ -1402,6 +1412,44 @@
+         self.focus_claimed = false;
+         self.ime = None;
+         self.keyboard_activation = None;
++        self.watched.clear();
++    }
++
++    /// What is painted over the widgets asked about, now that all of it has its place: another
++    /// frame tells where that changed.
++    fn find_covers(&mut self) {
++        let mut found = IdMap::default();
++        for &id in &self.watched {
++            let Some(own) = (self.widgets.iter()).find(|w| w.0 == id).map(|w| w.1 as usize) else {
++                continue;
++            };
++            let Some(&(area, _)) = self.rects.get(&id) else { continue };
++            let mut over = Vec::new();
++            // A part of what is over it already says nothing new.
++            let mut inside = 0;
++            for i in 0..self.tree.nodes.len() {
++                let (node, s) = (&self.tree.nodes[i], &self.tree.nodes[i].style);
++                let above = (self.layers[i], i) > (self.layers[own], own);
++                let same = i < inside && node.float.is_none();
++                let paints = s.background.is_some_and(|c| c.a > 0.0) || s.gradient.is_some() || s.border.is_some();
++                if !above || same || !paints || self.opacities[i] < 0.01 {
++                    continue;
++                }
++                let rect = self.clips[i].intersect(self.tree.window_rect(i));
++                let part = rect.intersect(area);
++                if part.w > 0.0 && part.h > 0.0 {
++                    over.push(crate::Cover { rect, radius: s.radius.top_left });
++                    if s.clip || node.float.is_some() {
++                        inside = (node.end as usize).min(self.tree.nodes.len());
++                    }
++                }
++            }
++            found.insert(id, over);
++        }
++        if found != self.covers {
++            self.repaint = true;
++            self.covers = found;
++        }
+     }
+ 
+     /// Later passes: input is consumed, hover is recomputed, transitions do not advance.
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-26 17:08:20.980245747 +0800
++++ b/src/lib.rs	2026-12-26 17:08:20.979308200 +0800
+@@ -207,7 +207,7 @@
+     Drawer, DropTarget, DropdownMenu, Element, Empty, Field, FloatingPanel, Form, HoverCard, Icon,
+     IconCategory, IconName, IconSource, IconStep, Image, Ime, Kbd, KeyedList, List, Menu, MenuBar, MenuItem,
+     Num, NumberInput, Pagination, Painter, Popover, Progress, Radio, RadioGroup, RadioGroupUi,
+-    RadioItem, RangeSlider, Reorderable, Resizable, ResizableSecond, Response, Reveal, RichText,
++    RadioItem, RangeSlider, Reorderable, Resizable, ResizableSecond, Response, Reveal, Cover, RichText,
+     RichTextUi, ScrollMetrics, Scrollbar, Segmented, SegmentedItem, SegmentedUi, Select, Sheet,
+     SidebarItem, Slider, Sort, SortDirection, Spinner, StepItem, Steps, StepsUi, Submenu, Switch,
+     Table, TableColumn, TableResponse, TableRow, Tabs, Text, TextInput, TextRun, TextSelection,
+diff -ruN a/src/ui.rs b/src/ui.rs
+--- a/src/ui.rs	2026-12-26 16:44:11.267531256 +0800
++++ b/src/ui.rs	2026-12-26 17:08:20.979240241 +0800
+@@ -309,6 +309,15 @@
+     subtree_scale: f32,
+ }
+ 
++/// Something painted over a widget, as [`Ui::covers`] tells.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Cover {
++    /// Where, in the window.
++    pub rect: Rect,
++    /// How round its corners are.
++    pub radius: f32,
++}
++
+ impl<'a> Ui<'a> {
+     pub(crate) fn new(ctx: &'a mut Context, renderer: &'a Renderer) -> Ui<'a> {
+         Ui {
+@@ -1237,6 +1246,15 @@
+         self.ctx.repaint = true;
+     }
+ 
++    /// What the last frame painted over `response`, and how much of it was to be seen: for a view of
++    /// the system's laid over the window, which menus and dialogs can't be painted on. Asked for each
++    /// frame; one follows where the answer changed.
++    pub fn covers(&mut self, response: &Response) -> (Rect, Vec<crate::Cover>) {
++        self.ctx.watched.push(response.id);
++        let area = self.ctx.rects_of(response.id).unwrap_or_default().0;
++        (area, self.ctx.covers.get(&response.id).cloned().unwrap_or_default())
++    }
++
+     /// Draws a frame once `delay` has passed, and none before it unless something else changes:
+     /// for a clock, a countdown, or a time such as "5 min ago". The earliest of a frame's
+     /// requests wins.

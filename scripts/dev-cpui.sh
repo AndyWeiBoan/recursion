@@ -24,7 +24,7 @@ bin=$app/target/debug/recursion-cpui
 # system's WebKit), begun by the window.
 build() {
   cargo build -q --manifest-path crates/recursion-doc/Cargo.toml || return
-  cargo build -q --manifest-path crates/recursion-web/Cargo.toml || return
+  [ "$(uname)" = Darwin ] || cargo build -q --manifest-path crates/recursion-web/Cargo.toml || return
   cargo build -q --manifest-path "$app/Cargo.toml"
 }
 build

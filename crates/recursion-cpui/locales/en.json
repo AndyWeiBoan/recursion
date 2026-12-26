@@ -1165,6 +1165,7 @@
  "這些做完就會自動換上。現在換的話，它們會中斷，已經寫好的內容會留著：": "It changes by itself once these are done. Change now, and they are cut off; what they have written stays:",
  "這份文件不在這個聊天裡，沒辦法回覆它": "This document isn't in this chat, so it can't be answered here",
  "這份文件在這裡畫不出來。": "This document can't be drawn here.",
+ "這不是一個網址": "This isn't an address",
  "這份文件已經不存在。": "This document no longer exists.",
  "這份文件有些部分在這裡畫不出來。": "Parts of this document can't be drawn here.",
  "這份是 Recursion 自己的，移除就沒有了。": "This one is Recursion's own: removed, it is gone.",
