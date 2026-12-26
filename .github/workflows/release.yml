@@ -5,6 +5,9 @@
 #   gh workflow run release.yml -f version=0.1.57            # from main
 #   gh workflow run release.yml -f version=0.1.57 -f publish=false   # build only, to try it
 #   gh workflow run release.yml -f version=0.1.57 -f from_run=ID     # publish what that run built
+# Linux x86_64 is built on x1, a computer of ours that may be asleep: its job then waits for it. See first:
+#   gh api repos/AndyWeiBoan/recursion/actions/runners -q '.runners[]|.name+" "+.status'
+# and with x1 offline add `-f x86=github` (slower). How x1 was made a runner: .github/runner/Dockerfile.
 # A tag `release-test-*` pushed builds that commit without publishing anything.
 #
 # Secrets: TAURI_SIGNING_PRIVATE_KEY (the updater key, ~/.tauri/recursion-updater.key: never a new
@@ -29,6 +32,11 @@ on:
       from_run:
         description: Publish the packages this run built (its id), of the same commit and version, not new ones
         default: ""
+      x86:
+        description: Where Linux x86_64 is built (x1 must be awake)
+        type: choice
+        options: [x1, github]
+        default: x1
   push:
     tags: ["release-test-*"]
 
@@ -51,6 +59,7 @@ jobs:
             os: macos
             runner: [self-hosted, macOS, ARM64, recursion-release]
             bundles: app dmg
+            kept: true
           - name: linux-arm64
             # The oldest supported Ubuntu: the packages need its glibc or newer.
             os: linux
@@ -58,17 +67,18 @@ jobs:
             bundles: appimage rpm deb
           - name: linux-x86_64
             os: linux
-            runner: ubuntu-22.04
+            runner: ${{ inputs.x86 == 'x1' && fromJSON('["self-hosted", "Linux", "X64", "recursion-release"]') || 'ubuntu-22.04' }}
             bundles: appimage rpm deb
+            kept: ${{ inputs.x86 == 'x1' }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
-          # The Mac mini keeps what it built (below).
-          clean: ${{ matrix.os != 'macos' }}
+          # Our own machines keep what they built (below).
+          clean: ${{ !matrix.kept }}
       - name: Only what was built stays
-        if: matrix.os == 'macos'
+        if: matrix.kept
         run: |
           git reset --hard -q
           git clean -ffdxq -e target -e node_modules
@@ -99,9 +109,9 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
-      # Sending it from the Mac took 6 minutes each time; it has its own.
+      # Sending it from the Mac took 6 minutes each time; our own machines have theirs.
       - uses: Swatinem/rust-cache@v2
-        if: matrix.os == 'linux'
+        if: ${{ !matrix.kept }}
         with:
           key: ${{ matrix.name }}
           workspaces: |
