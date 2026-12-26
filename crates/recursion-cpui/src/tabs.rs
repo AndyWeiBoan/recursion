@@ -110,6 +110,12 @@ impl Window {
         self.project_of(a).zip(self.project_of(b)).is_some_and(|(a, b)| a.id == b.id)
     }
 
+    /// The tabs beside one: its project's, and those of a project with no chat to go to them by.
+    fn near(&self, of: &str) -> Vec<String> {
+        let shown = |t: &&String| self.akin(t, of) || self.project_of(t).is_some_and(|p| !p.chats.iter().any(Entry::listed));
+        self.tabs.iter().filter(shown).cloned().collect()
+    }
+
     /// The materials of the chat there, open or not.
     fn drawer(&self, panel: &str) -> Option<Tab> {
         if self.open.as_deref() == Some(panel) { self.materials } else { self.panes.get(panel).and_then(|p| p.materials) }
@@ -180,7 +186,7 @@ impl Window {
                 if self.is_split(&c.panel) && self.akin(&c.panel, &of) {
                     self.acts.push(Act::Out { panel: c.panel, into: None });
                 }
-            } else if let Some(last) = self.tabs.last().filter(|t| lead && **t != c.panel) {
+            } else if let Some(last) = self.near(&of).last().filter(|t| lead && **t != c.panel) {
                 self.acts.push(Act::Reorder { panel: c.panel, by: last.clone(), after: true });
             }
         }
@@ -195,7 +201,7 @@ impl Window {
     fn tabs_of(&mut self, ui: &mut Ui<'_>, part: &Part, panel: &str, looked: &str, set: bool, all: f32) {
         let head = self.head(panel).to_string();
         // Over one that doesn't lead its window, its own.
-        let tabs = if part.lead { self.tabs.clone() } else { vec![] };
+        let tabs = if part.lead { self.near(&head) } else { vec![] };
         let at = tabs.iter().position(|t| *t == head).unwrap_or(tabs.len());
         let (mut before, mut after): (Vec<_>, Vec<_>) = (tabs[..at].to_vec(), tabs.get(at + 1..).unwrap_or_default().to_vec());
         let subs = self.subs(panel);

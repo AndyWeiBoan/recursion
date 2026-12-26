@@ -395,6 +395,8 @@ pub struct Window {
     coming: Option<(String, Vec<String>)>,
     /// What has the tab of the window on screen: where closing a sub-window goes.
     over: Option<String>,
+    /// The project last on screen: what is closed there gives way to a tab of it first.
+    place: Option<String>,
     #[cfg(test)]
     pub sent: std::cell::RefCell<Vec<Value>>,
     sure: (String, String, String, Value),
@@ -485,6 +487,7 @@ impl Window {
             setup: None,
             coming: None,
             over: None,
+            place: None,
             typing: false,
             #[cfg(test)]
             sent: Default::default(),
@@ -524,6 +527,7 @@ impl Window {
             self.tabs.push(head.clone());
         }
         self.over = Some(self.base(panel).to_string());
+        self.place = self.project_of(panel).map(|p| p.id.clone());
         if !self.is_chat(panel) {
             if let Some(t) = self.terms.get_mut(panel) {
                 t.focus = true;
@@ -565,6 +569,12 @@ impl Window {
     }
 
     /// The project a chat is of.
+    /// Where to go when the tab on screen goes: the last one of its project, else of any.
+    fn next_tab(&self) -> Option<&String> {
+        let near = |t: &&String| self.place.is_some() && self.project_of(t).map(|p| &p.id) == self.place.as_ref();
+        self.tabs.iter().rev().find(near).or(self.tabs.last())
+    }
+
     pub fn project_of(&self, panel: &str) -> Option<&crate::model::Project> {
         self.model.projects.iter().find(|p| p.chats.iter().any(|c| c.panel == panel))
     }
@@ -960,7 +970,7 @@ impl Window {
         if self.open.as_ref().is_none_or(|o| !is(o)) {
             // A sub-window closed leaves its chat.
             let first = self.model.projects.iter().flat_map(|p| &p.chats).find(|c| c.listed()).map_or(chats[0], |c| &c.panel);
-            let next = self.over.as_ref().filter(|p| is(p)).or(self.tabs.last()).unwrap_or(first).clone();
+            let next = self.over.as_ref().filter(|p| is(p)).or(self.next_tab()).unwrap_or(first).clone();
             let next = self.base(&next).to_string();
             self.show_chat(&next);
         }
@@ -1087,7 +1097,7 @@ impl Window {
             Act::PutAway(p) => {
                 self.tabs.retain(|x| *x != p);
                 if self.open.as_ref().is_some_and(|o| self.head(o) == p) {
-                    match self.tabs.last().cloned() {
+                    match self.next_tab().cloned() {
                         Some(next) => self.open(&next),
                         // The last one stays: there is always a chat to look at.
                         None => self.tabs.push(p),
@@ -2043,6 +2053,33 @@ mod tests {
         w.model.apply(json!({ "t": "state", "state": { "panels": { "t": { "kind": "terminal" }, "p": { "kind": "workspace" }, "u": { "kind": "terminal" }, "o": { "kind": "terminal" }, "q": { "kind": "workspace" } }, "sessions": [{ "id": "s", "windows": [{ "id": "1", "root": { "panel": "t" } }, { "id": "2", "root": { "panel": "p" } }] }, { "id": "bare", "windows": [{ "id": "3", "root": { "panel": "u" } }] }, { "id": "other", "windows": [{ "id": "4", "root": { "panel": "o" } }, { "id": "5", "root": { "panel": "q" } }] }] } }));
         w.follow();
         assert_eq!((w.open.as_deref(), &w.tabs), (Some("p"), &["p", "t", "u"].map(String::from).to_vec()));
+    }
+
+    #[test]
+    fn the_tabs_are_those_of_the_project_on_screen() {
+        let mut h = window(vec![]);
+        // Chats still loading turn a mark without end.
+        let draw = |h: &mut Harness<Window>| (0..4).for_each(|_| drop(h.frame()));
+        let own = |id: &str, panel: &str| json!({ "id": id, "root": { "panel": panel } });
+        h.app.got(json!({ "t": "state", "state": { "panels": { "a": { "kind": "workspace", "title": "dev" }, "b": { "kind": "workspace", "title": "review" }, "c": { "kind": "workspace", "title": "homework" }, "u": { "kind": "terminal", "title": "loose" } }, "sessions": [{ "id": "s", "name": "one", "windows": [own("1", "a"), own("2", "b")] }, { "id": "o", "name": "other", "windows": [own("3", "c")] }, { "id": "bare", "name": "bare", "windows": [own("4", "u")] }] } }));
+        for p in ["a", "b", "c"] {
+            h.app.open(p);
+        }
+        h.app.follow();
+        draw(&mut h);
+        let off = |h: &Harness<Window>, t: &str| h.find(Role::Button, &format!("收起 {t}")).is_some();
+        assert_eq!((off(&h, "dev"), off(&h, "review"), off(&h, "homework")), (false, false, true));
+        assert!(h.find(Role::Button, "關閉 loose").is_some(), "in no list: its tab is the only way to it");
+        h.app.open("a");
+        draw(&mut h);
+        assert_eq!((off(&h, "dev"), off(&h, "review"), off(&h, "homework")), (true, true, false), "those opened are kept");
+        // Taken off, it gives way to one of its own project, though another's was opened later.
+        h.click(Role::Button, "收起 dev");
+        draw(&mut h);
+        assert_eq!(h.app.open.as_deref(), Some("b"));
+        h.click(Role::Button, "收起 review");
+        draw(&mut h);
+        assert_ne!(h.app.open.as_deref(), Some("b"));
     }
 
     #[test]
