@@ -5,7 +5,7 @@ use crate::icons;
 use crate::look::{ago, avatar, date, look, now, tool, zone, Look};
 use crate::settings::choose;
 use crate::view::{Act, Window};
-use cpui::{Color, Font, Rect, Response, Sizing, Ui};
+use cpui::{Color, Font, Motion, Rect, Response, Sizing, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -255,6 +255,11 @@ impl Default for Pick {
 pub struct State {
     /// What was asked last, and when.
     asked: Option<(Pick, Instant, u64)>,
+    /// What was asked last is for the human, who is shown it: not the look of each minute.
+    told: bool,
+    /// How often they asked, and how often it came: each has its movement.
+    asks: u32,
+    came: u32,
     kind: usize,
     open: Option<String>,
     query: String,
@@ -272,6 +277,51 @@ impl State {
     /// The numbers again, at the next frame.
     pub fn again(&mut self) {
         self.asked = None;
+    }
+}
+
+/// What moves to its place, and from where: numbers and bars, from none when first shown.
+#[derive(Clone, Default)]
+struct Slide {
+    from: Vec<f64>,
+    to: Vec<f64>,
+    began: f32,
+    round: u16,
+}
+
+/// These, on their way from what they were.
+fn slide(ui: &mut Ui<'_>, to: &[f64]) -> Vec<f64> {
+    if crate::look::still() {
+        return to.to_vec();
+    }
+    let at = ui.local("slid", || 0.0f32);
+    let mut new = false;
+    let s = ui.local_mut("slide", || { new = true; Slide::default() }, |s| {
+        if s.to != to {
+            let was = s.at(at);
+            s.from = if was.len() == to.len() { was } else { vec![0.0; to.len()] };
+            (s.to, s.began, s.round) = (to.to_vec(), at, s.round + 1);
+        }
+        s.clone()
+    });
+    // It starts where it is first said to be.
+    let goal = if new { 0.0 } else { s.round as f32 };
+    let at = ui.animate_with("slides", goal, Motion::new(0.8).ease_out());
+    ui.local_mut("slid", || 0.0, |x| *x = at);
+    if new {
+        ui.request_repaint();
+    }
+    s.at(at)
+}
+
+impl Slide {
+    fn at(&self, at: f32) -> Vec<f64> {
+        let whole = self.round as f32 - self.began;
+        let part = if whole > 0.0 { ((at - self.began) / whole).clamp(0.0, 1.0) as f64 } else { 0.0 };
+        if part == 1.0 {
+            return self.to.clone();
+        }
+        self.from.iter().zip(&self.to).map(|(a, b)| a + (b - a) * part).collect()
     }
 }
 
@@ -376,6 +426,8 @@ fn card(ui: &mut Ui<'_>, l: Look, w: Sizing, title: &str, note: &str, f: impl Fn
 struct Kpi {
     name: String,
     big: String,
+    /// The number it is, and how it is written: it runs to it.
+    n: Option<(f64, fn(f64) -> String)>,
     ink: Option<Color>,
     under: Vec<(String, Color)>,
 }
@@ -392,7 +444,10 @@ fn kpis(ui: &mut Ui<'_>, l: Look, all: Vec<Kpi>, on: Option<usize>) -> Option<us
                     let ink = k.ink.unwrap_or(ui.theme().foreground);
                     // A name takes less room than a number.
                     let long = k.big.chars().count() > 9;
-                    ui.row().w_fill().h(32).items_center().children(|ui| drop(ui.text(&k.big).text_size(if long { 17 } else { 24 }).font_semibold().text_color(ink).truncate()));
+                    ui.row().w_fill().h(32).items_center().children(|ui| {
+                        let big = k.n.map_or(k.big, |(n, show)| show(slide(ui, &[n])[0]));
+                        ui.text(&big).text_size(if long { 17 } else { 24 }).font_semibold().text_color(ink).truncate();
+                    });
                     ui.flow().w_fill().gap(4).children(|ui| {
                         for (t, c) in &k.under {
                             ui.text(t).text_size(11.5).text_color(*c);
@@ -456,6 +511,7 @@ fn plus_minus(ui: &mut Ui<'_>, l: Look, add: i64, del: i64) {
 fn meter(ui: &mut Ui<'_>, l: Look, w: Sizing, part: f64) {
     let part = part.clamp(0.0, 1.0) as f32;
     let ink = if part >= 0.8 { l.err } else if part >= 0.5 { l.warn } else { l.ok };
+    let part = ui.key("meter", |ui| slide(ui, &[part as f64]))[0] as f32;
     ui.canvas(w, 5).paint(|p| {
         let (w, h) = p.size();
         p.rounded(Rect::new(0.0, 0.0, w, h), 2.5, l.line);
@@ -486,6 +542,8 @@ fn chart(ui: &mut Ui<'_>, l: Look, all: &[Stack], kinds: &[(String, Color)], ave
     let mut over = None;
     let ink = ui.theme().foreground;
     let at = ui.pointer();
+    let parts: Vec<f64> = all.iter().flat_map(|s| s.parts.iter().map(|v| v / max)).collect();
+    let mut parts = ui.key("bars", |ui| slide(ui, &parts)).into_iter();
     ui.canvas(Sizing::FILL, 170).track_pointer().paint(|p| {
         let (w, h) = p.size();
         let font = Font::ui(10.0);
@@ -509,8 +567,9 @@ fn chart(ui: &mut Ui<'_>, l: Look, all: &[Stack], kinds: &[(String, Color)], ave
                 p.rect(Rect::new(x, TOP, step, h - TOP - LOW), ink.alpha(0.05));
             }
             let mut under = 0.0;
-            for (v, (_, c)) in s.parts.iter().zip(kinds) {
-                if *v > 0.0 {
+            for (_, (_, c)) in s.parts.iter().zip(kinds) {
+                let v = parts.next().unwrap_or(0.0) * max;
+                if v > 0.0 {
                     let (top, low) = (y(under + v), y(under));
                     p.rounded(Rect::new(x + step * 0.18, top, step * 0.64, (low - top - 1.0).max(1.0)), 2.0, *c);
                     under += v;
@@ -553,12 +612,14 @@ fn chart(ui: &mut Ui<'_>, l: Look, all: &[Stack], kinds: &[(String, Color)], ave
 /// Small bars, each day's.
 fn spark(ui: &mut Ui<'_>, h: f32, days: &[Vec<(f64, Color)>]) {
     let peak = days.iter().map(|d| d.iter().map(|x| x.0).sum::<f64>()).fold(1.0, f64::max);
+    let parts: Vec<f64> = days.iter().flatten().map(|x| x.0 / peak).collect();
+    let mut parts = ui.key("spark", |ui| slide(ui, &parts)).into_iter();
     ui.canvas(Sizing::FILL, h).paint(|p| {
         let step = (p.size().0 / days.len().max(1) as f32).min(40.0);
         for (i, d) in days.iter().enumerate() {
             let mut low = h;
-            for (v, c) in d {
-                let tall = (*v / peak) as f32 * (h - 2.0);
+            for (_, c) in d {
+                let tall = parts.next().unwrap_or(0.0) as f32 * (h - 2.0);
                 low -= tall;
                 if tall > 0.0 {
                     p.rect(Rect::new(i as f32 * step, low, (step - 3.0).max(1.0), tall), *c);
@@ -581,6 +642,52 @@ fn note(ui: &mut Ui<'_>, l: Look, s: &str) {
 
 fn nothing(ui: &mut Ui<'_>, l: Look, s: &str) {
     ui.column().w_fill().py(40).items_center().children(|ui| drop(ui.text(s).text_size(13).text_color(l.dim)));
+}
+
+/// The place of what is still being counted: as it will stand, so that nothing jumps.
+fn bones(ui: &mut Ui<'_>, l: Look, waiting: bool) {
+    // Not once it gave up waiting: nothing moves for nothing.
+    let dim = if waiting && !crate::look::still() { 0.7 + 0.3 * (ui.turn(1.2) * std::f32::consts::TAU).cos() } else { 1.0 };
+    let bone = |ui: &mut Ui<'_>, w: Sizing, h: f32| ui.column().w(w).h(h).rounded(5).bg(l.line_strong.alpha(0.32 * dim)).children(|_| {});
+    let columns = if ui.available_width() > 700.0 { 4 } else { 2 };
+    ui.grid_cols(columns).gap(12).children(|ui| {
+        for i in 0..4 {
+            ui.key(i, |ui| ui.column().w_fill().h(98).px(16).py(16).gap(12).rounded(12).border(1, l.line).bg(l.raised).children(|ui| {
+                bone(ui, Sizing::Percent(0.5), 11.0);
+                bone(ui, Sizing::Percent(0.7), 22.0);
+            }));
+        }
+    });
+    ui.column().w_fill().h(250).px(16).py(16).rounded(12).border(1, l.line).bg(l.raised).children(|ui| {
+        bone(ui, Sizing::Fixed(90.0), 12.0);
+        ui.row().w_fill().h(200).gap(22).items_end().children(|ui| {
+            for (i, h) in [70.0, 100.0, 85.0, 125.0, 105.0, 150.0, 135.0].into_iter().enumerate() {
+                ui.key(i, |ui| bone(ui, Sizing::FILL, h));
+            }
+        });
+    });
+}
+
+/// Asks again; its mark turns while it does.
+pub fn reload(ui: &mut Ui<'_>, tip: &str, turning: bool) -> bool {
+    if !turning {
+        return tool(ui, icons::RELOAD.at(14.0), tip, false).clicked();
+    }
+    let (l, at) = (look(ui), if crate::look::still() { 0.0 } else { ui.turn(1.1) } * std::f32::consts::TAU);
+    ui.row().size(28, 28).center().children(|ui| { ui.canvas(14, 14).pointer_events_none().paint(|p| {
+        let spot = |a: f32, r: f32| (7.0 + r * (a + at).cos(), 7.0 + r * (a + at).sin());
+        let mut path = cpui::Path::new();
+        path.arc((7.0, 7.0), 5.2, at, at + 5.3);
+        // Its head, at the end of the arc.
+        let tip = spot(5.3, 5.2);
+        for by in [2.3f32, -2.0] {
+            let way = at + 5.3 + std::f32::consts::FRAC_PI_2 + std::f32::consts::PI + by * 0.35;
+            path.move_to(tip.0, tip.1);
+            path.line_to(tip.0 + 3.4 * way.cos(), tip.1 + 3.4 * way.sin());
+        }
+        p.stroke_path(&path, cpui::StrokeStyle::new(1.4).cap(cpui::LineCap::Round), l.dim);
+    }); });
+    false
 }
 
 fn button(ui: &mut Ui<'_>, s: &str, can: bool, tip: &str) -> bool {
@@ -638,7 +745,11 @@ impl Window {
         // Asked again with each new pick, and every minute while it is on screen.
         const EVERY: Duration = Duration::from_secs(60);
         let fresh = self.dash.asked.as_ref().is_some_and(|(p, at, _)| *p == pick && at.elapsed() < EVERY);
+        // Opened, or another pick, or asked by its button.
+        let seen = ui.local_mut("seen", || false, |s| std::mem::replace(s, true));
         if !fresh && self.away.is_none() {
+            self.dash.told = !seen || self.dash.asked.as_ref().is_none_or(|a| a.0 != pick);
+            self.dash.asks += self.dash.told as u32;
             let tz = zone();
             let usage = json!({ "t": "usage_report", "days": pick.days, "session": pick.session, "tz": tz });
             match pick.tab.as_str() {
@@ -663,6 +774,14 @@ impl Window {
             _ => r.usage.as_ref().map(|x| x.0),
         };
         let waiting = self.dash.asked.as_ref().is_some_and(|(_, at, ms)| came.is_none_or(|c| c < *ms) && at.elapsed() < Duration::from_secs(20));
+        // It turns for as long as it takes, and long enough to be seen to.
+        let quick = Motion::new(0.6);
+        let least = ui.animate_with("asks", self.dash.asks as f32, quick) < self.dash.asks as f32;
+        let turning = self.dash.told && waiting || least;
+        if self.dash.told && !waiting {
+            (self.dash.told, self.dash.came) = (false, self.dash.came + 1);
+        }
+        let lit = self.dash.came as f32 - ui.animate_with("came", self.dash.came as f32, Motion::new(0.9));
         let mut again = false;
         ui.scroll().fill().children(|ui| {
             ui.column().w_fill().px(22).pt(18).pb(30).gap(12).children(|ui| {
@@ -685,14 +804,12 @@ impl Window {
                             pick.runs = r;
                         }
                     }
-                    // In words: something turning would have the window drawn all the while.
-                    if waiting {
+                    again = reload(ui, tr!("重新整理"), turning);
+                    if turning {
                         ui.text(tr!("更新中…")).text_size(12).text_color(l.dim);
-                    } else if tool(ui, icons::RELOAD.at(14.0), tr!("重新整理"), false).clicked() {
-                        again = true;
-                    }
-                    if let Some(at) = came.filter(|_| !waiting) {
-                        ui.text(tr!("更新於 {}", crate::look::clock(at))).text_size(12).text_color(l.dim);
+                    } else if let Some(at) = came {
+                        let ink = l.dim.mix(ui.theme().foreground, lit.clamp(0.0, 1.0));
+                        ui.text(tr!("更新於 {}", crate::look::clock(at))).text_size(12).text_color(ink);
                     }
                     if wide {
                         ui.spacer();
@@ -728,28 +845,28 @@ impl Window {
                             self.tools_tab(ui, l, &s);
                             self.model.reports.stats = Some((at, s));
                         }
-                        None => nothing(ui, l, tr!("計算中…")),
+                        None => bones(ui, l, waiting),
                     },
                     "project" => match self.model.reports.git.take_if(|(_, g)| g.days == pick.days) {
                         Some((at, g)) => {
                             self.git_tab(ui, l, &g, pick.session.as_deref());
                             self.model.reports.git = Some((at, g));
                         }
-                        None => nothing(ui, l, tr!("計算中…")),
+                        None => bones(ui, l, waiting),
                     },
                     "errors" => match self.model.reports.mistakes.take_if(|(_, m)| m.project == pick.session) {
                         Some((at, m)) => {
                             self.errors_tab(ui, l, &m, &pick);
                             self.model.reports.mistakes = Some((at, m));
                         }
-                        None => nothing(ui, l, tr!("計算中…")),
+                        None => bones(ui, l, waiting),
                     },
                     _ => match self.model.reports.usage.take_if(|(_, u)| u.days == pick.days && u.session == pick.session) {
                         Some((at, u)) => {
                             self.usage_tab(ui, l, &u);
                             self.model.reports.usage = Some((at, u));
                         }
-                        None => nothing(ui, l, tr!("計算中…")),
+                        None => bones(ui, l, waiting),
                     },
                 });
             });
@@ -784,10 +901,10 @@ impl Window {
         };
         let dim = |s: String| vec![(s, l.dim)];
         kpis(ui, l, vec![
-            Kpi { name: tr!("總 tokens").into(), big: tokens(t.tokens), ink: None, under: delta(Some(t.tokens as f64), Some(u.prev.tokens as f64), false) },
-            Kpi { name: tr!("API 花費").into(), big: money(t.cost), ink: None, under: dim(if t.unpriced > 0 { tr!("另有訂閱 {} tokens", tokens(t.unpriced)) } else { " ".into() }) },
-            Kpi { name: tr!("Cache 命中率").into(), big: pct(t.cache_rate), ink: t.cache_rate.filter(|r| *r < 0.6).map(|_| l.warn), under: delta(t.cache_rate, u.prev.cache_rate, true) },
-            Kpi { name: tr!("每個問題平均").into(), big: u.per_msg.map_or("—".into(), tokens), ink: None, under: dim(tr!("{} 個問題 · {} 回合", u.asked, t.turns)) },
+            Kpi { name: tr!("總 tokens").into(), big: tokens(t.tokens), n: Some((t.tokens as f64, |v| tokens(v.round() as u64))), ink: None, under: delta(Some(t.tokens as f64), Some(u.prev.tokens as f64), false) },
+            Kpi { name: tr!("API 花費").into(), big: money(t.cost), n: Some((t.cost, money)), ink: None, under: dim(if t.unpriced > 0 { tr!("另有訂閱 {} tokens", tokens(t.unpriced)) } else { " ".into() }) },
+            Kpi { name: tr!("Cache 命中率").into(), big: pct(t.cache_rate), n: t.cache_rate.map(|n| (n, (|v| pct(Some(v))) as fn(f64) -> String)), ink: t.cache_rate.filter(|r| *r < 0.6).map(|_| l.warn), under: delta(t.cache_rate, u.prev.cache_rate, true) },
+            Kpi { name: tr!("每個問題平均").into(), big: u.per_msg.map_or("—".into(), tokens), n: u.per_msg.map(|n| (n as f64, (|v| tokens(v.round() as u64)) as fn(f64) -> String)), ink: None, under: dim(tr!("{} 個問題 · {} 回合", u.asked, t.turns)) },
         ], None);
         beside(ui, 700.0, |ui, wide| {
             let hours = u.bucket == "hour";
@@ -904,7 +1021,9 @@ impl Window {
             ui.row().w_fill().h(22).items_center().children(|ui| {
                 ui.text(tr!("帳號額度")).text_size(13).font_semibold();
                 ui.spacer();
-                if tool(ui, icons::RELOAD.at(14.0), tr!("重新讀取所有帳號的用量"), false).clicked() {
+                let asking = self.asking_usage();
+                if reload(ui, tr!("重新讀取所有帳號的用量"), asking) {
+                    self.asked_usage = now();
                     self.acts.push(Act::Send(json!({ "t": "accounts_refresh" })));
                 }
             });
@@ -972,7 +1091,7 @@ impl Window {
                     (calls, tr!("成功率 {} · 錯誤 {}", pct(Some(rate)), num(fails as i64)), rate < LOW)
                 }
             };
-            Kpi { name: name.into(), big: num(big as i64), ink: None, under: vec![(under, if low { l.err } else { l.dim }), (format!("· {} token", about(sum(|x| x.tok))), l.dim)] }
+            Kpi { name: name.into(), big: num(big as i64), n: Some((big as f64, |v| num(v.round() as i64))), ink: None, under: vec![(under, if low { l.err } else { l.dim }), (format!("· {} token", about(sum(|x| x.tok))), l.dim)] }
         });
         let all = all.collect();
         if let Some(k) = kpis(ui, l, all, Some(self.dash.kind)) {
@@ -1109,10 +1228,10 @@ impl Window {
         let bytes = |t: &[(&Repo, &Tree)]| size(t.iter().map(|t| t.1.bytes).sum());
         let (commits, agent, add, del) = (sum(|p| p.commits), sum(|p| p.agent), sum(|p| p.add), sum(|p| p.del));
         kpis(ui, l, vec![
-            Kpi { name: "Commit".into(), big: num(commits), ink: None, under: vec![(tr!("agent {} · 你 {}", num(agent), num(commits - agent)), l.dim)] },
-            Kpi { name: tr!("改動檔案").into(), big: num(sum(|p| p.files)), ink: None, under: vec![(tr!("{} 個專案", repos.len()), l.dim)] },
-            Kpi { name: tr!("改動行數").into(), big: format!("+{}", num(add)), ink: Some(l.ok), under: vec![(format!("−{}", num(del)), l.err), (tr!("· 淨增 {}", num(add - del)), l.dim)] },
-            Kpi { name: "Worktree".into(), big: bytes(&trees), ink: None, under: vec![(tr!("可釋放 {}（{}/{} 個）", bytes(&free), free.len(), trees.len()), if free.is_empty() { l.dim } else { l.ok })] },
+            Kpi { name: "Commit".into(), big: num(commits), n: Some((commits as f64, |v| num(v.round() as i64))), ink: None, under: vec![(tr!("agent {} · 你 {}", num(agent), num(commits - agent)), l.dim)] },
+            Kpi { name: tr!("改動檔案").into(), big: num(sum(|p| p.files)), n: Some((sum(|p| p.files) as f64, |v| num(v.round() as i64))), ink: None, under: vec![(tr!("{} 個專案", repos.len()), l.dim)] },
+            Kpi { name: tr!("改動行數").into(), big: format!("+{}", num(add)), n: Some((add as f64, |v| format!("+{}", num(v.round() as i64)))), ink: Some(l.ok), under: vec![(format!("−{}", num(del)), l.err), (tr!("· 淨增 {}", num(add - del)), l.dim)] },
+            Kpi { name: "Worktree".into(), big: bytes(&trees), n: None, ink: None, under: vec![(tr!("可釋放 {}（{}/{} 個）", bytes(&free), free.len(), trees.len()), if free.is_empty() { l.dim } else { l.ok })] },
         ], None);
         card(ui, l, Sizing::FILL, "", "", |ui| {
             let cols: [Col; 6] = [(tr!("one§專案"), 0.0, false), ("Commit", 60.0, true), (tr!("agent 佔"), 60.0, true), (tr!("col§改動檔案"), 64.0, true), (tr!("改動行數"), 150.0, true), ("Worktree", 110.0, true)];
@@ -1406,14 +1525,14 @@ impl Window {
         let learned = ms.iter().filter(|m| !m.lesson.is_empty()).count();
         let dim = |s: String| vec![(s, l.dim)];
         kpis(ui, l, vec![
-            Kpi { name: tr!("錯誤次數").into(), big: ms.len().to_string(), ink: None, under: dim(tr!("{} 有寫成教訓", part_of(learned))) },
-            Kpi { name: tr!("最常犯").into(), big: groups.first().map_or("—".into(), |g| g.0.to_string()), ink: None, under: dim(groups.first().map_or(" ".into(), |g| tr!("{} 次 · 佔 {}", g.1, part_of(g.1)))) },
-            Kpi { name: tr!("錯最多的模型").into(), big: worst.map_or("—".into(), |w| w.0.into()), ink: None, under: dim(match worst {
+            Kpi { name: tr!("錯誤次數").into(), big: ms.len().to_string(), n: Some((ms.len() as f64, |v| format!("{v:.0}"))), ink: None, under: dim(tr!("{} 有寫成教訓", part_of(learned))) },
+            Kpi { name: tr!("最常犯").into(), big: groups.first().map_or("—".into(), |g| g.0.to_string()), n: None, ink: None, under: dim(groups.first().map_or(" ".into(), |g| tr!("{} 次 · 佔 {}", g.1, part_of(g.1)))) },
+            Kpi { name: tr!("錯最多的模型").into(), big: worst.map_or("—".into(), |w| w.0.into()), n: None, ink: None, under: dim(match worst {
                 None => " ".into(),
                 Some((m, n, Some(r))) => tr!("每 100 回合 {} 次（{n} 次 / {} 回合）", per(*r), turns[*m]),
                 Some((_, n, None)) => tr!("{n} 次 · 佔 {}", part_of(*n)),
             }) },
-            Kpi { name: tr!("有教訓後又犯").into(), big: again.iter().map(|a| a.1).sum::<usize>().to_string(), ink: (!again.is_empty()).then_some(l.warn), under: dim(if again.is_empty() { tr!("寫了教訓的錯都沒再犯").into() } else { tr!("教訓 {} 之後又犯", again.iter().map(|a| a.0.label.as_str()).collect::<Vec<_>>().join(tr!("、"))) }) },
+            Kpi { name: tr!("有教訓後又犯").into(), big: again.iter().map(|a| a.1).sum::<usize>().to_string(), n: None, ink: (!again.is_empty()).then_some(l.warn), under: dim(if again.is_empty() { tr!("寫了教訓的錯都沒再犯").into() } else { tr!("教訓 {} 之後又犯", again.iter().map(|a| a.0.label.as_str()).collect::<Vec<_>>().join(tr!("、"))) }) },
         ], None);
         const SHOWN: usize = 8;
         let top: Vec<&str> = groups.iter().take(SHOWN).map(|g| g.0).collect();

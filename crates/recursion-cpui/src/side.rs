@@ -452,8 +452,7 @@ impl Window {
         all.sort_by_key(|a| a.kind != "claude");
         let ink = ui.theme().foreground;
         // Turns until the new numbers are here, a moment at least, not for good.
-        let since = now().saturating_sub(self.asked_usage);
-        let asking = since < 800 || self.model.accounts_at < self.asked_usage && since < 15_000;
+        let asking = self.asking_usage();
         let (mut fold, mut again) = (false, false);
         ui.column().w_fill().h(1).mx(8).bg(l.line).children(|_| {});
         ui.column().w_fill().px(8).py(4).children(|ui| {
@@ -467,7 +466,7 @@ impl Window {
                 fold = head.clicked();
                 if self.prefs.usage {
                     ui.row().size(28, 28).center().children(|ui| {
-                        if asking { drop(ui.spinner()) } else { again = tool(ui, icons::RELOAD.at(14.0), tr!("重新讀取所有帳號的用量"), false).clicked() }
+                        again = crate::dash::reload(ui, tr!("重新讀取所有帳號的用量"), asking)
                     });
                 }
             });
@@ -532,6 +531,12 @@ impl Window {
             self.asked_usage = now();
             self.acts.push(Act::Quiet(json!({ "t": "accounts_refresh" })));
         }
+    }
+
+    /// The accounts were asked for what they used, and haven't said yet (or only just).
+    pub fn asking_usage(&self) -> bool {
+        let since = now().saturating_sub(self.asked_usage);
+        since < 800 || self.model.accounts_at < self.asked_usage && since < 15_000
     }
 
     fn agents(&mut self, ui: &mut Ui<'_>, l: Look) {

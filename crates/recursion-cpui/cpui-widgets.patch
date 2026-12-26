@@ -735,3 +735,20 @@ diff -ruN a/src/ui/button.rs b/src/ui/button.rs
      /// Keeps this button focusable while disabled, without allowing activation. Use this when
      /// the user needs to find an unavailable action and read its explanation. A tooltip still
      /// shows on keyboard focus, and [`tab_stop(false)`](Element::tab_stop) still skips it.
+diff -ruN a/src/ui/feedback.rs b/src/ui/feedback.rs
+--- a/src/ui/feedback.rs	2026-12-26 12:02:49.091377192 +0800
++++ b/src/ui/feedback.rs	2026-12-26 12:02:49.115539264 +0800
+@@ -468,6 +468,13 @@
+         Element::new(self, Spinner { size })
+     }
+ 
++    /// How far something that turns once in `seconds` has got, 0 to 1. It redraws continuously.
++    pub fn turn(&mut self, seconds: f32) -> f32 {
++        self.ctx.repaint = true;
++        let elapsed = (self.ctx.now()).saturating_duration_since(self.ctx.epoch).as_secs_f64();
++        (elapsed / seconds as f64).fract() as f32
++    }
++
+     pub(super) fn spinner_leaf(&mut self, size: f32, color: Color) {
+         // In f64 until it is a part of one turn: a window open for days would jerk.
+         let elapsed = (self.ctx.now()).saturating_duration_since(self.ctx.epoch).as_secs_f64();

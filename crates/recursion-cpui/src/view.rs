@@ -2557,10 +2557,19 @@ mod tests {
         h.assert_snapshot("welcome");
         h.app.open(crate::home::DASHBOARD);
         h.app.prefs.dash.tab = "usage".into();
+        h.app.model.reports.usage = None;
+        // As it is while it waits, and on its way once that came.
+        h.advance(Duration::from_millis(300));
+        h.assert_snapshot("dash-bones");
+        with_reports(&mut h);
+        h.advance(Duration::from_millis(250));
+        h.assert_snapshot("dash-moving");
         h.settle();
         h.assert_snapshot("dash-usage");
         for (tab, open) in [("工具與資料", "cargo"), ("專案活動", "CPUI window: add an agent"), ("錯誤", "驗證")] {
             h.click(Role::Label, tab);
+            h.advance(Duration::from_millis(200));
+            with_reports(&mut h);
             h.settle();
             if tab == "專案活動" {
                 h.click(Role::Label, "⎇ main");
@@ -3163,20 +3172,26 @@ mod tests {
         let mut h = sample();
         h.settle();
         h.app.sent.borrow_mut().clear();
+        // What it waits for moves until it comes.
+        let calm = |h: &mut Harness<Window>| drop(h.advance(Duration::from_secs(2)));
         h.click(Role::Label, "總覽");
-        h.settle();
+        calm(&mut h);
+        assert!(h.find(Role::Label, "更新中…").is_some());
         let asked = |h: &Harness<Window>| h.app.sent.borrow().iter().filter(|m| m["t"] != "accounts_list").map(|m| (m["t"].as_str().unwrap().to_string(), m["days"].as_u64().unwrap_or(0))).collect::<Vec<_>>();
         assert_eq!(asked(&h), [("usage_report".into(), 7)]);
         with_reports(&mut h);
         h.settle();
         assert!(h.find(Role::Label, "12.4M").is_some());
         assert_eq!(asked(&h).len(), 1, "once");
+        assert!(h.find(Role::Label, "更新中…").is_none());
         h.click(Role::Label, "30 天");
-        h.settle();
+        calm(&mut h);
         assert_eq!(asked(&h)[1], ("usage_report".into(), 30));
-        assert!(h.find(Role::Label, "計算中…").is_some(), "not the week's numbers");
+        assert!(h.find(Role::Label, "12.4M").is_none(), "not the week's numbers");
         h.click(Role::Label, "7 天");
         h.click(Role::Label, "專案活動");
+        calm(&mut h);
+        with_reports(&mut h);
         h.settle();
         h.app.sent.borrow_mut().clear();
         h.click(Role::Button, "釋放");
@@ -3189,12 +3204,14 @@ mod tests {
         h.settle();
         let yes = h.all(Role::Button).iter().filter(|b| b.name() == Some("釋放")).map(|b| b.rect()).last().unwrap();
         h.click_at((yes.x + yes.w / 2.0, yes.y + yes.h / 2.0));
-        h.settle();
+        calm(&mut h);
         assert_eq!(h.app.sent.borrow().iter().map(|m| (m["t"].as_str().unwrap().to_string(), m["path"].as_str().unwrap_or("").to_string())).collect::<Vec<_>>(), [("worktree_release".into(), "/src/wt/free".into()), ("git_report".into(), String::new())]);
         // A chat of the list opens.
         // Not the sidebar's.
         let tab = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("用量")).map(|e| e.center()).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
         h.click_at(tab);
+        calm(&mut h);
+        with_reports(&mut h);
         h.settle();
         h.click(Role::Label, "400k");
         h.settle();
@@ -3597,6 +3614,10 @@ mod tests {
         let theirs = ["比較一下", "範圍", "驗證", "筆記", "個人", "把設定頁", "舊的聊天", "最強", "預設模型", "工作", "看一個", "畫圖表", "畫架構圖", "程式結束了", "繁體中文", "中文 0Oo"];
         let mut see = |h: &mut Harness<Window>, name: &str| {
             h.app.model.lang = Some("en".into());
+            if h.app.open.as_deref() == Some(crate::home::DASHBOARD) {
+                h.advance(Duration::from_millis(200));
+                with_reports(h);
+            }
             h.settle();
             for role in [Role::Label, Role::Button, Role::TextInput, Role::Switch, Role::MenuItem, Role::RadioButton, Role::Tab, Role::ComboBox, Role::Heading] {
                 left.extend(h.all(role).iter().filter_map(|e| e.name()).filter(|n| chinese(n) && !theirs.iter().any(|t| n.contains(t))).map(|n| format!("{name}: {n}")));

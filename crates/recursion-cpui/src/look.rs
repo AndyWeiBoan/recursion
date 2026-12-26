@@ -176,6 +176,21 @@ pub fn flick(ui: &mut Ui<'_>, on: bool, label: &str) -> bool {
     ui.with_theme(t, |ui| ui.switch(&mut now, "").aria_label(label).changed())
 }
 
+/// The human asked the system for less movement: things are where they go at once.
+pub fn still() -> bool {
+    static STILL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *STILL.get_or_init(|| {
+        let says = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        if cfg!(test) {
+            false
+        } else if cfg!(target_os = "macos") {
+            says("defaults", &["read", "com.apple.universalaccess", "reduceMotion"]) == "1"
+        } else {
+            says("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"]) == "false"
+        }
+    })
+}
+
 /// The colour an agent's name is written in (colorFor in ui/src/WorkspaceView.tsx).
 pub fn color_of(id: &str) -> Color {
     const COLORS: [u32; 8] = [0xe8714a, 0x3fb8a8, 0x6a8cff, 0xc792ea, 0xe0a83a, 0x4ab36b, 0xe05d8c, 0x4aa3d9];
