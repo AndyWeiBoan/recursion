@@ -33,6 +33,9 @@ pub enum Thing {
     Plan(String),
 }
 
+/// How far from its card's edge the buttons beside the arrow end.
+const ARROW: f32 = 33.0;
+
 /// What a file has to read, as far as it is shown here.
 enum Words {
     Blocks(Vec<Block>),
@@ -70,6 +73,11 @@ impl State {
     pub fn show(&mut self, it: Thing) {
         self.clear();
         self.open = Some(it);
+    }
+
+    #[cfg(test)]
+    pub fn nothing(&self) -> bool {
+        self.open.is_none()
     }
 
     /// Nothing unfolded.
@@ -218,7 +226,7 @@ impl Window {
                     any = true;
                     let about = format!("{}@{} · {}", if t.status == "running" { tr!("回覆中 · ") } else { "" }, chat.name(&t.agent), ago(t.updated));
                     let quote = if t.quote.trim().is_empty() { tr!("整則回覆") } else { t.quote.trim() };
-                    self.card(ui, Thing::Thread(t.id.clone()), icons::THREAD, quote, tr!("one§討論串"), &about, l);
+                    self.card(ui, panel, chat, Thing::Thread(t.id.clone()), icons::THREAD, quote, tr!("one§討論串"), &about, l);
                 }
             }
             if matches!(tab, Tab::All | Tab::Docs) {
@@ -232,7 +240,7 @@ impl Window {
                         _ => None,
                     };
                     match it {
-                        Some(it) => self.card(ui, it, icon, &a.title, kind, &about, l),
+                        Some(it) => self.card(ui, panel, chat, it, icon, &a.title, kind, &about, l),
                         // Seen in a browser alone.
                         None => if ui.key(&a.id, |ui| line(ui, icon, &a.title, kind, &about, None, l)).clicked() {
                             self.acts.push(if a.kind == "page" { Act::Page(a.target.clone()) } else { Act::Doc { panel: panel.into(), id: a.target.clone() } });
@@ -246,7 +254,7 @@ impl Window {
                     if tab == Tab::Polls {
                         ui.key(&p.id, |ui| crate::chat::poll(ui, &mut self.acts, chat, p, panel));
                     } else {
-                        self.card(ui, Thing::Poll(p.id.clone()), icons::POLL, &p.question, tr!("one§投票"), if p.status == "open" { tr!("進行中") } else { tr!("已結束") }, l);
+                        self.card(ui, panel, chat, Thing::Poll(p.id.clone()), icons::POLL, &p.question, tr!("one§投票"), if p.status == "open" { tr!("進行中") } else { tr!("已結束") }, l);
                     }
                 }
             }
@@ -387,11 +395,58 @@ impl Window {
         });
     }
 
-    /// A thing in the list; a click unfolds it.
+    /// A thing in the list; a click unfolds it. What else can be done with it is there while the
+    /// pointer is on it, where it is once unfolded.
     #[allow(clippy::too_many_arguments)]
-    fn card(&mut self, ui: &mut Ui<'_>, it: Thing, icon: Icon, title: &str, kind: &str, about: &str, l: Look) {
-        let r = ui.key(format!("{it:?}"), |ui| line(ui, icon, title, kind, about, Some(false), l));
+    fn card(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, it: Thing, icon: Icon, title: &str, kind: &str, about: &str, l: Look) {
+        let r = ui.key(format!("{it:?}"), |ui| ui.column().w_fill().children(|ui| {
+            let r = line(ui, icon, title, kind, about, Some(false), l);
+            let over = ui.local("over", || false);
+            // Not through the one unfolded over it.
+            let mut on = r.hovered() && self.mat.open.is_none();
+            if over && matches!(it, Thing::Doc(_) | Thing::File(_)) {
+                let row = ui.row().absolute().top(1).right(ARROW).h((r.rect().h - 2.0).max(20.0)).pl(8).gap(2).items_center().bg(l.raised);
+                let (inside, row) = row.children_with_response(|ui| self.doors(ui, panel, chat, &it));
+                on |= inside || row.hovered();
+            }
+            if on != over {
+                ui.local_mut("over", || false, |o| *o = on);
+                ui.request_repaint();
+            }
+            r
+        }));
         self.at_card(it, &r);
+    }
+
+    /// What can be done with a thing besides reading it here; whether the pointer is on any of it.
+    fn doors(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, it: &Thing) -> bool {
+        let (a, b) = match it {
+            Thing::Doc(id) => {
+                let a = tool(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false);
+                if a.clicked() {
+                    self.acts.push(Act::DocWindow { panel: panel.into(), id: id.into() });
+                }
+                let b = tool(ui, icons::BROWSER.at(14.0), tr!("用系統瀏覽器打開"), false);
+                if b.clicked() {
+                    self.acts.push(Act::DocOutside { panel: panel.into(), id: id.into() });
+                }
+                (a, b)
+            }
+            Thing::File(id) => {
+                let Some(f) = chat.artifacts.iter().find(|a| a.id == *id) else { return false };
+                let a = tool(ui, icons::REPLY.at(14.0), tr!("引用到對話"), false);
+                if a.clicked() {
+                    self.acts.push(Act::Attach { panel: panel.into(), path: f.target.clone() });
+                }
+                let b = tool(ui, icons::OPEN.at(14.0), tr!("用系統的程式打開"), false);
+                if b.clicked() {
+                    self.acts.push(Act::File { panel: panel.into(), path: f.target.clone() });
+                }
+                (a, b)
+            }
+            _ => return false,
+        };
+        a.hovered() || b.hovered()
     }
 
     fn at_card(&mut self, it: Thing, r: &Response) {
@@ -446,30 +501,16 @@ impl Window {
         // Cut off only as it moves: a press is not for what is in something cut.
         let card = if still { card } else { card.overflow_hidden() };
         card.children(|ui| {
-            ui.row().w_fill().pr(6).gap(2).items_center().children(|ui| {
+            ui.row().w_fill().pr(7).gap(2).items_center().children(|ui| {
                 let r = ui.column().w(cpui::Sizing::FILL).children(|ui| line(ui, icon, &title, kind, &about, Some(true), l));
                 ui.tooltip(&r, tr!("收起"));
                 if r.clicked() {
                     self.mat.folding = true;
                 }
-                match &it {
-                    Thing::Doc(id) => {
-                        if tool(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false).clicked() {
-                            self.acts.push(Act::DocWindow { panel: panel.into(), id: id.into() });
-                        }
-                        if tool(ui, icons::BROWSER.at(14.0), tr!("用系統瀏覽器打開"), false).clicked() {
-                            self.acts.push(Act::DocOutside { panel: panel.into(), id: id.into() });
-                        }
-                    }
-                    Thing::File(id) => if let Some(a) = file(id) {
-                        if tool(ui, icons::REPLY.at(14.0), tr!("引用到對話"), false).clicked() {
-                            self.acts.push(Act::Attach { panel: panel.into(), path: a.target.clone() });
-                        }
-                        if tool(ui, icons::OPEN.at(14.0), tr!("用系統的程式打開"), false).clicked() {
-                            self.acts.push(Act::File { panel: panel.into(), path: a.target.clone() });
-                        }
-                    },
-                    _ => {}
+                self.doors(ui, panel, chat, &it);
+                // Where the list has it: the same place folds it again.
+                if tool(ui, icons::DROPDOWN.at(13.0), tr!("收起"), false).clicked() {
+                    self.mat.folding = true;
                 }
             });
             ui.column().w_fill().h(1).bg(l.line).children(|_| {});
@@ -559,8 +600,8 @@ fn line(ui: &mut Ui<'_>, icon: Icon, title: &str, kind: &str, about: &str, open:
                 ui.text(about).text_size(11.5).text_color(l.dim).truncate();
             });
         });
-        if let Some(open) = open {
-            ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(13).text_color(l.dim);
+        if open == Some(false) {
+            ui.icon(icons::EXPAND).size(13).text_color(l.dim);
         }
     }).1
 }

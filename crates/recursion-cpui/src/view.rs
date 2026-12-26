@@ -2897,6 +2897,22 @@ mod tests {
         h.settle();
         picture(&mut h, "mat-list");
         let row = h.find(Role::Label, "表格").unwrap().rect();
+        // What can be done with it, under the pointer: unfolded by none of it, and where it is then.
+        let doors = |h: &Harness<Window>| ["引用到對話", "用系統的程式打開"].map(|n| h.find(Role::Button, n).map(|b| b.rect()));
+        assert_eq!(doors(&h), [None, None]);
+        h.move_to((row.x + 5.0, row.y + 5.0));
+        h.settle();
+        let there = doors(&h).map(Option::unwrap);
+        picture(&mut h, "mat-over");
+        h.move_to((there[1].x + 8.0, there[1].y + 8.0));
+        h.settle();
+        assert_eq!(doors(&h), there.map(Some), "still there on one of them");
+        h.click(Role::Button, "引用到對話");
+        h.settle();
+        assert!(h.app.mat.nothing() && h.app.drafts["p"].files.len() == 1);
+        h.move_to((400.0, 300.0));
+        h.settle();
+        assert_eq!(doors(&h), [None, None]);
         h.click(Role::Label, "表格");
         // On its way: higher than it was, not at the top yet.
         h.advance(std::time::Duration::from_millis(80));
@@ -2906,6 +2922,10 @@ mod tests {
         picture(&mut h, "mat-csv");
         let head = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("表格")).map(|e| e.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
         assert!(head.y < row.y);
+        let now = doors(&h).map(Option::unwrap);
+        assert!((now[0].x - there[0].x).abs() < 1.0 && (now[1].x - there[1].x).abs() < 1.0, "{now:?} {there:?}");
+        // The arrow stays the last of them.
+        assert!(h.find(Role::Button, "收起").unwrap().rect().x > now[1].right());
         // A click on its head folds it, back to where it was.
         h.click_at((head.x + 5.0, head.y + 5.0));
         h.settle();
