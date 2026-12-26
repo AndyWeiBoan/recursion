@@ -79,8 +79,8 @@ fn share(all: f32, asked: &[f32], subs: usize, folded: bool, lit: bool) -> Room 
     // One more makes them all a little narrower. Whether one is looked at changes nothing.
     let mut sub = SUB;
     while sub >= SUB_NAMED {
-        let wide = if folded || subs == 0 { small(38.0, SUB) } else { 38.0 + (subs - 1) as f32 * (sub + 2.0) + sub.max(SUB_LEAST) + 2.0 };
-        if each(wide) >= if subs == 0 { 64.0 } else { 100.0 } {
+        let wide = if folded || subs == 0 { small(42.0, SUB) } else { 42.0 + (subs - 1) as f32 * (sub + 2.0) + sub.max(SUB_LEAST) + 2.0 };
+        if each(wide) >= if subs == 0 { 64.0 } else { 108.0 } {
             return Room { most: each(wide).min(220.0), icons: false, tight: false, sub, others };
         }
         if folded || subs == 0 {
@@ -88,8 +88,8 @@ fn share(all: f32, asked: &[f32], subs: usize, folded: bool, lit: bool) -> Room 
         }
         sub -= 2.0;
     }
-    let tight = small(10.0, SUB_LEAST);
-    if each(tight) >= 64.0 {
+    let tight = small(14.0, SUB_LEAST);
+    if each(tight) >= if subs == 0 { 64.0 } else { 84.0 } {
         return Room { most: each(tight).min(220.0), icons: false, tight: true, sub: SUB_ICON, others };
     }
     // The others as icons, as many as there is room for beside its own.
@@ -255,8 +255,11 @@ impl Window {
         if subs.is_empty() && !set {
             return self.tab(ui, panel, Some((part, true)), room);
         }
-        ui.row().h(35).px(3).gap(2).items_center().rounded(10).border(1, l.line).children(|ui| {
+        let ground = ui.theme().foreground.alpha(0.07);
+        ui.row().h(35).pl(3).gap(4).items_center().rounded(10).border(1, l.line).children(|ui| {
             self.tab(ui, panel, Some((part, looked == panel && !set)), room);
+            // On a ground of their own, which a window's tab is never on.
+            ui.row().h(33).px(3).gap(2).items_center().rounded(9).bg(ground).children(|ui| {
             let wide = |on: bool| if on { room.sub.max(SUB_LEAST) } else if folded { SUB_ICON } else { room.sub };
             if set {
                 let (r, close) = sub_tab(ui, icons::SETTINGS, tr!("設定"), tr!("關閉設定，回到聊天"), true, wide(true));
@@ -285,6 +288,7 @@ impl Window {
                     if folded { self.prefs.subs_folded.retain(|p| p != panel) } else { self.prefs.subs_folded.push(panel.into()) }
                 }
             }
+            });
         });
     }
 
@@ -315,7 +319,7 @@ impl Window {
             if small {
                 return;
             }
-            ui.text(&title).text_size(14).text_color(ink).truncate();
+            ui.text(&title).text_size(14).font_semibold().text_color(ink).truncate();
             for s in tucked.iter().take(3) {
                 ui.icon(self.icon_of(s)).size(12).text_color(l.faint);
             }
@@ -435,7 +439,7 @@ fn sub_tab(ui: &mut Ui<'_>, icon: crate::look::Icon, name: &str, shut: &str, on:
     let over = ui.local("over", || false);
     let ink = if on { th.foreground } else { l.dim };
     let named = wide > SUB_ICON;
-    let row = ui.row().h(25).w(Sizing::from(wide)).gap(5).items_center().rounded(7).border(1, if on { l.line } else { th.background.alpha(0.0) }).when(on, |r| r.bg(l.raised)).hover(|s| s.bg(l.raised));
+    let row = ui.row().h(25).w(Sizing::from(wide)).gap(5).items_center().rounded(7).border(1, if on { l.line } else { th.background.alpha(0.0) }).when(on, |r| r.bg(th.background)).hover(|s| s.bg(th.background));
     let row = if named { row.pl(7).pr(3) } else { row.justify_center() };
     let (close, r) = row.children_with_response(|ui| {
         ui.icon(icon).size(13).text_color(ink);

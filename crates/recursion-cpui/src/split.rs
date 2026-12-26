@@ -662,6 +662,9 @@ mod tests {
             h.frame();
         }
         picture(&mut h, "subs-six");
+        h.app.model.theme = Some(Some("default-dark".into()));
+        h.settle();
+        picture(&mut h, "subs-six-dark");
         for d in docs {
             assert!(h.all(Role::Label).iter().any(|e| e.name() == Some(d)), "{d}");
         }
