@@ -238,6 +238,8 @@ pub struct Prefs {
     /// Chats whose sub-windows are icons beside their tab.
     pub subs_folded: Vec<String>,
     pub materials: f32,
+    /// How high the text in the box to write in is, by its edge; 0: as its lines.
+    pub box_high: f32,
     /// How large everything is drawn; 1: as the app at 100%.
     pub zoom: f32,
     /// Those closed that were there when the list of them was last open.
@@ -261,7 +263,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, box_high: 0.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
     }
 }
 

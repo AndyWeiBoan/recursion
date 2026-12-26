@@ -412,6 +412,55 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_with_a_table_narrows_with_its_part() {
+        let mut h = split();
+        h.app.got(talk("p", "| 題目 | 說明 |\n|---|---|\n| 連線池 | 支付 API 要 3～8 秒，連線池從 50 調到 100，只是讓連線晚一點用光，讓連線晚一點用光。 |"));
+        h.settle();
+        for part in [0.7, 0.4, 0.7] {
+            let mut root = three();
+            root["sizes"] = json!([part, 1.0 - part]);
+            h.app.got(state(root, vec![json!({ "id": "x", "root": leaf("u") })]));
+            h.settle();
+            let edge = h.find(Role::Splitter, "左右的分隔線").unwrap().rect().x;
+            let first = |role, n: &str| h.all(role).into_iter().filter(|e| e.name() == Some(n)).map(|e| e.rect().right()).fold(f32::MAX, f32::min);
+            let (bubble, tool) = (first(Role::Label, "看一下這段"), first(Role::Button, "素材：討論串、文件、任務、投票"));
+            assert!(bubble < edge && tool < edge && edge - tool < 20.0, "{part}: {bubble} {tool} {edge}");
+        }
+    }
+
+    #[test]
+    fn a_table_of_the_humans_is_seen_in_its_bubble() {
+        let mut h = split();
+        h.app.got(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [], "messages": [{ "id": "p1", "seq": 1, "from": "you", "kind": "text", "text": "| 甲欄 | 乙欄 |\n|---|---|\n| 一 | 二 |" }] } }));
+        h.settle();
+        let words = h.all(Role::Label).into_iter().filter(|e| e.name().is_some_and(|n| n.contains("乙欄"))).map(|e| e.rect()).next().unwrap();
+        assert!(words.w > 20.0, "{words:?}");
+    }
+
+    #[test]
+    fn the_box_to_write_in_is_dragged_by_its_top() {
+        let mut h = split();
+        let high = |h: &Harness<Window>| h.all(Role::TextInput).into_iter().chain(h.all(Role::MultilineTextInput)).map(|e| e.rect()).min_by(|a, b| a.x.total_cmp(&b.x)).unwrap().h;
+        let edge = |h: &Harness<Window>| h.all(Role::Splitter).into_iter().filter(|e| e.name() == Some("輸入框的高度")).map(|e| e.rect()).min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        let (was, r) = (high(&h), edge(&h));
+        let at = (r.x + 50.0, r.y + 3.0);
+        h.press_at(at);
+        h.move_to((at.0, at.1 - 60.0));
+        h.move_to((at.0, at.1 - 120.0));
+        h.settle();
+        h.release_at((at.0, at.1 - 120.0));
+        h.settle();
+        assert!((high(&h) - was - 120.0).abs() < 6.0, "{was} {}", high(&h));
+        assert!((edge(&h).y - r.y + 120.0).abs() < 6.0);
+        let now = edge(&h);
+        for _ in 0..2 {
+            h.click_at((now.x + 50.0, now.y + 3.0));
+        }
+        h.settle();
+        assert_eq!((high(&h), h.app.prefs.box_high), (was, 0.0));
+    }
+
+    #[test]
     fn what_is_closed_leaves_one_beside_it() {
         let mut h = split();
         h.app.open("t");

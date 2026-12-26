@@ -1011,6 +1011,7 @@
  "系統": "System",
  "系統深色時用 {}，淺色時用 {}。換了馬上生效。": "{} when the system is dark, {} when it's light. Changes take effect right away.",
  "素材": "Materials",
+ "輸入框的高度": "The height of the box",
  "素材的寬度": "The width of the materials",
  "素材：討論串、文件、任務、投票": "Materials: threads, documents, tasks, polls",
  "終端": "Terminal",

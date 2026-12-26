@@ -254,7 +254,8 @@ impl Window {
         let back = back.flatten();
         let enter = ui.input().keys.contains(&Key::Enter) && !ui.input().shift && !composing;
         let mut go = false;
-        let tall = if self.tall { (ui.window_size().1 * 0.6).max(160.0) } else { 0.0 };
+        let most = (ui.window_size().1 * 0.6).max(160.0);
+        let tall = if self.tall { most } else { self.prefs.box_high.min(most) };
         ui.column().w_fill().px(20).pb(18).items_center().children(|ui| {
             ui.column().w_fill().max_w(WIDE).gap(6).children(|ui| {
                 busy_line(ui, l, &chat);
@@ -279,6 +280,12 @@ impl Window {
                 let edge = l.line_strong;
                 // In the dark the box shows by its ground alone until it is written in.
                 let rest = edge.alpha(if ui.theme().is_dark() { 0.0 } else { 0.7 });
+                // In the gap over the box: dragged, how high it is; pressed twice, as its lines again.
+                let handle = ui.row().w_fill().h(6).my(-6).children(|ui| ui.canvas(cpui::Sizing::FILL, 6).aria_role(cpui::accesskit::Role::Splitter).aria_label(tr!("輸入框的高度")).paint(|_| {}));
+                if handle.hovered() || handle.pressed() {
+                    ui.set_cursor(cpui::CursorIcon::ResizeVertical);
+                }
+                let mut high = 0.0;
                 let (lists, whole) = ui.column().w_fill().bg(l.field).rounded(16).border(1, rest).focus_within(|s| s.border(1, edge)).px(8).pt(9).pb(7).gap(4).children_with_response(|ui| {
                     let mut format = None;
                     if self.formats {
@@ -315,6 +322,7 @@ impl Window {
                         let to = self.mention.caret.take().unwrap_or(draft.text.len());
                         ui.select_text(&input, to..to);
                     }
+                    high = input.rect().h;
                     self.typing = input.focused();
                     if self.typing {
                         self.mention.stood = ui.text_selection(&input).map(|s| s.range()).filter(|r| r.is_empty()).map(|r| r.start);
@@ -359,6 +367,16 @@ impl Window {
                     }
                     lists
                 });
+                if handle.double_clicked() {
+                    (self.prefs.box_high, self.tall) = (0.0, false);
+                } else if let (true, false, Some((_, y))) = (handle.pressed(), ui.input().pressed, ui.pointer()) {
+                    let to = (whole.rect().y + high - y - 3.0).clamp(40.0, most).round();
+                    // Pressed and not moved, it stays as it was.
+                    if (to - high).abs() > if self.prefs.box_high > 0.0 { 1.0 } else { 4.0 } {
+                        (self.prefs.box_high, self.tall) = (to, false);
+                        ui.request_repaint();
+                    }
+                }
                 self.lists(ui, lists, &whole, panel, &mut draft, l);
                 // Its edges are the box too.
                 self.mention.focus |= whole.clicked();

@@ -289,7 +289,8 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32) -> Option<String> {
                     ui.text(text).mono().text_size(size - 2.0).selectable().line_height(20);
                 });
             }
-            Block::Table(rows) => {
+            // In a box that asks for no width: measured by its own columns, a table would never narrow again.
+            Block::Table(rows) => drop(ui.row().w_fill().overflow_hidden().children(|ui| {
                 let wide = columns(rows, size - 1.0, ui.available_width());
                 ui.column().my(4).children(|ui| {
                     let rule = |ui: &mut Ui<'_>| ui.column().w(wide.iter().sum::<f32>()).h(1).bg(l.line).children(|_| {});
@@ -308,7 +309,7 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32) -> Option<String> {
                         rule(ui);
                     }
                 });
-            }
+            })),
             Block::Rule => {
                 ui.separator();
             }
