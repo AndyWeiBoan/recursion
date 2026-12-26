@@ -150,7 +150,7 @@ impl Plan<'_> {
     }
 
     /// The first step shown of many: the one said wrong, else the one it is on, with the next
-    /// two; as many when few are left. While one is open they stay as they were.
+    /// two; as many when few are left. While one of them is open they stay as they were.
     fn from(&self, unfolded: &mut HashSet<String>) -> usize {
         let t = &self.m.todos;
         let last = t.len().saturating_sub(STEPS);
@@ -159,7 +159,7 @@ impl Plan<'_> {
         let opened = t.iter().position(|s| unfolded.contains(&self.key(s)));
         let any = opened.is_some();
         match held {
-            Some(i) if any => return i,
+            Some(i) if opened.is_some_and(|o| (i..i + STEPS).contains(&o)) => return i,
             Some(i) => drop(unfolded.remove(&hold(i))),
             None => {}
         }

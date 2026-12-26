@@ -2448,6 +2448,30 @@ mod tests {
     }
 
     #[test]
+    fn the_step_opened_last_is_among_the_few_though_another_was_open_before() {
+        let t0 = 1_766_000_000_000u64;
+        let steps: Vec<Value> = (0..6u64).map(|i| json!({ "id": i + 1, "text": format!("第{i}項"), "state": "done", "spans": [[t0 + i * 10_000, t0 + (i + 1) * 10_000]] })).collect();
+        let mut all = vec![json!({ "id": "l", "seq": 1, "ts": t0, "from": "a", "kind": "todo", "turn": true, "todos": steps })];
+        all.extend((0..6u64).map(|n| json!({ "id": format!("t{n}"), "seq": 2 + n, "ts": t0 + n * 10_000 + 1_000, "from": "a", "kind": "tool", "name": "Read", "summary": format!("檔{n}"), "ended": t0 + n * 10_000 + 1_100, "result": "ok" })));
+        let mut h = window(all);
+        h.settle();
+        // Each from the few that the one before left: down, up, and in the middle.
+        h.click(Role::Label, "第3項");
+        h.settle();
+        assert!(shows(&h, "檔3"));
+        for i in [0, 5, 2, 4, 1] {
+            h.click(Role::Button, "顯示全部 6 項");
+            h.settle();
+            h.click(Role::Label, &format!("第{i}項"));
+            h.settle();
+            h.click(Role::Button, "只看目前 3 項");
+            h.settle();
+            assert!(shows(&h, &format!("第{i}項")) && shows(&h, &format!("檔{i}")), "{i}");
+            assert_eq!((0..6).filter(|n| shows(&h, &format!("第{n}項"))).count(), 3);
+        }
+    }
+
+    #[test]
     fn two_agents_at_work_have_a_line_of_tools_each() {
         let m: Vec<Msg> = [msg("1", 1, "a", "tool", ""), msg("2", 2, "b", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "b", "tool", "")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
         assert_eq!(rows(&m, false, &Default::default(), &[]), [Row::Name(0), Row::Tools(vec![0, 2]), Row::Name(1), Row::Tools(vec![1, 3])]);
