@@ -39,6 +39,9 @@ mod linux {
     const REST: Duration = Duration::from_secs(2);
     /// Pictures are no closer together than this: 30 a second.
     const APART: Duration = Duration::from_millis(33);
+    /// While a hand is at it, 60: a page scrolled follows it.
+    const QUICK: Duration = Duration::from_millis(16);
+    const HAND: Duration = Duration::from_millis(200);
     /// How long a page that is still coming is held back.
     const SOON: Duration = Duration::from_millis(300);
     /// What is under a page, blue first: no page's own.
@@ -263,6 +266,19 @@ mod linux {
         say(json!({ "t": "said", "id": id, "what": m }));
     }
 
+    /// From where to where a line isn't what it was, in dots: a part of it at a time first, a page's
+    /// margins being most of it.
+    fn new(had: &[u8], line: &[u8]) -> (usize, usize) {
+        const PART: usize = 256;
+        let parts = || had.chunks(PART).zip(line.chunks(PART));
+        let first = parts().position(|(a, b)| a != b).unwrap_or(0) * PART;
+        let last = parts().rposition(|(a, b)| a != b).unwrap_or(0) * PART;
+        let a = had[first..].iter().zip(&line[first..]).position(|(a, b)| a != b).unwrap_or(0);
+        let end = (last + PART).min(line.len());
+        let b = had[last..end].iter().zip(&line[last..end]).rposition(|(a, b)| a != b).unwrap_or(0);
+        ((first + a) / 4, (last + b) / 4 + 1)
+    }
+
     impl Page {
         /// No one looks at it, and it plays nothing, asks nothing, and has nothing to lose.
         fn may_sleep(&self, pressed: bool) -> bool {
@@ -335,8 +351,7 @@ mod linux {
                 let at = (y0 as usize + y) * all + x0 as usize * 4;
                 let had = &mut last[at..at + line.len()];
                 if whole || had != line {
-                    let a = if whole { 0 } else { had.iter().zip(line).position(|(a, b)| a != b).unwrap_or(0) / 4 };
-                    let b = if whole { dw as usize } else { had.iter().zip(line).rposition(|(a, b)| a != b).unwrap_or(0) / 4 + 1 };
+                    let (a, b) = if whole { (0, dw as usize) } else { new(had, line) };
                     (top, end, left, right) = (top.min(y), y + 1, left.min(a), right.max(b));
                     parts += b - a;
                     had.copy_from_slice(line);
@@ -347,11 +362,11 @@ mod linux {
                 return self.keep(img);
             }
             let (x0, y0, dw, dh) = (x0 as usize + left, y0 as usize + top, right - left, end - top);
-            let mut bytes = Vec::with_capacity(dw * dh * 4);
-            for line in data.chunks_exact(row).take(end).skip(top) {
-                for p in line[left * 4..right * 4].chunks_exact(4) {
+            let mut bytes = vec![0; dw * dh * 4];
+            for (to, line) in bytes.chunks_exact_mut(dw * 4).zip(data.chunks_exact(row).take(end).skip(top)) {
+                for (to, p) in to.chunks_exact_mut(4).zip(line[left * 4..right * 4].chunks_exact(4)) {
                     let p = u32::from_ne_bytes([p[0], p[1], p[2], p[3]]);
-                    bytes.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
+                    to.copy_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
                 }
             }
             drop(data);
@@ -369,7 +384,8 @@ mod linux {
         /// A small thing that moves by itself, no hand at the page: an ornament, for which every
         /// picture of the page is made anew. A film is larger, and goes on as it is.
         fn apart(&self) -> Duration {
-            if self.small.get() && self.touched.get().elapsed() > CALM { SLOW } else { APART }
+            let since = self.touched.get().elapsed();
+            if since < HAND { QUICK } else if self.small.get() && since > CALM { SLOW } else { APART }
         }
 
         /// For the next picture, unless none comes soon.
@@ -953,6 +969,16 @@ mod linux {
     /// A page past this many MB lets go of what it can make again (pictures, scripts read, garbage);
     /// it is never ended for it.
     const ENOUGH: u32 = 300;
+
+    #[test]
+    fn what_is_new_of_a_line_is_found_to_the_dot() {
+        let had = vec![7u8; 4 * 700];
+        for (a, b) in [(0, 0), (0, 699), (63, 64), (64, 64), (100, 600), (699, 699)] {
+            let mut line = had.clone();
+            (line[a * 4 + 2], line[b * 4]) = (1, 1);
+            assert_eq!(new(&had, &line), (a, b + 1));
+        }
+    }
 
     fn context(data: &WebsiteDataManager) -> WebContext {
         let mut m = webkit2gtk::MemoryPressureSettings::new();

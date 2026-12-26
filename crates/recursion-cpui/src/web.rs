@@ -115,6 +115,14 @@ impl Engine {
                 }
             }
         });
+        // Pictures come through it, of 20 MB and more: with the usual room of 64 KB the two programs
+        // wake each other hundreds of times for one.
+        #[cfg(target_os = "linux")]
+        // SAFETY: only asks for room in a pipe that is ours; refused, it stays as it is.
+        unsafe {
+            use std::os::fd::AsRawFd;
+            libc::fcntl(stdout.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20);
+        }
         let (tx, from) = channel();
         std::thread::spawn(move || {
             let mut out = std::io::BufReader::with_capacity(1 << 20, stdout);
@@ -525,7 +533,9 @@ impl Window {
                         p.wide = (w as u32, h as u32);
                         p.px = vec![255; w * h * 4];
                     }
-                    if x + dw <= w && y + dh <= h && bytes.len() == dw * dh * 4 && dw > 0 {
+                    if (dw, dh) == (w, h) && bytes.len() == p.px.len() {
+                        p.px = bytes;
+                    } else if x + dw <= w && y + dh <= h && bytes.len() == dw * dh * 4 && dw > 0 {
                         for (i, line) in bytes.chunks_exact(dw * 4).enumerate() {
                             let at = ((y + i) * w + x) * 4;
                             p.px[at..at + line.len()].copy_from_slice(line);
