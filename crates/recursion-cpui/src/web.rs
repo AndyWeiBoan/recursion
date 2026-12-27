@@ -421,9 +421,9 @@ pub fn on_net(url: &str) -> bool {
 /// A key by its name in GDK, and its modifiers' mask; none: it types text, which comes by itself.
 fn key(s: cpui::Shortcut) -> Option<(String, u32)> {
     let m = s.mods;
-    let mut mods = m.shift as u32 | (m.ctrl as u32) << 2 | (m.alt as u32) << 3;
+    let mut mods = m.shift as u32 | (m.ctrl as u32) << 2 | (m.alt as u32) << 3 | (m.cmd as u32) << 28;
     let name = match s.key {
-        KeyCode::Char(c) if m.ctrl || m.alt => if m.shift { c.to_ascii_uppercase() } else { c }.to_string(),
+        KeyCode::Char(c) if m.ctrl || m.alt || m.cmd => if m.shift { c.to_ascii_uppercase() } else { c }.to_string(),
         KeyCode::Char(_) => return None,
         KeyCode::Named(k) => match k {
             Key::Space if m.ctrl => "space",
@@ -1741,6 +1741,39 @@ mod tests {
 <p class=at style="top:290px">second word</p><button class=at style="top:330px" onclick="document.body.style.background='rgb(0,200,0)'">green</button>
 <button class=at style="top:370px" onclick="nope.x()">broken</button><a class=at href="https://example.com/a" style="top:410px">link</a>
 <script>setTimeout(()=>{document.title='later'},50)</script>"#;
+
+    #[test]
+    fn words_in_a_document_are_picked_copied_and_cut_by_keys() {
+        let Some(mut h) = window() else { return };
+        const HERE: &str = "beside:d1";
+        h.app.acts.push(Act::Doc { panel: "p".into(), id: "d1".into() });
+        until(&mut h, "asked for", &|w| w.sent.borrow().iter().any(|m| m["t"] == "doc_get"));
+        h.app.model.apply(json!({ "t": "doc", "session": "s", "doc": "d1", "html": PLAIN }));
+        until(&mut h, "drawn", &|w| w.web.pages.get(HERE).is_some_and(|p| p.picture.is_some() && p.title == "later"));
+        h.advance(Duration::from_millis(400));
+        let at = h.only(Role::WebView).rect();
+        h.click_at((at.x + 60.0, at.y + 35.0));
+        until(&mut h, "the field", &|w| w.web.pages[HERE].field.is_some());
+        h.type_text("a");
+        h.type_text("b");
+        // Until it is copied: what is on the clipboard then.
+        fn press(h: &mut Harness<Window>, key: &str) -> Option<String> {
+            let mut got = h.shortcut(crate::view::shortcut(key)).clipboard;
+            for _ in 0..60 {
+                got = got.or(h.frame().clipboard);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            got
+        }
+        assert_eq!(press(&mut h, "mod-c"), None, "nothing is picked");
+        press(&mut h, "mod-a");
+        assert_eq!(press(&mut h, "mod-c").as_deref(), Some("ab"));
+        assert_eq!(press(&mut h, "mod-x").as_deref(), Some("ab"));
+        h.type_text("c");
+        h.click_at((at.x + 60.0, at.y + 265.0));
+        until(&mut h, "an answer", &|w| w.sent.borrow().iter().any(|m| m["t"] == "doc_action"));
+        assert_eq!(serde_json::from_str::<Value>(sent(&h, "doc_action")[0]["data"].as_str().unwrap()).unwrap()["name"], "c", "taken out");
+    }
 
     #[test]
     fn a_plain_document_is_drawn_by_blitz_and_answered() {

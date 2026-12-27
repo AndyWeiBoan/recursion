@@ -172,6 +172,7 @@ fn mods(n: u64) -> Modifiers {
     m.set(Modifiers::SHIFT, n & 1 != 0);
     m.set(Modifiers::CONTROL, n & 4 != 0);
     m.set(Modifiers::ALT, n & 8 != 0);
+    m.set(Modifiers::META, n & 1 << 28 != 0);
     m
 }
 
@@ -501,7 +502,7 @@ impl Page {
         let Some(key) = key(name) else { return };
         let modifiers = mods(with);
         let text = match &key {
-            Key::Character(c) if !modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) => Some(c.as_str().into()),
+            Key::Character(c) if !modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META) => Some(c.as_str().into()),
             _ => None,
         };
         let e = |state, text| BlitzKeyEvent { code: code(&key), key: key.clone(), modifiers, location: Location::Standard, is_auto_repeating: false, is_composing: false, state, text };
@@ -509,7 +510,7 @@ impl Page {
         // On a Mac Blitz leaves this key to the command the system makes of it, and there is no system here.
         #[cfg(target_os = "macos")]
         if key == Key::Named(keyboard_types::NamedKey::Backspace) {
-            let what = if modifiers.contains(Modifiers::ALT) { "deleteWordBackward:" } else { "deleteBackward:" };
+            let what = if modifiers.contains(Modifiers::META) { "deleteToBeginningOfLine:" } else if modifiers.contains(Modifiers::ALT) { "deleteWordBackward:" } else { "deleteBackward:" };
             self.hear(UiEventData::AppleStandardKeybinding(what.into()));
         }
         self.hear(UiEventData::KeyUp(e(KeyState::Released, None)));
@@ -563,7 +564,7 @@ impl Page {
                     (self.heard, self.dirty) = (Instant::now(), true);
                 }
             }
-            "edit" if m["what"] == "Cut" => self.key("x", 4),
+            "edit" if m["what"] == "Cut" => self.key("x", if cfg!(target_os = "macos") { 1 << 28 } else { 4 }),
             "copy" => {
                 if let Some(t) = self.doc.inner().get_selected_text() {
                     let _ = self.around.set_clipboard_text(t);
