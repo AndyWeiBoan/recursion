@@ -367,7 +367,7 @@ impl Window {
                             let m = &chat.messages[*at];
                             let going = turning.get(m.from.as_str()).is_some_and(|t| *at >= t.0);
                             let apart = |ts| !plans.iter().any(|&p| step_at(&chat.messages[p].todos, ts).is_some());
-                            thought(ui, m, &calls, going, unfolded, apart);
+                            thought(ui, m, &calls, going, turns_on(*at, Turning::Thought), unfolded, apart);
                         }),
                         Row::Media { all, .. } => ui.column().w_fill().pl(IN).pt(6).children(|ui| shown.show(ui, acts, all, panel, &root)),
                         Row::Todo { at, calls, thought } => {
@@ -394,8 +394,9 @@ impl Window {
                         }),
                         Row::Tools(calls) => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
                             let going = turning.get(chat.messages[calls[0]].from.as_str()).is_some_and(|t| calls[0] >= t.0);
+                            let turns = turns_on(calls[0], Turning::Tool);
                             let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
-                            tools(ui, &calls, going, unfolded)
+                            tools(ui, &calls, going, turns, unfolded)
                         }),
                         Row::Subs(all) => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
                             let who = chat.members.iter().find(|m| m.id == chat.messages[all[0]].from);
@@ -730,7 +731,7 @@ impl Say<'_> {
                     });
                 }
                 if turns {
-                    ui.column().size(7, 7).rounded_full().bg(l.dim).children(|_| {});
+                    ui.spinner().size(12);
                 }
                 if over {
                     ui.text(self.about(who)).text_size(12).text_color(l.dim).truncate();
@@ -864,7 +865,7 @@ fn menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, quote: &str,
 }
 
 /// `busy`: their agent is at work; one that was stopped leaves calls with no end.
-fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<String>) {
+fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, turns: bool, unfolded: &mut HashSet<String>) {
     let l = look(ui);
     let id = &calls[0].id;
     let open = unfolded.contains(id);
@@ -886,7 +887,7 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
     let icon = if open { icons::DROPDOWN } else { icons::EXPAND };
     let mut th = ui.theme();
     th.foreground = l.dim;
-    let clicked = ui.with_theme(th, |ui| ui.button(label).ghost().small().icon(icon).clicked());
+    let clicked = ui.with_theme(th, |ui| ui.button(label).ghost().small().icon(icon).busy(turns).clicked());
     if clicked {
         if open {
             unfolded.remove(id);
@@ -1184,7 +1185,7 @@ pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, step: bool, unfolded: &mut Has
 /// What an agent thought in its turn, in a line under its name (ThinkLine in
 /// ui/src/WorkspaceView.tsx): while the turn goes on, the newest of it; then how much and for how
 /// long. A click opens all of it, each stretch with the tool call that came after.
-fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, unfolded: &mut HashSet<String>, apart: impl Fn(u64) -> bool) {
+fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, turns: bool, unfolded: &mut HashSet<String>, apart: impl Fn(u64) -> bool) {
     let l = look(ui);
     let open = unfolded.contains(&m.id);
     let steps: Vec<_> = m.steps.iter().filter(|s| !s.text.trim().is_empty() && apart(s.start)).collect();
@@ -1198,7 +1199,7 @@ fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, unfolded: &mut
     let mut th = ui.theme();
     th.foreground = l.dim;
     let clicked = ui.row().w_fill().gap(2).items_center().children(|ui| {
-        let b = ui.with_theme(th, |ui| ui.button(head).ghost().small().icon(if open { icons::DROPDOWN } else { icons::EXPAND }).clicked());
+        let b = ui.with_theme(th, |ui| ui.button(head).ghost().small().icon(if open { icons::DROPDOWN } else { icons::EXPAND }).busy(turns).clicked());
         if going && !open {
             let last = steps.last().and_then(|s| s.text.trim().rsplit("\n\n").next()).unwrap_or("");
             let line = last.replace("**", "").replace('`', "").split_whitespace().collect::<Vec<_>>().join(" ");

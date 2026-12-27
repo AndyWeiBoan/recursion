@@ -124,10 +124,12 @@ impl Plan<'_> {
             head += &format!(" · {}", long(whole));
         }
         let again = m.todos.iter().filter(|t| self.open_redo(t)).count();
+        // Shut, its own line stands for the step that turns.
+        let on = shut && self.live && !self.waits() && m.todos.iter().any(|t| t.state == "doing");
         ui.row().w_fill().ml(-8).gap(4).items_center().children(|ui| {
             let mut th = ui.theme();
             th.foreground = l.dim;
-            if ui.with_theme(th, |ui| ui.button(head).icon(if shut { icons::EXPAND } else { icons::DROPDOWN }).small().ghost().clicked()) {
+            if ui.with_theme(th, |ui| ui.button(head).icon(if shut { icons::EXPAND } else { icons::DROPDOWN }).small().ghost().busy(on).clicked()) {
                 flip(unfolded, &m.id);
             }
             if shut {
@@ -168,6 +170,10 @@ impl Plan<'_> {
     /// Whether its subagents may be at work: one in the background goes on after its turn.
     fn alive(&self) -> bool {
         self.live || self.chat.members.iter().any(|m| m.id == self.m.from && !m.bg_tasks.is_empty())
+    }
+
+    fn waits(&self) -> bool {
+        self.chat.members.iter().any(|m| m.id == self.m.from && m.waits())
     }
 
     fn stands(&self, c: &Msg) -> Option<Stands> {
@@ -270,7 +276,10 @@ impl Plan<'_> {
                 ui.row().w(12).children(|ui| if !bits.is_empty() {
                     ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
                 });
-                {
+                // It turns while its agent is at it, not while that waits for the human.
+                if doing && !self.waits() {
+                    ui.row().text_color(color).children(|ui| drop(ui.spinner().size(10)));
+                } else {
                     ui.canvas(10, 10).pointer_events_none().paint(|p| {
                         let mut line = cpui::Path::new();
                         if over {

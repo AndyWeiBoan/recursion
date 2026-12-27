@@ -2324,6 +2324,16 @@ pub mod tests {
         (0..3).for_each(|_| drop(h.frame()));
         let there = |h: &Harness<Window>| ["讀原版", "寫程式", "測試", "裝進 dev", "回報"].map(|s| shows(h, s));
         assert_eq!(there(&h), [false, true, true, true, false]);
+        // The step it is on turns, but not while it waits for the human.
+        let turns = |h: &Harness<Window>| !h.all(Role::ProgressIndicator).is_empty();
+        assert!(turns(&h));
+        h.app.model.chats.get_mut("p").unwrap().members[0].status = "waiting_permission".into();
+        h.frame();
+        h.frame();
+        assert!(!turns(&h));
+        h.app.model.chats.get_mut("p").unwrap().members[0].status = "thinking".into();
+        h.frame();
+        h.frame();
         if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
             h.assert_snapshot("todo");
         }
