@@ -506,6 +506,12 @@ impl Page {
         };
         let e = |state, text| BlitzKeyEvent { code: code(&key), key: key.clone(), modifiers, location: Location::Standard, is_auto_repeating: false, is_composing: false, state, text };
         self.hear(UiEventData::KeyDown(e(KeyState::Pressed, text)));
+        // On a Mac Blitz leaves this key to the command the system makes of it, and there is no system here.
+        #[cfg(target_os = "macos")]
+        if key == Key::Named(keyboard_types::NamedKey::Backspace) {
+            let what = if modifiers.contains(Modifiers::ALT) { "deleteWordBackward:" } else { "deleteBackward:" };
+            self.hear(UiEventData::AppleStandardKeybinding(what.into()));
+        }
         self.hear(UiEventData::KeyUp(e(KeyState::Released, None)));
     }
 

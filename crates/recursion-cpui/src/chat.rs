@@ -295,6 +295,7 @@ impl Window {
         if used && ui.input().secondary {
             self.menu_quote = self.selected.take().map(|s| (s.msg, s.text));
             self.hushed = ui.selected_text().map(|(t, ..)| t.trim().to_string());
+            self.hush = true;
         }
         let picked = self.menu_quote.clone();
         let accounts = self.model.accounts.as_deref().unwrap_or_default();
@@ -524,7 +525,12 @@ impl Window {
         let now = ui.selected_text().map(|(text, from, to)| (text.trim().to_string(), from, to));
         let held = ui.input().down;
         let on_menu = self.selected.as_ref().is_some_and(|s| ui.input().pointer.is_some_and(|(x, y)| (s.menu.x..s.menu.x + s.menu.w).contains(&x) && (s.menu.y..s.menu.bottom()).contains(&y)));
-        // Those the other menu was opened on have it, not this one too.
+        // Those the other menu was opened on have it, not this one too. On a Mac the press itself
+        // selects the word under it, which is there a frame later.
+        if self.hush && !ui.input().secondary {
+            self.hush = false;
+            self.hushed = now.as_ref().map(|n| n.0.clone());
+        }
         if self.hushed.is_some() && self.hushed != now.as_ref().map(|n| n.0.clone()) {
             self.hushed = None;
         }

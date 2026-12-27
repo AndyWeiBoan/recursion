@@ -349,6 +349,7 @@ pub struct Window {
     /// until others are selected: no menu beside them.
     pub menu_quote: Option<(String, String)>,
     pub hushed: Option<String>,
+    pub hush: bool,
     /// The chat and its message to begin again from, and what the box held before.
     pub rewinding: Option<(String, String)>,
     pub held: Option<Draft>,
@@ -460,6 +461,7 @@ impl Window {
             selected: None,
             menu_quote: None,
             hushed: None,
+            hush: false,
             rewinding: None,
             held: None,
             on_way: vec![],
@@ -2736,7 +2738,9 @@ mod tests {
                 break;
             }
         }
-        assert!((300.0..900.0).contains(&gone), "{gone}");
+        // A Mac sends what comes after the fingers itself: nothing is added to it.
+        let goes_on = if cfg!(target_os = "macos") { 0.0..1.0 } else { 300.0..900.0 };
+        assert!(goes_on.contains(&gone), "{gone}");
     }
 
     #[test]
