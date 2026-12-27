@@ -1,0 +1,197 @@
+diff -ru a/src/app/view.rs b/src/app/view.rs
+--- a/src/app/view.rs	2026-12-27 18:29:42.586808388 +0800
++++ b/src/app/view.rs	2026-12-27 18:32:18.466487258 +0800
+@@ -664,6 +664,8 @@
+         }
+         if let Some(title) = &output.title {
+             window.set_title(title);
++            // macOS puts the title bar's buttons back with it.
++            self.sync_insets();
+         }
+         if let Some(fullscreen) = output.fullscreen {
+             window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+@@ -730,6 +732,7 @@
+         if appearance != self.appearance {
+             self.appearance = appearance;
+             window.set_theme(window_theme(appearance));
++            self.sync_insets();
+             (self.ctx).set_system_dark(platform::system_dark(&window));
+             window.request_redraw();
+         }
+@@ -1072,7 +1075,7 @@
+         let zoom = self.ctx.zoom();
+         if self.options.integrated_title_bar {
+             let bar = if self.integrated() {
+-                platform::title_bar_insets(&window)
++                platform::title_bar_insets(&window, zoom)
+             } else {
+                 Default::default()
+             };
+diff -ru a/src/platform/apple/title_bar.rs b/src/platform/apple/title_bar.rs
+--- a/src/platform/apple/title_bar.rs	2026-12-27 18:29:42.586072843 +0800
++++ b/src/platform/apple/title_bar.rs	2026-12-27 18:32:18.465588003 +0800
+@@ -2,6 +2,7 @@
+ //! it does; and whether a window is zoomed.
+ 
+ use std::ffi::CString;
++use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+ 
+ use objc2::encode::{Encode, Encoding};
+ use objc2::ffi;
+@@ -25,6 +26,108 @@
+ /// `NSWindowButton`: close, minimize and zoom.
+ const BUTTONS: [usize; 3] = [0, 1, 2];
+ 
++/// How tall the bar drawn under the buttons is, how far in the first of them is, how far apart
++/// they are, and what is left free after the last.
++const BAR: f64 = 40.0;
++const FIRST: f64 = 16.0;
++const APART: f64 = 20.0;
++const AFTER: f64 = 12.0;
++
++/// The interface's zoom, as `f32` bits: the bar grows with it.
++static ZOOM: AtomicU32 = AtomicU32::new(0x3f80_0000);
++
++/// Puts the buttons in the middle of our bar, which is taller than the system's.
++fn place_buttons(ns_window: &AnyObject) {
++    // SAFETY: public AppKit methods on a live window, on the main thread; each object returned is
++    // null-checked before it is messaged.
++    unsafe {
++        let mask: usize = msg_send![ns_window, styleMask];
++        if mask & TITLED == 0 || mask & FULL_SCREEN != 0 || mask & FULL_SIZE_CONTENT_VIEW == 0 {
++            return;
++        }
++        let bar = BAR * f64::from(f32::from_bits(ZOOM.load(Relaxed)));
++        let close: *mut AnyObject = msg_send![ns_window, standardWindowButton: 0_usize];
++        let Some(close) = close.as_ref() else { return };
++        let title: *mut AnyObject = msg_send![close, superview];
++        let Some(title) = title.as_ref() else { return };
++        let holder: *mut AnyObject = msg_send![title, superview];
++        let Some(holder) = holder.as_ref() else { return };
++        let window: CGRect = msg_send![ns_window, frame];
++        let mut frame: CGRect = msg_send![holder, frame];
++        // Only what isn't so yet: each change is told of again.
++        if (frame.h - bar).abs() > 0.01 || (frame.y - (window.h - bar)).abs() > 0.01 {
++            (frame.h, frame.y) = (bar, window.h - bar);
++            let _: () = msg_send![holder, setFrame: frame];
++        }
++        for kind in BUTTONS {
++            let button: *mut AnyObject = msg_send![ns_window, standardWindowButton: kind];
++            let Some(button) = button.as_ref() else {
++                continue;
++            };
++            let mut frame: CGRect = msg_send![button, frame];
++            let (x, y) = (FIRST + APART * kind as f64, (bar - frame.h) / 2.0);
++            if (frame.x - x).abs() > 0.01 || (frame.y - y).abs() > 0.01 {
++                (frame.x, frame.y) = (x, y);
++                let _: () = msg_send![button, setFrame: frame];
++            }
++        }
++    }
++}
++
++/// macOS puts the buttons back when the window's size, title or appearance changes: `view` is
++/// told, and places them again.
++fn keep_buttons(view: &AnyObject, ns_window: &AnyObject) {
++    let (Some(name), Ok(types)) = (
++        ns_string("NSViewFrameDidChangeNotification"),
++        CString::new("v@:@"),
++    ) else {
++        return;
++    };
++    let class: *const AnyClass = view.class();
++    // SAFETY: as in `keep_window_drags`; the observer is the window's own view, which the center
++    // forgets when it goes. Removed first, so it is there once.
++    unsafe {
++        let imp = std::mem::transmute::<
++            extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject),
++            Imp,
++        >(buttons_moved);
++        let told = sel!(cpuiButtonsMoved:);
++        let _ = ffi::class_addMethod(class.cast_mut(), told, imp, types.as_ptr());
++        let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
++        let Some(center) = center.as_ref() else { return };
++        for kind in BUTTONS {
++            let button: *mut AnyObject = msg_send![ns_window, standardWindowButton: kind];
++            let Some(button) = button.as_ref() else {
++                continue;
++            };
++            let _: () = msg_send![button, setPostsFrameChangedNotifications: Bool::YES];
++            let _: () = msg_send![center, removeObserver: view, name: &*name, object: button];
++            let _: () =
++                msg_send![center, addObserver: view, selector: told, name: &*name, object: button];
++        }
++    }
++}
++
++/// `told` is the notification, or nil for the second look asked for below.
++extern "C-unwind" fn buttons_moved(view: *mut AnyObject, _: Sel, told: *mut AnyObject) {
++    // SAFETY: called on the main thread with the live view that was asked to be told; a delayed
++    // call keeps its view.
++    unsafe {
++        let Some(view) = view.as_ref() else { return };
++        let ns_window: *mut AnyObject = msg_send![view, window];
++        let Some(ns_window) = ns_window.as_ref() else {
++            return;
++        };
++        place_buttons(ns_window);
++        // A button isn't moved while it tells of its own move: the last one is looked at again.
++        if !told.is_null() {
++            let (again, nil) = (sel!(cpuiButtonsMoved:), std::ptr::null_mut::<AnyObject>());
++            let _: () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: view, selector: again, object: nil];
++            let _: () = msg_send![view, performSelector: again, withObject: nil, afterDelay: 0.0_f64];
++        }
++    }
++}
++
+ /// Leaves moving the window to CPUI. macOS moves a window by a press anywhere under its title
+ /// bar whose view allows it, as winit's view does, so a button in an integrated title bar would
+ /// move the window too. The method is added to winit's view class, not to `NSView`.
+@@ -58,7 +161,7 @@
+ 
+ /// The insets of `window`'s title bar; zero unless the content extends under it, or in full
+ /// screen.
+-pub(crate) fn title_bar_insets(window: &Window) -> TitleBarInsets {
++pub(crate) fn title_bar_insets(window: &Window, zoom: f32) -> TitleBarInsets {
+     let Some(view) = ns_view(window) else {
+         return TitleBarInsets::default();
+     };
+@@ -81,10 +184,13 @@
+             let _: () = msg_send![ns_window, setTitleVisibility: 1_isize]; // NSWindowTitleHidden
+             let _: Bool = msg_send![ns_window, makeFirstResponder: view];
+         }
++        ZOOM.store(zoom.to_bits(), Relaxed);
++        place_buttons(ns_window);
++        keep_buttons(view, ns_window);
+         let frame: CGRect = msg_send![ns_window, frame];
+         let content: CGRect = msg_send![ns_window, contentLayoutRect];
+         let height = (frame.h - content.h).max(0.0) as f32;
+-        // From the window's edge to past the last button, by as much again as before the first.
++        // From the window's edge to past the last button.
+         let (mut first, mut last) = (f64::INFINITY, 0.0_f64);
+         for kind in BUTTONS {
+             let button: *mut AnyObject = msg_send![ns_window, standardWindowButton: kind];
+@@ -98,7 +204,7 @@
+             }
+         }
+         let left = if first.is_finite() {
+-            (last + first.max(0.0)) as f32
++            (last + AFTER) as f32
+         } else {
+             0.0
+         };
+diff -ru a/src/platform.rs b/src/platform.rs
+--- a/src/platform.rs	2026-12-27 18:29:42.587576059 +0800
++++ b/src/platform.rs	2026-12-27 18:32:18.467403471 +0800
+@@ -600,9 +600,9 @@
+ 
+ /// Where the window buttons of an integrated title bar are (macOS); zero elsewhere.
+ #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+-pub(crate) fn title_bar_insets(window: &Window) -> crate::window::TitleBarInsets {
++pub(crate) fn title_bar_insets(window: &Window, zoom: f32) -> crate::window::TitleBarInsets {
+     #[cfg(target_os = "macos")]
+-    return apple::title_bar_insets(window);
++    return apple::title_bar_insets(window, zoom);
+     #[cfg(not(target_os = "macos"))]
+     crate::window::TitleBarInsets::default()
+ }
