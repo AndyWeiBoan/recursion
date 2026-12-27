@@ -7,9 +7,9 @@
 //! then has more to do with it. Not seen: files git ignores, and folders outside the repo.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::UNIX_EPOCH;
 
 /// At most this much text is kept of what was already changed before a turn.
 const KEPT_MAX: usize = 64 << 20;
@@ -151,8 +151,10 @@ pub fn since(was: &Shot, cwd: &str, mine: &[Ran], others: &[Ran]) -> BTreeMap<St
             if old.is_some_and(|t| t.unknown.contains(&p)) {
                 continue;
             }
-            let wrote = std::fs::symlink_metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
-            let near = |r: &&Ran| wrote.is_none_or(|w| (r.from.saturating_sub(EARLY)..=r.to + LATE).contains(&w));
+            // When it was written, and when it was put there: moved or copied (`mv`, `cp -p`), it
+            // keeps the time it was written.
+            let times = std::fs::symlink_metadata(&file).ok().map(|m| [(m.mtime(), m.mtime_nsec()), (m.ctime(), m.ctime_nsec())].map(|(s, n)| (s * 1000 + n / 1_000_000).max(0) as u64));
+            let near = |r: &&Ran| times.is_none_or(|t| t.iter().any(|w| (r.from.saturating_sub(EARLY)..=r.to + LATE).contains(w)));
             let rate = |all: &[Ran]| all.iter().filter(near).map(|r| about(r, tree, &p, &now)).max();
             // A file that is gone doesn't tell when: only by who had to do with it.
             let ok = match (rate(mine), rate(others)) {
@@ -231,9 +233,13 @@ mod tests {
         let main = top.join("main");
         sh(&top.join("side"), "echo theirs > a; GIT_COMMITTER_DATE='2020-01-02T00:00:00Z' git commit -qam old");
         let s = shot(main.to_str().unwrap(), crate::workspace::now_ms());
-        sh(&main, "git merge -q --ff-only side; echo human > b; touch -t 202101010000 b; echo agent > c");
-        let all = since(&s, main.to_str().unwrap(), &[ran("make", &main)], &[]);
-        assert_eq!(told(&top, &all), [one("main/c", Some("one\n"))]);
+        sh(&main, "git merge -q --ff-only side; echo human > b");
+        std::thread::sleep(std::time::Duration::from_millis(EARLY + 400));
+        let from = crate::workspace::now_ms();
+        // Moved, it keeps the time it was written: long before.
+        sh(&main, "touch -t 202101010000 'd é'; mv 'd é' moved; echo agent > c");
+        let all = since(&s, main.to_str().unwrap(), &[Ran { from, ..ran("make", &main) }], &[]);
+        assert_eq!(told(&top, &all), [one("main/c", Some("one\n")), one("main/d é", Some("one\n")), one("main/moved", None)]);
         let _ = std::fs::remove_dir_all(&top);
     }
 
