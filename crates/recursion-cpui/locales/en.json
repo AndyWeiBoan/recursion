@@ -3,7 +3,7 @@
   "還沒有 agent": "No agents yet",
   "最後執行：{}": "Last ran {}",
   "還沒執行過": "Hasn't run yet",
-  "細節的寬度": "Width of the details",
+  "清單的寬度": "Width of the list",
   "{} 步": "{} {0#step|steps}",
   "{} 秒": "{}s",
   "{} {} 做完": "{} {}",

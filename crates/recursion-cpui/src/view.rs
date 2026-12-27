@@ -238,7 +238,7 @@ pub struct Prefs {
     /// Chats whose sub-windows are icons beside their tab.
     pub subs_folded: Vec<String>,
     pub materials: f32,
-    /// How wide the Tasks page's details are.
+    /// How wide the Tasks page's list is.
     pub tasks: f32,
     /// How high the text in the box to write in is, by its edge; 0: as its lines.
     pub box_high: f32,
@@ -265,7 +265,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, tasks: 420.0, box_high: 0.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, tasks: 400.0, box_high: 0.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
     }
 }
 
@@ -4468,7 +4468,7 @@ mod tests {
     fn the_tasks_page_shows_who_is_on_what_and_all_it_did() {
         let mut h = with_tasks((1280, 1000));
         assert!(!h.app.sent.borrow().iter().all(|m| m["t"] != "tasks"));
-        for there in ["寫任務頁", "看一下 分頁列", "@claude", "2 位在跑", "1 位等你", "最後執行：3 天前", "等你核准：刪掉舊圖", "整理第三章", "3 天前", "還沒執行過", "第 0 件"] {
+        for there in ["寫任務頁", "看一下 分頁列", "@claude · 1 / 3", "2 位在跑", "1 位等你", "最後執行：3 天前", "等你核准：刪掉舊圖", "整理第三章", "3 天前", "還沒執行過", "第 0 件"] {
             assert!(seen(&h, there), "{there}");
         }
         // By their names, whoever is at work.
@@ -4510,7 +4510,7 @@ mod tests {
         picture(&mut h, "tasks");
         h.click(Role::Label, "第 0 件");
         h.settle();
-        for there in ["任務頁重做", "2 / 4", "4 步", "你交代的", "做任務頁", "看舊版", "測試", "先做左邊。", "cargo check"] {
+        for there in ["任務頁重做", "@claude · 2 / 4", "@claude · 4 步", "你交代的", "做任務頁", "看舊版", "測試", "先做左邊。", "cargo check"] {
             assert!(seen(&h, there), "{there}");
         }
         assert!(!seen(&h, "cat 舊版.rs") && !seen(&h, "沒有錯") && !seen(&h, "ls 之前"), "another step's, and what is unfolded by a click");
@@ -4559,7 +4559,7 @@ mod tests {
         assert!(seen(&h, "第 1 件"));
         // Folded, only its faces are left.
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-        h.click_at((h.get(Role::Splitter, "細節的寬度").rect().x - 45.0, at.y + 8.0));
+        h.click_at((h.get(Role::Splitter, "清單的寬度").rect().x - 37.0, at.y + 8.0));
         h.settle();
         assert!(!seen(&h, "寫任務頁") && !seen(&h, "第 0 件") && seen(&h, "2 位在跑"));
         let named = |h: &Harness<Window>| h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).collect::<Vec<_>>();
@@ -4571,7 +4571,7 @@ mod tests {
         h.click_at((at.x + 4.0, at.y + 4.0));
         h.settle();
         picture(&mut h, "tasks-project");
-        assert!(seen(&h, "所有聊天") && seen(&h, "寫任務頁") && seen(&h, "第 6 件") && !seen(&h, "刪掉舊圖"));
+        assert!(seen(&h, "所有聊天") && seen(&h, "寫任務頁") && seen(&h, "第 4 件") && !seen(&h, "刪掉舊圖"));
         // The day stays above what is of it.
         let y = h.find(Role::Label, "第 0 件").unwrap().rect().y;
         h.scroll_at((500.0, y + 60.0), 0.0, 700.0);
@@ -4581,18 +4581,18 @@ mod tests {
     }
 
     #[test]
-    fn the_details_are_made_wider_by_the_line_beside_them() {
+    fn the_list_is_as_wide_as_the_line_beside_it_is_pulled() {
         let mut h = with_tasks((1280, 820));
-        let x = |h: &Harness<Window>| h.get(Role::Splitter, "細節的寬度").rect().x + 2.5;
+        let x = |h: &Harness<Window>| h.get(Role::Splitter, "清單的寬度").rect().x + 2.5;
         let at = x(&h);
-        h.drag_at((at, 400.0), (at - 80.0, 400.0));
+        h.drag_at((at, 400.0), (at + 80.0, 400.0));
         h.settle();
-        assert!((497.0..=503.0).contains(&h.app.prefs.tasks), "{}", h.app.prefs.tasks);
+        assert!((478.0..=482.0).contains(&h.app.prefs.tasks), "{}", h.app.prefs.tasks);
         picture(&mut h, "tasks-wider");
-        // The list keeps its room, however far it is pulled.
-        h.drag_at((at - 80.0, 400.0), (300.0, 400.0));
+        // The details keep their room, however far it is pulled.
+        h.drag_at((at + 80.0, 400.0), (1270.0, 400.0));
         h.settle();
-        assert!(x(&h) > 283.0 + 470.0, "{}", x(&h));
+        assert!(x(&h) < 1280.0 - 410.0, "{}", x(&h));
     }
 
     #[test]
@@ -4607,7 +4607,7 @@ mod tests {
             h.release_at((from - 64.0, 400.0));
         }
         let mut h = with_tasks((1280, 820));
-        let at = h.get(Role::Splitter, "細節的寬度").rect().x + 2.5;
+        let at = h.get(Role::Splitter, "清單的寬度").rect().x + 2.5;
         held(&mut h, at, |h| h.app.prefs.tasks);
         let mut h = sample();
         h.app.materials = Some(Tab::All);

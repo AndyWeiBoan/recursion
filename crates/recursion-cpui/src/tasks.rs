@@ -17,18 +17,16 @@ use std::time::{Duration, Instant};
 
 /// How often what is on screen is asked for again.
 const EVERY: Duration = Duration::from_secs(2);
-/// How wide the list is at most, the details at least, and what the page must have for both sides.
-const WIDE: f32 = 1432.0;
-const SIDE: f32 = 320.0;
-/// What the list keeps when the details are made wide.
-const LIST: f32 = 480.0;
+/// How wide the list is at least and at most, what the details keep, and what the page must have for both.
+const LIST: [f32; 2] = [320.0, 720.0];
+const SIDE: f32 = 420.0;
 const BOTH: f32 = 860.0;
 /// The most of a project's agents in sight, and of what it had done.
-const RUNS: f32 = 8.0 * RUN;
-const PAST: f32 = 240.0;
+const RUNS: f32 = 7.0 * RUN;
+const PAST: f32 = 270.0;
 /// Lines, each with the thin one over it; a day; what a card or a part of one begins with.
-const RUN: f32 = 38.0;
-const LINE: f32 = 38.0;
+const RUN: f32 = 52.0;
+const LINE: f32 = 52.0;
 const DAY: f32 = 32.0;
 const HEAD: f32 = 46.0;
 const SUB: f32 = 38.0;
@@ -36,9 +34,6 @@ const SUB: f32 = 38.0;
 /// each other. And its end: how long, or when.
 const MARK: f32 = 20.0;
 const GAP: f32 = 12.0;
-const END: f32 = 80.0;
-/// Whose a line is, after its face.
-const WHO: f32 = 124.0;
 /// From a card's edge to its words, and to what is picked in it.
 const EDGE: f32 = 16.0;
 const IN: f32 = 6.0;
@@ -289,16 +284,12 @@ struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    fn title(&self, c: &Of) -> &'a str {
-        self.titles.get(c.panel.as_str()).map_or("", |t| t.1)
-    }
-
     fn picked(&self, s: &Sel) -> bool {
         self.sel.as_ref().is_some_and(|x| x.is(s))
     }
 
     /// An agent at work: what it is on, who it is, and for how long; `whose`: the agent first.
-    fn run(&mut self, ui: &mut Ui<'_>, c: &Of, r: &Run, whose: bool, over: bool) {
+    fn run(&mut self, ui: &mut Ui<'_>, c: &Of, r: &Run, whose: bool) {
         let (l, s, n) = (self.l, Sel::of(c, r), c.names.get(&r.from).cloned().unwrap_or_default());
         let on = self.picked(&s);
         let (what, ink) = match r.status.as_str() {
@@ -306,23 +297,10 @@ impl<'a> Side<'a> {
             "waiting_permission" => (r.what(), l.warn),
             _ => (r.what(), ui.theme().foreground),
         };
-        let hit = line(ui, l, if whose { 61.0 } else { RUN }, on, over, |ui| {
-            ui.row().w(MARK).center().children(|ui| agent(ui, &n.kind, 20, true));
-            if whose {
-                ui.column().w(Sizing::FILL).children(|ui| {
-                    ui.row().w_fill().gap(9).items_center().children(|ui| {
-                        ui.text(format!("@{}", n.alias)).text_size(14.5).font_medium();
-                        ui.text(format!("{} › {}", self.titles.get(c.panel.as_str()).map_or("", |t| t.0.name.as_str()), self.title(c))).text_size(13).text_color(l.dim).truncate();
-                    });
-                    ui.text(&what).text_size(14).text_color(if ink == l.warn { ink } else { l.fg2 }).truncate();
-                });
-                steps(ui, l, r.done, r.of);
-            } else {
-                self.who(ui, c, &n.alias);
-                ui.text(&what).text_size(14).text_color(ink).truncate().w_fill();
-            }
-            end(ui, l, if r.idle() { if r.at > 0 { ago(r.at) } else { String::new() } } else if r.since > 0 { tr!("{} 分", (now().saturating_sub(r.since) / 60_000).max(1)) } else { String::new() });
-        });
+        let ended = if r.idle() { if r.at > 0 { ago(r.at) } else { String::new() } } else if r.since > 0 { tr!("{} 分", (now().saturating_sub(r.since) / 60_000).max(1)) } else { String::new() };
+        let far = if r.of > 0 { format!("{} / {}", r.done, r.of) } else { String::new() };
+        let sub = self.who(c, &n.alias, whose, far);
+        let hit = line(ui, l, RUN, on, |ui| two(ui, l, &n.kind, (&what, ink), &sub, ended));
         if hit.clicked() {
             self.hit = Some(s.clone());
         }
@@ -332,18 +310,24 @@ impl<'a> Side<'a> {
         self.order.push(s);
     }
 
-    /// Whose something is; in one chat alone that isn't said of each.
-    fn who(&self, ui: &mut Ui<'_>, c: &Of, alias: &str) {
-        let many = self.titles.get(c.panel.as_str()).is_some_and(|t| t.0.chats.iter().filter(|c| c.kind == Kind::Chat).count() > 1);
-        let words = if self.one || !many { format!("@{alias}") } else { format!("@{alias} · {}", self.title(c)) };
-        ui.text(words).text_size(13.5).text_color(self.l.fg2).truncate().w(WHO);
+    /// Whose something is, and `more` of it: its project too if it stands under none (`whose`), and its
+    /// chat unless there is only that one.
+    fn who(&self, c: &Of, alias: &str, whose: bool, more: String) -> String {
+        let of = self.titles.get(c.panel.as_str());
+        let many = of.is_some_and(|t| t.0.chats.iter().filter(|c| c.kind == Kind::Chat).count() > 1);
+        let place = match of {
+            Some((p, title)) if whose => format!("{} › {title}", p.name),
+            Some((_, title)) if many && !self.one => title.to_string(),
+            _ => String::new(),
+        };
+        [format!("@{alias}"), place, more].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 
     /// These agents; of a project no more than so many in sight.
     fn runs(&mut self, ui: &mut Ui<'_>, all: &[(&Of, &Run)], whose: bool, most: f32) {
         let each = |ui: &mut Ui<'_>| {
-            for (i, (c, r)) in all.iter().enumerate() {
-                ui.key((&c.panel, &r.from), |ui| self.run(ui, c, r, whose, whose && i > 0));
+            for (c, r) in all {
+                ui.key((&c.panel, &r.from), |ui| self.run(ui, c, r, whose));
             }
         };
         if whose {
@@ -373,16 +357,10 @@ impl<'a> Side<'a> {
                     let s = Sel::past(c, d);
                     let on = self.picked(&s);
                     let n = c.names.get(&d.from).cloned().unwrap_or_default();
-                    let hit = line(ui, l, LINE, on, false, |ui| {
-                        ui.row().w(MARK).center().children(|ui| agent(ui, &n.kind, 20, true));
-                        self.who(ui, c, &n.alias);
-                        let ink = if on { ui.theme().foreground } else { l.fg2 };
-                        ui.text(&d.text).text_size(14).text_color(ink).truncate().w_fill();
-                        if d.of > 0 {
-                            ui.text(if d.done < d.of { format!("{} / {}", d.done, d.of) } else { tr!("{} 步", d.of) }).text_size(12.5).text_color(l.dim);
-                        }
-                        end(ui, l, clock(d.at));
-                    });
+                    let ink = if on { ui.theme().foreground } else { l.fg2 };
+                    let far = if d.of == 0 { String::new() } else if d.done < d.of { format!("{} / {}", d.done, d.of) } else { tr!("{} 步", d.of) };
+                    let sub = self.who(c, &n.alias, false, far);
+                    let hit = line(ui, l, LINE, on, |ui| two(ui, l, &n.kind, (&d.text, ink), &sub, clock(d.at)));
                     if hit.clicked() {
                         self.hit = Some(s);
                     }
@@ -404,11 +382,20 @@ impl<'a> Side<'a> {
     }
 }
 
-/// A line of the list, in the look of what is picked if it is; `over`: parted from the one before.
-fn line(ui: &mut Ui<'_>, l: Look, high: f32, on: bool, over: bool, f: impl FnOnce(&mut Ui<'_>)) -> cpui::Response {
-    ui.column().w_fill().h(1).when(over, |r| r.bg(l.line)).children(|_| {});
-    let row = ui.row().w_fill().h(high - 1.0).px(EDGE - IN).gap(GAP).items_center().rounded(7).when(on, |r| r.bg(l.sel)).when(!on, |r| r.hover(|s| s.bg(l.lit(0.4))));
+/// A line of the list, in the look of what is picked if it is.
+fn line(ui: &mut Ui<'_>, l: Look, high: f32, on: bool, f: impl FnOnce(&mut Ui<'_>)) -> cpui::Response {
+    let row = ui.row().w_fill().h(high).px(EDGE - IN).gap(GAP).items_center().rounded(8).when(on, |r| r.bg(l.sel)).when(!on, |r| r.hover(|s| s.bg(l.lit(0.4))));
     row.children_with_response(f).1
+}
+
+/// What stands in a line: a face, what was done over whose it is, and when.
+fn two(ui: &mut Ui<'_>, l: Look, kind: &str, (what, ink): (&str, Color), sub: &str, end: String) {
+    ui.row().w(MARK).center().children(|ui| agent(ui, kind, 22, true));
+    ui.column().w(Sizing::FILL).gap(1).children(|ui| {
+        ui.text(what).text_size(14).text_color(ink).truncate().w_fill();
+        ui.text(sub).text_size(12).text_color(l.dim).truncate().w_fill();
+    });
+    ui.text(end).text_size(12.5).text_color(l.dim);
 }
 
 /// Parts a card from edge to edge.
@@ -479,10 +466,6 @@ fn grouped(ui: &mut Ui<'_>, side: &mut Side<'_>, all: &[(&Of, &Run)], id: &str, 
     }
 }
 
-fn end(ui: &mut Ui<'_>, l: Look, words: String) {
-    ui.row().w(END).justify_end().children(|ui| drop(ui.text(words).text_size(12.5).text_color(l.dim)));
-}
-
 fn tick(ui: &mut Ui<'_>, l: Look, room: f32) {
     ui.row().w(room).justify_center().children(|ui| drop(ui.icon(icons::CHECK.thick(15.0)).size(15).text_color(l.dim)));
 }
@@ -497,22 +480,6 @@ fn chevron(ui: &mut Ui<'_>, open: bool, color: Color) {
     ui.icon(if open { icons::SORT_UP } else { icons::DROPDOWN }).size(12).text_color(color);
 }
 
-/// How far a list is, a piece for each step: done, the one it is on, and those to come.
-fn steps(ui: &mut Ui<'_>, l: Look, done: usize, of: usize) {
-    if of == 0 {
-        return;
-    }
-    let bar = ui.canvas(60, 3);
-    bar.paint(|p| {
-        let gap = if of <= 10 { 3.0 } else { 1.0 };
-        let w = ((60.0 - gap * (of - 1) as f32) / of as f32).max(0.5);
-        for i in 0..of {
-            let color = if i < done { l.dim } else if i == done { Color::hex(BLUE) } else { l.line_strong };
-            p.rounded(cpui::Rect::new(i as f32 * (w + gap), 0.0, w, 3.0), 1.5, color);
-        }
-    });
-}
-
 /// The arrow that folds a project; true once clicked.
 fn arrow(ui: &mut Ui<'_>, l: Look, open: bool) -> bool {
     let (_, r) = ui.row().size(26, 26).mr(-7).center().rounded(7).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
@@ -522,10 +489,10 @@ fn arrow(ui: &mut Ui<'_>, l: Look, open: bool) -> bool {
 }
 
 /// What to look at, out of many: with a box to find one by, if they are more than one sees at once.
-fn pick(ui: &mut Ui<'_>, l: Look, cur: Option<&str>, every: &str, of: &[(&str, &str, usize)], (query, picking): (&mut String, &mut bool)) -> Option<Option<String>> {
+fn pick(ui: &mut Ui<'_>, l: Look, cur: Option<&str>, every: &str, of: &[(&str, &str, usize)], most: f32, (query, picking): (&mut String, &mut bool)) -> Option<Option<String>> {
     let name = cur.and_then(|c| of.iter().find(|x| x.0 == c)).map_or(every, |x| x.1);
     let (_, by) = ui.row().h(36).px(8).gap(6).items_center().rounded(9).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
-        ui.row().max_w(260).children(|ui| drop(ui.text(name).text_size(21).font_semibold().truncate()));
+        ui.row().max_w(most).children(|ui| drop(ui.text(name).text_size(if most < 130.0 { 16.0 } else { 19.0 }).font_semibold().truncate()));
         ui.icon(icons::DROPDOWN).size(13).text_color(l.dim);
     });
     if by.clicked() {
@@ -617,31 +584,31 @@ impl Window {
         let wide = ui.available_width() >= BOTH;
         let mut to = None;
         let room = ui.available_width();
-        let most = (room - LIST).max(SIDE);
-        let side = self.prefs.tasks.clamp(SIDE, most);
+        let most = (room - SIDE).clamp(LIST[0], LIST[1]);
+        let list = self.prefs.tasks.clamp(LIST[0], most);
         ui.row().fill().items_stretch().children(|ui| {
             if wide || !st.shown {
-                ui.column().w(Sizing::FILL).h_fill().px(24).pt(22).items_center().children(|ui| ui.column().w_fill().h_fill().max_w(WIDE).children(|ui| {
+                ui.column().w(if wide { Sizing::from(list) } else { Sizing::FILL }).h_fill().px(16).pt(18).children(|ui| {
                     ui.key("list", |ui| self.tasks_head(ui, l, &mut st, &report));
                     // The most a card may be: what is left under the head.
                     let high = (ui.window_size().1 - 160.0).max(200.0);
                     ui.column().w_fill().h(Sizing::FILL).children(|ui| to = self.tasks_list(ui, l, &mut st, &report, wide, high));
-                }));
+                });
             }
             if wide {
-                let edge = ui.canvas(5, Sizing::FILL).aria_role(cpui::accesskit::Role::Splitter).aria_label(tr!("細節的寬度")).paint(|p| {
+                let edge = ui.canvas(5, Sizing::FILL).aria_role(cpui::accesskit::Role::Splitter).aria_label(tr!("清單的寬度")).paint(|p| {
                     let h = p.size().1;
                     p.rect(cpui::Rect::new(2.0, 0.0, 1.0, h), l.line);
                 });
                 if edge.hovered() || edge.pressed() {
                     ui.set_cursor(cpui::CursorIcon::ResizeHorizontal);
                 }
-                if let Some(w) = pulled(ui, &edge, &mut st.held, side) {
-                    self.prefs.tasks = w.clamp(SIDE, most);
+                if let Some((was, by)) = pulled(ui, &edge, &mut st.held, list) {
+                    self.prefs.tasks = (was + by).clamp(LIST[0], most);
                 }
             }
             if wide || st.shown {
-                ui.column().w(if wide { Sizing::from(side) } else { Sizing::FILL }).h_fill().children(|ui| self.tasks_side(ui, l, &mut st, &report, wide));
+                ui.column().w(Sizing::FILL).h_fill().children(|ui| self.tasks_side(ui, l, &mut st, &report, wide));
             }
         });
         if let Some(s) = to {
@@ -689,9 +656,11 @@ impl Window {
             (st.project, st.chat) = (None, None);
         }
         st.picking = false;
-        ui.row().w_fill().pb(20).gap(2).items_center().children(|ui| {
+        // Beside the switch at the right; two share it.
+        let most = ((ui.available_width() - 190.0) / if st.project.is_some() { 2.0 } else { 1.0 }).clamp(60.0, 260.0);
+        ui.row().w_fill().pb(16).gap(2).items_center().children(|ui| {
             let names: Vec<(&str, &str, usize)> = all.iter().map(|(p, c)| (p.id.as_str(), p.name.as_str(), runs(c))).collect();
-            let to = ui.row().ml(-8).children(|ui| ui.key("project", |ui| pick(ui, l, st.project.as_deref(), tr!("所有專案"), &names, (&mut st.query, &mut st.picking))));
+            let to = ui.row().ml(-8).children(|ui| ui.key("project", |ui| pick(ui, l, st.project.as_deref(), tr!("所有專案"), &names, most, (&mut st.query, &mut st.picking))));
             if let Some(p) = to {
                 (st.project, st.chat, st.sel) = (p, None, None);
             }
@@ -699,7 +668,7 @@ impl Window {
                 ui.text("/").text_size(20).text_color(l.dim2);
                 let count = |panel: &str| chats.iter().filter(|o| o.panel == panel).map(|o| o.runs.len()).sum();
                 let names: Vec<(&str, &str, usize)> = p.chats.iter().filter(|c| c.kind == Kind::Chat).map(|c| (c.panel.as_str(), c.title.as_str(), count(&c.panel))).collect();
-                if let Some(c) = ui.key("chat", |ui| pick(ui, l, st.chat.as_deref(), tr!("所有聊天"), &names, (&mut st.query, &mut st.picking))) {
+                if let Some(c) = ui.key("chat", |ui| pick(ui, l, st.chat.as_deref(), tr!("所有聊天"), &names, most, (&mut st.query, &mut st.picking))) {
                     (st.chat, st.sel) = (c, None);
                 }
             }

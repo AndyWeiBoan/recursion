@@ -211,8 +211,8 @@ impl Window {
             if edge.hovered() || edge.pressed() {
                 ui.set_cursor(cpui::CursorIcon::ResizeHorizontal);
             }
-            if let Some(w) = crate::look::pulled(ui, &edge, &mut self.mat.held, wide) {
-                self.prefs.materials = w.clamp(280.0, most.min(720.0));
+            if let Some((was, by)) = crate::look::pulled(ui, &edge, &mut self.mat.held, wide) {
+                self.prefs.materials = (was - by).clamp(280.0, most.min(720.0));
             }
             // Nothing of the chat is pressed through it.
             ui.column().w(wide).h_fill().mr(-(wide + 5.0) * (1.0 - part)).bg(bg).hover(|s| s).children(|ui| self.panel(ui, tab, &panel, &chat, l));
