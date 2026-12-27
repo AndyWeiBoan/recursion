@@ -4472,6 +4472,41 @@ mod tests {
     }
 
     #[test]
+    fn subagents_sent_out_together_are_of_the_step_they_worked_through_longest() {
+        let todos: Vec<crate::model::Step> = serde_json::from_value(json!([{ "id": 1, "text": "一", "state": "done", "spans": [[1_000, 12_000]] }, { "id": 2, "text": "二", "state": "done", "spans": [[12_000, 80_000]] }])).unwrap();
+        let of = |all: Value| {
+            let all: Vec<crate::model::Msg> = serde_json::from_value(all).unwrap();
+            let calls: Vec<_> = all.iter().collect();
+            all.iter().map(|m| crate::plan::step_of(&todos, &calls, m).unwrap()).collect::<Vec<_>>()
+        };
+        let sub = |id: &str, ts: u64, ended: Option<u64>| json!({ "id": id, "ts": ts, "ended": ts + 100, "result": "Async agent launched", "sub": { "done": ended.is_some(), "ended": ended } });
+        // Sent out before the first was ticked: one was over by then, and goes with the others.
+        assert_eq!(of(json!([{ "id": "t", "ts": 2_000, "ended": 70_000 }, sub("a", 3_000, Some(11_000)), sub("b", 5_000, Some(27_000)), sub("c", 7_000, None)])), [0, 1, 1, 1]);
+        // One alone, over within its step; another after a tool is on its own.
+        assert_eq!(of(json!([sub("a", 2_000, Some(11_000)), { "id": "t", "ts": 4_000 }, sub("b", 9_000, Some(40_000))])), [0, 0, 1]);
+        // One waited for ends with its call.
+        assert_eq!(of(json!([{ "id": "a", "ts": 2_000, "ended": 11_000, "result": "好了", "sub": { "done": true } }])), [0]);
+    }
+
+    #[test]
+    fn the_tasks_page_tells_how_many_subagents_a_step_took() {
+        let mut h = with_tasks((1280, 1000));
+        let t0 = crate::look::now() - 180_000;
+        let sub = |id: &str, name: &str, s: u64| json!({ "id": id, "from": "a", "kind": "tool", "name": "Agent", "ts": t0 + 9_000, "ended": t0 + 9_050, "summary": name, "detail": name, "result": "Async agent launched", "sub": { "done": true, "ended": t0 + 9_000 + s * 1000, "tools": 2, "report": "沒有問題" } });
+        h.app.model.apply(json!({ "t": "task_turn", "mark": "1", "panel": "p", "from": "a", "msg": "l", "asked": { "text": "測一下新版" }, "messages": [
+            { "id": "l", "from": "a", "kind": "todo", "ts": t0, "turn": true, "todos": [
+                { "id": 1, "text": "確認版本和背景程式", "state": "done", "spans": [[t0, t0 + 11_000]] },
+                { "id": 2, "text": "三個 subagent 分頭檢查", "state": "doing", "spans": [[t0 + 11_000, 0]] }] },
+            { "id": "t", "from": "a", "kind": "tool", "name": "Bash", "ts": t0 + 1_000, "ended": t0 + 3_000, "summary": "cat log", "detail": "cat log", "result": "" },
+            sub("s1", "檢查更新後的錯誤紀錄", 1), sub("s2", "找介面裡殘留的藍色", 20), sub("s3", "檢查任務頁的核准按鈕", 41)] }));
+        h.settle();
+        picture(&mut h, "tasks-subs");
+        for there in ["1 個工具", "3 個 subagent", "檢查任務頁的核准按鈕", "41 秒"] {
+            assert!(seen(&h, there), "{there}");
+        }
+    }
+
+    #[test]
     fn what_waits_for_a_yes_is_told_with_its_command() {
         let mut h = with_tasks((1280, 1000));
         h.click(Role::Label, "等你核准：刪掉舊圖");
@@ -4618,6 +4653,44 @@ mod tests {
         h.drag_at((at + 80.0, 400.0), (1270.0, 400.0));
         h.settle();
         assert!(x(&h) < 1280.0 - 410.0, "{}", x(&h));
+    }
+
+    #[test]
+    fn a_projects_chats_stand_apart_if_they_are_more_than_one() {
+        let mut h = with_tasks((1280, 1000));
+        let now = crate::look::now();
+        let panel = |t: &str| json!({ "kind": "workspace", "title": t });
+        let own = |id: &str, p: &str| json!({ "id": id, "root": { "panel": p } });
+        h.app.model.apply(json!({ "t": "state", "state": { "theme": "claude-dark", "panels": { "p": panel("dev"), "p2": panel("Chat 2"), "r": panel("筆記") }, "sessions": [{ "id": "s", "name": "Recursion", "windows": [own("1", "p"), own("2", "p2")] }, { "id": "u", "name": "讀書", "windows": [own("3", "r")] }] } }));
+        let names = json!({ "a": { "alias": "claude", "kind": "claude" }, "b": { "alias": "codex", "kind": "codex" } });
+        let done = |id: &str, text: &str| json!({ "msg": id, "text": text, "done": 4, "of": 4, "from": "a", "at": now - 90_000_000, "took": 36_000 });
+        h.app.model.apply(json!({ "t": "tasks", "mark": "2", "chats": [
+            { "panel": "p", "names": names, "done": [done("m1", "拿掉藍色")], "runs": [{ "from": "a", "status": "thinking", "since": now - 125_000, "msg": "l", "step": 0, "title": "subagent 排對位置", "text": "排到同一項", "done": 0, "of": 4 }], "rest": [{ "n": 1, "from": "b", "status": "idle", "text": "驗證新版", "at": now - 7_200_000, "msg": "z" }] },
+            { "panel": "p2", "names": names, "done": [], "runs": [{ "from": "a", "status": "thinking", "since": now - 61_000, "msg": "", "asked": "我要測試 執行一分鐘" }] },
+            { "panel": "r", "names": names, "done": [done("m2", "整理第三章")], "rest": [{ "from": "a", "status": "idle", "text": "整理第三章", "at": now - 250_000_000, "msg": "y" }] }] }));
+        h.settle();
+        picture(&mut h, "tasks-chats");
+        let at = |h: &Harness<Window>, name: &str| h.all(Role::Label).iter().filter(|x| x.name() == Some(name)).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        // Each under its own chat, without its name again.
+        assert!(seen(&h, "@claude · 0 / 4 · 排到同一項") && seen(&h, "@claude"));
+        assert!(at(&h, "dev").y < at(&h, "@claude · 0 / 4 · 排到同一項").y && at(&h, "驗證新版").y < at(&h, "Chat 2").y);
+        assert!(at(&h, "Chat 2").y < h.all(Role::Label).iter().filter(|x| x.name() == Some("我要測試 執行一分鐘")).map(|x| x.rect().y).fold(f32::MAX, f32::min));
+        // A project of one chat doesn't tell it.
+        assert!(at(&h, "筆記").x < 280.0);
+        // Folded by itself.
+        let dev = at(&h, "dev");
+        h.click_at((dev.x + 4.0, dev.y + 4.0));
+        h.settle();
+        assert!(!seen(&h, "驗證新版") && seen(&h, "我要測試 執行一分鐘") && seen(&h, "1 位在跑"));
+        // Of one project they are a card each.
+        let before: Vec<_> = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).collect();
+        h.click(Role::Label, "所有專案");
+        h.settle();
+        let to = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).find(|r| !before.contains(r)).unwrap();
+        h.click_at((to.x + 4.0, to.y + 4.0));
+        h.settle();
+        picture(&mut h, "tasks-chats-project");
+        assert!(seen(&h, "所有聊天") && seen(&h, "我要測試 執行一分鐘") && !seen(&h, "整理第三章"));
     }
 
     #[test]

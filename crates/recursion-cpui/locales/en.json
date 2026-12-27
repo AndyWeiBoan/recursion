@@ -51,6 +51,7 @@
  "{} 個進行中": "{} running",
  "{} 個完成": "{} done",
  "{} 個已停止": "{} stopped",
+  "{} 個工具": "{} {0#tool|tools}",
   "步驟 {done} / {}": "Steps {done} / {}",
  "等你同意": "Waiting for your OK",
  "已停止": "Stopped",

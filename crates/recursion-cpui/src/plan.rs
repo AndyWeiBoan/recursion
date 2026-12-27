@@ -20,6 +20,32 @@ pub fn step_at(todos: &[Step], ts: u64) -> Option<usize> {
     todos.iter().position(|s| s.spans.iter().any(|&(from, to)| from <= ts && (to == 0 || ts < to)))
 }
 
+/// When a tool call was over: a subagent in the background goes on after its call came back.
+pub fn over(m: &Msg) -> Option<u64> {
+    match &m.sub {
+        Some(s) => s.ended.or(m.ended.filter(|_| s.done || !m.result.as_ref().is_some_and(|r| r.starts_with("Async agent launched")))),
+        None => m.ended,
+    }
+}
+
+/// The step a tool call was of, out of its turn's `calls`. Subagents sent out one after another go
+/// together, to the step they worked through longest: they are often sent out while the step before
+/// theirs isn't ticked yet.
+pub fn step_of(todos: &[Step], calls: &[&Msg], m: &Msg) -> Option<usize> {
+    let begun = step_at(todos, m.ts);
+    let Some(at) = calls.iter().position(|c| c.id == m.id).filter(|_| m.sub.is_some()) else { return begun };
+    let with = |c: &&&Msg| c.sub.is_some() && step_at(todos, c.ts) == begun;
+    let group: Vec<&&Msg> = calls[..at].iter().rev().take_while(with).chain(calls[at..].iter().take_while(with)).collect();
+    let now = now();
+    let within = |s: &Step| {
+        let of = |c: &Msg, &(from, to): &(u64, u64)| (if to == 0 { now } else { to }).min(over(c).unwrap_or(now)).saturating_sub(from.max(c.ts));
+        group.iter().flat_map(|c| s.spans.iter().map(move |x| of(c, x))).sum::<u64>()
+    };
+    // The first of those alike.
+    let most = todos.iter().map(within).enumerate().rev().max_by_key(|x| x.1).filter(|x| x.1 > 0);
+    most.map(|x| x.0).or(begun)
+}
+
 /// Whether a tool only keeps the list, which shows it.
 pub fn keeps_list(m: &Msg) -> bool {
     m.name.ends_with("todo_update") || m.name == "TodoWrite"
@@ -108,7 +134,7 @@ impl Plan<'_> {
                 if let Some(on) = m.todos.iter().find(|t| self.live && t.state == "doing") {
                     ui.text(&on.text).text_size(12.5).text_color(l.dim2).truncate();
                 }
-                let asks = self.calls.iter().filter(|c| step_at(&m.todos, c.ts).is_some() && self.stands(c) == Some(Stands::Asks)).count();
+                let asks = self.calls.iter().filter(|c| step_of(&m.todos, &self.calls, c).is_some() && self.stands(c) == Some(Stands::Asks)).count();
                 if asks > 0 {
                     ui.text(tr!("{asks} 個 subagent 等你同意")).text_size(12.5).text_color(l.warn);
                 }
@@ -183,7 +209,7 @@ impl Plan<'_> {
 
     fn bits(&self, i: usize) -> Vec<Bit<'_>> {
         let of = |ts| step_at(&self.m.todos, ts) == Some(i);
-        let mut all: Vec<Bit> = self.calls.iter().filter(|c| of(c.ts)).map(|c| if c.sub.is_some() { Bit::Sub(c) } else { Bit::Call(c) }).collect();
+        let mut all: Vec<Bit> = self.calls.iter().filter(|c| step_of(&self.m.todos, &self.calls, c) == Some(i)).map(|c| if c.sub.is_some() { Bit::Sub(c) } else { Bit::Call(c) }).collect();
         if let Some(m) = self.thoughts {
             all.extend(m.steps.iter().filter(|t| !t.text.trim().is_empty() && of(t.start)).map(|t| Bit::Thought(t, format!("thought:{}:{}", m.id, t.start))));
         }

@@ -4,7 +4,7 @@ use crate::icons;
 use crate::look::{avatar, clock, color_of, look, tool};
 use crate::markdown::{self, Block};
 use crate::media::{self, Media, Share};
-use crate::plan::{keeps_list, step_at, Plan};
+use crate::plan::{keeps_list, step_at, step_of, Plan};
 use crate::model::{named_model, Chat, Member, Msg, Poll, Waiting};
 use crate::view::{Act, Selected, Window};
 use cpui::{Place, Rect, Response, Ui};
@@ -189,7 +189,8 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
             out.push(Row::Media { at: calls[0], all });
         }
         let lists: Vec<Row> = plans.iter().map(|&at| Row::Todo { at, calls: calls.clone(), thought: mind }).collect();
-        let calls: Vec<usize> = calls.into_iter().filter(|&i| apart(messages[i].ts) && !(told && !messages[i].is_error && keeps_list(&messages[i]))).collect();
+        let took: Vec<&Msg> = calls.iter().map(|&i| &messages[i]).filter(|c| !keeps_list(c)).collect();
+        let calls: Vec<usize> = calls.into_iter().filter(|&i| !plans.iter().any(|&p| step_of(&messages[p].todos, &took, &messages[i]).is_some()) && !(told && !messages[i].is_error && keeps_list(&messages[i]))).collect();
         let (subs, calls): (Vec<usize>, Vec<usize>) = calls.into_iter().partition(|&i| messages[i].sub.is_some());
         if !subs.is_empty() {
             out.push(Row::Subs(subs));

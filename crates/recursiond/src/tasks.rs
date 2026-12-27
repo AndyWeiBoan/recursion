@@ -2,7 +2,7 @@
 //! one turn with all it took.
 
 use crate::recaps::{self, RecapRef};
-use crate::workspace::{Body, Member, MemberStatus, Message, Workspace};
+use crate::workspace::{Body, Member, MemberStatus, Message, PermState, Workspace};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -77,9 +77,20 @@ fn words(m: &Message) -> &str {
     if let Body::Text { text } = &m.body { text } else { "" }
 }
 
+/// What an agent may not do without a yes that hasn't come: its own, or a subagent's of its.
+fn asks<'a>(all: &'a [Message], who: &'a str) -> impl Iterator<Item = (usize, &'a Message)> {
+    all.iter().enumerate().filter(move |(_, m)| m.from == who && matches!(m.body, Body::Permission { state: PermState::Pending, .. }))
+}
+
+/// Whether an agent is at rest, with nothing the human was asked for it: a subagent may ask once
+/// the turn that sent it out is over.
+fn at_rest(ws: &Workspace, m: &Member) -> bool {
+    m.status == MemberStatus::Idle && asks(&ws.messages, &m.id).next().is_none()
+}
+
 /// What those at work in a chat are on.
 fn runs(ws: &Workspace) -> Vec<Value> {
-    let at_work = |m: &&Member| m.status != MemberStatus::Idle;
+    let at_work = |m: &&Member| !at_rest(ws, m);
     ws.members.iter().enumerate().filter(|(_, m)| at_work(m)).map(|(n, m)| {
         let (from, to) = turn(&ws.messages, &m.id, "").filter(|&(from, _)| ws.messages[from].ts >= m.busy_at).unwrap_or((ws.messages.len(), ws.messages.len()));
         let list = ws.messages[from..to].iter().rev().find_map(|x| match &x.body {
@@ -88,7 +99,8 @@ fn runs(ws: &Workspace) -> Vec<Value> {
         });
         let on = list.and_then(|(_, t, _)| t.iter().position(|s| s.state == "doing").or(t.iter().position(|s| s.state != "done")));
         json!({
-            "n": n, "from": m.id, "status": m.status, "since": m.busy_at,
+            "n": n, "from": m.id, "since": m.busy_at,
+            "status": if asks(&ws.messages, &m.id).next().is_some() { MemberStatus::WaitingPermission } else { m.status },
             "msg": list.map_or("", |l| &l.0.id), "step": on,
             "title": list.map_or("", |l| l.2),
             "text": on.and_then(|i| Some(&list?.1[i].text)),
@@ -100,7 +112,7 @@ fn runs(ws: &Workspace) -> Vec<Value> {
 
 /// Those at rest in a chat: when each ran last and what for, and by which message to ask for that turn.
 fn rests(ws: &Workspace, done: &[Done]) -> Vec<Value> {
-    let at_rest = |m: &Member| m.status == MemberStatus::Idle && m.temp_run.is_none();
+    let at_rest = |m: &Member| at_rest(ws, m) && m.temp_run.is_none();
     ws.members.iter().enumerate().filter(|(_, m)| at_rest(m)).map(|(n, m)| {
         let told = |text: &str, at: u64, msg: &str, recap: Option<u64>| json!({ "n": n, "from": m.id, "status": "idle", "text": text, "at": at, "msg": msg, "recap": recap });
         if let Some(last) = ws.messages.iter().rposition(|x| x.from == m.id) {
@@ -216,6 +228,8 @@ pub fn one(all: &[Message], who: &str, msg: &str, since: u64) -> Value {
         None => return json!({}),
     };
     let mut out: Vec<Message> = all[from..to].iter().filter(|m| m.from == who && matches!(m.body, Body::Text { .. } | Body::Tool { .. } | Body::Think { .. } | Body::Todo { .. } | Body::Permission { .. })).cloned().collect();
+    // What still waits for a yes, whichever turn it was asked in.
+    out.extend(asks(all, who).filter(|(i, _)| !(from..to).contains(i)).map(|(_, m)| m.clone()));
     for m in &mut out {
         if let Body::Tool { detail, result, .. } = &mut m.body {
             cut(detail);
@@ -320,5 +334,37 @@ mod tests {
         let past = got.done;
         assert!(past.is_empty(), "what is still worked on is not in the history: {past:?}");
         assert!(r[1]["text"].is_null() && r[1]["msg"] == "", "its last turn's list is over");
+    }
+
+    #[test]
+    fn what_waits_for_a_yes_is_told_whichever_turn_it_is_of() {
+        let mut ws = Workspace::default();
+        ws.members = serde_json::from_value(json!([{ "id": "a", "kind": "claude", "alias": "claude", "busy_at": 30 }])).unwrap();
+        let ask = |id: &str, ts: u64, state: &str| json!({ "id": id, "ts": ts, "from": "a", "kind": "permission", "request_id": id, "tool": "Bash", "summary": "ls", "detail": "ls", "state": state });
+        ws.messages = msgs(json!([
+            { "id": "q", "ts": 20, "from": "you", "kind": "text", "text": "做" },
+            { "id": "t", "ts": 40, "from": "a", "turn": true, "kind": "text", "text": "好了" },
+            ask("p1", 50, "pending"),
+        ]));
+        let ids = |v: &Value| v["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // Its turn is over, a subagent of it still asks.
+        let got = read(&ws);
+        assert_eq!((&got.runs[0]["status"], got.rest.len()), (&json!("waiting_permission"), 0));
+        assert_eq!(ids(&one(&ws.messages, "a", "", 30)), ["t", "p1"]);
+        // It was at rest when that was asked: it began just now.
+        assert_eq!(ids(&one(&ws.messages, "a", "", 51)), ["p1"]);
+        // On its next turn, with another it asks for there.
+        ws.messages.extend(msgs(json!([{ "id": "n", "ts": 60, "from": "a", "turn": true, "kind": "text", "text": "再來" }, ask("p2", 61, "pending")])));
+        ws.members[0].status = MemberStatus::Thinking;
+        assert_eq!(ids(&one(&ws.messages, "a", "", 60)), ["n", "p2", "p1"]);
+        assert_eq!(runs(&ws)[0]["status"], "waiting_permission");
+        for m in &mut ws.messages {
+            if let Body::Permission { state, .. } = &mut m.body {
+                *state = PermState::Allowed;
+            }
+        }
+        assert_eq!(runs(&ws)[0]["status"], "thinking");
+        ws.members[0].status = MemberStatus::Idle;
+        assert_eq!((runs(&ws).len(), read(&ws).rest.len()), (0, 1));
     }
 }

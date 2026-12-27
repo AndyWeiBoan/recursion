@@ -2629,6 +2629,16 @@ impl Hub {
         }
     }
 
+    /// One of its questions was answered: it goes on, unless it asked for more. True if it still waits.
+    fn answered(&self, panel: &str, member: &str) -> bool {
+        let still = self.perms.lock().unwrap().values().any(|p| p.panel == panel && p.member == member);
+        self.update_member(panel, member, |m| {
+            m.status = if still { MemberStatus::WaitingPermission } else { MemberStatus::Thinking };
+            m.waiting_for = None;
+        });
+        still
+    }
+
     pub async fn decide(&self, request_id: &str, decision: &str) -> Result<(), String> {
         let p = self.perms.lock().unwrap().remove(request_id).ok_or_else(|| tr!("perm.err.gone"))?;
         if let (Some(rpc_id), Some(options)) = (p.codex_request.clone(), p.acp_options.clone()) {
@@ -2639,7 +2649,7 @@ impl Hub {
                     *s = state;
                 }
             });
-            self.update_member(&p.panel, &p.member, |m| m.status = MemberStatus::Thinking);
+            self.answered(&p.panel, &p.member);
             return Ok(());
         }
         if let Some(rpc_id) = p.codex_request.clone() {
@@ -2654,8 +2664,10 @@ impl Hub {
                     *s = state;
                 }
             });
-            self.update_member(&p.panel, &p.member, |m| m.status = MemberStatus::Thinking);
-        self.auto_member_asks(&p.panel, &p.member, None);
+            let still = self.answered(&p.panel, &p.member);
+            if !still {
+                self.auto_member_asks(&p.panel, &p.member, None);
+            }
             return Ok(());
         }
         let (state, response) = match decision {
@@ -2672,8 +2684,10 @@ impl Hub {
                 *s = state;
             }
         });
-        self.update_member(&p.panel, &p.member, |m| m.status = MemberStatus::Thinking);
-        self.auto_member_asks(&p.panel, &p.member, None);
+        let still = self.answered(&p.panel, &p.member);
+        if !still {
+            self.auto_member_asks(&p.panel, &p.member, None);
+        }
         Ok(())
     }
 
@@ -4393,6 +4407,14 @@ mod order_tests {
         assert!(m.status_at > started, "waiting for approval changes the status time");
         assert_eq!(m.busy_at, started, "but not when the turn began");
         hub.turn_started(&panel, "a", AgentKind::Claude, 0, None);
+        // Of two questions one is answered: it still waits for the other.
+        let ask = || PendingPerm { panel: panel.clone(), member: "a".into(), msg_id: String::new(), input: Value::Null, suggestions: Value::Null, codex_request: None, acp_options: None };
+        hub.perms.lock().unwrap().insert("r2".into(), ask());
+        assert!(hub.answered(&panel, "a"));
+        assert!(hub.with_ws(&panel, |ws| ws.members[0].status == MemberStatus::WaitingPermission));
+        hub.perms.lock().unwrap().clear();
+        assert!(!hub.answered(&panel, "a"));
+        assert!(hub.with_ws(&panel, |ws| ws.members[0].status == MemberStatus::Thinking));
         let said = hub.push_msg(&panel, msg("a", Body::Text { text: "done".into() }, false));
         hub.turn_finished(&panel, "a");
         let m = hub.with_ws(&panel, |ws| ws.members[0].clone());

@@ -185,7 +185,7 @@ fn chat_row(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, c: &En
             let here: Vec<&Member> = crate::split::chats(model, c).filter_map(|c| model.roster.get(&c.panel)).flatten().collect();
             let waits = here.iter().any(|m| m.waits());
             if waits || here.iter().any(|m| !m.idle()) {
-                crate::look::dot(ui, 6.0, if waits { l.warn } else { l.accent });
+                crate::look::dot(ui, 6.0, if waits { l.warn } else { l.fg2 });
             }
             ui.row().opacity(if over { 1.0 } else { 0.0 }).children(|ui| {
                 let more = tool(ui, icons::MORE, tr!("更多"), false);
