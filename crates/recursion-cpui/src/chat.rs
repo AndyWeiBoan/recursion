@@ -29,7 +29,7 @@ pub fn asked(a: &str) -> (crate::look::Icon, &str) {
 const READ: usize = 300;
 /// How wide the log's column is at most, and how far in an agent's words begin.
 pub const WIDE: u32 = 780;
-const IN: u32 = 38;
+pub const IN: u32 = 38;
 
 /// How many of a turn's tool calls show when they are opened: the latest.
 pub const TOOLS_SHOWN: usize = 5;
@@ -84,6 +84,8 @@ pub enum Row {
     Note(usize),
     /// An agent's change to Knowledge, or its wish to.
     Change(usize),
+    /// What the turn changed in the project.
+    Changed(usize),
     /// Where the last stretch put away was, before this message: which of the chat's recaps.
     Away { at: usize, recap: usize },
 }
@@ -92,7 +94,7 @@ impl Row {
     /// The message it is of, and which of that one's rows.
     fn at(&self) -> (usize, u8) {
         match self {
-            Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) | Row::Change(at) => (*at, 0),
+            Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) | Row::Change(at) | Row::Changed(at) => (*at, 0),
             Row::Tools(calls) | Row::Subs(calls) => (calls[0], 0),
             Row::Name(at) => (*at, 1),
             Row::Think { at, .. } => (*at, 0),
@@ -169,6 +171,7 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
             // Written anew in the same turn, it is one document: the card of its latest writing.
             "doc" => (!t.iter().any(|&j| j > i && messages[j].kind == "doc" && messages[j].doc == messages[i].doc)).then_some(Row::Doc(i)),
             "error" => Some(Row::Note(i)),
+            "changes" if !messages[i].changed.is_empty() => Some(Row::Changed(i)),
             _ => None,
         }).collect();
         // What is under a step isn't told again beside the list.
@@ -422,6 +425,7 @@ impl Window {
                                 acts.push(Act::Doc { panel: panel.into(), id: m.doc.clone() });
                             }
                         }),
+                        Row::Changed(at) => crate::changes::row(ui, acts, &chat.messages[*at], panel),
                         Row::Change(at) => ui.column().w_fill().pl(IN).py(6).children(|ui| {
                             let m = &chat.messages[*at];
                             if let Some(c) = &m.change {

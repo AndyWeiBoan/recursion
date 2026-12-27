@@ -54,6 +54,8 @@ pub enum Act {
     Settings(Page),
     /// A text asked for, over all else.
     Read(crate::extras::Reading),
+    /// What an agent's turn changed, to look over.
+    Changes { panel: String, id: String },
     ChatSettings(String, Of),
     /// One agent's own, or the form that adds one.
     AgentSettings(String, Option<String>),
@@ -391,6 +393,8 @@ pub struct Window {
     pub web: crate::web::Web,
     pub media: crate::media::Media,
     pub recaps: crate::recaps::State,
+    /// An agent's changes, while they are looked at.
+    pub changes: Option<crate::changes::Looking>,
     pub wiki: crate::wiki::State,
     pub know: crate::know::State,
     pub update: Option<crate::update::Note>,
@@ -493,6 +497,7 @@ impl Window {
             web: Default::default(),
             media: Default::default(),
             recaps: Default::default(),
+            changes: None,
             wiki: Default::default(),
             know: Default::default(),
             update: None,
@@ -1154,6 +1159,15 @@ impl Window {
             }
             Act::NotYet(what) => drop(ui.toast(tr!("「{what}」在 CPUI 版還沒接上")).key("not yet")),
             Act::Settings(page) => self.open_settings(ui, page),
+            Act::Changes { panel, id } => {
+                // The latest looked at are kept, and no more: they may be big.
+                if !self.model.sides.contains_key(&id) {
+                    self.model.sides.clear();
+                    self.act(ui, Act::Quiet(json!({ "t": "changes_read", "panel": panel, "id": id })));
+                }
+                self.changes = Some(crate::changes::Looking { id, ..Default::default() });
+                ui.open_dialog("changes");
+            }
             Act::Read(what) => {
                 self.set.extras.reading = Some(what);
                 ui.open_dialog("reading");
@@ -1383,6 +1397,7 @@ impl Window {
         self.split_keys(ui);
         self.settings(ui);
         self.reading(ui);
+        self.changes(ui);
         self.setup(ui);
         self.archive_dialog(ui);
         self.know_dialogs(ui);
@@ -4449,6 +4464,32 @@ pub mod tests {
             "polls": [{ "id": "q", "num": 1, "question": "先做哪個？", "options": ["聊天", "素材"], "voters": ["a", "b"], "votes": [], "status": "open" }]
         } }));
         h
+    }
+
+    #[test]
+    fn what_a_turn_changed_is_a_line_under_it_that_opens_the_files() {
+        let mut h = sample();
+        let before: String = (1..=60).map(|i| format!("    let n{i} = {i};\n")).collect();
+        let after = before.replace("n30 = 30", "n30 = 31").replace("    let n31 = 31;\n", "") + "    done();\n";
+        let ws = json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "c", "seq": 6, "ts": 1_766_000_000_500u64, "from": "a", "kind": "changes", "changes": "k1",
+            "changed": [{ "path": "crates/recursion-cpui/src/chat.rs", "add": 2, "del": 2 }, { "path": "README.md", "add": 1, "del": 0, "new": true }] } });
+        h.app.model.apply(ws);
+        h.frame();
+        h.assert_snapshot("changes-row");
+        assert!(h.app.lines["p"].1.iter().any(|r| matches!(r, Row::Changed(_))));
+        let at = h.find(Role::Label, "改了 2 個檔案").unwrap().rect();
+        h.click_at((at.x + 5.0, at.y + 5.0));
+        h.frame();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "changes_read", "panel": "p", "id": "k1" }));
+        h.app.model.apply(json!({ "t": "changes", "panel": "p", "id": "k1", "files": [
+            { "path": "crates/recursion-cpui/src/chat.rs", "before": before, "after": after }, { "path": "README.md", "before": "", "after": "# Hi\n" }] }));
+        h.frame();
+        h.frame();
+        h.assert_snapshot("changes");
+        h.click(Role::Button, "關閉");
+        h.frame();
+        h.frame();
+        assert!(h.app.changes.is_none());
     }
 
     /// The Tasks page over three projects: two agents at work in the first, one in the second.

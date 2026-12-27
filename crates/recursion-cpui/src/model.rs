@@ -59,6 +59,9 @@ pub struct Msg {
     pub reply_to: Option<ReplyTo>,
     /// What an agent would change of Knowledge, or did.
     pub change: Option<crate::books::Change>,
+    /// What its turn changed in the project: by which id to ask for it, and its files.
+    pub changes: String,
+    pub changed: Vec<crate::changes::Changed>,
     /// Of a turn's first, once it is over.
     pub usage: Option<Spent>,
 }
@@ -770,6 +773,8 @@ pub struct Model {
     /// Done as asked, to be said once.
     pub said: Vec<String>,
     pub reports: crate::dash::Reports,
+    /// The files of a turn's changes before and after, by its id, once asked for.
+    pub sides: HashMap<String, Vec<crate::changes::Side>>,
     pub tasks: crate::tasks::Told,
     /// Knowledge, recaps and what goes with them.
     pub books: crate::books::Books,
@@ -955,6 +960,7 @@ impl Model {
             }
             "canvas" | "canvas_draw" => return self.boards.push(m),
             "browse_req" => return self.steps.push(m),
+            "changes" => return drop(self.sides.insert(m["id"].as_str().unwrap_or_default().into(), list(&mut m["files"]))),
             "daemon_info" => return self.info = Some(read(&mut m)),
             "doc" => {
                 if let Some(id) = m["doc"].as_str() {

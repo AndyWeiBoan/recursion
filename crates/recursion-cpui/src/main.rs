@@ -8,6 +8,7 @@ mod board;
 mod books;
 mod browse;
 mod scene;
+mod changes;
 mod chat;
 mod composer;
 mod daemon;

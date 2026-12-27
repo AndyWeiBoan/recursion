@@ -28,6 +28,7 @@ const MEMORY_EVENTS_SHOWN: usize = 300;
 static IDLE_LET_GO: std::sync::LazyLock<std::time::Duration> = std::sync::LazyLock::new(|| {
     std::time::Duration::from_secs(std::env::var("RECURSION_IDLE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(600))
 });
+mod work;
 mod workflows;
 mod roles;
 mod mcp;

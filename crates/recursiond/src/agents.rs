@@ -191,6 +191,9 @@ struct Runtime {
     /// Files each member edited in its turn so far, as they were before its first edit of them
     /// (None: not there yet), for the turn's changes card (changes.rs).
     edits: HashMap<String, std::collections::BTreeMap<String, Option<String>>>,
+    /// member → the project's worktrees as its turn in progress found them, for what its commands
+    /// change (work.rs); those handed a turn at about the same time share one.
+    shots: HashMap<String, (u64, Arc<std::sync::OnceLock<crate::work::Shot>>)>,
     /// Members answering now: the locks taken.
     busy: HashSet<String>,
     /// Human messages not delivered yet, oldest first.
@@ -708,7 +711,6 @@ impl Hub {
         out
     }
 
-    /// Close an agent's turn: record what it cost on the turn's first message.
     /// An agent is about to edit `path` (as it named it): kept as it is now, the first time in its turn.
     pub(crate) fn note_edit(&self, panel: &str, member: &str, path: &str) {
         self.note_edit_with(panel, member, path, |now| now);
@@ -732,12 +734,71 @@ impl Hub {
         }
     }
 
+    /// A turn is about to be handed to an agent: how the project is now, looked at beside it (git
+    /// takes a moment, and the agent longer to run its first command).
+    fn take_shot(&self, panel: &str, member: &str, at: u64) {
+        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
+        if cwd.is_empty() {
+            return;
+        }
+        let (shot, fresh) = self.rt(panel, |r| {
+            let near = r.shots.values().find(|s| at.saturating_sub(s.0) < 3000).cloned();
+            let fresh = near.is_none();
+            let s = near.unwrap_or_else(|| (at, Default::default()));
+            r.shots.insert(member.to_string(), s.clone());
+            (s.1, fresh)
+        });
+        if fresh {
+            std::thread::spawn(move || {
+                shot.get_or_init(|| crate::work::shot(&cwd, at));
+            });
+        }
+    }
+
+    /// What an agent's commands changed in the turn that ends now: each file as it was before.
+    fn by_commands(&self, panel: &str, member: &str) -> std::collections::BTreeMap<String, Option<String>> {
+        let Some((at, shot)) = self.rt(panel, |r| r.shots.remove(member)) else { return Default::default() };
+        let (cwd, chats) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| (p.cwd, p.chats)).unwrap_or_default();
+        let own = self.member_dir(panel, member);
+        let now = crate::workspace::now_ms();
+        let (mut mine, mut others) = (vec![], vec![]);
+        for (id, ws) in self.workspaces.lock().unwrap().iter() {
+            for m in ws.messages.iter().rev().take_while(|m| m.ts >= at || m.streaming || matches!(m.body, Body::Tool { ended: None, .. })) {
+                let Body::Tool { name, summary, detail, ended, .. } = &m.body else { continue };
+                let me = id == panel && m.from == member;
+                // Those only reading change nothing.
+                if matches!(name.as_str(), "Read" | "Grep" | "Glob" | "WebSearch" | "WebFetch" | "TodoWrite") {
+                    continue;
+                }
+                // One of another project's isn't at home in this one.
+                let dir = match &own {
+                    Some(d) if me => d.clone(),
+                    _ if id == panel || chats.contains(id) => cwd.clone(),
+                    _ => String::new(),
+                };
+                let ran = crate::work::Ran { from: m.ts, to: ended.unwrap_or(now), told: format!("{summary}\n{detail}"), dir };
+                if me { mine.push(ran) } else { others.push(ran) }
+            }
+        }
+        if mine.is_empty() {
+            return Default::default();
+        }
+        let shot = shot.get_or_init(|| crate::work::shot(&cwd, at));
+        crate::work::since(shot, &cwd, &mine, &others)
+    }
+
+    /// Close an agent's turn: record what it cost on the turn's first message.
     fn finish_turn(&self, panel: &str, member: &str, usage: Option<TurnUsage>) {
+        let mut edits = self.rt(panel, |r| r.edits.remove(member)).unwrap_or_default();
+        // git names a file by its real path; the agent may have gone by a link.
+        let real = |p: &str| crate::changes::real(std::path::Path::new(p));
+        let told: HashSet<_> = edits.keys().map(|p| real(p)).collect();
+        edits.extend(self.by_commands(panel, member).into_iter().filter(|(p, _)| !told.contains(&real(p))));
         // What it changed in the project: a card to look the changes over. Before the turn is
         // closed, so the card is part of it (else it would start a turn of its own, shown apart).
-        if let Some(before) = self.rt(panel, |r| r.edits.remove(member)).filter(|b| !b.is_empty()) {
+        if !edits.is_empty() {
             let root = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
-            if let Some((id, files)) = crate::changes::record(panel, &root, before) {
+            if let Some((id, files)) = crate::changes::record(panel, &root, edits) {
                 self.push_msg(panel, msg(member, Body::Changes { changes: id, changed: files }, false));
             }
         }
@@ -3182,6 +3243,7 @@ impl Hub {
             self.with_ws(panel, |ws| ws.recaps_told.insert(m.id.clone(), last));
         }
         let sent_at = crate::workspace::now_ms();
+        self.take_shot(panel, &m.id, sent_at);
         let sent = if m.kind == AgentKind::Acp {
             let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.acp.clone());
             match rpc {
@@ -4214,6 +4276,45 @@ mod mute_tests {
         let res = |id: &str| hub.with_ws(&panel, |ws| ws.messages.iter().find(|m| m.id == id).and_then(|m| match &m.body { Body::Tool { result, .. } => result.clone(), _ => None }));
         assert!(res(&cut.id).is_some(), "this turn's call is over");
         assert!(res(&old.id).is_none(), "an earlier turn's is not touched");
+    }
+
+    /// A file an agent changes by a command has its card as one it edits with its own tool.
+    #[tokio::test]
+    async fn what_a_command_changed_is_in_the_turns_card() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let dir = std::env::temp_dir().join(format!("recursiond-turn-{panel}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |cmd: &str| assert!(std::process::Command::new("bash").args(["-ec", cmd]).current_dir(&dir).status().unwrap().success());
+        sh("git init -q; echo one > a; git add .; git -c user.name=t -c user.email=t@t commit -qm x");
+        // The project is known by a link to its folder; one edit is told of by its tool as well.
+        let link = dir.with_extension("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let cwd = link.to_string_lossy().to_string();
+        let _ = hub.project_lookup.set(Box::new(move |_| Some(Project { id: "s".into(), cwd: cwd.clone(), prompt: String::new(), picks: vec![], skills: vec![], rules: vec![], limits: Default::default(), chats: vec![] })));
+        for id in ["a", "b"] {
+            let m: Member = serde_json::from_value(json!({ "id": id, "alias": id, "kind": "claude" })).unwrap();
+            hub.with_ws(&panel, |ws| ws.members.push(m));
+        }
+        let now = crate::workspace::now_ms();
+        hub.take_shot(&panel, "a", now);
+        hub.take_shot(&panel, "b", now);
+        let shot = hub.rt(&panel, |r| r.shots["a"].1.clone());
+        while shot.get().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let tool: Body = serde_json::from_value(json!({ "kind": "tool", "tool_use_id": "t", "name": "Bash", "summary": "sed -i s/one/two/ a" })).unwrap();
+        hub.push_msg(&panel, msg("a", tool, false));
+        hub.note_edit(&panel, "a", "a");
+        sh("echo two > a; echo new > n");
+        hub.finish_turn(&panel, "b", None);
+        hub.finish_turn(&panel, "a", None);
+        let cards: Vec<_> = hub.with_ws(&panel, |ws| ws.messages.iter().filter_map(|m| match &m.body { Body::Changes { changed, changes } => Some((m.from.clone(), changed.clone(), changes.clone())), _ => None }).collect());
+        assert_eq!(cards.len(), 1, "the one that ran nothing has none");
+        assert_eq!(cards[0].0, "a");
+        assert_eq!(cards[0].1.iter().map(|c| (c.path.as_str(), c.add, c.del, c.new)).collect::<Vec<_>>(), [("a", 1, 1, false), ("n", 1, 0, true)]);
+        assert_eq!(crate::changes::load(&panel, &cards[0].2).unwrap()[0]["before"], "one\n");
+        let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_file(&link));
     }
 
     #[tokio::test]

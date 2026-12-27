@@ -1,6 +1,6 @@
 //! What an agent changed in the project in one turn, to look over like a diff in VS Code: each
 //! file as it was before the turn's first edit of it, and as it is at the turn's end. Kept in
-//! `~/.recursion/changes/<chat>/<id>.json`; the chat shows a card (`Body::Changes`) with each file's
+//! `~/.recursion/changes/<chat>/<id>.json.zst`; the chat shows a card (`Body::Changes`) with each file's
 //! lines added and removed, which opens the two sides.
 
 use serde::{Deserialize, Serialize};
@@ -90,9 +90,16 @@ pub fn unapply(now: &str, diff: &str) -> Option<String> {
     Some(out)
 }
 
+/// A file's path without links in its folders; it may be gone.
+pub fn real(p: &Path) -> PathBuf {
+    let dir = p.parent().and_then(|d| d.canonicalize().ok());
+    dir.zip(p.file_name()).map_or(p.to_path_buf(), |(d, n)| d.join(n))
+}
+
 /// Lines added and removed between two texts.
 fn count(before: &str, after: &str) -> (u32, u32) {
-    let d = similar::TextDiff::from_lines(before, after);
+    // Two big files with little in common could take minutes to compare well.
+    let d = similar::TextDiff::configure().timeout(std::time::Duration::from_millis(300)).diff_lines(before, after);
     let (mut add, mut del) = (0, 0);
     for c in d.iter_all_changes() {
         match c.tag() {
@@ -109,12 +116,13 @@ fn count(before: &str, after: &str) -> (u32, u32) {
 pub fn record(chat: &str, root: &str, before: BTreeMap<String, Option<String>>) -> Option<(String, Vec<Changed>)> {
     let mut sides = vec![];
     let mut files = vec![];
+    let top = Path::new(root).canonicalize().unwrap_or(root.into());
     for (abs, old) in before {
         let now = read(Path::new(&abs));
         if now == old {
             continue;
         }
-        let path = Path::new(&abs).strip_prefix(root).map(|p| p.to_string_lossy().to_string()).unwrap_or(abs.clone());
+        let path = Path::new(&abs).strip_prefix(root).map(Path::to_path_buf).or_else(|_| real(Path::new(&abs)).strip_prefix(&top).map(Path::to_path_buf)).map(|p| p.to_string_lossy().to_string()).unwrap_or(abs.clone());
         let (b, a) = (old.clone().unwrap_or_default(), now.clone().unwrap_or_default());
         let (add, del) = count(&b, &a);
         files.push(Changed { path: path.clone(), add, del, new: old.is_none(), gone: now.is_none() });
@@ -123,10 +131,13 @@ pub fn record(chat: &str, root: &str, before: BTreeMap<String, Option<String>>) 
     if files.is_empty() {
         return None;
     }
+    // By the path shown: some come by their real path, some by a link.
+    files.sort_by(|a: &Changed, b| a.path.cmp(&b.path));
+    sides.sort_by(|a: &Side, b| a.path.cmp(&b.path));
     let id = crate::model::new_id();
     let d = dir(chat);
     std::fs::create_dir_all(&d).ok()?;
-    std::fs::write(d.join(format!("{id}.json")), serde_json::to_vec(&sides).ok()?).ok()?;
+    std::fs::write(d.join(format!("{id}.json.zst")), zstd::encode_all(&serde_json::to_vec(&sides).ok()?[..], 3).ok()?).ok()?;
     Some((id, files))
 }
 
@@ -135,8 +146,10 @@ pub fn load(chat: &str, id: &str) -> Result<serde_json::Value, String> {
     if id.contains('/') || id.contains("..") {
         return Err("no such changes".into());
     }
-    let s = std::fs::read_to_string(dir(chat).join(format!("{id}.json"))).map_err(|_| crate::tr!("changes.gone"))?;
-    serde_json::from_str(&s).map_err(|e| e.to_string())
+    // Those of before aren't packed.
+    let packed = std::fs::read(dir(chat).join(format!("{id}.json.zst"))).and_then(|b| zstd::decode_all(&b[..]));
+    let s = packed.or_else(|_| std::fs::read(dir(chat).join(format!("{id}.json")))).map_err(|_| crate::tr!("changes.gone"))?;
+    serde_json::from_slice(&s).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
