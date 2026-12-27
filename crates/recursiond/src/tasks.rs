@@ -14,33 +14,49 @@ const CUT: usize = 2000;
 /// How many of what is done are listed, the latest.
 const MOST: usize = 3000;
 
-/// A step of a list, done.
+/// A list with something done.
 #[derive(Debug, Clone, PartialEq)]
 struct Done {
     msg: String,
-    step: usize,
+    /// Its name; of one without, what the human asked for.
     text: String,
     from: String,
     at: u64,
     took: u64,
+    /// How many of its steps are done, and of how many.
+    done: usize,
+    of: usize,
     recap: Option<u64>,
 }
 
-/// The steps done in these messages. One that a later turn's list has again is told once.
+/// The lists of these messages that had something done. One that only has again what the turn
+/// before had done is not told.
 fn done(messages: &[Message], recap: Option<u64>) -> Vec<Done> {
     let mut last: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut out = Vec::new();
-    for m in messages {
-        let Body::Todo { todos } = &m.body else { continue };
+    for (i, m) in messages.iter().enumerate() {
+        let Body::Todo { title, todos } = &m.body else { continue };
         let was = last.remove(m.from.as_str()).unwrap_or_default();
-        for (i, t) in todos.iter().enumerate().filter(|(_, t)| t.state == "done" && !was.contains(&t.text.as_str())) {
-            let at = t.spans.iter().map(|s| s.1.max(s.0)).max().unwrap_or(m.ts);
-            let took = t.spans.iter().map(|s| s.1.saturating_sub(s.0)).sum();
-            out.push(Done { msg: m.id.clone(), step: i, text: t.text.clone(), from: m.from.clone(), at, took, recap });
+        let ticked: Vec<_> = todos.iter().filter(|t| t.state == "done").collect();
+        if let Some(new) = ticked.iter().rfind(|t| !was.contains(&t.text.as_str())) {
+            let spans = || ticked.iter().flat_map(|t| &t.spans);
+            let at = spans().map(|s| s.1.max(s.0)).max().unwrap_or(m.ts);
+            let took = spans().map(|s| s.1.saturating_sub(s.0)).sum();
+            let text = if title.is_empty() { asked(messages, &m.from, i).and_then(|a| own_words(words(a))).unwrap_or_else(|| new.text.clone()) } else { title.clone() };
+            out.push(Done { msg: m.id.clone(), text, from: m.from.clone(), at, took, done: ticked.len(), of: todos.len(), recap });
         }
-        last.insert(&m.from, todos.iter().filter(|t| t.state == "done").map(|t| t.text.as_str()).collect());
+        last.insert(&m.from, ticked.iter().map(|t| t.text.as_str()).collect());
     }
     out
+}
+
+/// The human's words to call a list by: not what they quote, nor whom they say it to. None if they
+/// say too little ("go on").
+fn own_words(text: &str) -> Option<String> {
+    let own = text.lines().filter(|l| !l.trim_start().starts_with('>')).flat_map(str::split_whitespace);
+    let all: Vec<&str> = own.filter(|w| !w.starts_with("↩#") && !w.starts_with('@')).collect();
+    let all = all.join(" ");
+    (all.chars().count() >= 5).then(|| all.chars().take(100).collect())
 }
 
 /// Where an agent's turn that has this message (none: its latest) begins and ends in `all`.
@@ -67,13 +83,14 @@ fn runs(ws: &Workspace) -> Vec<Value> {
     ws.members.iter().filter(at_work).map(|m| {
         let (from, to) = turn(&ws.messages, &m.id, "").filter(|&(from, _)| ws.messages[from].ts >= m.busy_at).unwrap_or((ws.messages.len(), ws.messages.len()));
         let list = ws.messages[from..to].iter().rev().find_map(|x| match &x.body {
-            Body::Todo { todos } if x.from == m.id && !todos.is_empty() => Some((x, todos)),
+            Body::Todo { title, todos } if x.from == m.id && !todos.is_empty() => Some((x, todos, title)),
             _ => None,
         });
-        let on = list.and_then(|(_, t)| t.iter().position(|s| s.state == "doing").or(t.iter().position(|s| s.state != "done")));
+        let on = list.and_then(|(_, t, _)| t.iter().position(|s| s.state == "doing").or(t.iter().position(|s| s.state != "done")));
         json!({
             "from": m.id, "status": m.status, "since": m.busy_at,
             "msg": list.map_or("", |l| &l.0.id), "step": on,
+            "title": list.map_or("", |l| l.2),
             "text": on.and_then(|i| Some(&list?.1[i].text)),
             "done": list.map_or(0, |l| l.1.iter().filter(|s| s.state == "done").count()), "of": list.map_or(0, |l| l.1.len()),
             "asked": asked(&ws.messages, &m.id, from).map(|a| words(a).chars().take(120).collect::<String>()),
@@ -93,7 +110,10 @@ fn read(ws: &Workspace) -> Read {
     let names = former.chain(ws.members.iter().map(|m| (m.id.clone(), json!({ "alias": m.alias, "kind": m.kind })))).collect::<serde_json::Map<_, _>>();
     let mut all: Vec<Done> = ws.recaps.iter().filter(|r| !r.deleted).flat_map(put_away).collect();
     all.extend(done(&ws.messages, None));
-    Read { runs: runs(ws), done: all, names: names.into() }
+    // One still worked on is not over: it is told by its agent.
+    let runs = runs(ws);
+    all.retain(|d| d.recap.is_some() || !runs.iter().any(|r| r["msg"] == d.msg));
+    Read { runs, done: all, names: names.into() }
 }
 
 /// What a stretch put away had done: it doesn't change, so it is read once.
@@ -125,7 +145,7 @@ fn from_file(panel: &str) -> Value {
 }
 
 fn told(panel: &str, r: Read) -> Value {
-    let done: Vec<Value> = r.done.iter().map(|d| json!({ "msg": d.msg, "step": d.step, "text": d.text, "from": d.from, "at": d.at, "took": d.took, "recap": d.recap })).collect();
+    let done: Vec<Value> = r.done.iter().map(|d| json!({ "msg": d.msg, "text": d.text, "from": d.from, "at": d.at, "took": d.took, "done": d.done, "of": d.of, "recap": d.recap })).collect();
     json!({ "panel": panel, "names": r.names, "runs": r.runs, "done": done })
 }
 
@@ -206,14 +226,22 @@ mod tests {
     }
 
     #[test]
-    fn what_is_done_is_told_once_though_a_later_list_has_it_again() {
+    fn a_list_is_told_once_by_its_name_or_by_what_was_asked() {
+        let said = |id: &str, text: &str| json!({ "id": id, "ts": 1, "from": "you", "kind": "text", "text": text });
+        let list = |id: &str, title: &str, todos: Value| json!({ "id": id, "ts": 50, "from": "a", "turn": true, "kind": "todo", "title": title, "todos": todos });
         let all = msgs(json!([
-            { "id": "1", "ts": 10, "from": "a", "turn": true, "kind": "todo", "todos": [step("讀", "done", json!([[10, 15], [20, 26]])), step("寫", "doing", json!([[26, 0]]))] },
-            { "id": "2", "ts": 40, "from": "b", "turn": true, "kind": "todo", "todos": [step("讀", "done", json!([]))] },
-            { "id": "3", "ts": 50, "from": "a", "turn": true, "kind": "todo", "todos": [step("讀", "done", json!([])), step("寫", "done", json!([[50, 60]]))] },
+            said("q", "> ↩#3\n> 舊的\n@a 把任務頁 重畫"),
+            list("1", "", json!([step("讀", "done", json!([[10, 15], [20, 26]])), step("寫", "doing", json!([[26, 0]]))])),
+            list("2", "", json!([step("讀", "done", json!([]))])),
+            said("p", "好"),
+            list("3", "", json!([step("讀", "done", json!([])), step("寫", "done", json!([[50, 60]]))])),
+            list("4", "畫圖", json!([step("畫", "done", json!([[70, 80]])), step("看", "done", json!([[80, 95]]))])),
+            list("5", "還沒", json!([step("想", "todo", json!([]))])),
         ]));
-        let got: Vec<_> = done(&all, None).into_iter().map(|d| (d.msg, d.text, d.at, d.took)).collect();
-        assert_eq!(got, [("1".into(), "讀".into(), 26, 11), ("2".into(), "讀".into(), 40, 0), ("3".to_string(), "寫".to_string(), 60, 10)]);
+        let got: Vec<_> = done(&all, None).into_iter().map(|d| (d.msg, d.text, d.at, d.took, d.done, d.of)).collect();
+        let is = |msg: &str, text: &str, at, took, done, of| (msg.to_string(), text.to_string(), at, took, done, of);
+        // The second has only again what the first had done; "好" is no name.
+        assert_eq!(got, [is("1", "把任務頁 重畫", 26, 11, 1, 2), is("3", "寫", 60, 10, 2, 2), is("4", "畫圖", 95, 25, 2, 2)]);
     }
 
     #[test]
@@ -263,6 +291,8 @@ mod tests {
         let r = runs(&ws);
         assert_eq!(r.len(), 2);
         assert_eq!((&r[0]["text"], &r[0]["done"], &r[0]["of"], &r[0]["asked"]), (&json!("寫"), &json!(1), &json!(2), &json!("做")));
+        let past = read(&ws).done;
+        assert!(past.is_empty(), "what is still worked on is not in the history: {past:?}");
         assert!(r[1]["text"].is_null() && r[1]["msg"] == "", "its last turn's list is over");
     }
 }

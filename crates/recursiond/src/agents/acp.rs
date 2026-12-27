@@ -519,7 +519,7 @@ impl Reader {
             // Its plan (the whole list each time): the chat's to-do card for it.
             "plan" => {
                 let todos = u["entries"].as_array().map(|a| a.iter().map(|e| crate::workspace::TodoStep::new(e["content"].as_str().unwrap_or(""), e["status"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
-                hub.set_todo(&panel, &member, todos);
+                hub.set_todo(&panel, &member, "", todos);
             }
             "agent_message_chunk" => {
                 let delta = u["content"]["text"].as_str().unwrap_or("").to_string();

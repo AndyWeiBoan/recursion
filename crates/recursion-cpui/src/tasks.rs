@@ -49,6 +49,8 @@ struct Run {
     /// Its list, and the step it is on; neither if it wrote none.
     msg: String,
     step: Option<usize>,
+    /// Its list's name.
+    title: String,
     text: String,
     done: usize,
     of: usize,
@@ -69,16 +71,19 @@ impl Run {
     }
 }
 
-/// A step that was done.
+/// A list that had something done; from a daemon of before lists had names (`step`), a step of one.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct Done {
     msg: String,
-    step: usize,
+    step: Option<usize>,
     text: String,
     from: String,
     at: u64,
     took: u64,
+    /// How many of its steps are done, and of how many.
+    done: usize,
+    of: usize,
     /// In which stretch put away its chat has it.
     recap: Option<u64>,
 }
@@ -142,7 +147,7 @@ impl Told {
     }
 }
 
-/// What is picked: a step that was done, or what an agent is on (`run`), wherever it gets to.
+/// What is picked: a list that was done, or what an agent is on (`run`), wherever it gets to.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Sel {
     panel: String,
@@ -158,7 +163,7 @@ impl Sel {
         Sel { panel: c.panel.clone(), from: r.from.clone(), msg: r.msg.clone(), step: r.step, recap: None, run: true }
     }
     fn past(c: &Of, d: &Done) -> Sel {
-        Sel { panel: c.panel.clone(), from: d.from.clone(), msg: d.msg.clone(), step: Some(d.step), recap: d.recap, run: false }
+        Sel { panel: c.panel.clone(), from: d.from.clone(), msg: d.msg.clone(), step: d.step, recap: d.recap, run: false }
     }
     fn is(&self, o: &Sel) -> bool {
         self.panel == o.panel && self.from == o.from && self.run == o.run && (self.run || self.msg == o.msg && self.step == o.step)
@@ -224,7 +229,7 @@ fn long(ms: u64) -> String {
     }
 }
 
-/// A line of what was done: a day, or a step of it.
+/// A line of what was done: a day, or a list of it.
 enum Past<'a> {
     Day(u64),
     Step(&'a Of, &'a Done),
@@ -339,6 +344,9 @@ impl<'a> Side<'a> {
                         tick(ui, l, MARK);
                         let ink = if on { ui.theme().foreground } else { l.fg2 };
                         ui.text(&d.text).text_size(14).text_color(ink).truncate().w_fill();
+                        if d.of > 0 {
+                            ui.text(if d.done < d.of { format!("{} / {}", d.done, d.of) } else { tr!("{} 步", d.of) }).text_size(12.5).text_color(l.dim);
+                        }
                         ui.text(self.who(c, n)).text_size(12.5).text_color(l.dim);
                         end(ui, l, clock(d.at));
                     });
@@ -689,7 +697,7 @@ impl Window {
         let n = of.and_then(|c| c.names.get(&s.from)).cloned().unwrap_or_default();
         let place = self.model.projects.iter().find_map(|p| p.chats.iter().find(|c| c.panel == s.panel).map(|c| format!("{} › {}", p.name, c.title))).unwrap_or_default();
         let run = of.filter(|_| s.run).and_then(|c| c.runs.iter().find(|r| r.from == s.from));
-        let done = of.filter(|_| !s.run).and_then(|c| c.done.iter().find(|d| d.msg == s.msg && Some(d.step) == s.step));
+        let done = of.filter(|_| !s.run).and_then(|c| c.done.iter().find(|d| d.msg == s.msg && d.step == s.step));
         // What it did, once that came: until then of the turn it was in, if the agent is the same.
         let turn = self.model.tasks.turn.take();
         let here = turn.as_ref().filter(|t| t.of == s.turn() || s.run && t.of.0 == s.panel && t.of.1 == s.from);
@@ -709,7 +717,7 @@ impl Window {
                 });
             });
             let step = here.and_then(|t| t.chat.messages.iter().find(|m| m.id == s.msg)?.todos.get(s.step?));
-            let title = run.map(Run::what).or(done.map(|d| d.text.clone())).or(step.map(|t| t.text.clone())).unwrap_or_default();
+            let title = run.map(|r| if r.title.is_empty() { r.what() } else { r.title.clone() }).or(done.map(|d| d.text.clone())).or(step.map(|t| t.text.clone())).unwrap_or_default();
             ui.row().w_fill().pt(16).pb(3).children(|ui| drop(ui.text(title).text_size(17).line_height(24).font_semibold().selectable().w_fill()));
             let how = match (run, done) {
                 (Some(r), _) if r.since == 0 => tr!("正在做").into(),
@@ -731,11 +739,11 @@ impl Window {
                 head(ui, tr!("你交代的"));
                 ui.scroll().w_fill().max_h(168).children(|ui| drop(ui.text(asked).text_size(14).line_height(21).text_color(l.fg2).selectable().w_fill()));
             }
-            head(ui, if s.run { tr!("這輪做了什麼") } else { tr!("同一輪做了什麼") });
+            head(ui, if s.run || s.step.is_none() { tr!("這輪做了什麼") } else { tr!("同一輪做了什麼") });
             let now = (t.of.clone(), s.step);
             if st.opened.as_ref() != Some(&now) {
                 // Another's: all as at first. The next step of the same turn: that one is opened too.
-                if st.opened.as_ref().is_none_or(|o| o.0 != now.0 || !s.run) {
+                if st.opened.as_ref().is_none_or(|o| o.0 != now.0 || !s.run && s.step.is_some()) {
                     st.unfolded.clear();
                 }
                 st.unfolded.insert(format!("step:{}", s.step.map_or(String::new(), |i| i.to_string())));
@@ -936,6 +944,12 @@ fn follow(st: &mut State, report: &Report) {
     let Some(s) = st.sel.as_mut().filter(|s| s.run) else { return };
     match report.chats.iter().filter(|c| c.panel == s.panel).find_map(|c| c.runs.iter().find(|r| r.from == s.from)) {
         Some(r) => (s.msg, s.step) = (r.msg.clone(), r.step),
-        None => s.run = false,
+        None => {
+            s.run = false;
+            // From then on it is that list, whole.
+            if report.chats.iter().filter(|c| c.panel == s.panel).flat_map(|c| &c.done).any(|d| d.msg == s.msg && d.step.is_none()) {
+                s.step = None;
+            }
+        }
     }
 }

@@ -779,7 +779,7 @@ impl Reader {
             // Its plan for the turn: the chat's to-do card for it.
             "turn/plan/updated" => {
                 let todos = params["plan"].as_array().map(|a| a.iter().map(|s| crate::workspace::TodoStep::new(s["step"].as_str().unwrap_or(""), s["status"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
-                hub.set_todo(&panel, &member, todos);
+                hub.set_todo(&panel, &member, "", todos);
             }
             "error" => {
                 let text = params["error"]["message"].as_str().or(params["message"].as_str()).unwrap_or("Codex reported an error").to_string();

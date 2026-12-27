@@ -69,7 +69,8 @@ fn merge(old: &[TodoStep], new: Vec<TodoStep>, at: u64, ran: impl Fn(u64) -> boo
 
 impl Hub {
     /// Show a turn's to-do list: a card of the turn's, updated in place. An empty one shows nothing.
-    pub(super) fn set_todo(&self, panel: &str, member: &str, todos: Vec<TodoStep>) {
+    /// `title`: what it is all for; empty: as it was.
+    pub(super) fn set_todo(&self, panel: &str, member: &str, title: &str, todos: Vec<TodoStep>) {
         let todos: Vec<_> = todos.into_iter().filter(|t| !t.text.is_empty()).collect();
         if todos.is_empty() {
             return;
@@ -82,14 +83,16 @@ impl Hub {
         let at = at.unwrap_or_else(now_ms);
         let id = self.rt(panel, |r| r.turn_todo.get(member).cloned());
         let old = id.as_deref().and_then(|id| self.with_ws(panel, |ws| match &ws.message_mut(id)?.body {
-            Body::Todo { todos } => Some(todos.clone()),
+            Body::Todo { title, todos } => Some((title.clone(), todos.clone())),
             _ => None,
         }));
-        let todos = merge(old.as_deref().unwrap_or_default(), todos, at, |since| self.ran(panel, member, since));
+        let (was, before) = old.clone().unwrap_or_default();
+        let title = if title.is_empty() { was } else { title.to_string() };
+        let todos = merge(&before, todos, at, |since| self.ran(panel, member, since));
         match id.filter(|_| old.is_some()) {
-            Some(id) => self.update_msg(panel, &id, |m| m.body = Body::Todo { todos }),
+            Some(id) => self.update_msg(panel, &id, |m| m.body = Body::Todo { title, todos }),
             None => {
-                let m = self.push_msg(panel, msg(member, Body::Todo { todos }, false));
+                let m = self.push_msg(panel, msg(member, Body::Todo { title, todos }, false));
                 self.rt(panel, |r| r.turn_todo.insert(member.to_string(), m.id.clone()));
             }
         }
@@ -109,11 +112,18 @@ impl Hub {
         if todos.iter().all(|t| t.text.is_empty()) {
             return Err("The list is empty.".into());
         }
+        // One already named this turn stays so; an agent started before titles were asked for is told here.
+        let title = args["title"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+        let id = self.rt(panel, |r| r.turn_todo.get(member).cloned()).unwrap_or_default();
+        let named = self.with_ws(panel, |ws| matches!(ws.message_mut(&id).map(|m| &m.body), Some(Body::Todo { title, .. }) if !title.is_empty()));
+        if title.is_empty() && !named {
+            return Err("Not shown: give the list a `title`, a few words in the human's language on what all of it is for. The human finds the work by it later. Send the whole list again with it.".into());
+        }
         let ticked: Vec<String> = todos.iter().filter(|t| t.state == "done").map(|t| t.text.clone()).collect();
-        self.set_todo(panel, member, todos);
+        self.set_todo(panel, member, &title, todos);
         let id = self.rt(panel, |r| r.turn_todo.get(member).cloned()).unwrap_or_default();
         let now = self.with_ws(panel, |ws| match ws.message_mut(&id).map(|m| &m.body) {
-            Some(Body::Todo { todos }) => todos.clone(),
+            Some(Body::Todo { todos, .. }) => todos.clone(),
             _ => vec![],
         });
         let done = now.iter().filter(|t| t.state == "done").count();
@@ -135,13 +145,15 @@ impl Hub {
         // `f` may look at the chat itself: not while it is held here.
         let lists: Vec<(String, Vec<TodoStep>)> = self.with_ws(panel, |ws| {
             ws.messages.iter().filter(|m| m.from == member).filter_map(|m| match &m.body {
-                Body::Todo { todos } => Some((m.id.clone(), todos.clone())),
+                Body::Todo { todos, .. } => Some((m.id.clone(), todos.clone())),
                 _ => None,
             }).collect()
         });
         for (id, mut now) in lists {
             if now.iter_mut().map(&f).fold(false, |a, b| a | b) {
-                self.update_msg(panel, &id, |m| m.body = Body::Todo { todos: now });
+                self.update_msg(panel, &id, |m| if let Body::Todo { todos, .. } = &mut m.body {
+                    *todos = now;
+                });
             }
         }
     }
@@ -190,7 +202,7 @@ impl Hub {
     pub async fn step_wrong(self: &Arc<Self>, panel: &str, msg: &str, step: u32, cwd: String) -> Result<(), String> {
         let found = self.with_ws(panel, |ws| {
             let m: &Message = ws.messages.iter().find(|m| m.id == msg)?;
-            let Body::Todo { todos } = &m.body else { return None };
+            let Body::Todo { todos, .. } = &m.body else { return None };
             let s = todos.iter().find(|s| s.id == step && step != 0)?;
             let who = ws.members.iter().find(|x| x.id == m.from)?;
             Some((m.from.clone(), m.seq, s.clone(), who.kind, who.status != MemberStatus::Idle))
@@ -203,7 +215,7 @@ impl Hub {
         let here = busy && self.rt(panel, |r| r.turn_todo.get(&member).map(String::as_str) == Some(msg));
         let held = here && matches!(kind, AgentKind::Claude | AgentKind::Codex);
         self.update_msg(panel, msg, |m| {
-            if let Body::Todo { todos } = &mut m.body {
+            if let Body::Todo { todos, .. } = &mut m.body {
                 if let Some(s) = todos.iter_mut().find(|s| s.id == step) {
                     s.stopped(now_ms());
                     (s.redo, s.state) = ("bad".into(), "todo".into());
@@ -221,7 +233,7 @@ impl Hub {
     pub(super) async fn step_wake(self: &Arc<Self>, panel: &str, member: &str, cwd: String) -> Result<(), String> {
         let bad: Vec<(u64, String)> = self.with_ws(panel, |ws| {
             ws.messages.iter().filter(|m| m.from == member).filter_map(|m| match &m.body {
-                Body::Todo { todos } => Some(todos.iter().filter(|s| s.redo == "bad").map(|s| (m.seq, s.text.clone())).collect::<Vec<_>>()),
+                Body::Todo { todos, .. } => Some(todos.iter().filter(|s| s.redo == "bad").map(|s| (m.seq, s.text.clone())).collect::<Vec<_>>()),
                 _ => None,
             }).flatten().collect()
         });
@@ -272,6 +284,7 @@ after its last update is held back until you send it again. The human sees what 
         "inputSchema": {
             "type": "object",
             "properties": {
+                "title": { "type": "string", "description": "What the whole list is for, in a few words, in the human's language: they find the work by it later. Keep it the same while it is the same work" },
                 "steps": {
                     "type": "array",
                     "items": {
@@ -285,7 +298,7 @@ after its last update is held back until you send it again. The human sees what 
                     }
                 }
             },
-            "required": ["steps"]
+            "required": ["title", "steps"]
         }
     }])
 }
@@ -339,12 +352,18 @@ mod tests {
         let who: crate::workspace::Member = serde_json::from_value(json!({ "id": "a", "kind": "claude", "alias": "claude", "status": "thinking" })).unwrap();
         hub.with_ws(&panel, |ws| ws.members.push(who));
         let shut = || std::fs::read(gate::file(&panel, "a")).ok().map(|b| serde_json::from_slice::<Value>(&b).unwrap());
-        let steps = |hub: &Hub| hub.with_ws(&panel, |ws| ws.messages.iter().find_map(|m| match &m.body { Body::Todo { todos } => Some((m.id.clone(), todos.clone())), _ => None })).unwrap();
-        let send = |all: &[(&str, &str)]| hub.todo_list_tool(&panel, "a", &json!({ "steps": all.iter().map(|(t, s)| json!({ "text": t, "state": s })).collect::<Vec<_>>() })).unwrap();
+        let steps = |hub: &Hub| hub.with_ws(&panel, |ws| ws.messages.iter().find_map(|m| match &m.body { Body::Todo { todos, .. } => Some((m.id.clone(), todos.clone())), _ => None })).unwrap();
+        let send = |all: &[(&str, &str)]| hub.todo_list_tool(&panel, "a", &json!({ "title": "修捲軸", "steps": all.iter().map(|(t, s)| json!({ "text": t, "state": s })).collect::<Vec<_>>() })).unwrap();
+        // Without a name it isn't taken; once it has one, that stays.
+        let one = |title: &str| json!({ "title": title, "steps": [{ "text": "跑測試", "state": "doing" }] });
+        assert!(hub.todo_list_tool(&panel, "a", &one(" ")).unwrap_err().contains("`title`"));
         assert!(shut().is_none(), "with no list nothing is held back");
         assert_eq!(send(&[("跑測試", "done"), ("推", "doing")]), "To-do list shown: 1 / 2 done (ids 1, 2).");
         assert!(shut().unwrap()["after"].as_u64().unwrap() > now_ms() + 100_000);
         let (id, _) = steps(&hub);
+        let title = |hub: &Hub| hub.with_ws(&panel, |ws| ws.messages.iter().find_map(|m| if let Body::Todo { title, .. } = &m.body { Some(title.clone()) } else { None })).unwrap();
+        assert!(hub.todo_list_tool(&panel, "a", &json!({ "steps": [{ "text": "跑測試", "state": "done" }, { "text": "推", "state": "doing" }] })).is_ok());
+        assert_eq!(title(&hub), "修捲軸");
         hub.step_wrong(&panel, &id, 1, "/tmp".into()).await.unwrap();
         assert_eq!((steps(&hub).1[0].redo.as_str(), steps(&hub).1[0].state.as_str()), ("bad", "todo"));
         let g = shut().unwrap();

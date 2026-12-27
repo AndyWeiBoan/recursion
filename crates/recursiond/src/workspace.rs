@@ -222,8 +222,9 @@ pub enum Body {
     /// message, whose `to` is the human's addressees.
     Run { plan: String, #[serde(default, skip_serializing_if = "Option::is_none")] task: Option<String>, text: String, #[serde(default, skip_serializing_if = "Option::is_none")] woke: Option<String>, #[serde(default, skip_serializing_if = "String::is_empty")] brief: String },
     /// What an agent means to do in its turn and how far it is (Claude's TodoWrite, Codex's plan,
-    /// an ACP agent's plan): one per turn, updated in place as the agent ticks it off.
-    Todo { todos: Vec<TodoStep> },
+    /// an ACP agent's plan): one per turn, updated in place as the agent ticks it off. `title`:
+    /// what it is all for; those CLIs' own plans have none, nor have lists of before there was one.
+    Todo { #[serde(default, skip_serializing_if = "String::is_empty")] title: String, todos: Vec<TodoStep> },
     /// What an agent thought in its turn, as its CLI sums it up (Claude's thinking summaries,
     /// Codex's reasoning summaries): one per turn, a step for each stretch of thinking, updated
     /// in place. For the human to see only: never given to the agents, kept out of recaps and

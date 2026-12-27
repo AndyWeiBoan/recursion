@@ -4436,12 +4436,12 @@ mod tests {
         h.app.model.apply(json!({ "t": "state", "state": { "panels": { "p": panel("dev"), "q": panel("首頁"), "r": panel("筆記") }, "sessions": [project("s", "Recursion", "p"), project("t", "網站改版", "q"), project("u", "讀書", "r")] } }));
         let now = crate::look::now();
         let day = 86_400_000;
-        let done = |i: u64, text: &str| json!({ "msg": format!("m{i}"), "step": 0, "text": text, "from": if i % 2 == 0 { "a" } else { "b" }, "at": now - i * day / 2, "took": 36_000 });
+        let done = |i: u64, text: &str| json!({ "msg": format!("m{i}"), "text": text, "done": if i == 0 { 2 } else { 4 }, "of": 4, "from": if i % 2 == 0 { "a" } else { "b" }, "at": now - i * day / 2, "took": 36_000 });
         let names = json!({ "a": { "alias": "claude", "kind": "claude" }, "b": { "alias": "codex", "kind": "codex" } });
         let many: Vec<Value> = (0..40).map(|i| done(i * 20, &format!("第 {i} 件"))).collect();
         h.app.model.apply(json!({ "t": "tasks", "mark": "1", "chats": [
             { "panel": "p", "names": names, "done": many, "runs": [
-                { "from": "a", "status": "thinking", "since": now - 185_000, "msg": "l", "step": 1, "text": "寫任務頁", "done": 1, "of": 3 },
+                { "from": "a", "status": "thinking", "since": now - 185_000, "msg": "l", "step": 1, "title": "任務頁重做", "text": "寫任務頁", "done": 1, "of": 3 },
                 { "from": "b", "status": "thinking", "since": now - 61_000, "msg": "", "asked": "↩#12\n> 引用的\n看一下 分頁列" }] },
             { "panel": "q", "names": names, "done": [done(1, "換大圖")], "runs": [{ "from": "a", "status": "waiting_permission", "since": now - 5_000, "msg": "x", "step": 0, "text": "刪掉舊圖", "done": 0, "of": 2 }] },
             { "panel": "r", "names": names, "done": [done(6, "整理第三章")], "runs": [] }] }));
@@ -4482,7 +4482,7 @@ mod tests {
         h.app.model.apply(turn);
         h.settle();
         picture(&mut h, "tasks");
-        for there in ["你交代的", "做任務頁", "看舊版", "測試", "先做左邊。", "cargo check"] {
+        for there in ["任務頁重做", "2 / 4", "4 步", "你交代的", "做任務頁", "看舊版", "測試", "先做左邊。", "cargo check"] {
             assert!(seen(&h, there), "{there}");
         }
         assert!(!seen(&h, "cat 舊版.rs") && !seen(&h, "沒有錯") && !seen(&h, "ls 之前"), "another step's, and what is unfolded by a click");
@@ -4500,6 +4500,7 @@ mod tests {
         h.key(Key::Down);
         h.settle();
         assert_eq!(sent(&h, "task_turn").pop().unwrap()["msg"], "m20");
+        assert!(seen(&h, "這輪做了什麼") || seen(&h, "載入中…"));
         h.app.model.apply(json!({ "t": "task_turn", "mark": "2", "panel": "p", "from": "a", "msg": "m20", "asked": { "text": "舊的事" }, "messages": [] }));
         h.settle();
         assert!(seen(&h, "舊的事") && seen(&h, "沒有留下明細"));

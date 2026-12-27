@@ -93,7 +93,7 @@ impl Plan<'_> {
         let old = m.todos.iter().all(|t| t.id == 0) && !self.live;
         let shut = unfolded.contains(&m.id) != old;
         let whole: u64 = m.todos.iter().map(|t| spent(t, self.live)).sum();
-        let mut head = tr!("待辦 {done} / {}{stopped}", n);
+        let mut head = if m.title.is_empty() { tr!("待辦 {done} / {}{stopped}", n) } else { format!("{} {done} / {n}{stopped}", m.title) };
         if whole > 0 {
             head += &format!(" · {}", long(whole));
         }

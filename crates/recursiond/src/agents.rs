@@ -3718,7 +3718,7 @@ impl ClaudeReader {
                             self.calls.insert(tid.clone(), (name.clone(), block["input"].clone()));
                             if name == "TodoWrite" {
                                 let todos = block["input"]["todos"].as_array().map(|a| a.iter().map(|t| crate::workspace::TodoStep::new(t["content"].as_str().unwrap_or(""), t["status"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
-                                hub.set_todo(&panel, &member, todos);
+                                hub.set_todo(&panel, &member, "", todos);
                             }
                             if matches!(name.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
                                 let input = &block["input"];
@@ -4009,7 +4009,7 @@ fn group_prompt(alias: &str) -> String {
 /// The to-do rule of the group prompt, while Recursion's to-do tool is on (Settings > Agents).
 fn todo_rule() -> &'static str {
     if crate::agenttools::on("recursion.todo_update") {
-        "- Before any work of three steps or more, first list the steps with `todo_update`, then send the whole list again \
+        "- Before any work of three steps or more, first list the steps with `todo_update` under a short title for the whole, then send the whole list again \
          each time a step starts or ends: the human follows your progress by it.\n"
     } else {
         ""
