@@ -202,6 +202,108 @@ impl Default for Sheet {
     }
 }
 
+/// What a board can begin with, by name.
+fn templates() -> [(&'static str, fn() -> Vec<Item>); 6] {
+    [(tr!("看板"), kanban), (tr!("流程圖"), flow), (tr!("系統架構"), system), (tr!("心智圖"), mind), (tr!("時程"), plan), (tr!("四象限"), quarters)]
+}
+
+/// The inks by name.
+const VIOLET: usize = 0;
+const GRAY: usize = 1;
+const GREEN: usize = 2;
+const ORANGE: usize = 3;
+const BLUE: usize = 4;
+
+fn block((x, y, w, h): (f64, f64, f64, f64), text: &str, color: usize) -> Item {
+    Item { x, y, w, h, text: Some(text.into()), ..Item::new(new_id(), Kind::Box, scene::INKS[color].into()) }
+}
+
+/// An arrow from a side of one to a side of the other.
+fn join((a, start): (&Item, u8), (b, end): (&Item, u8), text: &str, curve: bool) -> Item {
+    Item { from: a.id.clone(), to: b.id.clone(), start: Some(start), end: Some(end), curve, text: Some(text.into()), color: a.color.clone(), ..Item::new(new_id(), Kind::Link, a.color.clone()) }
+}
+
+/// A named field, moved as one; what stands on it is moved by itself.
+fn field(all: &mut Vec<Item>, (x, y, w, h): (f64, f64, f64, f64), name: &str, color: usize) {
+    let group = Some(new_id());
+    all.push(Item { group: group.clone(), ..block((x, y, w, h), "", color) });
+    all.push(Item { group, ..block((x + 12.0, y + 12.0, w - 24.0, 40.0), name, color) });
+}
+
+fn kanban() -> Vec<Item> {
+    let mut all = vec![];
+    let cards: [(&str, usize, &[&str]); 4] = [
+        (tr!("待辦"), GRAY, &[tr!("整理需求"), tr!("畫草稿"), tr!("找測試的人")]),
+        (tr!("處理中"), BLUE, &[tr!("登入頁"), tr!("通知")]),
+        (tr!("等確認"), ORANGE, &[tr!("新首頁")]),
+        (tr!("完成"), GREEN, &[tr!("專案設定"), tr!("資料表")]),
+    ];
+    for (i, (name, color, _)) in cards.iter().enumerate() {
+        field(&mut all, (i as f64 * 224.0, 0.0, 204.0, 332.0), name, *color);
+    }
+    for (i, (_, color, of)) in cards.iter().enumerate() {
+        all.extend(of.iter().enumerate().map(|(j, t)| block((i as f64 * 224.0 + 12.0, 68.0 + j as f64 * 76.0, 180.0, 62.0), t, *color)));
+    }
+    all
+}
+
+fn flow() -> Vec<Item> {
+    let start = block((0.0, 60.0, 120.0, 60.0), tr!("開始"), GREEN);
+    let form = block((190.0, 50.0, 160.0, 80.0), tr!("填資料"), BLUE);
+    let check = block((430.0, 50.0, 160.0, 80.0), tr!("資料對嗎？"), VIOLET);
+    let save = block((680.0, 50.0, 150.0, 80.0), tr!("存檔"), BLUE);
+    let end = block((900.0, 60.0, 120.0, 60.0), tr!("結束"), GREEN);
+    let fix = block((430.0, 220.0, 160.0, 70.0), tr!("提示哪裡錯"), ORANGE);
+    let links = [join((&start, 1), (&form, 3), "", false), join((&form, 1), (&check, 3), "", false), join((&check, 1), (&save, 3), tr!("對"), false), join((&save, 1), (&end, 3), "", false), join((&check, 2), (&fix, 0), tr!("不對"), false), join((&fix, 3), (&form, 2), tr!("再填一次"), true)];
+    [start, form, check, save, end, fix].into_iter().chain(links).collect()
+}
+
+fn system() -> Vec<Item> {
+    let user = block((0.0, 110.0, 140.0, 76.0), tr!("使用者"), VIOLET);
+    let web = block((230.0, 110.0, 140.0, 76.0), tr!("網頁前端"), BLUE);
+    let api = block((460.0, 110.0, 140.0, 76.0), "API", BLUE);
+    let data = block((710.0, 0.0, 150.0, 76.0), tr!("資料庫"), GREEN);
+    let cache = block((710.0, 110.0, 150.0, 76.0), tr!("快取"), ORANGE);
+    let work = block((710.0, 220.0, 150.0, 76.0), tr!("背景工作"), GRAY);
+    let links = [join((&user, 1), (&web, 3), "", false), join((&web, 1), (&api, 3), "", false), join((&api, 1), (&data, 3), "", true), join((&api, 1), (&cache, 3), "", false), join((&api, 1), (&work, 3), "", true)];
+    [user, web, api, data, cache, work].into_iter().chain(links).collect()
+}
+
+fn mind() -> Vec<Item> {
+    let middle = block((330.0, 130.0, 180.0, 90.0), tr!("主題"), GRAY);
+    let mut all = vec![];
+    for (i, (name, color)) in [(tr!("目標"), BLUE), (tr!("對象"), GREEN), (tr!("期限"), VIOLET), (tr!("預算"), GRAY), (tr!("風險"), ORANGE), (tr!("下一步"), BLUE)].into_iter().enumerate() {
+        let right = i % 2 == 0;
+        let to = block((if right { 640.0 } else { 40.0 }, (i / 2) as f64 * 140.0, 160.0, 70.0), name, color);
+        let mut line = join((&middle, if right { 1 } else { 3 }), (&to, if right { 3 } else { 1 }), "", i / 2 != 1);
+        line.color.clone_from(&to.color);
+        all.extend([to, line]);
+    }
+    all.push(middle);
+    all
+}
+
+fn plan() -> Vec<Item> {
+    let mut all: Vec<Item> = (0..4).map(|i| block((150.0 + i as f64 * 180.0, 0.0, 170.0, 44.0), &tr!("第 {} 週", i + 1), GRAY)).collect();
+    for (i, (name, color, from, long)) in [(tr!("設計"), VIOLET, 0.0, 1.5), (tr!("開發"), BLUE, 1.0, 2.0), (tr!("測試"), ORANGE, 2.0, 1.5), (tr!("上線"), GREEN, 3.5, 0.5)].into_iter().enumerate() {
+        let y = 64.0 + i as f64 * 66.0;
+        all.push(block((0.0, y, 130.0, 50.0), name, color));
+        all.push(block((150.0 + from * 180.0, y, long * 180.0 - 10.0, 50.0), "", color));
+    }
+    all
+}
+
+fn quarters() -> Vec<Item> {
+    let mut all = vec![];
+    let of = [(tr!("重要又急：馬上做"), ORANGE, tr!("修好登入")), (tr!("重要不急：排時間"), BLUE, tr!("補測試")), (tr!("急但不重要：交給別人"), GREEN, tr!("回覆詢問")), (tr!("不重要也不急：先不做"), GRAY, tr!("換圖示"))];
+    let at = |i: usize| ((i % 2) as f64 * 340.0, (i / 2) as f64 * 220.0);
+    for (i, (name, color, _)) in of.iter().enumerate() {
+        field(&mut all, (at(i).0, at(i).1, 324.0, 204.0), name, *color);
+    }
+    all.extend(of.iter().enumerate().map(|(i, (_, color, card))| block((at(i).0 + 12.0, at(i).1 + 68.0, 144.0, 56.0), card, *color)));
+    all
+}
+
 /// A name for a new thing.
 fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -397,12 +499,19 @@ impl Sheet {
         self.say(tr!("已清空，可按 ↶ 復原"));
     }
 
-    fn demo(&mut self) {
-        let one = |x: f64, y: f64, w: f64, h: f64, text: &str, c: usize| Item { x, y, w, h, text: Some(text.into()), ..Item::new(new_id(), Kind::Box, scene::INKS[c].into()) };
-        let all = [one(0.0, 90.0, 150.0, 76.0, tr!("使用者"), 1), one(235.0, 90.0, 155.0, 76.0, "Recursion", 0), one(480.0, 0.0, 148.0, 74.0, "Claude", 3), one(480.0, 184.0, 148.0, 74.0, "Astra", 4)];
-        let join = |a: usize, b: usize, text: &str| Item { from: all[a].id.clone(), to: all[b].id.clone(), start: Some(1), end: Some(3), curve: a == 1, text: Some(text.into()), ..Item::new(new_id(), Kind::Link, scene::INKS[0].into()) };
-        let links = [join(0, 1, tr!("提問")), join(1, 2, tr!("實作")), join(1, 3, tr!("審查"))];
-        self.change(|s| s.items = all.into_iter().chain(links).map(Arc::new).collect());
+    /// A template, put at the right of what there is: nothing goes.
+    fn put(&mut self, mut all: Vec<Item>) {
+        if let Some(b) = scene::bounds(&self.items) {
+            let new: Items = all.iter().cloned().map(Arc::new).collect();
+            let to = scene::bounds(&new).map_or((0.0, 0.0), |n| (b.r + 120.0 - n.x, b.y - n.y));
+            for i in &mut all {
+                (i.x, i.y) = (i.x + to.0, i.y + to.1);
+                i.points.iter_mut().for_each(|p| *p = (p.0 + to.0, p.1 + to.1));
+            }
+        }
+        self.change(|s| s.items.extend(all.into_iter().map(Arc::new)));
+        self.chosen.clear();
+        self.mode = SELECT;
         self.fit();
     }
 
@@ -726,15 +835,44 @@ fn fit([x, y, w, h]: [f32; 4], (tw, th): (f32, f32)) -> [f32; 4] {
 }
 
 /// A small button on the board, `on`: chosen.
-fn knob(ui: &mut Ui<'_>, k: &Ink, icon: Icon, tip: &str, (w, h): (f32, f32), on: bool, can: bool) -> bool {
+fn knob(ui: &mut Ui<'_>, k: &Ink, icon: Icon, tip: &str, size: (f32, f32), on: bool, can: bool) -> bool {
+    knob_of(ui, k, icon, tip, size, on, can).clicked()
+}
+
+fn knob_of(ui: &mut Ui<'_>, k: &Ink, icon: Icon, tip: &str, (w, h): (f32, f32), on: bool, can: bool) -> Response {
     let mut t = ui.theme();
     t.foreground = if on { k.hi } else { k.dim };
     t.font_size_sm = 15.0;
     t.control_height_sm = h;
-    let mut hit = false;
     let row = ui.row().size(w, h).center().rounded(8).when(on, |r| r.bg(k.tint));
-    row.children(|ui| ui.with_theme(t, |ui| hit = ui.button(tip).icon(icon).icon_only().small().ghost().disabled(!can).tooltip(tip).clicked()));
-    hit
+    row.children(|ui| ui.with_theme(t, |ui| ui.button(tip).icon(icon).icon_only().small().ghost().disabled(!can).tooltip(tip).response()))
+}
+
+/// A template to pick: drawn small, over its name.
+fn sample(ui: &mut Ui<'_>, k: &Ink, light: bool, name: &str, make: fn() -> Vec<Item>) -> bool {
+    const SIZE: (f32, f32) = (96.0, 62.0);
+    let (_, r) = ui.column().w(112).p(8).gap(6).items_center().rounded(8).hover(|h| h.bg(k.line.alpha(0.6))).children_with_response(|ui| {
+        ui.canvas(SIZE.0, SIZE.1).aria_role(cpui::accesskit::Role::Button).aria_label(name).pointer_events_none().paint(|p| {
+            let items: Items = make().into_iter().map(Arc::new).collect();
+            p.rounded(Rect::new(0.0, 0.0, SIZE.0, SIZE.1), 6.0, k.paper);
+            let Some(b) = scene::bounds(&items) else { return };
+            let k = ((SIZE.0 as f64 - 12.0) / (b.r - b.x)).min((SIZE.1 as f64 - 12.0) / (b.b - b.y));
+            let view = View { k, x: (SIZE.0 as f64 - (b.x + b.r) * k) / 2.0, y: (SIZE.1 as f64 - (b.y + b.b) * k) / 2.0 };
+            // By its shapes: words and edges are too fine to see.
+            for i in &items {
+                let c = scene::tone(&i.color, light);
+                if let Some(r) = scene::link(&items, i) {
+                    r.points.windows(2).for_each(|w| p.line(view.on(w[0]), view.on(w[1]), 1.0, c));
+                } else {
+                    let at = view.on((i.x, i.y));
+                    let field = i.group.is_some() && i.words().is_empty();
+                    p.rounded(Rect::new(at.0, at.1, (i.w * k) as f32, (i.h * k) as f32), 2.0, c.alpha(if field { 0.16 } else { 0.62 }));
+                }
+            }
+        });
+        ui.text(name).text_size(12).text_color(k.text);
+    });
+    r.clicked()
 }
 
 fn bar<'a>(ui: &mut Ui<'a>, k: &Ink, f: impl FnOnce(&mut Ui<'a>)) {
@@ -1006,6 +1144,17 @@ impl Window {
             }
             ui.row().w_fill().children(|_| {});
             let idle = !s.drawing && s.loaded;
+            let by = knob_of(ui, k, icons::BOARD_TEMPLATE, tr!("範本"), (31.0, 29.0), false, idle);
+            ui.popover(&by).side(Side::Bottom).align(Align::End).w(364).children(|ui| {
+                ui.flow().w(344).m(-2).children(|ui| {
+                    for (name, make) in templates() {
+                        if ui.key(name, |ui| sample(ui, k, light, name, make)) {
+                            s.put(make());
+                            ui.close_popover();
+                        }
+                    }
+                });
+            });
             if knob(ui, k, icons::BOARD_BRUSH_CLEANING, tr!("清空畫布"), (31.0, 29.0), false, idle && !s.items.is_empty()) {
                 s.clear();
             }
@@ -1267,13 +1416,6 @@ impl Sheet {
                 }
             });
         });
-        if self.items.is_empty() && self.drag.is_none() && self.mode == SELECT {
-            ui.column().fill().center().children(|ui| {
-                if ui.button(tr!("載入範例")).small().clicked() {
-                    self.demo();
-                }
-            });
-        }
         if let Some((words, since)) = &self.hint {
             let left = HINT.saturating_sub(since.elapsed());
             if left.is_zero() {
@@ -1636,11 +1778,46 @@ mod tests {
         kept.still(&mut h);
         assert_eq!((kept.many(), kept.png.as_str()), (0, ""));
         h.advance(Duration::from_millis(400));
-        h.click(Role::Button, "載入範例");
+    }
+
+    #[test]
+    fn a_template_is_put_beside_what_there_is() {
+        let mut kept = Kept::new(3, start());
+        let mut h = open(&mut kept);
+        let mut many = 1;
+        for (i, (name, make)) in templates().into_iter().enumerate() {
+            let all = make();
+            // The daemon takes them, and any other window can read them.
+            let new: Items = all.iter().cloned().map(Arc::new).collect();
+            assert_eq!(scene::read(&scene::write(&new)).unwrap().len(), all.len(), "{name}");
+            h.click(Role::Button, "範本");
+            h.advance(Duration::from_millis(400));
+            if i == 0 {
+                look_at(&h, "board-templates");
+            }
+            let was = scene::bounds(&sheet(&h).items).unwrap();
+            h.click(Role::Button, name);
+            h.advance(Duration::from_millis(400));
+            assert!(h.find(Role::Button, "時程").is_none(), "shut");
+            let s = sheet(&h);
+            assert_eq!(s.items.len(), many + all.len(), "{name}");
+            assert!(scene::bounds(&s.items[many..]).unwrap().x > was.r && s.items[0].id == "a", "{name}");
+            many += all.len();
+            kept.still(&mut h);
+            assert_eq!(kept.many(), many);
+        }
+        // Taken back like anything else; each on an empty board.
+        h.click(Role::Button, "復原（Ctrl+Z）");
+        assert_eq!(sheet(&h).items.len(), many - quarters().len());
+        for (i, (name, _)) in templates().into_iter().enumerate() {
+            h.click(Role::Button, "清空畫布");
+            h.click(Role::Button, "範本");
+            h.advance(Duration::from_millis(400));
+            h.click(Role::Button, name);
+            h.advance(Duration::from_secs(4));
+            look_at(&h, &format!("board-template-{i}"));
+        }
         kept.still(&mut h);
-        assert_eq!(kept.many(), 7);
-        h.frame();
-        look_at(&h, "board-demo");
     }
 
     #[test]
