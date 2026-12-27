@@ -115,9 +115,12 @@ impl Plan<'_> {
         let (l, m, n) = (look(ui), self.m, self.m.todos.len());
         let done = m.todos.iter().filter(|t| t.state == "done").count();
         let stopped = if !self.live && done < n { tr!(" · 已停止") } else { "" };
-        // Of before a step was told from another, a list has neither times nor 👎, and is shut once over.
-        let old = m.todos.iter().all(|t| t.id == 0) && !self.live;
-        let shut = unfolded.contains(&m.id) != old;
+        // Once its agent is through, a list shuts by itself: all of it was done, and nothing of it is
+        // said to be wrong. (Of before a step was told from another it has no times: that shuts too.)
+        let over = !self.live && (m.todos.iter().all(|t| t.id == 0) || done == n && !m.todos.iter().any(|t| self.open_redo(t) || t.redo == "unchecked"));
+        // Opened again then it is by another word: shut by hand before, it stays so.
+        let key = if over { format!("over:{}", m.id) } else { m.id.clone() };
+        let shut = unfolded.contains(&key) != over;
         let whole: u64 = m.todos.iter().map(|t| spent(t, self.live)).sum();
         let mut head = if m.title.is_empty() { tr!("待辦 {done} / {}{stopped}", n) } else { format!("{} {done} / {n}{stopped}", m.title) };
         if whole > 0 {
@@ -130,7 +133,7 @@ impl Plan<'_> {
             let mut th = ui.theme();
             th.foreground = l.dim;
             if ui.with_theme(th, |ui| ui.button(head).icon(if shut { icons::EXPAND } else { icons::DROPDOWN }).small().ghost().busy(on).clicked()) {
-                flip(unfolded, &m.id);
+                flip(unfolded, &key);
             }
             if shut {
                 if let Some(on) = m.todos.iter().find(|t| self.live && t.state == "doing") {

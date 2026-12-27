@@ -2429,14 +2429,16 @@ pub mod tests {
         (0..4).for_each(|_| drop(h.frame()));
         assert!(shows(&h, "1 項重查中") && place(&h, "修好捲軸") == Some(at));
         picture(&mut h, "steps-again");
-        // Done: they stay, and one opens to all it took.
+        // Done: shut by itself. Opened again, one opens to all it took.
         let mut done = steps(6);
         done[1]["redo"] = "checked".into();
         h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": list(done) }));
         busy(&mut h, "idle");
         h.settle();
-        assert!(place(&h, "推上 GitHub") == Some(at) && place(&h, "修好捲軸").is_none());
+        assert!(place(&h, "推上 GitHub").is_none() && place(&h, "發版").is_none());
         let head = h.all(Role::Button).iter().find_map(|e| e.name().filter(|n| n.starts_with("待辦 6 / 6")).map(str::to_string)).unwrap();
+        h.click(Role::Button, &head);
+        h.settle();
         h.click(Role::Button, "顯示全部 6 項");
         h.settle();
         h.click(Role::Label, "跑測試");
@@ -2472,6 +2474,8 @@ pub mod tests {
         let mut h = window(all);
         h.settle();
         let y = |h: &Harness<Window>, name: &str| h.all(Role::Label).iter().find(|e| e.name() == Some(name)).map(|e| e.rect().y);
+        h.click(Role::Button, "待辦 6 / 6 · 1m 0s");
+        h.settle();
         h.click(Role::Button, "顯示全部 6 項");
         h.settle();
         let at = y(&h, "第0項").unwrap();
@@ -2504,6 +2508,8 @@ pub mod tests {
         let mut all = vec![json!({ "id": "l", "seq": 1, "ts": t0, "from": "a", "kind": "todo", "turn": true, "todos": steps })];
         all.extend((0..6u64).map(|n| json!({ "id": format!("t{n}"), "seq": 2 + n, "ts": t0 + n * 10_000 + 1_000, "from": "a", "kind": "tool", "name": "Read", "summary": format!("檔{n}"), "ended": t0 + n * 10_000 + 1_100, "result": "ok" })));
         let mut h = window(all);
+        h.settle();
+        h.click(Role::Button, "待辦 6 / 6 · 1m 0s");
         h.settle();
         // Each from the few that the one before left: down, up, and in the middle.
         h.click(Role::Label, "第3項");
