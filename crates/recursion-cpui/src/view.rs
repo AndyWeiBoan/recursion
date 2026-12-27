@@ -4450,10 +4450,10 @@ mod tests {
         let many: Vec<Value> = (0..40).map(|i| done(i * 20, &format!("第 {i} 件"))).collect();
         h.app.model.apply(json!({ "t": "tasks", "mark": "1", "chats": [
             { "panel": "p", "names": names, "done": many, "runs": [
-                { "from": "a", "status": "thinking", "since": now - 185_000, "msg": "l", "step": 1, "title": "任務頁重做", "text": "寫任務頁", "done": 1, "of": 3 },
-                { "from": "b", "status": "thinking", "since": now - 61_000, "msg": "", "asked": "↩#12\n> 引用的\n看一下 分頁列" }] },
-            { "panel": "q", "names": names, "done": [done(1, "換大圖")], "runs": [{ "from": "a", "status": "waiting_permission", "since": now - 5_000, "msg": "x", "step": 0, "text": "刪掉舊圖", "done": 0, "of": 2 }] },
-            { "panel": "r", "names": names, "done": [done(6, "整理第三章")], "runs": [] }] }));
+                { "from": "a", "n": 0, "status": "thinking", "since": now - 185_000, "msg": "l", "step": 1, "title": "任務頁重做", "text": "寫任務頁", "done": 1, "of": 3 },
+                { "n": 1, "from": "b", "status": "thinking", "since": now - 61_000, "msg": "", "asked": "↩#12\n> 引用的\n看一下 分頁列" }] },
+            { "panel": "q", "names": names, "done": [done(1, "換大圖")], "runs": [{ "from": "a", "status": "waiting_permission", "since": now - 5_000, "msg": "x", "step": 0, "text": "刪掉舊圖", "done": 0, "of": 2 }], "rest": [{ "n": 1, "from": "b", "status": "idle", "text": "換大圖", "at": now - 7_200_000, "msg": "z" }] },
+            { "panel": "r", "names": names, "done": [done(6, "整理第三章")], "runs": [], "rest": [{ "n": 0, "from": "a", "status": "idle", "text": "整理第三章", "at": now - 3 * day, "msg": "y" }, { "n": 1, "from": "b", "status": "idle", "at": 0, "msg": "" }] }] }));
         h.app.open(crate::home::TASKS);
         h.settle();
         h
@@ -4468,12 +4468,24 @@ mod tests {
     fn the_tasks_page_shows_who_is_on_what_and_all_it_did() {
         let mut h = with_tasks((1280, 1000));
         assert!(!h.app.sent.borrow().iter().all(|m| m["t"] != "tasks"));
-        for there in ["寫任務頁", "看一下 分頁列", "@claude · dev", "等你核准：刪掉舊圖", "沒有人在跑", "最後做完：整理第三章", "第 0 件"] {
+        for there in ["寫任務頁", "看一下 分頁列", "@claude · dev", "等你核准：刪掉舊圖", "整理第三章", "3 天前", "還沒執行過", "第 0 件"] {
             assert!(seen(&h, there), "{there}");
         }
-        // The first is looked at at once; it is asked for by its turn.
+        // By their names, whoever is at work.
+        let y = |name: &str| h.all(Role::Label).iter().filter(|x| x.name() == Some(name)).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap().y;
+        assert!(y("Recursion") < y("網站改版") && y("網站改版") < y("讀書"));
+        // One at rest: what it did last, asked for by its message.
+        h.click(Role::Label, "還沒執行過");
+        h.settle();
+        assert!(!seen(&h, "載入中…"));
+        h.click(Role::Label, "3 天前");
+        h.settle();
+        assert_eq!(sent(&h, "task_turn").pop().unwrap()["msg"], "y");
+        assert!(seen(&h, "最後執行：3 天前"));
+        let mut h = with_tasks((1280, 1000));
+        // The first at work is looked at at once; it is asked for by its turn.
         let ask = sent(&h, "task_turn").pop().unwrap();
-        assert_eq!((&ask["panel"], &ask["from"], &ask["msg"]), (&json!("p"), &json!("b"), &json!("")));
+        assert_eq!((&ask["panel"], &ask["from"], &ask["msg"]), (&json!("p"), &json!("a"), &json!("l")));
         h.click(Role::Label, "寫任務頁");
         h.settle();
         let ask = sent(&h, "task_turn").pop().unwrap();
@@ -4491,6 +4503,8 @@ mod tests {
         h.app.model.apply(turn);
         h.settle();
         picture(&mut h, "tasks");
+        h.click(Role::Label, "第 0 件");
+        h.settle();
         for there in ["任務頁重做", "2 / 4", "4 步", "你交代的", "做任務頁", "看舊版", "測試", "先做左邊。", "cargo check"] {
             assert!(seen(&h, there), "{there}");
         }
@@ -4529,6 +4543,9 @@ mod tests {
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("專案")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         h.click_at((at.x + 4.0, at.y + 4.0));
         h.settle();
+        h.click(Role::Label, "第 0 件");
+        h.settle();
+        assert!(seen(&h, "第 1 件"));
         // Folded, only its faces are left.
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         h.click_at((h.get(Role::Splitter, "細節的寬度").rect().x - 45.0, at.y + 8.0));

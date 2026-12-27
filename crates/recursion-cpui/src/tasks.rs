@@ -4,7 +4,7 @@
 use crate::chat::{flip, report, sub_name};
 use crate::dash::segments;
 use crate::icons;
-use crate::look::{agent, clock, day, dot, look, now, today, Look, RUNS as BLUE};
+use crate::look::{agent, ago, clock, day, dot, look, now, today, Look, RUNS as BLUE};
 use crate::markdown;
 use crate::model::{list, read, Chat, Kind, Msg, Project};
 use crate::plan::{keeps_list, plain, step_at};
@@ -23,8 +23,8 @@ const SIDE: f32 = 320.0;
 /// What the list keeps when the details are made wide.
 const LIST: f32 = 480.0;
 const BOTH: f32 = 860.0;
-/// The most of a project's agents at work in sight, and of what it had done.
-const RUNS: f32 = 5.0 * RUN;
+/// The most of a project's agents in sight, and of what it had done.
+const RUNS: f32 = 8.0 * RUN;
 const PAST: f32 = 240.0;
 /// Lines, each with the thin one over it; a day; what a card or a part of one begins with.
 const RUN: f32 = 46.0;
@@ -47,7 +47,7 @@ struct Name {
     kind: String,
 }
 
-/// An agent at work.
+/// An agent at work; at rest (`idle`), what it did last and when.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct Run {
@@ -64,9 +64,18 @@ struct Run {
     of: usize,
     /// What the human said, to be told by when it has no list.
     asked: String,
+    /// Its place among its chat's agents.
+    n: usize,
+    /// One at rest: when it ran last (0: never), and where that is put away.
+    at: u64,
+    recap: Option<u64>,
 }
 
 impl Run {
+    fn idle(&self) -> bool {
+        self.status == "idle"
+    }
+
     fn what(&self) -> String {
         let asked = said(&self.asked);
         match self.status.as_str() {
@@ -102,6 +111,7 @@ struct Of {
     panel: String,
     names: HashMap<String, Name>,
     runs: Vec<Run>,
+    rest: Vec<Run>,
     done: Vec<Done>,
 }
 
@@ -168,7 +178,7 @@ struct Sel {
 
 impl Sel {
     fn of(c: &Of, r: &Run) -> Sel {
-        Sel { panel: c.panel.clone(), from: r.from.clone(), msg: r.msg.clone(), step: r.step, recap: None, run: true }
+        Sel { panel: c.panel.clone(), from: r.from.clone(), msg: r.msg.clone(), step: r.step, recap: r.recap, run: !r.idle() }
     }
     fn past(c: &Of, d: &Done) -> Sel {
         Sel { panel: c.panel.clone(), from: d.from.clone(), msg: d.msg.clone(), step: d.step, recap: d.recap, run: false }
@@ -284,9 +294,13 @@ impl<'a> Side<'a> {
     fn run(&mut self, ui: &mut Ui<'_>, c: &Of, r: &Run, whose: bool, over: bool) {
         let (l, s, n) = (self.l, Sel::of(c, r), c.names.get(&r.from).cloned().unwrap_or_default());
         let on = self.picked(&s);
-        let (what, ink) = (r.what(), if r.status == "waiting_permission" { l.warn } else { ui.theme().foreground });
+        let (what, ink) = match r.status.as_str() {
+            "idle" => (if r.at == 0 { tr!("還沒執行過").into() } else if r.text.is_empty() { tr!("閒置").into() } else { r.text.clone() }, l.dim),
+            "waiting_permission" => (r.what(), l.warn),
+            _ => (r.what(), ui.theme().foreground),
+        };
         let hit = line(ui, l, if whose { 61.0 } else { RUN }, on, over, |ui| {
-            ui.row().w(MARK).center().children(|ui| agent(ui, &n.kind, 20, true));
+            ui.row().w(MARK).center().children(|ui| agent(ui, &n.kind, 20, !r.idle()));
             if whose {
                 ui.column().w(Sizing::FILL).children(|ui| {
                     ui.row().w_fill().gap(9).items_center().children(|ui| {
@@ -300,7 +314,7 @@ impl<'a> Side<'a> {
                 ui.text(&what).text_size(14.5).text_color(ink).truncate().w_fill();
                 ui.text(self.who(c, &n.alias)).text_size(13).text_color(l.dim);
             }
-            end(ui, l, if r.since > 0 { tr!("{} 分", (now().saturating_sub(r.since) / 60_000).max(1)) } else { String::new() });
+            end(ui, l, if r.idle() { if r.at > 0 { ago(r.at) } else { String::new() } } else if r.since > 0 { tr!("{} 分", (now().saturating_sub(r.since) / 60_000).max(1)) } else { String::new() });
         });
         if hit.clicked() {
             self.hit = Some(s.clone());
@@ -316,7 +330,7 @@ impl<'a> Side<'a> {
         if self.one { format!("@{alias}") } else { format!("@{alias} · {}", self.title(c)) }
     }
 
-    /// The agents at work; of a project a few in sight.
+    /// These agents; of a project no more than so many in sight.
     fn runs(&mut self, ui: &mut Ui<'_>, all: &[(&Of, &Run)], whose: bool, most: f32) {
         let each = |ui: &mut Ui<'_>| {
             for (i, (c, r)) in all.iter().enumerate() {
@@ -398,7 +412,7 @@ fn mark(ui: &mut Ui<'_>, l: Look, icon: crate::look::Icon) {
 }
 
 fn end(ui: &mut Ui<'_>, l: Look, words: String) {
-    ui.row().w(END).justify_end().children(|ui| drop(ui.text(words).text_size(12.5).text_color(l.dim)));
+    ui.row().min_w(END).justify_end().children(|ui| drop(ui.text(words).text_size(12.5).text_color(l.dim)));
 }
 
 fn tick(ui: &mut Ui<'_>, l: Look, room: f32) {
@@ -485,16 +499,16 @@ fn card(ui: &mut Ui<'_>, l: Look, f: impl FnOnce(&mut Ui<'_>)) {
     ui.column().w_fill().rounded(12).border(1, l.line_strong.alpha(l.line_strong.a * 0.6)).max_h(10_000).overflow_hidden().children(f);
 }
 
-/// What a project at work had done: a line with the latest, or under it all of it.
-fn history(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, id: &str, chats: &[&Of], few: bool) {
+/// What a project had done: a line with the latest, or under it all of it.
+fn history(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, id: &str, chats: &[&Of]) {
     let l = side.l;
     let Some(latest) = chats.iter().flat_map(|c| &c.done).max_by_key(|d| d.at) else { return };
-    let open = turned.contains(id) != few;
+    let open = turned.contains(id);
     part(ui, l);
     let (_, hit) = ui.row().w_fill().h(HEAD).px(EDGE).gap(GAP).items_center().hover(|s| s.bg(l.lit(0.4))).children_with_response(|ui| {
         mark(ui, l, icons::RECENT);
-        let ink = if open { ui.theme().foreground } else { l.fg2 };
-        ui.text(if open { tr!("歷史").into() } else { tr!("剛完成：{}", latest.text) }).text_size(14).text_color(ink).truncate().w_fill();
+        ui.text(tr!("歷史")).text_size(14);
+        ui.text(if open { "" } else { &latest.text }).text_size(13.5).text_color(l.dim).truncate().w_fill();
         chevron(ui, open, l.dim);
     });
     if hit.clicked() {
@@ -505,34 +519,13 @@ fn history(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, i
     }
 }
 
-/// A project with no one at work: what was done last and when, or under it all of it.
-fn idle(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, p: &Project, chats: &[&Of]) {
-    let l = side.l;
-    let latest = chats.iter().flat_map(|c| &c.done).max_by_key(|d| d.at);
-    let open = latest.is_some() && turned.contains(&p.id);
-    let (_, hit) = ui.row().w_fill().h(HEAD).px(EDGE).gap(GAP).items_center().when(latest.is_some(), |r| r.hover(|s| s.bg(l.lit(0.4)))).children_with_response(|ui| {
-        mark(ui, l, icons::FOLDER);
-        let ink = if latest.is_some() { ui.theme().foreground } else { l.dim };
-        ui.row().w(150).children(|ui| drop(ui.text(&p.name).text_size(14.5).font_medium().text_color(ink).truncate()));
-        let words = match latest {
-            Some(d) if !open => tr!("最後做完：{}", d.text),
-            Some(_) => String::new(),
-            None => tr!("還沒有做完的事").into(),
-        };
-        ui.text(words).text_size(13.5).text_color(l.dim).truncate().w_fill();
-        if let Some(d) = latest {
-            let ago = today() - day(d.at).0;
-            ui.text(if ago < 7 { since(ago) } else { date(d.at) }).text_size(12.5).text_color(l.dim);
-            ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
-        }
-    });
-    if hit.clicked() && latest.is_some() {
-        flip(turned, &p.id);
-    }
-    if open {
-        part(ui, l);
-        side.past(ui, &past(chats), PAST);
-    }
+/// All the agents of these chats, each always at its own place, at work or not.
+fn everyone<'a>(chats: &[&'a Of]) -> Vec<(&'a Of, &'a Run)> {
+    chats.iter().flat_map(|c| {
+        let mut all: Vec<_> = c.runs.iter().chain(&c.rest).map(|r| (*c, r)).collect();
+        all.sort_by_key(|(_, r)| r.n);
+        all
+    }).collect()
 }
 
 /// Those at work in these chats: who waits for the human first, then the latest.
@@ -616,7 +609,9 @@ impl Window {
 
     /// The projects there are, each with its chats that have something to tell.
     fn tasks_of<'a>(&'a self, report: &'a Report) -> Vec<(&'a Project, Vec<&'a Of>)> {
-        self.model.projects.iter().filter(|p| !p.chats.is_empty()).map(|p| (p, report.chats.iter().filter(|c| p.chats.iter().any(|x| x.panel == c.panel)).collect())).collect()
+        let mut all: Vec<_> = self.model.projects.iter().filter(|p| !p.chats.is_empty()).collect();
+        all.sort_by_cached_key(|p| p.name.to_lowercase());
+        all.into_iter().map(|p| (p, p.chats.iter().filter_map(|x| report.chats.iter().find(|c| c.panel == x.panel)).collect())).collect()
     }
 
     /// Which project and chat, and by which of the two ways.
@@ -662,18 +657,14 @@ impl Window {
                 card(ui, l, |ui| if all.is_empty() { nothing(ui, tr!("現在沒有 agent 在跑")) } else { side.runs(ui, &all, true, 0.0) });
             } else if st.project.is_some() {
                 let chats = here.first().map(|h| h.1.clone()).unwrap_or_default();
-                let (runs, lines) = (at_work(&chats), past(&chats));
-                card(ui, l, |ui| if runs.is_empty() { nothing(ui, tr!("現在沒有人在跑")) } else { side.runs(ui, &runs, false, 7.0 * RUN) });
+                let (runs, lines) = (everyone(&chats), past(&chats));
+                card(ui, l, |ui| if runs.is_empty() { nothing(ui, tr!("還沒有 agent")) } else { side.runs(ui, &runs, false, 7.0 * RUN) });
                 let left = high - 26.0 - (runs.len().clamp(1, 7) as f32 * RUN);
                 card(ui, l, |ui| if lines.is_empty() { nothing(ui, tr!("還沒有做完的事")) } else { side.past(ui, &lines, left.max(PAST)) });
             } else {
-                let few = here.len() < 5;
-                let (busy, mut rest): (Vec<_>, Vec<_>) = here.into_iter().partition(|h| h.1.iter().any(|c| !c.runs.is_empty()));
-                // Where something was done last comes first.
-                rest.sort_by_key(|(_, c)| std::cmp::Reverse(c.iter().flat_map(|c| &c.done).map(|d| d.at).max()));
-                for (p, chats) in &busy {
+                for (p, chats) in &here {
                     ui.key(&p.id, |ui| card(ui, l, |ui| {
-                        let (runs, open) = (at_work(chats), !st.folded.contains(&p.id));
+                        let (all, open) = (everyone(chats), !st.folded.contains(&p.id));
                         ui.row().w_fill().h(HEAD).px(EDGE).gap(GAP).items_center().children(|ui| {
                             mark(ui, l, icons::FOLDER);
                             let name = ui.text(&p.name).text_size(15).font_medium().truncate().response();
@@ -682,10 +673,13 @@ impl Window {
                             }
                             ui.spacer();
                             if !open {
-                                ui.row().gap(4).children(|ui| for (c, r) in runs.iter().take(5) {
-                                    ui.key((&c.panel, &r.from), |ui| agent(ui, c.names.get(&r.from).map_or("", |n| &n.kind), 20, true));
+                                ui.row().gap(4).children(|ui| for (c, r) in all.iter().take(5) {
+                                    ui.key((&c.panel, &r.from), |ui| agent(ui, c.names.get(&r.from).map_or("", |n| &n.kind), 20, !r.idle()));
                                 });
-                                ui.row().children(|ui| drop(ui.text(tr!("{} 位在跑", runs.len())).text_size(12.5).text_color(l.dim)));
+                                let runs = all.iter().filter(|(_, r)| !r.idle()).count();
+                                if runs > 0 {
+                                    ui.text(tr!("{runs} 位在跑")).text_size(12.5).text_color(l.dim);
+                                }
                             }
                             if arrow(ui, l, open) {
                                 flip(&mut st.folded, &p.id);
@@ -693,26 +687,17 @@ impl Window {
                         });
                         if open {
                             part(ui, l);
-                            side.runs(ui, &runs, false, RUNS);
-                            history(ui, &mut side, &mut st.turned, &p.id, chats, few);
+                            if all.is_empty() { nothing(ui, tr!("還沒有 agent")) } else { side.runs(ui, &all, false, RUNS) }
+                            history(ui, &mut side, &mut st.turned, &p.id, chats);
                         }
                     }));
                 }
-                if !rest.is_empty() {
-                    ui.row().pt(if busy.is_empty() { 0 } else { 10 }).pl(EDGE).mb(-10).children(|ui| drop(ui.text(tr!("沒有人在跑")).text_size(12.5).text_color(l.dim)));
-                    card(ui, l, |ui| for (i, (p, chats)) in rest.iter().enumerate() {
-                        if i > 0 {
-                            part(ui, l);
-                        }
-                        ui.key(&p.id, |ui| idle(ui, &mut side, &mut st.turned, p, chats));
-                    });
-                }
             }
         }));
-        // The first at once, where the details have a place of their own; with none in sight, what was done last.
+        // One at work at once, where the details have a place of their own; with none, what was done last.
         if wide && st.sel.is_none() {
             let last = || report.chats.iter().filter(|c| side.titles.contains_key(c.panel.as_str())).flat_map(|c| c.done.iter().map(move |d| (c, d))).max_by_key(|(_, d)| d.at).map(|(c, d)| Sel::past(c, d));
-            st.sel = side.order.first().cloned().or_else(|| last().filter(|_| st.project.is_none() && !st.by_agent));
+            st.sel = side.order.iter().find(|s| s.run).cloned().or_else(|| last().filter(|_| st.project.is_none() && !st.by_agent));
             if st.sel.is_some() {
                 ui.request_repaint();
             }
@@ -735,6 +720,7 @@ impl Window {
         let n = of.and_then(|c| c.names.get(&s.from)).cloned().unwrap_or_default();
         let place = self.model.projects.iter().find_map(|p| p.chats.iter().find(|c| c.panel == s.panel).map(|c| format!("{} › {}", p.name, c.title))).unwrap_or_default();
         let run = of.filter(|_| s.run).and_then(|c| c.runs.iter().find(|r| r.from == s.from));
+        let rest = of.filter(|_| !s.run).and_then(|c| c.rest.iter().find(|r| r.from == s.from && r.msg == s.msg));
         let done = of.filter(|_| !s.run).and_then(|c| c.done.iter().find(|d| d.msg == s.msg && d.step == s.step));
         // What it did, once that came: until then of the turn it was in, if the agent is the same.
         let turn = self.model.tasks.turn.take();
@@ -762,19 +748,26 @@ impl Window {
             });
             part(ui, l);
             let step = here.and_then(|t| t.chat.messages.iter().find(|m| m.id == s.msg)?.todos.get(s.step?));
-            let title = run.map(|r| if r.title.is_empty() { r.what() } else { r.title.clone() }).or(done.map(|d| d.text.clone())).or(step.map(|t| t.text.clone())).unwrap_or_default();
-            ui.row().w_fill().px(EDGE).pt(14).pb(3).children(|ui| drop(ui.text(title).text_size(17).line_height(24).font_semibold().selectable().w_fill()));
+            let title = run.map(|r| if r.title.is_empty() { r.what() } else { r.title.clone() }).or(done.map(|d| d.text.clone())).or(rest.map(|r| r.text.clone()).filter(|t| !t.is_empty())).or(step.map(|t| t.text.clone())).unwrap_or_default();
+            ui.row().w_fill().px(EDGE).pt(if title.is_empty() { 0 } else { 14 }).pb(3).children(|ui| if !title.is_empty() { drop(ui.text(title).text_size(17).line_height(24).font_semibold().selectable().w_fill()) });
             let how = match (run, done) {
                 (Some(r), _) if r.since == 0 => tr!("正在做").into(),
                 (Some(r), _) => tr!("正在做，這輪跑了 {} 分", (now().saturating_sub(r.since) / 60_000).max(1)),
                 (_, Some(d)) => {
-                    let ago = today() - day(d.at).0;
-                    let when = if ago < 7 { tr!("{}，{} {} 做完", since(ago), date(d.at), clock(d.at)) } else { tr!("{} {} 做完", date(d.at), clock(d.at)) };
+                    let days = today() - day(d.at).0;
+                    let when = if days < 7 { tr!("{}，{} {} 做完", since(days), date(d.at), clock(d.at)) } else { tr!("{} {} 做完", date(d.at), clock(d.at)) };
                     if d.took > 0 { tr!("{when}，花了 {}", long(d.took)) } else { when }
                 }
-                _ => tr!("這輪結束了").into(),
+                _ => match rest {
+                    Some(r) if r.at == 0 => tr!("還沒執行過").into(),
+                    Some(r) => tr!("最後執行：{}", ago(r.at)),
+                    None => tr!("這輪結束了").into(),
+                },
             };
             ui.row().w_fill().px(EDGE).pb(14).children(|ui| drop(ui.text(how).text_size(13).text_color(l.dim).w_fill()));
+            if rest.is_some_and(|r| r.msg.is_empty()) {
+                return;
+            }
             let Some(t) = here else {
                 ui.row().px(EDGE).children(|ui| drop(ui.text(tr!("載入中…")).text_size(12.5).text_color(l.dim)));
                 return;
