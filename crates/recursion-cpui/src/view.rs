@@ -238,6 +238,8 @@ pub struct Prefs {
     /// Chats whose sub-windows are icons beside their tab.
     pub subs_folded: Vec<String>,
     pub materials: f32,
+    /// How wide the Tasks page's details are.
+    pub tasks: f32,
     /// How high the text in the box to write in is, by its edge; 0: as its lines.
     pub box_high: f32,
     /// How large everything is drawn; 1: as the app at 100%.
@@ -263,7 +265,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, box_high: 0.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, tasks: 420.0, box_high: 0.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
     }
 }
 
@@ -4529,7 +4531,7 @@ mod tests {
         h.settle();
         // Folded, only its faces are left.
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-        h.click_at((856.0, at.y + 8.0));
+        h.click_at((h.get(Role::Splitter, "細節的寬度").rect().x - 45.0, at.y + 8.0));
         h.settle();
         assert!(!seen(&h, "寫任務頁") && !seen(&h, "第 0 件") && seen(&h, "2 位在跑"));
         let named = |h: &Harness<Window>| h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).collect::<Vec<_>>();
@@ -4548,6 +4550,21 @@ mod tests {
         h.settle();
         picture(&mut h, "tasks-scrolled");
         assert!(!seen(&h, "第 0 件"));
+    }
+
+    #[test]
+    fn the_details_are_made_wider_by_the_line_beside_them() {
+        let mut h = with_tasks((1280, 820));
+        let x = |h: &Harness<Window>| h.get(Role::Splitter, "細節的寬度").rect().x + 2.5;
+        let at = x(&h);
+        h.drag_at((at, 400.0), (at - 80.0, 400.0));
+        h.settle();
+        assert!((497.0..=503.0).contains(&h.app.prefs.tasks), "{}", h.app.prefs.tasks);
+        picture(&mut h, "tasks-wider");
+        // The list keeps its room, however far it is pulled.
+        h.drag_at((at - 80.0, 400.0), (300.0, 400.0));
+        h.settle();
+        assert!(x(&h) > 283.0 + 470.0, "{}", x(&h));
     }
 
     #[test]

@@ -17,9 +17,11 @@ use std::time::{Duration, Instant};
 
 /// How often what is on screen is asked for again.
 const EVERY: Duration = Duration::from_secs(2);
-/// How wide the page is at most, the details, and what it must have for both sides.
+/// How wide the list is at most, the details at least, and what the page must have for both sides.
 const WIDE: f32 = 1432.0;
-const SIDE: [f32; 2] = [358.0, 480.0];
+const SIDE: f32 = 320.0;
+/// What the list keeps when the details are made wide.
+const LIST: f32 = 480.0;
 const BOTH: f32 = 860.0;
 /// The most of a project's agents at work in sight, and of what it had done.
 const RUNS: f32 = 5.0 * RUN;
@@ -555,24 +557,34 @@ impl Window {
         follow(&mut st, &report);
         let wide = ui.available_width() >= BOTH;
         let mut to = None;
-        ui.column().fill().px(24).pt(22).items_center().children(|ui| ui.column().w_fill().h_fill().max_w(WIDE).children(|ui| {
+        let room = ui.available_width();
+        let most = (room - LIST).max(SIDE);
+        let side = self.prefs.tasks.clamp(SIDE, most);
+        ui.row().fill().items_stretch().children(|ui| {
             if wide || !st.shown {
-                ui.key("list", |ui| self.tasks_head(ui, l, &mut st, &report));
+                ui.column().w(Sizing::FILL).h_fill().px(24).pt(22).items_center().children(|ui| ui.column().w_fill().h_fill().max_w(WIDE).children(|ui| {
+                    ui.key("list", |ui| self.tasks_head(ui, l, &mut st, &report));
+                    // The most a card may be: what is left under the head.
+                    let high = (ui.window_size().1 - 160.0).max(200.0);
+                    ui.column().w_fill().h(Sizing::FILL).children(|ui| to = self.tasks_list(ui, l, &mut st, &report, wide, high));
+                }));
             }
-            let right = (ui.available_width().min(WIDE) * 0.35).clamp(SIDE[0], SIDE[1]);
-            ui.row().w_fill().h(Sizing::FILL).gap(20).items_start().children(|ui| {
-                // The most a card may be: what is left under the head.
-                let high = (ui.window_size().1 - if wide || !st.shown { 160.0 } else { 90.0 }).max(200.0);
-                if wide || !st.shown {
-                    ui.column().w(Sizing::FILL).h_fill().children(|ui| to = self.tasks_list(ui, l, &mut st, &report, wide, high));
+            if wide {
+                let edge = ui.canvas(5, Sizing::FILL).aria_role(cpui::accesskit::Role::Splitter).aria_label(tr!("細節的寬度")).paint(|p| {
+                    let h = p.size().1;
+                    p.rect(cpui::Rect::new(2.0, 0.0, 1.0, h), l.line);
+                });
+                if edge.hovered() || edge.pressed() {
+                    ui.set_cursor(cpui::CursorIcon::ResizeHorizontal);
                 }
-                if wide || st.shown {
-                    let side = ui.column();
-                    let side = if wide { side.w(right) } else { side.w_fill() };
-                    side.children(|ui| card(ui, l, |ui| self.tasks_side(ui, l, &mut st, &report, wide, high)));
+                if let (true, Some((x, _))) = (edge.pressed(), ui.pointer()) {
+                    self.prefs.tasks = (side + edge.rect().x + 2.0 - x).clamp(SIDE, most);
                 }
-            });
-        }));
+            }
+            if wide || st.shown {
+                ui.column().w(if wide { Sizing::from(side) } else { Sizing::FILL }).h_fill().children(|ui| self.tasks_side(ui, l, &mut st, &report, wide));
+            }
+        });
         if let Some(s) = to {
             (st.sel, st.shown) = (Some(s), true);
             ui.request_repaint();
@@ -714,7 +726,7 @@ impl Window {
         side.hit
     }
 
-    fn tasks_side(&mut self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report, wide: bool, high: f32) {
+    fn tasks_side(&mut self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report, wide: bool) {
         let Some(s) = st.sel.clone() else {
             ui.row().p(EDGE).children(|ui| drop(ui.text(tr!("點左邊任何一件，這裡看細節")).text_size(13).text_color(l.dim)));
             return;
@@ -735,7 +747,7 @@ impl Window {
             });
         };
         let whose = (&s.panel, &s.from, if s.run { "" } else { &s.msg }, s.step.filter(|_| !s.run));
-        ui.key(whose, |ui| ui.scroll().w_fill().max_h(high).children(|ui| ui.column().w_fill().pb(EDGE).children(|ui| {
+        ui.key(whose, |ui| ui.scroll().fill().children(|ui| ui.column().w_fill().pb(EDGE).children(|ui| {
             if !wide {
                 ui.row().px(8).pt(10).children(|ui| if ui.button(tr!("返回")).icon(icons::BACK).small().ghost().clicked() {
                     st.shown = false;
