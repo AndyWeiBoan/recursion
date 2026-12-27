@@ -1,14 +1,15 @@
 //! The Tasks page: at the left what every agent at work is on and what was done, by project or by
 //! agent; at the right what the one picked did. What is told is the daemon's (recursiond's tasks.rs).
 
-use crate::chat::{flip, took};
+use crate::chat::{flip, report, sub_name};
 use crate::dash::segments;
 use crate::icons;
-use crate::look::{agent, ago, clock, day, look, now, today, Look};
+use crate::look::{agent, clock, day, dot, look, now, today, Look, RUNS as BLUE};
+use crate::markdown;
 use crate::model::{list, read, Chat, Kind, Msg, Project};
-use crate::plan::{keeps_list, Plan};
+use crate::plan::{keeps_list, plain, step_at};
 use crate::view::{Act, Window};
-use cpui::{Key, Sizing, Ui};
+use cpui::{Color, Key, Sizing, Ui};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -16,13 +17,20 @@ use std::time::{Duration, Instant};
 
 /// How often what is on screen is asked for again.
 const EVERY: Duration = Duration::from_secs(2);
-/// How wide the details are, and what the page must have for both sides.
+/// How wide the page is at most, the details, and what it must have for both sides.
+const WIDE: f32 = 1180.0;
 const SIDE: f32 = 420.0;
 const BOTH: f32 = 860.0;
 /// The most of a project's agents at work in sight, and of what it had done.
-const RUNS: f32 = 5.0 * 48.0;
+const RUNS: f32 = 5.0 * RUN;
 const PAST: f32 = 236.0;
-const LINE: f32 = 32.0;
+const RUN: f32 = 42.0;
+const LINE: f32 = 31.0;
+/// What a line begins with (a face, a tick), its room and the gap after it: all words begin under
+/// each other. And its end: how long, or when.
+const MARK: f32 = 26.0;
+const GAP: f32 = 12.0;
+const END: f32 = 46.0;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -166,6 +174,8 @@ pub struct State {
     project: Option<String>,
     chat: Option<String>,
     query: String,
+    /// A list to pick one from is open: the keys are its.
+    picking: bool,
     by_agent: bool,
     /// Projects folded, and those whose history was turned from what it is at first.
     folded: HashSet<String>,
@@ -193,9 +203,9 @@ fn since(days: i64) -> String {
     match days {
         ..=0 => tr!("今天").into(),
         1 => tr!("昨天").into(),
-        n @ 2..14 => tr!("{n} 天前"),
-        n @ 14..60 => tr!("{} 週前", n / 7),
-        n @ 60..365 => tr!("{} 個月前", n / 30),
+        n @ 2..7 => tr!("{n} 天前"),
+        n @ 7..30 => tr!("{} 週前", n / 7),
+        n @ 30..365 => tr!("{} 個月前", n / 30),
         n => tr!("{} 年前", n / 365),
     }
 }
@@ -204,6 +214,14 @@ fn since(days: i64) -> String {
 fn date(at: u64) -> String {
     let ((_, y, m, d), (_, this, ..)) = (day(at), day(now()));
     if y == this { tr!("{m} 月 {d} 日") } else { tr!("{y} 年 {m} 月 {d} 日") }
+}
+
+/// How long something took, roughly.
+fn long(ms: u64) -> String {
+    match ms / 1000 {
+        s @ 0..60 => tr!("{} 秒", s.max(1)),
+        s => tr!("{} 分", (s + 30) / 60),
+    }
 }
 
 /// A line of what was done: a day, or a step of it.
@@ -236,6 +254,8 @@ struct Side<'a> {
     /// All that can be picked, in the order it stands in.
     order: Vec<Sel>,
     moved: bool,
+    /// Only one chat is looked at.
+    one: bool,
 }
 
 impl<'a> Side<'a> {
@@ -247,35 +267,27 @@ impl<'a> Side<'a> {
         self.sel.as_ref().is_some_and(|x| x.is(s))
     }
 
-    /// An agent at work: what it is on, who it is, and since when; `whose`: the agent first.
+    /// An agent at work: what it is on, who it is, and for how long; `whose`: the agent first.
     fn run(&mut self, ui: &mut Ui<'_>, c: &Of, r: &Run, whose: bool) {
         let (l, s, n) = (self.l, Sel::of(c, r), c.names.get(&r.from).cloned().unwrap_or_default());
         let on = self.picked(&s);
-        let row = ui.row().w_fill().h(48).px(10).gap(11).items_center().rounded(8).when(on, |r| r.bg(l.sel)).when(!on, |r| r.hover(|s| s.bg(l.lit(0.5))));
-        let (_, hit) = row.children_with_response(|ui| {
-            agent(ui, &n.kind, 24, true);
-            ui.column().w(Sizing::FILL).gap(1).children(|ui| {
-                let (what, ink) = (r.what(), if r.status == "waiting_permission" { l.warn } else { ui.theme().foreground });
-                if whose {
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text(format!("@{}", n.alias)).text_size(13).font_semibold();
-                        ui.text(format!("{} › {}", self.titles.get(c.panel.as_str()).map_or("", |t| t.0.name.as_str()), self.title(c))).text_size(11.5).text_color(l.dim).truncate();
+        let (what, ink) = (r.what(), if r.status == "waiting_permission" { l.warn } else { ui.theme().foreground });
+        let hit = line(ui, l, if whose { 58.0 } else { RUN }, on, |ui| {
+            ui.row().w(MARK).center().children(|ui| agent(ui, &n.kind, 24, true));
+            if whose {
+                ui.column().w(Sizing::FILL).children(|ui| {
+                    ui.row().w_fill().gap(9).items_center().children(|ui| {
+                        ui.text(format!("@{}", n.alias)).text_size(14.5).font_medium();
+                        ui.text(format!("{} › {}", self.titles.get(c.panel.as_str()).map_or("", |t| t.0.name.as_str()), self.title(c))).text_size(13).text_color(l.dim).truncate();
                     });
-                    ui.text(what).text_size(12.5).text_color(if ink == l.warn { ink } else { l.fg2 }).truncate();
-                } else {
-                    ui.text(what).text_size(13).text_color(ink).truncate();
-                    ui.text(format!("@{} · {}", n.alias, self.title(c))).text_size(11.5).text_color(l.dim).truncate();
-                }
-            });
-            if whose && r.of > 0 {
-                ui.row().w(64).h(4).rounded_full().bg(l.line).children(|ui| {
-                    ui.row().w(64.0 * r.done as f32 / r.of as f32).h(4).rounded_full().bg(l.dim).children(|_| {});
+                    ui.text(&what).text_size(14).text_color(if ink == l.warn { ink } else { l.fg2 }).truncate();
                 });
-                ui.text(format!("{} / {}", r.done, r.of)).text_size(11.5).text_color(l.dim);
+                steps(ui, l, r.done, r.of);
+            } else {
+                ui.text(&what).text_size(14.5).font_medium().text_color(ink).truncate().w_fill();
+                ui.text(self.who(c, &n.alias)).text_size(13).text_color(l.dim);
             }
-            if r.since > 0 {
-                ui.text(tr!("{} 分", now().saturating_sub(r.since) / 60_000)).text_size(11.5).text_color(l.dim);
-            }
+            end(ui, l, if r.since > 0 { tr!("{} 分", (now().saturating_sub(r.since) / 60_000).max(1)) } else { String::new() });
         });
         if hit.clicked() {
             self.hit = Some(s.clone());
@@ -286,8 +298,13 @@ impl<'a> Side<'a> {
         self.order.push(s);
     }
 
+    /// Whose something is; in one chat alone that isn't said of each.
+    fn who(&self, c: &Of, alias: &str) -> String {
+        if self.one { format!("@{alias}") } else { format!("@{alias} · {}", self.title(c)) }
+    }
+
     /// The agents at work; of a project a few in sight.
-    fn runs(&mut self, ui: &mut Ui<'_>, all: &[(&Of, &Run)], whose: bool) {
+    fn runs(&mut self, ui: &mut Ui<'_>, all: &[(&Of, &Run)], whose: bool, most: f32) {
         let mut each = |ui: &mut Ui<'_>| {
             for (c, r) in all {
                 ui.key((&c.panel, &r.from), |ui| self.run(ui, c, r, whose));
@@ -296,22 +313,21 @@ impl<'a> Side<'a> {
         if whose {
             each(ui);
         } else {
-            ui.scroll().w_fill().max_h(RUNS).children(|ui| ui.column().w_fill().children(each));
+            ui.scroll().w_fill().max_h(most).children(|ui| ui.column().w_fill().children(each));
         }
     }
 
-    /// What was done, under its days, no higher than `most` (none: all the room there is). The day
-    /// of what is in sight stays above it.
-    fn past(&mut self, ui: &mut Ui<'_>, lines: &[Past<'_>], most: Option<f32>) {
+    /// What was done, under its days, no higher than `most`. The day of what is in sight stays above it.
+    fn past(&mut self, ui: &mut Ui<'_>, lines: &[Past<'_>], most: f32) {
         let l = self.l;
         let head = |ui: &mut Ui<'_>, at: u64| {
-            ui.row().w_fill().h(LINE).px(10).gap(8).items_center().bg(l.raised).children(|ui| {
-                ui.text(since(today() - day(at).0)).text_size(12).font_semibold();
-                ui.text(date(at)).text_size(12).text_color(l.dim);
+            ui.row().w_fill().h(LINE).pl(12.0 + MARK + GAP).gap(8).items_center().bg(l.raised).children(|ui| {
+                ui.text(since(today() - day(at).0)).text_size(12.5).font_semibold();
+                ui.text(date(at)).text_size(12.5).text_color(l.dim);
             });
         };
         self.order.extend(lines.iter().filter_map(|p| if let Past::Step(c, d) = p { Some(Sel::past(c, d)) } else { None }));
-        let high: Sizing = most.map_or(Sizing::FILL, |m| (lines.len() as f32 * LINE).min(m).into());
+        let high = (lines.len() as f32 * LINE).min(most);
         let to = self.moved.then(|| lines.iter().position(|p| matches!(p, Past::Step(c, d) if self.picked(&Sel::past(c, d))))).flatten();
         ui.stack().w_fill().h(high).children(|ui| {
             let area = ui.list(lines.len()).w(Sizing::FILL).h(Sizing::FILL).row_height(LINE).show(|ui, i| match &lines[i] {
@@ -319,13 +335,12 @@ impl<'a> Side<'a> {
                 Past::Step(c, d) => {
                     let s = Sel::past(c, d);
                     let (on, n) = (self.picked(&s), c.names.get(&d.from).map_or("", |n| &n.alias));
-                    let row = ui.row().w_fill().h(LINE).px(10).gap(9).items_center().rounded(8).when(on, |r| r.bg(l.sel)).when(!on, |r| r.hover(|s| s.bg(l.lit(0.5))));
-                    let (_, hit) = row.children_with_response(|ui| {
-                        ui.icon(icons::CHECK).size(13).text_color(l.dim2);
+                    let hit = line(ui, l, LINE, on, |ui| {
+                        tick(ui, l, MARK);
                         let ink = if on { ui.theme().foreground } else { l.fg2 };
-                        ui.text(&d.text).text_size(13).text_color(ink).truncate().w_fill();
-                        ui.text(format!("@{n} · {}", self.title(c))).text_size(11.5).text_color(l.dim2);
-                        ui.text(clock(d.at)).text_size(11.5).text_color(l.dim);
+                        ui.text(&d.text).text_size(14).text_color(ink).truncate().w_fill();
+                        ui.text(self.who(c, n)).text_size(12.5).text_color(l.dim);
+                        end(ui, l, clock(d.at));
                     });
                     if hit.clicked() {
                         self.hit = Some(s);
@@ -348,11 +363,45 @@ impl<'a> Side<'a> {
     }
 }
 
-/// A line that folds what is under it; true once clicked.
-fn fold(ui: &mut Ui<'_>, l: Look, open: bool, f: impl FnOnce(&mut Ui<'_>)) -> bool {
-    let (_, r) = ui.row().w_fill().h(34).px(10).gap(8).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+/// A line of the list, in the look of what is picked if it is.
+fn line(ui: &mut Ui<'_>, l: Look, high: f32, on: bool, f: impl FnOnce(&mut Ui<'_>)) -> cpui::Response {
+    let row = ui.row().w_fill().h(high).px(12).gap(GAP).items_center().rounded(9).when(on, |r| r.bg(l.sel)).when(!on, |r| r.hover(|s| s.bg(l.lit(0.5))));
+    row.children_with_response(f).1
+}
+
+fn end(ui: &mut Ui<'_>, l: Look, words: String) {
+    ui.row().w(END).justify_end().children(|ui| drop(ui.text(words).text_size(12.5).text_color(l.dim)));
+}
+
+fn tick(ui: &mut Ui<'_>, l: Look, room: f32) {
+    ui.row().w(room).justify_center().children(|ui| drop(ui.icon(icons::CHECK.thick(15.0)).size(15).text_color(l.ok)));
+}
+
+/// Points down where there is more, up where it is open.
+fn chevron(ui: &mut Ui<'_>, open: bool, color: Color) {
+    ui.icon(if open { icons::SORT_UP } else { icons::DROPDOWN }).size(12).text_color(color);
+}
+
+/// How far a list is, a piece for each step: done, the one it is on, and those to come.
+fn steps(ui: &mut Ui<'_>, l: Look, done: usize, of: usize) {
+    if of == 0 {
+        return;
+    }
+    let bar = ui.canvas(60, 3);
+    bar.paint(|p| {
+        let gap = if of <= 10 { 3.0 } else { 1.0 };
+        let w = ((60.0 - gap * (of - 1) as f32) / of as f32).max(0.5);
+        for i in 0..of {
+            let color = if i < done { l.ok } else if i == done { Color::hex(BLUE) } else { l.line_strong };
+            p.rounded(cpui::Rect::new(i as f32 * (w + gap), 0.0, w, 3.0), 1.5, color);
+        }
+    });
+}
+
+/// The arrow that folds a project; true once clicked.
+fn arrow(ui: &mut Ui<'_>, l: Look, open: bool) -> bool {
+    let (_, r) = ui.row().size(MARK, MARK).center().rounded(7).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
         ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(13).text_color(l.dim);
-        f(ui);
     });
     r.clicked()
 }
@@ -360,8 +409,8 @@ fn fold(ui: &mut Ui<'_>, l: Look, open: bool, f: impl FnOnce(&mut Ui<'_>)) -> bo
 /// What to look at, out of many: with a box to find one by, if they are more than one sees at once.
 fn pick(ui: &mut Ui<'_>, l: Look, cur: Option<&str>, every: &str, of: &[(&str, &str, usize)], (query, picking): (&mut String, &mut bool)) -> Option<Option<String>> {
     let name = cur.and_then(|c| of.iter().find(|x| x.0 == c)).map_or(every, |x| x.1);
-    let (_, by) = ui.row().h(32).px(8).gap(6).items_center().rounded(8).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
-        ui.row().max_w(220).children(|ui| drop(ui.text(name).text_size(16).font_semibold().truncate()));
+    let (_, by) = ui.row().h(36).px(8).gap(6).items_center().rounded(9).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
+        ui.row().max_w(260).children(|ui| drop(ui.text(name).text_size(21).font_semibold().truncate()));
         ui.icon(icons::DROPDOWN).size(13).text_color(l.dim);
     });
     if by.clicked() {
@@ -404,30 +453,55 @@ fn pick(ui: &mut Ui<'_>, l: Look, cur: Option<&str>, every: &str, of: &[(&str, &
 }
 
 fn card(ui: &mut Ui<'_>, l: Look, f: impl FnOnce(&mut Ui<'_>)) {
-    ui.column().w_fill().p(6).rounded(12).border(1, l.line).bg(l.raised).children(f);
+    ui.column().w_fill().p(6).rounded(14).border(1, l.line).bg(l.raised).children(f);
 }
 
-/// What a project had done: a line with the latest, or under it all of it.
-fn history(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, id: &str, name: &str, chats: &[&Of], open: bool) {
+/// What a project at work had done: a line with the latest, or under it all of it.
+fn history(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, id: &str, chats: &[&Of], few: bool) {
     let l = side.l;
-    let latest = chats.iter().flat_map(|c| &c.done).max_by_key(|d| d.at);
-    let open = latest.is_some() && turned.contains(id) != open;
-    let hit = fold(ui, l, open, |ui| {
-        ui.text(name).text_size(13);
-        match latest {
-            Some(d) if !open => {
-                ui.text(tr!("剛完成：{}", d.text)).text_size(12.5).text_color(l.dim).truncate().w_fill();
-                ui.text(ago(d.at)).text_size(11.5).text_color(l.dim);
-            }
-            None => drop(ui.text(tr!("還沒有做完的事")).text_size(12.5).text_color(l.dim2).truncate()),
-            _ => {}
-        }
+    let Some(latest) = chats.iter().flat_map(|c| &c.done).max_by_key(|d| d.at) else { return };
+    let open = turned.contains(id) != few;
+    ui.column().w_fill().px(12).py(5).children(|ui| ui.column().w_fill().h(1).bg(l.line).children(|_| {}));
+    let hit = line(ui, l, LINE, false, |ui| {
+        tick(ui, l, MARK);
+        ui.text(if open { tr!("歷史").into() } else { tr!("剛完成：{}", latest.text) }).text_size(13.5).text_color(l.dim).truncate().w_fill();
+        chevron(ui, open, l.dim);
     });
-    if hit && latest.is_some() {
+    if hit.clicked() {
         flip(turned, id);
     }
     if open {
-        side.past(ui, &past(chats), Some(PAST));
+        side.past(ui, &past(chats), PAST);
+    }
+}
+
+/// A project with no one at work: what was done last and when, or under it all of it.
+fn idle(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, p: &Project, chats: &[&Of]) {
+    let l = side.l;
+    let latest = chats.iter().flat_map(|c| &c.done).max_by_key(|d| d.at);
+    let open = latest.is_some() && turned.contains(&p.id);
+    let hit = line(ui, l, 36.0, false, |ui| {
+        ui.row().w(MARK).center().children(|ui| if latest.is_some() {
+            ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(13).text_color(l.dim);
+        });
+        let ink = if latest.is_some() { ui.theme().foreground } else { l.dim };
+        ui.row().w(150).children(|ui| drop(ui.text(&p.name).text_size(14.5).font_medium().text_color(ink).truncate()));
+        let words = match latest {
+            Some(d) if !open => tr!("最後做完：{}", d.text),
+            Some(_) => String::new(),
+            None => tr!("還沒有做完的事").into(),
+        };
+        ui.text(words).text_size(13.5).text_color(l.dim).truncate().w_fill();
+        if let Some(d) = latest {
+            let ago = today() - day(d.at).0;
+            ui.text(if ago < 7 { since(ago) } else { date(d.at) }).text_size(12.5).text_color(l.dim);
+        }
+    });
+    if hit.clicked() && latest.is_some() {
+        flip(turned, &p.id);
+    }
+    if open {
+        side.past(ui, &past(chats), PAST);
     }
 }
 
@@ -453,19 +527,23 @@ impl Window {
         follow(&mut st, &report);
         let wide = ui.available_width() >= BOTH;
         let mut to = None;
-        ui.row().fill().items_stretch().children(|ui| {
+        ui.column().fill().px(24).pt(22).items_center().children(|ui| ui.column().w_fill().h_fill().max_w(WIDE).children(|ui| {
             if wide || !st.shown {
-                ui.column().w(Sizing::FILL).h_fill().children(|ui| to = self.tasks_list(ui, l, &mut st, &report, wide));
+                ui.key("list", |ui| self.tasks_head(ui, l, &mut st, &report));
             }
-            if wide {
-                ui.column().w(1).h_fill().bg(l.line).children(|_| {});
-            }
-            if wide || st.shown {
-                let side = ui.column().h_fill();
-                let side = if wide { side.w(SIDE) } else { side.w_fill() };
-                side.children(|ui| self.tasks_side(ui, l, &mut st, &report, wide));
-            }
-        });
+            ui.row().w_fill().h(Sizing::FILL).gap(16).items_start().children(|ui| {
+                // The most a card may be: what is left under the head.
+                let high = (ui.window_size().1 - if wide || !st.shown { 160.0 } else { 90.0 }).max(200.0);
+                if wide || !st.shown {
+                    ui.column().w(Sizing::FILL).h_fill().children(|ui| to = self.tasks_list(ui, l, &mut st, &report, wide, high));
+                }
+                if wide || st.shown {
+                    let side = ui.column();
+                    let side = if wide { side.w(SIDE) } else { side.w_fill() };
+                    side.children(|ui| ui.column().w_fill().rounded(14).border(1, l.line).bg(l.raised).children(|ui| self.tasks_side(ui, l, &mut st, &report, wide, high)));
+                }
+            });
+        }));
         if let Some(s) = to {
             (st.sel, st.shown) = (Some(s), true);
             ui.request_repaint();
@@ -495,118 +573,116 @@ impl Window {
         ui.request_repaint_after(EVERY);
     }
 
-    fn tasks_list(&mut self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report, wide: bool) -> Option<Sel> {
-        let projects = &self.model.projects;
+    /// The projects there are, each with its chats that have something to tell.
+    fn tasks_of<'a>(&'a self, report: &'a Report) -> Vec<(&'a Project, Vec<&'a Of>)> {
+        self.model.projects.iter().filter(|p| !p.chats.is_empty()).map(|p| (p, report.chats.iter().filter(|c| p.chats.iter().any(|x| x.panel == c.panel)).collect())).collect()
+    }
+
+    /// Which project and chat, and by which of the two ways.
+    fn tasks_head(&self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report) {
+        let all = self.tasks_of(report);
+        let runs = |all: &[&Of]| all.iter().map(|c| c.runs.len()).sum::<usize>();
         // Gone since it was picked.
-        if st.project.as_ref().is_some_and(|p| !projects.iter().any(|x| x.id == *p)) {
+        if st.project.as_ref().is_some_and(|p| !all.iter().any(|x| x.0.id == *p)) {
             (st.project, st.chat) = (None, None);
         }
-        let titles: HashMap<&str, (&Project, &str)> = projects.iter().flat_map(|p| p.chats.iter().map(move |c| (c.panel.as_str(), (p, c.title.as_str())))).collect();
-        let runs = |all: &[&Of]| all.iter().map(|c| c.runs.len()).sum::<usize>();
-        let all: Vec<(&Project, Vec<&Of>)> = projects.iter().filter(|p| !p.chats.is_empty()).map(|p| (p, report.chats.iter().filter(|c| titles.get(c.panel.as_str()).is_some_and(|t| t.0.id == p.id)).collect())).collect();
-        let mut side = Side { l, titles: titles.clone(), sel: st.sel.clone(), hit: None, order: vec![], moved: std::mem::take(&mut st.moved) };
-
-        let mut picking = false;
-        ui.row().w_fill().px(16).pt(14).pb(10).gap(2).items_center().children(|ui| {
+        st.picking = false;
+        ui.row().w_fill().pb(20).gap(2).items_center().children(|ui| {
             let names: Vec<(&str, &str, usize)> = all.iter().map(|(p, c)| (p.id.as_str(), p.name.as_str(), runs(c))).collect();
-            if let Some(p) = ui.key("project", |ui| pick(ui, l, st.project.as_deref(), tr!("所有專案"), &names, (&mut st.query, &mut picking))) {
+            let to = ui.row().ml(-8).children(|ui| ui.key("project", |ui| pick(ui, l, st.project.as_deref(), tr!("所有專案"), &names, (&mut st.query, &mut st.picking))));
+            if let Some(p) = to {
                 (st.project, st.chat, st.sel) = (p, None, None);
             }
             if let Some((p, chats)) = all.iter().find(|(p, _)| Some(&p.id) == st.project.as_ref()) {
-                ui.text("/").text_size(16).text_color(l.dim2);
+                ui.text("/").text_size(20).text_color(l.dim2);
                 let count = |panel: &str| chats.iter().filter(|o| o.panel == panel).map(|o| o.runs.len()).sum();
                 let names: Vec<(&str, &str, usize)> = p.chats.iter().filter(|c| c.kind == Kind::Chat).map(|c| (c.panel.as_str(), c.title.as_str(), count(&c.panel))).collect();
-                if let Some(c) = ui.key("chat", |ui| pick(ui, l, st.chat.as_deref(), tr!("所有聊天"), &names, (&mut st.query, &mut picking))) {
+                if let Some(c) = ui.key("chat", |ui| pick(ui, l, st.chat.as_deref(), tr!("所有聊天"), &names, (&mut st.query, &mut st.picking))) {
                     (st.chat, st.sel) = (c, None);
                 }
             }
             ui.spacer();
-            let n: usize = all.iter().map(|(_, c)| runs(c)).sum();
+            let n: usize = here(all, st).iter().map(|(_, c)| runs(c)).sum();
             let mut at = st.by_agent as usize;
-            if segments(ui, l, &[tr!("one§專案"), &format!("Agent {n}")], &mut at) {
+            if segments(ui, l, &[tr!("one§專案"), &if n > 0 { format!("Agent {n}") } else { "Agent".into() }], &mut at) {
                 (st.by_agent, st.sel) = (at == 1, None);
             }
         });
+    }
 
-        let mut here = all;
-        here.retain(|(p, _)| st.project.as_ref().is_none_or(|x| *x == p.id));
-        here.iter_mut().for_each(|(_, c)| c.retain(|c| st.chat.as_ref().is_none_or(|x| *x == c.panel)));
-        if st.by_agent {
-            ui.scroll().fill().children(|ui| ui.column().w_fill().px(16).pb(20).children(|ui| {
+    fn tasks_list(&self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report, wide: bool, high: f32) -> Option<Sel> {
+        let titles = self.model.projects.iter().flat_map(|p| p.chats.iter().map(move |c| (c.panel.as_str(), (p, c.title.as_str())))).collect();
+        let mut side = Side { l, titles, sel: st.sel.clone(), hit: None, order: vec![], moved: std::mem::take(&mut st.moved), one: st.chat.is_some() };
+        let here = here(self.tasks_of(report), st);
+        let nothing = |ui: &mut Ui<'_>, words: &str| ui.row().px(12).py(9).children(|ui| drop(ui.text(words).text_size(14).text_color(l.dim)));
+        ui.scroll().fill().children(|ui| ui.column().w_fill().pb(24).gap(14).children(|ui| {
+            if st.by_agent {
                 let all = at_work(&here.iter().flat_map(|h| h.1.iter().copied()).collect::<Vec<_>>());
-                if all.is_empty() {
-                    ui.row().w_fill().py(40).justify_center().children(|ui| drop(ui.text(tr!("現在沒有 agent 在跑")).text_size(13).text_color(l.dim)));
-                } else {
-                    card(ui, l, |ui| side.runs(ui, &all, true));
-                }
-            }));
-        } else if st.project.is_some() {
-            // One project: what was done has all the room that is left.
-            ui.column().fill().px(16).pb(16).gap(12).children(|ui| {
+                card(ui, l, |ui| if all.is_empty() { nothing(ui, tr!("現在沒有 agent 在跑")) } else { side.runs(ui, &all, true, 0.0) });
+            } else if st.project.is_some() {
                 let chats = here.first().map(|h| h.1.clone()).unwrap_or_default();
                 let (runs, lines) = (at_work(&chats), past(&chats));
-                if !runs.is_empty() {
-                    card(ui, l, |ui| side.runs(ui, &runs, false));
-                }
-                ui.column().w_fill().h(Sizing::FILL).p(6).rounded(12).border(1, l.line).bg(l.raised).children(|ui| {
-                    ui.row().h(34).px(10).items_center().children(|ui| drop(ui.text(tr!("歷史")).text_size(13).font_semibold()));
-                    if lines.is_empty() {
-                        ui.row().px(10).children(|ui| drop(ui.text(tr!("還沒有做完的事")).text_size(12.5).text_color(l.dim)));
-                    } else {
-                        side.past(ui, &lines, None);
-                    }
-                });
-            });
-        } else {
-            let few = here.len() < 5;
-            let (busy, idle): (Vec<_>, Vec<_>) = here.iter().partition(|h| runs(&h.1) > 0);
-            ui.scroll().fill().children(|ui| ui.column().w_fill().px(16).pb(20).gap(12).children(|ui| {
-                for (p, chats) in busy {
+                card(ui, l, |ui| if runs.is_empty() { nothing(ui, tr!("現在沒有人在跑")) } else { side.runs(ui, &runs, false, 7.0 * RUN) });
+                let left = high - 40.0 - (runs.len().clamp(1, 7) as f32 * RUN);
+                card(ui, l, |ui| if lines.is_empty() { nothing(ui, tr!("還沒有做完的事")) } else { side.past(ui, &lines, left.max(PAST)) });
+            } else {
+                let few = here.len() < 5;
+                let (busy, mut rest): (Vec<_>, Vec<_>) = here.into_iter().partition(|h| h.1.iter().any(|c| !c.runs.is_empty()));
+                // Where something was done last comes first.
+                rest.sort_by_key(|(_, c)| std::cmp::Reverse(c.iter().flat_map(|c| &c.done).map(|d| d.at).max()));
+                for (p, chats) in &busy {
                     ui.key(&p.id, |ui| card(ui, l, |ui| {
                         let (runs, open) = (at_work(chats), !st.folded.contains(&p.id));
-                        if fold(ui, l, open, |ui| {
-                            ui.text(&p.name).text_size(14).font_semibold().truncate();
-                            ui.spacer();
-                            for (c, r) in runs.iter().take(if open { 0 } else { 6 }) {
-                                ui.key((&c.panel, &r.from), |ui| agent(ui, c.names.get(&r.from).map_or("", |n| &n.kind), 18, true));
+                        ui.row().w_fill().h(38).pl(8).pr(12).gap(4).items_center().children(|ui| {
+                            if arrow(ui, l, open) {
+                                flip(&mut st.folded, &p.id);
                             }
-                            ui.text(tr!("{} 位在跑", runs.len())).text_size(12).text_color(l.dim);
-                        }) {
-                            flip(&mut st.folded, &p.id);
-                        }
+                            let name = ui.text(&p.name).text_size(15).font_semibold().truncate().response();
+                            if name.clicked() {
+                                (st.project, st.sel) = (Some(p.id.clone()), None);
+                            }
+                            ui.spacer();
+                            if !open {
+                                for (c, r) in runs.iter().take(5) {
+                                    ui.key((&c.panel, &r.from), |ui| agent(ui, c.names.get(&r.from).map_or("", |n| &n.kind), 20, true));
+                                }
+                                ui.row().pl(6).children(|ui| drop(ui.text(tr!("{} 位在跑", runs.len())).text_size(12.5).text_color(l.dim)));
+                            }
+                        });
                         if open {
-                            side.runs(ui, &runs, false);
-                            history(ui, &mut side, &mut st.turned, &p.id, tr!("歷史"), chats, few);
+                            side.runs(ui, &runs, false, RUNS);
+                            history(ui, &mut side, &mut st.turned, &p.id, chats, few);
                         }
                     }));
                 }
-                if !idle.is_empty() {
-                    ui.row().pt(6).px(4).children(|ui| drop(ui.text(tr!("沒有人在跑")).text_size(12).text_color(l.dim)));
-                    card(ui, l, |ui| for (p, chats) in idle {
-                        ui.key(&p.id, |ui| history(ui, &mut side, &mut st.turned, &p.id, &p.name, chats, false));
+                if !rest.is_empty() {
+                    ui.row().pt(if busy.is_empty() { 0 } else { 10 }).pl(18).mb(-8).children(|ui| drop(ui.text(tr!("沒有人在跑")).text_size(12.5).text_color(l.dim)));
+                    card(ui, l, |ui| for (p, chats) in &rest {
+                        ui.key(&p.id, |ui| idle(ui, &mut side, &mut st.turned, p, chats));
                     });
                 }
-            }));
-        }
-        // The first at once, where the details have a place of their own.
-        if wide && st.sel.is_none() && !side.order.is_empty() {
-            st.sel = side.order.first().cloned();
-            ui.request_repaint();
-        }
-        let step = if picking { 0 } else if ui.take_key(Key::Down) { 1 } else if ui.take_key(Key::Up) { -1 } else { 0 };
-        if step != 0 {
-            let at = side.order.iter().position(|s| side.picked(s)).map_or(0, |i| i.saturating_add_signed(step).min(side.order.len() - 1));
-            if let Some(s) = side.order.get(at) {
-                (st.sel, st.moved) = (Some(s.clone()), true);
+            }
+        }));
+        // The first at once, where the details have a place of their own; with none in sight, what was done last.
+        if wide && st.sel.is_none() {
+            let last = || report.chats.iter().filter(|c| side.titles.contains_key(c.panel.as_str())).flat_map(|c| c.done.iter().map(move |d| (c, d))).max_by_key(|(_, d)| d.at).map(|(c, d)| Sel::past(c, d));
+            st.sel = side.order.first().cloned().or_else(|| last().filter(|_| st.project.is_none() && !st.by_agent));
+            if st.sel.is_some() {
                 ui.request_repaint();
             }
+        }
+        let step = if st.picking { 0 } else if ui.take_key(Key::Down) { 1 } else if ui.take_key(Key::Up) { -1 } else { 0 };
+        if step != 0 && !side.order.is_empty() {
+            let at = side.order.iter().position(|s| side.picked(s)).map_or(0, |i| i.saturating_add_signed(step).min(side.order.len() - 1));
+            (st.sel, st.moved) = (side.order.get(at).cloned(), true);
+            ui.request_repaint();
         }
         side.hit
     }
 
-    fn tasks_side(&mut self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report, wide: bool) {
+    fn tasks_side(&mut self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report, wide: bool, high: f32) {
         let Some(s) = st.sel.clone() else {
-            ui.column().fill().center().children(|ui| drop(ui.text(tr!("選一件事，看它做了什麼")).text_size(13).text_color(l.dim)));
+            ui.row().p(20).children(|ui| drop(ui.text(tr!("點左邊任何一件，這裡看細節")).text_size(13).text_color(l.dim)));
             return;
         };
         let of = report.chats.iter().find(|c| c.panel == s.panel);
@@ -614,85 +690,245 @@ impl Window {
         let place = self.model.projects.iter().find_map(|p| p.chats.iter().find(|c| c.panel == s.panel).map(|c| format!("{} › {}", p.name, c.title))).unwrap_or_default();
         let run = of.filter(|_| s.run).and_then(|c| c.runs.iter().find(|r| r.from == s.from));
         let done = of.filter(|_| !s.run).and_then(|c| c.done.iter().find(|d| d.msg == s.msg && Some(d.step) == s.step));
-        ui.row().w_fill().px(16).pt(14).pb(10).gap(10).items_center().children(|ui| {
-            if !wide && ui.button(tr!("返回")).icon(icons::BACK).small().ghost().clicked() {
-                st.shown = false;
-            }
-            agent(ui, &n.kind, 26, s.run);
-            ui.column().w(Sizing::FILL).children(|ui| {
-                ui.text(format!("@{}", n.alias)).text_size(13.5).font_semibold().truncate();
-                ui.text(&place).text_size(11.5).text_color(l.dim).truncate();
-            });
-            if ui.button(tr!("到聊天看")).small().clicked() {
-                self.acts.push(Act::Open(s.panel.clone()));
-            }
-        });
         // What it did, once that came: until then of the turn it was in, if the agent is the same.
-        let mut turn = self.model.tasks.turn.take();
-        let here = turn.as_ref().is_some_and(|t| t.of == s.turn() || s.run && t.of.0 == s.panel && t.of.1 == s.from);
+        let turn = self.model.tasks.turn.take();
+        let here = turn.as_ref().filter(|t| t.of == s.turn() || s.run && t.of.0 == s.panel && t.of.1 == s.from);
+        let head = |ui: &mut Ui<'_>, words: &str| ui.row().pt(18).pb(5).children(|ui| drop(ui.text(words).text_size(12.5).text_color(l.dim)));
         let whose = (&s.panel, &s.from, if s.run { "" } else { &s.msg }, s.step.filter(|_| !s.run));
-        ui.key(whose, |ui| ui.scroll().fill().children(|ui| ui.column().w_fill().px(16).pb(24).gap(14).children(|ui| {
-            ui.column().w_fill().gap(4).children(|ui| {
-                let step = turn.as_ref().filter(|_| here).and_then(|t| t.chat.messages.iter().find(|m| m.id == s.msg)?.todos.get(s.step?));
-                let title = run.map(Run::what).or(done.map(|d| d.text.clone())).or(step.map(|t| t.text.clone())).unwrap_or_default();
-                ui.text(title).text_size(16).line_height(23).font_semibold().selectable().w_fill();
-                let how = match (run, done) {
-                    (Some(r), _) if r.since == 0 => tr!("正在做").into(),
-                    (Some(r), _) => tr!("正在做，這輪跑了 {} 分", now().saturating_sub(r.since) / 60_000),
-                    (_, Some(d)) => {
-                        let when = tr!("{}，{} {} 做完", since(today() - day(d.at).0), date(d.at), clock(d.at));
-                        if d.took > 0 { tr!("{when}，花了 {}", took(d.took.max(1000) / 1000 * 1000)) } else { when }
-                    }
-                    _ => tr!("這輪結束了").into(),
-                };
-                ui.text(how).text_size(12.5).text_color(l.dim).w_fill();
+        ui.key(whose, |ui| ui.scroll().w_fill().max_h(high).children(|ui| ui.column().w_fill().px(20).pt(20).pb(18).children(|ui| {
+            if !wide {
+                ui.row().ml(-8).pb(10).children(|ui| if ui.button(tr!("返回")).icon(icons::BACK).small().ghost().clicked() {
+                    st.shown = false;
+                });
+            }
+            ui.row().w_fill().gap(10).items_center().children(|ui| {
+                agent(ui, &n.kind, 30, true);
+                ui.column().w(Sizing::FILL).children(|ui| {
+                    ui.text(format!("@{}", n.alias)).text_size(14.5).font_semibold().truncate();
+                    ui.text(&place).text_size(12.5).text_color(l.dim).truncate();
+                });
             });
-            let Some(t) = turn.as_mut().filter(|_| here) else {
-                ui.text(tr!("載入中…")).text_size(12.5).text_color(l.dim);
+            let step = here.and_then(|t| t.chat.messages.iter().find(|m| m.id == s.msg)?.todos.get(s.step?));
+            let title = run.map(Run::what).or(done.map(|d| d.text.clone())).or(step.map(|t| t.text.clone())).unwrap_or_default();
+            ui.row().w_fill().pt(16).pb(3).children(|ui| drop(ui.text(title).text_size(17).line_height(24).font_semibold().selectable().w_fill()));
+            let how = match (run, done) {
+                (Some(r), _) if r.since == 0 => tr!("正在做").into(),
+                (Some(r), _) => tr!("正在做，這輪跑了 {} 分", (now().saturating_sub(r.since) / 60_000).max(1)),
+                (_, Some(d)) => {
+                    let ago = today() - day(d.at).0;
+                    let when = if ago < 7 { tr!("{}，{} {} 做完", since(ago), date(d.at), clock(d.at)) } else { tr!("{} {} 做完", date(d.at), clock(d.at)) };
+                    if d.took > 0 { tr!("{when}，花了 {}", long(d.took)) } else { when }
+                }
+                _ => tr!("這輪結束了").into(),
+            };
+            ui.text(how).text_size(13).text_color(l.dim).w_fill();
+            let Some(t) = here else {
+                ui.row().pt(18).children(|ui| drop(ui.text(tr!("載入中…")).text_size(12.5).text_color(l.dim)));
                 return;
             };
             let asked = said(&t.asked);
             if !asked.is_empty() {
-                ui.column().w_fill().gap(5).children(|ui| {
-                    ui.text(tr!("你交代的")).text_size(12).text_color(l.dim);
-                    ui.column().w_fill().px(12).py(9).rounded(10).bg(l.bubble).children(|ui| {
-                        ui.scroll().w_fill().max_h(130).children(|ui| drop(ui.text(asked).text_size(13).line_height(20).selectable().w_fill()));
-                    });
-                });
+                head(ui, tr!("你交代的"));
+                ui.scroll().w_fill().max_h(168).children(|ui| drop(ui.text(asked).text_size(14).line_height(21).text_color(l.fg2).selectable().w_fill()));
             }
-            t.chat.members = self.model.roster.get(&s.panel).cloned().unwrap_or_default();
-            let chat = &t.chat;
-            let none = Msg { id: format!("{}:{}", s.from, s.msg), from: s.from.clone(), ..Default::default() };
-            let mut lists = chat.messages.iter().rev().filter(|m| !m.todos.is_empty());
-            let m = lists.clone().find(|m| m.id == s.msg).or(lists.next()).unwrap_or(&none);
-            let of = |kind: &str| chat.messages.iter().filter(|m| m.kind == kind).collect::<Vec<_>>();
-            let plan = Plan {
-                chat,
-                m,
-                calls: of("tool").into_iter().filter(|m| !keeps_list(m)).collect(),
-                said: of("text").into_iter().filter(|m| !m.text.trim().is_empty()).collect(),
-                thoughts: of("think").first().copied(),
-                live: s.run,
-                // One put away can't be told that a step was wrong.
-                panel: if s.recap.is_some() { "" } else { &s.panel },
-            };
+            head(ui, if s.run { tr!("這輪做了什麼") } else { tr!("同一輪做了什麼") });
             let now = (t.of.clone(), s.step);
             if st.opened.as_ref() != Some(&now) {
-                // Another's: all as at first. The next step of the same turn: only that is opened.
-                let same = st.opened.as_ref().is_some_and(|o| o.0 == now.0);
-                if !same {
+                // Another's: all as at first. The next step of the same turn: that one is opened too.
+                if st.opened.as_ref().is_none_or(|o| o.0 != now.0 || !s.run) {
                     st.unfolded.clear();
                 }
-                plan.open_at(s.step, &mut st.unfolded);
+                st.unfolded.insert(format!("step:{}", s.step.map_or(String::new(), |i| i.to_string())));
                 st.opened = Some(now);
             }
-            ui.column().w_fill().gap(4).children(|ui| {
-                ui.text(tr!("這輪做了什麼")).text_size(12).text_color(l.dim);
-                plan.whole(ui, &mut self.acts, &mut st.unfolded);
-            });
+            Did { l, chat: &t.chat, sel: &s, unfolded: &mut st.unfolded }.show(ui);
+            let (_, go) = ui.row().w_fill().h(37).mt(20).center().rounded(9).bg(l.lit(0.6)).hover(|x| x.bg(l.sel)).children_with_response(|ui| drop(ui.text(tr!("到聊天看")).text_size(13.5).font_medium()));
+            if go.clicked() {
+                self.acts.push(Act::Open(s.panel.clone()));
+            }
         })));
         self.model.tasks.turn = turn;
     }
+}
+
+/// One thing an agent did in its turn.
+enum Bit<'a> {
+    Said(&'a str),
+    Thought(&'a str),
+    Call(&'a Msg),
+}
+
+/// What a turn did, step by step.
+struct Did<'a> {
+    l: Look,
+    chat: &'a Chat,
+    sel: &'a Sel,
+    unfolded: &'a mut HashSet<String>,
+}
+
+impl Did<'_> {
+    fn show(&mut self, ui: &mut Ui<'_>) {
+        let (l, chat) = (self.l, self.chat);
+        let mut lists = chat.messages.iter().rev().filter(|m| !m.todos.is_empty());
+        let todos = lists.clone().find(|m| m.id == self.sel.msg).or(lists.next()).map_or(&[][..], |m| &m.todos);
+        // Each with the step it was of; none: of no step.
+        let mut bits: Vec<(Option<usize>, u64, Bit)> = Vec::new();
+        for m in &chat.messages {
+            match m.kind.as_str() {
+                "text" if !m.text.trim().is_empty() => bits.push((step_at(todos, m.ts), m.ts, Bit::Said(m.text.trim()))),
+                "tool" if !keeps_list(m) => bits.push((step_at(todos, m.ts), m.ts, Bit::Call(m))),
+                "think" => bits.extend(m.steps.iter().filter(|t| !t.text.trim().is_empty()).map(|t| (step_at(todos, t.start), t.start, Bit::Thought(t.text.trim())))),
+                _ => {}
+            }
+        }
+        bits.sort_by_key(|b| b.1);
+        if todos.is_empty() {
+            if bits.is_empty() {
+                ui.text(if self.sel.run { tr!("才剛開始") } else { tr!("沒有留下明細") }).text_size(13.5).text_color(l.dim);
+            }
+            return self.bits(ui, &bits, None, false);
+        }
+        for (i, t) in todos.iter().enumerate() {
+            let took: u64 = t.spans.iter().filter(|x| x.1 > 0).map(|x| x.1.saturating_sub(x.0)).sum();
+            ui.key(i, |ui| self.step(ui, Some(i), &t.text, &t.state, took, &bits));
+        }
+        if bits.iter().any(|b| b.0.is_none()) {
+            ui.key("rest", |ui| self.step(ui, None, tr!("沒列在待辦裡的"), "", 0, &bits));
+        }
+    }
+
+    fn step(&mut self, ui: &mut Ui<'_>, i: Option<usize>, text: &str, state: &str, took: u64, bits: &[(Option<usize>, u64, Bit)]) {
+        let (l, key) = (self.l, format!("step:{}", i.map_or("rest".into(), |i| i.to_string())));
+        let own = || bits.iter().filter(|b| b.0 == i);
+        let (any, open) = (own().next().is_some(), self.unfolded.contains(&key));
+        // One of before steps had times has nothing to open.
+        let open = open && any;
+        let doing = state == "doing" && self.sel.run;
+        let ink = if doing || i.is_some() && i == self.sel.step { ui.theme().foreground } else { l.fg2 };
+        let row = ui.row().w_fill().px(8).mx(-8).py(6).gap(10).rounded(8).when(any, |r| r.hover(|s| s.bg(l.lit(0.5))));
+        let (_, r) = row.children_with_response(|ui| {
+            ui.row().w(16).h(21).center().children(|ui| match state {
+                "done" => tick(ui, l, 16.0),
+                _ if doing => dot(ui, 7.0, Color::hex(BLUE)),
+                "" => {}
+                _ => drop(ui.column().size(9, 9).rounded_full().border(1.5, l.dim2).children(|_| {})),
+            });
+            ui.column().w(Sizing::FILL).children(|ui| {
+                let t = ui.text(text).text_size(14).line_height(21).text_color(if i.is_none() { l.dim } else { ink }).w_fill();
+                drop(if doing { t.font_medium() } else { t });
+                if any && !open {
+                    let subs = own().filter(|b| matches!(b.2, Bit::Call(m) if m.sub.is_some())).count();
+                    let tools = own().filter(|b| matches!(b.2, Bit::Call(m) if m.sub.is_none())).count();
+                    let words: Vec<String> = [(tools > 0).then(|| tr!("{} 個工具", tools)), (subs > 0).then(|| tr!("{} 個 subagent", subs))].into_iter().flatten().collect();
+                    if !words.is_empty() {
+                        ui.text(words.join(tr!("、"))).text_size(12.5).text_color(l.dim);
+                    }
+                }
+            });
+            if state == "done" && took > 0 {
+                ui.row().h(21).items_center().children(|ui| drop(ui.text(long(took)).text_size(12.5).text_color(l.dim)));
+            }
+            ui.row().w(11).h(21).items_center().children(|ui| if any { chevron(ui, open, l.dim) });
+        });
+        if r.clicked() && any {
+            flip(self.unfolded, &key);
+        }
+        if open {
+            ui.row().w_fill().pl(7).pb(8).gap(18).children(|ui| {
+                ui.column().w(1).h_fill().bg(l.line).children(|_| {});
+                ui.column().w(Sizing::FILL).children(|ui| self.bits(ui, bits, i, true));
+            });
+        }
+    }
+
+    fn bits(&mut self, ui: &mut Ui<'_>, bits: &[(Option<usize>, u64, Bit)], of: Option<usize>, step: bool) {
+        let l = self.l;
+        let all = bits.iter().enumerate().filter(|(_, b)| !step || b.0 == of);
+        for (i, (_, at, b)) in all {
+            ui.key((i, at), |ui| match b {
+                Bit::Said(text) => drop(ui.column().w_fill().py(6).children(|ui| drop(markdown::show(ui, &markdown::parse(text), 13.5)))),
+                Bit::Thought(text) => {
+                    if self.act(ui, &format!("think:{at}"), None, tr!("想"), &plain(text), None) {
+                        ui.column().w_fill().py(5).children(|ui| drop(ui.text(text.replace("**", "")).text_size(13.5).line_height(20).text_color(l.fg2).selectable().w_fill()));
+                    }
+                }
+                Bit::Call(m) => self.call(ui, m),
+            });
+        }
+    }
+
+    /// What was done, on a line: true if it is opened. `end`: how long it took, or that it failed.
+    fn act(&mut self, ui: &mut Ui<'_>, key: &str, icon: Option<crate::look::Icon>, name: &str, what: &str, end: Option<(String, Color)>) -> bool {
+        let (l, open) = (self.l, self.unfolded.contains(key));
+        let row = ui.row().w_fill().h(28).px(8).mx(-8).gap(8).items_center().rounded(7).when(open, |r| r.bg(l.lit(0.5))).when(!open, |r| r.hover(|s| s.bg(l.lit(0.5))));
+        let (_, r) = row.children_with_response(|ui| {
+            match icon {
+                Some(i) => drop(ui.icon(i).size(14).text_color(l.dim)),
+                None => drop(ui.text(name).text_size(12).text_color(l.dim)),
+            }
+            ui.text(what).text_size(13).text_color(l.fg2).truncate().w_fill();
+            if let Some((words, color)) = end {
+                ui.text(words).text_size(12.5).text_color(color);
+            }
+            chevron(ui, open, l.dim);
+        });
+        if r.clicked() {
+            flip(self.unfolded, key);
+        }
+        open
+    }
+
+    fn call(&mut self, ui: &mut Ui<'_>, m: &Msg) {
+        let (l, ink) = (self.l, ui.theme().foreground);
+        let going = m.under_way() && self.sel.run;
+        let end = match m.ended {
+            _ if m.is_error => Some((tr!("失敗").to_string(), l.err)),
+            Some(e) if e >= m.ts + 1000 => Some((long(e - m.ts), l.dim)),
+            None if going => Some((tr!("執行中…").to_string(), l.dim)),
+            _ => None,
+        };
+        // What it is for, where that was said; then the command itself is under it.
+        let (told, run) = m.detail.split_once("\n\n").filter(|_| m.name == "Bash").unwrap_or(("", &m.detail));
+        let first = |s: &str| s.trim().lines().next().unwrap_or("").to_string();
+        let name = m.name.rsplit("__").next().unwrap_or(&m.name);
+        let what = [first(told), if m.sub.is_some() { sub_name(m).to_string() } else { first(&m.summary) }, first(run)].into_iter().find(|w| !w.is_empty()).unwrap_or_default();
+        if !self.act(ui, &format!("call:{}", m.id), m.sub.is_some().then_some(icons::ROBOT), name, &what, end) {
+            return;
+        }
+        if let Some(s) = &m.sub {
+            for c in &s.calls {
+                ui.key(&c.id, |ui| ui.row().w_fill().h(22).gap(7).items_center().children(|ui| {
+                    ui.text(&c.name).text_size(12).text_color(if c.is_error { l.err } else { l.dim });
+                    ui.text(first(&c.summary)).text_size(12.5).text_color(l.fg2).truncate().w_fill();
+                }));
+            }
+            let said = [s.report.trim(), m.result.as_deref().unwrap_or("").trim()].into_iter().find(|t| !t.is_empty() && !t.starts_with("Async agent launched"));
+            ui.column().w_fill().py(6).children(|ui| match said {
+                Some(said) => drop(markdown::show(ui, &markdown::parse(&report(said)), 13.5)),
+                None => drop(ui.text(tr!("還沒回報")).text_size(13).text_color(l.dim)),
+            });
+            return;
+        }
+        let block = |ui: &mut Ui<'_>, key: &str, text: &str, ink: Color| ui.key(key, |ui| {
+            ui.column().w_fill().rounded(8).bg(l.lit(0.45)).children(|ui| ui.scroll().w_fill().max_h(190).children(|ui| ui.column().w_fill().px(10).py(8).children(|ui| {
+                ui.text(text).mono().text_size(12).line_height(18.5).text_color(ink).selectable().w_fill();
+            })));
+        });
+        ui.column().w_fill().pt(3).pb(8).gap(5).children(|ui| {
+            if !run.trim().is_empty() {
+                block(ui, "run", run.trim(), ink);
+            }
+            let got = m.result.as_deref().unwrap_or("").trim();
+            block(ui, "got", if !got.is_empty() { got } else if going { tr!("執行中…") } else { tr!("沒有輸出") }, l.fg2);
+        });
+    }
+}
+
+/// Only of the project and chat picked.
+fn here<'a>(mut all: Vec<(&'a Project, Vec<&'a Of>)>, st: &State) -> Vec<(&'a Project, Vec<&'a Of>)> {
+    all.retain(|(p, _)| st.project.as_ref().is_none_or(|x| *x == p.id));
+    all.iter_mut().for_each(|(_, c)| c.retain(|c| st.chat.as_ref().is_none_or(|x| *x == c.panel)));
+    all
 }
 
 /// What is picked goes on with its agent, and stays at the last it was on once that is over.

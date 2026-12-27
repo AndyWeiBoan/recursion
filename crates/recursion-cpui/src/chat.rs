@@ -369,7 +369,7 @@ impl Window {
                             let m = &chat.messages[*at];
                             // The last it wrote in a turn still going.
                             let live = at_work(&m.from) && chat.messages.iter().rev().find(|x| x.from == m.from && (x.kind == "todo" || x.turn)).is_some_and(|x| x.id == m.id);
-                            let plan = Plan { chat, m, calls: calls.iter().map(|&i| &chat.messages[i]).filter(|c| !keeps_list(c)).collect(), thoughts: thought.map(|i| &chat.messages[i]), said: vec![], live, panel };
+                            let plan = Plan { chat, m, calls: calls.iter().map(|&i| &chat.messages[i]).filter(|c| !keeps_list(c)).collect(), thoughts: thought.map(|i| &chat.messages[i]), live, panel };
                             ui.column().w_fill().pl(IN).pt(4).children(|ui| plan.show(ui, acts, unfolded));
                         }
                         Row::Earlier(at) => ui.column().w_fill().pl(IN - 8).pt(14).children(|ui| {
@@ -1027,7 +1027,7 @@ pub fn sub_name(m: &Msg) -> &str {
 }
 
 /// What a subagent told back, without what Claude Code puts before it for the agent.
-fn report(said: &str) -> String {
+pub fn report(said: &str) -> String {
     match said.strip_prefix("[Subagent hand-back]").and_then(|s| s.split_once("The report follows:\n")) {
         Some((_, r)) => r.lines().map(|l| l.strip_prefix("  ").unwrap_or(l)).collect::<Vec<_>>().join("\n"),
         None => said.into(),

@@ -4459,7 +4459,7 @@ mod tests {
     fn the_tasks_page_shows_who_is_on_what_and_all_it_did() {
         let mut h = with_tasks((1280, 820));
         assert!(!h.app.sent.borrow().iter().all(|m| m["t"] != "tasks"));
-        for there in ["寫任務頁", "看一下 分頁列", "@claude · dev", "等你核准：刪掉舊圖", "沒有人在跑", "剛完成：整理第三章", "第 0 件"] {
+        for there in ["寫任務頁", "看一下 分頁列", "@claude · dev", "等你核准：刪掉舊圖", "沒有人在跑", "最後做完：整理第三章", "第 0 件"] {
             assert!(seen(&h, there), "{there}");
         }
         // The first is looked at at once; it is asked for by its turn.
@@ -4500,8 +4500,10 @@ mod tests {
         h.key(Key::Down);
         h.settle();
         assert_eq!(sent(&h, "task_turn").pop().unwrap()["msg"], "m20");
-        // Its agent goes on to the next step: so does what is looked at, and to the end.
-        h.click(Role::Button, "到聊天看");
+        h.app.model.apply(json!({ "t": "task_turn", "mark": "2", "panel": "p", "from": "a", "msg": "m20", "asked": { "text": "舊的事" }, "messages": [] }));
+        h.settle();
+        assert!(seen(&h, "舊的事") && seen(&h, "沒有留下明細"));
+        h.click(Role::Label, "到聊天看");
         h.settle();
         assert_eq!(h.app.open.as_deref(), Some("p"));
     }
@@ -4511,14 +4513,15 @@ mod tests {
         let mut h = with_tasks((1280, 820));
         h.click(Role::Label, "Agent 3");
         h.settle();
-        assert!(seen(&h, "1 / 3") && seen(&h, "Recursion › dev") && !seen(&h, "第 0 件"));
+        assert!(seen(&h, "Recursion › dev") && !seen(&h, "第 0 件"));
         picture(&mut h, "tasks-agents");
         // The sidebar has the same word.
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("專案")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         h.click_at((at.x + 4.0, at.y + 4.0));
         h.settle();
         // Folded, only its faces are left.
-        h.click(Role::Label, "2 位在跑");
+        let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        h.click_at((at.x - 16.0, at.y + 8.0));
         h.settle();
         assert!(!seen(&h, "寫任務頁") && !seen(&h, "第 0 件") && seen(&h, "2 位在跑"));
         let named = |h: &Harness<Window>| h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).collect::<Vec<_>>();
@@ -4542,10 +4545,10 @@ mod tests {
     #[test]
     fn in_a_narrow_window_the_details_take_the_lists_place() {
         let mut h = with_tasks((900, 700));
-        assert!(seen(&h, "寫任務頁") && !seen(&h, "到聊天看"));
+        assert!(seen(&h, "寫任務頁") && !seen(&h, "到聊天看") && !seen(&h, "你交代的"));
         h.click(Role::Label, "寫任務頁");
         h.settle();
-        assert!(h.find(Role::Button, "到聊天看").is_some() && !seen(&h, "看一下 分頁列"));
+        assert!(seen(&h, "Recursion › dev") && !seen(&h, "看一下 分頁列"));
         h.click(Role::Button, "返回");
         h.settle();
         assert!(seen(&h, "看一下 分頁列"));
