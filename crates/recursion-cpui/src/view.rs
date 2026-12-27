@@ -252,6 +252,8 @@ pub struct Prefs {
     pub zoom: f32,
     /// Those closed that were there when the list of them was last open.
     pub closed_seen: Option<Vec<String>>,
+    /// An agent's changes in one column, not before and after beside each other.
+    pub diff_one: bool,
     /// What the ＋ opened last: a window or a sub-window, and its kind.
     pub sub: bool,
     pub kind: String,
@@ -271,7 +273,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, tasks: 400.0, seen: Default::default(), seen_from: 0, box_high: 0.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, tasks: 400.0, seen: Default::default(), seen_from: 0, box_high: 0.0, zoom: 1.0, closed_seen: None, diff_one: false, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
     }
 }
 
@@ -4486,6 +4488,23 @@ pub mod tests {
         h.frame();
         h.frame();
         h.assert_snapshot("changes");
+        // From change to change, and on into the next file; back to the last of the one before.
+        let at = |h: &Harness<Window>| { let c = h.app.changes.as_ref().unwrap(); (c.file, c.at) };
+        h.click(Role::Button, "下一個變更");
+        h.frame();
+        assert_eq!(at(&h), (0, 1));
+        h.click(Role::Button, "下一個變更");
+        h.frame();
+        assert_eq!(at(&h), (1, 0));
+        h.click(Role::Button, "上一個變更");
+        h.frame();
+        h.frame();
+        assert_eq!(at(&h), (0, 1));
+        h.click(Role::RadioButton, "合併");
+        h.frame();
+        h.frame();
+        assert!(h.app.prefs.diff_one);
+        h.assert_snapshot("changes-one");
         h.click(Role::Button, "關閉");
         h.frame();
         h.frame();
