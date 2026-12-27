@@ -337,6 +337,84 @@ impl Window {
             c.messages.shrink_to_fit();
             c.older += gone;
             c.rev += 1;
+            // Else it stays the window's: many small pieces, which the C library keeps for later.
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            unsafe {
+                libc::malloc_trim(0);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_are_marked_across_styles_and_in_code() {
+        let read = |q: &str| {
+            let mut b = markdown::parse("好 **Scroll** scroll\n\n```rust\nlet x = Scroll;\n```");
+            markdown::mark(&mut b, &words(q), (Color::hex(0), None));
+            b
+        };
+        let marked = |b: &markdown::Block| match b {
+            markdown::Block::Para(r) | markdown::Block::CodeLit { runs: r, .. } => r.iter().filter(|r| r.bg.is_some()).map(|r| r.text.clone()).collect::<Vec<_>>(),
+            _ => vec![],
+        };
+        let b = read("SCROLL");
+        assert_eq!((marked(&b[0]), marked(&b[1])), (vec!["Scroll".to_string(), "scroll".into()], vec!["Scroll".to_string()]));
+        assert_eq!(read("沒有")[1], markdown::Block::Code { lang: "rust".into(), text: "let x = Scroll;".into() });
+        assert!(words("#12").is_empty() && enough("#1") && !enough("#") && !enough("a") && enough("好"));
+    }
+
+    /// With a daemon of its own (JOIN: its home, PANEL: a long chat of it, SEQ: one far up): what
+    /// going there takes, and what is given back.
+    #[test]
+    #[ignore = "measures a chat given to it"]
+    fn how_much_going_far_up_takes() {
+        let home = std::env::var("JOIN").unwrap();
+        assert!(home.contains("scratch"), "never one in use");
+        let (panel, seq) = (std::env::var("PANEL").unwrap(), std::env::var("SEQ").unwrap());
+        let p = panel.as_str();
+        let mut h = cpui_test::Harness::new(Window::new(home.into(), true));
+        let rss = || std::fs::read_to_string("/proc/self/status").unwrap().lines().find_map(|l| l.strip_prefix("VmRSS:")?.split_whitespace().next()?.parse::<u64>().ok()).unwrap() / 1024;
+        let until = |h: &mut cpui_test::Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(15) {
+                h.frame();
+                if f(&h.app) {
+                    println!("{what}: {:?}, {} MB", t.elapsed(), rss());
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            panic!("{what}: {:?}", h.app.model.error);
+        };
+        until(&mut h, "projects", &|w| !w.model.projects.is_empty());
+        h.app.open(p);
+        until(&mut h, "chat", &|w| w.model.chats.contains_key(p));
+        let frame = |h: &mut cpui_test::Harness<Window>| {
+            h.settle();
+            let t = Instant::now();
+            (0..50).for_each(|_| drop(h.frame()));
+            println!("  a frame: {:?}, {} messages", t.elapsed() / 50, h.app.model.chats[p].messages.len());
+        };
+        frame(&mut h);
+        h.app.materials = Some(Tab::Find);
+        for q in ["記憶體", "搜尋", &format!("#{seq}")] {
+            h.app.find.want.query = q.into();
+            until(&mut h, q, &|w| w.model.found.as_ref().is_some_and(|f| f.want.query == q));
+            println!("  {} found", h.app.model.found.as_ref().unwrap().n);
+        }
+        h.app.step(true);
+        until(&mut h, "gone to", &|w| w.find.jump.is_none() && w.find.at.is_some());
+        frame(&mut h);
+        h.app.materials = None;
+        h.settle();
+        h.click(cpui::accesskit::Role::Button, tr!("回到最新"));
+        until(&mut h, "let go", &|w| w.model.chats[p].messages.len() < MANY);
+        frame(&mut h);
+        std::thread::sleep(Duration::from_secs(1));
+        println!("in the end {} MB", rss());
     }
 }
