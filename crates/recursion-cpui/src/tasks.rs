@@ -35,7 +35,9 @@ const HEAD: f32 = 46.0;
 /// each other. And its end: how long, or when.
 const MARK: f32 = 20.0;
 const GAP: f32 = 12.0;
-const END: f32 = 56.0;
+const END: f32 = 80.0;
+/// Whose a line is: a face and a name, under each other too.
+const WHO: f32 = 144.0;
 /// From a card's edge to its words, and to what is picked in it.
 const EDGE: f32 = 16.0;
 const IN: f32 = 6.0;
@@ -300,7 +302,11 @@ impl<'a> Side<'a> {
             _ => (r.what(), ui.theme().foreground),
         };
         let hit = line(ui, l, if whose { 61.0 } else { RUN }, on, over, |ui| {
-            ui.row().w(MARK).center().children(|ui| agent(ui, &n.kind, 20, !r.idle()));
+            ui.row().w(MARK).center().children(|ui| if whose {
+                agent(ui, &n.kind, 20, true);
+            } else {
+                stands(ui, l, r);
+            });
             if whose {
                 ui.column().w(Sizing::FILL).children(|ui| {
                     ui.row().w_fill().gap(9).items_center().children(|ui| {
@@ -312,7 +318,7 @@ impl<'a> Side<'a> {
                 steps(ui, l, r.done, r.of);
             } else {
                 ui.text(&what).text_size(14.5).text_color(ink).truncate().w_fill();
-                ui.text(self.who(c, &n.alias)).text_size(13).text_color(l.dim);
+                self.who(ui, c, &r.from, !r.idle());
             }
             end(ui, l, if r.idle() { if r.at > 0 { ago(r.at) } else { String::new() } } else if r.since > 0 { tr!("{} 分", (now().saturating_sub(r.since) / 60_000).max(1)) } else { String::new() });
         });
@@ -326,8 +332,12 @@ impl<'a> Side<'a> {
     }
 
     /// Whose something is; in one chat alone that isn't said of each.
-    fn who(&self, c: &Of, alias: &str) -> String {
-        if self.one { format!("@{alias}") } else { format!("@{alias} · {}", self.title(c)) }
+    fn who(&self, ui: &mut Ui<'_>, c: &Of, from: &str, works: bool) {
+        let (alias, kind) = c.names.get(from).map_or(("", ""), |n| (&n.alias, &n.kind));
+        ui.row().w(WHO).gap(8).items_center().children(|ui| {
+            agent(ui, kind, 18, works);
+            ui.text(if self.one { format!("@{alias}") } else { format!("@{alias} · {}", self.title(c)) }).text_size(13).text_color(self.l.dim).truncate().w_fill();
+        });
     }
 
     /// These agents; of a project no more than so many in sight.
@@ -362,7 +372,7 @@ impl<'a> Side<'a> {
                 Past::Day(at) => head(ui, *at),
                 Past::Step(c, d) => {
                     let s = Sel::past(c, d);
-                    let (on, n) = (self.picked(&s), c.names.get(&d.from).map_or("", |n| &n.alias));
+                    let on = self.picked(&s);
                     let hit = line(ui, l, LINE, on, i > 0 && matches!(lines[i - 1], Past::Step(..)), |ui| {
                         tick(ui, l, MARK);
                         let ink = if on { ui.theme().foreground } else { l.fg2 };
@@ -370,7 +380,7 @@ impl<'a> Side<'a> {
                         if d.of > 0 {
                             ui.text(if d.done < d.of { format!("{} / {}", d.done, d.of) } else { tr!("{} 步", d.of) }).text_size(12.5).text_color(l.dim);
                         }
-                        ui.text(self.who(c, n)).text_size(12.5).text_color(l.dim);
+                        self.who(ui, c, &d.from, false);
                         end(ui, l, clock(d.at));
                     });
                     if hit.clicked() {
@@ -407,12 +417,21 @@ fn part(ui: &mut Ui<'_>, l: Look) {
 }
 
 /// What a part of a card is, before its name.
-fn mark(ui: &mut Ui<'_>, l: Look, icon: crate::look::Icon) {
-    ui.row().w(MARK).justify_center().children(|ui| drop(ui.icon(icon).size(17).text_color(l.dim)));
+fn mark(ui: &mut Ui<'_>, icon: crate::look::Icon, color: Color) {
+    ui.row().w(MARK).justify_center().children(|ui| drop(ui.icon(icon).size(17).text_color(color)));
+}
+
+/// How an agent stands: at work, waiting for the human, or an empty ring at rest.
+fn stands(ui: &mut Ui<'_>, l: Look, r: &Run) {
+    match r.status.as_str() {
+        "idle" => ui.column().size(8, 8).rounded_full().border(1.5, l.dim2).children(|_| {}),
+        "waiting_permission" => dot(ui, 8.0, l.warn),
+        _ => dot(ui, 8.0, Color::hex(BLUE)),
+    }
 }
 
 fn end(ui: &mut Ui<'_>, l: Look, words: String) {
-    ui.row().min_w(END).justify_end().children(|ui| drop(ui.text(words).text_size(12.5).text_color(l.dim)));
+    ui.row().w(END).justify_end().children(|ui| drop(ui.text(words).text_size(12.5).text_color(l.dim)));
 }
 
 fn tick(ui: &mut Ui<'_>, l: Look, room: f32) {
@@ -506,7 +525,7 @@ fn history(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, i
     let open = turned.contains(id);
     part(ui, l);
     let (_, hit) = ui.row().w_fill().h(HEAD).px(EDGE).gap(GAP).items_center().hover(|s| s.bg(l.lit(0.4))).children_with_response(|ui| {
-        mark(ui, l, icons::RECENT);
+        mark(ui, icons::RECENT, l.dim);
         ui.text(tr!("歷史")).text_size(14);
         ui.text(if open { "" } else { &latest.text }).text_size(13.5).text_color(l.dim).truncate().w_fill();
         chevron(ui, open, l.dim);
@@ -666,8 +685,12 @@ impl Window {
                     ui.key(&p.id, |ui| card(ui, l, |ui| {
                         let (all, open) = (everyone(chats), !st.folded.contains(&p.id));
                         ui.row().w_fill().h(HEAD).px(EDGE).gap(GAP).items_center().children(|ui| {
-                            mark(ui, l, icons::FOLDER);
-                            let name = ui.text(&p.name).text_size(15).font_medium().truncate().response();
+                            let waits = all.iter().filter(|(_, r)| r.status == "waiting_permission").count();
+                            let runs = all.iter().filter(|(_, r)| !r.idle()).count() - waits;
+                            // Bright with a folder in its color while anyone is at work, faint at rest.
+                            let (ink, name) = if runs > 0 { (Color::hex(BLUE), ui.theme().foreground) } else if waits > 0 { (l.warn, ui.theme().foreground) } else { (l.dim2, l.dim) };
+                            mark(ui, icons::FOLDER, ink);
+                            let name = ui.text(&p.name).text_size(15).font_medium().text_color(name).truncate().response();
                             if name.clicked() {
                                 (st.project, st.sel) = (Some(p.id.clone()), None);
                             }
@@ -676,10 +699,16 @@ impl Window {
                                 ui.row().gap(4).children(|ui| for (c, r) in all.iter().take(5) {
                                     ui.key((&c.panel, &r.from), |ui| agent(ui, c.names.get(&r.from).map_or("", |n| &n.kind), 20, !r.idle()));
                                 });
-                                let runs = all.iter().filter(|(_, r)| !r.idle()).count();
-                                if runs > 0 {
-                                    ui.text(tr!("{runs} 位在跑")).text_size(12.5).text_color(l.dim);
-                                }
+                            }
+                            if waits > 0 {
+                                ui.text(tr!("{waits} 位等你")).text_size(12.5).text_color(l.warn);
+                            }
+                            if runs > 0 {
+                                ui.text(tr!("{runs} 位在跑")).text_size(12.5).text_color(Color::hex(BLUE));
+                            }
+                            let last = all.iter().map(|(_, r)| r.at).max().unwrap_or(0);
+                            if runs + waits == 0 && last > 0 {
+                                ui.text(tr!("最後執行：{}", ago(last))).text_size(12.5).text_color(l.dim);
                             }
                             if arrow(ui, l, open) {
                                 flip(&mut st.folded, &p.id);
@@ -728,7 +757,7 @@ impl Window {
         let head = |ui: &mut Ui<'_>, icon: crate::look::Icon, words: &str| {
             part(ui, l);
             ui.row().w_fill().h(HEAD).px(EDGE).gap(GAP).items_center().children(|ui| {
-                mark(ui, l, icon);
+                mark(ui, icon, l.dim);
                 ui.text(words).text_size(14.5);
             });
         };

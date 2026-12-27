@@ -4468,7 +4468,7 @@ mod tests {
     fn the_tasks_page_shows_who_is_on_what_and_all_it_did() {
         let mut h = with_tasks((1280, 1000));
         assert!(!h.app.sent.borrow().iter().all(|m| m["t"] != "tasks"));
-        for there in ["寫任務頁", "看一下 分頁列", "@claude · dev", "等你核准：刪掉舊圖", "整理第三章", "3 天前", "還沒執行過", "第 0 件"] {
+        for there in ["寫任務頁", "看一下 分頁列", "@claude · dev", "2 位在跑", "1 位等你", "最後執行：3 天前", "等你核准：刪掉舊圖", "整理第三章", "3 天前", "還沒執行過", "第 0 件"] {
             assert!(seen(&h, there), "{there}");
         }
         // By their names, whoever is at work.
