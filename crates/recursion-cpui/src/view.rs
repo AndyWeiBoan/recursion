@@ -4464,13 +4464,34 @@ mod tests {
         h.all(Role::Label).iter().any(|x| x.name() == Some(words))
     }
 
+    /// Unfolds what the first project had done.
+    fn past(h: &mut Harness<Window>) {
+        let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("歷史")).map(|x| x.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        h.click_at((at.x + 4.0, at.y + 4.0));
+        h.settle();
+    }
+
+    #[test]
+    fn what_waits_for_a_yes_is_told_with_its_command() {
+        let mut h = with_tasks((1280, 1000));
+        h.click(Role::Label, "等你核准：刪掉舊圖");
+        h.settle();
+        h.app.model.apply(json!({ "t": "task_turn", "mark": "1", "panel": "q", "from": "a", "msg": "x", "asked": { "text": "清一清舊圖" }, "messages": [
+            { "id": "x", "from": "a", "kind": "todo", "ts": 1, "turn": true, "todos": [{ "id": 1, "text": "刪掉舊圖", "state": "doing", "spans": [[1, 0]] }, { "id": 2, "text": "看有沒有破圖", "state": "todo", "spans": [] }] },
+            { "id": "ask", "from": "a", "kind": "permission", "ts": 2, "tool": "Bash", "summary": "rm old.png", "state": "pending" }] }));
+        h.settle();
+        picture(&mut h, "tasks-waits");
+        assert!(seen(&h, "Bash  rm old.png") && seen(&h, "步驟 0 / 2"));
+    }
+
     #[test]
     fn the_tasks_page_shows_who_is_on_what_and_all_it_did() {
         let mut h = with_tasks((1280, 1000));
         assert!(!h.app.sent.borrow().iter().all(|m| m["t"] != "tasks"));
-        for there in ["任務頁重做", "看一下 分頁列", "@claude · 1 / 3 · 寫任務頁", "2 位在跑", "1 位等你", "最後執行：3 天前", "等你核准：刪掉舊圖", "整理第三章", "3 天前", "還沒執行過", "第 0 件"] {
+        for there in ["任務頁重做", "看一下 分頁列", "@claude · 1 / 3 · 寫任務頁", "等你核准：刪掉舊圖", "整理第三章", "3 天前", "還沒執行過"] {
             assert!(seen(&h, there), "{there}");
         }
+        assert!(!seen(&h, "2 位在跑") && !seen(&h, "第 0 件"), "told by what is under it");
         // By their names, whoever is at work.
         let y = |name: &str| h.all(Role::Label).iter().filter(|x| x.name() == Some(name)).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap().y;
         assert!(y("Recursion") < y("網站改版") && y("網站改版") < y("讀書"));
@@ -4481,7 +4502,7 @@ mod tests {
         h.click(Role::Label, "3 天前");
         h.settle();
         assert_eq!(sent(&h, "task_turn").pop().unwrap()["msg"], "y");
-        assert!(seen(&h, "最後執行：3 天前"));
+        assert!(seen(&h, "@claude · 讀書 › 筆記 · 最後執行：3 天前"));
         // Its project's idle ones are folded by their own line, the other projects' stay.
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("閒置")).map(|x| x.rect()).filter(|r| r.x > 300.0).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
         h.click_at((at.x + 4.0, at.y + 4.0));
@@ -4508,9 +4529,9 @@ mod tests {
         h.app.model.apply(turn);
         h.settle();
         picture(&mut h, "tasks");
-        h.click(Role::Label, "第 0 件");
+        past(&mut h);
         h.settle();
-        for there in ["任務頁重做", "@claude · 2 / 4", "@claude · 4 步", "你交代的", "做任務頁", "看舊版", "測試", "先做左邊。", "cargo check"] {
+        for there in ["任務頁重做", "@claude · 2 / 4", "@claude · 4 步", "你交代的", "做任務頁", "步驟 1 / 3", "看舊版", "測試", "先做左邊。", "cargo check"] {
             assert!(seen(&h, there), "{there}");
         }
         assert!(!seen(&h, "cat 舊版.rs") && !seen(&h, "沒有錯") && !seen(&h, "ls 之前"), "another step's, and what is unfolded by a click");
@@ -4542,7 +4563,7 @@ mod tests {
         let mut h = with_tasks((1280, 820));
         h.click(Role::Label, "Agent 3");
         h.settle();
-        assert!(seen(&h, "Recursion › dev") && !seen(&h, "第 0 件"));
+        assert!(seen(&h, "@claude · Recursion › dev · 1 / 3 · 寫任務頁") && !seen(&h, "第 0 件"));
         picture(&mut h, "tasks-agents");
         // By how they stand, each group folded by its line.
         assert!(seen(&h, "還沒執行過") && seen(&h, "等你核准：刪掉舊圖"));
@@ -4554,10 +4575,9 @@ mod tests {
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("專案")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         h.click_at((at.x + 4.0, at.y + 4.0));
         h.settle();
-        h.click(Role::Label, "第 0 件");
-        h.settle();
+        past(&mut h);
         assert!(seen(&h, "第 1 件"));
-        // Folded, only its faces are left.
+        // Folded, how many are at work is left.
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         h.click_at((h.get(Role::Splitter, "清單的寬度").rect().x - 37.0, at.y + 8.0));
         h.settle();
@@ -4621,7 +4641,7 @@ mod tests {
         assert!(seen(&h, "任務頁重做") && !seen(&h, "到聊天看") && !seen(&h, "你交代的"));
         h.click(Role::Label, "任務頁重做");
         h.settle();
-        assert!(seen(&h, "Recursion › dev") && !seen(&h, "看一下 分頁列"));
+        assert!(seen(&h, "@claude · Recursion › dev · 正在做，這輪跑了 3 分") && !seen(&h, "看一下 分頁列"));
         h.click(Role::Button, "返回");
         h.settle();
         assert!(seen(&h, "看一下 分頁列"));
