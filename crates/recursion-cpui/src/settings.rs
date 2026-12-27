@@ -766,6 +766,7 @@ impl Window {
         if self.far.is_none() {
             self.release_box(ui);
         }
+        self.voice_box(ui, l);
         ui.row().w_fill().px(16).py(14).gap(16).items_center().rounded(10).border(1, l.line).children(|ui| {
             ui.column().w_fill().gap(4).children(|ui| {
                 ui.text(tr!("重啟背景服務")).text_size(13).font_semibold();

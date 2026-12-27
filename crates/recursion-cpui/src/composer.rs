@@ -33,6 +33,13 @@ pub struct Mention {
     past: Option<(String, usize, String)>,
 }
 
+impl Mention {
+    /// The box takes the keyboard, its caret there.
+    pub fn point(&mut self, at: usize) {
+        (self.focus, self.caret) = (true, Some(at));
+    }
+}
+
 /// An agent's mark in a thin ring that fills as its context does (ui/src/RingFace.tsx).
 fn face(ui: &mut Ui<'_>, m: &Member) {
     let (used, fg) = (m.context(), ui.theme().foreground);
@@ -227,6 +234,7 @@ impl Window {
         // Enter sends, Shift+Enter starts a line; while a word is being composed (注音) Enter is
         // the input method's and doesn't come here.
         let composing = !ui.input().preedit.is_empty();
+        let speaking = self.speaking(panel);
         let mut chosen = None;
         if !self.mention.names.is_empty() && !composing {
             let n = self.mention.names.len();
@@ -279,7 +287,7 @@ impl Window {
                 }
                 let edge = l.line_strong;
                 // In the dark the box shows by its ground alone until it is written in.
-                let rest = edge.alpha(if ui.theme().is_dark() { 0.0 } else { 0.7 });
+                let rest = if speaking { self.breath(ui.theme().foreground) } else { edge.alpha(if ui.theme().is_dark() { 0.0 } else { 0.7 }) };
                 // In the gap over the box: dragged, how high it is; pressed twice, as its lines again.
                 let handle = ui.row().w_fill().h(6).my(-6).children(|ui| ui.canvas(cpui::Sizing::FILL, 6).aria_role(cpui::accesskit::Role::Splitter).aria_label(tr!("輸入框的高度")).paint(|_| {}));
                 if handle.hovered() || handle.pressed() {
@@ -308,6 +316,9 @@ impl Window {
                         self.acts.push(Act::Send(json!({ "t": "ws_stop", "panel": panel })));
                     }
                     let input = ui.row().w_fill().px(7).children(|ui| {
+                        if speaking {
+                            return self.spoken(ui, &draft.text, tall, l);
+                        }
                         let mut th = ui.theme().with_font_size(15);
                         th.muted_foreground = l.dim2;
                         ui.with_theme(th, |ui| {
@@ -317,7 +328,7 @@ impl Window {
                             if tall > 0.0 { input.multiline(1).h(tall).response() } else { input.multiline(1).max_rows(10).response() }
                         })
                     });
-                    if std::mem::take(&mut self.mention.focus) {
+                    if !speaking && std::mem::take(&mut self.mention.focus) {
                         ui.focus(&input);
                         let to = self.mention.caret.take().unwrap_or(draft.text.len());
                         ui.select_text(&input, to..to);
@@ -344,14 +355,24 @@ impl Window {
                         reformat(ui, &input, &draft.text, f);
                     }
                     let lists = ui.row().w_fill().h(32).gap(1).items_center().children(|ui| {
-                        let lists = self.tools(ui, panel, &draft);
-                        ui.spacer();
-                        self.members(ui, panel, &chat, &draft.text, l);
-                        let empty = !draft.ready() && self.files_coming(panel) == 0;
+                        let lists = if speaking {
+                            let here = self.open.as_deref() == Some(panel) && !ui.is_dialog_open("settings");
+                            self.wave(ui, l, here);
+                            None
+                        } else {
+                            let lists = self.tools(ui, panel, &draft, handle.rect().w < 380.0);
+                            ui.spacer();
+                            self.members(ui, panel, &chat, &draft.text, l);
+                            let at = self.mention.stood.filter(|_| self.open.as_deref() == Some(panel)).unwrap_or(draft.text.len());
+                            self.microphone(ui, panel, at);
+                            Some(lists)
+                        };
+                        ui.row().w(4).children(|_| {});
+                        let empty = speaking || !draft.ready() && self.files_coming(panel) == 0;
                         let mut th = ui.theme();
                         (th.radius, th.control_height_sm, th.font_size_sm) = (16.0, 32.0, 14.0);
                         ui.with_theme(th, |ui| {
-                            if chat.active && empty {
+                            if chat.active && empty && !speaking {
                                 if ui.button(tr!("停止")).icon(icons::STOP).icon_only().small().tooltip(tr!("停止所有 agent")).clicked() {
                                     self.acts.push(Act::Send(json!({ "t": "ws_stop", "panel": panel })));
                                 }
@@ -377,7 +398,9 @@ impl Window {
                         ui.request_repaint();
                     }
                 }
-                self.lists(ui, lists, &whole, panel, &mut draft, l);
+                if let Some(lists) = lists {
+                    self.lists(ui, lists, &whole, panel, &mut draft, l);
+                }
                 // Its edges are the box too.
                 self.mention.focus |= whole.clicked();
                 if !self.mention.names.is_empty() {
@@ -503,7 +526,7 @@ impl Window {
     }
 
     /// The buttons under the words; of these, the two that open a list over the box.
-    fn tools(&mut self, ui: &mut Ui<'_>, panel: &str, d: &Draft) -> [Response; 2] {
+    fn tools(&mut self, ui: &mut Ui<'_>, panel: &str, d: &Draft, narrow: bool) -> [Response; 2] {
         if tool(ui, icons::FORMAT, tr!("格式"), self.formats).clicked() {
             self.formats = !self.formats;
         }
@@ -538,7 +561,8 @@ impl Window {
             }
         }
         let (icon, tip) = if self.tall { (icons::ZOOM_OUT, tr!("收回輸入框")) } else { (icons::ZOOM_IN, tr!("放大輸入框")) };
-        if tool(ui, icon, tip, self.tall).clicked() {
+        // The first to go where there is no room for all: the box is made higher by its edge too.
+        if (!narrow || self.tall) && tool(ui, icon, tip, self.tall).clicked() {
             self.tall = !self.tall;
             self.mention.focus = true;
         }

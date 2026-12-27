@@ -41,6 +41,7 @@ mod tabs;
 mod tasks;
 mod update;
 mod view;
+mod voice;
 mod web;
 mod wiki;
 

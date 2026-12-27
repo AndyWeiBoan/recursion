@@ -25,6 +25,8 @@ bin=$app/target/debug/recursion-cpui
 build() {
   cargo build -q --manifest-path crates/recursion-doc/Cargo.toml || return
   [ "$(uname)" = Darwin ] || cargo build -q --manifest-path crates/recursion-web/Cargo.toml || return
+  # What the microphone beside send runs.
+  cargo build -q --manifest-path tools/recursion-stt/Cargo.toml || return
   cargo build -q --manifest-path "$app/Cargo.toml"
 }
 build

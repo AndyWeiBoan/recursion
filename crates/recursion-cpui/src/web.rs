@@ -30,11 +30,11 @@ const PATIENCE: Duration = Duration::from_secs(50);
 const UNSEEN: (i32, i32, f32) = (1280, 800, 1.0);
 
 /// One of the programs that draw: beside this one, or where its own code is built.
-fn beside(name: &str) -> Option<PathBuf> {
+pub fn beside(name: &str) -> Option<PathBuf> {
     let me = std::env::current_exe().ok()?;
-    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../{name}/target/debug/{name}"));
+    let dev = ["..", "../../tools"].map(|d| Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("{d}/{name}/target/debug/{name}")));
     // A test is a folder further down.
-    me.ancestors().skip(1).take(2).map(|d| d.join(name)).chain(cfg!(debug_assertions).then_some(dev)).find(|p| p.is_file())
+    me.ancestors().skip(1).take(2).map(|d| d.join(name)).chain(dev.into_iter().filter(|_| cfg!(debug_assertions))).find(|p| p.is_file())
 }
 
 /// Blitz's, which draws documents.

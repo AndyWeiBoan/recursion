@@ -350,6 +350,7 @@ pub struct Window {
     pub menu_quote: Option<(String, String)>,
     pub hushed: Option<String>,
     pub hush: bool,
+    pub voice: crate::voice::Voice,
     /// The chat and its message to begin again from, and what the box held before.
     pub rewinding: Option<(String, String)>,
     pub held: Option<Draft>,
@@ -462,6 +463,7 @@ impl Window {
             menu_quote: None,
             hushed: None,
             hush: false,
+            voice: Default::default(),
             rewinding: None,
             held: None,
             on_way: vec![],
@@ -1609,6 +1611,7 @@ impl App for Window {
         }
         // Softer at its start than the app's (ui/src/styles.css, .side-slot), which is most of the way
         // there within three frames; the chat goes along.
+        self.hears(ui);
         self.sight = ui.animate_with("side", if self.prefs.side_open { 1.0 } else { 0.0 }, crate::look::slide());
         ui.stack().fill().children(|ui| {
             // The panes borrow the window one after the other.
@@ -1663,7 +1666,7 @@ impl App for Window {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::chat::{rows, Row};
     use crate::model::Msg;
@@ -4426,7 +4429,7 @@ mod tests {
         assert!(left.is_empty(), "{left:#?}");
     }
 
-    fn sample() -> Harness<Window> {
+    pub fn sample() -> Harness<Window> {
         let codex = "草稿跟著聊天走。從 dev 切到 release，再回來時，文字和引用都應該還在。\n\n| 操作 | 回來時看到 |\n|---|---|\n| 切換聊天 | 原本的草稿與引用 |\n| 閱讀舊訊息 | 停在原來的位置 |\n| 回到最新 | 繼續跟著新訊息捲動 |";
         let t = |id: &str, seq: u64, from: &str, text: &str| json!({ "id": id, "seq": seq, "ts": 1_766_000_000_000u64, "from": from, "kind": "text", "text": text, "turn": true });
         let messages = json!([

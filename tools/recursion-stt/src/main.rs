@@ -6,6 +6,12 @@
 //! samples — writes one line: `{"text":…,"ms":…}` or `{"error":…}`. A frame of 0 samples is a
 //! ping (answered with empty text). Stdin closing (the app quit) or no frame for N seconds
 //! (default 300) ends it: a model takes ~400 MB, kept only while someone is dictating.
+//!
+//! `--dictate --model <dir>`: hears the microphone itself (dictate.rs). `--fetch --model <dir>`: gets
+//! the model (fetch.rs).
+mod dictate;
+mod fetch;
+
 use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceModelConfig};
 use std::io::{BufWriter, Read, Write};
 use std::sync::mpsc;
@@ -40,6 +46,33 @@ fn fix_case(text: &str, words: &[String]) -> String {
     out
 }
 
+struct Reader {
+    recognizer: OfflineRecognizer,
+    words: Vec<String>,
+}
+
+impl Reader {
+    fn new(dir: &std::path::Path, words: Vec<String>) -> Option<Reader> {
+        let mut config = OfflineRecognizerConfig::default();
+        config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
+            model: Some(dir.join("model.int8.onnx").to_string_lossy().into()),
+            language: Some("auto".into()),
+            use_itn: true,
+        };
+        config.model_config.tokens = Some(dir.join("tokens.txt").to_string_lossy().into());
+        config.model_config.num_threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4) as i32);
+        OfflineRecognizer::create(&config).map(|recognizer| Reader { recognizer, words })
+    }
+
+    fn read(&self, samples: &[f32]) -> String {
+        let stream = self.recognizer.create_stream();
+        stream.accept_waveform(RATE, samples);
+        self.recognizer.decode(&stream);
+        let raw = stream.get_result().map(|r| r.text).unwrap_or_default();
+        fix_case(&zhconv::zhconv(raw.trim(), zhconv::Variant::ZhTW), &self.words)
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let Some(dir) = arg(&args, "--model") else {
@@ -49,6 +82,12 @@ fn main() {
     let idle = Duration::from_secs(arg(&args, "--idle-secs").and_then(|s| s.parse().ok()).unwrap_or(300));
     let words: Vec<String> = arg(&args, "--words").map(|s| s.split(',').map(|w| w.trim().to_string()).collect()).unwrap_or_default();
     let dir = std::path::Path::new(&dir);
+    if args.iter().any(|a| a == "--dictate") {
+        return dictate::run(dir, words);
+    }
+    if args.iter().any(|a| a == "--fetch") {
+        return fetch::run(dir);
+    }
     let mut out = BufWriter::new(std::io::stdout().lock());
     let say = |out: &mut BufWriter<std::io::StdoutLock>, v: serde_json::Value| {
         let _ = writeln!(out, "{v}");
@@ -56,15 +95,7 @@ fn main() {
     };
 
     let t = Instant::now();
-    let mut config = OfflineRecognizerConfig::default();
-    config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
-        model: Some(dir.join("model.int8.onnx").to_string_lossy().into()),
-        language: Some("auto".into()),
-        use_itn: true,
-    };
-    config.model_config.tokens = Some(dir.join("tokens.txt").to_string_lossy().into());
-    config.model_config.num_threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4) as i32);
-    let Some(recognizer) = OfflineRecognizer::create(&config) else {
+    let Some(reader) = Reader::new(dir, words) else {
         say(&mut out, serde_json::json!({ "error": "the speech model didn't load" }));
         std::process::exit(1);
     };
@@ -109,11 +140,7 @@ fn main() {
             continue;
         }
         let t = Instant::now();
-        let stream = recognizer.create_stream();
-        stream.accept_waveform(RATE, &samples);
-        recognizer.decode(&stream);
-        let raw = stream.get_result().map(|r| r.text).unwrap_or_default();
-        let text = fix_case(&zhconv::zhconv(raw.trim(), zhconv::Variant::ZhTW), &words);
+        let text = reader.read(&samples);
         say(&mut out, serde_json::json!({ "text": text, "ms": t.elapsed().as_millis() as u64 }));
     }
 }
