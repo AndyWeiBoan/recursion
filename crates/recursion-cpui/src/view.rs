@@ -343,6 +343,8 @@ pub struct Window {
     pub unfolded: HashSet<String>,
     /// The chat something was just unfolded in, which doesn't keep to its end till it is back there.
     pub kept: Option<(String, u8)>,
+    /// Whether each chat was at its end when last drawn.
+    pub at_end: HashMap<String, bool>,
     pub cards: crate::openui::Kept,
     pub prefs: Prefs,
     /// The theme set last.
@@ -377,6 +379,7 @@ pub struct Window {
     pub search: String,
     pub materials: Option<Tab>,
     pub mat: crate::materials::State,
+    pub find: crate::find::State,
     pub poll: PollForm,
     pub renaming: Renaming,
     pub set: crate::settings::State,
@@ -460,6 +463,7 @@ impl Window {
             read: HashMap::new(),
             unfolded: HashSet::new(),
             kept: None,
+            at_end: Default::default(),
             cards: HashMap::new(),
             saved: prefs.clone(),
             prefs,
@@ -485,6 +489,7 @@ impl Window {
             search: String::new(),
             materials: None,
             mat: Default::default(),
+            find: Default::default(),
             poll: PollForm::default(),
             renaming: Renaming::default(),
             set: Default::default(),
@@ -1397,6 +1402,7 @@ impl Window {
         self.browse_dialog(ui);
         self.webkit_dialog(ui);
         self.split_keys(ui);
+        self.find_keys(ui);
         self.settings(ui);
         self.reading(ui);
         self.changes(ui);
@@ -1469,8 +1475,12 @@ impl Window {
             Some(p) if self.is_terminal(&p) => self.terminal(ui, &p),
             Some(p) if !self.is_chat(&p) => self.browser(ui, &p),
             Some(p) if self.model.chats.contains_key(&p) => {
+                // The materials lie over the chat; what is looked for in it must not be under them.
+                let room = ui.available_width();
+                let wide = self.prefs.materials.clamp(280.0, 720.0) + 5.0;
+                let beside = if self.materials == Some(Tab::Find) && room - wide >= 420.0 { wide } else { 0.0 };
                 ui.stack().fill().children(|ui| {
-                    ui.column().fill().children(|ui| {
+                    ui.column().fill().pr(beside).children(|ui| {
                         if let Some((_, of)) = self.set.chat.clone().filter(|(of, _)| *of == p) {
                             return self.chat_settings(ui, &p, of);
                         }
@@ -4432,7 +4442,7 @@ pub mod tests {
             picture(h, &format!("en-{name}"));
         };
         see(&mut h, "chat");
-        for (tab, name) in [(Tab::All, "materials"), (Tab::Threads, "threads"), (Tab::Tasks, "tasks"), (Tab::Polls, "polls"), (Tab::Know, "knowledge-tab")] {
+        for (tab, name) in [(Tab::All, "materials"), (Tab::Threads, "threads"), (Tab::Tasks, "tasks"), (Tab::Polls, "polls"), (Tab::Know, "knowledge-tab"), (Tab::Find, "find-tab")] {
             h.app.materials = Some(tab);
             see(&mut h, name);
         }
@@ -5139,6 +5149,93 @@ pub mod tests {
         h.settle();
         let saved = sent(&h, "recap_save");
         assert_eq!((saved.len(), saved[0]["draft"]["title"].as_str()), (1, Some("白板與知識")));
+    }
+
+    /// What the daemon would answer to the last search asked for.
+    fn find(h: &mut Harness<Window>, q: &str, hits: Vec<Value>) {
+        h.advance(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(260));
+        h.settle();
+        let ask = sent(h, "ws_find").pop().unwrap();
+        assert_eq!(ask["query"], q);
+        h.app.model.apply(json!({ "t": "ws_found", "panel": "p", "query": q, "who": ask["who"], "tools": ask["tools"], "n": hits.len(), "hits": hits }));
+        h.settle();
+    }
+
+    #[test]
+    fn words_are_looked_for_in_the_chat_and_gone_to() {
+        let hit = |id: &str, seq: u64, from: &str, text: &str, recap: Option<u64>| json!({ "id": id, "seq": seq, "ts": 1_790_000_000_000u64, "from": from, "kind": "text", "text": text, "recap": recap });
+        let far = format!("{}\n\n這裡的捲軸要快\n\n```rust\nlet 捲軸 = 1;\n```", "很長的一段話。\n\n".repeat(60));
+        let mut all: Vec<Value> = (100..200).map(|i| msg(&i.to_string(), i, "you", "text", if i == 199 { "**捲軸**很卡 Scroll" } else { "別的話" })).collect();
+        all[50] = msg("150", 150, "a", "text", &far);
+        let mut h = window(all);
+        h.app.model.chats.get_mut("p").unwrap().older = 99;
+        h.settle();
+        h.shortcut(Shortcut::command('f'));
+        h.settle();
+        assert_eq!(h.app.materials, Some(Tab::Find));
+        h.type_text("捲軸");
+        h.settle();
+        assert!(sent(&h, "ws_find").is_empty(), "not while it is written");
+        find(&mut h, "捲軸", vec![hit("r", 3, "you", "舊的捲軸", Some(7)), hit("20", 20, "a", "更早的捲軸", None), hit("150", 150, "a", "這裡的捲軸要快", None), hit("199", 199, "you", "捲軸很卡 Scroll", None)]);
+        assert!(shows(&h, "– / 3") && shows(&h, "已封存的（點開看）") && h.app.find.at.is_none());
+        h.key(Key::Enter);
+        h.settle();
+        assert!(shows(&h, "3 / 3"));
+        picture(&mut h, "find");
+        // Up in a long answer: to the words, not to its beginning.
+        h.key(Key::Enter);
+        h.settle();
+        assert!(shows(&h, "2 / 3") && h.app.find.jump.is_none());
+        picture(&mut h, "find_up");
+        let y = h.all(Role::Label).iter().find(|e| e.name().is_some_and(|n| n.contains("這裡的捲軸要快")) && e.rect().x < 700.0).map(|e| e.rect().y);
+        assert!(y.is_some_and(|y| (60.0..600.0).contains(&y)), "{y:?}");
+        // Not fetched yet.
+        h.click(Role::Button, "上一個");
+        h.settle();
+        let ask = sent(&h, "ws_messages").pop().unwrap();
+        assert_eq!((&ask["before"], &ask["from"]), (&json!(100), &json!(20)));
+        h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": (1..100).map(|i| msg(&i.to_string(), i, "a", "text", if i == 20 { "更早的捲軸" } else { "舊話" })).collect::<Vec<_>>(), "older": 0 }));
+        h.settle();
+        assert!(shows(&h, "1 / 3") && h.app.find.jump.is_none() && h.app.at.0 < h.app.at.1 / 2.0, "{:?}", h.app.at);
+        picture(&mut h, "find_far");
+        h.click(Role::Button, "下一個");
+        h.click(Role::Button, "下一個");
+        h.click(Role::Button, "下一個");
+        h.settle();
+        assert!(shows(&h, "1 / 3"), "past the last, the first");
+        // One's own only.
+        h.click(Role::TextInput, "在這個聊天裡找");
+        let you = h.all(Role::Label).iter().filter(|e| e.name() == Some("你")).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        h.click_at((you.x + 4.0, you.y + 4.0));
+        find(&mut h, "捲軸", vec![hit("199", 199, "you", "捲軸很卡 Scroll", None)]);
+        assert_eq!(sent(&h, "ws_find").pop().unwrap()["who"], "you");
+        h.click(Role::TextInput, "在這個聊天裡找");
+        h.key(Key::Escape);
+        h.advance(Duration::from_secs(1));
+        h.settle();
+        assert!(h.app.materials.is_none() && h.app.model.found.is_none() && h.app.find.want.query == "捲軸");
+    }
+
+    #[test]
+    fn what_was_fetched_to_be_gone_to_is_let_go_of() {
+        let all = |r: std::ops::Range<u64>| r.map(|i| msg(&i.to_string(), i, "you", "text", "話")).collect::<Vec<_>>();
+        let mut h = window(all(801..1001));
+        h.app.model.chats.get_mut("p").unwrap().older = 800;
+        h.app.materials = Some(Tab::Find);
+        h.settle();
+        h.app.find.jump = Some(crate::find::Jump { panel: "p".into(), id: "5".into(), seq: 5, drawn: None });
+        h.settle();
+        h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": all(1..801), "older": 0 }));
+        h.settle();
+        h.app.materials = None;
+        h.settle();
+        assert!(h.app.model.chats["p"].messages.len() == 1000 && h.app.find.jump.is_none(), "still read up there");
+        h.click(Role::Button, "回到最新");
+        h.settle();
+        let c = &h.app.model.chats["p"];
+        assert_eq!((c.messages.len(), c.older, c.messages[0].seq), (200, 800, 801));
+        assert!(h.app.at.0 >= h.app.at.1 - 1.0 && h.app.kept.is_none());
     }
 
     #[test]

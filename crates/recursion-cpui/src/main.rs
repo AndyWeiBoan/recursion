@@ -15,6 +15,7 @@ mod daemon;
 mod dash;
 mod extras;
 mod file_icons;
+mod find;
 mod home;
 mod hosts;
 mod i18n;

@@ -285,6 +285,8 @@ enum In {
     WsAttach { panel: String },
     /// Messages of a chat kept before those it was sent with (`Hub::messages_slice`).
     WsMessages { panel: String, #[serde(default)] before: u64, #[serde(default)] from: Option<u64>, #[serde(default)] around: Option<String>, #[serde(default)] limit: Option<usize> },
+    /// Where words are in a chat (agents/find.rs): `who` said them (all if none), tool calls too.
+    WsFind { panel: String, query: String, #[serde(default)] who: Option<String>, #[serde(default)] tools: bool },
     WsAddAgent { panel: String, kind: AgentKind, alias: String, model: Option<String>, account: Option<String>, #[serde(default)] mode: workspace::PermMode },
     WsSetMode { panel: String, member: String, mode: workspace::PermMode },
     /// The roles an agent holds in its chat (roles.rs ids).
@@ -1709,6 +1711,11 @@ impl App {
             }
             WsMessages { panel, before, from, around, limit } => {
                 reply = Some(self.hub.messages_slice(&panel, before, from, around.as_deref(), limit.unwrap_or(300)).to_string());
+                changed = false;
+            }
+            WsFind { panel, query, who, tools } => {
+                let hub = self.hub.clone();
+                reply = Some(tokio::task::spawn_blocking(move || hub.find(&panel, &query, who, tools).to_string()).await.map_err(|e| e.to_string())?);
                 changed = false;
             }
             WsTranslate { panel, msg, quote } => {

@@ -223,6 +223,16 @@ fn put_away(lines: &mut Vec<Row>, chat: &Chat) {
     lines.insert(before, Row::Away { at, recap });
 }
 
+/// The line a message is on: its own, or the one its turn's tool calls are folded into.
+fn row_of(lines: &[Row], messages: &[Msg], id: &str) -> Option<usize> {
+    let i = messages.iter().position(|m| m.id == id)?;
+    let own = lines.iter().position(|r| matches!(r, Row::Text { at, .. } | Row::Doc(at) | Row::Note(at) if *at == i));
+    let held = || lines.iter().position(|r| matches!(r, Row::Tools(c) | Row::Subs(c) | Row::Todo { calls: c, .. } if c.contains(&i)));
+    // A document written again in its turn has one card, of its latest writing.
+    let card = || lines.iter().position(|r| matches!(r, Row::Doc(at) if messages[*at].doc == messages[i].doc && *at > i && !messages[i].doc.is_empty()));
+    own.or_else(held).or_else(card)
+}
+
 fn redo(m: &Msg) -> bool {
     m.from == "you" && m.asks.iter().any(|a| a == "redo")
 }
@@ -243,6 +253,8 @@ pub fn open_with_system(what: &str) {
 impl Window {
     pub fn log(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let l = look(ui);
+        self.let_go_found(panel, self.at_end.get(panel).copied().unwrap_or(false));
+        self.find_line(panel);
         let chat = &self.model.chats[panel];
         // With the window split, what is selected is in the one in use.
         let used = self.open.as_deref() == Some(panel);
@@ -316,6 +328,19 @@ impl Window {
         let held = self.kept.as_ref().is_some_and(|h| h.0 == panel);
         // Its own place for each chat: one goes back to where it was read.
         let logins = &logins;
+        // What is looked for: the words, whose, and the one gone to.
+        let found = self.model.found.as_ref().filter(|f| self.materials == Some(crate::materials::Tab::Find) && f.panel == panel && used);
+        let sought = found.map(|f| (crate::find::words(&f.want.query), f.want.who.clone())).filter(|s| !s.0.is_empty());
+        let gone_to = found.and_then(|f| f.hits.get(self.find.at?)).filter(|h| h.recap.is_none());
+        let (bg, fg) = (ui.theme().background, ui.theme().foreground);
+        let marks = |m: &Msg| {
+            let (words, _) = sought.as_ref().filter(|s| s.1.as_ref().is_none_or(|w| *w == m.from))?;
+            Some((words.as_slice(), crate::find::ink(l, bg, fg, gone_to.is_some_and(|h| h.id == m.id))))
+        };
+        let lit = gone_to.and_then(|h| row_of(lines, &chat.messages, &h.id));
+        let jump = self.find.jump.clone().filter(|j| j.panel == panel);
+        let to = jump.as_ref().and_then(|j| row_of(lines, &chat.messages, &j.id));
+        let mut landed: Option<Rect> = None;
         let covered = self.materials.map(|_| self.mat.left());
         let (top, away) = ui.key(panel, |ui| ui.column().fill().children(|ui| {
             // The turn the pointer is on, by its first line.
@@ -338,15 +363,15 @@ impl Window {
                         ui.text(tr!("送出後，從這裡開始的訊息都會被刪除")).text_size(12).text_color(l.err);
                     });
                 }
-                ui.row().w_fill().px(20).justify_center().opacity(if doomed { 0.35 } else { 1.0 }).when(i + 1 == lines.len(), |r| r.pb(56)).children(|ui| {
+                ui.row().w_fill().px(20).justify_center().when(lit == Some(i), |r| r.bg(l.lit(0.28))).opacity(if doomed { 0.35 } else { 1.0 }).when(i + 1 == lines.len(), |r| r.pb(56)).children(|ui| {
                     ui.column().w_fill().max_w(WIDE).children(|ui| match &lines[i] {
                         Row::Name(at) => {
                             let m = &chat.messages[*at];
-                            Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins }.named(ui, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name));
+                            Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins, marks: marks(m) }.named(ui, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name));
                         }
                         Row::Text { at, head } => {
                             let m = &chat.messages[*at];
-                            let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins };
+                            let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins, marks: marks(m) };
                             let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name)) };
                             link = link.take().or(clicked);
                             places.push((*at, r.rect()));
@@ -359,7 +384,7 @@ impl Window {
                             if m.streaming || at_work(&m.from) && last.get(m.from.as_str()) == Some(at) {
                                 ui.column().h(34).children(|_| {});
                             } else {
-                                Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: false, logins }.actions(ui);
+                                Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: false, logins, marks: marks(m) }.actions(ui);
                             }
                         }
                         Row::Think { at, calls, plans } => ui.column().w_fill().pl(IN - 8).children(|ui| {
@@ -462,6 +487,9 @@ impl Window {
                 });
                 });
                 let r = row.rect();
+                if to == Some(i) {
+                    landed = Some(r);
+                }
                 if at.is_some_and(|(x, y)| (r.x..r.right()).contains(&x) && (r.y..r.bottom()).contains(&y)) {
                     on = lines[..=i].iter().rev().find_map(|r| match r {
                         Row::Name(at) | Row::Text { at, head: true } => Some(*at),
@@ -474,6 +502,28 @@ impl Window {
             let on = on.filter(|_| at.is_some_and(|(x, y)| (r.y..r.bottom()).contains(&y) && covered.is_none_or(|left| x < left)));
             if on != over {
                 ui.local_mut("turn", || None, |o| *o = on);
+                ui.request_repaint();
+            }
+            if let Some((j, row)) = jump.as_ref().zip(to) {
+                self.kept = Some((panel.into(), 0));
+                match (j.drawn, landed.filter(|r| r.h > 0.0), ui.scroll_metrics(&log)) {
+                    (Some(2..), Some(at), Some(m)) => {
+                        // Its words a third down: in a long one they may be far below its beginning.
+                        let part = sought.as_ref().zip(chat.messages.iter().find(|x| x.id == j.id)).map_or(0.0, |(s, x)| {
+                            let text = crate::find::low(&x.text);
+                            let first = s.0.iter().filter_map(|w| crate::find::places(&text, w).next()).min().unwrap_or(0);
+                            first as f32 / text.len().max(1) as f32
+                        });
+                        let view = log.rect();
+                        ui.set_scroll_offset(&log, (m.offset + at.y + at.h * part - view.y - view.h * 0.3).clamp(0.0, m.max_offset()));
+                        self.find.jump = None;
+                    }
+                    (None, ..) => {
+                        ui.set_top_row(&log, row, 0);
+                        self.find.jump = Some(crate::find::Jump { drawn: Some(0), ..j.clone() });
+                    }
+                    (n, ..) => self.find.jump = Some(crate::find::Jump { drawn: n.map(|n| n.saturating_add(1)), ..j.clone() }).filter(|_| n < Some(60)),
+                }
                 ui.request_repaint();
             }
             let away = !ui.is_scrolled_to_end(&log);
@@ -490,6 +540,9 @@ impl Window {
             }
             (ui.top_row(&log).0, away)
         }));
+        if self.at_end.get(panel) != Some(&!away) {
+            self.at_end.insert(panel.into(), !away);
+        }
         if self.unfolded.symmetric_difference(&folds).any(|k| !k.starts_with("hold:")) {
             self.kept = Some((panel.into(), 0));
             ui.request_repaint();
@@ -520,6 +573,48 @@ impl Window {
         if away && top < 20 {
             if let Some(ask) = self.model.ask_older(panel) {
                 self.send(ask);
+            }
+        }
+    }
+
+    /// The message searched for that is gone to: fetched, and unfolded, if it isn't there.
+    fn find_line(&mut self, panel: &str) {
+        let Some(j) = self.find.jump.clone().filter(|j| j.panel == panel && j.drawn.is_none()) else { return };
+        let chat = &self.model.chats[panel];
+        let Some(i) = chat.messages.iter().position(|m| m.id == j.id) else {
+            if chat.loading_older {
+                return;
+            }
+            match self.model.ask_from(panel, j.seq).filter(|a| a["before"].as_u64() > Some(j.seq)) {
+                Some(ask) => {
+                    self.find.fetched = Some(panel.into());
+                    self.send(ask);
+                }
+                None => {
+                    self.find.jump = None;
+                    self.acts.push(Act::Say(tr!("這則訊息已經不在聊天裡了").into()));
+                }
+            }
+            return;
+        };
+        // In an answer that was asked for again: that one is opened.
+        let Some((_, lines)) = self.lines.get(panel).filter(|l| l.0 == chat.rev) else { return };
+        if row_of(lines, &chat.messages, &j.id).is_some() {
+            return;
+        }
+        let from = &chat.messages[i].from;
+        let folded = lines.iter().filter_map(|r| match r {
+            Row::Earlier(at) if *at <= i && chat.messages[*at].from == *from => Some(*at),
+            _ => None,
+        }).max();
+        match folded {
+            Some(at) => {
+                self.unfolded.insert(earlier(&chat.messages[at]));
+                self.lines.remove(panel);
+            }
+            None => {
+                self.find.jump = None;
+                self.acts.push(Act::Say(tr!("這則訊息在聊天裡沒有顯示").into()));
             }
         }
     }
@@ -606,6 +701,8 @@ struct Say<'a> {
     over: bool,
     /// Whose login each agent has.
     logins: &'a HashMap<&'a str, String>,
+    /// The words looked for, and what marks them here.
+    marks: Option<(&'a [Vec<char>], (cpui::Color, Option<cpui::Color>))>,
 }
 
 impl Say<'_> {
@@ -614,13 +711,20 @@ impl Say<'_> {
         let mut h = DefaultHasher::new();
         m.text.hash(&mut h);
         let who = self.chat.names(look(ui).accent);
-        format!("{who:?}").hash(&mut h);
+        format!("{who:?}{:?}", self.marks).hash(&mut h);
         let h = h.finish();
         let blocks = match self.read.get(&m.id) {
             Some((was, b)) if *was == h => b.clone(),
             _ => {
                 let mut b = markdown::parse(&m.text);
                 markdown::name(&mut b, &who);
+                if let Some((words, ink)) = self.marks {
+                    // Not in those that have but some of them: they weren't found.
+                    let text = crate::find::low(&m.text);
+                    if words.iter().all(|w| crate::find::places(&text, w).next().is_some()) {
+                        markdown::mark(&mut b, words, ink);
+                    }
+                }
                 let b = Rc::new(b);
                 self.read.insert(m.id.clone(), (h, b.clone()));
                 b

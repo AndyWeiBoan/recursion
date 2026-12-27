@@ -14,6 +14,8 @@ pub struct Run {
     pub link: Option<String>,
     /// Of an agent named in it.
     pub color: Option<Color>,
+    /// Behind words looked for.
+    pub bg: Option<Color>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +23,8 @@ pub enum Block {
     Para(Vec<Run>),
     Head(u8, Vec<Run>),
     Code { lang: String, text: String },
+    /// Code with words looked for in it.
+    CodeLit { lang: String, runs: Vec<Run> },
     /// A list's item: how deep, its marker ("•", "3."), its words.
     Item { depth: u8, marker: String, runs: Vec<Run> },
     Quote(Vec<Run>),
@@ -155,7 +159,7 @@ pub fn name(blocks: &mut [Block], who: &[(String, Color)]) {
         match b {
             Block::Para(r) | Block::Head(_, r) | Block::Item { runs: r, .. } | Block::Quote(r) => named(r, who),
             Block::Table(rows) => rows.iter_mut().flatten().for_each(|r| named(r, who)),
-            Block::Code { .. } | Block::Rule => {}
+            Block::Code { .. } | Block::CodeLit { .. } | Block::Rule => {}
         }
     }
 }
@@ -199,6 +203,54 @@ fn named(runs: &mut Vec<Run>, who: &[(String, Color)]) {
     }
 }
 
+/// Marks the words looked for, wherever they are: behind them, and in the ink given.
+pub fn mark(blocks: &mut [Block], words: &[Vec<char>], ink: (Color, Option<Color>)) {
+    for b in blocks {
+        match b {
+            Block::Para(r) | Block::Head(_, r) | Block::Item { runs: r, .. } | Block::Quote(r) => lit(r, words, ink),
+            Block::Table(rows) => rows.iter_mut().flatten().for_each(|r| lit(r, words, ink)),
+            // Those of ours are cards, read from their source.
+            Block::Code { lang, text } if !lang.eq_ignore_ascii_case("openui") => {
+                let mut runs = vec![Run { text: text.clone(), ..Run::default() }];
+                lit(&mut runs, words, ink);
+                if runs.len() > 1 || runs[0].bg.is_some() {
+                    *b = Block::CodeLit { lang: std::mem::take(lang), runs };
+                }
+            }
+            Block::Code { .. } | Block::CodeLit { .. } | Block::Rule => {}
+        }
+    }
+}
+
+pub fn lit(runs: &mut Vec<Run>, words: &[Vec<char>], (bg, color): (Color, Option<Color>)) {
+    for r in std::mem::take(runs) {
+        match runs.last_mut() {
+            Some(w) if Run { text: String::new(), ..w.clone() } == (Run { text: String::new(), ..r.clone() }) => w.text.push_str(&r.text),
+            _ => runs.push(r),
+        }
+    }
+    for r in std::mem::take(runs) {
+        let low = crate::find::low(&r.text);
+        let mut on = vec![false; low.len()];
+        for w in words {
+            crate::find::places(&low, w).for_each(|i| on[i..i + w.len()].fill(true));
+        }
+        if !on.contains(&true) {
+            runs.push(r);
+            continue;
+        }
+        let mut last = None;
+        for (c, on) in r.text.chars().zip(on) {
+            if last != Some(on) {
+                let of = Run { text: String::new(), ..r.clone() };
+                runs.push(if on { Run { bg: Some(bg), color: color.or(r.color), ..of } } else { of });
+                last = Some(on);
+            }
+            runs.last_mut().unwrap().text.push(c);
+        }
+    }
+}
+
 /// Words with their styles; the link clicked, if one was.
 fn words(ui: &mut Ui<'_>, runs: &[Run], size: f32, color: Option<Color>, bold: bool) -> Option<String> {
     let t = ui.rich_text(|t| {
@@ -211,6 +263,7 @@ fn words(ui: &mut Ui<'_>, runs: &[Run], size: f32, color: Option<Color>, bold: b
             let x = if r.bold || bold { x.font_weight(FontWeight::BOLD) } else { x };
             let x = if r.italic { x.italic() } else { x };
             let x = if r.strike { x.line_through() } else { x };
+            let x = if let Some(c) = r.bg { x.bg(c) } else { x };
             if let Some(c) = r.color {
                 x.text_color(c);
             }
@@ -284,16 +337,34 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32) -> Option<String> {
                     ui.column().w_fill().children(|ui| clicked = clicked.take().or(words(ui, r, size - 1.0, Some(l.dim), false)));
                 });
             }
-            Block::Code { lang, text } => {
+            Block::Code { lang, .. } | Block::CodeLit { lang, .. } => {
                 ui.column().w_fill().bg(l.side.mix(th.background, 0.3)).border(1, l.line).rounded_md().px(12).py(8).gap(4).children(|ui| {
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.text(lang).text_size(12).text_color(l.dim);
                         ui.spacer();
                         if ui.button(tr!("複製")).ghost().small().clicked() {
-                            ui.copy_text(text);
+                            match b {
+                                Block::CodeLit { runs, .. } => ui.copy_text(runs.iter().map(|r| r.text.as_str()).collect::<String>()),
+                                Block::Code { text, .. } => ui.copy_text(text),
+                                _ => {}
+                            }
                         }
                     });
-                    ui.text(text).mono().text_size(size - 2.0).selectable().line_height(20);
+                    match b {
+                        Block::CodeLit { runs, .. } => {
+                            ui.rich_text::<()>(|t| {
+                                for r in runs {
+                                    let x = t.text(&r.text).mono();
+                                    let x = if let Some(c) = r.bg { x.bg(c) } else { x };
+                                    if let Some(c) = r.color {
+                                        x.text_color(c);
+                                    }
+                                }
+                            }).text_size(size - 2.0).selectable().line_height(20);
+                        }
+                        Block::Code { text, .. } => drop(ui.text(text).mono().text_size(size - 2.0).selectable().line_height(20)),
+                        _ => {}
+                    }
                 });
             }
             // In a box that asks for no width: measured by its own columns, a table would never narrow again.

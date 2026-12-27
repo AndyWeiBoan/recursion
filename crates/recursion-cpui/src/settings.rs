@@ -1035,7 +1035,7 @@ impl Window {
 fn keys(ui: &mut Ui<'_>, l: Look) {
     let all_keys: [(&str, &[(&[&str], &str)]); 3] = [
         (tr!("版面"), &[(&["Ctrl+Shift+B"], tr!("顯示或隱藏側欄")), (&["Ctrl+,"], tr!("設定")), (&["Ctrl+=", "Ctrl+-", "Ctrl+0"], tr!("放大、縮小、回到 100%"))]),
-        (tr!("群聊"), &[(&["Enter"], tr!("送出")), (&["Shift+Enter"], tr!("換行")), (&["@"], tr!("指定要問哪個 agent（沒有 @ 就問全部）")), (&[tr!("反白一段字")], tr!("引用、針對那段開討論串、複製")), (&["R"], tr!("反白時：引用那段"))]),
+        (tr!("群聊"), &[(&["Enter"], tr!("送出")), (&["Shift+Enter"], tr!("換行")), (&["@"], tr!("指定要問哪個 agent（沒有 @ 就問全部）")), (&[tr!("反白一段字")], tr!("引用、針對那段開討論串、複製")), (&["R"], tr!("反白時：引用那段")), (&["Ctrl+F"], tr!("在這個聊天裡找"))]),
         (tr!("終端"), &[(&["Ctrl+Shift+C", "Ctrl+Shift+V"], tr!("複製、貼上")), (&["Shift+PageUp", "Shift+PageDown"], tr!("往前、往後翻一頁")), (&[tr!("Shift+拖曳")], tr!("程式接管滑鼠時，照樣選字"))]),
     ];
     for (group, rows) in all_keys {

@@ -24,6 +24,8 @@ pub enum Tab {
     Tasks,
     Polls,
     Know,
+    /// Words looked for in the chat (find.rs).
+    Find,
 }
 
 /// One of the materials, by its id: of a document, that of the document itself.
@@ -82,10 +84,10 @@ pub struct State {
     from: Option<Rect>,
     area: Rect,
     /// What it shows, or showed: on its way out too.
-    tab: Option<Tab>,
+    pub tab: Option<Tab>,
     pub there: bool,
     /// Closed by its own button: nothing is unfolded when it is opened again.
-    leaving: bool,
+    pub leaving: bool,
     file: Option<(String, Option<SystemTime>, Rc<Words>)>,
     /// The words a thread is to be begun about: the message, and what of it.
     pub about: Option<(String, String)>,
@@ -263,7 +265,7 @@ impl Window {
         let threads: Vec<&Thread> = chat.threads.iter().filter(|t| !t.removed).collect();
         let polls: Vec<&Poll> = chat.polls.iter().filter(|p| !p.removed).collect();
         ui.row().w_fill().px(12).pt(9).gap(2).children(|ui| {
-            for (t, name, n) in [(Tab::All, tr!("全部"), 0), (Tab::Threads, tr!("討論串"), threads.len()), (Tab::Docs, tr!("many§文件"), docs.len()), (Tab::Tasks, tr!("任務"), chat.plans.len()), (Tab::Polls, tr!("投票"), polls.len()), (Tab::Know, tr!("知識"), 0)] {
+            for (t, name, n) in [(Tab::All, tr!("全部"), 0), (Tab::Threads, tr!("討論串"), threads.len()), (Tab::Docs, tr!("many§文件"), docs.len()), (Tab::Tasks, tr!("任務"), chat.plans.len()), (Tab::Polls, tr!("投票"), polls.len()), (Tab::Know, tr!("知識"), 0), (Tab::Find, tr!("搜尋"), 0)] {
                 ui.key(name, |ui| {
                     let on = t == tab;
                     let (_, r) = ui.row().h(24).px(9).gap(4).items_center().rounded(6).when(on, |r| r.bg(l.sel)).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
@@ -275,11 +277,15 @@ impl Window {
                     });
                     if r.clicked() {
                         self.acts.push(Act::Materials(t));
+                        self.find.focus = t == Tab::Find;
                         self.mat.clear();
                     }
                 });
             }
         });
+        if tab == Tab::Find {
+            return self.find_page(ui, panel, chat, l);
+        }
         if tab == Tab::Threads {
             if let Some((msg, quote)) = self.mat.about.clone() {
                 return self.new_thread(ui, panel, chat, &msg, &quote, l);

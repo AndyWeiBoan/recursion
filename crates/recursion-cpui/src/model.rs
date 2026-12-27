@@ -768,6 +768,8 @@ pub struct Model {
     pub recent: HashMap<String, u64>,
     /// How often the human cast each spell, by its name.
     pub spell_uses: HashMap<String, usize>,
+    /// What was found of the words looked for (find.rs).
+    pub found: Option<crate::find::Found>,
     /// The chat a question on Welcome made.
     pub answered: Option<String>,
     /// Done as asked, to be said once.
@@ -894,6 +896,7 @@ impl Model {
                 self.recent = m["chats"].as_array().into_iter().flatten().filter_map(|c| Some((c["panel"].as_str()?.into(), c["ts"].as_u64()?))).collect();
                 return;
             }
+            "ws_found" => return self.found = Some(read(&mut m)),
             "tasks" => return self.tasks.report(&mut m),
             "task_turn" => return self.tasks.turn(&mut m),
             "usage_report" => return self.reports.usage = Some((crate::look::now(), read(&mut m))),
@@ -1169,6 +1172,13 @@ impl Model {
             c.whole_to = c.whole_to.or(Some(c.messages.last().map_or(0, |m| m.seq)));
             c.loading_older = false;
         }
+    }
+
+    /// The same, back to a message further up.
+    pub fn ask_from(&mut self, panel: &str, seq: u64) -> Option<Value> {
+        let mut ask = self.ask_older(panel)?;
+        ask["from"] = json!(seq);
+        Some(ask)
     }
 
     pub fn ask_older(&mut self, panel: &str) -> Option<Value> {

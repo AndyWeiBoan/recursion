@@ -19,6 +19,7 @@ pub mod recap;
 pub mod decide;
 pub mod catalog;
 mod doubt;
+mod find;
 mod rate;
 mod acp;
 mod codex;
