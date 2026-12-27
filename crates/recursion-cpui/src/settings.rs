@@ -832,7 +832,6 @@ impl Window {
             rule(ui, l);
             let limit = now["usage_limit"].as_u64();
             let r = row(ui, l, false, mark(icons::USAGE, l), tr!("用量上限"), |ui| value(ui, l, &limit.map_or(tr!("不設上限").into(), |n| format!("{n}%")), false));
-            ui.tooltip(&r, tr!("agent 的帳號 5 小時或每週額度用到這裡，那個 agent 就先不回答，其他 agent 照常"));
             let of = [("", tr!("不設上限"), ""), ("50", "50%", ""), ("70", "70%", ""), ("80", "80%", ""), ("90", "90%", "")];
             if let Some(v) = choose(ui, &r, &limit.map_or(String::new(), |n| n.to_string()), of) {
                 self.acts.push(Act::Send(chat(panel, &now, &title, json!({ "usage_limit": v.parse::<u64>().ok() }))));
@@ -983,7 +982,6 @@ impl Window {
             let home = std::env::home_dir().unwrap_or_default();
             let short = std::path::Path::new(&p.cwd).strip_prefix(&home).map_or(p.cwd.clone(), |rest| format!("~/{}", rest.display()));
             let r = row(ui, l, false, mark(icons::COPY, l), tr!("資料夾"), |ui| ui.row().max_w(280).children(|ui| drop(ui.text(&short).text_size(13.5).text_color(l.dim).truncate())));
-            ui.tooltip(&r, tr!("點一下複製路徑"));
             if r.clicked() {
                 ui.copy_text(&p.cwd);
                 self.acts.push(Act::Say(tr!("已複製路徑").into()));

@@ -1319,7 +1319,7 @@ impl Window {
                 if tool(ui, icons::MINUS.at(14.0), tr!("縮小網頁"), false).clicked() {
                     to = step(zoom, false);
                 }
-                if ui.button(format_args!("{:.0}%", zoom * 100.0)).ghost().small().tooltip(tr!("恢復 100%")).clicked() {
+                if ui.button(format_args!("{:.0}%", zoom * 100.0)).ghost().small().clicked() {
                     to = 1.0;
                 }
                 if tool(ui, icons::ADD.at(14.0), tr!("放大網頁"), false).clicked() {

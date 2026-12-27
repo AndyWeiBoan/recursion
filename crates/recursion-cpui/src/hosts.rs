@@ -165,17 +165,13 @@ impl Window {
     pub fn far_mark(&self, ui: &mut Ui<'_>, l: Look) {
         let Some(host) = &self.far else { return };
         let on = self.away.is_none();
-        let (_, r) = ui.row().h(26).px(9).gap(7).items_center().rounded(8).bg(l.accent.alpha(0.14)).children_with_response(|ui| {
+        ui.row().h(26).px(9).gap(7).items_center().rounded(8).bg(l.accent.alpha(0.14)).children(|ui| {
             ui.icon(icons::CONN).size(13).text_color(l.accent);
             ui.text(host).text_size(12.5).font_semibold().text_color(l.accent).truncate();
             if !on {
                 dot(ui, 7.0, l.warn);
             }
         });
-        match &self.away {
-            Some(why) => ui.tooltip(&r, why),
-            None => ui.tooltip(&r, tr!("{host} 上的 Recursion，經 SSH 連線")),
-        };
     }
 
     /// In place of the chats, until there was a line to it once.

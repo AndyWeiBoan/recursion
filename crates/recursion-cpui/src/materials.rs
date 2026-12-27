@@ -776,7 +776,6 @@ impl Window {
                     ui.row().pl(7).children(|ui| self.mark(ui, &format!("beside:{id}"), Some(id)));
                 }
                 let r = ui.column().w(cpui::Sizing::FILL).children(|ui| line(ui, icon, &title, &kind, &about, Some(true), l));
-                ui.tooltip(&r, tr!("收起"));
                 if r.clicked() {
                     self.mat.folding = true;
                 }

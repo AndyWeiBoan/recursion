@@ -448,7 +448,6 @@ impl Media {
                             None => {}
                         });
                     });
-                    ui.tooltip(&r, if p.prompt.is_empty() { p.name().to_string() } else { format!("{}\n{}", p.name(), p.prompt) });
                     if r.hovered() {
                         ui.set_cursor(CursorIcon::Pointer);
                     }
@@ -482,7 +481,6 @@ impl Media {
         };
         let (w, h) = b.size();
         let (_, r) = ui.row().rounded(7).p(2).border(1, l.line_strong).hover(|s| s.border(1, l.dim)).children_with_response(|ui| drop(ui.image(&b).alt(path).size(w as f32 / k, h as f32 / k)));
-        ui.tooltip(&r, path);
         if r.hovered() {
             ui.set_cursor(CursorIcon::Pointer);
         }
@@ -502,7 +500,6 @@ impl Media {
                 let by = (room / w).min(1.0);
                 // A picture by itself takes no clicks.
                 let (_, r) = ui.row().hover(|s| s).children_with_response(|ui| drop(ui.image(&b).alt(s.name()).size(w * by, h * by)));
-                ui.tooltip(&r, tr!("點一下放大"));
                 if r.hovered() {
                     ui.set_cursor(CursorIcon::Pointer);
                 }
@@ -750,9 +747,6 @@ impl Media {
         if let Some(a) = act {
             p.wake(&path, &waker);
             p.go(a);
-        }
-        if let Some(why) = p.failed {
-            ui.tooltip(&r, why);
         }
         if begins {
             self.alone(&s.id);

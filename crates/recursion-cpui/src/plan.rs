@@ -4,7 +4,7 @@
 //! time. 👎 sends the agent back to a step.
 use crate::chat::{call, flip, more, one_open, stands, sub_name, subs, took, Stands, TOOLS_SHOWN};
 use crate::icons;
-use crate::look::{clock, look, now, tool};
+use crate::look::{look, now, tool};
 use crate::model::{Chat, Msg, Step, Thought};
 use crate::view::Act;
 use cpui::Ui;
@@ -356,7 +356,6 @@ impl Plan<'_> {
             ui.text(plain(&t.text)).text_size(12.5).italic().text_color(l.dim).truncate().w_fill();
             ui.text(t.end.map_or("…".into(), |e| took(e.saturating_sub(t.start)))).text_size(12).text_color(l.dim2);
         });
-        ui.tooltip(&r, format!("{}:{:02}", clock(t.start), t.start / 1000 % 60));
         if r.clicked() {
             flip(unfolded, key);
         }

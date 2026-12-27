@@ -1126,45 +1126,40 @@ impl Window {
         }
         ui.column().w_fill().h(1).bg(l.line).children(|_| {});
         ui.flow().w_fill().px(14).py(10).gap(6).children(|ui| {
-            let b = |ui: &mut Ui<'_>, name: &str, icon: Icon, tip: &str| {
-                ui.key(name, |ui| {
-                    let b = ui.button(name).icon(icon).outline().small();
-                    if tip.is_empty() { b.clicked() } else { b.tooltip(tip).clicked() }
-                })
-            };
+            let b = |ui: &mut Ui<'_>, name: &str, icon: Icon| ui.key(name, |ui| ui.button(name).icon(icon).outline().small().clicked());
             match r.of {
                 What::Item(i) if i.deleted > 0 => {
-                    if b(ui, tr!("還原"), icons::REWIND, "") {
+                    if b(ui, tr!("還原"), icons::REWIND) {
                         self.acts.push(Act::Send(json!({ "t": "knowledge_restore", "ids": [i.id] })));
                     }
-                    if b(ui, tr!("永久刪除"), icons::TRASH, "") {
+                    if b(ui, tr!("永久刪除"), icons::TRASH) {
                         self.acts.push(purge(&[&i.id]));
                     }
                     return;
                 }
                 What::Item(i) => {
-                    if b(ui, tr!("編輯"), icons::EDIT, "") {
+                    if b(ui, tr!("編輯"), icons::EDIT) {
                         self.know.form = Some(Form::new(i.clone()));
                         ui.open_dialog("know form");
                     }
-                    if matches!(r.kind, "source" | "conn") && b(ui, tr!("標成已驗證"), icons::VERIFIED, "") {
+                    if matches!(r.kind, "source" | "conn") && b(ui, tr!("標成已驗證"), icons::VERIFIED) {
                         self.acts.push(Act::Send(json!({ "t": "knowledge_verify", "id": i.id })));
                     }
                 }
                 What::Recap(x) => {
-                    if b(ui, tr!("看原文"), icons::PREVIEW, "") {
+                    if b(ui, tr!("看原文"), icons::PREVIEW) {
                         self.read_recap(ui, Of::Project(x.project.clone()), x.recap.id, None);
                     }
                     let from = k.chats.get(&x.recap.chat);
                     let open = self.entry(&x.recap.chat).is_some();
                     let shut = from.filter(|o| !open && o.state == "closed" && !o.closed.is_empty());
                     let busy = self.model.books.making.get(&x.recap.chat).is_some_and(|m| m.id == x.recap.id && m.error.is_empty());
-                    if (open || shut.is_some()) && !x.recap.summed() && !busy && b(ui, tr!("總結"), icons::RECAP, tr!("用設定裡的總結模型寫，聊天關了也可以")) {
+                    if (open || shut.is_some()) && !x.recap.summed() && !busy && b(ui, tr!("總結"), icons::RECAP) {
                         self.acts.push(Act::Send(json!({ "t": "recap_summarize", "panel": x.recap.chat, "id": x.recap.id })));
                     }
                     // Only a chat's latest goes back into it: the chat goes on from there.
                     let latest = k.recaps.iter().filter(|y| y.recap.chat == x.recap.chat).all(|y| y.recap.id <= x.recap.id);
-                    if (open || shut.is_some()) && latest && !busy && b(ui, tr!("還原到聊天"), icons::REWIND, tr!("訊息放回原本的聊天，這份回顧就拿掉")) {
+                    if (open || shut.is_some()) && latest && !busy && b(ui, tr!("還原到聊天"), icons::REWIND) {
                         let name = from.map(|o| o.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(if x.recap.chat_label.is_empty() { tr!("原本的聊天") } else { &x.recap.chat_label });
                         let back = json!({ "t": "recap_restore", "panel": x.recap.chat, "id": x.recap.id });
                         let (title, then) = match shut {
@@ -1173,16 +1168,16 @@ impl Window {
                         };
                         self.acts.push(Act::Sure { title, text: tr!("訊息放回原本的聊天，這份回顧和它的總結會拿掉。").into(), yes: tr!("還原").into(), then });
                     }
-                    if open && b(ui, tr!("回到聊天"), icons::CHAT, "") {
+                    if open && b(ui, tr!("回到聊天"), icons::CHAT) {
                         self.acts.push(Act::Open(x.recap.chat.clone()));
                     }
                 }
                 _ => {}
             }
-            if b(ui, if r.archived { tr!("放回") } else { tr!("歸檔") }, if r.archived { icons::UNARCHIVE } else { icons::ARCHIVE }, "") {
+            if b(ui, if r.archived { tr!("放回") } else { tr!("歸檔") }, if r.archived { icons::UNARCHIVE } else { icons::ARCHIVE }) {
                 self.acts.push(Act::Send(json!({ "t": "knowledge_archive", "ids": [r.key], "archived": !r.archived })));
             }
-            if b(ui, tr!("刪除"), icons::TRASH, "") {
+            if b(ui, tr!("刪除"), icons::TRASH) {
                 self.acts.push(delete(k, &[r]));
             }
         });
@@ -1234,8 +1229,7 @@ impl Window {
         ui.flow().w_fill().gap(5).children(|ui| {
             for (i, t) in d.glossary.iter().enumerate() {
                 ui.key(i, |ui| {
-                    let r = tag(ui, &t.name, l.dim, l.line);
-                    ui.tooltip(&r, &t.desc);
+                    tag(ui, &t.name, l.dim, l.line);
                 });
             }
         });
@@ -1292,7 +1286,7 @@ impl Window {
         let Some(m) = self.model.books.memories.want(project, || acts.push(Act::Quiet(json!({ "t": "memory_list", "project": project })))) else { return none(ui, l, tr!("載入中…")) };
         let tidy = self.model.books.tidies.get(project).cloned().unwrap_or_default();
         let busy = tidy.state == "working";
-        if ui.button(if busy { tr!("整理中…") } else { tr!("整理記憶") }).icon(icons::SUMMARIZE).outline().small().disabled(busy).tooltip(tr!("由一位 agent 對照發生過的事和當初的原始訊息核對教訓與筆記：停用不再成立的、修正不符的、合併重複的，並補上詞彙的中英對照")).clicked() {
+        if ui.button(if busy { tr!("整理中…") } else { tr!("整理記憶") }).icon(icons::SUMMARIZE).outline().small().disabled(busy).clicked() {
             self.acts.push(Act::Send(json!({ "t": "memory_tidy", "project": project })));
         }
         match tidy.state.as_str() {
@@ -1355,11 +1349,10 @@ impl Window {
                 }
                 for (i, t) in m.terms.iter().enumerate() {
                     ui.key(i, |ui| {
-                        let (_, r) = ui.row().w_fill().gap(12).items_start().children_with_response(|ui| {
+                        ui.row().w_fill().gap(12).items_start().children(|ui| {
                             ui.text(&t.name).text_size(13).w(150);
                             ui.text(if t.aliases.is_empty() { "—".into() } else { t.aliases.join(" · ") }).text_size(13).text_color(l.dim).w_fill();
                         });
-                        ui.tooltip(&r, &t.desc);
                     });
                 }
             }
@@ -1388,7 +1381,7 @@ impl Window {
             }
             ui.row().gap(6).children(|ui| {
                 let (name, icon) = if off { (tr!("啟用"), icons::UNARCHIVE) } else { (tr!("停用"), icons::ARCHIVE) };
-                if ui.button(name).icon(icon).ghost().small().tooltip(tr!("停用的不再提供給 agent，之後可以再啟用")).clicked() {
+                if ui.button(name).icon(icon).ghost().small().clicked() {
                     self.acts.push(Act::Send(json!({ "t": "lesson_set", "project": project, "id": x.id, "off": if off { "" } else { tr!("你停用的") } })));
                 }
                 if ui.button(tr!("刪除")).icon(icons::TRASH).ghost().small().clicked() {

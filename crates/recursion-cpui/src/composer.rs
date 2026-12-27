@@ -167,11 +167,11 @@ fn queue(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: &str
                     ui.row().w_fill().h(28).pl(18).gap(4).items_center().children(|ui| {
                         let said = if m.text.trim().is_empty() { m.files.join(", ") } else { m.text.split_whitespace().collect::<Vec<_>>().join(" ") };
                         ui.row().w_fill().children(|ui| drop(ui.text(said).text_size(13).truncate()));
-                        if ui.button(tr!("撤回")).ghost().small().tooltip(tr!("還沒送出：拿回輸入框，可以修改或不送")).clicked() {
+                        if ui.button(tr!("撤回")).ghost().small().clicked() {
                             acts.push(Act::Send(json!({ "t": "ws_unqueue", "panel": panel, "msg": m.id })));
                         }
                         // It sends all that waits: once.
-                        if (i, j) == (0, 0) && ui.button(tr!("打斷並送出")).ghost().small().tooltip(tr!("打斷他們，把排隊的訊息立即送出")).clicked() {
+                        if (i, j) == (0, 0) && ui.button(tr!("打斷並送出")).ghost().small().clicked() {
                             acts.push(Act::Send(json!({ "t": "ws_send_now", "panel": panel })));
                         }
                     });
@@ -479,7 +479,6 @@ impl Window {
                         ui.text(if name.starts_with('/') { name.rsplit('/').next().unwrap_or(name) } else { name }).text_size(12.5);
                         ui.icon(icons::CLOSE).size(11).text_color(l.dim);
                     });
-                    ui.tooltip(&r, tr!("拿掉「{name}」"));
                     r.clicked()
                 })
             };

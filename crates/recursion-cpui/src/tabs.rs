@@ -205,8 +205,8 @@ impl Window {
     }
 
     fn away_mark(&self, ui: &mut Ui<'_>) {
-        if let Some(why) = &self.away {
-            ui.badge(tr!("未連線")).tooltip(why);
+        if self.away.is_some() {
+            ui.badge(tr!("未連線"));
         }
     }
 
@@ -263,7 +263,9 @@ impl Window {
             let wide = |on: bool| if on { room.sub.max(SUB_LEAST) } else { room.sub };
             if set {
                 let (r, close) = sub_tab(ui, icons::SETTINGS, tr!("設定"), tr!("關閉設定，回到聊天"), true, wide(true));
-                ui.tooltip(&r, tr!("設定"));
+                if wide(true) <= SUB_ICON {
+                    ui.tooltip(&r, tr!("設定"));
+                }
                 if close {
                     self.set.chat = None;
                 }
@@ -272,7 +274,10 @@ impl Window {
                 ui.key(&c.panel, |ui| {
                     let on = !set && looked == c.panel;
                     let (r, close) = sub_tab(ui, self.icon_of(c), &c.title, &tr!("關閉 {}", c.title), on, wide(on));
-                    ui.tooltip(&r, &c.title);
+                    // With its name shown there is nothing to tell.
+                    if wide(on) <= SUB_ICON {
+                        ui.tooltip(&r, &c.title);
+                    }
                     ui.context_menu(&r).children(|ui| crate::side::term_menu(ui, &mut self.acts, &self.model, c));
                     if close {
                         self.acts.push(crate::side::close(&self.model, &c.panel, &c.title));

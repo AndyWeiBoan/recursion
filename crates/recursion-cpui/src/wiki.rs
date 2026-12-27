@@ -204,10 +204,6 @@ fn progress(ui: &mut Ui<'_>, l: Look, run: &Run) {
     ui.text(format_args!("{what} · {}", elapsed(run.since))).text_size(12).text_color(l.dim);
 }
 
-fn sort_hint() -> &'static str {
-    tr!("對照原始訊息整理 Wiki：移出一次性或沒同意過的、標出被取代的。檢查過且沒變的不會重查，全部可以復原。")
-}
-
 impl Window {
     pub fn wiki_of(&mut self, project: &str, chat: &str) -> Option<Rc<Wiki>> {
         let acts = &mut self.acts;
@@ -245,7 +241,7 @@ impl Window {
                 ui.icon(icons::PIN).size(13).text_color(l.dim);
                 ui.text("Wiki").text_size(13.5).font_semibold();
                 ui.spacer();
-                if tool_if(ui, icons::RELOAD.at(14.0), sort_hint(), false, run.is_none()).clicked() {
+                if tool_if(ui, icons::RELOAD.at(14.0), tr!("對照原始訊息整理 Wiki：移出一次性或沒同意過的、標出被取代的。檢查過且沒變的不會重查，全部可以復原。"), false, run.is_none()).clicked() {
                     self.sort_wiki(&project, panel);
                 }
                 let mine = self.recaps_of(panel).map_or(0, |r| r.iter().filter(|r| r.chat == panel).count());
@@ -285,8 +281,7 @@ impl Window {
                     ui.row().w_fill().gap(4).overflow_hidden().children(|ui| {
                         for (i, t) in w.terms.iter().take(6).enumerate() {
                             ui.key(i, |ui| {
-                                let r = tag(ui, &t.name, l.dim, l.line);
-                                ui.tooltip(&r, &t.desc);
+                                tag(ui, &t.name, l.dim, l.line);
                             });
                         }
                     });
@@ -355,7 +350,7 @@ impl Window {
                 self.open_wiki(ui, project, chat, true, None);
             }
             let busy = self.model.books.runs.contains_key(project);
-            if ui.button(tr!("整理 Wiki")).icon(icons::RELOAD).outline().small().disabled(busy).tooltip(sort_hint()).clicked() {
+            if ui.button(tr!("整理 Wiki")).icon(icons::RELOAD).outline().small().disabled(busy).clicked() {
                 self.sort_wiki(project, chat);
             }
         });
@@ -394,7 +389,7 @@ impl Window {
         ui.text(state).text_size(11.5).text_color(l.dim).w_fill();
         self.run_of(ui, l, &v.project, w);
         let busy = self.model.books.runs.contains_key(&v.project);
-        if ui.button(tr!("整理 Wiki")).icon(icons::RELOAD).outline().small().disabled(busy).tooltip(sort_hint()).clicked() {
+        if ui.button(tr!("整理 Wiki")).icon(icons::RELOAD).outline().small().disabled(busy).clicked() {
             self.sort_wiki(&v.project, &v.chat);
         }
         if let Some(t) = w.log.iter().rev().find(|x| x.kind == "tidy" && !x.batch.is_empty()).filter(|_| !busy) {
@@ -466,7 +461,6 @@ impl Window {
                             ui.text(&t.name).text_size(12);
                             ui.text(t.sources.len()).text_size(12).text_color(l.dim);
                         });
-                        ui.tooltip(&r, &t.desc);
                         if r.clicked() {
                             go = Some(Pick::Term(t.name.clone()));
                         }
@@ -697,7 +691,6 @@ fn title_key(p: &Pick) -> (u8, String) {
 /// The number of a message, to open it by.
 fn at(ui: &mut Ui<'_>, l: Look, name: &str, can: bool) -> bool {
     let (_, r) = ui.row().px(6).py(2).rounded(6).when(can, |r| r.hover(|s| s.bg(l.lit(0.8)))).children_with_response(|ui| drop(ui.text(name).mono().text_size(11.5).text_color(l.dim)));
-    ui.tooltip(&r, if can { tr!("打開那則訊息") } else { tr!("原文已不在") });
     can && r.clicked()
 }
 

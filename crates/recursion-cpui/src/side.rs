@@ -178,8 +178,8 @@ fn chat_row(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, c: &En
         let row = ui.row().w_fill().h(36).mx(7).mb(2).pl(8).pr(4).gap(6).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.8)));
         let (_, r) = row.hover(|s| s.bg(l.lit(if on { 0.8 } else { 0.4 }))).children_with_response(|ui| {
             ui.text(&c.title).text_size(15).text_color(ink).truncate();
-            if let Some(all) = crate::split::names(model, c) {
-                ui.icon(icons::SPLIT_RIGHT.at(13.0)).size(13).text_color(l.dim).tooltip(tr!("分割：{all}"));
+            if crate::split::names(model, c).is_some() {
+                ui.icon(icons::SPLIT_RIGHT.at(13.0)).size(13).text_color(l.dim);
             }
             ui.spacer();
             let here: Vec<&Member> = crate::split::chats(model, c).filter_map(|c| model.roster.get(&c.panel)).flatten().collect();
@@ -259,7 +259,6 @@ impl Window {
                         dot(ui, 7.0, l.warn);
                     }
                 });
-                if out > 0 { ui.tooltip(&r, tr!("設定（Ctrl+,）· {out} 個帳號還沒登入")) } else { ui.tooltip(&r, tr!("設定（Ctrl+,）")) };
                 if r.clicked() {
                     self.acts.push(Act::Settings(crate::settings::Page::General));
                 }
@@ -474,7 +473,6 @@ impl Window {
                     ui.icon(icons::USAGE).size(16);
                     beside(ui, |ui| drop(ui.text(tr!("用量")).text_size(12.5)));
                 });
-                ui.tooltip(&head, if self.prefs.usage { tr!("收起用量") } else { tr!("展開用量") });
                 fold = head.clicked();
                 if self.prefs.usage {
                     ui.row().size(28, 28).center().children(|ui| {
@@ -527,7 +525,6 @@ impl Window {
                                 }
                             });
                         });
-                        ui.tooltip(&r, tr!("{}　點一下打開帳號設定", if a.email.is_empty() { &a.name } else { &a.email }));
                         if r.clicked() {
                             self.acts.push(Act::Settings(crate::settings::Page::Accounts));
                         }

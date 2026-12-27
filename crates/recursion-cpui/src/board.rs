@@ -1259,7 +1259,7 @@ impl Sheet {
                 }
                 let mut t = ui.theme();
                 (t.foreground, t.font_size_sm, t.control_height_sm) = (k.dim, 12.0, 25.0);
-                if ui.with_theme(t, |ui| ui.button(format_args!("{:.0}%", self.view.k * 100.0)).small().ghost().tooltip(tr!("顯示全部")).aria_label(tr!("顯示全部")).clicked()) {
+                if ui.with_theme(t, |ui| ui.button(format_args!("{:.0}%", self.view.k * 100.0)).small().ghost().aria_label(tr!("顯示全部")).clicked()) {
                     self.fit();
                 }
                 if knob(ui, k, icons::ADD.at(14.0), tr!("放大"), (31.0, 25.0), false, true) {

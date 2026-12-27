@@ -234,9 +234,6 @@ fn pick(ui: &mut Ui<'_>, l: Look, who: &cpui::Response, all: &[(&Account, String
                             ui.icon(icons::CHECK).size(14);
                         }
                     });
-                    if let Some(u) = used {
-                        ui.tooltip(&r, tr!("5 小時用量 {:.0}%", u * 100.0));
-                    }
                     if r.clicked() {
                         if on { off.push(a.id.clone()) } else { off.retain(|x| *x != a.id) }
                     }

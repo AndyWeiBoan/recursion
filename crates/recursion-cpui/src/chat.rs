@@ -637,27 +637,26 @@ impl Say<'_> {
             return;
         }
         let l = look(ui);
-        let chip = |ui: &mut Ui<'_>, icon: crate::look::Icon, name: &str, tip: &str| {
+        let chip = |ui: &mut Ui<'_>, icon: crate::look::Icon, name: &str| {
             ui.key((name, "chip"), |ui| {
-                let (_, r) = ui.row().h(24).px(8).gap(4).items_center().rounded(12).border(1, l.accent.alpha(0.33)).bg(l.accent.alpha(0.08)).children_with_response(|ui| {
+                ui.row().h(24).px(8).gap(4).items_center().rounded(12).border(1, l.accent.alpha(0.33)).bg(l.accent.alpha(0.08)).children(|ui| {
                     ui.icon(icon).size(12).text_color(l.accent);
                     ui.text(format_args!("→ {name}")).text_size(12).text_color(l.accent);
                 });
-                ui.tooltip(&r, tip);
             });
         };
         ui.flow().gap(6).items_center().children(|ui| {
             for a in &m.asks {
                 if a != "redo" {
                     let (icon, name) = asked(a);
-                    chip(ui, icon, name, name);
+                    chip(ui, icon, name);
                 }
             }
             for s in &m.spells {
-                chip(ui, icons::ASKS, &s.name, &s.prompt);
+                chip(ui, icons::ASKS, &s.name);
             }
             if let Some(s) = &m.skill {
-                chip(ui, icons::SKILL, &tr!("用 {s}"), tr!("請 agent 用這個 Skill 回答"));
+                chip(ui, icons::SKILL, &tr!("用 {s}"));
             }
             for f in &m.files {
                 ui.key(f, |ui| {
@@ -671,7 +670,7 @@ impl Say<'_> {
                         }
                     }
                     let name = f.rsplit(['/', '\\']).next().unwrap_or(f);
-                    if ui.button(name).icon(icons::ATTACH).ghost().small().tooltip(f).clicked() {
+                    if ui.button(name).icon(icons::ATTACH).ghost().small().clicked() {
                         self.acts.push(Act::File { panel: self.panel.into(), path: f.clone() });
                     }
                 });
@@ -1128,7 +1127,7 @@ fn ran(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
 
 /// A tool call on a line: when it began, for how long it ran, and what it was. A click opens what
 /// it was given and what came back; one that failed says why at once. Under a step (`step`) what it was comes
-/// first, and when it began is told on hover.
+/// first.
 pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, step: bool, unfolded: &mut HashSet<String>) {
     let (l, ink) = (look(ui), ui.theme().foreground);
     let key = format!("one:{}", c.id);
@@ -1148,9 +1147,6 @@ pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, step: bool, unfolded: &mut Has
             ui.text(&ran).text_size(12).text_color(l.dim2);
         }
     });
-    if step {
-        ui.tooltip(&r, &began);
-    }
     if r.clicked() {
         if open {
             unfolded.remove(&key);

@@ -396,8 +396,7 @@ impl Window {
                     ui.row().w_fill().gap(4).overflow_hidden().children(|ui| {
                         for (i, t) in r.draft.glossary.iter().take(5).enumerate() {
                             ui.key(("term", i), |ui| {
-                                let r = tag(ui, &t.name, l.dim, l.line);
-                                ui.tooltip(&r, &t.desc);
+                                tag(ui, &t.name, l.dim, l.line);
                             });
                         }
                     });
@@ -410,7 +409,6 @@ impl Window {
                                 ui.text(&c.title).text_size(12.5).w_fill();
                                 ui.text(format_args!("#{}–#{}", c.from, c.to)).mono().text_size(11).text_color(l.dim);
                             });
-                            ui.tooltip(&hit, uncited(&c.desc));
                             if hit.clicked() {
                                 self.read_recap(ui, Of::Chat(panel.into()), r.id, Some(c.from));
                             }
@@ -457,7 +455,7 @@ impl Window {
                 }
                 if let Some(m) = &making {
                     if let Some(d) = &m.draft {
-                        if ui.button(tr!("存檔")).primary().small().disabled(!d.ready()).tooltip(tr!("存檔後卡片會有標題、章節和名詞；原本的總結會被取代。")).clicked() {
+                        if ui.button(tr!("存檔")).primary().small().disabled(!d.ready()).clicked() {
                             self.acts.push(Act::Send(json!({ "t": "recap_save", "panel": panel, "id": r.id, "draft": d })));
                         }
                     } else if !m.error.is_empty() && ui.button(tr!("重新寫")).primary().small().clicked() {
@@ -467,7 +465,7 @@ impl Window {
                         self.acts.push(Act::Send(json!({ "t": "recap_cancel", "panel": panel })));
                         gone = true;
                     }
-                } else if !r.summed() && ui.button(tr!("總結")).outline().small().disabled(busy).tooltip(tr!("請 agent 讀這段原文，寫標題、章節和名詞（要花一點用量），你看過再存檔")).clicked() {
+                } else if !r.summed() && ui.button(tr!("總結")).outline().small().disabled(busy).clicked() {
                     self.acts.push(Act::Send(json!({ "t": "recap_summarize", "panel": panel, "id": r.id })));
                 }
                 if tool(ui, icons::PREVIEW.at(15.0), if r.summed() { tr!("看章節和原文") } else { tr!("看原文") }, false).clicked() {
@@ -644,7 +642,6 @@ impl Window {
                             ui.text(&t.name).text_size(12);
                             ui.text(t.sources.len()).text_size(12).text_color(l.dim);
                         });
-                        ui.tooltip(&hit, &t.desc);
                         if hit.clicked() {
                             let at = numbers(&t.sources);
                             go = Some((at.first().and_then(|n| r.draft.chapters.iter().position(|c| n >= &c.from && n <= &c.to)), at));

@@ -690,9 +690,8 @@ pub fn reload(ui: &mut Ui<'_>, tip: &str, turning: bool) -> bool {
     false
 }
 
-fn button(ui: &mut Ui<'_>, s: &str, can: bool, tip: &str) -> bool {
-    let b = ui.button(s).outline().small().disabled(!can);
-    if tip.is_empty() { b.clicked() } else { b.tooltip(tip).clicked() }
+fn button(ui: &mut Ui<'_>, s: &str, can: bool) -> bool {
+    ui.button(s).outline().small().disabled(!can).clicked()
 }
 
 /// Two parts beside each other when there is room for both.
@@ -717,21 +716,20 @@ fn moment(ms: u64, hours: bool) -> String {
 }
 
 /// What a kind of cause is called, and what it means.
-fn cause(k: &str, l: Look) -> (&'static str, &'static str, Color) {
+fn cause(k: &str, l: Look) -> (&'static str, Color) {
     match k {
-        "everyone" => ("everyone", tr!("發給 everyone：每位 agent 都回了一次，所以花了好幾倍"), l.err),
-        "relay" => (tr!("接力"), tr!("agent 之間互相 @，一輪接一輪"), Color::hex(TEAL)),
-        "cold" => (tr!("cache 過期"), tr!("離上一回合太久才問，整段對話重讀了一次"), Color::hex(BLUE)),
-        "context" => (tr!("上下文"), tr!("agent 的上下文超過 80%：每回合都要重送全部"), l.accent),
-        _ => (tr!("工具"), tr!("工具呼叫很多（讀檔、搜尋），結果都進了上下文"), l.warn),
+        "everyone" => ("everyone", l.err),
+        "relay" => (tr!("接力"), Color::hex(TEAL)),
+        "cold" => (tr!("cache 過期"), Color::hex(BLUE)),
+        "context" => (tr!("上下文"), l.accent),
+        _ => (tr!("工具"), l.warn),
     }
 }
 
 fn why(ui: &mut Ui<'_>, l: Look, k: &str, n: u64) {
-    let (name, hint, c) = cause(k, l);
+    let (name, c) = cause(k, l);
     ui.key(k, |ui| {
-        let r = pill(ui, &if n > 0 { format!("{name} ×{n}") } else { name.into() }, c, c.alpha(0.18));
-        ui.tooltip(&r, hint);
+        pill(ui, &if n > 0 { format!("{name} ×{n}") } else { name.into() }, c, c.alpha(0.18));
     });
 }
 
@@ -942,7 +940,7 @@ impl Window {
                         },
                         _ => drop(ui.flow().w_fill().gap(4).children(|ui| c.why.iter().for_each(|k| why(ui, l, k, 0)))),
                     });
-                    self.to_chat(ui, &r, &c.panel, c.open, "");
+                    self.to_chat(&r, &c.panel, c.open);
                 });
             }
         });
@@ -959,7 +957,7 @@ impl Window {
                             Some(_) => tr!("未記錄模型"),
                             None => &m.model,
                         };
-                        let r = line(ui, l, &cols, false, |ui, i| match i {
+                        line(ui, l, &cols, false, |ui, i| match i {
                             0 => word(ui, name, if m.model.starts_with('?') { l.dim } else { ink }),
                             1 => figure(ui, &m.turns.to_string(), ink),
                             2 => figure(ui, &tokens(m.avg_in), ink),
@@ -975,9 +973,6 @@ impl Window {
                                 }
                             },
                         });
-                        if m.cost_per_turn.is_some() && m.priced < m.turns {
-                            ui.tooltip(&r, tr!("價格資料不完整：{} 個回合裡只有 {} 個有價格，這是它們的平均", m.turns, m.priced));
-                        }
                     });
                 }
             });
@@ -996,20 +991,15 @@ impl Window {
                             }
                             _ => drop(ui.flow().w_fill().gap(4).children(|ui| m.why.iter().for_each(|w| why(ui, l, &w.k, w.n)))),
                         });
-                        self.to_chat(ui, &r, &m.panel, m.open, &format!("{} · {}", or(&m.title, tr!("群聊")), or(&m.place, "Home")));
+                        self.to_chat(&r, &m.panel, m.open);
                     });
                 }
             });
         });
     }
 
-    /// A row pressed opens its chat; one of a chat that is closed says so.
-    fn to_chat(&mut self, ui: &mut Ui<'_>, r: &Response, panel: &str, open: bool, tip: &str) {
-        if !open {
-            ui.tooltip(r, tr!("已關閉：從「最近關閉」可以再打開"));
-        } else if !tip.is_empty() {
-            ui.tooltip(r, tip);
-        }
+    /// A row pressed opens its chat, unless that is closed.
+    fn to_chat(&mut self, r: &Response, panel: &str, open: bool) {
         if open && r.clicked() {
             self.acts.push(Act::Open(panel.into()));
         }
@@ -1374,7 +1364,6 @@ impl Window {
             yes: tr!("釋放").into(),
             then: and(list.iter().map(|t| one("worktree_release", t)).collect()),
         };
-        let clean: &str = tr!("只刪 target/、node_modules/ 這類能重新產生的資料夾；worktree、分支和程式碼都留著，下次編譯會重新產生（比較慢）。");
         let can_clean = |x: &Tree| x.build > 0 && x.state != "use" && x.state != "gone";
         let builds: Vec<_> = all.iter().filter(|t| can_clean(t.1)).copied().collect();
         let built = |t: &[(&Repo, &Tree)]| size(t.iter().map(|t| t.1.build).sum());
@@ -1394,10 +1383,10 @@ impl Window {
                 let mut gone: Vec<&str> = all.iter().filter(|t| t.1.state == "gone").map(|t| t.0.repo.as_str()).collect();
                 gone.sort();
                 gone.dedup();
-                if !gone.is_empty() && button(ui, tr!("清掉遺失的紀錄"), true, "") {
+                if !gone.is_empty() && button(ui, tr!("清掉遺失的紀錄"), true) {
                     self.acts.extend(gone.iter().map(|r| Act::Send(json!({ "t": "worktree_prune", "repo": r }))).chain([Act::Send(again.clone())]));
                 }
-                if button(ui, &tr!("清全部編譯產物（{}）", built(&builds)), !builds.is_empty(), clean) {
+                if button(ui, &tr!("清全部編譯產物（{}）", built(&builds)), !builds.is_empty()) {
                     self.acts.push(Act::Sure {
                         title: tr!("清掉 {} 個 worktree 的編譯產物（約 {}）？", builds.len(), built(&builds)),
                         text: tr!("正在使用的不會動；被其他 worktree 共用的 node_modules 也會保留。").into(),
@@ -1405,7 +1394,7 @@ impl Window {
                         then: and(builds.iter().map(|t| one("worktree_clean_build", t)).collect()),
                     });
                 }
-                if button(ui, tr!("釋放全部可釋放的"), !free.is_empty(), "") {
+                if button(ui, tr!("釋放全部可釋放的"), !free.is_empty()) {
                     self.acts.push(release(free));
                 }
             });
@@ -1420,19 +1409,18 @@ impl Window {
                 ui.key(&x.path, |ui| {
                     cells(ui, l, &cols, (46.0, false, true), |ui, i| match i {
                         0 => {
-                            let (_, r) = ui.column().w_fill().gap(1).children_with_response(|ui| {
+                            ui.column().w_fill().gap(1).children(|ui| {
                                 ui.text(&x.path).mono().text_size(11.5).truncate().w_fill();
                                 let branch = x.branch.clone().unwrap_or_else(|| tr!("沒有分支（{}），釋放時會先建一個", x.head));
                                 let of = if many { format!("{} · ", p.name) } else { String::new() };
                                 ui.text(format_args!("{of}⎇ {branch}")).text_size(12).text_color(l.dim).truncate().w_fill();
                             });
-                            ui.tooltip(&r, &x.path);
                         }
                         1 => word(ui, &if x.used > 0 { ago(x.used) } else { "—".into() }, ink),
                         2 => figure(ui, &size(x.bytes), ink),
                         3 => {
                             figure(ui, &size(x.build), ink);
-                            if can_clean(x) && button(ui, tr!("清掉"), true, clean) {
+                            if can_clean(x) && button(ui, tr!("清掉"), true) {
                                 self.acts.push(Act::Sure {
                                     title: tr!("清掉編譯產物（約 {}）？", size(x.build)),
                                     text: tr!("{}\nworktree 和程式碼都留著，下次編譯會重新產生。", x.path),
@@ -1452,21 +1440,14 @@ impl Window {
                                 "lock" => (tr!("已鎖定"), l.dim),
                                 _ => (tr!("資料夾已遺失"), l.err),
                             };
-                            let r = pill(ui, name, c, c.alpha(0.14));
-                            let why = match (x.state.as_str(), serde_json::from_str::<Value>(&x.why)) {
-                                ("dirty", Ok(w)) => tr!("{} 個改動、{} 個未追蹤", w["changed"], w["untracked"]),
-                                _ => x.why.clone(),
-                            };
-                            if !why.is_empty() {
-                                ui.tooltip(&r, why);
-                            }
+                            pill(ui, name, c, c.alpha(0.14));
                         }
                         _ => {
-                            if x.state == "free" && button(ui, tr!("釋放"), true, "") {
+                            if x.state == "free" && button(ui, tr!("釋放"), true) {
                                 self.acts.push(release(&[*t]));
                             }
                             let locked = x.state == "lock";
-                            if x.state != "gone" && button(ui, if locked { tr!("解鎖") } else { tr!("鎖定") }, true, if locked { tr!("解除鎖定") } else { tr!("標成不要碰") }) {
+                            if x.state != "gone" && button(ui, if locked { tr!("解鎖") } else { tr!("鎖定") }, true) {
                                 let mut m = one("worktree_lock", t);
                                 m["on"] = json!(!locked);
                                 self.acts.extend([Act::Send(m), Act::Send(again.clone())]);
@@ -1566,8 +1547,7 @@ impl Window {
                             }
                             for x in &mine {
                                 ui.key(&x.id, |ui| {
-                                    let r = pill(ui, &x.label, l.fg2, l.lit(0.6));
-                                    ui.tooltip(&r, &x.when);
+                                    pill(ui, &x.label, l.fg2, l.lit(0.6));
                                 });
                             }
                         });
@@ -1645,8 +1625,7 @@ impl Window {
                 line(ui, "", true, &mut |ui, i| match used.get(i) {
                     Some(&k) => {
                         let name = top.get(k).copied().unwrap_or(tr!("其他"));
-                        let (_, r) = ui.row().w(Sizing::FILL).center().overflow_hidden().children_with_response(|ui| drop(ui.text(name).text_size(11.5).text_color(l.dim).truncate()));
-                        ui.tooltip(&r, name);
+                        ui.row().w(Sizing::FILL).center().overflow_hidden().children(|ui| drop(ui.text(name).text_size(11.5).text_color(l.dim).truncate()));
                     }
                     None if i == used.len() => end(ui, tr!("合計"), 34, l.dim),
                     None => end(ui, tr!("每百回合"), 54, l.dim),
@@ -1734,7 +1713,7 @@ impl Window {
                             });
                         }
                     });
-                    self.to_chat(ui, &r, &m.chat, m.chat_open, &m.chat_title);
+                    self.to_chat(&r, &m.chat, m.chat_open);
                 });
             }
         });

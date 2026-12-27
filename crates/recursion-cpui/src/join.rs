@@ -103,9 +103,7 @@ impl Window {
                             avatar(ui, kind, 14);
                             ui.text(name).text_size(12.5).text_color(if on { th.foreground } else { l.dim });
                         });
-                        if !can {
-                            ui.tooltip(&r, tr!("Recursion 裡還沒有 {name} 帳號，先到「設定 → 帳號」新增"));
-                        } else if r.clicked() && !on {
+                        if can && r.clicked() && !on {
                             (j.kind, j.model, j.account) = (kind.into(), self.prefs.last_agent.model(kind), String::new());
                         }
                     });
