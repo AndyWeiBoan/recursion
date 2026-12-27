@@ -4478,10 +4478,15 @@ mod tests {
         h.settle();
         h.app.model.apply(json!({ "t": "task_turn", "mark": "1", "panel": "q", "from": "a", "msg": "x", "asked": { "text": "清一清舊圖" }, "messages": [
             { "id": "x", "from": "a", "kind": "todo", "ts": 1, "turn": true, "todos": [{ "id": 1, "text": "刪掉舊圖", "state": "doing", "spans": [[1, 0]] }, { "id": 2, "text": "看有沒有破圖", "state": "todo", "spans": [] }] },
-            { "id": "ask", "from": "a", "kind": "permission", "ts": 2, "tool": "Bash", "summary": "rm old.png", "state": "pending" }] }));
+            { "id": "ask", "from": "a", "kind": "permission", "ts": 2, "tool": "Bash", "summary": "rm old.png", "detail": "rm design/old.png", "request_id": "r1", "state": "pending" }] }));
         h.settle();
         picture(&mut h, "tasks-waits");
-        assert!(seen(&h, "Bash  rm old.png") && seen(&h, "步驟 0 / 2"));
+        assert!(seen(&h, "rm design/old.png") && seen(&h, "步驟 0 / 2"));
+        // Answered here, once.
+        h.click(Role::Button, "允許");
+        h.settle();
+        assert_eq!(sent(&h, "ws_perm"), [json!({ "t": "ws_perm", "request_id": "r1", "decision": "allow" })]);
+        assert!(!seen(&h, "rm design/old.png") && h.app.open.as_deref() != Some("q"));
     }
 
     #[test]

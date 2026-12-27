@@ -1,7 +1,7 @@
 //! The Tasks page: at the left what every agent at work is on and what was done, by project or by
 //! agent; at the right what the one picked did. What is told is the daemon's (recursiond's tasks.rs).
 
-use crate::chat::{flip, report, sub_name};
+use crate::chat::{decide, flip, report, sub_name};
 use crate::dash::segments;
 use crate::icons;
 use crate::look::{agent, ago, clock, day, dot, look, now, pulled, today, Look, RUNS as BLUE};
@@ -216,6 +216,8 @@ pub struct State {
     /// In a narrow window the details are in place of the list.
     shown: bool,
     asked: Option<Instant>,
+    /// What was answered here, by its request, and when.
+    answered: HashMap<String, Instant>,
     asked_turn: Option<(Sel, Instant)>,
     /// The turn and step last opened at the right, and what is unfolded there.
     opened: Option<((String, String, String), Option<usize>)>,
@@ -842,12 +844,21 @@ impl Window {
                     ui.key(i, |ui| ui.column().w(Sizing::FILL).h(4).rounded(2).bg(color).children(|_| {}));
                 });
             }
-            // What it may not do without a yes.
-            if let Some(m) = t.chat.messages.iter().rev().find(|m| m.kind == "permission" && m.state == "pending").filter(|_| waits) {
-                ui.column().w_fill().pt(PAD).children(|ui| card(ui, l, |ui| ui.column().w_fill().p(EDGE).gap(8).children(|ui| {
-                    ui.text(tr!("等你核准")).text_size(13).font_medium().text_color(l.warn);
-                    ui.text(format!("{}  {}", m.tool, if m.summary.is_empty() { m.detail.lines().next().unwrap_or_default() } else { &m.summary })).mono().text_size(12.5).line_height(19).selectable().w_fill();
-                })));
+            // What it may not do without a yes, answered here as in its chat. One just answered is gone
+            // until the daemon tells; back if it still waits.
+            st.answered.retain(|_, at| at.elapsed() < 3 * EVERY);
+            for m in t.chat.messages.iter().filter(|m| run.is_some() && m.kind == "permission" && m.state == "pending") {
+                if st.answered.contains_key(&m.request_id) {
+                    continue;
+                }
+                ui.key(&m.id, |ui| ui.column().w_fill().pt(24).children(|ui| card(ui, l, |ui| ui.column().w_fill().p(EDGE).gap(10).children(|ui| {
+                    ui.text(tr!("@{} 想要使用 {}", n.alias, m.tool)).text_size(13).font_medium().text_color(l.warn);
+                    if decide(ui, &mut self.acts, m) {
+                        st.answered.insert(m.request_id.clone(), Instant::now());
+                        (st.asked, st.asked_turn) = (None, None);
+                        ui.request_repaint();
+                    }
+                }))));
             }
             let asked = said(&t.asked);
             if !asked.is_empty() {

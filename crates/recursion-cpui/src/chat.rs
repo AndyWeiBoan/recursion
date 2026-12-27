@@ -1226,6 +1226,24 @@ fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, turns: bool, u
     });
 }
 
+/// What an agent asks to do, and the answers there are; true once one is given.
+pub fn decide(ui: &mut Ui<'_>, acts: &mut Vec<Act>, m: &Msg) -> bool {
+    let mut given = false;
+    // The whole of what it would do, so a yes is to what was seen.
+    let what = if m.detail.is_empty() { &m.summary } else { &m.detail };
+    ui.scroll().w_fill().max_h(260).children(|ui| drop(ui.text(what).mono().text_size(12.5).selectable()));
+    ui.row().gap(8).children(|ui| {
+        for (name, decision) in [(tr!("允許"), "allow"), (tr!("以後都允許"), "always"), (tr!("拒絕"), "deny")] {
+            let b = ui.button(name).small();
+            if (if decision == "allow" { b.primary() } else { b }).clicked() {
+                acts.push(Act::Send(json!({ "t": "ws_perm", "request_id": m.request_id, "decision": decision })));
+                given = true;
+            }
+        }
+    });
+    given
+}
+
 /// May it? Answered here, or said how it was answered.
 fn ask(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg) {
     let l = look(ui);
@@ -1244,18 +1262,8 @@ fn ask(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg) {
                 ui.text(d).text_size(12.5).text_color(l.dim);
             }
         });
-        // The whole of what it would do, so a yes is to what was seen.
-        let what = if m.detail.is_empty() { &m.summary } else { &m.detail };
         if done.is_none() {
-            ui.scroll().w_fill().max_h(260).children(|ui| drop(ui.text(what).mono().text_size(12.5).selectable()));
-            ui.row().gap(8).children(|ui| {
-                for (name, decision) in [(tr!("允許"), "allow"), (tr!("以後都允許"), "always"), (tr!("拒絕"), "deny")] {
-                    let b = ui.button(name).small();
-                    if (if decision == "allow" { b.primary() } else { b }).clicked() {
-                        acts.push(Act::Send(json!({ "t": "ws_perm", "request_id": m.request_id, "decision": decision })));
-                    }
-                }
-            });
+            decide(ui, acts, m);
         } else {
             ui.text(&m.summary).mono().text_size(12).text_color(l.dim).truncate();
         }
