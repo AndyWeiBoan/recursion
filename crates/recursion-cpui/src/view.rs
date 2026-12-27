@@ -240,6 +240,10 @@ pub struct Prefs {
     pub materials: f32,
     /// How wide the Tasks page's list is.
     pub tasks: f32,
+    /// When each chat was last looked at, or an agent of it on the Tasks page (`chat/agent`), and since
+    /// when that is kept: what was done before is not new.
+    pub seen: std::collections::BTreeMap<String, u64>,
+    pub seen_from: u64,
     /// How high the text in the box to write in is, by its edge; 0: as its lines.
     pub box_high: f32,
     /// How large everything is drawn; 1: as the app at 100%.
@@ -265,7 +269,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, tasks: 400.0, box_high: 0.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
+        Prefs { theme: "fam:default".into(), font: String::new(), lang: String::new(), mono: String::new(), term_px: crate::term::SIZE, term_dark: false, side: 280.0, side_open: true, flat: false, agents: true, usage: false, folded: vec![], subs_folded: vec![], materials: 380.0, tasks: 400.0, seen: Default::default(), seen_from: 0, box_high: 0.0, zoom: 1.0, closed_seen: None, sub: false, kind: "terminal".into(), last_agent: Default::default(), welcome_off: vec![], dash: Default::default(), boards: Default::default(), web_zoom: Default::default(), web_wide: Default::default(), doc_by: Default::default() }
     }
 }
 
@@ -373,6 +377,8 @@ pub struct Window {
     pub ask: crate::home::Ask,
     pub dash: crate::dash::State,
     pub tasks: crate::tasks::State,
+    /// What was on screen in the last frame.
+    pub looked: Option<String>,
     pub asked_accounts: bool,
     /// When their numbers were last asked for again.
     pub asked_usage: u64,
@@ -474,6 +480,7 @@ impl Window {
             set: Default::default(),
             ask: Default::default(),
             tasks: Default::default(),
+            looked: None,
             dash: Default::default(),
             asked_accounts: false,
             asked_usage: 0,
@@ -1546,6 +1553,7 @@ impl App for Window {
             self.waker = Some(ui.waker());
             self.boards_left();
         }
+        self.looks();
         self.media.news(ui);
         self.acts.extend(self.later.1.try_iter());
         self.hosts_news(ui);
@@ -4464,9 +4472,14 @@ mod tests {
         h.all(Role::Label).iter().any(|x| x.name() == Some(words))
     }
 
-    /// Unfolds what the first project had done.
-    fn past(h: &mut Harness<Window>) {
-        let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("歷史")).map(|x| x.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    /// The one of this name in the page's list, not in the sidebar: the first of them.
+    fn on_page(h: &Harness<Window>, name: &str) -> cpui::Rect {
+        let end = h.get(Role::Splitter, "清單的寬度").rect().x;
+        h.all(Role::Label).iter().filter(|x| x.name() == Some(name)).map(|x| x.rect()).filter(|r| r.x > 290.0 && r.x < end).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap_or_else(|| panic!("{name}"))
+    }
+
+    fn press(h: &mut Harness<Window>, name: &str) {
+        let at = on_page(h, name);
         h.click_at((at.x + 4.0, at.y + 4.0));
         h.settle();
     }
@@ -4528,14 +4541,18 @@ mod tests {
     fn the_tasks_page_shows_who_is_on_what_and_all_it_did() {
         let mut h = with_tasks((1280, 1000));
         assert!(!h.app.sent.borrow().iter().all(|m| m["t"] != "tasks"));
-        for there in ["任務頁重做", "看一下 分頁列", "@claude · 1 / 3 · 寫任務頁", "等你核准：刪掉舊圖", "整理第三章", "3 天前", "還沒執行過"] {
+        for there in ["任務頁重做", "看一下 分頁列", "@claude · 1 / 3 · 寫任務頁", "等你核准：刪掉舊圖", "3 天前", "歷史 40", "閒置 1"] {
             assert!(seen(&h, there), "{there}");
         }
         assert!(!seen(&h, "2 位在跑") && !seen(&h, "第 0 件"), "told by what is under it");
+        assert!(!seen(&h, "換大圖") && !seen(&h, "整理第三章") && !seen(&h, "閒置 2"), "at rest: folded, and a project of only such");
         // By their names, whoever is at work.
         let y = |name: &str| h.all(Role::Label).iter().filter(|x| x.name() == Some(name)).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap().y;
         assert!(y("Recursion") < y("網站改版") && y("網站改版") < y("讀書"));
         // One at rest: what it did last, asked for by its message.
+        press(&mut h, "讀書");
+        assert!(!seen(&h, "還沒執行過"));
+        press(&mut h, "閒置 2");
         h.click(Role::Label, "還沒執行過");
         h.settle();
         assert!(!seen(&h, "載入中…"));
@@ -4543,11 +4560,9 @@ mod tests {
         h.settle();
         assert_eq!(sent(&h, "task_turn").pop().unwrap()["msg"], "y");
         assert!(seen(&h, "@claude · 讀書 › 筆記 · 最後執行：3 天前"));
-        // Its project's idle ones are folded by their own line, the other projects' stay.
-        let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("閒置")).map(|x| x.rect()).filter(|r| r.x > 300.0).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-        h.click_at((at.x + 4.0, at.y + 4.0));
-        h.settle();
-        assert!(!seen(&h, "還沒執行過") && seen(&h, "2 小時前"));
+        // Folded again, the one looked at stays in sight; the other projects' stay as they are.
+        press(&mut h, "閒置 2");
+        assert!(seen(&h, "閒置 1") && !seen(&h, "還沒執行過") && seen(&h, "3 天前") && !seen(&h, "2 小時前"));
         let mut h = with_tasks((1280, 1000));
         // The first at work is looked at at once; it is asked for by its turn.
         let ask = sent(&h, "task_turn").pop().unwrap();
@@ -4569,9 +4584,7 @@ mod tests {
         h.app.model.apply(turn);
         h.settle();
         picture(&mut h, "tasks");
-        past(&mut h);
-        h.settle();
-        for there in ["任務頁重做", "@claude · 2 / 4", "@claude · 4 步", "你交代的", "做任務頁", "步驟 1 / 3", "看舊版", "測試", "先做左邊。", "cargo check"] {
+        for there in ["任務頁重做", "你交代的", "做任務頁", "步驟 1 / 3", "看舊版", "測試", "先做左邊。", "cargo check"] {
             assert!(seen(&h, there), "{there}");
         }
         assert!(!seen(&h, "cat 舊版.rs") && !seen(&h, "沒有錯") && !seen(&h, "ls 之前"), "another step's, and what is unfolded by a click");
@@ -4582,7 +4595,13 @@ mod tests {
         h.settle();
         assert!(seen(&h, "cat 舊版.rs"));
         assert!(!h.output().repaint, "nothing moves of itself");
-        // Something done, then down to the next by the key.
+        // What was done stands at the right; one of it, then down to the next by the key, and back.
+        press(&mut h, "歷史 40");
+        picture(&mut h, "tasks-past");
+        for there in ["Recursion · 做完 40 件", "@claude · 2 / 4", "@claude · 4 步"] {
+            assert!(seen(&h, there), "{there}");
+        }
+        assert!(seen(&h, "任務頁重做") && !seen(&h, "你交代的"));
         h.click(Role::Label, "第 0 件");
         h.settle();
         assert_eq!(sent(&h, "task_turn").pop().unwrap()["msg"], "m0");
@@ -4593,6 +4612,12 @@ mod tests {
         h.app.model.apply(json!({ "t": "task_turn", "mark": "2", "panel": "p", "from": "a", "msg": "m20", "asked": { "text": "舊的事" }, "messages": [] }));
         h.settle();
         assert!(seen(&h, "舊的事") && seen(&h, "沒有留下明細"));
+        h.click(Role::Button, "回到歷史");
+        h.settle();
+        assert!(seen(&h, "Recursion · 做完 40 件") && !seen(&h, "舊的事"));
+        h.click(Role::Label, "任務頁重做");
+        h.settle();
+        assert!(seen(&h, "你交代的") && !seen(&h, "第 0 件"));
         h.click(Role::Label, "到聊天看");
         h.settle();
         assert_eq!(h.app.open.as_deref(), Some("p"));
@@ -4615,13 +4640,11 @@ mod tests {
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("專案")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         h.click_at((at.x + 4.0, at.y + 4.0));
         h.settle();
-        past(&mut h);
-        assert!(seen(&h, "第 1 件"));
-        // Folded, how many are at work is left.
-        let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-        h.click_at((h.get(Role::Splitter, "清單的寬度").rect().x - 37.0, at.y + 8.0));
-        h.settle();
-        assert!(!seen(&h, "@claude · 1 / 3 · 寫任務頁") && !seen(&h, "第 0 件") && seen(&h, "2 位在跑"));
+        // Folded, how many are at work is left; unfolded by the same line.
+        press(&mut h, "Recursion");
+        assert!(!seen(&h, "@claude · 1 / 3 · 寫任務頁") && seen(&h, "2 位在跑"));
+        press(&mut h, "Recursion");
+        assert!(seen(&h, "@claude · 1 / 3 · 寫任務頁"));
         let named = |h: &Harness<Window>| h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).collect::<Vec<_>>();
         let before = named(&h);
         h.click(Role::Label, "所有專案");
@@ -4631,10 +4654,12 @@ mod tests {
         h.click_at((at.x + 4.0, at.y + 4.0));
         h.settle();
         picture(&mut h, "tasks-project");
-        assert!(seen(&h, "所有聊天") && seen(&h, "任務頁重做") && seen(&h, "第 4 件") && !seen(&h, "刪掉舊圖"));
+        assert!(seen(&h, "所有聊天") && seen(&h, "任務頁重做") && !seen(&h, "刪掉舊圖"));
+        press(&mut h, "歷史 40");
+        assert!(seen(&h, "第 4 件"));
         // The day stays above what is of it.
         let y = h.find(Role::Label, "第 0 件").unwrap().rect().y;
-        h.scroll_at((500.0, y + 60.0), 0.0, 700.0);
+        h.scroll_at((900.0, y + 60.0), 0.0, 700.0);
         h.settle();
         picture(&mut h, "tasks-scrolled");
         assert!(!seen(&h, "第 0 件"));
@@ -4673,16 +4698,15 @@ mod tests {
         let at = |h: &Harness<Window>, name: &str| h.all(Role::Label).iter().filter(|x| x.name() == Some(name)).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         // Each under its own chat, without its name again.
         assert!(seen(&h, "@claude · 0 / 4 · 排到同一項") && seen(&h, "@claude"));
-        assert!(at(&h, "dev").y < at(&h, "@claude · 0 / 4 · 排到同一項").y && at(&h, "驗證新版").y < at(&h, "Chat 2").y);
+        assert!(at(&h, "dev").y < at(&h, "@claude · 0 / 4 · 排到同一項").y && on_page(&h, "驗證新版").y < at(&h, "Chat 2").y, "at rest since it was looked at: where it was");
         assert!(at(&h, "Chat 2").y < h.all(Role::Label).iter().filter(|x| x.name() == Some("我要測試 執行一分鐘")).map(|x| x.rect().y).fold(f32::MAX, f32::min));
         // A project of one chat doesn't tell it.
         assert!(at(&h, "筆記").x < 280.0);
-        // Folded by itself.
-        let dev = at(&h, "dev");
-        h.click_at((dev.x + 4.0, dev.y + 4.0));
-        h.settle();
-        assert!(!seen(&h, "驗證新版") && seen(&h, "我要測試 執行一分鐘") && seen(&h, "1 位在跑"));
-        // Of one project they are a card each.
+        // Each its own history.
+        press(&mut h, "歷史 1");
+        assert!(seen(&h, "Recursion › dev · 做完 1 件") && seen(&h, "拿掉藍色") && !seen(&h, "整理第三章"));
+        picture(&mut h, "tasks-chats-past");
+        // Of one project too.
         let before: Vec<_> = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).collect();
         h.click(Role::Label, "所有專案");
         h.settle();
@@ -4691,6 +4715,47 @@ mod tests {
         h.settle();
         picture(&mut h, "tasks-chats-project");
         assert!(seen(&h, "所有聊天") && seen(&h, "我要測試 執行一分鐘") && !seen(&h, "整理第三章"));
+    }
+
+    #[test]
+    fn a_project_is_open_while_something_runs_or_is_new_in_it() {
+        let mut h = with_tasks((1280, 1000));
+        let now = crate::look::now();
+        let names = json!({ "a": { "alias": "claude", "kind": "claude" } });
+        let one = |kind: &str, run: Value| { let mut c = json!({ "panel": "r", "names": names, "done": [], "runs": [], "rest": [] }); c[kind] = json!([run]); json!({ "t": "tasks", "mark": kind, "chats": [c] }) };
+        let runs = one("runs", json!({ "from": "a", "status": "thinking", "since": now, "msg": "n", "title": "寫第四章" }));
+        let rest = one("rest", json!({ "from": "a", "status": "idle", "text": "寫第四章", "at": now + 60_000, "msg": "n" }));
+        let go = |h: &mut Harness<Window>, to: &str| { h.app.open(to); h.settle(); };
+        assert!(!seen(&h, "寫第四章"));
+        // Begun: open, and still once it is over, as nobody looked at it.
+        h.app.model.apply(runs);
+        h.app.tasks = Default::default();
+        go(&mut h, "p");
+        go(&mut h, crate::home::TASKS);
+        assert!(seen(&h, "寫第四章"));
+        go(&mut h, "p");
+        h.app.model.apply(rest);
+        go(&mut h, crate::home::TASKS);
+        let new = |h: &Harness<Window>| h.all(Role::Label).iter().any(|x| x.name().is_some_and(|n| n.starts_with("未讀 · ")));
+        assert!(seen(&h, "寫第四章") && new(&h));
+        picture(&mut h, "tasks-new");
+        // Folded by hand it says so.
+        press(&mut h, "讀書");
+        assert!(seen(&h, "1 件未讀") && !new(&h));
+        press(&mut h, "讀書");
+        // Looked at: no longer new, but where it was. The clock is before when it was over: so it is set.
+        press(&mut h, "寫第四章");
+        assert!(h.app.prefs.seen.contains_key("r/a"));
+        h.app.prefs.seen.insert("r/a".into(), now + 90_000);
+        h.settle();
+        assert!(on_page(&h, "寫第四章").x > 290.0 && !new(&h));
+        // Another picked, and the page opened anew: folded with the rest.
+        h.app.tasks = Default::default();
+        go(&mut h, "p");
+        go(&mut h, crate::home::TASKS);
+        assert!(!h.all(Role::Label).iter().any(|x| x.name() == Some("寫第四章") && x.rect().x < 700.0));
+        // Its chat opened is looked at too.
+        assert!(h.app.prefs.seen.contains_key("p") && !h.app.prefs.seen.contains_key("r"));
     }
 
     #[test]

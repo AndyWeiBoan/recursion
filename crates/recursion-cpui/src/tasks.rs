@@ -21,17 +21,15 @@ const EVERY: Duration = Duration::from_secs(2);
 const LIST: [f32; 2] = [320.0, 720.0];
 const SIDE: f32 = 420.0;
 const BOTH: f32 = 860.0;
-/// The most of a project's agents in sight, and of what it had done.
+/// The most of a project's agents in sight.
 const RUNS: f32 = 7.0 * RUN;
-const PAST: f32 = 270.0;
 /// Lines, each with the thin one over it; a day; what a card or a part of one begins with.
 const RUN: f32 = 52.0;
 const LINE: f32 = 52.0;
 const DAY: f32 = 32.0;
 const HEAD: f32 = 46.0;
 const SUB: f32 = 32.0;
-/// The line of what was done, and what is left under a card's last line.
-const OVER: f32 = 44.0;
+/// What is left under a card's last line.
 const FOOT: f32 = 6.0;
 /// What a line begins with (a face, a tick), its room and the gap after it: all words begin under
 /// each other. And its end: how long, or when.
@@ -40,8 +38,8 @@ const GAP: f32 = 12.0;
 /// From a card's edge to its words, and to what is picked in it.
 const EDGE: f32 = 16.0;
 const IN: f32 = 6.0;
-/// How far in a chat's own lines stand.
-const CHAT: f32 = 20.0;
+/// How far in the lines under a project's name stand: they begin under its first letter.
+const DEEP: f32 = 28.0;
 /// The details' own edge, and the widest they are read at.
 const PAD: f32 = 32.0;
 const READ: f32 = 760.0;
@@ -198,6 +196,13 @@ impl Sel {
     }
 }
 
+/// A project's history, or only a chat's of it.
+#[derive(Debug, Clone, PartialEq)]
+struct Whose {
+    project: String,
+    chat: Option<String>,
+}
+
 #[derive(Default)]
 pub struct State {
     /// A project's id, and a chat's of it: only these.
@@ -207,10 +212,22 @@ pub struct State {
     /// A list to pick one from is open: the keys are its.
     picking: bool,
     by_agent: bool,
-    /// Projects folded, and those whose history was turned from what it is at first.
+    /// Groups folded, by agent.
     folded: HashSet<String>,
-    turned: HashSet<String>,
+    /// The page was on screen in the last frame.
+    pub on: bool,
+    /// Projects open of themselves, and agents with a line of their own beside those at work: they had
+    /// something running or not looked at since the page was opened. None leaves while one looks.
+    up: HashSet<String>,
+    kept: HashSet<(String, String)>,
+    /// Projects, and chats' idle ones, folded or unfolded by the human.
+    hand: HashMap<String, bool>,
+    /// Whose history is at the right, and whether something of it is, in its place.
+    past: Option<Whose>,
+    within: bool,
     sel: Option<Sel>,
+    /// The human picked it.
+    own: bool,
     /// The keys went to another: it is brought into sight.
     moved: bool,
     /// The edge of the details, as it was taken hold of.
@@ -224,6 +241,17 @@ pub struct State {
     /// The turn and step last opened at the right, and what is unfolded there.
     opened: Option<((String, String, String), Option<usize>)>,
     unfolded: HashSet<String>,
+}
+
+impl State {
+    /// Another project, chat or way to look.
+    fn elsewhere(&mut self) {
+        (self.sel, self.own, self.past, self.within) = (None, false, None, false);
+    }
+
+    fn open(&self, id: &str) -> bool {
+        self.hand.get(id).copied().unwrap_or_else(|| self.up.contains(id))
+    }
 }
 
 /// The human's own words of a message, on a line: not what it quotes.
@@ -290,6 +318,8 @@ struct Side<'a> {
     moved: bool,
     /// Only one chat is looked at.
     one: bool,
+    /// Those at rest that did something not looked at yet: chat and agent.
+    news: HashSet<(String, String)>,
 }
 
 impl<'a> Side<'a> {
@@ -301,17 +331,27 @@ impl<'a> Side<'a> {
     fn run(&mut self, ui: &mut Ui<'_>, c: &Of, r: &Run, whose: bool) {
         let (l, s, n) = (self.l, Sel::of(c, r), c.names.get(&r.from).cloned().unwrap_or_default());
         let on = self.picked(&s);
+        let new = self.news.contains(&(c.panel.clone(), r.from.clone()));
+        let fg = ui.theme().foreground;
         let (what, ink) = match r.status.as_str() {
-            "idle" => (if r.at == 0 { tr!("還沒執行過").into() } else if r.text.is_empty() { tr!("閒置").into() } else { r.text.clone() }, l.dim),
+            "idle" => (if r.at == 0 { tr!("還沒執行過").into() } else if r.text.is_empty() { tr!("閒置").into() } else { r.text.clone() }, if new { fg } else { l.dim }),
             "waiting_permission" => (r.what(), l.warn),
-            _ => (r.what(), ui.theme().foreground),
+            _ => (r.what(), fg),
         };
         let ended = if r.idle() { if r.at > 0 { ago(r.at) } else { String::new() } } else if r.since > 0 { tr!("{} 分", (now().saturating_sub(r.since) / 60_000).max(1)) } else { String::new() };
         let far = if r.of > 0 { format!("{} / {}", r.done, r.of) } else { String::new() };
         // Told by its list's name, the step it is on comes after how far it is.
         let step = if !r.idle() && !r.title.is_empty() && r.status != "waiting_permission" { r.text.clone() } else { String::new() };
         let sub = self.who(c, &n.alias, whose, [far, step].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · "));
-        let hit = line(ui, l, RUN, on, |ui| two(ui, l, &n.kind, (&what, ink), &sub, ended));
+        // By agent the group's line tells how it stands.
+        let (mark, end) = match r.status.as_str() {
+            "idle" if new => (None, (tr!("未讀 · {ended}"), fg)),
+            "waiting_permission" if !whose => (Some(l.warn), (tr!("等你").into(), l.warn)),
+            "idle" => (None, (ended, l.dim)),
+            _ => (Some(l.fg2).filter(|_| !whose), (ended, l.dim)),
+        };
+        let deep = if whose { 0.0 } else { DEEP };
+        let hit = line(ui, l, (RUN, deep), on, |ui| two(ui, l, (&n.kind, !r.idle() || new), (&what, ink), &sub, mark, end));
         if hit.clicked() {
             self.hit = Some(s.clone());
         }
@@ -371,7 +411,7 @@ impl<'a> Side<'a> {
                     let ink = if on { ui.theme().foreground } else { l.fg2 };
                     let far = if d.of == 0 { String::new() } else if d.done < d.of { format!("{} / {}", d.done, d.of) } else { tr!("{} 步", d.of) };
                     let sub = self.who(c, &n.alias, false, far);
-                    let hit = line(ui, l, LINE, on, |ui| two(ui, l, &n.kind, (&d.text, ink), &sub, clock(d.at)));
+                    let hit = line(ui, l, (LINE, 0.0), on, |ui| two(ui, l, (&n.kind, true), (&d.text, ink), &sub, None, (clock(d.at), l.dim)));
                     if hit.clicked() {
                         self.hit = Some(s);
                     }
@@ -393,30 +433,25 @@ impl<'a> Side<'a> {
     }
 }
 
-/// A line of the list, in the look of what is picked if it is.
-fn line(ui: &mut Ui<'_>, l: Look, high: f32, on: bool, f: impl FnOnce(&mut Ui<'_>)) -> cpui::Response {
-    let row = ui.row().w_fill().h(high).px(EDGE - IN).gap(GAP).items_center().rounded(8).when(on, |r| r.bg(l.sel)).when(!on, |r| r.hover(|s| s.bg(l.lit(0.4))));
+/// A line of the list, its words so `deep` in, in the look of what is picked if it is.
+fn line(ui: &mut Ui<'_>, l: Look, (high, deep): (f32, f32), on: bool, f: impl FnOnce(&mut Ui<'_>)) -> cpui::Response {
+    let row = ui.row().w_fill().h(high).pl(EDGE - IN + deep).pr(EDGE - IN).gap(GAP).items_center().rounded(8).when(on, |r| r.bg(l.sel)).when(!on, |r| r.hover(|s| s.bg(l.lit(0.4))));
     row.children_with_response(f).1
 }
 
-/// What stands in a line: a face, what was done over whose it is, and when.
-fn two(ui: &mut Ui<'_>, l: Look, kind: &str, (what, ink): (&str, Color), sub: &str, end: String) {
-    ui.row().w(MARK).center().children(|ui| agent(ui, kind, 22, true));
+/// What stands in a line: a face, what was done over whose it is, and when, a dot before it.
+fn two(ui: &mut Ui<'_>, l: Look, (kind, works): (&str, bool), (what, ink): (&str, Color), sub: &str, mark: Option<Color>, (end, color): (String, Color)) {
+    ui.row().w(MARK).center().children(|ui| agent(ui, kind, 22, works));
     ui.column().w(Sizing::FILL).gap(1).children(|ui| {
         ui.text(what).text_size(14).text_color(ink).truncate().w_fill();
         ui.text(sub).text_size(12).text_color(l.dim).truncate().w_fill();
     });
-    ui.text(end).tabular_nums(true).text_size(12.5).text_color(l.dim);
-}
-
-/// Parts a card from edge to edge.
-fn part(ui: &mut Ui<'_>, l: Look) {
-    ui.column().w_fill().h(1).bg(l.line).children(|_| {});
-}
-
-/// What a part of a card is, before its name.
-fn mark(ui: &mut Ui<'_>, icon: crate::look::Icon, color: Color) {
-    ui.row().w(MARK).justify_center().children(|ui| drop(ui.icon(icon).size(17).text_color(color)));
+    ui.row().gap(7).children(|ui| {
+        if let Some(c) = mark {
+            dot(ui, 7.0, c);
+        }
+        ui.text(end).tabular_nums(true).text_size(12.5).text_color(color);
+    });
 }
 
 fn ring(ui: &mut Ui<'_>, l: Look) {
@@ -458,12 +493,12 @@ fn group(ui: &mut Ui<'_>, l: Look, g: &Group, key: String, folded: &mut HashSet<
     open
 }
 
-/// Agents in a card, by how they stand; `whose`: of every project, and all in sight.
-fn grouped(ui: &mut Ui<'_>, side: &mut Side<'_>, all: &[(&Of, &Run)], id: &str, folded: &mut HashSet<String>, whose: bool) {
+/// Every project's agents, by how they stand.
+fn grouped(ui: &mut Ui<'_>, side: &mut Side<'_>, all: &[(&Of, &Run)], folded: &mut HashSet<String>) {
     let l = side.l;
     for g in groups(l, all).into_iter().filter(|g| !g.of.is_empty()) {
-        ui.key(g.key, |ui| if group(ui, l, &g, format!("{id}{}", g.key), folded) {
-            side.runs(ui, &g.of, whose, RUNS);
+        ui.key(g.key, |ui| if group(ui, l, &g, g.key.into(), folded) {
+            side.runs(ui, &g.of, true, RUNS);
         });
     }
     ui.column().w_fill().h(FOOT).children(|_| {});
@@ -476,14 +511,6 @@ fn tick(ui: &mut Ui<'_>, l: Look, room: f32) {
 /// A card's line that folds what is under it.
 fn folds(ui: &mut Ui<'_>, open: bool, color: Color) {
     ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(13).text_color(color);
-}
-
-/// The arrow that folds a project; true once clicked.
-fn arrow(ui: &mut Ui<'_>, l: Look, open: bool) -> bool {
-    let (_, r) = ui.row().size(26, 26).mr(-7).center().rounded(7).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
-        ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(13).text_color(l.dim);
-    });
-    r.clicked()
 }
 
 /// What to look at, out of many: with a box to find one by, if they are more than one sees at once.
@@ -537,32 +564,20 @@ fn card(ui: &mut Ui<'_>, l: Look, f: impl FnOnce(&mut Ui<'_>)) {
     ui.column().w_fill().rounded(12).border(1, l.line_strong.alpha(l.line_strong.a * 0.6)).max_h(10_000).overflow_hidden().children(f);
 }
 
-/// What was done: a line with how much, and under it all of it. `within`: among a chat's own lines,
-/// not parted from them.
-fn history(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, id: &str, chats: &[&Of], within: bool) {
-    let l = side.l;
+/// How much was done, which a click shows at the right.
+fn history(ui: &mut Ui<'_>, l: Look, st: &mut State, whose: Whose, chats: &[&Of]) {
     let n: usize = chats.iter().map(|c| c.done.len()).sum();
     if n == 0 {
         return;
     }
-    let open = turned.contains(id);
-    if !within {
-        part(ui, l);
-    }
-    let (_, hit) = ui.row().w_fill().h(if within { SUB } else { OVER }).px(EDGE).gap(GAP).items_center().hover(|s| s.bg(l.lit(0.4))).children_with_response(|ui| {
-        mark(ui, icons::RECENT, l.dim);
-        ui.row().w(Sizing::FILL).gap(6).children(|ui| {
-            ui.text(tr!("歷史")).text_size(12.5).text_color(l.dim);
-            ui.text(n).tabular_nums(true).text_size(12.5).text_color(l.dim);
-        });
-        folds(ui, open, l.dim);
+    let on = st.past.as_ref() == Some(&whose);
+    let ink = if on { ui.theme().foreground } else { l.dim };
+    let (_, r) = ui.row().h(26).px(8).mr(-8).items_center().rounded(7).when(on, |r| r.bg(l.sel)).hover(|s| s.bg(l.sel)).children_with_response(|ui| {
+        ui.text(tr!("歷史 {n}")).tabular_nums(true).text_size(12.5).text_color(ink);
     });
-    if hit.clicked() {
-        flip(turned, id);
-    }
-    if open {
-        side.past(ui, &past(chats), PAST);
-        ui.column().w_fill().h(FOOT).children(|_| {});
+    if r.clicked() {
+        (st.past, st.within, st.shown, st.moved) = (Some(whose), false, true, false);
+        ui.request_repaint();
     }
 }
 
@@ -571,51 +586,103 @@ fn told<'a>(chats: &[&'a Of]) -> Vec<&'a Of> {
     chats.iter().copied().filter(|c| c.runs.len() + c.rest.len() + c.done.len() > 0).collect()
 }
 
-/// A few words for what is folded.
-fn summary(ui: &mut Ui<'_>, l: Look, all: &[(&Of, &Run)]) {
+/// A few words for what is folded: who is there, and how they stand.
+fn summary(ui: &mut Ui<'_>, l: Look, all: &[(&Of, &Run)], news: &HashSet<(String, String)>) {
     let waits = all.iter().filter(|(_, r)| r.status == "waiting_permission").count();
     let runs = all.iter().filter(|(_, r)| !r.idle()).count() - waits;
+    let new = all.iter().filter(|(c, r)| news.contains(&(c.panel.clone(), r.from.clone()))).count();
+    ui.row().gap(4).children(|ui| for (i, (c, r)) in all.iter().take(4).enumerate() {
+        ui.key(i, |ui| agent(ui, c.names.get(&r.from).map_or("", |n| &n.kind), 16, !r.idle()));
+    });
     if waits > 0 {
         ui.text(tr!("{waits} 位等你")).text_size(12.5).text_color(l.warn);
     }
     if runs > 0 {
         ui.text(tr!("{runs} 位在跑")).text_size(12.5).text_color(l.dim);
     }
+    if new > 0 {
+        ui.text(tr!("{new} 件未讀")).text_size(12.5).text_color(l.fg2);
+    }
     let last = all.iter().map(|(_, r)| r.at).max().unwrap_or(0);
-    if runs + waits == 0 && last > 0 {
-        ui.text(tr!("最後執行：{}", ago(last))).text_size(12.5).text_color(l.dim);
+    if runs + waits + new == 0 && last > 0 {
+        ui.text(ago(last)).tabular_nums(true).text_size(12.5).text_color(l.dim);
     }
 }
 
-/// One of a project's chats: its line, that folds it, and under it its agents and what they did.
-fn one_chat(ui: &mut Ui<'_>, side: &mut Side<'_>, c: &Of, folded: &mut HashSet<String>, turned: &mut HashSet<String>) {
-    let (l, all) = (side.l, everyone(&[c]));
-    let key = format!("chat:{}", c.panel);
-    let open = !folded.contains(&key);
-    let title = side.titles.get(c.panel.as_str()).map_or("", |t| t.1);
-    let ink = if all.iter().any(|(_, r)| !r.idle()) { ui.theme().foreground } else { l.fg2 };
-    let (_, hit) = ui.row().w_fill().h(OVER).px(EDGE).gap(GAP).items_center().hover(|s| s.bg(l.lit(0.4))).children_with_response(|ui| {
-        mark(ui, icons::CHAT, l.dim);
-        ui.text(title).text_size(14).font_medium().text_color(ink).truncate().w_fill();
-        if !open {
-            summary(ui, l, &all);
-        }
-        folds(ui, open, l.dim);
-    });
-    if hit.clicked() {
-        flip(folded, &key);
+/// A project: its name, that folds it, and under it its agents, each chat's apart if they are more
+/// than one. `alone`: it is the only one looked at, always open and named above.
+fn project(ui: &mut Ui<'_>, side: &mut Side<'_>, st: &mut State, p: &Project, chats: &[&Of], alone: bool) {
+    let (l, all, told) = (side.l, everyone(chats), told(chats));
+    let (open, many) = (alone || st.open(&p.id), alone || told.len() > 1);
+    let whose = |chat: Option<&Of>| Whose { project: p.id.clone(), chat: chat.map(|c| c.panel.clone()) };
+    if !alone {
+        ui.row().w_fill().h(HEAD).pr(EDGE).items_center().hover(|s| s.bg(l.lit(0.3))).children(|ui| {
+            let (_, hit) = ui.row().w(Sizing::FILL).h_fill().pl(EDGE).gap(GAP - 4.0).items_center().children_with_response(|ui| {
+                ui.row().w(MARK).center().children(|ui| folds(ui, open, l.dim));
+                // Bright while anyone is at work.
+                let name = if all.iter().any(|(_, r)| !r.idle()) { ui.theme().foreground } else { l.fg2 };
+                ui.text(&p.name).text_size(15).font_medium().text_color(name).truncate().w_fill();
+                if !open {
+                    summary(ui, l, &all, &side.news);
+                }
+            });
+            if hit.clicked() {
+                st.hand.insert(p.id.clone(), !open);
+            }
+            if open && !many {
+                history(ui, l, st, whose(None), chats);
+            }
+        });
     }
     if !open {
         return;
     }
+    if told.is_empty() {
+        ui.row().pl(EDGE + DEEP).pb(13).when(alone, |r| r.pt(13)).children(|ui| drop(ui.text(tr!("還沒有 agent")).text_size(14).text_color(l.dim)));
+        return;
+    }
     // Its name stands above: not at each agent too.
     let was = std::mem::replace(&mut side.one, true);
-    ui.column().w_fill().pl(CHAT).children(|ui| {
-        grouped(ui, side, &all, &c.panel, folded, false);
-        history(ui, side, turned, &c.panel, &[c], true);
-    });
-    ui.column().w_fill().h(FOOT).children(|_| {});
+    for c in told {
+        ui.key(&c.panel, |ui| {
+            if many {
+                let title = side.titles.get(c.panel.as_str()).map_or("", |t| t.1);
+                ui.row().w_fill().h(SUB + 4.0).pl(EDGE + DEEP).pr(EDGE).gap(GAP).items_center().children(|ui| {
+                    ui.text(title).text_size(13).font_medium().text_color(l.fg2).truncate().w_fill();
+                    history(ui, l, st, whose(Some(c)), &[c]);
+                });
+            }
+            one_chat(ui, side, st, c);
+        });
+    }
     side.one = was;
+}
+
+/// A chat's agents: those at work or with something new, and a line that folds the others.
+fn one_chat(ui: &mut Ui<'_>, side: &mut Side<'_>, st: &mut State, c: &Of) {
+    let (l, key) = (side.l, format!("idle:{}", c.panel));
+    let mut all = everyone(&[c]);
+    all.sort_by_key(|(_, r)| if r.status == "waiting_permission" { 0 } else { 1 + r.idle() as u8 });
+    let (own, idle): (Vec<_>, Vec<_>) = all.into_iter().partition(|(c, r)| !r.idle() || st.kept.contains(&(c.panel.clone(), r.from.clone())));
+    side.runs(ui, &own, false, RUNS);
+    if !idle.is_empty() {
+        let open = st.open(&key);
+        let hit = ui.column().w_fill().px(IN).children(|ui| line(ui, l, (SUB, DEEP), false, |ui| {
+            ui.row().w(MARK).center().children(|ui| folds(ui, open, l.dim));
+            ui.text(tr!("閒置 {}", idle.len())).tabular_nums(true).text_size(12.5).text_color(l.dim);
+        }));
+        if hit.clicked() {
+            // What is looked at stays in sight.
+            if let Some((c, r)) = idle.iter().find(|(c, r)| open && side.picked(&Sel::of(c, r))) {
+                st.kept.insert((c.panel.clone(), r.from.clone()));
+            }
+            st.hand.insert(key, !open);
+        }
+        if open {
+            ui.key("idle", |ui| side.runs(ui, &idle, false, RUNS));
+        }
+    }
+    ui.column().w_fill().h(FOOT).children(|_| {});
 }
 
 /// All the agents of these chats, each always at its own place, at work or not.
@@ -639,7 +706,10 @@ impl Window {
             });
             return;
         };
-        follow(&mut st, &report);
+        if let Some((panel, from)) = follow(&mut st, &report) {
+            self.prefs.seen.insert(format!("{panel}/{from}"), now());
+        }
+        let news = self.tasks_up(&mut st, &report);
         let wide = ui.available_width() >= BOTH;
         let mut to = None;
         let room = ui.available_width();
@@ -649,9 +719,7 @@ impl Window {
             if wide || !st.shown {
                 ui.column().w(if wide { Sizing::from(list) } else { Sizing::FILL }).h_fill().px(16).pt(18).children(|ui| {
                     ui.key("list", |ui| self.tasks_head(ui, l, &mut st, &report));
-                    // The most a card may be: what is left under the head.
-                    let high = (ui.window_size().1 - 160.0).max(200.0);
-                    ui.column().w_fill().h(Sizing::FILL).children(|ui| to = self.tasks_list(ui, l, &mut st, &report, wide, high));
+                    ui.column().w_fill().h(Sizing::FILL).children(|ui| to = self.tasks_list(ui, l, &mut st, &report, wide, &news));
                 });
             }
             if wide {
@@ -667,16 +735,112 @@ impl Window {
                 }
             }
             if wide || st.shown {
-                ui.column().w(Sizing::FILL).h_fill().children(|ui| self.tasks_side(ui, l, &mut st, &report, wide));
+                ui.column().w(Sizing::FILL).h_fill().children(|ui| match st.past.clone().filter(|_| !st.within) {
+                    Some(p) => ui.key("past", |ui| self.tasks_past(ui, l, &mut st, &report, &p, wide)),
+                    None => self.tasks_side(ui, l, &mut st, &report, wide),
+                });
             }
         });
         if let Some(s) = to {
-            (st.sel, st.shown) = (Some(s), true);
+            (st.past, st.within) = (None, false);
+            self.task_picked(&mut st, s);
+            st.shown = true;
             ui.request_repaint();
         }
         self.ask_tasks(ui, &mut st, &report.mark);
         self.model.tasks.report = Some(report);
         self.tasks = st;
+    }
+
+    /// The human looks at one: nothing of that agent is new.
+    fn task_picked(&mut self, st: &mut State, s: Sel) {
+        if !s.run {
+            self.prefs.seen.insert(format!("{}/{}", s.panel, s.from), now());
+        }
+        (st.sel, st.own) = (Some(s), true);
+    }
+
+    /// Chats on screen are looked at: what their agents did until one goes elsewhere is not new.
+    pub fn looks(&mut self) {
+        let now = now();
+        if self.prefs.seen_from == 0 {
+            self.prefs.seen_from = now;
+        }
+        if self.looked != self.open {
+            let was = std::mem::replace(&mut self.looked, self.open.clone());
+            let all: Vec<String> = was.iter().chain(&self.open).flat_map(|p| self.beside(p)).filter(|p| self.is_chat(p)).collect();
+            self.prefs.seen.extend(all.into_iter().map(|p| (p, now)));
+        }
+        self.tasks.on &= self.open.as_deref() == Some(crate::home::TASKS);
+    }
+
+    /// Those that did something not looked at yet; they, and those at work, are in sight from then
+    /// until the page is left.
+    fn tasks_up(&self, st: &mut State, report: &Report) -> HashSet<(String, String)> {
+        let seen = |k: &str| self.prefs.seen.get(k).copied().unwrap_or(0);
+        let new = |c: &Of, r: &Run| r.at > self.prefs.seen_from.max(seen(&c.panel)).max(seen(&format!("{}/{}", c.panel, r.from)));
+        let first = !std::mem::replace(&mut st.on, true);
+        if first {
+            st.up.clear();
+            st.kept.clear();
+        }
+        let mut news = HashSet::new();
+        for (p, chats) in self.tasks_of(report) {
+            for (c, r) in everyone(&chats) {
+                let who = (c.panel.clone(), r.from.clone());
+                let is = r.idle() && new(c, r);
+                // What was looked at when the page was left is still there.
+                let same = first && st.own && st.past.is_none() && st.sel.as_ref().is_some_and(|s| s.is(&Sel::of(c, r)));
+                if is {
+                    news.insert(who.clone());
+                }
+                if !r.idle() || is || same {
+                    st.up.insert(p.id.clone());
+                    st.kept.insert(who);
+                }
+            }
+        }
+        if first {
+            // By hand what it would be anyway: from now on it is so by itself.
+            let up = &st.up;
+            st.hand.retain(|id, open| up.contains(id) != *open);
+        }
+        news
+    }
+
+    /// What was done, at the right.
+    fn tasks_past(&mut self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report, of: &Whose, wide: bool) {
+        let chats = self.past_of(report, of);
+        let name = self.model.projects.iter().find(|p| p.id == of.project).map_or(String::new(), |p| match of.chat.as_ref().and_then(|c| p.chats.iter().find(|x| x.panel == *c)) {
+            Some(c) => format!("{} › {}", p.name, c.title),
+            None => p.name.clone(),
+        });
+        let titles = self.model.projects.iter().flat_map(|p| p.chats.iter().map(move |c| (c.panel.as_str(), (p, c.title.as_str())))).collect();
+        let mut side = Side { l, titles, sel: st.sel.clone(), hit: None, order: vec![], moved: std::mem::take(&mut st.moved), one: chats.len() < 2, news: HashSet::new() };
+        let pad = if wide { PAD - EDGE } else { 0.0 };
+        ui.column().fill().max_w(READ + 2.0 * PAD).px(pad).pt(if wide { 24 } else { 0 }).children(|ui| {
+            if !wide {
+                ui.row().pl(EDGE - 8.0).py(10).children(|ui| if ui.button(tr!("返回")).icon(icons::BACK).small().ghost().clicked() {
+                    (st.shown, st.past) = (false, None);
+                });
+            }
+            ui.column().w_fill().px(EDGE).pb(14).gap(2).children(|ui| {
+                ui.text(tr!("歷史")).text_size(19).line_height(27).font_semibold();
+                ui.text(tr!("{name} · 做完 {} 件", chats.iter().map(|c| c.done.len()).sum::<usize>())).tabular_nums(true).text_size(13).line_height(19).text_color(l.dim).w_fill();
+            });
+            let high = (ui.window_size().1 - if wide { 150.0 } else { 170.0 }).max(200.0);
+            side.past(ui, &past(&chats), high);
+        });
+        if let Some(s) = side.hit {
+            self.task_picked(st, s);
+            st.within = true;
+            ui.request_repaint();
+        }
+    }
+
+    fn past_of<'a>(&self, report: &'a Report, of: &Whose) -> Vec<&'a Of> {
+        let Some(p) = self.model.projects.iter().find(|p| p.id == of.project) else { return vec![] };
+        p.chats.iter().filter(|c| of.chat.as_ref().is_none_or(|x| *x == c.panel)).filter_map(|x| report.chats.iter().find(|c| c.panel == x.panel)).collect()
     }
 
     fn ask_tasks(&mut self, ui: &mut Ui<'_>, st: &mut State, have: &str) {
@@ -721,28 +885,34 @@ impl Window {
             let names: Vec<(&str, &str, usize)> = all.iter().map(|(p, c)| (p.id.as_str(), p.name.as_str(), runs(c))).collect();
             let to = ui.row().ml(-8).children(|ui| ui.key("project", |ui| pick(ui, l, st.project.as_deref(), tr!("所有專案"), &names, most, (&mut st.query, &mut st.picking))));
             if let Some(p) = to {
-                (st.project, st.chat, st.sel) = (p, None, None);
+                (st.project, st.chat) = (p, None);
+                st.elsewhere();
             }
             if let Some((p, chats)) = all.iter().find(|(p, _)| Some(&p.id) == st.project.as_ref()) {
                 ui.text("/").text_size(20).text_color(l.dim2);
                 let count = |panel: &str| chats.iter().filter(|o| o.panel == panel).map(|o| o.runs.len()).sum();
                 let names: Vec<(&str, &str, usize)> = p.chats.iter().filter(|c| c.kind == Kind::Chat).map(|c| (c.panel.as_str(), c.title.as_str(), count(&c.panel))).collect();
                 if let Some(c) = ui.key("chat", |ui| pick(ui, l, st.chat.as_deref(), tr!("所有聊天"), &names, most, (&mut st.query, &mut st.picking))) {
-                    (st.chat, st.sel) = (c, None);
+                    st.chat = c;
+                    st.elsewhere();
                 }
             }
             ui.spacer();
             let n: usize = here(all, st).iter().map(|(_, c)| runs(c)).sum();
             let mut at = st.by_agent as usize;
             if segments(ui, l, &[tr!("one§專案"), &if n > 0 { format!("Agent {n}") } else { "Agent".into() }], &mut at) {
-                (st.by_agent, st.sel) = (at == 1, None);
+                st.by_agent = at == 1;
+                st.elsewhere();
             }
         });
     }
 
-    fn tasks_list(&self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report, wide: bool, high: f32) -> Option<Sel> {
+    fn tasks_list(&mut self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report, wide: bool, news: &HashSet<(String, String)>) -> Option<Sel> {
         let titles = self.model.projects.iter().flat_map(|p| p.chats.iter().map(move |c| (c.panel.as_str(), (p, c.title.as_str())))).collect();
-        let mut side = Side { l, titles, sel: st.sel.clone(), hit: None, order: vec![], moved: std::mem::take(&mut st.moved), one: st.chat.is_some() };
+        // While a history is looked at, what is picked is of that.
+        let sel = st.sel.clone().filter(|_| st.past.is_none());
+        let moved = st.past.is_none() && std::mem::take(&mut st.moved);
+        let mut side = Side { l, titles, sel, hit: None, order: vec![], moved, one: st.chat.is_some(), news: news.clone() };
         let here = here(self.tasks_of(report), st);
         let nothing = |ui: &mut Ui<'_>, words: &str| ui.row().px(EDGE).py(13).children(|ui| drop(ui.text(words).text_size(14).text_color(l.dim)));
         ui.scroll().fill().children(|ui| ui.column().w_fill().pb(24).gap(18).children(|ui| {
@@ -750,65 +920,12 @@ impl Window {
                 let all: Vec<_> = here.iter().flat_map(|h| everyone(&h.1)).collect();
                 card(ui, l, |ui| if all.is_empty() { nothing(ui, tr!("還沒有 agent")) } else {
                     ui.column().w_fill().h(FOOT).children(|_| {});
-                    grouped(ui, &mut side, &all, "", &mut st.folded, true);
+                    grouped(ui, &mut side, &all, &mut st.folded);
                 });
-            } else if st.project.is_some() {
-                let chats = here.first().map(|h| h.1.clone()).unwrap_or_default();
-                let told = told(&chats);
-                if told.len() > 1 {
-                    for c in told {
-                        ui.key(&c.panel, |ui| card(ui, l, |ui| one_chat(ui, &mut side, c, &mut st.folded, &mut st.turned)));
-                    }
-                    return;
-                }
-                let (runs, lines) = (everyone(&chats), past(&chats));
-                let id = st.project.clone().unwrap_or_default();
-                card(ui, l, |ui| if runs.is_empty() { nothing(ui, tr!("還沒有 agent")) } else {
-                    ui.column().w_fill().h(FOOT).children(|_| {});
-                    grouped(ui, &mut side, &runs, &id, &mut st.folded, false);
-                });
-                let shown = |g: &Group| if st.folded.contains(&format!("{id}{}", g.key)) { SUB } else { SUB + (g.of.len() as f32 * RUN).min(RUNS) };
-                let left = high - 26.0 - 2.0 * FOOT - groups(l, &runs).iter().filter(|g| !g.of.is_empty()).map(shown).sum::<f32>();
-                card(ui, l, |ui| if lines.is_empty() { nothing(ui, tr!("還沒有做完的事")) } else { side.past(ui, &lines, left.max(PAST)) });
             } else {
+                let alone = st.project.is_some();
                 for (p, chats) in &here {
-                    ui.key(&p.id, |ui| card(ui, l, |ui| {
-                        let (all, open) = (everyone(chats), !st.folded.contains(&p.id));
-                        ui.row().w_fill().h(HEAD).px(EDGE).gap(GAP).items_center().children(|ui| {
-                            // Bright while anyone is at work.
-                            let name = if all.iter().any(|(_, r)| !r.idle()) { ui.theme().foreground } else { l.fg2 };
-                            mark(ui, icons::FOLDER, l.dim);
-                            let name = ui.text(&p.name).text_size(15).font_medium().text_color(name).truncate().response();
-                            if name.clicked() {
-                                (st.project, st.sel) = (Some(p.id.clone()), None);
-                            }
-                            ui.spacer();
-                            if !open {
-                                summary(ui, l, &all);
-                            }
-                            if arrow(ui, l, open) {
-                                flip(&mut st.folded, &p.id);
-                            }
-                        });
-                        if open {
-                            let told = told(chats);
-                            if told.len() > 1 {
-                                for c in told {
-                                    ui.key(&c.panel, |ui| {
-                                        part(ui, l);
-                                        one_chat(ui, &mut side, c, &mut st.folded, &mut st.turned);
-                                    });
-                                }
-                            } else {
-                                if all.is_empty() {
-                                    nothing(ui, tr!("還沒有 agent"));
-                                } else {
-                                    grouped(ui, &mut side, &all, &p.id, &mut st.folded, false);
-                                }
-                                history(ui, &mut side, &mut st.turned, &p.id, chats, false);
-                            }
-                        }
-                    }));
+                    ui.key(&p.id, |ui| card(ui, l, |ui| project(ui, &mut side, st, p, chats, alone)));
                 }
             }
         }));
@@ -821,12 +938,19 @@ impl Window {
             }
         }
         let step = if st.picking { 0 } else if ui.take_key(Key::Down) { 1 } else if ui.take_key(Key::Up) { -1 } else { 0 };
-        if step != 0 && !side.order.is_empty() {
-            let at = side.order.iter().position(|s| side.picked(s)).map_or(0, |i| i.saturating_add_signed(step).min(side.order.len() - 1));
-            (st.sel, st.moved) = (side.order.get(at).cloned(), true);
+        let hit = side.hit;
+        // Of a history they go along that.
+        let order = match &st.past {
+            Some(p) if step != 0 => past(&self.past_of(report, p)).iter().filter_map(|p| if let Past::Step(c, d) = p { Some(Sel::past(c, d)) } else { None }).collect(),
+            _ => side.order,
+        };
+        if step != 0 && !order.is_empty() {
+            let at = order.iter().position(|s| st.sel.as_ref().is_some_and(|x| x.is(s))).map_or(0, |i| i.saturating_add_signed(step).min(order.len() - 1));
+            self.task_picked(st, order[at].clone());
+            (st.moved, st.within) = (true, st.past.is_some());
             ui.request_repaint();
         }
-        side.hit
+        hit
     }
 
     fn tasks_side(&mut self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report, wide: bool) {
@@ -847,9 +971,14 @@ impl Window {
         let head = |ui: &mut Ui<'_>, words: &str| drop(ui.text(words).tabular_nums(true).text_size(13).font_medium().text_color(l.dim));
         let whose = (&s.panel, &s.from, if s.run { "" } else { &s.msg }, s.step.filter(|_| !s.run));
         ui.key(whose, |ui| ui.scroll().fill().children(|ui| ui.column().w_fill().max_w(READ + 2.0 * pad).px(pad).pt(if wide { 24 } else { 0 }).pb(PAD).children(|ui| {
-            if !wide {
-                ui.row().ml(-8).py(10).children(|ui| if ui.button(tr!("返回")).icon(icons::BACK).small().ghost().clicked() {
-                    st.shown = false;
+            if !wide || st.within {
+                ui.row().ml(-8).py(10).when(wide, |r| r.pt(0)).children(|ui| if ui.button(if st.within { tr!("回到歷史") } else { tr!("返回") }).icon(icons::BACK).small().ghost().clicked() {
+                    if st.within {
+                        (st.within, st.moved) = (false, true);
+                    } else {
+                        st.shown = false;
+                    }
+                    ui.request_repaint();
                 });
             }
             let step = here.and_then(|t| t.chat.messages.iter().find(|m| m.id == s.msg)?.todos.get(s.step?));
@@ -1133,17 +1262,22 @@ fn here<'a>(mut all: Vec<(&'a Project, Vec<&'a Of>)>, st: &State) -> Vec<(&'a Pr
     all
 }
 
-/// What is picked goes on with its agent, and stays at the last it was on once that is over.
-fn follow(st: &mut State, report: &Report) {
-    let Some(s) = st.sel.as_mut().filter(|s| s.run) else { return };
+/// What is picked goes on with its agent, and stays at the last it was on once that is over: then
+/// whose it is, if the human looks at it.
+fn follow(st: &mut State, report: &Report) -> Option<(String, String)> {
+    let s = st.sel.as_mut().filter(|s| s.run)?;
     match report.chats.iter().filter(|c| c.panel == s.panel).find_map(|c| c.runs.iter().find(|r| r.from == s.from)) {
-        Some(r) => (s.msg, s.step) = (r.msg.clone(), r.step),
+        Some(r) => {
+            (s.msg, s.step) = (r.msg.clone(), r.step);
+            None
+        }
         None => {
             s.run = false;
             // From then on it is that list, whole.
             if report.chats.iter().filter(|c| c.panel == s.panel).flat_map(|c| &c.done).any(|d| d.msg == s.msg && d.step.is_none()) {
                 s.step = None;
             }
+            Some((s.panel.clone(), s.from.clone())).filter(|_| st.own && st.on)
         }
     }
 }
