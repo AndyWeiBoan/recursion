@@ -2307,6 +2307,13 @@ mod tests {
         h.settle();
         assert_eq!(there(&h), [false; 5]);
         h.get(Role::Button, "待辦 1 / 6 · 已停止");
+        // One its agent named is told by that.
+        let chat = h.app.model.chats.get_mut("p").unwrap();
+        chat.members[0].status = "thinking".into();
+        chat.messages.iter_mut().find(|m| m.kind == "todo").unwrap().title = "任務頁重做".into();
+        h.settle();
+        h.get(Role::Button, "任務頁重做 1 / 6");
+        picture(&mut h, "todo-named");
     }
 
     #[test]
