@@ -4433,7 +4433,7 @@ mod tests {
         h.resize(size.0, size.1);
         let panel = |t: &str| json!({ "kind": "workspace", "title": t });
         let project = |id: &str, name: &str, p: &str| json!({ "id": id, "name": name, "windows": [{ "id": format!("w{id}"), "root": { "panel": p } }] });
-        h.app.model.apply(json!({ "t": "state", "state": { "panels": { "p": panel("dev"), "q": panel("首頁"), "r": panel("筆記") }, "sessions": [project("s", "Recursion", "p"), project("t", "網站改版", "q"), project("u", "讀書", "r")] } }));
+        h.app.model.apply(json!({ "t": "state", "state": { "theme": "claude-dark", "panels": { "p": panel("dev"), "q": panel("首頁"), "r": panel("筆記") }, "sessions": [project("s", "Recursion", "p"), project("t", "網站改版", "q"), project("u", "讀書", "r")] } }));
         let now = crate::look::now();
         let day = 86_400_000;
         let done = |i: u64, text: &str| json!({ "msg": format!("m{i}"), "text": text, "done": if i == 0 { 2 } else { 4 }, "of": 4, "from": if i % 2 == 0 { "a" } else { "b" }, "at": now - i * day / 2, "took": 36_000 });
@@ -4457,7 +4457,7 @@ mod tests {
 
     #[test]
     fn the_tasks_page_shows_who_is_on_what_and_all_it_did() {
-        let mut h = with_tasks((1280, 820));
+        let mut h = with_tasks((1280, 1000));
         assert!(!h.app.sent.borrow().iter().all(|m| m["t"] != "tasks"));
         for there in ["寫任務頁", "看一下 分頁列", "@claude · dev", "等你核准：刪掉舊圖", "沒有人在跑", "最後做完：整理第三章", "第 0 件"] {
             assert!(seen(&h, there), "{there}");
@@ -4522,7 +4522,7 @@ mod tests {
         h.settle();
         // Folded, only its faces are left.
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-        h.click_at((at.x - 16.0, at.y + 8.0));
+        h.click_at((856.0, at.y + 8.0));
         h.settle();
         assert!(!seen(&h, "寫任務頁") && !seen(&h, "第 0 件") && seen(&h, "2 位在跑"));
         let named = |h: &Harness<Window>| h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).collect::<Vec<_>>();
