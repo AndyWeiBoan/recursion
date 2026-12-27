@@ -4,7 +4,7 @@
 //! time. 👎 sends the agent back to a step.
 use crate::chat::{call, flip, more, one_open, stands, sub_name, subs, took, Stands, TOOLS_SHOWN};
 use crate::icons;
-use crate::look::{RUNS, clock, look, now, tool};
+use crate::look::{clock, look, now, tool};
 use crate::model::{Chat, Msg, Step, Thought};
 use crate::view::Act;
 use cpui::Ui;
@@ -245,9 +245,6 @@ impl Plan<'_> {
                     ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
                 });
                 {
-                    // In colour while its agent is at it, not while that waits for the human.
-                    let on = doing && !self.chat.members.iter().any(|m| m.id == self.m.from && m.waits());
-                    let color = if on { cpui::Color::hex(RUNS) } else { color };
                     ui.canvas(10, 10).pointer_events_none().paint(|p| {
                         let mut line = cpui::Path::new();
                         if over {

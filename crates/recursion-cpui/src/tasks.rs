@@ -4,7 +4,7 @@
 use crate::chat::{decide, flip, report, sub_name};
 use crate::dash::segments;
 use crate::icons;
-use crate::look::{agent, ago, clock, day, dot, look, now, pulled, today, Look, RUNS as BLUE};
+use crate::look::{agent, ago, clock, day, dot, look, now, pulled, today, Look};
 use crate::markdown;
 use crate::model::{list, read, Chat, Kind, Msg, Project};
 use crate::plan::{keeps_list, plain, step_at};
@@ -433,7 +433,7 @@ fn groups<'a>(l: Look, all: &[(&'a Of, &'a Run)]) -> [Group<'a>; 3] {
     let of = |f: fn(&Run) -> bool| all.iter().copied().filter(|(_, r)| f(r)).collect();
     [
         Group { key: ":wait", name: tr!("等你"), color: l.warn, of: of(|r| r.status == "waiting_permission") },
-        Group { key: ":run", name: tr!("執行中"), color: Color::hex(BLUE), of: of(|r| !r.idle() && r.status != "waiting_permission") },
+        Group { key: ":run", name: tr!("執行中"), color: l.fg2, of: of(|r| !r.idle() && r.status != "waiting_permission") },
         Group { key: ":idle", name: tr!("閒置"), color: l.dim, of: of(Run::idle) },
     ]
 }
@@ -834,11 +834,12 @@ impl Window {
             let todos = list_of(&t.chat, &s);
             if !todos.is_empty() {
                 // How far it is: a piece for each step.
+                let ink = ui.theme().foreground;
                 ui.row().w_fill().pt(24).gap(4).children(|ui| for (i, t) in todos.iter().enumerate() {
                     let color = match t.state.as_str() {
                         "done" => l.dim,
                         "doing" if waits => l.warn,
-                        "doing" if s.run => Color::hex(BLUE),
+                        "doing" if s.run => ink,
                         _ => l.sel,
                     };
                     ui.key(i, |ui| ui.column().w(Sizing::FILL).h(4).rounded(2).bg(color).children(|_| {}));
@@ -952,7 +953,7 @@ impl Did<'_> {
         let (_, r) = row.children_with_response(|ui| {
             ui.row().w(MARK).h(21).center().children(|ui| match state {
                 "done" => tick(ui, l, MARK),
-                _ if doing => dot(ui, 8.0, if self.waits { l.warn } else { Color::hex(BLUE) }),
+                _ if doing => dot(ui, 8.0, if self.waits { l.warn } else { ink }),
                 "" => {}
                 _ => ring(ui, l),
             });

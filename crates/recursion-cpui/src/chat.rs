@@ -1,7 +1,7 @@
 //! The log: what was said, by whom, and what can be done with it.
 
 use crate::icons;
-use crate::look::{RUNS, avatar, clock, color_of, look, tool};
+use crate::look::{avatar, clock, color_of, look, tool};
 use crate::markdown::{self, Block};
 use crate::media::{self, Media, Share};
 use crate::plan::{keeps_list, step_at, Plan};
@@ -362,7 +362,7 @@ impl Window {
                             let m = &chat.messages[*at];
                             let going = turning.get(m.from.as_str()).is_some_and(|t| *at >= t.0);
                             let apart = |ts| !plans.iter().any(|&p| step_at(&chat.messages[p].todos, ts).is_some());
-                            thought(ui, m, &calls, going, turns_on(*at, Turning::Thought), unfolded, apart);
+                            thought(ui, m, &calls, going, unfolded, apart);
                         }),
                         Row::Media { all, .. } => ui.column().w_fill().pl(IN).pt(6).children(|ui| shown.show(ui, acts, all, panel, &root)),
                         Row::Todo { at, calls, thought } => {
@@ -720,7 +720,7 @@ impl Say<'_> {
                     });
                 }
                 if turns {
-                    ui.column().size(7, 7).rounded_full().bg(cpui::Color::hex(RUNS)).children(|_| {});
+                    ui.column().size(7, 7).rounded_full().bg(l.dim).children(|_| {});
                 }
                 if over {
                     ui.text(self.about(who)).text_size(12).text_color(l.dim).truncate();
@@ -859,7 +859,6 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
     let id = &calls[0].id;
     let open = unfolded.contains(id);
     let now = calls.iter().position(|c| busy && c.under_way());
-    let running = now.is_some();
     let failed = calls.iter().filter(|c| c.is_error).count();
     let label = match (now, failed) {
         // Which, and what for.
@@ -876,7 +875,7 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, unfolded: &mut HashSet<Str
     };
     let icon = if open { icons::DROPDOWN } else { icons::EXPAND };
     let mut th = ui.theme();
-    th.foreground = if running { cpui::Color::hex(RUNS) } else { l.dim };
+    th.foreground = l.dim;
     let clicked = ui.with_theme(th, |ui| ui.button(label).ghost().small().icon(icon).clicked());
     if clicked {
         if open {
@@ -1046,7 +1045,7 @@ fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
             Stands::Asks => (tr!("等你同意"), l.warn),
             Stands::Failed => (tr!("失敗"), l.err),
             Stands::Stopped => (tr!("已停止"), l.dim),
-            Stands::Runs => (tr!("執行中"), cpui::Color::hex(RUNS)),
+            Stands::Runs => (tr!("執行中"), l.fg2),
             Stands::Done => (tr!("完成"), l.dim),
         };
         ui.icon(icons::ROBOT).size(15).text_color(color);
@@ -1178,7 +1177,7 @@ pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, step: bool, unfolded: &mut Has
 /// What an agent thought in its turn, in a line under its name (ThinkLine in
 /// ui/src/WorkspaceView.tsx): while the turn goes on, the newest of it; then how much and for how
 /// long. A click opens all of it, each stretch with the tool call that came after.
-fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, turns: bool, unfolded: &mut HashSet<String>, apart: impl Fn(u64) -> bool) {
+fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, unfolded: &mut HashSet<String>, apart: impl Fn(u64) -> bool) {
     let l = look(ui);
     let open = unfolded.contains(&m.id);
     let steps: Vec<_> = m.steps.iter().filter(|s| !s.text.trim().is_empty() && apart(s.start)).collect();
@@ -1190,7 +1189,7 @@ fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, turns: bool, u
         tr!("想了 {} 段 · {}", steps.len(), took(ms.max(1000) / 1000 * 1000))
     };
     let mut th = ui.theme();
-    th.foreground = if turns { cpui::Color::hex(RUNS) } else { l.dim };
+    th.foreground = l.dim;
     let clicked = ui.row().w_fill().gap(2).items_center().children(|ui| {
         let b = ui.with_theme(th, |ui| ui.button(head).ghost().small().icon(if open { icons::DROPDOWN } else { icons::EXPAND }).clicked());
         if going && !open {

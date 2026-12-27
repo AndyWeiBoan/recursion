@@ -203,10 +203,6 @@ pub fn color_of(id: &str) -> Color {
     Color::hex(COLORS[h as usize % COLORS.len()])
 }
 
-/// What is being done now, wherever that is told by a colour. Nothing turns for it: what moves has
-/// the whole window drawn anew.
-pub const RUNS: u32 = 0x4a90d9;
-
 /// An agent's mark by whether it is at work: at rest it is gray and faint, as what is disabled.
 pub fn agent(ui: &mut Ui<'_>, kind: &str, size: u32, works: bool) {
     thread_local! {
