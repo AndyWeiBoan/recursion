@@ -72,6 +72,8 @@ enum Words {
 /// What is looked at in the panel, and written in it.
 #[derive(Default)]
 pub struct State {
+    /// Its edge, as it was taken hold of.
+    held: Option<(f32, f32)>,
     /// The one whose card is unfolded, down to the end of the panel.
     open: Option<Thing>,
     /// Folding again: it is let go of once it is as small as it was.
@@ -209,8 +211,8 @@ impl Window {
             if edge.hovered() || edge.pressed() {
                 ui.set_cursor(cpui::CursorIcon::ResizeHorizontal);
             }
-            if let (true, Some((x, _))) = (edge.pressed(), ui.pointer()) {
-                self.prefs.materials = (wide + edge.rect().x + 2.0 - x).clamp(280.0, most.min(720.0));
+            if let Some(w) = crate::look::pulled(ui, &edge, &mut self.mat.held, wide) {
+                self.prefs.materials = w.clamp(280.0, most.min(720.0));
             }
             // Nothing of the chat is pressed through it.
             ui.column().w(wide).h_fill().mr(-(wide + 5.0) * (1.0 - part)).bg(bg).hover(|s| s).children(|ui| self.panel(ui, tab, &panel, &chat, l));

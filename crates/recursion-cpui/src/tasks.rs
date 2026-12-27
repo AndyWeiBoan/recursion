@@ -4,7 +4,7 @@
 use crate::chat::{flip, report, sub_name};
 use crate::dash::segments;
 use crate::icons;
-use crate::look::{agent, ago, clock, day, dot, look, now, today, Look, RUNS as BLUE};
+use crate::look::{agent, ago, clock, day, dot, look, now, pulled, today, Look, RUNS as BLUE};
 use crate::markdown;
 use crate::model::{list, read, Chat, Kind, Msg, Project};
 use crate::plan::{keeps_list, plain, step_at};
@@ -208,6 +208,8 @@ pub struct State {
     sel: Option<Sel>,
     /// The keys went to another: it is brought into sight.
     moved: bool,
+    /// The edge of the details, as it was taken hold of.
+    held: Option<(f32, f32)>,
     /// In a narrow window the details are in place of the list.
     shown: bool,
     asked: Option<Instant>,
@@ -380,7 +382,7 @@ impl<'a> Side<'a> {
                         if d.of > 0 {
                             ui.text(if d.done < d.of { format!("{} / {}", d.done, d.of) } else { tr!("{} 步", d.of) }).text_size(12.5).text_color(l.dim);
                         }
-                        self.who(ui, c, &d.from, false);
+                        self.who(ui, c, &d.from, true);
                         end(ui, l, clock(d.at));
                     });
                     if hit.clicked() {
@@ -421,10 +423,14 @@ fn mark(ui: &mut Ui<'_>, icon: crate::look::Icon, color: Color) {
     ui.row().w(MARK).justify_center().children(|ui| drop(ui.icon(icon).size(17).text_color(color)));
 }
 
+fn ring(ui: &mut Ui<'_>, l: Look) {
+    ui.column().size(8, 8).rounded_full().border(1.5, l.dim2).children(|_| {});
+}
+
 /// How an agent stands: at work, waiting for the human, or an empty ring at rest.
 fn stands(ui: &mut Ui<'_>, l: Look, r: &Run) {
     match r.status.as_str() {
-        "idle" => ui.column().size(8, 8).rounded_full().border(1.5, l.dim2).children(|_| {}),
+        "idle" => ring(ui, l),
         "waiting_permission" => dot(ui, 8.0, l.warn),
         _ => dot(ui, 8.0, Color::hex(BLUE)),
     }
@@ -547,13 +553,6 @@ fn everyone<'a>(chats: &[&'a Of]) -> Vec<(&'a Of, &'a Run)> {
     }).collect()
 }
 
-/// Those at work in these chats: who waits for the human first, then the latest.
-fn at_work<'a>(chats: &[&'a Of]) -> Vec<(&'a Of, &'a Run)> {
-    let mut all: Vec<(&Of, &Run)> = chats.iter().flat_map(|c| c.runs.iter().map(move |r| (*c, r))).collect();
-    all.sort_by_key(|(_, r)| (r.status != "waiting_permission", std::cmp::Reverse(r.since)));
-    all
-}
-
 impl Window {
     pub fn tasks_page(&mut self, ui: &mut Ui<'_>) {
         let l = look(ui);
@@ -589,8 +588,8 @@ impl Window {
                 if edge.hovered() || edge.pressed() {
                     ui.set_cursor(cpui::CursorIcon::ResizeHorizontal);
                 }
-                if let (true, Some((x, _))) = (edge.pressed(), ui.pointer()) {
-                    self.prefs.tasks = (side + edge.rect().x + 2.0 - x).clamp(SIDE, most);
+                if let Some(w) = pulled(ui, &edge, &mut st.held, side) {
+                    self.prefs.tasks = w.clamp(SIDE, most);
                 }
             }
             if wide || st.shown {
@@ -672,8 +671,35 @@ impl Window {
         let nothing = |ui: &mut Ui<'_>, words: &str| ui.row().px(EDGE).py(13).children(|ui| drop(ui.text(words).text_size(14).text_color(l.dim)));
         ui.scroll().fill().children(|ui| ui.column().w_fill().pb(24).gap(18).children(|ui| {
             if st.by_agent {
-                let all = at_work(&here.iter().flat_map(|h| h.1.iter().copied()).collect::<Vec<_>>());
-                card(ui, l, |ui| if all.is_empty() { nothing(ui, tr!("現在沒有 agent 在跑")) } else { side.runs(ui, &all, true, 0.0) });
+                let all: Vec<_> = here.iter().flat_map(|h| everyone(&h.1)).collect();
+                let of = |f: fn(&Run) -> bool| all.iter().copied().filter(|(_, r)| f(r)).collect::<Vec<_>>();
+                let groups = [
+                    ("by:wait", tr!("等你"), l.warn, of(|r| r.status == "waiting_permission")),
+                    ("by:run", tr!("執行中"), Color::hex(BLUE), of(|r| !r.idle() && r.status != "waiting_permission")),
+                    ("by:idle", tr!("閒置"), l.dim, of(Run::idle)),
+                ];
+                for (key, name, color, of) in &groups {
+                    ui.key(key, |ui| card(ui, l, |ui| {
+                        let open = !st.folded.contains(*key) && !of.is_empty();
+                        let (_, hit) = ui.row().w_fill().h(HEAD).px(EDGE).gap(GAP).items_center().when(!of.is_empty(), |r| r.hover(|s| s.bg(l.lit(0.4)))).children_with_response(|ui| {
+                            ui.row().w(MARK).center().children(|ui| if of.is_empty() || *key == "by:idle" { ring(ui, l) } else { dot(ui, 8.0, *color) });
+                            let ink = if of.is_empty() { l.dim } else { ui.theme().foreground };
+                            ui.text(*name).text_size(15).font_medium().text_color(ink);
+                            ui.text(of.len()).text_size(13).text_color(if of.is_empty() { l.dim } else { *color });
+                            ui.spacer();
+                            if !of.is_empty() {
+                                ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(13).text_color(l.dim);
+                            }
+                        });
+                        if hit.clicked() && !of.is_empty() {
+                            flip(&mut st.folded, key);
+                        }
+                        if open {
+                            part(ui, l);
+                            side.runs(ui, of, true, 0.0);
+                        }
+                    }));
+                }
             } else if st.project.is_some() {
                 let chats = here.first().map(|h| h.1.clone()).unwrap_or_default();
                 let (runs, lines) = (everyone(&chats), past(&chats));
@@ -726,7 +752,7 @@ impl Window {
         // One at work at once, where the details have a place of their own; with none, what was done last.
         if wide && st.sel.is_none() {
             let last = || report.chats.iter().filter(|c| side.titles.contains_key(c.panel.as_str())).flat_map(|c| c.done.iter().map(move |d| (c, d))).max_by_key(|(_, d)| d.at).map(|(c, d)| Sel::past(c, d));
-            st.sel = side.order.iter().find(|s| s.run).cloned().or_else(|| last().filter(|_| st.project.is_none() && !st.by_agent));
+            st.sel = side.order.iter().find(|s| s.run).cloned().or_else(|| last().filter(|_| st.project.is_none() && !st.by_agent)).or_else(|| side.order.first().cloned());
             if st.sel.is_some() {
                 ui.request_repaint();
             }

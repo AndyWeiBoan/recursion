@@ -4539,6 +4539,12 @@ mod tests {
         h.settle();
         assert!(seen(&h, "Recursion › dev") && !seen(&h, "第 0 件"));
         picture(&mut h, "tasks-agents");
+        // By how they stand, each group folded by its line.
+        assert!(seen(&h, "還沒執行過") && seen(&h, "等你核准：刪掉舊圖"));
+        let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("閒置")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        h.click_at((at.x + 4.0, at.y + 4.0));
+        h.settle();
+        assert!(!seen(&h, "還沒執行過") && seen(&h, "等你核准：刪掉舊圖"));
         // The sidebar has the same word.
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("專案")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         h.click_at((at.x + 4.0, at.y + 4.0));
@@ -4582,6 +4588,26 @@ mod tests {
         h.drag_at((at - 80.0, 400.0), (300.0, 400.0));
         h.settle();
         assert!(x(&h) > 283.0 + 470.0, "{}", x(&h));
+    }
+
+    #[test]
+    fn an_edge_held_still_stays_still() {
+        fn held(h: &mut Harness<Window>, from: f32, wide: fn(&Harness<Window>) -> f32) {
+            h.press_at((from, 400.0));
+            for to in [from - 30.0, from - 64.0] {
+                h.move_to((to, 400.0));
+                let all: Vec<f32> = (0..6).map(|_| { h.frame(); wide(h) }).collect();
+                assert!(all.iter().all(|w| *w == all[0]), "{all:?}");
+            }
+            h.release_at((from - 64.0, 400.0));
+        }
+        let mut h = with_tasks((1280, 820));
+        let at = h.get(Role::Splitter, "細節的寬度").rect().x + 2.5;
+        held(&mut h, at, |h| h.app.prefs.tasks);
+        let mut h = sample();
+        h.app.materials = Some(Tab::All);
+        h.settle();
+        held(&mut h, 897.5, |h| h.app.prefs.materials);
     }
 
     #[test]

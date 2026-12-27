@@ -333,6 +333,18 @@ pub fn dot(ui: &mut Ui<'_>, size: f32, color: Color) {
     ui.column().size(size, size).rounded_full().bg(color).children(|_| {});
 }
 
+/// How wide what is right of an edge gets as the edge is pulled: by how far the pointer is from where
+/// it took hold (`held`). Not by where the edge was drawn: that is of the frame before, and the two
+/// would push each other to and fro.
+pub fn pulled(ui: &Ui<'_>, edge: &cpui::Response, held: &mut Option<(f32, f32)>, wide: f32) -> Option<f32> {
+    let Some((x, _)) = ui.pointer().filter(|_| edge.pressed()) else {
+        *held = None;
+        return None;
+    };
+    let (from, was) = *held.get_or_insert((x, wide));
+    Some(was + from - x)
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
