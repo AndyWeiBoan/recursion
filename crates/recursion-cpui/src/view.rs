@@ -4482,6 +4482,11 @@ mod tests {
         h.settle();
         assert_eq!(sent(&h, "task_turn").pop().unwrap()["msg"], "y");
         assert!(seen(&h, "最後執行：3 天前"));
+        // Its project's idle ones are folded by their own line, the other projects' stay.
+        let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("閒置")).map(|x| x.rect()).filter(|r| r.x > 300.0).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        h.click_at((at.x + 4.0, at.y + 4.0));
+        h.settle();
+        assert!(!seen(&h, "還沒執行過") && seen(&h, "2 小時前"));
         let mut h = with_tasks((1280, 1000));
         // The first at work is looked at at once; it is asked for by its turn.
         let ask = sent(&h, "task_turn").pop().unwrap();

@@ -31,6 +31,7 @@ const RUN: f32 = 46.0;
 const LINE: f32 = 46.0;
 const DAY: f32 = 35.0;
 const HEAD: f32 = 46.0;
+const SUB: f32 = 40.0;
 /// What a line begins with (a face, a tick), its room and the gap after it: all words begin under
 /// each other. And its end: how long, or when.
 const MARK: f32 = 20.0;
@@ -306,8 +307,6 @@ impl<'a> Side<'a> {
         let hit = line(ui, l, if whose { 61.0 } else { RUN }, on, over, |ui| {
             ui.row().w(MARK).center().children(|ui| if whose {
                 agent(ui, &n.kind, 20, true);
-            } else {
-                stands(ui, l, r);
             });
             if whose {
                 ui.column().w(Sizing::FILL).children(|ui| {
@@ -320,7 +319,7 @@ impl<'a> Side<'a> {
                 steps(ui, l, r.done, r.of);
             } else {
                 ui.text(&what).text_size(14.5).text_color(ink).truncate().w_fill();
-                self.who(ui, c, &r.from, !r.idle());
+                self.who(ui, c, &r.from);
             }
             end(ui, l, if r.idle() { if r.at > 0 { ago(r.at) } else { String::new() } } else if r.since > 0 { tr!("{} 分", (now().saturating_sub(r.since) / 60_000).max(1)) } else { String::new() });
         });
@@ -334,10 +333,10 @@ impl<'a> Side<'a> {
     }
 
     /// Whose something is; in one chat alone that isn't said of each.
-    fn who(&self, ui: &mut Ui<'_>, c: &Of, from: &str, works: bool) {
+    fn who(&self, ui: &mut Ui<'_>, c: &Of, from: &str) {
         let (alias, kind) = c.names.get(from).map_or(("", ""), |n| (&n.alias, &n.kind));
         ui.row().w(WHO).gap(8).items_center().children(|ui| {
-            agent(ui, kind, 18, works);
+            agent(ui, kind, 18, true);
             ui.text(if self.one { format!("@{alias}") } else { format!("@{alias} · {}", self.title(c)) }).text_size(13).text_color(self.l.dim).truncate().w_fill();
         });
     }
@@ -382,7 +381,7 @@ impl<'a> Side<'a> {
                         if d.of > 0 {
                             ui.text(if d.done < d.of { format!("{} / {}", d.done, d.of) } else { tr!("{} 步", d.of) }).text_size(12.5).text_color(l.dim);
                         }
-                        self.who(ui, c, &d.from, true);
+                        self.who(ui, c, &d.from);
                         end(ui, l, clock(d.at));
                     });
                     if hit.clicked() {
@@ -427,12 +426,56 @@ fn ring(ui: &mut Ui<'_>, l: Look) {
     ui.column().size(8, 8).rounded_full().border(1.5, l.dim2).children(|_| {});
 }
 
-/// How an agent stands: at work, waiting for the human, or an empty ring at rest.
-fn stands(ui: &mut Ui<'_>, l: Look, r: &Run) {
-    match r.status.as_str() {
-        "idle" => ring(ui, l),
-        "waiting_permission" => dot(ui, 8.0, l.warn),
-        _ => dot(ui, 8.0, Color::hex(BLUE)),
+/// Agents that stand alike.
+struct Group<'a> {
+    key: &'static str,
+    name: &'static str,
+    color: Color,
+    of: Vec<(&'a Of, &'a Run)>,
+}
+
+fn groups<'a>(l: Look, all: &[(&'a Of, &'a Run)]) -> [Group<'a>; 3] {
+    let of = |f: fn(&Run) -> bool| all.iter().copied().filter(|(_, r)| f(r)).collect();
+    [
+        Group { key: ":wait", name: tr!("等你"), color: l.warn, of: of(|r| r.status == "waiting_permission") },
+        Group { key: ":run", name: tr!("執行中"), color: Color::hex(BLUE), of: of(|r| !r.idle() && r.status != "waiting_permission") },
+        Group { key: ":idle", name: tr!("閒置"), color: l.dim, of: of(Run::idle) },
+    ]
+}
+
+/// A group's line, that folds it; true if it is open. `own`: it has a card of its own.
+fn group(ui: &mut Ui<'_>, l: Look, g: &Group, key: String, folded: &mut HashSet<String>, own: bool) -> bool {
+    let (some, open) = (!g.of.is_empty(), !g.of.is_empty() && !folded.contains(&key));
+    let row = ui.row().w_fill().h(if own { HEAD } else { SUB }).px(EDGE).gap(GAP).items_center().when(some, |r| r.hover(|s| s.bg(l.lit(0.4))));
+    let (_, hit) = row.children_with_response(|ui| {
+        ui.row().w(MARK).center().children(|ui| if some && g.key != ":idle" { dot(ui, 8.0, g.color) } else { ring(ui, l) });
+        let ink = if some { ui.theme().foreground } else { l.dim };
+        let name = ui.text(g.name).text_size(if own { 15.0 } else { 14.0 }).text_color(ink);
+        drop(if own { name.font_medium() } else { name });
+        ui.text(g.of.len()).text_size(13).text_color(if some { g.color } else { l.dim });
+        ui.spacer();
+        if some {
+            chevron(ui, open, l.dim);
+        }
+    });
+    if some && hit.clicked() {
+        flip(folded, &key);
+    }
+    open
+}
+
+/// The agents of a project in its card, by how they stand; `under`: under its name.
+fn grouped(ui: &mut Ui<'_>, side: &mut Side<'_>, all: &[(&Of, &Run)], id: &str, folded: &mut HashSet<String>, under: bool) {
+    let l = side.l;
+    for (i, g) in groups(l, all).into_iter().filter(|g| !g.of.is_empty()).enumerate() {
+        ui.key(g.key, |ui| {
+            if under || i > 0 {
+                part(ui, l);
+            }
+            if group(ui, l, &g, format!("{id}{}", g.key), folded, false) {
+                side.runs(ui, &g.of, false, RUNS);
+            }
+        });
     }
 }
 
@@ -530,7 +573,7 @@ fn history(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, i
     let Some(latest) = chats.iter().flat_map(|c| &c.done).max_by_key(|d| d.at) else { return };
     let open = turned.contains(id);
     part(ui, l);
-    let (_, hit) = ui.row().w_fill().h(HEAD).px(EDGE).gap(GAP).items_center().hover(|s| s.bg(l.lit(0.4))).children_with_response(|ui| {
+    let (_, hit) = ui.row().w_fill().h(SUB).px(EDGE).gap(GAP).items_center().hover(|s| s.bg(l.lit(0.4))).children_with_response(|ui| {
         mark(ui, icons::RECENT, l.dim);
         ui.text(tr!("歷史")).text_size(14);
         ui.text(if open { "" } else { &latest.text }).text_size(13.5).text_color(l.dim).truncate().w_fill();
@@ -672,39 +715,19 @@ impl Window {
         ui.scroll().fill().children(|ui| ui.column().w_fill().pb(24).gap(18).children(|ui| {
             if st.by_agent {
                 let all: Vec<_> = here.iter().flat_map(|h| everyone(&h.1)).collect();
-                let of = |f: fn(&Run) -> bool| all.iter().copied().filter(|(_, r)| f(r)).collect::<Vec<_>>();
-                let groups = [
-                    ("by:wait", tr!("等你"), l.warn, of(|r| r.status == "waiting_permission")),
-                    ("by:run", tr!("執行中"), Color::hex(BLUE), of(|r| !r.idle() && r.status != "waiting_permission")),
-                    ("by:idle", tr!("閒置"), l.dim, of(Run::idle)),
-                ];
-                for (key, name, color, of) in &groups {
-                    ui.key(key, |ui| card(ui, l, |ui| {
-                        let open = !st.folded.contains(*key) && !of.is_empty();
-                        let (_, hit) = ui.row().w_fill().h(HEAD).px(EDGE).gap(GAP).items_center().when(!of.is_empty(), |r| r.hover(|s| s.bg(l.lit(0.4)))).children_with_response(|ui| {
-                            ui.row().w(MARK).center().children(|ui| if of.is_empty() || *key == "by:idle" { ring(ui, l) } else { dot(ui, 8.0, *color) });
-                            let ink = if of.is_empty() { l.dim } else { ui.theme().foreground };
-                            ui.text(*name).text_size(15).font_medium().text_color(ink);
-                            ui.text(of.len()).text_size(13).text_color(if of.is_empty() { l.dim } else { *color });
-                            ui.spacer();
-                            if !of.is_empty() {
-                                ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(13).text_color(l.dim);
-                            }
-                        });
-                        if hit.clicked() && !of.is_empty() {
-                            flip(&mut st.folded, key);
-                        }
-                        if open {
-                            part(ui, l);
-                            side.runs(ui, of, true, 0.0);
-                        }
+                for g in groups(l, &all) {
+                    ui.key(g.key, |ui| card(ui, l, |ui| if group(ui, l, &g, g.key.into(), &mut st.folded, true) {
+                        part(ui, l);
+                        side.runs(ui, &g.of, true, 0.0);
                     }));
                 }
             } else if st.project.is_some() {
                 let chats = here.first().map(|h| h.1.clone()).unwrap_or_default();
                 let (runs, lines) = (everyone(&chats), past(&chats));
-                card(ui, l, |ui| if runs.is_empty() { nothing(ui, tr!("還沒有 agent")) } else { side.runs(ui, &runs, false, 7.0 * RUN) });
-                let left = high - 26.0 - (runs.len().clamp(1, 7) as f32 * RUN);
+                let id = st.project.clone().unwrap_or_default();
+                card(ui, l, |ui| if runs.is_empty() { nothing(ui, tr!("還沒有 agent")) } else { grouped(ui, &mut side, &runs, &id, &mut st.folded, false) });
+                let shown = |g: &Group| if st.folded.contains(&format!("{id}{}", g.key)) { SUB } else { SUB + (g.of.len() as f32 * RUN).min(RUNS) };
+                let left = high - 26.0 - groups(l, &runs).iter().filter(|g| !g.of.is_empty()).map(shown).sum::<f32>();
                 card(ui, l, |ui| if lines.is_empty() { nothing(ui, tr!("還沒有做完的事")) } else { side.past(ui, &lines, left.max(PAST)) });
             } else {
                 for (p, chats) in &here {
@@ -723,7 +746,7 @@ impl Window {
                             ui.spacer();
                             if !open {
                                 ui.row().gap(4).children(|ui| for (c, r) in all.iter().take(5) {
-                                    ui.key((&c.panel, &r.from), |ui| agent(ui, c.names.get(&r.from).map_or("", |n| &n.kind), 20, !r.idle()));
+                                    ui.key((&c.panel, &r.from), |ui| agent(ui, c.names.get(&r.from).map_or("", |n| &n.kind), 20, true));
                                 });
                             }
                             if waits > 0 {
@@ -741,8 +764,12 @@ impl Window {
                             }
                         });
                         if open {
-                            part(ui, l);
-                            if all.is_empty() { nothing(ui, tr!("還沒有 agent")) } else { side.runs(ui, &all, false, RUNS) }
+                            if all.is_empty() {
+                                part(ui, l);
+                                nothing(ui, tr!("還沒有 agent"));
+                            } else {
+                                grouped(ui, &mut side, &all, &p.id, &mut st.folded, true);
+                            }
                             history(ui, &mut side, &mut st.turned, &p.id, chats);
                         }
                     }));
