@@ -27,21 +27,23 @@ const BOTH: f32 = 860.0;
 const RUNS: f32 = 8.0 * RUN;
 const PAST: f32 = 240.0;
 /// Lines, each with the thin one over it; a day; what a card or a part of one begins with.
-const RUN: f32 = 46.0;
-const LINE: f32 = 46.0;
-const DAY: f32 = 35.0;
+const RUN: f32 = 38.0;
+const LINE: f32 = 38.0;
+const DAY: f32 = 32.0;
 const HEAD: f32 = 46.0;
-const SUB: f32 = 40.0;
+const SUB: f32 = 38.0;
 /// What a line begins with (a face, a tick), its room and the gap after it: all words begin under
 /// each other. And its end: how long, or when.
 const MARK: f32 = 20.0;
 const GAP: f32 = 12.0;
 const END: f32 = 80.0;
-/// Whose a line is: a face and a name, under each other too.
-const WHO: f32 = 144.0;
+/// Whose a line is, after its face.
+const WHO: f32 = 124.0;
 /// From a card's edge to its words, and to what is picked in it.
 const EDGE: f32 = 16.0;
 const IN: f32 = 6.0;
+/// What is under a part of a card begins where the part's name does.
+const DEEP: f32 = MARK + GAP + IN;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -305,9 +307,7 @@ impl<'a> Side<'a> {
             _ => (r.what(), ui.theme().foreground),
         };
         let hit = line(ui, l, if whose { 61.0 } else { RUN }, on, over, |ui| {
-            ui.row().w(MARK).center().children(|ui| if whose {
-                agent(ui, &n.kind, 20, true);
-            });
+            ui.row().w(MARK).center().children(|ui| agent(ui, &n.kind, 20, true));
             if whose {
                 ui.column().w(Sizing::FILL).children(|ui| {
                     ui.row().w_fill().gap(9).items_center().children(|ui| {
@@ -318,8 +318,8 @@ impl<'a> Side<'a> {
                 });
                 steps(ui, l, r.done, r.of);
             } else {
-                ui.text(&what).text_size(14.5).text_color(ink).truncate().w_fill();
-                self.who(ui, c, &r.from);
+                self.who(ui, c, &n.alias);
+                ui.text(&what).text_size(14).text_color(ink).truncate().w_fill();
             }
             end(ui, l, if r.idle() { if r.at > 0 { ago(r.at) } else { String::new() } } else if r.since > 0 { tr!("{} 分", (now().saturating_sub(r.since) / 60_000).max(1)) } else { String::new() });
         });
@@ -333,34 +333,32 @@ impl<'a> Side<'a> {
     }
 
     /// Whose something is; in one chat alone that isn't said of each.
-    fn who(&self, ui: &mut Ui<'_>, c: &Of, from: &str) {
-        let (alias, kind) = c.names.get(from).map_or(("", ""), |n| (&n.alias, &n.kind));
-        ui.row().w(WHO).gap(8).items_center().children(|ui| {
-            agent(ui, kind, 18, true);
-            ui.text(if self.one { format!("@{alias}") } else { format!("@{alias} · {}", self.title(c)) }).text_size(13).text_color(self.l.dim).truncate().w_fill();
-        });
+    fn who(&self, ui: &mut Ui<'_>, c: &Of, alias: &str) {
+        let many = self.titles.get(c.panel.as_str()).is_some_and(|t| t.0.chats.iter().filter(|c| c.kind == Kind::Chat).count() > 1);
+        let words = if self.one || !many { format!("@{alias}") } else { format!("@{alias} · {}", self.title(c)) };
+        ui.text(words).text_size(13.5).text_color(self.l.fg2).truncate().w(WHO);
     }
 
     /// These agents; of a project no more than so many in sight.
     fn runs(&mut self, ui: &mut Ui<'_>, all: &[(&Of, &Run)], whose: bool, most: f32) {
         let each = |ui: &mut Ui<'_>| {
             for (i, (c, r)) in all.iter().enumerate() {
-                ui.key((&c.panel, &r.from), |ui| self.run(ui, c, r, whose, i > 0));
+                ui.key((&c.panel, &r.from), |ui| self.run(ui, c, r, whose, whose && i > 0));
             }
         };
         if whose {
             ui.column().w_fill().px(IN).children(each);
         } else {
-            ui.scroll().w_fill().max_h(most).children(|ui| ui.column().w_fill().px(IN).children(each));
+            ui.scroll().w_fill().max_h(most).children(|ui| ui.column().w_fill().pl(DEEP).pr(IN).children(each));
         }
     }
 
     /// What was done, under its days, no higher than `most`. The day of what is in sight stays above it.
-    fn past(&mut self, ui: &mut Ui<'_>, lines: &[Past<'_>], most: f32) {
+    fn past(&mut self, ui: &mut Ui<'_>, lines: &[Past<'_>], most: f32, deep: bool) {
         let l = self.l;
         let head = |ui: &mut Ui<'_>, at: u64| {
             let page = ui.theme().background;
-            ui.row().w_fill().h(DAY).pl(EDGE - IN + MARK + GAP).pt(4).gap(8).items_center().bg(page).children(|ui| {
+            ui.row().w_fill().h(DAY).pl(EDGE - IN).pt(4).gap(8).items_center().bg(page).children(|ui| {
                 ui.text(since(today() - day(at).0)).text_size(12.5).text_color(l.dim);
                 ui.text(date(at)).text_size(12.5).text_color(l.dim);
             });
@@ -368,20 +366,21 @@ impl<'a> Side<'a> {
         self.order.extend(lines.iter().filter_map(|p| if let Past::Step(c, d) = p { Some(Sel::past(c, d)) } else { None }));
         let high = lines.iter().map(|p| if matches!(p, Past::Day(_)) { DAY } else { LINE }).sum::<f32>().min(most);
         let to = self.moved.then(|| lines.iter().position(|p| matches!(p, Past::Step(c, d) if self.picked(&Sel::past(c, d))))).flatten();
-        ui.stack().w_fill().h(high).px(IN).children(|ui| {
+        ui.stack().w_fill().h(high).pl(if deep { DEEP } else { IN }).pr(IN).children(|ui| {
             let area = ui.list(lines.len()).w(Sizing::FILL).h(Sizing::FILL).estimated_row_height(LINE).show(|ui, i| ui.column().w_fill().children(|ui| match &lines[i] {
                 Past::Day(at) => head(ui, *at),
                 Past::Step(c, d) => {
                     let s = Sel::past(c, d);
                     let on = self.picked(&s);
-                    let hit = line(ui, l, LINE, on, i > 0 && matches!(lines[i - 1], Past::Step(..)), |ui| {
-                        tick(ui, l, MARK);
+                    let n = c.names.get(&d.from).cloned().unwrap_or_default();
+                    let hit = line(ui, l, LINE, on, false, |ui| {
+                        ui.row().w(MARK).center().children(|ui| agent(ui, &n.kind, 20, true));
+                        self.who(ui, c, &n.alias);
                         let ink = if on { ui.theme().foreground } else { l.fg2 };
                         ui.text(&d.text).text_size(14).text_color(ink).truncate().w_fill();
                         if d.of > 0 {
                             ui.text(if d.done < d.of { format!("{} / {}", d.done, d.of) } else { tr!("{} 步", d.of) }).text_size(12.5).text_color(l.dim);
                         }
-                        self.who(ui, c, &d.from);
                         end(ui, l, clock(d.at));
                     });
                     if hit.clicked() {
@@ -450,12 +449,12 @@ fn group(ui: &mut Ui<'_>, l: Look, g: &Group, key: String, folded: &mut HashSet<
     let (_, hit) = row.children_with_response(|ui| {
         ui.row().w(MARK).center().children(|ui| if some && g.key != ":idle" { dot(ui, 8.0, g.color) } else { ring(ui, l) });
         let ink = if some { ui.theme().foreground } else { l.dim };
-        let name = ui.text(g.name).text_size(if own { 15.0 } else { 14.0 }).text_color(ink);
+        let name = ui.text(g.name).text_size(if own { 15.0 } else { 13.0 }).text_color(if own { ink } else { l.dim });
         drop(if own { name.font_medium() } else { name });
         ui.text(g.of.len()).text_size(13).text_color(if some { g.color } else { l.dim });
         ui.spacer();
         if some {
-            chevron(ui, open, l.dim);
+            folds(ui, open, l.dim);
         }
     });
     if some && hit.clicked() {
@@ -469,11 +468,12 @@ fn grouped(ui: &mut Ui<'_>, side: &mut Side<'_>, all: &[(&Of, &Run)], id: &str, 
     let l = side.l;
     for (i, g) in groups(l, all).into_iter().filter(|g| !g.of.is_empty()).enumerate() {
         ui.key(g.key, |ui| {
-            if under || i > 0 {
+            if under && i == 0 {
                 part(ui, l);
             }
             if group(ui, l, &g, format!("{id}{}", g.key), folded, false) {
                 side.runs(ui, &g.of, false, RUNS);
+                ui.column().w_fill().h(6).children(|_| {});
             }
         });
     }
@@ -485,6 +485,11 @@ fn end(ui: &mut Ui<'_>, l: Look, words: String) {
 
 fn tick(ui: &mut Ui<'_>, l: Look, room: f32) {
     ui.row().w(room).justify_center().children(|ui| drop(ui.icon(icons::CHECK.thick(15.0)).size(15).text_color(l.dim)));
+}
+
+/// A card's line that folds what is under it.
+fn folds(ui: &mut Ui<'_>, open: bool, color: Color) {
+    ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(13).text_color(color);
 }
 
 /// Points down where there is more, up where it is open.
@@ -575,15 +580,15 @@ fn history(ui: &mut Ui<'_>, side: &mut Side<'_>, turned: &mut HashSet<String>, i
     part(ui, l);
     let (_, hit) = ui.row().w_fill().h(SUB).px(EDGE).gap(GAP).items_center().hover(|s| s.bg(l.lit(0.4))).children_with_response(|ui| {
         mark(ui, icons::RECENT, l.dim);
-        ui.text(tr!("歷史")).text_size(14);
+        ui.text(tr!("歷史")).text_size(13).text_color(l.dim);
         ui.text(if open { "" } else { &latest.text }).text_size(13.5).text_color(l.dim).truncate().w_fill();
-        chevron(ui, open, l.dim);
+        folds(ui, open, l.dim);
     });
     if hit.clicked() {
         flip(turned, id);
     }
     if open {
-        side.past(ui, &past(chats), PAST);
+        side.past(ui, &past(chats), PAST, true);
     }
 }
 
@@ -728,7 +733,7 @@ impl Window {
                 card(ui, l, |ui| if runs.is_empty() { nothing(ui, tr!("還沒有 agent")) } else { grouped(ui, &mut side, &runs, &id, &mut st.folded, false) });
                 let shown = |g: &Group| if st.folded.contains(&format!("{id}{}", g.key)) { SUB } else { SUB + (g.of.len() as f32 * RUN).min(RUNS) };
                 let left = high - 26.0 - groups(l, &runs).iter().filter(|g| !g.of.is_empty()).map(shown).sum::<f32>();
-                card(ui, l, |ui| if lines.is_empty() { nothing(ui, tr!("還沒有做完的事")) } else { side.past(ui, &lines, left.max(PAST)) });
+                card(ui, l, |ui| if lines.is_empty() { nothing(ui, tr!("還沒有做完的事")) } else { side.past(ui, &lines, left.max(PAST), false) });
             } else {
                 for (p, chats) in &here {
                     ui.key(&p.id, |ui| card(ui, l, |ui| {
