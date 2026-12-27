@@ -80,6 +80,7 @@ impl Run {
         let asked = said(&self.asked);
         match self.status.as_str() {
             "waiting_permission" => tr!("等你核准：{}", if self.text.is_empty() { &asked } else { &self.text }),
+            _ if !self.title.is_empty() => self.title.clone(),
             _ if !self.text.is_empty() => self.text.clone(),
             "compacting" => tr!("壓縮中…").into(),
             _ if !asked.is_empty() => asked,
@@ -299,7 +300,9 @@ impl<'a> Side<'a> {
         };
         let ended = if r.idle() { if r.at > 0 { ago(r.at) } else { String::new() } } else if r.since > 0 { tr!("{} 分", (now().saturating_sub(r.since) / 60_000).max(1)) } else { String::new() };
         let far = if r.of > 0 { format!("{} / {}", r.done, r.of) } else { String::new() };
-        let sub = self.who(c, &n.alias, whose, far);
+        // Told by its list's name, the step it is on comes after how far it is.
+        let step = if !r.idle() && !r.title.is_empty() && r.status != "waiting_permission" { r.text.clone() } else { String::new() };
+        let sub = self.who(c, &n.alias, whose, [far, step].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · "));
         let hit = line(ui, l, RUN, on, |ui| two(ui, l, &n.kind, (&what, ink), &sub, ended));
         if hit.clicked() {
             self.hit = Some(s.clone());

@@ -4468,7 +4468,7 @@ mod tests {
     fn the_tasks_page_shows_who_is_on_what_and_all_it_did() {
         let mut h = with_tasks((1280, 1000));
         assert!(!h.app.sent.borrow().iter().all(|m| m["t"] != "tasks"));
-        for there in ["寫任務頁", "看一下 分頁列", "@claude · 1 / 3", "2 位在跑", "1 位等你", "最後執行：3 天前", "等你核准：刪掉舊圖", "整理第三章", "3 天前", "還沒執行過", "第 0 件"] {
+        for there in ["任務頁重做", "看一下 分頁列", "@claude · 1 / 3 · 寫任務頁", "2 位在跑", "1 位等你", "最後執行：3 天前", "等你核准：刪掉舊圖", "整理第三章", "3 天前", "還沒執行過", "第 0 件"] {
             assert!(seen(&h, there), "{there}");
         }
         // By their names, whoever is at work.
@@ -4491,7 +4491,7 @@ mod tests {
         // The first at work is looked at at once; it is asked for by its turn.
         let ask = sent(&h, "task_turn").pop().unwrap();
         assert_eq!((&ask["panel"], &ask["from"], &ask["msg"]), (&json!("p"), &json!("a"), &json!("l")));
-        h.click(Role::Label, "寫任務頁");
+        h.click(Role::Label, "@claude · 1 / 3 · 寫任務頁");
         h.settle();
         let ask = sent(&h, "task_turn").pop().unwrap();
         assert_eq!((&ask["from"], &ask["msg"]), (&json!("a"), &json!("l")));
@@ -4561,7 +4561,7 @@ mod tests {
         let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         h.click_at((h.get(Role::Splitter, "清單的寬度").rect().x - 37.0, at.y + 8.0));
         h.settle();
-        assert!(!seen(&h, "寫任務頁") && !seen(&h, "第 0 件") && seen(&h, "2 位在跑"));
+        assert!(!seen(&h, "@claude · 1 / 3 · 寫任務頁") && !seen(&h, "第 0 件") && seen(&h, "2 位在跑"));
         let named = |h: &Harness<Window>| h.all(Role::Label).iter().filter(|x| x.name() == Some("Recursion")).map(|x| x.rect()).collect::<Vec<_>>();
         let before = named(&h);
         h.click(Role::Label, "所有專案");
@@ -4571,7 +4571,7 @@ mod tests {
         h.click_at((at.x + 4.0, at.y + 4.0));
         h.settle();
         picture(&mut h, "tasks-project");
-        assert!(seen(&h, "所有聊天") && seen(&h, "寫任務頁") && seen(&h, "第 4 件") && !seen(&h, "刪掉舊圖"));
+        assert!(seen(&h, "所有聊天") && seen(&h, "任務頁重做") && seen(&h, "第 4 件") && !seen(&h, "刪掉舊圖"));
         // The day stays above what is of it.
         let y = h.find(Role::Label, "第 0 件").unwrap().rect().y;
         h.scroll_at((500.0, y + 60.0), 0.0, 700.0);
@@ -4618,8 +4618,8 @@ mod tests {
     #[test]
     fn in_a_narrow_window_the_details_take_the_lists_place() {
         let mut h = with_tasks((900, 700));
-        assert!(seen(&h, "寫任務頁") && !seen(&h, "到聊天看") && !seen(&h, "你交代的"));
-        h.click(Role::Label, "寫任務頁");
+        assert!(seen(&h, "任務頁重做") && !seen(&h, "到聊天看") && !seen(&h, "你交代的"));
+        h.click(Role::Label, "任務頁重做");
         h.settle();
         assert!(seen(&h, "Recursion › dev") && !seen(&h, "看一下 分頁列"));
         h.click(Role::Button, "返回");
