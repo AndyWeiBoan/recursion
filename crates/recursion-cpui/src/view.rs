@@ -1547,10 +1547,8 @@ impl Window {
             Some(p) if self.is_terminal(&p) => self.terminal(ui, &p),
             Some(p) if !self.is_chat(&p) => self.browser(ui, &p),
             Some(p) if self.model.chats.contains_key(&p) => {
-                // The materials lie over the chat; what is looked for in it must not be under them.
                 let room = ui.available_width();
-                let wide = self.prefs.materials.clamp(280.0, 720.0) + 5.0;
-                let beside = if self.materials == Some(Tab::Find) && room - wide >= 420.0 { wide } else { 0.0 };
+                let beside = self.beside_materials(&p, room);
                 // As wide as the room there is, whatever is in it: a row that cuts off asks for no width
                 // (a column that does still asks for it), and what is in it has it set. Else something
                 // wide in the chat pushes the materials, and the buttons over it, out of the window.

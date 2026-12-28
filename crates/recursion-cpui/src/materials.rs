@@ -181,7 +181,29 @@ fn waits_for(plan: &Plan, i: usize) -> Option<u64> {
     (plan.items[i].state == "todo" && before.state != "done").then_some(before.num)
 }
 
+/// The room that is left of a chat that gives way to them: for a card with its edges, and at the least.
+const LEFT: f32 = 372.0;
+const LITTLE: f32 = 300.0;
+
+/// How wide they may be: beside others, all but an edge of their chat, if it lies under them.
+fn most(room: f32, gives_way: bool) -> f32 {
+    let left = if gives_way { LEFT + 5.0 } else if room < 700.0 { 40.0 } else { 200.0 };
+    (room - left).max(280.0)
+}
+
 impl Window {
+    /// Whether the chat stands beside the materials, not under them: what is looked for in it is to
+    /// be seen, and so is each agent's card.
+    fn gives_way(&self, panel: &str, chat: &Chat, room: f32) -> bool {
+        (self.mat.tab == Some(Tab::Find) || self.materials == Some(Tab::Find) || chat.mode.parallel && !self.set.chat.as_ref().is_some_and(|s| s.0 == panel)) && room - 285.0 >= LITTLE
+    }
+
+    /// How much of its room a chat gives them.
+    pub fn beside_materials(&self, panel: &str, room: f32) -> f32 {
+        let gives = self.materials.is_some() && self.gives_way(panel, &self.model.chats[panel], room);
+        if gives { self.prefs.materials.clamp(280.0, most(room, true).min(720.0)) + 5.0 } else { 0.0 }
+    }
+
     pub fn materials(&mut self, ui: &mut Ui<'_>, panel: &str) {
         if self.materials.is_some() {
             (self.mat.tab, self.mat.there) = (self.materials, true);
@@ -200,8 +222,7 @@ impl Window {
         let Some(chat) = self.model.chats.remove(&panel) else { return };
         let l = look(ui);
         let room = ui.available_width();
-        // Beside others, it may take all but an edge of its chat.
-        let most = (room - if room < 700.0 { 40.0 } else { 200.0 }).max(280.0);
+        let most = most(room, self.gives_way(&panel, &chat, room));
         let wide = self.prefs.materials.clamp(280.0, most.min(720.0));
         let bg = ui.theme().background;
         // Not `Ui::resizable`: its panes would take the clicks meant for the chat beside it.

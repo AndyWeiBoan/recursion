@@ -118,6 +118,9 @@ pub struct Deck {
     shown: Vec<String>,
     /// Where each began, as last drawn.
     lay: Vec<(String, f32)>,
+    /// Whether the materials were open beside them, and how many frames ago that changed.
+    beside: bool,
+    keep: u8,
     /// Whose cards there were: one more is gone to.
     had: Vec<String>,
 }
@@ -280,6 +283,19 @@ impl Window {
         let keys: Vec<String> = who.iter().map(|m| key(panel, &m.id)).collect();
         if let Some(k) = self.find_card(panel, &keys) {
             deck.aim = whose(&k).filter(|w| !deck.shown.iter().any(|s| s == w)).map(str::to_string).or(deck.aim.take());
+        }
+        // With the materials opened or closed there is room for more or fewer: the one in use stays in sight.
+        let open = self.materials.is_some();
+        if std::mem::replace(&mut deck.beside, open) != open && deck.aim.is_none() {
+            deck.keep = 3;
+        }
+        if deck.keep > 0 {
+            // Which are in sight is known once they are laid out anew.
+            deck.keep -= 1;
+            ui.request_repaint();
+            if deck.keep == 0 && deck.aim.is_none() {
+                deck.aim = self.card.as_ref().filter(|k| real(k) == panel).and_then(|k| whose(k)).filter(|w| who.iter().any(|m| m.id == *w) && !deck.shown.iter().any(|s| s == w)).map(str::to_string);
+            }
         }
         // What is put in a card's box is to be seen there.
         if let Some(w) = self.card_focus.as_ref().filter(|k| real(k) == panel).and_then(|k| whose(k)).filter(|w| !deck.shown.iter().any(|s| s == w)) {
@@ -801,6 +817,58 @@ mod tests {
         h.resize(900, 800);
         h.settle();
         inside(&h, 900.0);
+    }
+
+    #[test]
+    fn the_card_of_what_is_searched_for_is_seen_beside_the_materials() {
+        let mut wrong = vec![];
+        for (size, side, wide) in [(1250, true, 280.0), (1250, true, 380.0), (1250, true, 640.0), (1250, false, 640.0), (1500, true, 380.0), (900, true, 380.0), (1900, false, 720.0)] {
+            let mut all: Vec<Value> = (1..61).map(|i| msg(i, ["a", "b", "c"][i as usize % 3], "別的話")).collect();
+            for (i, words) in [(12, "甲的捲軸"), (13, "乙的捲軸"), (14, "丙的捲軸")] {
+                all[i as usize - 1] = msg(i, ["a", "b", "c"][i as usize % 3], words);
+            }
+            let mut h = chat(3, (size, 800), true, all);
+            h.app.prefs.side_open = side;
+            h.app.prefs.materials = wide;
+            h.settle();
+            h.app.materials = Some(crate::materials::Tab::Find);
+            h.app.find.want.query = "捲軸".into();
+            let hits: Vec<Value> = (12..15u64).map(|i| json!({ "id": format!("m{i}"), "seq": i, "ts": 1, "from": (["a", "b", "c"][i as usize % 3]), "kind": "text", "text": "捲軸" })).collect();
+            h.app.model.apply(json!({ "t": "ws_found", "panel": "p", "query": "捲軸", "tools": false, "n": 3, "hits": hits }));
+            h.settle();
+            for (n, words) in ["丙的捲軸", "乙的捲軸", "甲的捲軸", "丙的捲軸"].into_iter().enumerate() {
+                h.click(Role::Button, "上一個");
+                h.settle();
+                let r = h.all(Role::Label).iter().find(|e| e.name().is_some_and(|x| x.contains(words))).map(|e| e.rect());
+                let id = ["c", "b", "a", "c"][n];
+                let card = h.app.decks["p"].places[id];
+                let (left, right) = (if side { 285.0 } else { 0.0 }, h.app.mat.left());
+                if n == 0 {
+                    picture(&mut h, &format!("find_third_{size}_{side}_{wide}"));
+                }
+                if !(r.is_some_and(|r| r.x >= left && r.x + 60.0 <= right && (60.0..740.0).contains(&r.y)) && card.x >= left && card.right() <= right + 1.0 && card.w > 250.0) {
+                    wrong.push(format!("{size} {side} {wide}, {words}: {r:?} in {card:?}, room {left}..{right}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn the_card_in_use_stays_in_sight_when_the_materials_open() {
+        let mut h = chat(3, (1300, 800), true, talk());
+        let third = |h: &Harness<Window>| h.app.decks["p"].places["c"];
+        let r = third(&h);
+        h.click_at((r.x + 100.0, r.y + 300.0));
+        h.settle();
+        h.app.materials = Some(crate::materials::Tab::All);
+        h.settle();
+        let (r, left) = (third(&h), h.app.mat.left());
+        assert!(r.w > 300.0 && r.right() <= left + 1.0, "{r:?}, the materials from {left}");
+        picture(&mut h, "parallel_materials");
+        h.app.materials = None;
+        h.settle();
+        assert!(third(&h).w > 300.0 && third(&h).right() <= 1300.0);
     }
 
     #[test]
