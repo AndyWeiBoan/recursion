@@ -15,14 +15,14 @@ impl Hub {
     /// Rewind to the human's message `target` and send `text` in its place, with what it asks for
     /// (Let me pick, a skill) as the composer had it. One rewind at a time per chat.
     #[allow(clippy::too_many_arguments)]
-    pub async fn rewind(self: &Arc<Self>, panel: &str, target: &str, text: String, cwd: String, reply_to: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, spells: Vec<crate::workspace::SpellUse>) -> Result<(), String> {
+    pub async fn rewind(self: &Arc<Self>, panel: &str, target: &str, only: Option<&str>, text: String, cwd: String, reply_to: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, spells: Vec<crate::workspace::SpellUse>) -> Result<(), String> {
         if self.rt(panel, |r| std::mem::replace(&mut r.rewinding, true)) {
             return Err(tr!("chat.err.rewinding"));
         }
         let done = self.rewind_to(panel, target, &cwd).await;
         self.rt(panel, |r| r.rewinding = false);
         done?;
-        self.send(panel, text, cwd, None, reply_to, None, files, refs, asks, skill, spells, vec![], &[]).await
+        self.send_to(panel, only, text, cwd, None, reply_to, None, files, refs, asks, skill, spells, vec![], &[]).await
     }
 
     async fn rewind_to(self: &Arc<Self>, panel: &str, target: &str, cwd: &str) -> Result<(), String> {
@@ -56,6 +56,7 @@ impl Hub {
             ws.messages.iter().filter(|m| m.seq >= seq).map(|m| m.id.clone()).collect()
         });
         self.remove_msgs(panel, &gone);
+        self.mode_rewound(panel, seq);
         let members = self.with_ws(panel, |ws| ws.members.clone());
         for m in members {
             let marks = self.with_ws(panel, |ws| ws.turns.get(&m.id).cloned().unwrap_or_default());
@@ -63,6 +64,8 @@ impl Hub {
             if back == Back::Keep {
                 continue;
             }
+            // What it was told of the chat's mode may go with it: told again.
+            self.with_ws(panel, |ws| ws.mode.told.remove(&m.id));
             // It starts again from where it goes back to.
             self.kill(panel, &m.id).await;
             self.with_ws(panel, |ws| match &back {
@@ -126,6 +129,10 @@ impl Hub {
         self.with_ws(panel, |ws| {
             for t in ws.turns.get_mut(member).into_iter().flatten() {
                 t.point = None;
+            }
+            // The summary may have lost where it works: in Parallel, told again.
+            if ws.mode.told.get(member).is_some_and(|t| t.0) {
+                ws.mode.told.remove(member);
             }
         });
         self.mark_dirty(panel);

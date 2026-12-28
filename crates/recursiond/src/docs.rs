@@ -206,13 +206,13 @@ impl App {
             return self.browse(panel, member, name, args).await;
         }
         if name == "file_open" {
-            return match self.file_tool(panel, args) {
+            return match self.file_tool(panel, member, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };
         }
         if name == "terminal_open" {
-            return match self.terminal_tool(panel, args) {
+            return match self.terminal_tool(panel, member, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };
@@ -282,6 +282,9 @@ impl App {
         }
         if name == "file_share" {
             let path = args["path"].as_str().unwrap_or("").trim().to_string();
+            // One working in its own copy of the project names files as they are there.
+            let home = self.state.lock().unwrap().panel_cwd(panel).unwrap_or_default();
+            let path = crate::files::from_copy(&home, &self.hub.work_dir(panel, member, &home), &path);
             return match self.usable_file(panel, &path) {
                 Some(full) if full.is_file() => {
                     let title = args["title"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string).unwrap_or_else(|| full.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(path.clone()));
@@ -329,6 +332,7 @@ impl App {
                 let from_file = match args["file"].as_str().map(str::trim).filter(|f| !f.is_empty()) {
                     Some(f) => {
                         let cwd = self.state.lock().unwrap().panel_cwd(panel).unwrap_or_default();
+                        let cwd = self.hub.work_dir(panel, member, &cwd);
                         let path = std::path::Path::new(&cwd).join(f);
                         if !matches!(path.extension().and_then(|e| e.to_str()), Some("html" | "htm")) {
                             return text("`file` must be an .html file.", true);

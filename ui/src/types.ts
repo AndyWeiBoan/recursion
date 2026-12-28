@@ -294,6 +294,7 @@ export type Cmd =
   | { t: "files_grant"; panel: string; paths: string[] }
   | { t: "image_paste"; panel: string; data: string; mime: string }
   | { t: "ws_stop_agent"; panel: string; member: string }
+  | { t: "ws_parallel"; panel: string; on: boolean }
   | { t: "ws_mute"; panel: string; member?: string; on: boolean }
   | { t: "editor_open"; panel: string; path: string; line: number; editor: "nvim" | "vscode" }
   | { t: "changes_read"; panel: string; id: string }
@@ -520,7 +521,7 @@ export type ThinkStep = { text: string; start: number; end?: number };
 export type Translation = { quote: string; text: string; failed?: boolean };
 /** A whole message translated sentence by sentence (its 文A button): `dst[i]` is `src[i]`'s translation. */
 export type Bilingual = { to: "en" | "zh-TW"; src: string[]; dst: string[]; making?: boolean; error?: string };
-export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; spells?: SpellUse[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; translations?: Translation[]; bilingual?: Bilingual[]; usage?: TurnUsage; run?: { plan: string; task: string; ask?: boolean } } & (
+export type Msg = { id: string; ts: number; from: string; seq: number; to?: string[]; parallel?: boolean; streaming: boolean; turn?: boolean; via?: DocVia; from_thread?: { thread: string; num: number }; reply_to?: ReplyRef; replies?: ReplyRef[]; files?: string[]; refs?: OutputRef[]; asks?: Ask[]; spells?: SpellUse[]; skill?: string; sel?: CodeSel; sels?: CodeSel[]; translations?: Translation[]; bilingual?: Bilingual[]; usage?: TurnUsage; run?: { plan: string; task: string; ask?: boolean } } & (
   | { kind: "text"; text: string }
   | { kind: "tool"; tool_use_id: string; name: string; summary: string; detail: string; result?: string | null; is_error: boolean; sub?: Sub; ended?: number }
   | { kind: "permission"; request_id: string; tool: string; summary: string; detail: string; state: PermState }
@@ -764,7 +765,12 @@ export interface Round {
   waiting: { msgs: string[]; on: string[] }[];
 }
 
+/** How a chat's agents work together: in one conversation, or each in its own (Parallel). `shared`:
+ *  not in git, so they share the project's folder. */
+export type ChatMode = { parallel: boolean; shared?: boolean };
+
 export interface Workspace {
+  mode?: ChatMode;
   /** Who lead a swarm in this chat now (`/Swarm @x`), several at once: each until its plans are over. */
   leads?: { member: string; plans: string[] }[];
   members: Member[];

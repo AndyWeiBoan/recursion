@@ -55,6 +55,10 @@ pub struct Msg {
     /// Buttons it was sent with: "doc", "todo", ….
     pub asks: Vec<String>,
     pub to: Vec<String>,
+    /// Said while the chat was in Parallel.
+    pub parallel: bool,
+    /// In an agent's card, the number it comes after, where that isn't its own (agent → number).
+    pub after: HashMap<String, u64>,
     /// The message it answers.
     pub reply_to: Option<ReplyTo>,
     /// What an agent would change of Knowledge, or did.
@@ -96,6 +100,26 @@ pub struct SubCall {
 pub struct Waiting {
     pub msgs: Vec<String>,
     pub on: Vec<String>,
+    /// Of these, those some other agent has already: not to be taken back.
+    pub given: Vec<String>,
+}
+
+/// What waits for one agent, in Parallel.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Held {
+    pub on: String,
+    pub msgs: Vec<String>,
+    pub given: Vec<String>,
+}
+
+/// How a chat's agents work together: in one conversation, or each in its own.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Mode {
+    pub parallel: bool,
+    /// Its project isn't in git: in Parallel its agents share the folder.
+    pub shared: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -516,6 +540,8 @@ pub struct Chat {
     pub active: bool,
     /// The messages not given to their agents yet, and the agents they wait for.
     pub waiting: Vec<Waiting>,
+    pub mode: Mode,
+    pub held: Vec<Held>,
     /// Counts the changes, for what is worked out from it (view.rs).
     pub rev: u64,
 }
@@ -603,12 +629,30 @@ impl Chat {
         self.members.iter().map(|m| (m.alias.to_lowercase(), crate::look::color_of(&m.id))).chain(everyone).collect()
     }
 
-    /// Who a text would go to (the daemon decides in the same way): those named, else those quoted,
-    /// else everyone. The flag: they were not picked, it is everyone.
+    /// What the human said, as one conversation has it: written in an agent's card (Parallel) it
+    /// names nobody, so whom it was for is put before it, as if they had been named.
+    pub fn said<'a>(&self, m: &'a Msg) -> std::borrow::Cow<'a, str> {
+        let there = if m.parallel && m.from == "you" { named(&m.text) } else { return (&m.text).into() };
+        let who: Vec<String> = m.to.iter().map(|t| self.name(t)).filter(|n| !there.contains(&n.to_lowercase())).map(|n| format!("@{n}")).collect();
+        if who.is_empty() {
+            return (&m.text).into();
+        }
+        // Under what it quotes; a line that is a block of its own (code, a list, a table) stays one.
+        let at = m.text.split_inclusive('\n').take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('>')).map(str::len).sum();
+        let (quote, rest) = m.text.split_at(at);
+        let quote = if quote.is_empty() || quote.ends_with("\n\n") { quote.to_string() } else { format!("{}\n\n", quote.trim_end()) };
+        let block = rest.starts_with(|c: char| "`~#|-*+ \t".contains(c) || c.is_ascii_digit());
+        format!("{quote}{}{}{rest}", who.join(" "), if block { "\n\n" } else { " " }).into()
+    }
+
+    /// Who a text would go to (the daemon decides in the same way): those named, else those quoted
+    /// (not in Parallel, where each has a box of its own), else everyone. The flag: they were not picked, it is everyone.
     pub fn to(&self, text: &str) -> (Vec<&Member>, bool) {
         let names = named(text);
         let all = |n: &String| ["all", tr!("全部"), tr!("所有人")].contains(&n.as_str());
         let picked: Vec<&Member> = if names.iter().any(all) {
+            vec![]
+        } else if names.is_empty() && self.mode.parallel {
             vec![]
         } else if names.is_empty() {
             let from: Vec<&str> = quoted(text).iter().filter_map(|n| self.messages.iter().find(|m| m.seq == *n)).map(|m| m.from.as_str()).collect();
@@ -995,7 +1039,8 @@ impl Model {
         if kind == "ws_state" {
             let active = m["round"]["active"] == true;
             let waiting = list(&mut m["round"]["waiting"]);
-            return self.open(panel, m["ws"].take(), active, waiting);
+            let held = list(&mut m["round"]["cards"]);
+            return self.open(panel, m["ws"].take(), active, waiting, held);
         }
         let Some(chat) = self.chats.get_mut(&panel) else { return };
         match kind.as_str() {
@@ -1031,7 +1076,8 @@ impl Model {
             "ws_artifact" => put(&mut chat.artifacts, read(&mut m["artifact"]), |a: &Artifact, b| a.id == b.id),
             "ws_todos" => chat.plans = list(&mut m["lists"]),
             "ws_settings" => chat.settings = m["settings"].take(),
-            "ws_round" => (chat.active, chat.waiting) = (m["active"] == true, list(&mut m["waiting"])),
+            "ws_round" => (chat.active, chat.waiting, chat.held) = (m["active"] == true, list(&mut m["waiting"]), list(&mut m["cards"])),
+            "ws_mode" => chat.mode = read(&mut m["mode"]),
             "ws_member_removed" => {
                 let id = m["member"].as_str().unwrap_or_default();
                 if let Some(i) = chat.members.iter().position(|x| x.id == id) {
@@ -1139,7 +1185,7 @@ impl Model {
 
     /// A chat as sent whole: its latest messages. Those fetched before them stay, but for any
     /// put away since.
-    fn open(&mut self, panel: String, mut ws: Value, active: bool, waiting: Vec<Waiting>) {
+    fn open(&mut self, panel: String, mut ws: Value, active: bool, waiting: Vec<Waiting>, held: Vec<Held>) {
         let was = self.chats.remove(&panel).unwrap_or_default();
         let messages: Vec<Msg> = list(&mut ws["messages"]);
         let older = ws["older"].as_u64().unwrap_or(0) as usize;
@@ -1162,7 +1208,8 @@ impl Model {
         let (doubts, first) = (list(&mut ws["doubts"]), ws["first"].as_u64());
         let recaps = list(&mut ws["recaps"]);
         let settings = ws["settings"].take();
-        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, doubts, recaps, first, settings, active, waiting, former, older, loading_older: false, whole_to: None, rev: was.rev + 1 });
+        let mode = read(&mut ws["mode"]);
+        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, doubts, recaps, first, settings, active, waiting, mode, held, former, older, loading_older: false, whole_to: None, rev: was.rev + 1 });
     }
 
     /// What to ask the daemon for the messages before those of a chat: nothing while it is asked.

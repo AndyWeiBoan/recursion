@@ -44,7 +44,7 @@ import { ChangesCard, openDiff } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { addToChat, mediaPayload, RefChip, takeRefs } from "./refs";
-import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type Bilingual, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating, type SpellUse } from "./types";
+import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type Bilingual, type ChatMode, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating, type SpellUse } from "./types";
 import { TurnActions } from "./TurnActions";
 import { markSeen } from "./seen";
 import { Follow, following } from "./follow";
@@ -595,7 +595,7 @@ function ChatView({ panel, focused }: { panel: string; focused: boolean }) {
             <Transcript panel={panel} messages={chat} byId={byId} threadCounts={threadCounts} threads={ws.threads ?? NO_THREADS} polls={ws.polls ?? NO_POLLS} waiting={ws.round?.waiting} recaps={ws.recaps ?? NO_RECAPS} debates={debates} results={results} runLines={runLines} ratings={ws.ratings ?? NO_RATINGS} />
           </div>
         )}
-        <Composer key={panel} panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} />
+        <Composer key={panel} panel={panel} members={members} messages={ws.messages} disabled={members.length === 0} busy={busy.length > 0} working={busy} focused={focused && !ui.open} round={ws.round} mode={ws.mode} />
       </div>
       {slide.mounted && <ThreadDrawer panel={panel} ws={ws} byId={byId} ui={ui} away={slide.away} onSlid={slide.onEnd} />}
       <RecapDialog panel={panel} />
@@ -3858,6 +3858,7 @@ function Composer({
   working,
   focused,
   round,
+  mode,
 }: {
   panel: string;
   members: Member[];
@@ -3868,6 +3869,7 @@ function Composer({
   working: Member[];
   focused: boolean;
   round?: Round;
+  mode?: ChatMode;
 }) {
   // What is typed so far outlives the box: opening the drawer (or anything that remounts it)
   // must not lose it.
@@ -3892,6 +3894,8 @@ function Composer({
   const byIdRef = useRef(new Map<string, Member>());
   byIdRef.current = new Map(members.map((x) => [x.id, x]));
   const messagesRef = useRef(messages);
+  const membersRef = useRef(members);
+  membersRef.current = members;
   messagesRef.current = messages;
   const [big, setBig] = useState(false);
   const [polling, setPolling] = useState(false);
@@ -3945,7 +3949,10 @@ function Composer({
     () =>
       onUnqueued(panel, (m) => {
         if (m.kind !== "text") return;
-        setText((t) => (t.trim() ? `${m.text}\n${t}` : m.text));
+        // Written in its agent's card (Parallel), it names nobody: here it has to.
+        const own = membersRef.current.filter((x) => m.to?.includes(x.id)).map((x) => `@${x.alias}`);
+        const said = m.parallel && own.length && !own.some((n) => m.text.includes(n)) ? `${own.join(" ")} ${m.text}` : m.text;
+        setText((t) => (t.trim() ? `${said}\n${t}` : said));
         setFiles((f) => [...new Set([...(m.files ?? []), ...f])]);
         setRefs((r) => [...(m.refs ?? []).filter((x) => !r.some((y) => sameRef(x, y))), ...r]);
         setAsks((a) => [...new Set([...(m.asks ?? []), ...a])]);
@@ -4254,7 +4261,8 @@ function Composer({
     ...refs.filter((r) => r.kind === "file").map((r) => arts.find((a) => a.id === r.id && isMediaPath(a.target))?.by),
     ...files.filter(isMediaPath).map((f) => arts.find((a) => a.target === f)?.by ?? [...messages].reverse().find((x) => x.from !== "you" && (x as { files?: string[] }).files?.includes(f))?.from),
   ];
-  const quotedAuthors = named.length ? [] : [...new Set([...quotedSeqs(text).map((n) => messages.find((x) => x.seq === n)?.from), ...owners])].filter((id): id is string => !!id && members.some((x) => x.id === id));
+  // In Parallel this box is for everyone, whatever it quotes.
+  const quotedAuthors = named.length || mode?.parallel ? [] : [...new Set([...quotedSeqs(text).map((n) => messages.find((x) => x.seq === n)?.from), ...owners])].filter((id): id is string => !!id && members.some((x) => x.id === id));
   const everyone = !quotedAuthors.length && (!named.length || named.some((n) => n === "all" || n === "全部" || n === "所有人"));
   const to = members.filter((m) => everyone || named.includes(m.alias.toLowerCase()) || quotedAuthors.includes(m.id));
   const skipped = to.filter((m) => expiredAccount(m, accounts));
@@ -4263,6 +4271,12 @@ function Composer({
   const mine = (round?.waiting ?? []).map((w) => ({ ...w, msgs: w.msgs.filter((id) => messages.find((x) => x.id === id)?.from === "you") })).filter((w) => w.msgs.length > 0);
   return (
     <div className="ws-input">
+      {mode?.parallel && (
+        <div className="parallel-line">
+          <span>{tr(mode.shared ? "parallel.lineShared" : "parallel.line")}</span>
+          <button className="tk-btn" onClick={() => send({ t: "ws_parallel", panel, on: false })}>{tr("parallel.toNormal")}</button>
+        </div>
+      )}
       <BusyLine busy={working} messages={messages} />
       {skipped.length > 0 && (text.trim() || files.length || refs.length) ? (
         <div className={`queue-bar expired-bar${mine.length ? " stacked" : ""}`}>
@@ -4497,7 +4511,7 @@ function Composer({
         readOnly={!!live}
         aria-busy={!!live || undefined}
         disabled={disabled}
-        placeholder={disabled ? tr("composer.addAgentFirst") : tr("composer.placeholder")}
+        placeholder={disabled ? tr("composer.addAgentFirst") : tr(mode?.parallel ? "composer.toAll" : "composer.placeholder")}
         onChange={(e) => {
           setHist(null);
           // Typing: what was just sent waits for this one (the daemon sends at once otherwise).

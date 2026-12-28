@@ -1379,7 +1379,7 @@ impl Hub {
             AgentKind::Codex => "Codex",
             _ => "Claude",
         };
-        let probe = Member { id: String::new(), kind, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: Default::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None };
+        let probe = Member { id: String::new(), kind, alias: alias.into(), model: None, running_model: None, copy: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: Default::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None };
         self.health(&probe).0
     }
 
@@ -2977,7 +2977,7 @@ mod tests {
         }
         // The check failed and sent it back: that round is on its way, no reminder on top.
         hub.with_ws(p, |ws| ws.todo_lists[0].items[0].log = vec![ev("check_failed")]);
-        hub.rt(p, |r| r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false }));
+        hub.rt(p, |r| r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false, parallel: false, given: Default::default() }));
         hub.auto_turn_ended(p, "m", "/");
         assert_eq!(last(&hub), (TaskState::Doing, Some("check_failed".to_string())));
         // Nothing on its way and nothing said: reminded, as before.
@@ -2996,9 +2996,9 @@ mod tests {
             ws.members.push(member("o"));
         });
         hub.rt(p, |r| {
-            r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false });
-            r.queue.push(Batch { to: Some(["m".to_string(), "o".to_string()].into()), msgs: vec![], open: false });
-            r.queue.push(Batch { to: None, msgs: vec![], open: false });
+            r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false, parallel: false, given: Default::default() });
+            r.queue.push(Batch { to: Some(["m".to_string(), "o".to_string()].into()), msgs: vec![], open: false, parallel: false, given: Default::default() });
+            r.queue.push(Batch { to: None, msgs: vec![], open: false, parallel: false, given: Default::default() });
             r.pending.insert("m".into());
             r.busy.insert("m".into());
         });

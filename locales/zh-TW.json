@@ -950,6 +950,13 @@
   "queue.sendNowHint": "打斷他們，把排隊的訊息立即送出",
   "queue.unqueue": "撤回",
   "queue.unqueueHint": "還沒送出：拿回輸入框，可以修改或不送",
+  "parallel.kept": "@{alias} 在自己的副本改了 {files} 個檔案，還沒合併到專案：分支 `{branch}`",
+  "parallel.keptBusy": "@{alias} 還在副本裡做；到目前改了 {files} 個檔案，還沒合併到專案：分支 `{branch}`",
+  "parallel.err.copy": "建不了這個 agent 自己的專案副本，所以這次沒有開始：{error}",
+  "parallel.err.commit": "副本裡的修改沒有自動存成 commit（檔案都還在 `{dir}`）：{error}",
+  "parallel.left": "這些新檔案可能是密碼、太大或太多，沒有自動 commit，還留在副本 `{dir}`：{files}",
+  "parallel.strayed": "改到了副本以外、你原本的專案：{files}",
+  "parallel.maybe": "執行指令的時候，你原本的專案也有檔案變動，可能是你自己改的，也可能是它：{files}",
   "queue.alreadySent": "這則已經送給 agent 了，撤回不了",
   "spell.seed.doc": "寫成文件",
   "spell.seed.todo": "待辦清單",
@@ -3361,5 +3368,9 @@
   "recap.section.mine": "這個 chat",
   "recap.section.mineNone": "這個 chat 還沒有回顧：聊天收起時會自動產生。",
   "recap.section.others": "其他 chat",
-  "recap.section.readOnly": "唯讀"
+  "recap.section.readOnly": "唯讀",
+  "parallel.line": "Parallel：每個 agent 各做各的，看不到彼此的回覆。在桌面視窗裡會各有一張卡片。",
+  "parallel.lineShared": "Parallel：每個 agent 各做各的。這個專案不在 git 裡，大家共用同一個資料夾。",
+  "parallel.toNormal": "切回 Normal",
+  "composer.toAll": "廣播給所有 agent（@ 誰就只給誰）"
 }

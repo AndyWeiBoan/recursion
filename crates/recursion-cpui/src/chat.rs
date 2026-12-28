@@ -1,5 +1,6 @@
 //! The log: what was said, by whom, and what can be done with it.
 
+use crate::cards::real;
 use crate::icons;
 use crate::look::{avatar, clock, color_of, look, tool};
 use crate::markdown::{self, Block};
@@ -26,7 +27,7 @@ pub fn asked(a: &str) -> (crate::look::Icon, &str) {
 }
 
 /// Messages whose Markdown is kept read: those in view and around.
-const READ: usize = 300;
+const READ: usize = 600;
 /// How wide the log's column is at most, and how far in an agent's words begin.
 pub const WIDE: u32 = 780;
 pub const IN: u32 = 38;
@@ -245,7 +246,10 @@ impl Window {
         let l = look(ui);
         let chat = &self.model.chats[panel];
         // With the window split, what is selected is in the one in use.
-        let used = self.open.as_deref() == Some(panel);
+        let card = crate::cards::whose(panel).is_some();
+        let used = if card { self.card.as_deref() == Some(panel) } else { self.open.as_deref() == Some(panel) };
+        // A card says whose it is at its top: nothing stands in from its edge under a name.
+        let (into, edge) = if card { (8, 8) } else { (IN, 20) };
         if self.lines.get(panel).is_none_or(|l| l.0 != chat.rev) {
             let mut lines = rows(&chat.messages, chat.older > 0, &self.unfolded, &chat.waiting);
             put_away(&mut lines, chat);
@@ -306,7 +310,11 @@ impl Window {
             let a = accounts.iter().find(|a| a.id == m.account && a.kind == m.kind).or(accounts.iter().find(|a| a.kind == m.kind && a.id == format!("{}-default", m.kind)))?;
             Some((m.id.as_str(), if a.name.is_empty() { a.email.clone() } else { a.name.clone() }))
         }).collect();
-        let cut = self.rewinding.as_ref().filter(|r| r.0 == panel).and_then(|r| chat.messages.iter().position(|m| m.id == r.1));
+        let cut = self.rewinding.as_ref().filter(|r| real(&r.0) == real(panel)).and_then(|r| {
+            // From another card it may not be in this one; what comes after it is.
+            let from = self.model.chats.get(real(panel)).and_then(|c| c.messages.iter().find(|m| m.id == r.1))?.seq;
+            chat.messages.iter().position(|m| m.seq >= from)
+        });
         // Where each message drawn is, for whose words are selected.
         let mut places: Vec<(usize, Rect)> = Vec::new();
         let mut link = None;
@@ -322,7 +330,7 @@ impl Window {
             let at = chat.messages.iter().position(|m| m.seq == g.1)?;
             lines.iter().position(|r| r.at().0 == at)
         });
-        let (top, away) = ui.key(panel, |ui| ui.column().fill().children(|ui| {
+        let (top, away, short) = ui.key(panel, |ui| ui.column().fill().children(|ui| {
             // The turn the pointer is on, by its first line.
             let over = ui.local("turn", || None::<usize>);
             let mut on = None;
@@ -338,23 +346,23 @@ impl Window {
                 let first = doomed && (i == 0 || cut.is_some_and(|c| lines[i - 1].at().0 < c));
                 let (_, row) = ui.column().w_fill().children_with_response(|ui| {
                 if first {
-                    ui.column().w_fill().px(20).pt(10).gap(6).items_center().children(|ui| {
+                    ui.column().w_fill().px(edge).pt(10).gap(6).items_center().children(|ui| {
                         ui.column().w_fill().max_w(WIDE).h(1).bg(l.err.alpha(0.7)).children(|_| {});
                         ui.text(tr!("送出後，從這裡開始的訊息都會被刪除")).text_size(12).text_color(l.err);
                     });
                 }
-                ui.row().w_fill().px(20).justify_center().opacity(if doomed { 0.35 } else { 1.0 }).when(i + 1 == lines.len(), |r| r.pb(56)).children(|ui| {
+                ui.row().w_fill().px(edge).justify_center().opacity(if doomed { 0.35 } else { 1.0 }).when(i + 1 == lines.len(), |r| r.pb(if card { 24 } else { 56 })).children(|ui| {
                     ui.column().w_fill().max_w(WIDE).children(|ui| match &lines[i] {
                         Row::Name(at) => {
                             let m = &chat.messages[*at];
                             let numbered = lines[i + 1..].iter().take(2).any(|r| matches!(r, Row::Text { head: false, .. }));
-                            Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins, numbered }.named(ui, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name));
+                            Say { chat, m, read, acts, panel, card, media: shown, root: &root, cards, over: over == Some(*at), logins, numbered }.named(ui, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name));
                         }
                         Row::Text { at, head } => {
                             let m = &chat.messages[*at];
                             // Said in several goes, or under a thought: the number over the turn isn't this one's.
                             let numbered = m.from != "you" && (!head || matches!(lines.get(i + 1), Some(Row::Text { head: false, .. })));
-                            let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins, numbered };
+                            let mut say = Say { chat, m, read, acts, panel, card, media: shown, root: &root, cards, over: over == Some(*at), logins, numbered };
                             let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name)) };
                             link = link.take().or(clicked);
                             places.push((*at, r.rect()));
@@ -367,25 +375,25 @@ impl Window {
                             if m.streaming || at_work(&m.from) && last.get(m.from.as_str()) == Some(at) {
                                 ui.column().h(34).children(|_| {});
                             } else {
-                                Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: false, logins, numbered: false }.actions(ui);
+                                Say { chat, m, read, acts, panel, card, media: shown, root: &root, cards, over: false, logins, numbered: false }.actions(ui);
                             }
                         }
-                        Row::Think { at, calls, plans } => ui.column().w_fill().pl(IN - 8).children(|ui| {
+                        Row::Think { at, calls, plans } => ui.column().w_fill().pl(into - 8).children(|ui| {
                             let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
                             let m = &chat.messages[*at];
                             let going = turning.get(m.from.as_str()).is_some_and(|t| *at >= t.0);
                             let apart = |ts| !plans.iter().any(|&p| step_at(&chat.messages[p].todos, ts).is_some());
                             thought(ui, m, &calls, going, turns_on(*at, Turning::Thought), unfolded, apart);
                         }),
-                        Row::Media { all, .. } => ui.column().w_fill().pl(IN).pt(6).children(|ui| shown.show(ui, acts, all, panel, &root)),
+                        Row::Media { all, .. } => ui.column().w_fill().pl(into).pt(6).children(|ui| shown.show(ui, acts, all, panel, &root)),
                         Row::Todo { at, calls, thought } => {
                             let m = &chat.messages[*at];
                             // The last it wrote in a turn still going.
                             let live = at_work(&m.from) && chat.messages.iter().rev().find(|x| x.from == m.from && (x.kind == "todo" || x.turn)).is_some_and(|x| x.id == m.id);
                             let plan = Plan { chat, m, calls: calls.iter().map(|&i| &chat.messages[i]).filter(|c| !keeps_list(c)).collect(), thoughts: thought.map(|i| &chat.messages[i]), live, panel };
-                            ui.column().w_fill().pl(IN).pt(4).children(|ui| plan.show(ui, acts, unfolded));
+                            ui.column().w_fill().pl(into).pt(4).children(|ui| plan.show(ui, acts, unfolded));
                         }
-                        Row::Earlier(at) => ui.column().w_fill().pl(IN - 8).pt(14).children(|ui| {
+                        Row::Earlier(at) => ui.column().w_fill().pl(into - 8).pt(14).children(|ui| {
                             let m = &chat.messages[*at];
                             let mut th = ui.theme();
                             th.foreground = l.dim;
@@ -400,13 +408,13 @@ impl Window {
                             ui.icon(icons::RELOAD).size(12).text_color(l.dim);
                             ui.text(tr!("已請 @{} 重新回答", who.map_or("agent".into(), |w| chat.name(w)))).text_size(12.5).text_color(l.dim);
                         }),
-                        Row::Tools(calls) => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
+                        Row::Tools(calls) => ui.column().w_fill().pl(into - 8).py(3).children(|ui| {
                             let going = turning.get(chat.messages[calls[0]].from.as_str()).is_some_and(|t| calls[0] >= t.0);
                             let turns = turns_on(calls[0], Turning::Tool);
                             let calls: Vec<&Msg> = calls.iter().map(|i| &chat.messages[*i]).collect();
                             tools(ui, &calls, going, turns, unfolded)
                         }),
-                        Row::Subs(all) => ui.column().w_fill().pl(IN - 8).py(3).children(|ui| {
+                        Row::Subs(all) => ui.column().w_fill().pl(into - 8).py(3).children(|ui| {
                             let who = chat.members.iter().find(|m| m.id == chat.messages[all[0]].from);
                             let going = turning.get(chat.messages[all[0]].from.as_str()).is_some_and(|t| all[0] >= t.0);
                             // One in the background goes on after its turn.
@@ -414,12 +422,12 @@ impl Window {
                             let all: Vec<&Msg> = all.iter().map(|i| &chat.messages[*i]).collect();
                             subs(ui, chat, &all, alive, unfolded)
                         }),
-                        Row::Ask(at) => ui.column().w_fill().pl(IN).py(6).children(|ui| ask(ui, acts, chat, &chat.messages[*at])),
-                        Row::Poll(at) => ui.column().w_fill().pl(IN).py(8).children(|ui| match chat.polls.iter().find(|p| p.id == chat.messages[*at].poll) {
+                        Row::Ask(at) => ui.column().w_fill().pl(into).py(6).children(|ui| ask(ui, acts, chat, &chat.messages[*at])),
+                        Row::Poll(at) => ui.column().w_fill().pl(into).py(8).children(|ui| match chat.polls.iter().find(|p| p.id == chat.messages[*at].poll) {
                             Some(p) => poll(ui, acts, chat, p, panel),
                             None => drop(ui.text(tr!("這場投票不在了")).text_size(12.5).text_color(l.dim)),
                         }),
-                        Row::Doc(at) => ui.column().w_fill().pl(IN).py(6).children(|ui| {
+                        Row::Doc(at) => ui.column().w_fill().pl(into).py(6).children(|ui| {
                             let m = &chat.messages[*at];
                             let card = ui.row().max_w(460).px(12).py(9).gap(10).items_center().rounded(10).border(1, l.line).bg(l.raised);
                             let (_, r) = card.hover(|s| s.border(1, l.line_strong)).children_with_response(|ui| {
@@ -434,8 +442,8 @@ impl Window {
                                 acts.push(Act::Doc { panel: panel.into(), id: m.doc.clone() });
                             }
                         }),
-                        Row::Changed(at) => crate::changes::row(ui, acts, &chat.messages[*at], panel),
-                        Row::Change(at) => ui.column().w_fill().pl(IN).py(6).children(|ui| {
+                        Row::Changed(at) => crate::changes::row(ui, acts, &chat.messages[*at], panel, into),
+                        Row::Change(at) => ui.column().w_fill().pl(into).py(6).children(|ui| {
                             let m = &chat.messages[*at];
                             if let Some(c) = &m.change {
                                 crate::know::change(ui, l, acts, books, m, c, panel, unfolded);
@@ -461,8 +469,8 @@ impl Window {
                             let m = &chat.messages[*at];
                             let what = [&m.text, &m.title, &m.summary].into_iter().find(|t| !t.is_empty()).map_or(m.kind.as_str(), |t| t);
                             let color = if m.kind == "error" { l.err } else { l.dim2 };
-                            ui.row().w_fill().pl(IN).py(4).children(|ui| match m.from.as_str() {
-                                "system" | "" => drop(ui.text(what).text_size(12).text_color(color).line_clamp(3)),
+                            ui.row().w_fill().pl(into).py(4).children(|ui| match m.from.as_str() {
+                                from if ["system", ""].contains(&from) || what.starts_with(&format!("@{}", chat.name(from))) || card => drop(ui.text(what).text_size(12).text_color(color).line_clamp(3)),
                                 from => drop(ui.text(format_args!("@{} · {what}", chat.name(from))).text_size(12).text_color(color).line_clamp(3)),
                             });
                         }
@@ -499,7 +507,8 @@ impl Window {
             if let Some(m) = ui.scroll_metrics(&log) {
                 self.at = (m.offset, m.max_offset());
             }
-            (ui.top_row(&log).0, away)
+            // One too short to be scrolled has all it has on screen.
+            (ui.top_row(&log).0, away, card && ui.scroll_metrics(&log).is_some_and(|m| m.max_offset() <= 0.0))
         }));
         if self.unfolded.symmetric_difference(&folds).any(|k| !k.starts_with("hold:")) {
             self.kept = Some((panel.into(), 0));
@@ -531,8 +540,8 @@ impl Window {
             self.beside_selected(ui, panel, &places);
         }
         // Near the first line: those before it, their place kept by `row_key`.
-        if away && top < 20 {
-            if let Some(ask) = self.model.ask_older(panel) {
+        if away && top < 20 || short {
+            if let Some(ask) = self.model.ask_older(real(panel)) {
                 self.send(ask);
             }
         }
@@ -613,6 +622,8 @@ struct Say<'a> {
     read: &'a mut HashMap<String, (u64, Rc<Vec<Block>>)>,
     acts: &'a mut Vec<Act>,
     panel: &'a str,
+    /// In its agent's card: whose it is needn't be said.
+    card: bool,
     media: &'a mut Media,
     root: &'a std::path::Path,
     cards: &'a mut crate::openui::Kept,
@@ -628,7 +639,9 @@ impl Say<'_> {
     fn words(&mut self, ui: &mut Ui<'_>, size: f32) -> Option<String> {
         let m = self.m;
         let mut h = DefaultHasher::new();
-        m.text.hash(&mut h);
+        // In one conversation again, whom it was for alone in Parallel is named.
+        let said = if self.card { (&m.text).into() } else { self.chat.said(m) };
+        said.hash(&mut h);
         let who = self.chat.names(look(ui).accent);
         // An agent's: what it answers, where that is still in the chat.
         let first = self.chat.messages.first().map_or(0, |x| x.seq);
@@ -637,18 +650,20 @@ impl Say<'_> {
         (first, answers).hash(&mut h);
         format!("{who:?}").hash(&mut h);
         let h = h.finish();
-        let blocks = match self.read.get(&m.id) {
+        // What was said to all is in each card, where other names are known.
+        let id = if self.card { format!("{}/{}", self.panel, m.id) } else { m.id.clone() };
+        let blocks = match self.read.get(&id) {
             Some((was, b)) if *was == h => b.clone(),
             _ => {
                 let mut b = if agents {
                     let text = answers.map(|n| format!("#{n}\n")).unwrap_or_default() + &m.text;
                     markdown::parse(&markdown::parts(&text, |n| n >= first && n < m.seq))
                 } else {
-                    markdown::parse(&m.text)
+                    markdown::parse(&said)
                 };
                 markdown::name(&mut b, &who);
                 let b = Rc::new(b);
-                self.read.insert(m.id.clone(), (h, b.clone()));
+                self.read.insert(id, (h, b.clone()));
                 b
             }
         };
@@ -719,17 +734,18 @@ impl Say<'_> {
     fn mine(&mut self, ui: &mut Ui<'_>) -> (Option<String>, Response) {
         let l = look(ui);
         let most = ui.available_width() * 0.78;
-        ui.column().w_fill().pt(22).pb(6).gap(2).items_end().children_with_response(|ui| {
+        let said = if self.card { (&self.m.text).into() } else { self.chat.said(self.m) };
+        ui.column().w_fill().pt(if self.card { 14 } else { 22 }).pr(if self.card { 6 } else { 0 }).pb(if self.card { 0 } else { 6 }).gap(2).items_end().children_with_response(|ui| {
             let over = ui.local("over", || false);
-            // A table takes the room it is given and asks for none, so its bubble is given it.
-            let table = Some(&self.m.text).filter(|t| t.contains('|')).and_then(|t| crate::markdown::table_width(&crate::markdown::parse(t), 13.5));
+            // A table, or code, takes the room it is given and asks for none, so its bubble is given it.
+            let wide = Some(&said).filter(|t| t.contains('|') || t.contains("```") || t.contains("~~~") || t.contains("    ")).and_then(|t| crate::markdown::full_width(&crate::markdown::parse(t), 13.5));
             let bubble = ui.column().max_w(most);
-            let bubble = if let Some(w) = table { bubble.w((w + 31.0).min(most)) } else { bubble };
-            let link = bubble.px(15).py(11).gap(6).rounded(16).bg(l.bubble).children(|ui| self.words(ui, 13.5));
-            let (_, r) = ui.row().h(28).gap(4).items_center().opacity(if over { 1.0 } else { 0.0 }).children_with_response(|ui| {
+            let bubble = if let Some(w) = wide { bubble.w((w + 31.0).min(most)) } else { bubble };
+            let link = bubble.px(15).py(11).gap(6).rounded(16).bg(if self.card { l.lit(0.65) } else { l.bubble }).children(|ui| self.words(ui, 13.5));
+            let (_, r) = ui.row().h(if self.card { 24 } else { 28 }).gap(4).items_center().opacity(if over { 1.0 } else { 0.0 }).children_with_response(|ui| {
                 ui.text(format_args!("#{} · {}", self.m.seq, clock(self.m.ts))).text_size(11.5).text_color(l.dim);
                 if tool(ui, icons::COPY.at(15.0), tr!("複製文字"), false).clicked() {
-                    ui.copy_text(&self.m.text);
+                    ui.copy_text(&said);
                     self.acts.push(Act::Say(tr!("已複製").into()));
                 }
             });
@@ -784,11 +800,30 @@ impl Say<'_> {
     }
 
     fn named(&mut self, ui: &mut Ui<'_>, newest: bool, turns: bool) {
+        if self.card {
+            return self.number(ui, 4);
+        }
         ui.column().w_fill().pt(22).pb(2).children(|ui| self.title(ui, newest, turns));
+    }
+
+    /// In a card, over a turn: its number, and while the pointer is there what ran it, and when.
+    fn number(&mut self, ui: &mut Ui<'_>, over: u32) {
+        let l = look(ui);
+        let who = self.chat.members.iter().find(|x| x.id == self.m.from);
+        let about = self.over.then(|| self.about(who)).filter(|_| !self.numbered || self.m.kind != "text");
+        let words = about.unwrap_or_else(|| if self.m.kind == "text" { format!("#{}", self.m.seq) } else { String::new() });
+        ui.row().w_fill().pl(8).pt(over).children(|ui| drop(ui.text(words).text_size(11.5).line_height(16).text_color(l.dim).truncate()));
     }
 
     fn theirs(&mut self, ui: &mut Ui<'_>, head: bool, newest: bool, turns: bool) -> (Option<String>, Response) {
         let l = look(ui);
+        if self.card {
+            return ui.column().w_fill().children_with_response(|ui| {
+                self.numbered &= !head;
+                self.number(ui, if head { 4 } else { 6 });
+                ui.column().w_fill().pl(8).pr(4).pt(3).gap(9).children(|ui| self.words(ui, 14.0))
+            });
+        }
         ui.column().w_fill().pt(if head { 22 } else { 6 }).children_with_response(|ui| {
             if head {
                 self.title(ui, newest, turns);
@@ -805,7 +840,7 @@ impl Say<'_> {
     fn actions(&mut self, ui: &mut Ui<'_>) {
         let (m, panel) = (self.m, self.panel);
         let rated = self.chat.ratings.iter().find(|r| r.msg == m.id).map(|r| r.up);
-        ui.row().w_fill().pl(IN - 8).pt(6).gap(2).children(|ui| {
+        ui.row().w_fill().pl(if self.card { 0 } else { IN - 8 }).pt(6).gap(2).children(|ui| {
             if tool(ui, icons::COPY.at(15.0), tr!("複製文字"), false).clicked() {
                 ui.copy_text(&m.text);
                 self.acts.push(Act::Say(tr!("已複製").into()));

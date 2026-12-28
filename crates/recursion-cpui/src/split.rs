@@ -429,6 +429,24 @@ mod tests {
     }
 
     #[test]
+    fn code_keeps_to_its_box_and_is_scrolled() {
+        let long = (1..=30).map(|i| format!("  File \"/usr/local/lib/python3.12/site-packages/botocore/client.py\", line {i}, in _make_api_call_with_a_long_name_after_it_that_goes_on_and_on_{i}\n    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^")).collect::<Vec<_>>().join("\n");
+        let mut h = split();
+        let one = |id: u32, from: &str, text: String| json!({ "id": format!("c{id}"), "seq": id, "from": from, "kind": "text", "turn": true, "text": text });
+        for (name, from) in [("code-mine", "you"), ("code-theirs", "a")] {
+            let all = [one(1, from, format!("```\n{long}\n```")), one(2, from, "```rust\nfn short() {}\n```".into())];
+            h.app.got(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "kind": "claude" }], "messages": all } }));
+            h.settle();
+            picture(&mut h, name);
+            let edge = h.find(Role::Splitter, "左右的分隔線").unwrap().rect().x;
+            let copies: Vec<_> = h.all(Role::Button).into_iter().filter(|b| b.name() == Some("複製")).map(|b| b.rect()).collect();
+            assert_eq!(copies.len(), 2);
+            assert!(copies.iter().all(|r| r.right() < edge - 20.0), "{copies:?} {edge}");
+            assert!(copies[1].y - copies[0].y < 520.0, "sixty lines are not all shown: {copies:?}");
+        }
+    }
+
+    #[test]
     fn a_table_of_the_humans_is_seen_in_its_bubble() {
         let mut h = split();
         h.app.got(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [], "messages": [{ "id": "p1", "seq": 1, "from": "you", "kind": "text", "text": "| 甲欄 | 乙欄 |\n|---|---|\n| 一 | 二 |" }] } }));

@@ -274,10 +274,27 @@ fn columns(rows: &[Vec<Vec<Run>>], size: f32, room: f32) -> Vec<f32> {
     w
 }
 
-/// How wide what has a table in it would be, with all the room there is; none without one. Beside
-/// words it takes all of it.
-pub fn table_width(blocks: &[Block], size: f32) -> Option<f32> {
-    let each: Vec<Option<f32>> = blocks.iter().map(|b| if let Block::Table(rows) = b { Some(columns(rows, size - 1.0, f32::MAX).iter().sum()) } else { None }).collect();
+/// How wide the longest line of a piece of code is, or a little more: its letters are all as wide.
+fn code_width(text: &str, size: f32) -> f32 {
+    let of = |c: char| match c {
+        '\t' => 5.2,
+        c if c as u32 >= 0x1100 => 1.25,
+        _ => 0.63,
+    };
+    text.lines().map(|l| l.chars().map(of).sum::<f32>()).fold(0.0, f32::max) * size + 4.0
+}
+
+/// How high the lines of a piece of code are at most, before they are scrolled.
+const CODE: f32 = 320.0;
+
+/// How wide what has a table or code in it would be, with all the room there is; none without either.
+/// Beside words it takes all of it.
+pub fn full_width(blocks: &[Block], size: f32) -> Option<f32> {
+    let each: Vec<Option<f32>> = blocks.iter().map(|b| match b {
+        Block::Table(rows) => Some(columns(rows, size - 1.0, f32::MAX).iter().sum()),
+        Block::Code { text, .. } => Some((code_width(text, size - 2.0) + 28.0).max(180.0)),
+        _ => None,
+    }).collect();
     each.iter().any(Option::is_some).then(|| each.iter().map(|w| w.unwrap_or(f32::MAX)).fold(0.0, f32::max))
 }
 
@@ -315,7 +332,14 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32) -> Option<String> {
                         }
                     });
                     let inks = crate::syntax::lang(lang).map(|l| crate::syntax::whole(l, text)).unwrap_or_default();
-                    crate::syntax::show(ui, text, &inks, size - 2.0, false);
+                    // A line is never broken: what it points to in the one above would be lost.
+                    let (wide, lines) = (code_width(text, size - 2.0), text.lines().count().max(1) as f32 * 20.0);
+                    let (across, down) = (wide > ui.available_width(), lines > CODE);
+                    // The bars have room of their own, past the last line and the longest.
+                    let (right, under) = (if down { 14.0 } else { 0.0 }, if across { 14.0 } else { 0.0 });
+                    ui.scroll().both_axes().scrollbar(cpui::Scrollbar::Auto).w_fill().h((lines + under).min(CODE)).children(|ui| {
+                        ui.column().w(wide + right).pb(under).children(|ui| crate::syntax::show(ui, text, &inks, size - 2.0, false));
+                    });
                 });
             }
             // In a box that asks for no width: measured by its own columns, a table would never narrow again.

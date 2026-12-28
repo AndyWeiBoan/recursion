@@ -73,13 +73,15 @@ fn file_inside(root: &Path, file: &str) -> Result<PathBuf, String> {
 
 impl App {
     /// `file_open`: the files at their lines, in VS Code (the project as its workspace) or in Neovim in a new tab.
-    pub fn file_tool(&self, chat: &str, args: &Value) -> Result<String, String> {
+    pub fn file_tool(&self, chat: &str, member: &str, args: &Value) -> Result<String, String> {
         let root = self.state.lock().unwrap().panel_cwd(chat).ok_or("This chat is no longer open.")?;
+        // One working in its own copy of the project (Parallel) means its file.
+        let own = self.hub.work_dir(chat, member, &root);
         let editor = args["editor"].as_str().unwrap_or("nvim");
         let mut files: Vec<(PathBuf, u64)> = vec![];
         for f in args["files"].as_array().cloned().unwrap_or_default().iter().take(20) {
-            let path = f["path"].as_str().unwrap_or("");
-            files.push((file_inside(Path::new(&root), path)?, f["line"].as_u64().unwrap_or(1).max(1)));
+            let path = crate::files::from_copy(&root, &own, f["path"].as_str().unwrap_or(""));
+            files.push((file_inside(Path::new(&root), &path)?, f["line"].as_u64().unwrap_or(1).max(1)));
         }
         if files.is_empty() {
             return Err("Give at least one file.".into());
@@ -103,13 +105,14 @@ impl App {
         }
         cmd.push_str(&format!(" -- {}", quote(first)));
         let title = first.file_name().map(|n| format!("{}:{line}", n.to_string_lossy())).unwrap_or_default();
-        self.terminal_tool(chat, &json!({ "command": cmd, "title": title }))?;
+        self.terminal_tool(chat, member, &json!({ "command": cmd, "title": title }))?;
         Ok(format!("Opened in Neovim, in a new tab: {shown}."))
     }
 
-    pub fn terminal_tool(&self, chat: &str, args: &Value) -> Result<String, String> {
+    pub fn terminal_tool(&self, chat: &str, member: &str, args: &Value) -> Result<String, String> {
         let root = self.state.lock().unwrap().panel_cwd(chat).ok_or("This chat is no longer open.")?;
-        let dir = inside(Path::new(&root), args["cwd"].as_str().unwrap_or(""))?;
+        let own = self.hub.work_dir(chat, member, &root);
+        let dir = inside(Path::new(&own), args["cwd"].as_str().unwrap_or(""))?;
         let command = args["command"].as_str().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
         if command.as_deref().is_some_and(|c| c.contains('\n') || c.len() > 2000) {
             return Err("One command, on one line.".into());
