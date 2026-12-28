@@ -246,17 +246,30 @@ jobs:
               echo "proxy=http://127.0.0.1:8899" >> "$GITHUB_OUTPUT"
             fi
           fi
+      - name: 111 sends by the computer it is on
+        id: way
+        if: matrix.os == 'linux' && matrix.kept
+        run: |
+          if [ -S /run/way/out.sock ]; then
+            nohup python3 .github/runner/way_out.py in /run/way/out.sock 8899 >/dev/null 2>&1 &
+            sleep 1
+            if curl -sf -m 15 -o /dev/null -x http://127.0.0.1:8899 https://api.github.com/zen; then
+              echo "proxy=http://127.0.0.1:8899" >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - uses: actions/upload-artifact@v4
         # 90 MB: slower than this and it is better taken from here.
         timeout-minutes: 3
         env:
-          HTTPS_PROXY: ${{ steps.wifi.outputs.proxy }}
+          HTTPS_PROXY: ${{ steps.wifi.outputs.proxy || steps.way.outputs.proxy }}
         # The other packages are still built, for whoever takes this one from here.
         continue-on-error: ${{ matrix.os == 'macos' }}
         with:
           name: ${{ matrix.name }}
           path: out/*
           retention-days: 7
+          # Packages are compressed already.
+          compression-level: 0
 
   publish:
     needs: build
