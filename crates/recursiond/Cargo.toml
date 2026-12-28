@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 similar = "2"
+unicode-segmentation = "1"
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

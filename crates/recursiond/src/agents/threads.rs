@@ -198,7 +198,8 @@ impl Hub {
             };
             if now_too || l.1.elapsed() >= Duration::from_millis(150) {
                 l.1 = std::time::Instant::now();
-                let shown = l.0.clone();
+                let mut shown = l.0.clone();
+                super::about::hide(&mut shown.text);
                 drop(l);
                 self.update_thread(panel, thread, |t| t.live = Some(shown));
             }
@@ -221,6 +222,9 @@ impl Hub {
         let tools = std::mem::take(&mut live.lock().unwrap().0.tools);
         match result {
             Ok(((text, fork), m)) => {
+                // Its fork has the chat's rules: what closes a reply there isn't for a thread.
+                let mut text = text;
+                super::about::hide(&mut text);
                 if bring {
                     let mut out = msg(&m.id, Body::Text { text: text.clone() }, false);
                     out.turn = true;

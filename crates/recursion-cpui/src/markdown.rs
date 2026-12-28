@@ -47,6 +47,27 @@ fn out_of_quotes(text: &str) -> String {
     out
 }
 
+/// An answer to several messages has the number of each on a line of its own, over its part: a link
+/// to it where `there` says it can be gone to, and in any case a line apart from the words.
+pub fn parts(text: &str, there: impl Fn(u64) -> bool) -> String {
+    let (mut out, mut fenced) = (String::with_capacity(text.len()), false);
+    for line in text.split_inclusive('\n') {
+        let at = line.trim();
+        if at.starts_with("```") {
+            fenced = !fenced;
+        }
+        match at.trim_matches('*').trim_start_matches('↩').trim_start().strip_prefix('#').and_then(|n| n.parse::<u64>().ok()).filter(|_| !fenced && !line.starts_with("    ")) {
+            Some(n) if there(n) => out.push_str(&format!("\n[↩ #{n}]({TO}{n})\n\n")),
+            Some(n) => out.push_str(&format!("\n**#{n}**\n\n")),
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// What a link to a message of the chat begins with, before its number.
+pub const TO: &str = "msg:";
+
 pub fn parse(text: &str) -> Vec<Block> {
     let text = &out_of_quotes(text);
     let mut out: Vec<Block> = Vec::new();
@@ -365,6 +386,11 @@ mod tests {
 
     #[test]
     fn an_answer_under_a_quote_is_not_part_of_it() {
+        let to = |n: u64| Run { text: format!("↩ #{n}"), link: Some(format!("msg:{n}")), ..Run::default() };
+        let b = parse(&parts("#12\n可以。\n\n**#13**\n不行 #12 也是\n#99\n沒了\n```\n#12\n```", |n| n < 20));
+        assert_eq!(b[0], Block::Para(vec![to(12)]));
+        assert!(matches!(&b[1], Block::Para(r) if plain(r) == "可以。") && b[2] == Block::Para(vec![to(13)]) && matches!(&b[3], Block::Para(r) if plain(r) == "不行 #12 也是"), "{b:?}");
+        assert!(matches!(&b[4], Block::Para(r) if plain(r) == "#99" && r[0].bold && r[0].link.is_none()) && matches!(&b[6], Block::Code { text, .. } if text == "#12"), "{b:?}");
         let b = parse("> ↩#12 @codex\n> 這句\n好\n```\n> x\ny\n```");
         assert!(matches!(&b[0], Block::Quote(r) if plain(r) == "↩#12 @codex\n這句"));
         assert!(matches!(&b[1], Block::Para(r) if plain(r) == "好"));

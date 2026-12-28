@@ -14,6 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::broadcast;
 
+mod about;
 mod chat;
 pub mod recap;
 pub mod decide;
@@ -224,6 +225,8 @@ struct Runtime {
     /// member → when its turn in progress was handed to it (ms), and the `seq` of the human
     /// message it had last been given then.
     turn_start: HashMap<String, (u64, Option<u64>)>,
+    /// Members told to stop in the turn they are in.
+    stopped: HashSet<String>,
     /// member → its to-do list's message in the turn in progress (updated in place).
     turn_todo: HashMap<String, String>,
     /// member → its thinking card in the turn in progress, and when the card was last sent to
@@ -438,7 +441,7 @@ pub fn excerpt(text: &str) -> String {
 }
 
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
-    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, body }
+    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, about: None, cut: false, tail: String::new(), body }
 }
 
 
@@ -802,6 +805,7 @@ impl Hub {
                 self.push_msg(panel, msg(member, Body::Changes { changes: id, changed: files }, false));
             }
         }
+        self.cut_short(panel, member);
         let (first, start) = self.rt(panel, |r| {
             r.turn_run.remove(member);
             r.turn_todo.remove(member);
@@ -1369,6 +1373,7 @@ impl Hub {
             msg.run = tag.filter(|t| self.with_ws(panel, |ws| ws.todo_lists.iter().any(|l| l.id == t.plan && l.from.as_ref().is_some_and(|f| f.debate.is_some()))));
         }
         msg.mark_ask();
+        about::settle(&mut msg);
         if speaking {
             msg.turn = self.rt(panel, |r| !r.turn_first.contains_key(&msg.from));
             if msg.turn {
@@ -1553,6 +1558,7 @@ impl Hub {
     fn update_msg(&self, panel: &str, id: &str, f: impl FnOnce(&mut Message)) {
         let msg = self.with_ws(panel, |ws| ws.message_mut(id).map(|m| {
             f(m);
+            about::settle(m);
             m.mark_ask();
             // A tool's result just came: when, for how long it ran.
             if let Body::Tool { result: Some(_), ended, .. } = &mut m.body {
@@ -2481,6 +2487,8 @@ impl Hub {
             self.kick(&panel);
         }
         self.turn_finished(&panel, &member);
+        self.lone_about(&panel, &text_ids);
+        let text = about::take(&text).map(|(t, _)| t.to_string()).unwrap_or(text);
         let marked = text_ids.first().is_some_and(|first| self.take_reply_marker(&panel, first).is_some());
         // Said after words on the way, the answer opens with the marker in a later message.
         for id in text_ids.iter().skip(1) {
@@ -2648,6 +2656,9 @@ impl Hub {
             }
             return;
         }
+        if self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && m.status != MemberStatus::Idle)) {
+            self.rt(panel, |r| r.stopped.insert(member.clone()));
+        }
         let watch = (self.clone(), panel.to_string(), member.clone());
         // Counted from the stop, not from its answer: one that never answers is stopped as soon.
         tokio::spawn(async move {
@@ -2664,6 +2675,7 @@ impl Hub {
             }
             if busy && same {
                 hub.kill(&panel, &member).await;
+                hub.cut_short(&panel, &member);
                 hub.think_over(&panel, &member);
                 hub.update_member(&panel, &member, |m| m.status = MemberStatus::Idle);
                 // It never reported the end of its turn: hand it the next round now if one is waiting.
@@ -2888,7 +2900,7 @@ impl Hub {
             (waiting, answering, r.held.get(&m.id).cloned().unwrap_or_default(), queued)
         });
         let joining = m.seen == 0 && m.temp_run.is_none();
-        let (batch, upto, images, held, latest) = self.with_ws(panel, |ws| {
+        let (batch, upto, images, held, latest, entries) = self.with_ws(panel, |ws| {
             let names = ws.names();
             let upto = waiting.unwrap_or(ws.next_seq + 1);
             // Others' work on a run's step isn't handed on: each step gets what its run gives it.
@@ -2939,6 +2951,7 @@ impl Hub {
                 }).unwrap_or_default()
             };
             // Every line carries the message's number, so a reply can point at it (`↩#12`).
+            let mut entries = false;
             let lines: Vec<String> = unseen
                 .iter()
                 .filter_map(|x| match &x.body {
@@ -2985,7 +2998,13 @@ impl Hub {
                         x.from_thread.as_ref().map(|t| t.num).unwrap_or(0),
                         text
                     )),
-                    Body::Text { text } => Some(format!("[#{} @{}{}]: {}", x.seq, names.get(&x.from).cloned().unwrap_or_else(|| "agent".into()), re(x), text)),
+                    Body::Text { text } => {
+                        let answers = x.reply_to.as_ref().and_then(|r| ws.messages.iter().find(|m| m.id == r.msg)).map(|m| m.seq);
+                        let me = crate::workspace::mentions(text, &ws.members, None).contains(&m.id);
+                        let (line, entry) = about::line(x, text, names.get(&x.from).map_or("agent", |n| n), answers, me);
+                        entries |= entry;
+                        Some(line)
+                    }
                     b @ (Body::Poll { .. } | Body::PollClosed { .. }) => Self::poll_line(b, &ws.polls, &names),
                     // A proposal still waiting says so in its outcome line, not twice.
                     Body::Knowledge { change } if change.outcome || change.state != "pending" => Some(change.for_agent()),
@@ -2999,7 +3018,7 @@ impl Hub {
                     _ => None,
                 })
                 .collect();
-            (lines, upto, images, held, latest)
+            (lines, upto, images, held, latest, entries)
         });
         // The latest few, each small enough for the model to take.
         let images: Vec<std::path::PathBuf> = images
@@ -3147,6 +3166,9 @@ impl Hub {
             };
             text.push_str(&format!("[Recursion] ({omitted} earlier messages omitted{range}; read them with the chat_read tool if you need them)\n"));
         }
+        if entries {
+            text.push_str(about::HOW);
+        }
         text.push_str(&batch.join("\n\n"));
 
         // Woken for a debate (its step, a reminder of it, its vote): all this turn says is the
@@ -3283,6 +3305,7 @@ impl Hub {
             let trigger = self.with_ws(panel, |ws| ws.messages.iter().rev().find(|x| x.from == "you" && x.seq <= given && matches!(x.body, Body::Text { .. })).map(|x| x.seq));
             self.rt(panel, |r| {
                 r.held.insert(m.id.clone(), held);
+                r.stopped.remove(&m.id);
                 r.turn_start.insert(m.id.clone(), (crate::workspace::now_ms(), trigger));
             });
             self.steps_begin(panel, &m.id);
@@ -3698,12 +3721,7 @@ impl ClaudeReader {
                             if let (Some(id), Some(t)) = (self.blocks.get(&idx).cloned(), ev["delta"]["text"].as_str()) {
                                 let t = t.to_string();
                                 self.turn_text.push_str(&t);
-                                hub.with_ws(&panel, |ws| {
-                                    if let Some(Message { body: Body::Text { text }, .. }) = ws.message_mut(&id) {
-                                        text.push_str(&t);
-                                    }
-                                });
-                                hub.emit(json!({ "t": "ws_delta", "panel": panel, "id": id, "text": t }));
+                                hub.more_text(&panel, &id, &t);
                             }
                         }
                     }
@@ -4017,7 +4035,7 @@ fn squash(s: &str) -> String {
 
 /// Instructions shared by every agent kind.
 fn group_prompt(alias: &str) -> String {
-    let todo = todo_rule();
+    let (todo, about) = (todo_rule(), about::RULE);
     format!(
         "You are @{alias}, an agent in a Recursion group chat: a human working with one or more AI agents in the same project.\n\
          - The chat is turn-based. Each time the human speaks, every addressed agent replies exactly once, all at the same time; \
@@ -4078,7 +4096,7 @@ fn group_prompt(alias: &str) -> String {
          one sees it there, and it never returns.\n\
          - The human may start a poll: vote with `poll_vote` (option letter and a one-sentence reason), then keep your reply \
          to a sentence. You don't see the others' votes until it closes; `poll_list` / `poll_read` show past results.\n\
-         {todo}- Reply in the human's language."
+         {about}{todo}- Reply in the human's language."
     )
 }
 
@@ -4224,6 +4242,59 @@ mod entry_tests {
         }
         child.lock().await.kill().await.unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn anothers_long_words_come_as_an_entry_once_they_are_through() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        for (id, alias) in [("a", "audit"), ("b", "codex")] {
+            let m: Member = serde_json::from_value(json!({"id":id,"alias":alias,"kind":"claude"})).unwrap();
+            hub.with_ws(&panel, |ws| ws.members.push(m));
+        }
+        let m = hub.with_ws(&panel, |ws| ws.members[0].clone());
+        let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().unwrap()));
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let child = Arc::new(tokio::sync::Mutex::new(child));
+        hub.procs.lock().unwrap().insert((panel.clone(), m.id.clone()), Proc {
+            stdin, child: child.clone(), generation: 1, codex: None, acp: None,
+            mcp: vec![], spec: spec(&m), skills: vec![], ro: false,
+        });
+        let say = |from: &str, t: &str, live: bool| hub.push_msg(&panel, msg(from, Body::Text { text: t.into() }, live));
+        let mine = say("you", &format!("ask {}", "long ".repeat(60)), false);
+        let short = say("b", "Looking.", false);
+        // Being written as the first batch goes: it comes with the next, though later words went before it.
+        let long = say("b", "", true);
+        hub.rt(&panel, |r| r.busy.insert("b".into()));
+        say("you", "go on", false);
+        let mut sent = Vec::new();
+        for turn in 0..3 {
+            let member = hub.with_ws(&panel, |ws| ws.members[0].clone());
+            assert_eq!(hub.deliver(&panel, &member, "/tmp").await.unwrap(), true);
+            let v: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            sent.push(v["message"]["content"][0]["text"].as_str().unwrap().to_string());
+            if turn == 0 {
+                assert_eq!(hub.chat_tool(&panel, &json!({"around": long.seq, "radius": 0})).unwrap(), format!("#{} is still being written by codex: read it again later.", long.seq));
+                hub.more_text(&panel, &long.id, &format!("Yes, @audit: {}SECRET", "words ".repeat(40)));
+                hub.more_text(&panel, &long.id, "\n<!-- topic: Index | summary: Agreed, with a risk -->");
+                hub.update_msg(&panel, &long.id, |m| m.streaming = false);
+                hub.rt(&panel, |r| r.busy.remove("b"));
+            }
+            say("you", "next", false);
+        }
+        assert!(sent[0].contains(&"long ".repeat(60)) && sent[0].contains("go on"), "the human's own words are whole");
+        assert!(!sent[0].contains(&format!("[#{} ", long.seq)) && !sent[0].contains(about::HOW), "{}", sent[0]);
+        assert!(!sent[0].contains(&format!("[#{} ", short.seq)), "its author wasn't through either");
+        assert!(sent[1].contains(&format!("[#{} @codex]: Looking.", short.seq)));
+        let entry = format!("{}[#{} @codex · 259 characters · names you]\nTopic: Index\nSummary: Agreed, with a risk\nBegins: Yes, @audit: words words words…", "", long.seq);
+        assert!(sent[1].contains(&entry) && !sent[1].contains("SECRET") && sent[1].matches(about::HOW).count() == 1, "{}", sent[1]);
+        assert!(!sent[2].contains("Index") && !sent[2].contains(about::HOW), "once");
+        let whole = hub.chat_tool(&panel, &json!({"around": long.seq, "radius": 0})).unwrap();
+        assert!(whole.ends_with("SECRET"), "{whole}");
+        assert!(mine.seq < short.seq);
+        child.lock().await.kill().await.unwrap();
     }
 }
 

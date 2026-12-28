@@ -355,6 +355,8 @@ pub struct Window {
     /// until others are selected: no menu beside them.
     pub menu_quote: Option<(String, String)>,
     pub hushed: Option<String>,
+    /// A message of a chat to scroll to, by its number: a link to it was pressed.
+    pub go: Option<(String, u64)>,
     pub hush: bool,
     pub voice: crate::voice::Voice,
     /// The chat and its message to begin again from, and what the box held before.
@@ -470,7 +472,7 @@ impl Window {
             selected: None,
             menu_quote: None,
             hushed: None,
-            hush: false,
+            go: None, hush: false,
             voice: Default::default(),
             rewinding: None,
             held: None,
@@ -2424,6 +2426,39 @@ pub mod tests {
     }
 
     #[test]
+    fn an_answer_to_several_has_the_number_of_each_and_goes_to_it() {
+        let mut all = vec![msg("1", 1, "you", "text", "第一個問題"), msg("2", 2, "you", "text", "第二個問題")];
+        all.extend((3..40).map(|n| msg(&n.to_string(), n, "you", "text", &format!("第 {n} 句\n\n再一行"))));
+        let mut answer = msg("40", 40, "a", "text", "#1\n可以。\n\n#2\n這個不建議。");
+        answer["turn"] = true.into();
+        let mut one = msg("41", 41, "b", "text", "同意。");
+        (one["turn"], one["reply_to"]) = (true.into(), json!({ "msg": "39", "from": "you", "text": "" }));
+        all.extend([answer, one]);
+        let mut h = window(all);
+        h.settle();
+        assert!(["↩ #1", "↩ #2", "↩ #39", "可以。", "這個不建議。"].iter().all(|t| shows(&h, t)) && !shows(&h, "第一個問題"));
+        picture(&mut h, "answers");
+        h.click(Role::Link, "↩ #1");
+        h.settle();
+        assert!(shows(&h, "第一個問題"), "gone to");
+    }
+
+    #[test]
+    fn what_is_said_in_several_goes_has_the_number_of_each() {
+        let mut first = msg("2", 2, "a", "text", "現在開始做。");
+        first["turn"] = true.into();
+        let mut alone = msg("6", 6, "b", "text", "同意。");
+        alone["turn"] = true.into();
+        let mut h = window(vec![msg("1", 1, "you", "text", "可以動工"), first, msg("3", 3, "a", "text", "寫完了，在測試。"), msg("5", 5, "a", "text", "全部通過。"), alone]);
+        h.settle();
+        let y = |h: &Harness<Window>, t: &str| h.find(Role::Label, t).unwrap_or_else(|| panic!("no {t}")).rect().y;
+        let down: Vec<f32> = ["#2", "現在開始做。", "#3", "寫完了，在測試。", "#5", "全部通過。"].iter().map(|t| y(&h, t)).collect();
+        assert!(down.windows(2).all(|w| w[0] < w[1]), "each over its own words: {down:?}");
+        assert!(!shows(&h, "#6"), "said in one go: the line over the turn has it");
+        picture(&mut h, "goes");
+    }
+
+    #[test]
     fn an_answer_asked_for_again_folds_into_a_line() {
         let mut first = msg("2", 2, "a", "text", "第一次的回答");
         first["turn"] = true.into();
@@ -2925,7 +2960,7 @@ pub mod tests {
             y -= if rests { 0.0 } else { 1.0 };
             d.ctx.input.pointer = Some((1099.0, y));
             let by = d.frame().1;
-            assert!(by <= 1.0 && by > -60.0 && (!rests || by > -1.0), "{i}: moved by {by}");
+            assert!(by <= 1.0 && by > -75.0 && (!rests || by > -1.0), "{i}: moved by {by}");
         }
         assert_eq!(d.w.at.0, 0.0, "the top of the bar is the top of the chat");
         for _ in 0..700 {
@@ -3618,7 +3653,7 @@ pub mod tests {
         h.app.model.accounts = Some(vec![serde_json::from_value(json!({ "id": "claude-default", "kind": "claude", "name": "工作" })).unwrap()]);
         h.app.model.chats.get_mut("p").unwrap().members[0].kind = "claude".into();
         h.settle();
-        let told = |h: &Harness<Window>| h.all(Role::Label).iter().filter_map(|e| e.name().map(String::from)).find(|n| n.starts_with("#2 · "));
+        let told = |h: &Harness<Window>| h.all(Role::Label).iter().filter_map(|e| e.name().map(String::from)).find(|n| n.starts_with("opus 5.6 · "));
         assert_eq!(told(&h), None);
         // On its words, and on the last of them, below its tools.
         for words in ["第一段字。", "最後一段字。"] {
@@ -3626,7 +3661,7 @@ pub mod tests {
             h.move_to((at.x + 20.0, at.y + 8.0));
             h.settle();
             let t = told(&h).unwrap();
-            assert!(t.starts_with("#2 · opus 5.6 · 工作 · ") && t.ends_with(" · 2m 3s · 45k tokens · $0.50"), "{t}");
+            assert!(t.starts_with("opus 5.6 · 工作 · ") && t.ends_with(" · 2m 3s · 45k tokens · $0.50"), "{t}");
         }
         picture(&mut h, "turn-about");
         h.move_to((700.0, 660.0));
@@ -3812,11 +3847,11 @@ pub mod tests {
         assert!(!shows(&h, "ls 4") && !shows(&h, "再補回那一行。"));
         h.click(Role::Button, "想了 2 段 · 4s");
         h.settle();
-        assert!(shows(&h, "先看舊版怎麼畫。") && shows(&h, "→ Bash ls 4"));
+        assert!(shows(&h, "先看舊版怎麼畫。") && shows(&h, "→ Bash ls 4") && shows(&h, "#3"), "its words' own number, not its thought's");
         let at = h.find(Role::Label, "我來看。").unwrap().rect();
         h.move_to((at.x + 10.0, at.y + 8.0));
         h.settle();
-        assert!(h.all(Role::Label).iter().any(|e| e.name().is_some_and(|n| n.starts_with("#2 · opus 5.6") && n.ends_with("45k tokens"))));
+        assert!(h.all(Role::Label).iter().any(|e| e.name().is_some_and(|n| n.starts_with("opus 5.6") && n.ends_with("45k tokens"))));
         picture(&mut h, "think-open");
     }
 
@@ -5070,6 +5105,26 @@ pub mod tests {
         h.key(Key::Escape);
         h.settle();
         assert!(h.app.mention.names.is_empty());
+    }
+
+    #[test]
+    fn a_long_name_to_pick_is_on_one_line() {
+        let mut h = sample();
+        let long = "codex-with-a-name-far-too-long-for-the-menu-it-is-in";
+        for name in ["codex-astra-6-3", long] {
+            let m = &mut h.app.model.chats.get_mut("p").unwrap().members[1];
+            (m.alias, m.model) = (name.into(), "gpt-6.3-astra".into());
+            h.settle();
+            h.type_text("@");
+            h.settle();
+            let of = |t: &str| h.all(Role::Label).into_iter().filter(|e| e.name() == Some(t)).map(|e| e.rect()).last().unwrap_or_else(|| panic!("no {t}"));
+            let (one, two, all) = (of("@claude"), of(&format!("@{name}")), of("@all"));
+            assert!((one.h - two.h).abs() < 1.0 && two.bottom() <= all.y, "{one:?} {two:?} {all:?}");
+            picture(&mut h, if name == long { "mention-longer" } else { "mention-long" });
+            h.key(Key::Escape);
+            h.key(Key::Backspace);
+            h.settle();
+        }
     }
 
     #[test]

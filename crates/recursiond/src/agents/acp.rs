@@ -522,26 +522,19 @@ impl Reader {
                 hub.set_todo(&panel, &member, "", todos);
             }
             "agent_message_chunk" => {
-                let delta = u["content"]["text"].as_str().unwrap_or("").to_string();
+                let mut delta = u["content"]["text"].as_str().unwrap_or("").to_string();
                 if delta.is_empty() {
                     return;
                 }
                 self.turn_text.push_str(&delta);
-                match self.text_msg.clone() {
-                    Some(id) => {
-                        hub.with_ws(&panel, |ws| {
-                            if let Some(crate::workspace::Message { body: Body::Text { text }, .. }) = ws.message_mut(&id) {
-                                text.push_str(&delta);
-                            }
-                        });
-                        hub.emit(json!({ "t": "ws_delta", "panel": panel, "id": id, "text": delta }));
-                    }
-                    None => {
-                        let m = hub.push_msg(&panel, msg(&member, Body::Text { text: delta.trim_start().to_string() }, true));
-                        self.turn_text_ids.push(m.id.clone());
-                        self.text_msg = Some(m.id);
-                    }
-                }
+                let id = self.text_msg.clone().unwrap_or_else(|| {
+                    let m = hub.push_msg(&panel, msg(&member, Body::Text { text: String::new() }, true));
+                    self.turn_text_ids.push(m.id.clone());
+                    self.text_msg = Some(m.id.clone());
+                    delta = delta.trim_start().to_string();
+                    m.id
+                });
+                hub.more_text(&panel, &id, &delta);
             }
             "tool_call" => {
                 self.end_text();

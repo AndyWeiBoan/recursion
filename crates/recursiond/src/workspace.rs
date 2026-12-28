@@ -485,8 +485,26 @@ pub struct Message {
     /// chat, and not handed to the other agents (each step sees what its run hands it, no more).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunTag>,
+    /// What an agent said its reply is about, for the other agents (see agents/about.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
+    /// It was stopped before it was through.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    /// While it is written: its end so far, not shown because it may be the line `about` comes from.
+    #[serde(skip)]
+    pub tail: String,
     #[serde(flatten)]
     pub body: Body,
+}
+
+/// A reply in short, by the agent that wrote it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct About {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub topic: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
 }
 
 /// The task of a running plan a message was said doing.
@@ -1926,6 +1944,8 @@ impl Workspace {
             t.whole = text.is_some_and(|x| x.chars().take(1200).collect::<String>() == t.quote);
         }
         w.messages.iter_mut().for_each(|m| {
+            // Words still being written stopped with the daemon.
+            m.cut |= m.streaming && matches!(m.body, Body::Text { .. });
             m.streaming = false;
             if let Body::Permission { state, .. } = &mut m.body {
                 if *state == PermState::Pending {
@@ -2185,7 +2205,7 @@ mod tests {
 
     #[test]
     fn message_roundtrip_flattens_body() {
-        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, body: Body::Text { text: "hi".into() } };
+        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, about: None, cut: false, tail: String::new(), body: Body::Text { text: "hi".into() } };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["kind"], "text");
         assert_eq!(v["text"], "hi");

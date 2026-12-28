@@ -307,7 +307,8 @@ function renderUncached(text: string, mentions: Record<string, string>, breaks: 
   // part of it (Markdown would carry the quote on until an empty line).
   if (quotes)
     text = outsideCode(text, (t) =>
-      t.replace(/^(\s*>\s*)↩#(\d+)([^\n]*)$/gm, (_, q, n, rest) => `${q}[↩ #${n}${rest.replace(/[[\]]/g, "")}](#msg-${n})`).replace(/^(\s*>.*)\n(?=[ \t]*[^\s>])/gm, "$1\n\n"),
+      // An answer to several: the number of each on a line of its own, over its part.
+      t.replace(/^ {0,3}\*{0,2}#(\d+)\*{0,2}[ \t]*$/gm, (_, n) => `\n[↩ #${n}](#msg-${n})\n`).replace(/^(\s*>\s*)↩#(\d+)([^\n]*)$/gm, (_, q, n, rest) => `${q}[↩ #${n}${rest.replace(/[[\]]/g, "")}](#msg-${n})`).replace(/^(\s*>.*)\n(?=[ \t]*[^\s>])/gm, "$1\n\n"),
     );
   let html = DOMPurify.sanitize(marked.parse(text, { async: false, breaks }) as string);
   if (quotes) html = html.replace(/<a href="#msg-(\d+)">/g, '<a class="quote-src" href="#msg-$1">');

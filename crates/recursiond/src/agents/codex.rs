@@ -645,12 +645,7 @@ impl Reader {
                 let delta = params["delta"].as_str().unwrap_or("").to_string();
                 if let Some(id) = self.items.get(item).cloned() {
                     self.turn_text.push_str(&delta);
-                    hub.with_ws(&panel, |ws| {
-                        if let Some(crate::workspace::Message { body: Body::Text { text }, .. }) = ws.message_mut(&id) {
-                            text.push_str(&delta);
-                        }
-                    });
-                    hub.emit(json!({ "t": "ws_delta", "panel": panel, "id": id, "text": delta }));
+                    hub.more_text(&panel, &id, &delta);
                 }
             }
             "item/completed" => {
@@ -672,6 +667,7 @@ impl Reader {
                             m.streaming = false;
                             if let Body::Text { text } = &mut m.body {
                                 if !full.is_empty() {
+                                    m.tail.clear();
                                     *text = full;
                                 }
                             }

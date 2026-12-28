@@ -28,7 +28,7 @@ with `radius` on each side; radius 0 reads that one whole), or the latest (`last
 and `query`: a few keywords, any of which may match, in both languages; \"in quotes\" for exactly those words. A search looks \
 through to the latest message (give `from` for only those since) and returns the 30 best matches, those matching more of the \
 keywords first, each cut to the part that matches. With nothing given: the latest 30. Tool calls come as one line each; a long message is cut, read it \
-alone with around=N, radius=0. Use it when a turn says earlier messages were omitted, or to find what was said before.",
+alone with around=N, radius=0 (one over 60,000 characters says at its end how many it left out). Use it when a turn says earlier messages were omitted, or to find what was said before.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -124,6 +124,11 @@ impl Hub {
         };
         shown.truncate(MAX_MSGS);
         if shown.is_empty() {
+            // The one asked for is there, but its author isn't through with it.
+            if let Some(m) = num("around").and_then(|at| msgs.iter().find(|m| m.seq == at && m.streaming)) {
+                let by = names.get(&m.from).map_or("its author", String::as_str);
+                return Ok((format!("#{} is still being written by {by}: read it again later.", m.seq), Vec::new()));
+            }
             return Ok(("No messages match.".into(), Vec::new()));
         }
         let mut seen = Vec::new();
