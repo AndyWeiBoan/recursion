@@ -2,7 +2,6 @@
 //! before and after when it is pressed, beside each other or in one column, the stretches left as
 //! they were folded.
 
-use crate::chat::IN;
 use crate::icons;
 use crate::look::{look, tool, tool_if, Look};
 use crate::model::Msg;
@@ -213,9 +212,9 @@ fn split(path: &str) -> (&str, &str) {
 }
 
 /// Under an agent's words: how many files its turn changed, and by how much.
-pub fn row(ui: &mut Ui<'_>, acts: &mut Vec<Act>, m: &Msg, panel: &str) {
+pub fn row(ui: &mut Ui<'_>, acts: &mut Vec<Act>, m: &Msg, panel: &str, into: u32) {
     let l = look(ui);
-    ui.row().w_fill().pl(IN - 8).py(3).children(|ui| {
+    ui.row().w_fill().pl(into - 8).py(3).children(|ui| {
         let (_, r) = ui.row().h(28).px(8).gap(8).items_center().rounded(7).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
             ui.icon(icons::EDITS).size(14).text_color(l.dim);
             ui.text(tr!("改了 {} 個檔案", m.changed.len())).text_size(12.5).text_color(l.fg2);

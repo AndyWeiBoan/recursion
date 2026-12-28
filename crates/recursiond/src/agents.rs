@@ -32,6 +32,7 @@ pub mod plans;
 mod auto;
 pub(crate) mod project;
 mod worktree;
+mod parallel;
 mod translate;
 mod tidy;
 mod steps;
@@ -111,6 +112,8 @@ struct Proc {
     skills: Vec<String>,
     /// Started to only read files (its roles say so): the same.
     ro: bool,
+    /// The folder it was started in: the project's, or its own copy of it (agents/parallel.rs).
+    dir: String,
 }
 
 type Spec = (Option<String>, Option<String>, PermMode);
@@ -258,6 +261,11 @@ struct Runtime {
     compacting: HashMap<String, String>,
     /// Compacting members a round skipped: they get their own round once the compact is done.
     missed: HashSet<String>,
+    /// member → whether its turn (the one in progress, or its last) is a Parallel one, as what it
+    /// answers was said in (agents/parallel.rs).
+    turn_parallel: HashMap<String, bool>,
+    /// member → its own copy of the project, when its turn works there.
+    copies: HashMap<String, String>,
     /// A rewind is under way (see `rewind`).
     rewinding: bool,
     /// member → how many turns it has been handed: an interrupt's watchdog kills only the turn
@@ -304,7 +312,10 @@ impl Runtime {
                 continue;
             }
             let b = self.queue.remove(i);
-            self.released.extend(b.msgs.into_iter().map(|(id, _)| id));
+            for m in &needs {
+                self.turn_parallel.insert(m.clone(), b.parallel);
+            }
+            self.let_go(b);
             // A compacting agent doesn't hold anyone up; it catches up after.
             let (compacting, needs): (Vec<String>, Vec<String>) = needs.into_iter().partition(|m| self.compacting.contains_key(m));
             self.missed.extend(compacting);
@@ -318,15 +329,29 @@ impl Runtime {
     /// Everything waiting becomes one batch, and the agents it needs drop their locks for it.
     /// Returns those agents.
     fn force(&mut self, members: &[String]) -> Vec<String> {
-        let mut all = Batch { to: Some(HashSet::new()), msgs: vec![], open: false };
-        for b in self.queue.drain(..) {
-            all.add(b.to, b.msgs);
+        // Those said in Normal together; in Parallel each agent's own. One's messages of both
+        // kinds stay apart, in the order they were said.
+        let mut all: Vec<Batch> = vec![];
+        for mut b in self.queue.drain(..) {
+            b.open = false;
+            match all.iter_mut().rev().find(|x| !b.parallel || x.needs(members).iter().any(|m| b.needs(members).contains(m))) {
+                Some(x) if x.parallel == b.parallel && (!b.parallel || x.to == b.to) => {
+                    x.given.extend(b.given);
+                    x.add(b.to, b.msgs);
+                }
+                _ => all.push(b),
+            }
         }
-        let needs = all.needs(members);
+        let mut needs: Vec<String> = vec![];
+        for m in all.iter().flat_map(|b| b.needs(members)) {
+            if !needs.contains(&m) {
+                needs.push(m);
+            }
+        }
         for m in &needs {
             self.busy.remove(m);
         }
-        self.queue.push(all);
+        self.queue = all;
         self.send_gen += 1;
         needs
     }
@@ -334,16 +359,22 @@ impl Runtime {
     /// The batches that wait, each with its message ids and the agents it waits for.
     fn waiting(&self, members: &[String]) -> Vec<Value> {
         let mut taken = self.busy.clone();
-        let mut out = vec![];
+        let mut out: Vec<(Vec<String>, Vec<String>)> = vec![];
         for b in &self.queue {
             let needs = b.needs(members);
-            let on: Vec<&String> = needs.iter().filter(|m| taken.contains(*m)).collect();
-            if !on.is_empty() && !b.msgs.is_empty() {
-                out.push(json!({ "msgs": b.msgs.iter().map(|(id, _)| id).collect::<Vec<_>>(), "on": on }));
+            let on: Vec<String> = needs.iter().filter(|m| taken.contains(*m)).cloned().collect();
+            // One that some agent has already isn't waiting any more, for the chat as a whole.
+            let msgs: Vec<String> = b.msgs.iter().map(|(id, _)| id).filter(|id| !b.given.contains(*id)).cloned().collect();
+            if !on.is_empty() && !msgs.is_empty() {
+                // Said to all in Parallel: one message, a batch for each agent.
+                match out.iter_mut().find(|(m, _)| b.parallel && *m == msgs) {
+                    Some((_, o)) => o.extend(on),
+                    None => out.push((msgs, on)),
+                }
             }
             taken.extend(needs);
         }
-        out
+        out.into_iter().map(|(msgs, on)| json!({ "msgs": msgs, "on": on })).collect()
     }
 }
 
@@ -355,6 +386,10 @@ struct Batch {
     msgs: Vec<(String, u64)>,
     /// Still inside the merge window, taking more messages.
     open: bool,
+    /// Said in Parallel: for one agent alone (what is said to all is a batch for each).
+    parallel: bool,
+    /// Those of `msgs` another agent was given already: they keep their number.
+    given: HashSet<String>,
 }
 
 impl Batch {
@@ -441,7 +476,7 @@ pub fn excerpt(text: &str) -> String {
 }
 
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
-    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, about: None, cut: false, tail: String::new(), body }
+    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, parallel: false, after: Default::default(), reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, about: None, cut: false, tail: String::new(), body }
 }
 
 
@@ -725,7 +760,7 @@ impl Hub {
         if path.is_empty() {
             return;
         }
-        let root = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
+        let root = self.member_dir(panel, member).unwrap_or_else(|| self.home(panel, ""));
         let abs = if std::path::Path::new(path).is_absolute() { std::path::PathBuf::from(path) } else { std::path::Path::new(&root).join(path) };
         let key = abs.to_string_lossy().to_string();
         let noted = self.rt(panel, |r| r.edits.get(member).is_some_and(|m| m.contains_key(&key)));
@@ -787,7 +822,20 @@ impl Hub {
             return Default::default();
         }
         let shot = shot.get_or_init(|| crate::work::shot(&cwd, at));
-        crate::work::since(shot, &cwd, &mine, &others)
+        let mut found = crate::work::since(shot, &cwd, &mine, &others);
+        // One in its own copy: what changed in the project meanwhile may be anyone's (the human
+        // works there), so only what its commands name is said to be its.
+        let copy = self.rt(panel, |r| r.copies.contains_key(member)).then(|| self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).and_then(|m| m.copy.clone()))).flatten();
+        if let Some(copy) = copy {
+            let top = crate::changes::real(std::path::Path::new(&copy.dir));
+            let inside = |p: &str| crate::changes::real(std::path::Path::new(p)).starts_with(&top);
+            if !mine.iter().any(|r| crate::work::reaches(&r.told, &cwd)) {
+                let other: Vec<String> = found.keys().filter(|p| !inside(p)).cloned().collect();
+                self.strayed(panel, member, other.iter(), false);
+                found.retain(|p, _| inside(p));
+            }
+        }
+        found
     }
 
     /// Close an agent's turn: record what it cost on the turn's first message.
@@ -799,9 +847,14 @@ impl Hub {
         edits.extend(self.by_commands(panel, member).into_iter().filter(|(p, _)| !told.contains(&real(p))));
         // What it changed in the project: a card to look the changes over. Before the turn is
         // closed, so the card is part of it (else it would start a turn of its own, shown apart).
+        // One the gate turned back, or left as it was, didn't change.
+        let changed: Vec<String> = edits.iter().filter(|(p, was)| crate::changes::read(std::path::Path::new(p)) != **was).map(|(p, _)| p.clone()).collect();
+        self.strayed(panel, member, changed.iter(), true);
         if !edits.is_empty() {
             let root = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
-            if let Some((id, files)) = crate::changes::record(panel, &root, edits) {
+            // Those in its own copy, as they are named in the project.
+            let roots: Vec<String> = self.rt(panel, |r| r.copies.get(member).cloned()).into_iter().chain(Some(root).filter(|r| !r.is_empty())).collect();
+            if let Some((id, files)) = crate::changes::record(panel, &roots, edits) {
                 self.push_msg(panel, msg(member, Body::Changes { changes: id, changed: files }, false));
             }
         }
@@ -1327,7 +1380,7 @@ impl Hub {
             v["older"] = json!(cut);
             v["first"] = json!(messages.first().map(|m| m.seq));
             ws.messages = messages;
-            json!({ "t": "ws_state", "panel": panel, "ws": v, "round": { "active": round["active"], "waiting": round["waiting"] } })
+            json!({ "t": "ws_state", "panel": panel, "ws": v, "round": { "active": round["active"], "waiting": round["waiting"], "cards": round["cards"] } })
         })
     }
 
@@ -1374,6 +1427,7 @@ impl Hub {
         }
         msg.mark_ask();
         about::settle(&mut msg);
+        msg.parallel = msg.parallel || self.said_in_parallel(panel, &msg.from);
         if speaking {
             msg.turn = self.rt(panel, |r| !r.turn_first.contains_key(&msg.from));
             if msg.turn {
@@ -1394,9 +1448,10 @@ impl Hub {
     /// after what was said meanwhile (the answer they waited for), with a new number, so the
     /// agents read them in that order too. One with nothing after it stays as it is.
     fn arrive(&self, panel: &str, ids: &[String]) {
+        let ids = self.to_the_end(panel, ids);
         let moved = self.with_ws(panel, |ws| {
             let mut moved = vec![];
-            for id in ids {
+            for id in &ids {
                 let Some(i) = ws.messages.iter().position(|m| &m.id == id) else { continue };
                 if i + 1 == ws.messages.len() {
                     continue;
@@ -1406,6 +1461,7 @@ impl Hub {
             }
             moved
         });
+        self.renumbered(panel, &moved);
         for m in &moved {
             self.emit(json!({ "t": "ws_msg_removed", "panel": panel, "id": &m.id }));
             self.emit(json!({ "t": "ws_msg", "panel": panel, "msg": m }));
@@ -1664,7 +1720,7 @@ impl Hub {
         }
         let alias = self.check_alias(panel, &alias, None)?;
         let account = (account != crate::accounts::default_id(kind)).then_some(account);
-        let mut member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None };
+        let mut member = Member { id: mid(), kind, alias: alias.clone(), model: model.filter(|m| !m.is_empty()), running_model: None, copy: None, account, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode, effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None };
         // Checked again as it goes in: another add may have taken the name while this one waited.
         let member = self.with_ws(panel, |ws| {
             if ws.members.iter().any(|m| m.alias.eq_ignore_ascii_case(&alias)) {
@@ -1825,7 +1881,9 @@ impl Hub {
         }
         // What it missed meanwhile comes as a round of its own, so it never held anyone else's up.
         if self.rt(panel, |r| r.missed.remove(member) | r.pending.remove(member)) {
-            self.queue_round(panel, Some(vec![member.to_string()]), cwd, None);
+            // As what it missed was said.
+            let parallel = self.rt(panel, |r| r.turn_parallel.get(member).copied()).unwrap_or_else(|| self.is_parallel(panel));
+            self.queue_as(panel, Some(vec![member.to_string()]), cwd, None, parallel);
         }
     }
 
@@ -2002,13 +2060,13 @@ impl Hub {
         // start for it meanwhile, and whatever waited for it is dropped. Stopped the other way
         // round, a round waiting for it started a fresh process during the stop, which then
         // talked on with no place in the chat (every Recursion tool: "unknown MCP key").
-        let alias = self.with_ws(panel, |ws| {
+        let gone = self.with_ws(panel, |ws| {
             let gone = ws.members.iter().find(|m| m.id == member).cloned();
             ws.members.retain(|m| m.id != member);
-            gone.map(|g| {
+            if let Some(g) = &gone {
                 ws.former.insert(g.id.clone(), crate::workspace::FormerMember { alias: g.alias.clone(), kind: g.kind });
-                (g.alias, g.temp_run.is_some())
-            })
+            }
+            gone
         });
         self.rt(panel, |r| {
             r.roster_version += 1;
@@ -2022,8 +2080,11 @@ impl Hub {
         // Gone on disk too: a run's agent that left must not come back after a restart.
         self.mark_dirty(panel);
         self.emit(json!({ "t": "ws_member_removed", "panel": panel, "member": member }));
-        if let Some((a, false)) = alias {
-            self.system(panel, "system", tr!("agent.left", alias = a), false);
+        if let Some(g) = gone {
+            if g.temp_run.is_none() {
+                self.system(panel, "system", tr!("agent.left", alias = g.alias), false);
+            }
+            self.copy_left(panel, &g).await;
         }
         match cwd {
             Some(cwd) => self.pump(panel, &cwd).await,
@@ -2171,13 +2232,19 @@ impl Hub {
     /// Who is answering, and each waiting batch with the agents it waits for.
     pub fn round_state(&self, panel: &str) -> Value {
         let members = self.speakers(panel);
-        self.rt(panel, |r| json!({ "t": "ws_round", "panel": panel, "active": !r.busy.is_empty(), "waiting": r.waiting(&members) }))
+        self.rt(panel, |r| json!({ "t": "ws_round", "panel": panel, "active": !r.busy.is_empty(), "waiting": r.waiting(&members), "cards": r.cards() }))
     }
 
     /// A human message. It is shown right away and goes out at once, unless the human is typing
     /// the next (then once they stop, see `typing`), when the agents it is for are free.
     #[allow(clippy::too_many_arguments)]
     pub async fn send(self: &Arc<Self>, panel: &str, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, spells: Vec<crate::workspace::SpellUse>, sel: Vec<crate::workspace::CodeSel>, doubts: &[u64]) -> Result<(), String> {
+        self.send_to(panel, None, text, cwd, via, reply_to, reply_quote, files, refs, asks, skill, spells, sel, doubts).await
+    }
+
+    /// `send`, for `only` one agent whoever the text names: from its own box (Parallel).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_to(self: &Arc<Self>, panel: &str, only: Option<&str>, text: String, cwd: String, via: Option<crate::workspace::DocVia>, reply_to: Option<&str>, reply_quote: Option<&str>, files: Vec<String>, refs: Vec<crate::workspace::OutputRef>, asks: Vec<String>, skill: Option<String>, spells: Vec<crate::workspace::SpellUse>, sel: Vec<crate::workspace::CodeSel>, doubts: &[u64]) -> Result<(), String> {
         if self.frozen(panel) {
             return Err(tr!("project.err.frozen"));
         }
@@ -2192,6 +2259,9 @@ impl Hub {
         let members: Vec<Member> = self.with_ws(panel, |ws| ws.members.clone());
         if members.is_empty() {
             return Err(tr!("err.noAgents"));
+        }
+        if only.is_some_and(|o| !members.iter().any(|m| m.id == o)) {
+            return Err(tr!("err.noAgent"));
         }
         // What it quotes (`> ↩#12` blocks): each one answered in turn.
         let replies: Vec<crate::workspace::ReplyRef> = self.with_ws(panel, |ws| {
@@ -2210,8 +2280,9 @@ impl Hub {
                 .collect()
         });
         // Named with @ (outside the quotes), or else whoever wrote what it quotes, or else everyone.
+        // In Parallel each has a box of its own: the one for everyone is for everyone, whatever it quotes.
         let mut targeted = mentions(&crate::workspace::without_quotes(&text), &members, None);
-        if targeted.is_empty() {
+        if targeted.is_empty() && !self.is_parallel(panel) {
             // And whoever made a picture, video or sound it quotes (its owner, not everyone).
             let owners = self.with_ws(panel, |ws| media_owners(ws, &files, &refs));
             for from in replies.iter().map(|r| &r.from).chain(owners.iter()) {
@@ -2220,7 +2291,11 @@ impl Hub {
                 }
             }
         }
-        let all = targeted.is_empty() || targeted.len() == members.len();
+        if let Some(only) = only {
+            targeted = vec![only.to_string()];
+        }
+        // One agent's own box says who it is for, even when it is the only one there.
+        let all = only.is_none() && (targeted.is_empty() || targeted.len() == members.len());
         let mut m = msg("you", Body::Text { text }, false);
         m.replies = replies;
         m.to = if all { vec![] } else { targeted.clone() };
@@ -2268,7 +2343,7 @@ impl Hub {
         };
         if !marked {
             let to = (!all).then(|| targeted.clone());
-            self.queue_round(panel, if all { None } else { Some(targeted) }, cwd.clone(), Some((m.id, m.seq)));
+            self.queue_as(panel, if all { None } else { Some(targeted) }, cwd.clone(), Some((m.id, m.seq)), m.parallel);
             self.preempt(panel, to, cwd).await;
         }
         Ok(())
@@ -2282,16 +2357,32 @@ impl Hub {
     /// Something for the agents arrived (`targets` None = everyone): it joins the batch still in
     /// its merge window, or starts one; once the window passes the batch goes out when it can.
     fn queue_round(self: &Arc<Self>, panel: &str, targets: Option<Vec<String>>, cwd: String, msg: Option<(String, u64)>) {
+        self.queue_as(panel, targets, cwd, msg, self.is_parallel(panel));
+    }
+
+    /// `queue_round`, in Parallel or not whatever the chat is in now.
+    fn queue_as(self: &Arc<Self>, panel: &str, targets: Option<Vec<String>>, cwd: String, msg: Option<(String, u64)>, parallel: bool) {
         // A frozen chat (its project has a project agent): nothing wakes anyone in it.
         if self.frozen(panel) {
             return;
         }
-        let to = targets.map(|t| t.into_iter().collect::<HashSet<_>>());
+        // In Parallel one for each agent: who is free starts, who isn't gets it after.
+        let to: Vec<Option<HashSet<String>>> = match parallel {
+            true => targets.unwrap_or_else(|| self.speakers(panel)).into_iter().map(|m| Some(HashSet::from([m]))).collect(),
+            false => vec![targets.map(|t| t.into_iter().collect())],
+        };
         let gen = self.rt(panel, |r| {
             r.cwd = cwd.clone();
-            match r.queue.last_mut().filter(|b| b.open) {
-                Some(b) => b.add(to, msg),
-                None => r.queue.push(Batch { to, msgs: msg.into_iter().collect(), open: true }),
+            for to in to {
+                let open = match parallel {
+                    // With what it waits for already, unless something said in Normal came after.
+                    true => r.queue.iter_mut().rev().find(|b| b.to.is_none() || b.to.as_ref().is_some_and(|t| t.iter().any(|m| to.as_ref().is_some_and(|x| x.contains(m))))).filter(|b| b.parallel),
+                    false => r.queue.last_mut().filter(|b| b.open && !b.parallel),
+                };
+                match open {
+                    Some(b) => b.add(to, msg.clone()),
+                    None => r.queue.push(Batch { to, msgs: msg.clone().into_iter().collect(), open: true, parallel, given: HashSet::new() }),
+                }
             }
             r.send_gen += 1;
             r.send_gen
@@ -2305,15 +2396,16 @@ impl Hub {
             loop {
                 let typed = hub.rt(&panel, |r| r.typing_at);
                 let left = (typed > queued).then(|| (typed + MERGE_WINDOW_MS).saturating_sub(crate::workspace::now_ms())).unwrap_or(0);
-                if left == 0 {
+                // In Parallel what is typed next may well be for another agent.
+                if left == 0 || parallel {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(left)).await;
             }
             let closed = hub.rt(&panel, |r| {
                 let current = r.send_gen == gen;
-                if let Some(b) = r.queue.last_mut().filter(|_| current) {
-                    b.open = false;
+                if current {
+                    r.queue.iter_mut().for_each(|b| b.open = false);
                 }
                 current
             });
@@ -2327,15 +2419,18 @@ impl Hub {
     /// to the human's box. One that has gone out to the agents can't be taken back.
     pub async fn unqueue(self: &Arc<Self>, panel: &str, msg: &str) -> Result<Message, String> {
         let (found, cwd) = self.rt(panel, |r| {
-            let at = r.queue.iter().position(|b| b.msgs.iter().any(|(id, _)| id == msg));
-            if let Some(i) = at {
-                r.queue[i].msgs.retain(|(id, _)| id != msg);
-                // Nothing of its own left to send: the batch goes too.
-                if r.queue[i].msgs.is_empty() {
-                    r.queue.remove(i);
-                }
+            let has = |b: &Batch| b.msgs.iter().any(|(id, _)| id == msg);
+            // In Parallel some agent may have it already.
+            let found = r.queue.iter().any(has) && !r.queue.iter().any(|b| b.given.contains(msg));
+            if found {
+                r.queue.retain_mut(|b| {
+                    let had = has(b);
+                    b.msgs.retain(|(id, _)| id != msg);
+                    // Nothing of its own left to send: the batch goes too.
+                    !had || !b.msgs.is_empty()
+                });
             }
-            (at.is_some(), r.cwd.clone())
+            (found, r.cwd.clone())
         });
         if !found {
             return Err(tr!("queue.alreadySent"));
@@ -2388,13 +2483,15 @@ impl Hub {
     /// Send every waiting batch whose agents are all free and that no earlier waiting batch
     /// needs one of: it takes their locks.
     async fn pump(self: &Arc<Self>, panel: &str, cwd: &str) {
+        // An agent with its own copy ended its turn there: the others' folder is the project's.
+        let cwd = &self.home(panel, cwd);
         let members = self.speakers(panel);
         let (go, mut released) = self.rt(panel, |r| (r.release(&members), std::mem::take(&mut r.released)));
         // Recursion's own wakes waiting behind for no one but agents going now go with them: one
         // turn reads them all (three hand-ins in a row are one wake, not three). A human's message
         // keeps its own turn.
         if !go.is_empty() {
-            let waiting: Vec<(usize, Vec<String>, Vec<String>)> = self.rt(panel, |r| r.queue.iter().enumerate().filter(|(_, b)| !b.open).map(|(i, b)| (i, b.needs(&members), b.msgs.iter().map(|(id, _)| id.clone()).collect())).collect());
+            let waiting: Vec<(usize, Vec<String>, Vec<String>)> = self.rt(panel, |r| r.queue.iter().enumerate().filter(|(_, b)| !b.open && b.needs(&members).iter().all(|m| r.turn_parallel.get(m) == Some(&b.parallel))).map(|(i, b)| (i, b.needs(&members), b.msgs.iter().map(|(id, _)| id.clone()).collect())).collect());
             let wakes: Vec<usize> = self.with_ws(panel, |ws| {
                 waiting.iter().filter(|(_, needs, ids)| !needs.is_empty() && needs.iter().all(|m| go.contains(m)) && ids.iter().all(|id| ws.messages.iter().any(|m| &m.id == id && matches!(m.body, Body::Run { .. })))).map(|(i, _, _)| *i).collect()
             });
@@ -2409,6 +2506,7 @@ impl Hub {
             }
         });
         self.arrive(panel, &released);
+        self.came_late(panel, &released, &go);
         self.emit_round(panel);
         for t in go {
             self.trigger(panel, &t, cwd).await;
@@ -2482,6 +2580,9 @@ impl Hub {
     /// Called when an agent's turn ends: hide [PASS], then either re-deliver (it was interrupted
     /// by a forced send) or free its lock. @mentions never wake anyone.
     async fn turn_ended(self: &Arc<Self>, panel: String, member: String, text: String, text_ids: Vec<String>, cwd: String) {
+        self.keep_copy(&panel, &member).await;
+        let own = cwd;
+        let cwd = self.home(&panel, &own);
         // A swarm's leader quiet again: it may be through, once its plans are (swarm_settle).
         if self.is_lead(&panel, &member) {
             self.kick(&panel);
@@ -2505,7 +2606,7 @@ impl Hub {
             self.system(&panel, &member, tr!("agent.passed", alias = alias), false);
         }
         if !passed {
-            self.share_mentioned_files(&panel, &member, &text, &cwd);
+            self.share_mentioned_files(&panel, &member, &text, &own, &cwd);
         }
         let again = self.rt(&panel, |r| r.pending.remove(&member));
         if !again {
@@ -2521,7 +2622,8 @@ impl Hub {
     /// Files of the project a reply names that are for the human (data, documents, pictures, not
     /// code) go into the chat's materials as that agent's, as if it had shared them: the human
     /// finds them there without the agent having to know to.
-    fn share_mentioned_files(&self, panel: &str, member: &str, text: &str, cwd: &str) {
+    /// `cwd`: where it works, `home`: the project's folder (its own copy is inside it).
+    fn share_mentioned_files(&self, panel: &str, member: &str, text: &str, cwd: &str, home: &str) {
         const KINDS: &[&str] = &["csv", "tsv", "xlsx", "xls", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg", "json", "md", "txt", "docx", "pptx"];
         let root = std::path::Path::new(cwd);
         let mut seen = HashSet::new();
@@ -2538,7 +2640,8 @@ impl Hub {
             if !full.is_file() {
                 continue;
             }
-            let rel = rel.to_string_lossy().to_string();
+            let home = std::path::Path::new(home).canonicalize().unwrap_or(root.clone());
+            let rel = full.strip_prefix(&home).unwrap_or(rel).to_string_lossy().to_string();
             let name = full.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(rel.clone());
             // The project's own guidance, which agents name all the time, isn't something made for the human.
             if ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "README.md"].contains(&name.as_str()) {
@@ -2896,7 +2999,8 @@ impl Hub {
         let (waiting, answering, late, queued) = self.rt(panel, |r| {
             let waiting = r.queue.iter().filter(|b| b.needs(&members).contains(&m.id)).flat_map(|b| b.msgs.iter().map(|x| x.1)).min();
             let answering: HashSet<String> = r.busy.iter().filter(|b| **b != m.id).cloned().collect();
-            let queued: HashSet<String> = r.queue.iter().filter(|b| !b.open).flat_map(|b| b.msgs.iter().map(|x| x.0.clone())).collect();
+            // (In Parallel each agent has its own wait: another's says nothing of this one's.)
+            let queued: HashSet<String> = r.queue.iter().filter(|b| !b.open && (!b.parallel || b.needs(&members).contains(&m.id))).flat_map(|b| b.msgs.iter().map(|x| x.0.clone())).collect();
             (waiting, answering, r.held.get(&m.id).cloned().unwrap_or_default(), queued)
         });
         let joining = m.seen == 0 && m.temp_run.is_none();
@@ -2914,8 +3018,15 @@ impl Hub {
                     _ => false,
                 },
             };
-            let new = |x: &&Message| ((x.seq > m.seen && x.seq < upto) || late.contains(&x.seq)) && (x.from != m.id || x.from_thread.is_some()) && (x.run.is_none() || x.from == m.id) && !queued.contains(&x.id) && ours(x);
-            let (held, unseen): (Vec<&Message>, Vec<&Message>) = ws.messages.iter().filter(new).partition(|x| answering.contains(&x.from));
+            // Said in a turn its author is still in; what they said before it is whole. (Those that
+            // go out together all have their locks by now, whoever is handed it first.)
+            let in_hand = |ws: &Workspace, x: &Message| {
+                answering.contains(&x.from)
+                    && ws.members.iter().any(|a| a.id == x.from && a.status != MemberStatus::Idle)
+                    && ws.turns.get(&x.from).and_then(|t| t.last()).is_none_or(|t| t.end.is_some() || x.seq > t.upto)
+            };
+            let new = |x: &&Message| ((x.seq > m.seen && x.seq < upto) || late.contains(&x.seq)) && (x.from != m.id || x.from_thread.is_some()) && (x.run.is_none() || x.from == m.id) && !queued.contains(&x.id) && ours(x) && parallel::told(ws, x, &m.id);
+            let (held, unseen): (Vec<&Message>, Vec<&Message>) = ws.messages.iter().filter(new).partition(|x| in_hand(ws, x));
             let held: HashSet<u64> = held.iter().map(|x| x.seq).collect();
             // `seen` is the last seq handed over, so the next delivery starts after it.
             let upto = upto - 1;
@@ -3057,6 +3168,15 @@ impl Hub {
             .join(", ");
         let (ver, seen_ver) = self.rt(panel, |r| (r.roster_version, r.roster_seen.get(&m.id).copied()));
         let mut text = String::new();
+        // Its own copy of the project, when what it answers was said in Parallel.
+        let place = self.place(panel, m, cwd).await?;
+        let mode_told = self.mode_news(panel, &m.id, &place).map(|(news, told)| {
+            text.push_str(&news);
+            told
+        });
+        if let Some(news) = self.plan_news(panel, m, &place).await {
+            text.push_str(&news);
+        }
         if seen_ver != Some(ver) {
             text.push_str(&format!("[Recursion] Members of this chat: {roster}. You are @{}.\n", m.alias));
             self.rt(panel, |r| r.roster_seen.insert(m.id.clone(), ver));
@@ -3202,7 +3322,7 @@ impl Hub {
         });
         // The session's MCP servers, or its model, effort or mode changed since it started: start
         // it again (its conversation resumes).
-        let stale = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).is_some_and(|p| p.mcp != self.member_mcp(panel, &m.id) || p.spec != spec(m) || p.skills != self.member_skills(panel, &m.id) || p.ro != self.files_ro(panel, &m.id));
+        let stale = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).is_some_and(|p| p.mcp != self.member_mcp(panel, &m.id) || p.spec != spec(m) || p.skills != self.member_skills(panel, &m.id) || p.ro != self.files_ro(panel, &m.id) || (!p.dir.is_empty() && p.dir != place.dir));
         if stale {
             self.kill(panel, &m.id).await;
         }
@@ -3238,8 +3358,7 @@ impl Hub {
         };
         if !running {
             // A project's worker works in its own copy of the project (agents/worktree.rs).
-            let own = self.member_dir(panel, &m.id);
-            let cwd = own.as_deref().unwrap_or(cwd);
+            let cwd = place.dir.as_str();
             let started = match m.kind {
                 AgentKind::Claude => self.spawn(panel, m, cwd).await,
                 AgentKind::Codex => self.spawn_codex(panel, m, cwd).await,
@@ -3300,9 +3419,12 @@ impl Hub {
             if !lost.is_empty() {
                 self.update_member(panel, &m.id, |x| x.bg_lost.clear());
             }
+            if let Some(told) = mode_told {
+                self.with_ws(panel, |ws| ws.mode.told.insert(m.id.clone(), told));
+            }
             // The question this turn answers: the newest human message it has been given.
             let given = upto.max(m.seen);
-            let trigger = self.with_ws(panel, |ws| ws.messages.iter().rev().find(|x| x.from == "you" && x.seq <= given && matches!(x.body, Body::Text { .. })).map(|x| x.seq));
+            let trigger = self.with_ws(panel, |ws| ws.messages.iter().rev().find(|x| x.from == "you" && x.seq <= given && matches!(x.body, Body::Text { .. }) && parallel::told(ws, x, &m.id)).map(|x| x.seq));
             self.rt(panel, |r| {
                 r.held.insert(m.id.clone(), held);
                 r.stopped.remove(&m.id);
@@ -3370,6 +3492,7 @@ impl Hub {
                 r.agent_seen.remove(member);
                 r.roles_seen.remove(member);
             });
+            self.with_ws(panel, |ws| ws.mode.told.remove(member));
             self.with_ws(panel, |ws| match recap_before {
                 Some(v) => ws.recaps_told.insert(member.to_string(), v),
                 None => ws.recaps_told.remove(member),
@@ -3464,7 +3587,7 @@ impl Hub {
         let stderr = child.stderr.take().unwrap();
         let generation = self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let child = Arc::new(tokio::sync::Mutex::new(child));
-        self.procs.lock().unwrap().insert((panel.to_string(), m.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, acp: None, mcp: enabled, spec: spec(m), skills, ro });
+        self.procs.lock().unwrap().insert((panel.to_string(), m.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, acp: None, mcp: enabled, spec: spec(m), skills, ro, dir: cwd.to_string() });
 
         let (hub, panel_s, member_s, cwd_s) = (self.clone(), panel.to_string(), m.id.clone(), dir.clone());
         let cwd_done = dir.clone();
@@ -4220,7 +4343,7 @@ mod entry_tests {
         let child = Arc::new(tokio::sync::Mutex::new(child));
         hub.procs.lock().unwrap().insert((panel.clone(), m.id.clone()), Proc {
             stdin, child: child.clone(), generation: 1, codex: None, acp: None,
-            mcp: vec![], spec: spec(&m), skills: vec![], ro: false,
+            mcp: vec![], spec: spec(&m), skills: vec![], ro: false, dir: String::new(),
         });
         for turn in 0..2 {
             let member = hub.with_ws(&panel, |ws| ws.members[0].clone());
@@ -4260,9 +4383,10 @@ mod entry_tests {
         let child = Arc::new(tokio::sync::Mutex::new(child));
         hub.procs.lock().unwrap().insert((panel.clone(), m.id.clone()), Proc {
             stdin, child: child.clone(), generation: 1, codex: None, acp: None,
-            mcp: vec![], spec: spec(&m), skills: vec![], ro: false,
+            mcp: vec![], spec: spec(&m), skills: vec![], ro: false, dir: String::new(),
         });
         let say = |from: &str, t: &str, live: bool| hub.push_msg(&panel, msg(from, Body::Text { text: t.into() }, live));
+        hub.with_ws(&panel, |ws| ws.members.iter_mut().filter(|m| m.id == "b").for_each(|m| m.status = MemberStatus::Thinking));
         let mine = say("you", &format!("ask {}", "long ".repeat(60)), false);
         let short = say("b", "Looking.", false);
         // Being written as the first batch goes: it comes with the next, though later words went before it.
@@ -4316,7 +4440,7 @@ mod mute_tests {
         hub.mute(&panel, Some("a"), true, "/tmp".into()).await.unwrap();
         assert!(hub.with_ws(&panel, |ws| ws.members[0].muted && ws.members[0].status == MemberStatus::Thinking));
         // A message to everyone goes to @codex at once, not waiting for @claude.
-        hub.rt(&panel, |r| r.queue.push(Batch { to: None, msgs: vec![("m1".into(), 1)], open: false }));
+        hub.rt(&panel, |r| r.queue.push(Batch { to: None, msgs: vec![("m1".into(), 1)], open: false, parallel: false, given: HashSet::new() }));
         let members = hub.speakers(&panel);
         assert_eq!(members, vec!["b".to_string()]);
         assert_eq!(hub.rt(&panel, |r| r.release(&members)), vec!["b".to_string()]);
@@ -4397,7 +4521,7 @@ mod mute_tests {
         hub.rt(&panel, |r| r.busy.insert("a".into()));
         // Sent while @claude answers: it waits, and @claude goes on saying things.
         let q = hub.with_ws(&panel, |ws| ws.push(msg("you", Body::Text { text: "next".into() }, false)));
-        hub.rt(&panel, |r| r.queue.push(Batch { to: Some(["a".to_string()].into()), msgs: vec![(q.id.clone(), q.seq)], open: false }));
+        hub.rt(&panel, |r| r.queue.push(Batch { to: Some(["a".to_string()].into()), msgs: vec![(q.id.clone(), q.seq)], open: false, parallel: false, given: HashSet::new() }));
         let said = hub.with_ws(&panel, |ws| ws.push(msg("a", Body::Text { text: "done".into() }, false)));
         let members = hub.speakers(&panel);
         assert!(hub.rt(&panel, |r| r.release(&members)).is_empty(), "still waiting");
@@ -4437,6 +4561,7 @@ mod mute_tests {
 #[cfg(test)]
 mod lock_tests {
     use super::{Batch, Runtime};
+    use std::collections::HashSet;
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -4445,7 +4570,7 @@ mod lock_tests {
     /// A human message for `to` (empty = everyone), past its merge window.
     fn say(r: &mut Runtime, seq: u64, to: &[&str]) {
         let to = (!to.is_empty()).then(|| ids(to).into_iter().collect());
-        r.queue.push(Batch { to, msgs: vec![(format!("m{seq}"), seq)], open: false });
+        r.queue.push(Batch { to, msgs: vec![(format!("m{seq}"), seq)], open: false, parallel: false, given: Default::default() });
     }
 
     fn sorted(mut v: Vec<String>) -> Vec<String> {
@@ -4534,12 +4659,12 @@ mod lock_tests {
     fn a_batch_in_its_merge_window_waits_and_merges() {
         let members = ids(&["a", "b", "c"]);
         let mut r = Runtime::default();
-        r.queue.push(Batch { to: Some(ids(&["a"]).into_iter().collect()), msgs: vec![("m1".into(), 1)], open: true });
+        r.queue.push(Batch { to: Some(ids(&["a"]).into_iter().collect()), msgs: vec![("m1".into(), 1)], open: true, parallel: false, given: HashSet::new() });
         assert!(r.release(&members).is_empty());
         r.queue[0].add(Some(ids(&["b"]).into_iter().collect()), [("m2".into(), 2)]);
         r.queue[0].open = false;
         assert_eq!(r.release(&members), ids(&["a", "b"]));
-        let mut b = Batch { to: Some(ids(&["a"]).into_iter().collect()), msgs: vec![], open: true };
+        let mut b = Batch { to: Some(ids(&["a"]).into_iter().collect()), msgs: vec![], open: true, parallel: false, given: HashSet::new() };
         b.add(None, []);
         assert_eq!(b.needs(&members), members, "one for everyone makes the batch everyone's");
     }
@@ -4623,7 +4748,7 @@ mod unqueue_tests {
         let hub = Hub::new();
         let panel = crate::model::new_id();
         let m = hub.push_msg(&panel, msg("you", Body::Text { text: "hold on".into() }, false));
-        hub.rt(&panel, |r| r.queue.push(Batch { to: None, msgs: vec![(m.id.clone(), m.seq)], open: false }));
+        hub.rt(&panel, |r| r.queue.push(Batch { to: None, msgs: vec![(m.id.clone(), m.seq)], open: false, parallel: false, given: HashSet::new() }));
         let back = hub.unqueue(&panel, &m.id).await.unwrap();
         assert!(matches!(back.body, Body::Text { ref text } if text == "hold on"));
         assert!(hub.with_ws(&panel, |ws| ws.messages.is_empty()), "it left the chat");
@@ -4811,7 +4936,7 @@ mod stall_tests {
         let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         let child = Arc::new(tokio::sync::Mutex::new(child));
-        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation: 1, codex: None, acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false });
+        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation: 1, codex: None, acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false, dir: String::new() });
         assert!(hub.deliver(&panel, &member, "/tmp").await.unwrap());
         (panel, member, child)
     }
@@ -4834,7 +4959,7 @@ mod stall_tests {
         let member2 = member.clone();
         let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
-        hub.procs.lock().unwrap().insert((panel.clone(), member2.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 2, codex: None, acp: None, mcp: vec![], spec: crate::agents::spec(&member2), skills: vec![], ro: false });
+        hub.procs.lock().unwrap().insert((panel.clone(), member2.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 2, codex: None, acp: None, mcp: vec![], spec: crate::agents::spec(&member2), skills: vec![], ro: false, dir: String::new() });
         let fresh = hub.with_ws(&panel, |ws| ws.members[0].clone());
         assert!(hub.deliver(&panel, &fresh, "/tmp").await.unwrap());
         let turn = hub.rt(&panel, |r| r.turns_started.get(&member.id).copied().unwrap_or(0));

@@ -846,12 +846,14 @@ impl Hub {
         self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.temp_task.is_some()).map(|m| m.id.clone()).collect())
     }
 
-    /// Where a project's worker works: its task's own copy of the project.
+    /// Where an agent works when not in the project's folder: its task's own copy of the project.
     pub(crate) fn member_dir(&self, panel: &str, member: &str) -> Option<String> {
         self.with_ws(panel, |ws| {
             let task = ws.members.iter().find(|m| m.id == member)?.temp_task.clone()?;
             ws.todo_lists.iter().flat_map(|l| &l.items).find(|t| t.id == task)?.worktree.clone()
         })
+        // Or, in Parallel, an agent of the chat its own (agents/parallel.rs).
+        .or_else(|| self.rt(panel, |r| r.copies.get(member).cloned()))
         .filter(|d| std::path::Path::new(d).is_dir())
     }
 

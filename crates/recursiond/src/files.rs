@@ -51,6 +51,18 @@ pub async fn list(cwd: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// A path as an agent working in `dir` (its own copy of the project, inside it) names it, from the
+/// project's folder `home`: the copy's file when it is there.
+pub fn from_copy(home: &str, dir: &str, path: &str) -> String {
+    if home == dir || Path::new(path).is_absolute() {
+        return path.to_string();
+    }
+    match Path::new(dir).strip_prefix(home) {
+        Ok(rel) if Path::new(dir).join(path).exists() => rel.join(path).to_string_lossy().to_string(),
+        _ => path.to_string(),
+    }
+}
+
 /// A file inside `cwd`, or None when `rel` would leave it (absolute, `..`, or a link out).
 pub fn resolve(cwd: &str, rel: &str) -> Option<PathBuf> {
     let p = Path::new(rel);

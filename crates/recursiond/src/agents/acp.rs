@@ -275,7 +275,7 @@ impl Hub {
         let enabled = self.member_mcp(panel, &m.id);
         self.procs.lock().unwrap().insert(
             (panel.to_string(), m.id.clone()),
-            Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, acp: Some(rpc.clone()), mcp: enabled.clone(), spec: super::spec(m), skills: vec![], ro: self.files_ro(panel, &m.id) },
+            Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, acp: Some(rpc.clone()), mcp: enabled.clone(), spec: super::spec(m), skills: vec![], ro: self.files_ro(panel, &m.id), dir: cwd.to_string() },
         );
 
         let err_buf = Arc::new(Mutex::new(String::new()));

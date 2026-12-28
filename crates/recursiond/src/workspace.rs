@@ -78,6 +78,9 @@ pub struct Member {
     /// Account id it runs under (see accounts.rs); None = the default account of its kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Its own copy of the project, once it had one (agents/parallel.rs): the same ever after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<Copy>,
     /// CLI conversation id, used to resume after restarts.
     #[serde(default)]
     pub cli_session_id: Option<String>,
@@ -491,6 +494,14 @@ pub struct Message {
     /// It was stopped before it was through.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// Said while the chat was in Parallel (agents/parallel.rs), or in a turn that began then: only
+    /// who it is for is told of it, and it stays so when the chat goes back to Normal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
+    /// In Parallel, one agent may get a message long after another did: member → the number it
+    /// comes after in that agent's own card.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub after: std::collections::BTreeMap<String, u64>,
     /// While it is written: its end so far, not shown because it may be the line `about` comes from.
     #[serde(skip)]
     pub tail: String,
@@ -804,6 +815,9 @@ pub struct Workspace {
     todos: Vec<Task>,
     #[serde(default)]
     pub settings: ChatSettings,
+    /// Normal (one conversation) or Parallel (each agent its own): agents/parallel.rs.
+    #[serde(default, skip_serializing_if = "Mode::is_new")]
+    pub mode: Mode,
     /// Agents that left, by member id: their messages, votes and threads keep their names.
     #[serde(default)]
     pub former: std::collections::BTreeMap<String, FormerMember>,
@@ -837,6 +851,39 @@ pub struct Workspace {
     /// conversation's, a resumed one's too: a turn costs what it adds to it.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub cli_costs: std::collections::HashMap<String, f64>,
+}
+
+/// An agent's own copy of the project (a git worktree): its top folder and branch.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Copy {
+    pub dir: String,
+    pub branch: String,
+}
+
+/// How a chat's agents work together: in one conversation (Normal), or each in its own (Parallel).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Mode {
+    #[serde(default)]
+    pub parallel: bool,
+    /// In Parallel: the first message number since it was turned on.
+    #[serde(default)]
+    pub from: u64,
+    /// The stretches that were in Parallel and are over: first and last message number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past: Vec<(u64, u64)>,
+    /// The project isn't in git: in Parallel its agents share the folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    /// member → what it was last told of the mode: in Parallel or not, and up to which message
+    /// it knows of the stretches past.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub told: std::collections::BTreeMap<String, (bool, u64)>,
+}
+
+impl Mode {
+    fn is_new(&self) -> bool {
+        *self == Mode::default()
+    }
 }
 
 /// When a chat was frozen, and its plans that were running then (they stay paused after).
@@ -2005,6 +2052,12 @@ impl Workspace {
     pub fn push(&mut self, mut m: Message) -> Message {
         self.next_seq += 1;
         m.seq = self.next_seq;
+        // An answer begun in Parallel and finished after: that stretch reaches to here.
+        if m.parallel && !self.mode.parallel {
+            if let Some(p) = self.mode.past.last_mut() {
+                p.1 = m.seq;
+            }
+        }
         self.messages.push(m.clone());
         m
     }
@@ -2205,7 +2258,7 @@ mod tests {
 
     #[test]
     fn message_roundtrip_flattens_body() {
-        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, about: None, cut: false, tail: String::new(), body: Body::Text { text: "hi".into() } };
+        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, about: None, cut: false, parallel: false, after: Default::default(), tail: String::new(), body: Body::Text { text: "hi".into() } };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["kind"], "text");
         assert_eq!(v["text"], "hi");
@@ -2311,7 +2364,7 @@ mod mention_tests {
     use super::*;
 
     fn m(id: &str, alias: &str) -> Member {
-        Member { id: id.into(), kind: AgentKind::Claude, alias: alias.into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None }
+        Member { id: id.into(), kind: AgentKind::Claude, alias: alias.into(), model: None, running_model: None, copy: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None }
     }
 
     #[test]
@@ -2388,7 +2441,7 @@ mod former_tests {
     #[test]
     fn departed_members_keep_their_names() {
         let mut ws = Workspace::default();
-        ws.members.push(Member { id: "a".into(), kind: AgentKind::Codex, alias: "codex".into(), model: None, running_model: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None });
+        ws.members.push(Member { id: "a".into(), kind: AgentKind::Codex, alias: "codex".into(), model: None, running_model: None, copy: None, account: None, cli_session_id: None, cost_usd: 0.0, status: MemberStatus::Idle, usage: Default::default(), context_used: 0, context_window: 0, seen: 0, mode: PermMode::default(), effort: None, running_effort: None, prompt: String::new(), guides: Default::default(), mcp: Default::default(), skills: Default::default(), rule_picks: Default::default(), roles: vec![], waiting_for: None, replied: 0, replied_at: 0, status_at: 0, busy_at: 0, context_estimated: false, bg_tasks: Vec::new(), bg_lost: Vec::new(), muted: false, temp_run: None, temp_task: None });
         ws.former.insert("b".into(), FormerMember { alias: "claude".into(), kind: AgentKind::Claude });
         let n = ws.names();
         assert_eq!(n.get("a").map(String::as_str), Some("codex"));

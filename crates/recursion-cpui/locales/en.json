@@ -1461,5 +1461,18 @@
   "等 agent 回完…": "Waiting for the reply…",
   "回覆 @{who}…（Enter 送出）": "Reply to @{who}… (Enter to send)",
   "帶回聊天": "Bring back to chat",
-  "請 agent 整理結論，貼回聊天": "Ask the agent for a conclusion and post it to the chat"
+  "請 agent 整理結論，貼回聊天": "Ask the agent for a conclusion and post it to the chat",
+  "大家在同一個對話裡，看得到彼此說的": "Everyone in one conversation, seeing what the others say",
+  "各做各的：每個 agent 一張卡片，各在自己的副本裡改程式": "Each on its own: a card per agent, each changing code in its own copy",
+  "這個專案不在 git 裡，大家會共用同一個資料夾": "This project isn't in git: they all share one folder",
+  "上一張卡片": "Previous card",
+  "下一張卡片": "Next card",
+  "設定 @{}": "Settings of @{}",
+  "從這則重新開始：整個聊天裡這則和之後的 {n} 則都會刪除，包括其他 agent 的": "Start again from here: this and the {n} messages after it in the whole chat are deleted, the other agents' too",
+  "只對 @{} 說": "To @{} only",
+  "廣播給所有 agent（@ 誰就只給誰）": "To all agents (@ someone for them only)",
+ "@{} 已關閉，可以從左上角的「最近關閉」放回來": "@{} is closed; put it back from “Recently closed” at the top left",
+ "關閉 @{}？": "Close @{}?",
+ "關閉 @{}": "Close @{}",
+ "正在做的事會停下，還在等它的訊息不會送出。之後可以從左上角的「最近關閉」放回來。": "What it is doing stops, and messages still waiting for it aren't sent. Put it back later from “Recently closed” at the top left."
 }

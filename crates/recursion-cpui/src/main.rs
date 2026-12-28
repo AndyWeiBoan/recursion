@@ -7,6 +7,7 @@ extern crate recursion_tr;
 mod board;
 mod books;
 mod browse;
+mod cards;
 mod scene;
 mod changes;
 mod chat;

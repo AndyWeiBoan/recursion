@@ -353,6 +353,9 @@ export async function connect() {
         case "ws_round":
           wsUpdate(m.panel, (w) => ({ ...w, round: { active: m.active, waiting: m.waiting } }));
           break;
+        case "ws_mode":
+          wsUpdate(m.panel, (w) => ({ ...w, mode: m.mode }));
+          break;
         case "ws_msg_removed":
           wsUpdate(m.panel, (w) => ({ ...w, messages: w.messages.filter((x) => x.id !== m.id) }));
           break;

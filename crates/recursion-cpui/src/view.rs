@@ -1,6 +1,7 @@
 //! The window: what it keeps, what its parts ask it to do, and how they stand beside each other.
 //! The parts: side.rs, chat.rs, composer.rs, materials.rs.
 
+use crate::cards::real;
 use crate::daemon::{Daemon, Event};
 use crate::icons;
 use crate::settings::{step, Of, Page};
@@ -333,6 +334,14 @@ pub struct Window {
     pub lines: HashMap<String, (u64, Vec<crate::chat::Row>)>,
     /// Those beside the one in use; the panel last in use of each window; which way the keys split.
     pub panes: HashMap<String, crate::split::Pane>,
+    /// In Parallel (cards.rs): where each chat's cards are, what each card has; the card in use, and
+    /// the one whose box takes the keyboard next.
+    pub decks: HashMap<String, crate::cards::Deck>,
+    pub carded: HashMap<String, crate::model::Chat>,
+    pub card: Option<String>,
+    pub card_focus: Option<String>,
+    /// The files dropped went to a card.
+    pub dropped: bool,
     pub spots: HashMap<String, String>,
     pub splitting: bool,
     /// The sub-window looked at in the place of each chat, not the chat.
@@ -365,6 +374,8 @@ pub struct Window {
     pub on_way: Vec<OnWay>,
     /// Files each chat is still to be told are let in, in the order asked: how many each time.
     pub letting: HashMap<String, std::collections::VecDeque<usize>>,
+    /// And whether each time it was a chat or a card of it: the daemon answers to the chat.
+    pub letters: HashMap<String, std::collections::VecDeque<String>>,
     /// Asked to close, and since when: it does once boards are kept (board.rs), or once `warned`.
     pub leaving: Option<Instant>,
     /// Where a board that couldn't be kept waits.
@@ -456,6 +467,11 @@ impl Window {
             drafts: HashMap::new(),
             lines: Default::default(),
             panes: HashMap::new(),
+            decks: Default::default(),
+            carded: HashMap::new(),
+            card: None,
+            card_focus: None,
+            dropped: false,
             spots: HashMap::new(),
             shown: Default::default(),
             loose: None,
@@ -478,6 +494,7 @@ impl Window {
             held: None,
             on_way: vec![],
             letting: HashMap::new(),
+            letters: HashMap::new(),
             leaving: None,
             closing: false,
             warned: false,
@@ -528,6 +545,7 @@ impl Window {
     }
 
     pub fn send(&self, m: Value) {
+        let m = crate::cards::addressed(m);
         #[cfg(test)]
         self.sent.borrow_mut().push(m.clone());
         if let Some(d) = &self.daemon {
@@ -571,7 +589,7 @@ impl Window {
             let gone = self.recent.remove(i);
             self.model.chats.remove(&gone);
             // Come back, its count of changes begins anew: these lines would pass for its own.
-            self.lines.remove(&gone);
+            self.no_cards(&gone);
         }
         self.send(json!({ "t": "ws_attach", "panel": panel }));
     }
@@ -610,7 +628,7 @@ impl Window {
 
     /// Where the files a chat speaks of are read from.
     pub fn root_of(&self, panel: &str) -> PathBuf {
-        crate::remote::root(panel, self.project_of(panel).map_or("", |p| &p.cwd))
+        crate::remote::root(real(panel), self.project_of(real(panel)).map_or("", |p| &p.cwd))
     }
 
     /// Does something that may wait for another computer (`far`) without the window waiting for it.
@@ -688,6 +706,7 @@ impl Window {
                     self.model.dropped();
                     self.on_way.iter_mut().for_each(|s| s.lost = true);
                     self.letting.clear();
+                    self.letters.clear();
                     self.know.unlock();
                     self.ask.sending = false;
                     self.terms.values_mut().for_each(crate::term::Term::lost);
@@ -749,6 +768,9 @@ impl Window {
         while let Some(i) = self.on_way.iter().position(|s| s.held() && s.at.elapsed() >= Duration::from_secs(30)) {
             let panel = self.on_way[i].panel.clone();
             self.letting.remove(&panel);
+            if let Some(all) = self.letters.get_mut(real(&panel)) {
+                all.retain(|p| *p != panel);
+            }
             self.not_sent(&panel);
         }
         self.on_way.retain(|s| s.lost || s.at.elapsed() < Duration::from_secs(30));
@@ -759,19 +781,19 @@ impl Window {
                 i += 1;
                 continue;
             }
-            let there = self.model.chats.get(&s.panel).and_then(|c| {
+            let there = self.model.chats.get(real(&s.panel)).and_then(|c| {
                 let new = c.messages.iter().rev().take_while(|m| m.seq > s.after && s.waits.is_none());
                 new.filter(|m| m.from == "you" && m.text.trim() == s.draft.text.trim() && !s.known.contains(&m.id)).last().map(|m| m.id.clone())
             });
             if let Some(id) = there {
                 let s = self.on_way.remove(i);
                 // One message is one of them.
-                self.on_way.iter_mut().filter(|o| o.panel == s.panel).for_each(|o| o.known.push(id.clone()));
+                self.on_way.iter_mut().filter(|o| real(&o.panel) == real(&s.panel)).for_each(|o| o.known.push(id.clone()));
                 if s.back.is_some() && s.back.as_ref() == self.drafts.get(&s.panel) {
                     self.drafts.remove(&s.panel);
                     self.rewinding.take_if(|r| r.0 == s.panel);
                 }
-            } else if s.lost && whole.as_ref() == Some(&s.panel) {
+            } else if s.lost && whole.as_deref() == Some(real(&s.panel)) {
                 self.give_back(i);
                 self.on_way.remove(i);
                 self.model.said.push(tr!("斷線時送出的訊息沒有送到，已放回輸入框").into());
@@ -783,6 +805,7 @@ impl Window {
 
     /// Files a chat may use now: of the message that waits for them, else of what is in the box.
     fn let_in(&mut self, panel: String, paths: Vec<String>) {
+        let panel = self.letters.get_mut(&panel).and_then(|a| a.pop_front()).unwrap_or(panel);
         let asked = self.letting.get_mut(&panel).and_then(|c| c.pop_front()).unwrap_or(0);
         let held = self.on_way.iter().position(|s| s.panel == panel && s.held() && s.waits > Some(0));
         let short = paths.len() < asked;
@@ -850,6 +873,7 @@ impl Window {
     /// that they stand there as written.
     fn refused(&mut self) {
         self.letting.clear();
+        self.letters.clear();
         for i in (0..self.on_way.len()).rev() {
             if self.on_way[i].held() {
                 self.give_back(i);
@@ -874,12 +898,24 @@ impl Window {
     /// One that waited for its agents, in the box again, before what was written since.
     fn taken_back(&mut self, mut m: Value) {
         let Ok(x) = serde_json::from_value::<crate::model::Msg>(m["msg"].take()) else { return };
-        let panel = m["panel"].as_str().unwrap_or_default().to_string();
-        let back = Draft { text: x.text, files: x.files, spells: x.spells, skill: x.skill, refs: x.refs, asks: x.asks, ..Draft::default() };
+        let chat = m["panel"].as_str().unwrap_or_default().to_string();
+        let (panel, text) = self.box_of(&chat, &x);
+        let back = Draft { text, files: x.files, spells: x.spells, skill: x.skill, refs: x.refs, asks: x.asks, ..Draft::default() };
         let now = self.drafts.remove(&panel).unwrap_or_default();
         self.drafts.insert(panel.clone(), back.and(now));
-        if self.open.as_ref() == Some(&panel) {
-            self.mention.focus = true;
+        if self.open.as_ref() == Some(&chat) {
+            self.to_box(&panel);
+        }
+    }
+
+    /// The box a message of the human's was written in, or goes back to: its agent's card, in Parallel
+    /// one said to it alone. In the box for everyone such a one has to name them.
+    fn box_of(&self, chat: &str, m: &crate::model::Msg) -> (String, String) {
+        let c = self.model.chats.get(chat);
+        match (c.filter(|c| c.mode.parallel), &m.to[..]) {
+            (Some(c), [one]) if c.members.iter().any(|m| m.id == *one) => (crate::cards::key(chat, one), m.text.clone()),
+            (None, _) => (chat.into(), self.model.chats.get(chat).map_or_else(|| m.text.clone(), |c| c.said(m).into())),
+            _ => (chat.into(), m.text.clone()),
         }
     }
 
@@ -887,7 +923,7 @@ impl Window {
     fn give_back(&mut self, i: usize) {
         let s = &mut self.on_way[i];
         let now = self.drafts.remove(&s.panel).unwrap_or_default();
-        let from = s.from.as_ref().filter(|id| self.rewinding.is_none() && self.model.chats.get(&s.panel).is_some_and(|c| c.messages.iter().any(|m| m.id == **id)));
+        let from = s.from.as_ref().filter(|id| self.rewinding.is_none() && self.model.chats.get(real(&s.panel)).is_some_and(|c| c.messages.iter().any(|m| m.id == **id)));
         let d = match from {
             Some(id) => {
                 self.rewinding = Some((s.panel.clone(), id.clone()));
@@ -897,8 +933,9 @@ impl Window {
             None => s.draft.clone().and(now),
         };
         s.back = Some(d.clone());
-        self.drafts.insert(s.panel.clone(), d);
-        self.mention.focus = true;
+        let panel = s.panel.clone();
+        self.drafts.insert(panel.clone(), d);
+        self.to_box(&panel);
     }
 
     /// What was closed elsewhere goes from here too; with nothing open, the first chat is.
@@ -934,7 +971,9 @@ impl Window {
         self.ahead.dedup();
         self.spots.retain(|w, p| self.homes.1.get(p) == Some(w));
         self.panes.retain(|p, _| self.homes.1.contains_key(p));
-        self.lines.retain(|p, _| self.homes.1.contains_key(p));
+        self.lines.retain(|p, _| self.homes.1.contains_key(real(p)));
+        self.carded.retain(|p, _| self.homes.1.contains_key(real(p)));
+        self.decks.retain(|p, _| self.homes.1.contains_key(p));
     }
 
     fn arrange(&mut self) {
@@ -1063,6 +1102,7 @@ impl Window {
                     let panel = v["panel"].as_str().unwrap_or_default();
                     if let Some(n) = letting_in(&v, panel) {
                         self.letting.entry(panel.into()).or_default().push_back(n);
+                        self.letters.entry(real(panel).into()).or_default().push_back(panel.into());
                     }
                     self.send(v);
                 }
@@ -1203,16 +1243,25 @@ impl Window {
                 ui.open_dialog("sure");
             }
             Act::Rewind(to) => {
+                // One for several goes back to the box for everyone, wherever it was chosen.
+                let to = to.and_then(|(panel, msg)| {
+                    let m = self.model.chats.get(real(&panel))?.messages.iter().find(|m| m.id == msg)?;
+                    let (at, text) = self.box_of(real(&panel), m);
+                    Some((at, msg, text))
+                });
                 // What the box held comes back, unless another message of the same chat is next.
                 if let Some((panel, _)) = self.rewinding.take() {
                     if to.as_ref().is_none_or(|t| t.0 != panel) {
-                        self.drafts.insert(panel, self.held.take().unwrap_or_default());
+                        self.drafts.insert(panel.clone(), self.held.take().unwrap_or_default());
+                    }
+                    if to.is_none() {
+                        self.to_box(&panel);
                     }
                 }
-                self.mention.focus = true;
-                let Some((panel, msg)) = to else { return };
-                let Some(m) = self.model.chats.get(&panel).and_then(|c| c.messages.iter().find(|m| m.id == msg)) else { return };
-                let again = Draft { text: m.text.clone(), files: m.files.clone(), spells: m.spells.clone(), skill: m.skill.clone(), doubts: vec![], refs: m.refs.clone(), asks: m.asks.iter().filter(|a| *a != "redo").cloned().collect() };
+                let Some((panel, msg, text)) = to else { return };
+                self.to_box(&panel);
+                let Some(m) = self.model.chats.get(real(&panel)).and_then(|c| c.messages.iter().find(|m| m.id == msg)) else { return };
+                let again = Draft { text, files: m.files.clone(), spells: m.spells.clone(), skill: m.skill.clone(), doubts: vec![], refs: m.refs.clone(), asks: m.asks.iter().filter(|a| *a != "redo").cloned().collect() };
                 let was = self.drafts.insert(panel.clone(), again);
                 self.held.get_or_insert_with(|| was.unwrap_or_default());
                 self.rewinding = Some((panel, msg));
@@ -1222,6 +1271,7 @@ impl Window {
                 self.mat.show(Thing::Thread(id));
             }
             Act::Quote { panel, seq, who, text, doubt } => {
+                self.to_box(&panel);
                 let d = self.drafts.entry(panel).or_default();
                 if doubt && !d.doubts.contains(&seq) {
                     d.doubts.push(seq);
@@ -1235,7 +1285,6 @@ impl Window {
                 // Enough of a long one to know it by.
                 let text = if text.chars().count() > 300 { text.chars().take(299).chain(['…']).collect() } else { text };
                 text.lines().for_each(|l| d.push_str(&format!("> {l}\n")));
-                self.mention.focus = true;
             }
             Act::QuoteDoc { project, id, text } => {
                 // The chat open, else the one it is under or was written in.
@@ -1320,12 +1369,12 @@ impl Window {
             Act::Quoted { panel, what } => match what {
                 crate::quote::What::File(path) => self.act(ui, Act::Attach { panel, path }),
                 crate::quote::What::Ref(r) => {
+                    self.to_box(&panel);
                     let d = self.drafts.entry(panel).or_default();
                     let same = |x: &Value| ["kind", "id", "item"].iter().all(|k| x[*k] == r[*k]);
                     if !d.refs.iter().any(same) {
                         d.refs.push(r);
                     }
-                    self.mention.focus = true;
                 }
             },
             Act::PollForm => {
@@ -1497,7 +1546,12 @@ impl Window {
                         if let Some((_, of)) = self.set.chat.clone().filter(|(of, _)| *of == p) {
                             return self.chat_settings(ui, &p, of);
                         }
-                        self.log(ui, &p);
+                        self.deck_bar(ui, &p);
+                        if self.model.chats[&p].mode.parallel && self.model.chats[&p].members.iter().any(|m| !m.passing()) {
+                            self.deck(ui, &p);
+                        } else {
+                            self.log(ui, &p);
+                        }
                         self.composer(ui, &p);
                     });
                     self.materials(ui, &p);

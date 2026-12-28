@@ -136,6 +136,139 @@ pub fn remove_task(cwd: &str, task: &str, merged: bool) {
     }
 }
 
+/// An agent's own copy of the project in a chat that is in Parallel (agents/parallel.rs).
+#[derive(Debug)]
+pub struct Copy {
+    /// The project's repository.
+    pub root: PathBuf,
+    /// The copy's top folder, and where in it the project is (the same, unless the project is a
+    /// folder within its repository).
+    pub top: PathBuf,
+    pub dir: PathBuf,
+    pub branch: String,
+    /// Commits the project has that the copy hasn't.
+    pub behind: u32,
+}
+
+/// Its branch and folder start so: nothing is ever committed by itself anywhere else.
+const CHAT: &str = "chat-";
+const CHAT_BRANCH: &str = "rq/chat-";
+
+/// Whether the project can be copied: in a git repository that has a commit.
+pub fn can_copy(cwd: &str) -> bool {
+    git(Path::new(cwd), &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok()
+}
+
+/// An agent's copy, made when first needed from the project's HEAD: `key` names its folder,
+/// `name` its branch. The same one after: `had` is the branch it has (or had: a folder thrown
+/// away is made again from it). None: the project isn't in git, or has no commit yet.
+pub fn chat_copy(cwd: &str, had: Option<String>, key: &str, name: &str) -> Result<Option<Copy>, String> {
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+    if !can_copy(cwd) {
+        return Ok(None);
+    }
+    let Some(root) = repo_root(cwd) else { return Ok(None) };
+    exclude(&root);
+    let top = base(&root).join(format!("{CHAT}{key}"));
+    let branch = had.filter(|b| b.starts_with(CHAT_BRANCH)).unwrap_or_else(|| {
+        let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+        format!("{CHAT_BRANCH}{}", plain.trim_matches('-'))
+    });
+    if !top.join(".git").exists() {
+        std::fs::create_dir_all(base(&root)).map_err(|e| e.to_string())?;
+        // One whose folder is gone is still on git's list.
+        let _ = git(&root, &["worktree", "prune"]);
+        let d = top.to_string_lossy().to_string();
+        if git(&root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
+            git(&root, &["worktree", "add", &d, &branch])?;
+        } else {
+            git(&root, &["worktree", "add", "-b", &branch, &d, "HEAD"])?;
+        }
+    }
+    let within = crate::changes::real(Path::new(cwd)).strip_prefix(crate::changes::real(&root)).map(Path::to_path_buf).unwrap_or_default();
+    let dir = if within.as_os_str().is_empty() { top.clone() } else { top.join(within) };
+    // The project's folder may hold nothing git tracks.
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let head = git(&root, &["rev-parse", "HEAD"])?;
+    let behind = git(&top, &["rev-list", "--count", &format!("HEAD..{head}")]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    Ok(Some(Copy { root, top, dir, branch, behind }))
+}
+
+/// Not committed by itself: what may be a secret, or too big to be meant.
+const BIG: u64 = 20 << 20;
+const MANY: usize = 2000;
+
+fn secret(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let sample = [".example", ".sample", ".template"].iter().any(|s| name.ends_with(s));
+    !sample && (name == ".env" || name.starts_with(".env.") || name.ends_with(".pem") || name.ends_with(".p12") || name.ends_with(".key") || name.starts_with("id_rsa") || name.starts_with("id_ed25519") || name == "credentials.json" || name == ".netrc")
+}
+
+/// What an agent changed in its copy, committed on the copy's branch. Returns the files left out
+/// (and still there, not committed). Only ever in a copy made here, on its own branch: anywhere
+/// else, or in the middle of a merge, nothing is touched.
+pub fn commit_copy(top: &Path, branch: &str, message: &str) -> Result<Vec<String>, String> {
+    // One at a time: an agent's turn may end while the next one of its plan looks for its work.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let ours = top.file_name().is_some_and(|n| n.to_string_lossy().starts_with(CHAT)) && top.parent().is_some_and(|p| p.ends_with(".recursion/worktrees")) && branch.starts_with(CHAT_BRANCH);
+    if !ours || !top.join(".git").is_file() {
+        return Err(format!("{} isn't a copy Recursion made", top.display()));
+    }
+    let on = git(top, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+    if on != branch {
+        return Err(format!("it is on {} now, not {branch}", if on.is_empty() { "no branch" } else { &on }));
+    }
+    for busy in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"] {
+        let at = git(top, &["rev-parse", "--git-path", busy])?;
+        if top.join(at).exists() {
+            return Err("a merge or rebase isn't finished there".into());
+        }
+    }
+    let out = Command::new("git").arg("-C").arg(top).args(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let list = String::from_utf8_lossy(&out.stdout).to_string();
+    let changed: Vec<(bool, &str)> = list.split('\0').filter(|l| l.len() > 3).map(|l| (l.as_bytes()[..2].iter().any(|c| b"?A".contains(c)), &l[3..])).collect();
+    let new = changed.iter().filter(|(n, _)| *n).count();
+    let (mut take, mut left) = (vec![], vec![]);
+    for (fresh, path) in changed {
+        // What the last commit has is the project's own; what is new since is looked at, added to
+        // git by the agent or not.
+        let size = std::fs::symlink_metadata(top.join(path)).map_or(0, |m| m.len());
+        if fresh && (secret(path) || size > BIG || new > MANY) {
+            left.push(path.to_string());
+        } else {
+            take.push(path);
+        }
+    }
+    if take.is_empty() {
+        return Ok(left);
+    }
+    // Named one by one, never `-A`; the names go in by a file, however many.
+    let names = std::env::temp_dir().join(format!("recursion-add-{}", crate::model::new_id()));
+    std::fs::write(&names, take.join("\0")).map_err(|e| e.to_string())?;
+    let from = format!("--pathspec-from-file={}", names.display());
+    // Something staged by the agent and left out here isn't committed either.
+    let done = git(top, &["reset", "-q"]).and_then(|_| git(top, &["--literal-pathspecs", "add", "-A", &from, "--pathspec-file-nul"]));
+    let _ = std::fs::remove_file(&names);
+    done?;
+    if git(top, &["diff", "--cached", "--quiet"]).is_err() {
+        git(top, &["-c", "user.name=Recursion", "-c", "user.email=engine@recursion.local", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", message])?;
+    }
+    Ok(left)
+}
+
+/// How many files a copy's branch changed since it left the project's, and the branch.
+pub fn copy_changes(top: &Path) -> Option<(usize, String)> {
+    let branch = git(top, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?;
+    let root = git(top, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().map(PathBuf::from)?.parent()?.to_path_buf();
+    let head = git(&root, &["rev-parse", "HEAD"]).ok()?;
+    let files = git(top, &["diff", "--name-only", &format!("{head}...HEAD")]).ok()?.lines().count();
+    (files > 0).then_some((files, branch))
+}
+
 /// Commands only the human may let run (Claude refuses them to the project agent and its workers;
 /// `run_approved` runs them once the human chose so on the task).
 pub const GUARDED: &[&str] = &["git push", "git merge", "git tag", "git rebase", "git reset --hard", "gh release", "gh pr merge", "cargo publish", "npm publish", "pnpm publish", "scripts/release"];
