@@ -12,6 +12,9 @@ RunInit=true
 Volume=rq-runner:/home/runner
 # Uploads go by it (way_out.py).
 Volume=%h/rq-runner/way:/run/way
+# Told to stop, it signs off: GitHub otherwise holds the old connection, and jobs wait for minutes.
+Environment=RUNNER_MANUALLY_TRAP_SIG=1
+StopTimeout=30
 PodmanArgs=--memory 16g --memory-swap 24g --cpu-shares 128
 
 [Service]
