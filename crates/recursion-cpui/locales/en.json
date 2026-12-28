@@ -1474,8 +1474,6 @@
   "回覆 @{who}…（Enter 送出）": "Reply to @{who}… (Enter to send)",
   "帶回聊天": "Bring back to chat",
   "請 agent 整理結論，貼回聊天": "Ask the agent for a conclusion and post it to the chat",
-  "大家在同一個對話裡，看得到彼此說的": "Everyone in one conversation, seeing what the others say",
-  "各做各的：每個 agent 一張卡片，各在自己的副本裡改程式": "Each on its own: a card per agent, each changing code in its own copy",
   "回到 Normal：大家在同一個對話裡": "Back to Normal: everyone in one conversation",
   "改成 Parallel：每個 agent 一張卡片": "Switch to Parallel: a card for each agent",
   "這個專案不在 git 裡，大家會共用同一個資料夾": "This project isn't in git: they all share one folder",

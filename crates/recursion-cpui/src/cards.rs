@@ -156,42 +156,36 @@ fn own(chat: &Chat) -> impl Iterator<Item = &Member> {
 }
 
 impl Window {
-    /// Whether how its agents work together is chosen in this chat, and whether there are cards out of sight.
-    pub fn has_modes(&self, panel: &str, chat: &Chat) -> (bool, bool) {
+    /// Whether how its agents work together is chosen in this chat.
+    pub fn has_modes(&self, panel: &str, chat: &Chat) -> bool {
         // A task's chat is of its agents alone.
-        let two = own(chat).count() > 1 && self.entry(panel).is_none_or(|e| e.under.is_none());
-        (chat.mode.parallel || two, chat.mode.parallel && self.decks.get(panel).is_some_and(|d| d.most > 1.0))
+        chat.mode.parallel || own(chat).count() > 1 && self.entry(panel).is_none_or(|e| e.under.is_none())
     }
 
-    /// Among the buttons of the box for everyone: how the agents work together, in words or as one icon.
-    pub fn mode_switch(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, words: bool) {
-        let (l, ink, away, on) = (look(ui), ui.theme().foreground, self.away.is_some(), chat.mode.parallel);
-        let acts = &mut self.acts;
-        let mut to = |is: bool| acts.push(Act::Send(json!({ "t": "ws_parallel", "panel": panel, "on": is })));
-        if !words {
-            if tool_if(ui, icons::COLUMNS, if on { tr!("回到 Normal：大家在同一個對話裡") } else { tr!("改成 Parallel：每個 agent 一張卡片") }, on, !away).clicked() {
-                to(!on);
+    /// Among the buttons of the box for everyone: how the agents work together, one icon for each way.
+    /// It stays where it is when pressed; in Parallel the arrows between the cards come out beside it.
+    pub fn mode_switch(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat) {
+        let (l, on) = (look(ui), chat.mode.parallel);
+        let shared = tr!("這個專案不在 git 裡，大家會共用同一個資料夾");
+        let tip = match (on, chat.mode.shared) {
+            (true, true) => format!("{}\n{shared}", tr!("回到 Normal：大家在同一個對話裡")),
+            (true, false) => tr!("回到 Normal：大家在同一個對話裡").to_string(),
+            _ => tr!("改成 Parallel：每個 agent 一張卡片").to_string(),
+        };
+        ui.row().rounded(8).when(on, |r| r.bg(l.lit(0.5))).items_center().children(|ui| {
+            let icon = if on { icons::COLUMNS } else { icons::CHAT };
+            if ui.key("mode", |ui| tool_if(ui, icon, &tip, on, self.away.is_none())).clicked() {
+                self.acts.push(Act::Send(json!({ "t": "ws_parallel", "panel": panel, "on": !on })));
             }
-            return;
-        }
-        let apart = if chat.mode.shared { tr!("這個專案不在 git 裡，大家會共用同一個資料夾") } else { tr!("各做各的：每個 agent 一張卡片，各在自己的副本裡改程式") };
-        ui.row().h(28).p(2).gap(2).mr(4).rounded(8).border(1, l.line).items_center().children(|ui| {
-            for (name, is, tip) in [("Normal", false, tr!("大家在同一個對話裡，看得到彼此說的")), ("Parallel", true, apart)] {
-                ui.key(name, |ui| {
-                    let half = ui.row().h_fill().px(9).center().rounded(6).when(on == is, |r| r.bg(l.sel)).when(on != is, |r| r.hover(|s| s.bg(l.lit(0.4))));
-                    let (_, r) = half.children_with_response(|ui| drop(ui.text(name).text_size(12.5).text_color(if on == is { ink } else { l.dim })));
-                    ui.tooltip(&r, tip);
-                    if r.clicked() && on != is && !away {
-                        to(is);
-                    }
-                });
+            if on {
+                self.card_arrows(ui, panel, chat);
             }
         });
     }
 
-    /// Beside it, where there are more cards than fit: to the one before and the one after, with a dot
-    /// where one out of sight on that side has said something new.
-    pub fn card_arrows(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat) {
+    /// To the card before and the one after, dim where there is none out of sight on that side, with a
+    /// dot where one there has said something new.
+    fn card_arrows(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat) {
         let l = look(ui);
         let Some(deck) = self.decks.get_mut(panel) else { return };
         let all: Vec<&Member> = own(chat).collect();
@@ -699,8 +693,7 @@ mod tests {
                     for (i, a) in row.iter().enumerate() {
                         assert!(row[i + 1..].iter().all(|b| a.right() <= b.x + 0.5 || b.right() <= a.x + 0.5), "{n} {on} {w}: {row:?}");
                     }
-                    let more = h.app.decks.get("p").is_some_and(|d| d.most > 1.0);
-                    assert_eq!(h.find(Role::Button, "下一張卡片").is_some(), on && more, "{n} {on} {w}");
+                    assert_eq!(h.find(Role::Button, "下一張卡片").is_some(), on, "{n} {on} {w}");
                 }
             }
         }
@@ -718,7 +711,6 @@ mod tests {
                 let seen: Vec<Rect> = d.places.values().filter(|r| r.w > 1.0).copied().collect();
                 let (first, last) = (seen.iter().map(|r| r.x).fold(f32::MAX, f32::min), seen.iter().map(|r| r.right()).fold(0.0, f32::max));
                 assert_eq!((d.shown.len(), d.most > 1.0), (n.min(3), n > 3), "{size} {n}");
-                assert_eq!(h.find(Role::Button, "下一張卡片").is_some(), n > 3);
                 if n < 4 {
                     assert!((first - (size as f32 - last)).abs() < 1.5, "{size} {n}: {first} {last}");
                 }
@@ -795,7 +787,7 @@ mod tests {
     #[test]
     fn with_less_room_than_before_the_cards_stay_in_the_window() {
         let mut h = chat(3, (1500, 800), true, talk());
-        let arrow = |h: &Harness<Window>| h.find(Role::Button, "下一張卡片").map(|b| b.rect());
+        let arrow = |h: &Harness<Window>| h.find(Role::Button, "下一張卡片").map(|b| b.rect()).filter(|_| h.app.decks["p"].most > 1.0);
         assert!(arrow(&h).is_none(), "all in sight: nowhere to go");
         let inside = |h: &Harness<Window>, wide: f32| {
             let r = arrow(h).expect("the arrows, now that one is out of sight");
@@ -956,8 +948,8 @@ mod tests {
     }
 
     #[test]
-    fn it_is_switched_over_the_chat() {
-        let mut h = chat(2, (1280, 820), false, talk());
+    fn it_is_switched_by_one_icon_that_stays_put() {
+        let mut h = chat(3, (1280, 820), false, talk());
         picture(&mut h, "cards-normal");
         let c = &h.app.model.chats["p"];
         let said = |text: &str, to: &str| c.said(&serde_json::from_value(only(msg(9, "you", text), to)).unwrap()).to_string();
@@ -967,18 +959,18 @@ mod tests {
         assert_eq!(said("> ↩#2 @claude2\n> 前面\n\n對嗎", "b"), "> ↩#2 @claude2\n> 前面\n\n@codex-astra-6-3 對嗎");
         assert_eq!(said("```\ncode\n```", "b"), "@codex-astra-6-3\n\n```\ncode\n```");
         assert_eq!(c.said(&serde_json::from_value(msg(9, "you", "大家好")).unwrap()), "大家好");
-        let at = label(&h, "Parallel");
-        press(&mut h, at);
+        let was = h.find(Role::Button, "改成 Parallel：每個 agent 一張卡片").unwrap().rect();
+        press(&mut h, was);
         assert_eq!(sent(&h, "ws_parallel"), [json!({ "t": "ws_parallel", "panel": "p", "on": true })]);
         h.app.got(json!({ "t": "ws_mode", "panel": "p", "mode": { "parallel": true, "shared": true } }));
         picture(&mut h, "cards-shared");
-        assert_eq!(h.app.decks["p"].shown.len(), 2);
-        let at = label(&h, "Normal");
-        press(&mut h, at);
+        assert_eq!(h.app.decks["p"].shown.len(), 3);
+        // It is where it was: pressed again, it goes back.
+        press(&mut h, was);
         assert_eq!(sent(&h, "ws_parallel")[1]["on"], false);
         // One agent alone has nothing to choose.
         let h = chat(1, (1280, 820), false, talk());
-        assert!(!h.all(Role::Label).iter().any(|x| x.name() == Some("Parallel")));
+        assert!(h.find(Role::Button, "改成 Parallel：每個 agent 一張卡片").is_none());
     }
 
     #[test]

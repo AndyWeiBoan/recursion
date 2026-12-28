@@ -391,19 +391,16 @@ impl Window {
                             self.wave(ui, l, here);
                             None
                         } else {
-                            // What there is no room for goes: first the switch's words, then the buttons done without most easily.
-                            let ((modes, more), w) = (self.has_modes(panel, &chat), handle.rect().w);
-                            let words = modes && w >= 620.0;
+                            // What there is no room for goes, the buttons done without most easily first.
+                            let (modes, w) = (self.has_modes(panel, &chat), handle.rect().w);
                             let faces = if w < 320.0 { 1 } else { 4 };
-                            let beside = 130.0 + 12.0 * chat.members.len().clamp(1, faces) as f32 + if words { 150.0 } else if modes { 33.0 } else { 0.0 } + if more { 66.0 } else { 0.0 };
+                            let beside = 130.0 + 12.0 * chat.members.len().clamp(1, faces) as f32 + if chat.mode.parallel { 112.0 } else if modes { 46.0 } else { 0.0 };
                             let lists = self.tools(ui, panel, &draft, ((w - beside) / 33.0).max(0.0) as usize);
-                            ui.spacer();
-                            if more {
-                                self.card_arrows(ui, panel, &chat);
-                            }
                             if modes {
-                                self.mode_switch(ui, panel, &chat, words);
+                                ui.column().w(1).h(18).mx(if w < 320.0 { 1 } else { 6 }).bg(l.line_strong).children(|_| {});
+                                self.mode_switch(ui, panel, &chat);
                             }
+                            ui.spacer();
                             self.members(ui, panel, &chat, &draft.text, faces, l);
                             let at = self.mention.stood.filter(|_| self.open.as_deref() == Some(panel)).unwrap_or(draft.text.len());
                             if w - beside >= 99.0 {
