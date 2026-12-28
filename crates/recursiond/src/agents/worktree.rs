@@ -170,7 +170,9 @@ pub fn chat_copy(cwd: &str, had: Option<String>, key: &str, name: &str) -> Resul
     let Some(root) = repo_root(cwd) else { return Ok(None) };
     exclude(&root);
     let top = base(&root).join(format!("{CHAT}{key}"));
-    let branch = had.filter(|b| b.starts_with(CHAT_BRANCH)).unwrap_or_else(|| {
+    let own = had.filter(|b| b.starts_with(CHAT_BRANCH));
+    let had = own.is_some();
+    let mut branch = own.unwrap_or_else(|| {
         let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
         format!("{CHAT_BRANCH}{}", plain.trim_matches('-'))
     });
@@ -179,7 +181,16 @@ pub fn chat_copy(cwd: &str, had: Option<String>, key: &str, name: &str) -> Resul
         // One whose folder is gone is still on git's list.
         let _ = git(&root, &["worktree", "prune"]);
         let d = top.to_string_lossy().to_string();
-        if git(&root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
+        let there = |b: &str| git(&root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_ok();
+        // A chat copied from this one, in another folder of the repository, has its agents' names
+        // and branches too, and git lets a branch be out in one place only: another is made from it.
+        let out = git(&root, &["worktree", "list", "--porcelain"])?;
+        if out.lines().any(|l| l.strip_prefix("branch refs/heads/") == Some(&branch)) {
+            let free = (2..).map(|n| format!("{branch}-{n}")).find(|b| !there(b)).unwrap_or_default();
+            let from = if had { branch.as_str() } else { "HEAD" };
+            git(&root, &["worktree", "add", "-b", &free, &d, from])?;
+            branch = free;
+        } else if there(&branch) {
             git(&root, &["worktree", "add", &d, &branch])?;
         } else {
             git(&root, &["worktree", "add", "-b", &branch, &d, "HEAD"])?;

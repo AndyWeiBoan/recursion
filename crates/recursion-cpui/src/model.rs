@@ -120,6 +120,8 @@ pub struct Mode {
     pub parallel: bool,
     /// Its project isn't in git: in Parallel its agents share the folder.
     pub shared: bool,
+    /// The stretches that were in Parallel and are over: first and last message number.
+    pub past: Vec<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

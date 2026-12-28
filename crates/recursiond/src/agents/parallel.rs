@@ -828,6 +828,16 @@ mod tests {
         sh(&copy.top, "git checkout -q -b mine");
         assert!(worktree::commit_copy(&copy.top, &copy.branch, "x").is_err(), "on a branch of the agent's choosing: left alone");
         assert_eq!(sh(&d, "git rev-parse HEAD; git status --porcelain"), was);
+        // The same agent of a chat copied from this one, in another folder of the repository: a
+        // branch of its own, from the first's work where it had that, else from the project's.
+        std::fs::write(copy.top.join("a.txt"), "work\n").unwrap();
+        sh(&copy.top, &format!("git switch -q {}", copy.branch));
+        worktree::commit_copy(&copy.top, &copy.branch, "x").unwrap();
+        let fresh = worktree::chat_copy(&cwd, None, "k2", "名字 a").unwrap().unwrap();
+        assert_eq!((fresh.branch.clone(), sh(&fresh.top, "cat a.txt").as_str()), (format!("{}-2", copy.branch), "one"));
+        let kept = worktree::chat_copy(&cwd, Some(copy.branch.clone()), "k3", "名字 a").unwrap().unwrap();
+        assert_eq!((kept.branch.clone(), sh(&kept.top, "cat a.txt").as_str()), (format!("{}-3", copy.branch), "work"));
+        assert_eq!(worktree::chat_copy(&cwd, Some(kept.branch.clone()), "k3", "名字 a").unwrap().unwrap().branch, kept.branch, "the same one ever after");
         assert!(!worktree::can_copy("/"));
         let _ = std::fs::remove_dir_all(&d);
     }

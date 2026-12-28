@@ -1474,5 +1474,7 @@
  "@{} 已關閉，可以從左上角的「最近關閉」放回來": "@{} is closed; put it back from “Recently closed” at the top left",
  "關閉 @{}？": "Close @{}?",
  "關閉 @{}": "Close @{}",
- "正在做的事會停下，還在等它的訊息不會送出。之後可以從左上角的「最近關閉」放回來。": "What it is doing stops, and messages still waiting for it aren't sent. Put it back later from “Recently closed” at the top left."
+ "正在做的事會停下，還在等它的訊息不會送出。之後可以從左上角的「最近關閉」放回來。": "What it is doing stops, and messages still waiting for it aren't sent. Put it back later from “Recently closed” at the top left.",
+ "進入 Parallel": "Into Parallel",
+ "回到 Normal": "Back to Normal"
 }
