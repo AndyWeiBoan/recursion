@@ -296,7 +296,9 @@ impl Window {
         // However wide the window, no more than those are in sight.
         let room = all.min(SIGHT as f32 * (wide + GAP) - GAP + 2.0 * EDGE);
         let left = ((room - who.len() as f32 * (wide + GAP) + GAP) / 2.0).max(EDGE);
-        let area = ui.row().fill().justify_center().children(|ui| ui.scroll().flex_row().w(room).h_fill().pl(left).pr(EDGE).pb(12).gap(GAP).items_stretch().children_with_response(|ui| {
+        // Cut off, it holds nothing open: with less room than before, what is as wide as the room was
+        // would keep it that wide.
+        let area = ui.row().fill().overflow_hidden().justify_center().children(|ui| ui.scroll().flex_row().w(room).h_fill().pl(left).pr(EDGE).pb(12).gap(GAP).items_stretch().children_with_response(|ui| {
             for m in &who {
                 ui.key(&m.id, |ui| {
                     let r = self.one_card(ui, panel, m, wide);
@@ -764,6 +766,36 @@ mod tests {
             assert_eq!((c.to(text).0.len(), c.to(text).1), if on { (2, true) } else { (1, false) });
             assert_eq!(c.to(&format!("{text} @claude2")).0.len(), 1);
         }
+    }
+
+    #[test]
+    fn with_less_room_than_before_the_cards_stay_in_the_window() {
+        let mut h = chat(3, (1500, 800), true, talk());
+        let arrow = |h: &Harness<Window>| h.find(Role::Button, "下一張卡片").map(|b| b.rect());
+        assert!(arrow(&h).is_none(), "all in sight: nowhere to go");
+        let inside = |h: &Harness<Window>, wide: f32| {
+            let r = arrow(h).expect("the arrows, now that one is out of sight");
+            assert!(r.right() <= wide, "{r:?} of {wide}");
+            let r = h.find(Role::Button, "素材").map(|b| b.rect());
+            assert!(r.is_none_or(|r| r.right() <= wide), "{r:?} of {wide}");
+        };
+        // The bar at the side opened, then the window made smaller, then as it was.
+        h.app.prefs.side_open = true;
+        h.settle();
+        h.resize(1200, 800);
+        h.settle();
+        inside(&h, 1200.0);
+        picture(&mut h, "parallel_less_room");
+        h.click(Role::Button, "下一張卡片");
+        h.settle();
+        inside(&h, 1200.0);
+        h.app.prefs.side_open = false;
+        h.resize(1500, 800);
+        h.settle();
+        assert!(arrow(&h).is_none());
+        h.resize(900, 800);
+        h.settle();
+        inside(&h, 900.0);
     }
 
     #[test]
