@@ -511,7 +511,7 @@ impl Media {
     }
 
     fn menu(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, s: &Share, panel: &str, root: &Path) {
-        if ui.menu_item(tr!("引用到對話")).icon(icons::REPLY).clicked() {
+        if ui.menu_item(tr!("引用到對話")).icon(icons::QUOTE).clicked() {
             acts.push(Act::Attach { panel: panel.into(), path: s.path.clone() });
         }
         if ui.menu_item(tr!("另存新檔")).icon(icons::DOWNLOAD).clicked() {

@@ -1450,5 +1450,16 @@
  "＊": "＊",
  "＋": "+",
  "，最常犯：{}": "; the most common: {}",
- "：{s}": ": {s}"
+ "：{s}": ": {s}",
+  "新的討論串": "New thread",
+  "問 @{who}…（Enter 送出）": "Ask @{who}… (Enter to send)",
+  "回覆中…": "Replying…",
+  "已帶回": "Brought back",
+  "等你回": "Waiting for you",
+  "記憶查證": "Memory check",
+  "這則和之後的 {n} 則訊息會被刪除": "This message and what follows ({n#message|messages}) will be deleted",
+  "等 agent 回完…": "Waiting for the reply…",
+  "回覆 @{who}…（Enter 送出）": "Reply to @{who}… (Enter to send)",
+  "帶回聊天": "Bring back to chat",
+  "請 agent 整理結論，貼回聊天": "Ask the agent for a conclusion and post it to the chat"
 }

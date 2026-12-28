@@ -1,6 +1,7 @@
 //! A project's Wiki: the decisions its chats' recaps brought to it, by chapter, each with how it
 //! came to be, and its terms (ui/src/WikiViews.tsx).
 
+use crate::quote;
 use crate::books::{Decision, Run, Sorting, Wiki, WikiTerm};
 use crate::icons;
 use crate::look::{clock, date, look, tool, tool_if, Look};
@@ -236,11 +237,14 @@ impl Window {
         let run = self.model.books.runs.get(&project).cloned();
         let open = self.wiki.open;
         ui.column().w_fill().px(12).py(10).gap(6).rounded(10).border(1, l.line).bg(l.raised).children(|ui| {
+            let over = quote::over(ui);
             let (_, head) = ui.row().w_fill().gap(6).items_center().children_with_response(|ui| {
+                quote::grip(ui, over, -12.0);
                 ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
                 ui.icon(icons::PIN).size(13).text_color(l.dim);
                 ui.text("Wiki").text_size(13.5).font_semibold();
                 ui.spacer();
+                quote::button(ui, &mut self.acts, panel, quote::of("wiki", panel, "Wiki"));
                 if tool_if(ui, icons::RELOAD.at(14.0), tr!("對照原始訊息整理 Wiki：移出一次性或沒同意過的、標出被取代的。檢查過且沒變的不會重查，全部可以復原。"), false, run.is_none()).clicked() {
                     self.sort_wiki(&project, panel);
                 }
@@ -261,6 +265,8 @@ impl Window {
                     self.open_wiki(ui, &project, panel, false, None);
                 }
             });
+            quote::set_over(ui, over, &head);
+            quote::drag(ui, &head, panel, &quote::of("wiki", panel, "Wiki"), "Wiki");
             if head.clicked() {
                 self.wiki.open = !open;
             }
@@ -289,11 +295,18 @@ impl Window {
                 if open {
                     for (i, (c, items)) in all.iter().enumerate() {
                         ui.key(("chapter", i), |ui| {
+                            let over = quote::over(ui);
                             let (_, r) = ui.row().w_fill().px(6).py(4).gap(8).rounded(6).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
+                                quote::grip(ui, over && !c.is_empty(), -5.0);
                                 ui.text(i + 1).mono().text_size(11.5).text_color(l.dim);
                                 ui.text(chapter_name(c)).text_size(12.5).w_fill();
                                 ui.text(items.len()).mono().text_size(11).text_color(l.dim);
                             });
+                            // Those of no chapter can't be named to an agent.
+                            quote::set_over(ui, over, &r);
+                            if !c.is_empty() {
+                                quote::drag(ui, &r, panel, &quote::part("wiki", panel, c, c), c);
+                            }
                             if r.clicked() {
                                 self.open_wiki(ui, &project, panel, false, Some(c));
                             }

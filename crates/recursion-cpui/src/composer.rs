@@ -294,6 +294,9 @@ impl Window {
                     ui.set_cursor(cpui::CursorIcon::ResizeVertical);
                 }
                 let mut high = 0.0;
+                // Something of this chat on its way: the box says where it goes.
+                let coming = ui.drag_payload::<crate::quote::Carried>().is_some_and(|c| c.panel == panel);
+                let rest = if coming { l.accent } else { rest };
                 let (lists, whole) = ui.column().w_fill().bg(l.field).rounded(16).border(1, rest).focus_within(|s| s.border(1, edge)).px(8).pt(9).pb(7).gap(4).children_with_response(|ui| {
                     let mut format = None;
                     if self.formats {
@@ -388,6 +391,12 @@ impl Window {
                     }
                     lists
                 });
+                let mut target = ui.drop_target::<crate::quote::Carried>(&whole);
+                if target.payload().is_some_and(|c| c.panel == panel) {
+                    if let Some(c) = target.drop() {
+                        self.acts.push(Act::Quoted { panel: c.panel, what: c.what });
+                    }
+                }
                 if handle.double_clicked() {
                     (self.prefs.box_high, self.tall) = (0.0, false);
                 } else if let (true, false, Some((_, y))) = (handle.pressed(), ui.input().pressed, ui.pointer()) {

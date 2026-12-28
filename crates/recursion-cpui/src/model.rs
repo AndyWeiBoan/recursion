@@ -312,6 +312,7 @@ pub struct Artifact {
 pub struct ThreadMsg {
     pub from: String,
     pub text: String,
+    pub ts: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -324,6 +325,8 @@ pub struct Thread {
     pub whole: bool,
     pub quote: String,
     pub agent: String,
+    /// The agent's own fork for it: none before it first answered.
+    pub fork: Option<String>,
     pub messages: Vec<ThreadMsg>,
     pub status: String,
     pub updated: u64,

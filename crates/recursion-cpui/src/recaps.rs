@@ -1,6 +1,7 @@
 //! Recaps: a chat put away up to a message, its card in Materials, the draft of its summary looked
 //! over on it, and the read-only view of its messages (ui/src/RecapViews.tsx).
 
+use crate::quote;
 use crate::books::{Books, Chapter, Draft, Making, Mark, Recap, SUMMARY_MAX};
 use crate::icons;
 use crate::look::{clock, date, look, now, tool, tool_if, Look};
@@ -368,7 +369,9 @@ impl Window {
         let open = if let Some(m) = making.as_ref().filter(|_| drafting) { m.open } else { self.recaps.open.contains(&r.id) };
         let mut gone = false;
         ui.column().w_fill().px(12).pt(10).rounded(10).border(1, l.line).bg(l.raised).children(|ui| {
+            let over = quote::over(ui);
             let (_, head) = ui.row().w_fill().gap(6).items_center().children_with_response(|ui| {
+                quote::grip(ui, over && mine, -12.0);
                 ui.row().w(12).children(|ui| {
                     if folds {
                         ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
@@ -376,6 +379,11 @@ impl Window {
                 });
                 ui.text(r.name()).text_size(13.5).font_semibold().truncate();
             });
+            // This chat's own: `chat_read` reads no other's.
+            quote::set_over(ui, over, &head);
+            if mine {
+                quote::drag(ui, &head, panel, &quote::of("recap", r.id, &r.name()), &r.name());
+            }
             if head.clicked() && folds {
                 match making.as_mut().filter(|_| drafting) {
                     Some(m) => m.open = !open,
@@ -404,11 +412,17 @@ impl Window {
                 if open && !drafting {
                     for (i, c) in r.draft.chapters.iter().enumerate() {
                         ui.key(("chapter", i), |ui| {
+                            let over = quote::over(ui);
                             let (_, hit) = ui.row().w_fill().px(6).py(4).gap(8).rounded(6).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
+                                quote::grip(ui, over && mine, -5.0);
                                 ui.text(i + 1).mono().text_size(11.5).text_color(l.dim);
                                 ui.text(&c.title).text_size(12.5).w_fill();
                                 ui.text(format_args!("#{}–#{}", c.from, c.to)).mono().text_size(11).text_color(l.dim);
                             });
+                            quote::set_over(ui, over, &hit);
+                            if mine {
+                                quote::drag(ui, &hit, panel, &quote::part("recap", r.id, format_args!("{}-{}", c.from, c.to), &c.title), &c.title);
+                            }
                             if hit.clicked() {
                                 self.read_recap(ui, Of::Chat(panel.into()), r.id, Some(c.from));
                             }
@@ -453,6 +467,7 @@ impl Window {
                     }
                     return;
                 }
+                quote::button(ui, &mut self.acts, panel, quote::of("recap", r.id, &r.name()));
                 if let Some(m) = &making {
                     if let Some(d) = &m.draft {
                         if ui.button(tr!("存檔")).primary().small().disabled(!d.ready()).clicked() {

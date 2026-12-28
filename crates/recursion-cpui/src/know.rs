@@ -1,6 +1,7 @@
 //! Knowledge: its page (ui/src/Knowledge.tsx), a chat's part of it in Materials
 //! (KnowledgePane.tsx), and what an agent would change of it, in the chat (KnowledgeChange.tsx).
 
+use crate::quote;
 use crate::books::{Books, Change, Field, Happened, Item, Knowledge, Lesson, Listed, MemoryRow, Version, WikiRow};
 use crate::dash::{picker, segments};
 use crate::icons;
@@ -1466,7 +1467,9 @@ impl Window {
             let under: Vec<usize> = manual.iter().copied().filter(|&i| within(all[i].group, g) && !single(&all[i])).collect();
             ui.key(("group", *g), |ui| {
                 let shut = self.know.shut.contains(*g);
-                let (_, r) = ui.row().w_fill().h(32).pl(8).pr(2).gap(7).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+                let over = quote::over(ui);
+                let (_, r) = ui.row().w_fill().h(32).pl(15).pr(2).gap(7).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+                    quote::grip(ui, over, 1.0);
                     if !there {
                         ui.icon(if shut { icons::EXPAND } else { icons::DROPDOWN }).size(12).text_color(l.dim);
                     }
@@ -1474,8 +1477,11 @@ impl Window {
                     ui.text(g).text_size(13).truncate();
                     ui.spacer();
                     ui.text(if there { tr!("自動看得到").into() } else { tr!("整個群組 · {}", under.len()) }).text_size(11.5).text_color(l.dim);
+                    quote::button(ui, &mut self.acts, panel, quote::of("knowledge", format_args!("g:{g}"), g));
                     self.unref(ui, panel, &format!("g:{g}"));
                 });
+                quote::set_over(ui, over, &r);
+                quote::drag(ui, &r, panel, &quote::of("knowledge", format_args!("g:{g}"), g), g);
                 if r.clicked() && !there && !self.know.shut.remove(*g) {
                     self.know.shut.insert(g.to_string());
                 }
@@ -1505,7 +1511,13 @@ impl Window {
     #[allow(clippy::too_many_arguments)]
     fn known(&mut self, ui: &mut Ui<'_>, l: Look, k: &Knowledge, panel: &str, project: &str, r: &Row<'_>, depth: usize, by_hand: bool) {
         let given = k.refs.get(panel).and_then(|all| all.iter().find(|x| x.id == r.key));
-        let (_, hit) = ui.row().w_fill().h(32).pl(8).pr(2).gap(7).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+        let what = match r.of {
+            What::Recap(x) if x.recap.chat == panel => quote::of("recap", x.recap.id, &r.name),
+            _ => quote::of("knowledge", r.key, &r.name),
+        };
+        let over = quote::over(ui);
+        let (_, hit) = ui.row().w_fill().h(32).pl(15).pr(2).gap(7).items_center().rounded(8).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+            quote::grip(ui, over, 1.0);
             deep(ui, depth);
             ui.icon(kind_icon(r.kind)).size(14).text_color(l.dim);
             ui.text(&r.name).text_size(13).truncate();
@@ -1518,10 +1530,13 @@ impl Window {
             ui.spacer();
             let v = if r.version > 0 { format!(" · v{}", r.version) } else { String::new() };
             ui.text(format_args!("{}{v}", group_name(r.group))).text_size(11.5).text_color(l.dim);
+            quote::button(ui, &mut self.acts, panel, what.clone());
             if by_hand {
                 self.unref(ui, panel, r.key);
             }
         });
+        quote::set_over(ui, over, &hit);
+        quote::drag(ui, &hit, panel, &what, &r.name);
         if !hit.clicked() {
             return;
         }

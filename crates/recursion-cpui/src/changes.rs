@@ -6,6 +6,7 @@ use crate::chat::IN;
 use crate::icons;
 use crate::look::{look, tool, tool_if, Look};
 use crate::model::Msg;
+use crate::syntax::{self, Inks, Open};
 use crate::view::{Act, Window};
 use cpui::Ui;
 use serde::Deserialize;
@@ -41,6 +42,7 @@ pub struct Line {
     was: Option<usize>,
     is: Option<usize>,
     text: String,
+    inks: Inks,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +65,8 @@ pub struct Looking {
     pub last: bool,
     /// It has been brought into view.
     pub still: bool,
+    /// Why they can't be shown: the daemon's word, come instead of them.
+    pub gone: Option<String>,
 }
 
 /// A row of the file as it is shown.
@@ -120,15 +124,31 @@ fn step(changes: &[(usize, usize)], at: usize, top: usize, end: usize, on: bool)
 
 fn lines(s: &Side) -> Vec<Line> {
     let d = TextDiff::configure().timeout(std::time::Duration::from_millis(300)).diff_lines(&s.before, &s.after);
-    d.iter_all_changes().map(|c| Line {
-        how: match c.tag() {
-            ChangeTag::Equal => ' ',
-            ChangeTag::Insert => '+',
-            ChangeTag::Delete => '-',
-        },
-        was: c.old_index().map(|i| i + 1),
-        is: c.new_index().map(|i| i + 1),
-        text: c.value().trim_end_matches(['\n', '\r']).replace('\t', "    "),
+    let lang = syntax::lang(&s.path);
+    // What a line leaves open, before and after each by its own.
+    let (mut was, mut is) = (Open::default(), Open::default());
+    d.iter_all_changes().map(|c| {
+        let text = c.value().trim_end_matches(['\n', '\r']).replace('\t', "    ");
+        let mut inks = vec![];
+        if let Some(lang) = lang {
+            if c.tag() != ChangeTag::Insert {
+                inks = lang.inks(&text, &mut was);
+            }
+            if c.tag() != ChangeTag::Delete {
+                inks = lang.inks(&text, &mut is);
+            }
+        }
+        Line {
+            how: match c.tag() {
+                ChangeTag::Equal => ' ',
+                ChangeTag::Insert => '+',
+                ChangeTag::Delete => '-',
+            },
+            was: c.old_index().map(|i| i + 1),
+            is: c.new_index().map(|i| i + 1),
+            text,
+            inks,
+        }
     }).collect()
 }
 
@@ -184,7 +204,7 @@ fn half(ui: &mut Ui<'_>, l: Look, x: Option<&Line>, n: Option<usize>, digits: f3
     if let Some(c) = ink { row.bg(c.alpha(0.13)) } else { row }.children(|ui| {
         ui.row().w(digits * 7.5 + 4.0).justify_end().children(|ui| drop(ui.text(n.unwrap_or(0)).mono().text_size(11.5).line_height(20).text_color(l.dim2)));
         ui.text(match x.how { '-' => "−", '+' => "+", _ => " " }).mono().text_size(12).line_height(20).text_color(ink.unwrap_or(l.dim));
-        ui.text(&x.text).mono().text_size(12).line_height(20).selectable().w_fill();
+        syntax::show(ui, &x.text, &x.inks, 12.0, true);
     });
 }
 
@@ -218,7 +238,13 @@ impl Window {
         let cards = self.model.chats.values().flat_map(|c| &c.messages).find(|m| m.changes == v.id).map(|m| m.changed.clone()).unwrap_or_default();
         ui.dialog("changes").pane(1440.0, 900.0).children(|ui| {
             let Some(files) = files else {
-                ui.column().fill().center().children(|ui| drop(ui.spinner()));
+                ui.column().fill().center().gap(12).children(|ui| {
+                    let Some(why) = &v.gone else { return drop(ui.spinner()) };
+                    ui.text(why).text_size(13).text_color(l.dim);
+                    if ui.button(tr!("關閉")).outline().small().clicked() {
+                        ui.close_dialog("changes");
+                    }
+                });
                 return;
             };
             let side = ui.available_width() - 271.0;

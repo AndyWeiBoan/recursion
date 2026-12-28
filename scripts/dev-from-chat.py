@@ -52,6 +52,21 @@ for name in set(re.findall(r"images/([0-9a-f]+\.[a-z]+)", raw)):
     if os.path.exists(f"{real}/images/{name}"):
         shutil.copy2(f"{real}/images/{name}", f"{dev}/images/{name}")
 
+# What its turns changed in files, and the files its agents shared from the project (not in git).
+copytree(f"{real}/changes/{chat}", f"{dev}/changes/{chat}")
+for m in ws.get("messages", []):
+    if m.get("kind") != "tool" or not str(m.get("name", "")).endswith("file_share"):
+        continue
+    try:
+        path = json.loads(m.get("detail") or "")["path"]
+    except (ValueError, KeyError, TypeError):
+        continue
+    src = os.path.realpath(os.path.join(cwd, path))
+    rel = os.path.relpath(src, os.path.realpath(cwd))
+    if not rel.startswith("..") and os.path.isfile(src) and not os.path.exists(f"{sandbox}/{rel}"):
+        os.makedirs(os.path.dirname(f"{sandbox}/{rel}"), exist_ok=True)
+        shutil.copy2(src, f"{sandbox}/{rel}")
+
 # The logins: the account list, and their folders linked (a Codex one's login is a file there; an
 # added Claude account's is in the keychain under its folder's path, so it may ask to log in again).
 shutil.copy2(f"{real}/accounts.json", f"{dev}/accounts.json")
