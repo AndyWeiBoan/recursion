@@ -12,12 +12,11 @@ RunInit=true
 Volume=rq-runner:/home/runner
 # Uploads go by it (way_out.py).
 Volume=%h/rq-runner/way:/run/way
-# Told to stop, it signs off: GitHub otherwise holds the old connection, and jobs wait for minutes.
-Environment=RUNNER_MANUALLY_TRAP_SIG=1
-StopTimeout=30
 PodmanArgs=--memory 16g --memory-swap 24g --cpu-shares 128
 
 [Service]
+# Signs off before it is stopped: GitHub otherwise holds the old connection, and jobs wait for minutes.
+ExecStop=-podman exec rq-runner sh -c "pkill -INT -f [R]unner.Listener; for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -f [R]unner.Listener >/dev/null || exit 0; sleep 1; done"
 Restart=always
 RestartSec=20
 Nice=10
