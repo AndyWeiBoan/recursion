@@ -400,10 +400,14 @@ enum In {
     WsRemoveAllAgents { panel: String },
     WsRenameAgent { panel: String, member: String, alias: String },
     WsAgentSettings { panel: String, member: String, alias: String, model: Option<String>, effort: Option<String>, #[serde(default)] prompt: String, mode: workspace::PermMode, #[serde(default)] guides: workspace::Overrides, #[serde(default)] mcp: workspace::Overrides, #[serde(default)] skills: workspace::Overrides, #[serde(default)] rule_picks: workspace::Overrides },
-    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] spells: Vec<workspace::SpellUse>, #[serde(default)] sel: Option<workspace::CodeSel>, #[serde(default)] sels: Vec<workspace::CodeSel>, #[serde(default)] doubts: Vec<u64>, #[serde(default)] swarm: Option<String> },
+    WsSend { panel: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] reply_quote: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] spells: Vec<workspace::SpellUse>, #[serde(default)] sel: Option<workspace::CodeSel>, #[serde(default)] sels: Vec<workspace::CodeSel>, #[serde(default)] doubts: Vec<u64>, #[serde(default)] swarm: Option<String>,
+        /// From one agent's own box (Parallel): for it alone.
+        #[serde(default)] to: Option<String> },
+    /// The chat's agents each by themselves (Parallel), or in one conversation (Normal).
+    WsParallel { panel: String, on: bool },
     /// Start the chat again from the human's message `msg`: it and everything after are deleted,
     /// the agents' conversations go back to before it, and `text` is sent in its place.
-    WsRewind { panel: String, msg: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] spells: Vec<workspace::SpellUse> },
+    WsRewind { panel: String, msg: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] spells: Vec<workspace::SpellUse>, #[serde(default)] to: Option<String> },
     /// The project's files, for the 📎 picker.
     FilesList { panel: String },
     /// The Skills this chat's agents have, for the composer's Skill menu.
@@ -513,7 +517,7 @@ enum In {
     EditorOpen { panel: String, path: String, #[serde(default)] line: u64, editor: String },
     /// Mute an agent (`member`), or every agent of the chat (none given), or let them speak again.
     WsMute { panel: String, #[serde(default)] member: Option<String>, on: bool },
-    WsSendNow { panel: String },
+    WsSendNow { panel: String, #[serde(default)] member: Option<String> },
     /// Take back a human message still waiting in the queue, to the human's box.
     WsUnqueue { panel: String, msg: String },
     /// `refresh`: ask the CLI again rather than answer from what was asked lately.
@@ -2456,7 +2460,7 @@ impl App {
                 }
                 self.keep_removed(&panel, gone);
             }
-            WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill, spells, sel, sels, doubts, swarm } => {
+            WsSend { panel, text, reply_to, reply_quote, files, refs, asks, skill, spells, sel, sels, doubts, swarm, to } => {
                 // A task's chat is read only: the human says what they want to the project agent.
                 if self.state.lock().unwrap().is_task_chat(&panel) {
                     return Err(tr!("project.err.taskChat"));
@@ -2486,12 +2490,12 @@ impl App {
                 if let Some(lead) = swarm.as_deref() {
                     self.hub.swarm_start(&panel, lead).await?;
                 }
-                self.hub.send(&panel, text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks, skill, spells, sel.into_iter().chain(sels).collect(), &doubts).await?;
+                self.hub.send_to(&panel, to.as_deref(), text, cwd, None, reply_to.as_deref(), reply_quote.as_deref(), files, refs, asks, skill, spells, sel.into_iter().chain(sels).collect(), &doubts).await?;
                 changed = false;
             }
-            WsRewind { panel, msg, text, reply_to, files, refs, asks, skill, spells } => {
+            WsRewind { panel, msg, text, reply_to, files, refs, asks, skill, spells, to } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
-                self.hub.rewind(&panel, &msg, text, cwd, reply_to.as_deref(), files, refs, asks, skill, spells).await?;
+                self.hub.rewind(&panel, &msg, to.as_deref(), text, cwd, reply_to.as_deref(), files, refs, asks, skill, spells).await?;
                 changed = false;
             }
             WsSkills { panel } => {
@@ -2854,16 +2858,27 @@ impl App {
                 changed = false;
             }
             EditorOpen { panel, path, line, editor } => {
-                self.file_tool(&panel, &serde_json::json!({ "editor": editor, "files": [{ "path": path, "line": line.max(1) }] }))?;
+                self.file_tool(&panel, "", &serde_json::json!({ "editor": editor, "files": [{ "path": path, "line": line.max(1) }] }))?;
             }
             WsMute { panel, member, on } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 self.hub.mute(&panel, member.as_deref(), on, cwd).await?;
                 changed = false;
             }
-            WsSendNow { panel } => {
+            WsParallel { panel, on } => {
+                if self.state.lock().unwrap().is_task_chat(&panel) {
+                    return Err(tr!("project.err.taskChat"));
+                }
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
-                self.hub.send_now(&panel, cwd).await;
+                self.hub.set_parallel(&panel, on, &cwd)?;
+                changed = false;
+            }
+            WsSendNow { panel, member } => {
+                let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
+                match member {
+                    Some(m) => self.hub.send_now_to(&panel, &m, cwd).await,
+                    None => self.hub.send_now(&panel, cwd).await,
+                }
                 changed = false;
             }
             WsUnqueue { panel, msg } => {

@@ -123,7 +123,7 @@ pub fn message(panel: &str, d: &Draft) -> Value {
     m
 }
 
-fn picture(panel: &str, png: &[u8]) -> Value {
+pub fn picture(panel: &str, png: &[u8]) -> Value {
     json!({ "t": "image_paste", "panel": panel, "data": base64::engine::general_purpose::STANDARD.encode(png), "mime": "image/png" })
 }
 
@@ -144,9 +144,8 @@ fn artist(chat: &Chat, text: &str) -> Option<String> {
     .map(|m| m.alias.clone())
 }
 
-/// Everyone still at work, on one line over the box: scrolling up never hides it.
 /// The human's messages their agents haven't taken yet: each can come back to the box, or all go now.
-fn queue(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: &str) {
+pub fn queue(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: &str) {
     // Those that wait for the same agents stand together.
     let mut all: Vec<(Vec<&str>, Vec<&crate::model::Msg>)> = Vec::new();
     for w in &chat.waiting {
@@ -174,7 +173,9 @@ fn queue(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: &str
                     ui.row().w_fill().h(28).pl(18).gap(4).items_center().children(|ui| {
                         let said = if m.text.trim().is_empty() { m.files.join(", ") } else { m.text.split_whitespace().collect::<Vec<_>>().join(" ") };
                         ui.row().w_fill().children(|ui| drop(ui.text(said).text_size(13).truncate()));
-                        if ui.button(tr!("撤回")).ghost().small().clicked() {
+                        // Said to all in Parallel, another agent may have it already.
+                        let given = chat.waiting.iter().any(|w| w.given.contains(&m.id));
+                        if !given && ui.button(tr!("撤回")).ghost().small().clicked() {
                             acts.push(Act::Send(json!({ "t": "ws_unqueue", "panel": panel, "msg": m.id })));
                         }
                         // It sends all that waits: once.
@@ -188,6 +189,23 @@ fn queue(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: &str
     });
 }
 
+/// What the agent of a card is on, over its box.
+pub fn line_of(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: &str) {
+    let all = chat.doing();
+    let Some((_, what, step)) = all.first() else { return };
+    let (busy, ink) = (chat.active, ui.theme().foreground);
+    ui.row().w_fill().h(24).pl(6).gap(8).items_center().children(|ui| {
+        if busy {
+            ui.spinner().size(12);
+        }
+        ui.row().w_fill().children(|ui| drop(ui.text(what).text_size(12.5).text_color(if *step { ink } else { l.dim }).truncate()));
+        if busy && tool(ui, icons::STOP.at(12.0).lit(), tr!("停止它"), false).clicked() {
+            acts.push(Act::Send(json!({ "t": "ws_stop", "panel": panel })));
+        }
+    });
+}
+
+/// Everyone still at work, on one line over the box: scrolling up never hides it.
 fn busy_line(ui: &mut Ui<'_>, l: Look, chat: &Chat) {
     let all = chat.doing();
     if all.is_empty() {
@@ -215,18 +233,23 @@ fn busy_line(ui: &mut Ui<'_>, l: Look, chat: &Chat) {
 }
 
 impl Window {
+    /// Files dropped on a box: the daemon lets them in to its chat, and says so.
+    pub fn take_files(&mut self, ui: &Ui<'_>, panel: &str, files: Vec<std::path::PathBuf>) {
+        if self.far.is_some() {
+            self.take_over(ui.waker(), panel, files);
+        } else {
+            let paths: Vec<_> = files.iter().map(|p| p.to_string_lossy()).collect();
+            self.acts.push(Act::Send(json!({ "t": "files_grant", "panel": panel, "paths": paths })));
+        }
+    }
+
     pub fn composer(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let l = look(ui);
         let away = self.away.is_some();
         // Dropped on the window, wherever: the daemon lets them in to the chat and says so.
-        if !ui.dropped_files().is_empty() {
+        if !std::mem::take(&mut self.dropped) && !ui.dropped_files().is_empty() {
             let files = ui.dropped_files().to_vec();
-            if self.far.is_some() {
-                self.take_over(ui.waker(), panel, files);
-            } else {
-                let paths: Vec<_> = files.iter().map(|p| p.to_string_lossy()).collect();
-                self.acts.push(Act::Send(json!({ "t": "files_grant", "panel": panel, "paths": paths })));
-            }
+            self.take_files(ui, panel, files);
         }
         let mut draft = self.drafts.remove(panel).unwrap_or_default();
         // Out of the model while the box is drawn: its parts change the window.
@@ -264,10 +287,15 @@ impl Window {
         let mut go = false;
         let most = (ui.window_size().1 * 0.6).max(160.0);
         let tall = if self.tall { most } else { self.prefs.box_high.min(most) };
-        ui.column().w_fill().px(20).pb(18).items_center().children(|ui| {
-            ui.column().w_fill().max_w(WIDE).gap(6).children(|ui| {
-                busy_line(ui, l, &chat);
-                queue(ui, &mut self.acts, l, &chat, panel);
+        // Under one card or two it is as wide as they are.
+        let (side, wide) = crate::cards::under(&chat, ui.available_width()).map_or((20.0, WIDE as f32), |w| (crate::cards::EDGE, w));
+        ui.column().w_fill().px(side).pb(18).items_center().children(|ui| {
+            ui.column().w_fill().max_w(wide).gap(6).children(|ui| {
+                // In Parallel each card says it of its own.
+                if !chat.mode.parallel {
+                    busy_line(ui, l, &chat);
+                    queue(ui, &mut self.acts, l, &chat, panel);
+                }
                 if let Some(at) = back {
                     let n = chat.messages[at + 1..].iter().filter(|m| m.kind == "text").count();
                     ui.row().w_fill().h(30).px(10).gap(8).items_center().rounded(8).border(1, l.err.alpha(0.5)).children(|ui| {
@@ -294,6 +322,9 @@ impl Window {
                     ui.set_cursor(cpui::CursorIcon::ResizeVertical);
                 }
                 let mut high = 0.0;
+                // Something of this chat on its way: the box says where it goes.
+                let coming = ui.drag_payload::<crate::quote::Carried>().is_some_and(|c| c.panel == panel);
+                let rest = if coming { l.accent } else { rest };
                 let (lists, whole) = ui.column().w_fill().bg(l.field).rounded(16).border(1, rest).focus_within(|s| s.border(1, edge)).px(8).pt(9).pb(7).gap(4).children_with_response(|ui| {
                     let mut format = None;
                     if self.formats {
@@ -322,7 +353,7 @@ impl Window {
                         let mut th = ui.theme().with_font_size(15);
                         th.muted_foreground = l.dim2;
                         ui.with_theme(th, |ui| {
-                            let input = ui.text_input(&mut draft.text).placeholder(tr!("傳訊息（沒有 @ 就問全部 agent；Enter 送出，Shift+Enter 換行）")).unframed().w_fill();
+                            let input = ui.text_input(&mut draft.text).placeholder(if chat.mode.parallel { tr!("廣播給所有 agent（@ 誰就只給誰）") } else { tr!("傳訊息（沒有 @ 就問全部 agent；Enter 送出，Shift+Enter 換行）") }).unframed().w_fill();
                             // Of several chats on screen, the one in use.
                             let input = if self.open.as_deref() == Some(panel) { input.autofocus() } else { input };
                             if tall > 0.0 { input.multiline(1).h(tall).response() } else { input.multiline(1).max_rows(10).response() }
@@ -388,6 +419,12 @@ impl Window {
                     }
                     lists
                 });
+                let mut target = ui.drop_target::<crate::quote::Carried>(&whole);
+                if target.payload().is_some_and(|c| c.panel == panel) {
+                    if let Some(c) = target.drop() {
+                        self.acts.push(Act::Quoted { panel: c.panel, what: c.what });
+                    }
+                }
                 if handle.double_clicked() {
                     (self.prefs.box_high, self.tall) = (0.0, false);
                 } else if let (true, false, Some((_, y))) = (handle.pressed(), ui.input().pressed, ui.pointer()) {
@@ -467,7 +504,7 @@ impl Window {
     }
 
     /// What goes with the words: files, spells, a Skill. Each is taken off by a click.
-    fn with_it(&mut self, ui: &mut Ui<'_>, panel: &str, d: &mut Draft, l: Look) {
+    pub fn with_it(&mut self, ui: &mut Ui<'_>, panel: &str, d: &mut Draft, l: Look) {
         if d.files.is_empty() && d.spells.is_empty() && d.skill.is_none() && d.refs.is_empty() && d.asks.is_empty() {
             return;
         }
@@ -688,7 +725,7 @@ impl Window {
     }
 
     /// The rest of what is done to an agent (AgentMenuItems in ui/src/SessionTree.tsx).
-    fn member_menu(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member) {
+    pub fn member_menu(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member) {
         if ui.menu_item(tr!("設定…")).clicked() {
             self.acts.push(Act::AgentSettings(panel.into(), Some(m.id.clone())));
         }
@@ -723,7 +760,7 @@ impl Window {
     }
 
     /// Which kind to add, as the last of its kind was; it stays open to add more.
-    fn quick_add(&mut self, ui: &mut Ui<'_>, panel: &str) {
+    pub fn quick_add(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let l = look(ui);
         ui.column().w_fill().m(-8).children(|ui| {
             for (kind, name) in [("claude", "Claude"), ("codex", "Codex")] {
@@ -776,7 +813,7 @@ impl Window {
     fn names(&mut self, ui: &mut Ui<'_>, whole: &Response, chat: &Chat, l: Look) -> Option<String> {
         let at = Place::Anchored { anchor: whole.rect(), side: Side::Top, align: Align::Start };
         let mut clicked = None;
-        ui.overlay_for(whole, at).w(220).p(4).bg(l.field).border(1, l.line).rounded(10).shadow(18, 6, cpui::Color::hex(0).alpha(0.35)).children(|ui| {
+        ui.overlay_for(whole, at).w(whole.rect().w.min(320.0)).p(4).bg(l.field).border(1, l.line).rounded(10).shadow(18, 6, cpui::Color::hex(0).alpha(0.35)).children(|ui| {
             for (i, name) in self.mention.names.iter().enumerate() {
                 ui.key(name, |ui| {
                     let m = chat.members.iter().find(|m| m.alias == *name);
@@ -786,7 +823,8 @@ impl Window {
                             Some(m) => avatar(ui, &m.kind, 18),
                             None => ui.row().size(18, 18).rounded_full().bg(l.line_strong).center().children(|ui| drop(ui.text(tr!("＊")).text_size(10).font_bold().text_color(cpui::Color::hex(0xffffff)))),
                         }
-                        ui.text(format_args!("@{name}")).text_size(12.5);
+                        // On one line however long: its row is as high as one.
+                        ui.text(format_args!("@{name}")).text_size(12.5).truncate();
                         ui.spacer();
                         ui.text(m.map_or(tr!("所有 agent").to_string(), |m| m.model_name())).text_size(11).text_color(l.dim).truncate();
                     });

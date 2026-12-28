@@ -4,7 +4,7 @@
 
 use serde_json::{json, Value};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Tells the hook which file is its agent's.
 pub const ENV: &str = "RECURSION_GATE";
@@ -39,6 +39,64 @@ pub fn open(panel: &str, member: &str) {
     let _ = std::fs::remove_file(file(panel, member));
 }
 
+/// While an agent works in its own copy of the project (agents/parallel.rs), its edit tools are
+/// kept out of the project itself: `(project, copy)`, or None when it is back in the project.
+/// Kept beside its gate, which comes and goes. What its commands do can't be told beforehand:
+/// that is looked at after the turn.
+pub fn fence(panel: &str, member: &str, place: Option<(&Path, &Path)>) {
+    let file = file(panel, member).with_extension("fence");
+    match place {
+        Some((root, copy)) => write(&file, &json!({ "root": root, "copy": copy })),
+        None => drop(std::fs::remove_file(file)),
+    }
+}
+
+/// The files an edit tool's call is about to change.
+fn edited(asked: &Value) -> Vec<PathBuf> {
+    let input = &asked["tool_input"];
+    let at = |p: &str| Path::new(asked["cwd"].as_str().unwrap_or("")).join(p);
+    match asked["tool_name"].as_str() {
+        Some("Edit" | "Write" | "MultiEdit" | "NotebookEdit") => ["file_path", "notebook_path"].iter().filter_map(|k| input[*k].as_str()).map(at).collect(),
+        // Codex's: a patch that names each file.
+        Some("apply_patch") => {
+            let mut text = vec![];
+            fn words<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+                match v {
+                    Value::String(s) => out.push(s),
+                    Value::Array(a) => a.iter().for_each(|x| words(x, out)),
+                    Value::Object(o) => o.values().for_each(|x| words(x, out)),
+                    _ => {}
+                }
+            }
+            words(input, &mut text);
+            text.iter().flat_map(|t| t.lines()).filter_map(|l| ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "].iter().find_map(|p| l.strip_prefix(p))).map(|p| at(p.trim())).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// What the hook answers to an edit of the project's files from an agent with its own copy.
+pub(crate) fn outside(asked: &Value, fence: &Value) -> Option<Value> {
+    let (root, copy) = (fence["root"].as_str()?, fence["copy"].as_str()?);
+    let (top, own) = (crate::changes::real(Path::new(root)), crate::changes::real(Path::new(copy)));
+    let out = edited(asked).into_iter().find(|p| {
+        // `..` taken away: a file that isn't there yet has no real path.
+        let mut plain = PathBuf::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    plain.pop();
+                }
+                c => plain.push(c),
+            }
+        }
+        let p = crate::changes::real(&plain);
+        (p.starts_with(&top) || plain.starts_with(root)) && !p.starts_with(&own) && !plain.starts_with(copy)
+    })?;
+    let why = format!("Not changed: {} is in the human's own project folder. You work in your copy of it, {copy}: change the same file there.", out.display());
+    Some(json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why } }))
+}
+
 /// The hook's command, as a shell runs it.
 pub fn command() -> Option<String> {
     let exe = std::env::current_exe().ok()?.to_string_lossy().to_string();
@@ -60,11 +118,21 @@ fn answer(asked: &Value, gate: &Value, now: u64) -> Option<Value> {
 /// `recursiond gate`.
 pub fn run() {
     let Some(file) = std::env::var_os(ENV).map(PathBuf::from) else { return };
-    let Some(mut gate) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return };
+    let read = |f: &Path| std::fs::read(f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let (gate, fence) = (read(&file), read(&file.with_extension("fence")));
+    if gate.is_none() && fence.is_none() {
+        return;
+    }
     let mut asked = String::new();
     let _ = std::io::stdin().read_to_string(&mut asked);
+    let asked: Value = serde_json::from_str(&asked).unwrap_or_default();
+    if let Some(a) = fence.and_then(|f| outside(&asked, &f)) {
+        println!("{a}");
+        return;
+    }
+    let Some(mut gate) = gate else { return };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    if let Some(a) = serde_json::from_str(&asked).ok().and_then(|q| answer(&q, &gate, now)) {
+    if let Some(a) = answer(&asked, &gate, now) {
         println!("{a}");
         if gate["after"] == 0 {
             gate["told"] = true.into();

@@ -318,6 +318,25 @@ impl Window {
         }
     }
 
+    /// In Parallel: the card that has the one gone to, once it is fetched.
+    pub fn find_card(&mut self, panel: &str, cards: &[String]) -> Option<String> {
+        self.let_go_found(panel, cards.iter().all(|k| self.at_end.get(k) == Some(&true)));
+        let id = self.find.jump.as_ref().filter(|j| j.panel == panel)?.id.clone();
+        if !self.model.chats[panel].messages.iter().any(|m| m.id == id) {
+            self.find_line(panel);
+            return None;
+        }
+        let to = cards.iter().find(|k| self.carded.get(*k).is_some_and(|c| c.messages.iter().any(|m| m.id == id))).cloned();
+        match (&to, &mut self.find.jump) {
+            (Some(k), Some(j)) => j.panel = k.clone(),
+            _ => {
+                self.find.jump = None;
+                self.acts.push(Act::Say(tr!("這則訊息在聊天裡沒有顯示").into()));
+            }
+        }
+        to
+    }
+
     /// What was fetched to be gone to is let go of, once it is looked at no more: a long chat is
     /// tens of MB.
     pub fn let_go_found(&mut self, panel: &str, at_end: bool) {
@@ -358,7 +377,8 @@ mod tests {
             b
         };
         let marked = |b: &markdown::Block| match b {
-            markdown::Block::Para(r) | markdown::Block::CodeLit { runs: r, .. } => r.iter().filter(|r| r.bg.is_some()).map(|r| r.text.clone()).collect::<Vec<_>>(),
+            markdown::Block::CodeLit { text, lit, .. } => lit.at.iter().map(|r| text[r.clone()].to_string()).collect(),
+            markdown::Block::Para(r) => r.iter().filter(|r| r.bg.is_some()).map(|r| r.text.clone()).collect::<Vec<_>>(),
             _ => vec![],
         };
         let b = read("SCROLL");

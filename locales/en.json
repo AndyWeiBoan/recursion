@@ -966,6 +966,13 @@
   "queue.sendNowHint": "Interrupt them and send what waits now",
   "queue.unqueue": "Take back",
   "queue.unqueueHint": "Not sent yet: back to the box, to change or drop",
+  "parallel.kept": "@{alias} changed {files} files in its own copy, not merged into the project: branch `{branch}`",
+  "parallel.keptBusy": "@{alias} is still at work in its copy; {files} files changed so far, not merged into the project: branch `{branch}`",
+  "parallel.err.copy": "Couldn't make this agent's own copy of the project, so it didn't start: {error}",
+  "parallel.err.commit": "What was changed in the copy wasn't committed (the files are still in `{dir}`): {error}",
+  "parallel.left": "These new files may be secrets, too big or too many, so they weren't committed; they are still in the copy `{dir}`: {files}",
+  "parallel.strayed": "Changed files outside its copy, in your own project: {files}",
+  "parallel.maybe": "Files in your own project changed while its commands ran, by you or by it: {files}",
   "queue.alreadySent": "Already sent to the agents: it can't be taken back",
   "spell.seed.doc": "Doc",
   "spell.seed.todo": "Todo",
@@ -3379,5 +3386,9 @@
   "recap.section.mine": "This chat",
   "recap.section.mineNone": "No recap of this chat yet: one is made when the chat is put away.",
   "recap.section.others": "Other chats",
-  "recap.section.readOnly": "read only"
+  "recap.section.readOnly": "read only",
+  "parallel.line": "Parallel: each agent works on its own and doesn't see the others' answers. The window shows a card for each.",
+  "parallel.lineShared": "Parallel: each agent works on its own. This project isn't in git, so they share one folder.",
+  "parallel.toNormal": "Back to Normal",
+  "composer.toAll": "To all agents (@ someone for them only)"
 }

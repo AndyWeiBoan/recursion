@@ -396,7 +396,7 @@ body.panel-dragging, body.panel-dragging * { cursor: grabbing !important; user-s
 .md ul, .md ol { margin: 4px 0 8px; padding-left: 22px; }
 .md li { margin: 2px 0; }
 .md code { font-family: var(--mono); font-size: 12.5px; background: var(--raised); padding: 1px 5px; border-radius: 4px; }
-.md pre { background: var(--deep); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 6px 0 10px; }
+.md pre { background: var(--deep); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow: auto; max-height: 360px; margin: 6px 0 10px; }
 .md pre code { background: none; padding: 0; }
 /* Code colours, from the terminal palette. */
 .hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-type, .hljs-doctag { color: var(--syn-kw); }
@@ -676,6 +676,7 @@ body.page-hidden :is(.spin, .usage-refresh.spinning > .ic) { animation: none; }
 .add-hint { margin: -6px 0 0; font-size: 11.5px; color: var(--dim); text-align: center; }
 
 .queue-bar { position: absolute; left: 14px; right: 14px; bottom: calc(100% + 6px); display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 9px; padding: 6px 8px 6px 12px; font-size: 12.5px; color: var(--dim); box-shadow: 0 10px 24px -12px color-mix(in srgb, #000 calc(80% * var(--shade)), transparent); }
+.parallel-line { display: flex; align-items: center; gap: 8px; padding: 0 4px 4px; font-size: 12.5px; color: var(--dim); }
 .queue-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .queue-list > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* What waits: who for and "interrupt and send" on top, each message under it with its own "take back". */

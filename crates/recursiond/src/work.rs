@@ -115,6 +115,14 @@ fn about(r: &Ran, tree: &Path, path: &str, trees: &[(PathBuf, String)]) -> u8 {
     (named(tree) || home && !trees.iter().any(|t| t.0 != tree && named(&t.0))) as u8
 }
 
+/// Whether a command names the project's folder itself, or climbs out of a worktree in it.
+pub fn reaches(told: &str, root: &str) -> bool {
+    let root = root.trim_end_matches('/');
+    let short = dirs::home_dir().and_then(|h| Path::new(root).strip_prefix(h).ok().map(|p| format!("~/{}", p.display())));
+    let named = |r: &str| told.match_indices(r).any(|(i, m)| !told[i + m.len()..].starts_with("/.recursion/worktrees/") && !told[i + m.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_'));
+    !root.is_empty() && named(root) || short.is_some_and(|s| named(&s)) || told.contains("../..")
+}
+
 /// The files changed since `was` by who ran `mine`, each with its text of before; `others`: what
 /// the other agents ran meanwhile.
 pub fn since(was: &Shot, cwd: &str, mine: &[Ran], others: &[Ran]) -> BTreeMap<String, Option<String>> {

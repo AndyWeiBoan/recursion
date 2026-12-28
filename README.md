@@ -1,8 +1,8 @@
 # Recursion
 
-**A group chat for Claude Code and Codex, with a whiteboard and a project Wiki.**
+**A native desktop group chat for Claude Code and Codex, with a whiteboard and a project Wiki.**
 
-[Download for macOS or Linux](https://github.com/AndyWeiBoan/recursion-releases/releases/latest) · [Quick start](#quick-start) · [Swarm](#swarm) · [Project Wiki](#project-wiki) · [Spells](#spells) · [Development](#development)
+[Download for macOS or Linux](https://github.com/AndyWeiBoan/recursion-releases/releases/latest) · [Quick start](#quick-start) · [Project Wiki](#project-wiki) · [Spells](#spells) · [Development](#development)
 
 ![Claude Code and Codex review the same guest checkout question in Recursion](docs/readme/hero.png)
 
@@ -20,19 +20,6 @@ The examples below follow one sample project. A shopper loses their connection d
 @claude @codex Where could a payment retry create a second order?
 Read the checkout code and compare the risks. Leave the files unchanged.
 ```
-
-## Swarm
-
-**Give one agent the lead.** Use `/Swarm` with exactly one mention when the work can be split. The lead plans the steps, assigns workers, reviews their results and can revise the plan. Independent tasks can run in parallel. Open the plan card to inspect a task or see what needs your input.
-
-```text
-/Swarm @claude Make guest checkout safe to retry. Test a declined card
-and a lost response separately, then review the patch.
-```
-
-![Swarm plan with two tasks complete, two under way and a completed receipt plan](docs/readme/swarm.png)
-
-The lead role lasts for the plan. Choose worker models and permissions in Settings.
 
 ## Project Wiki
 
@@ -52,7 +39,7 @@ Open **Dashboard → Mistakes** to inspect recorded failures and feedback by cat
 
 ## Spells
 
-**Save instructions you use often.** Type `/` in the composer or pick a spell from the menu. Edit the instructions in **Settings → Spells**, or create your own. Spells are shared across chats. Image and video output depends on the tools available to the agent.
+**Save instructions you use often.** Pick a spell from the menu in the composer. Edit the instructions in **Settings → Spells**, or create your own. Spells are shared across chats. Image and video output depends on the tools available to the agent.
 
 ![Spells settings with draw, Doc, Image, Video, Swarm and Review](docs/readme/spells.png)
 
@@ -60,8 +47,10 @@ Open **Dashboard → Mistakes** to inspect recorded failures and feedback by cat
 
 Open the board beside the Skill button. Sketch a flow, drag connected shapes, label arrows or draw freehand. Use the paper plane to ask an agent to look at the current board while your text stays in the composer. Export a PNG to attach a fixed copy.
 
+Pick the **draw** spell, then say what to draw:
+
 ```text
-/draw @claude Draw Cart → Payment. Branch to Receipt if paid
+@claude Draw Cart → Payment. Branch to Receipt if paid
 and Retry if the card is declined.
 ```
 
@@ -71,8 +60,10 @@ Keep the chat and board open while the agent draws. New objects are appended to 
 
 ### Interactive documents
 
+Pick the **Doc** spell, then ask:
+
 ```text
-/Doc Write a release checklist with a rollback plan and a sign-off form.
+Write a release checklist with a rollback plan and a sign-off form.
 ```
 
 Open the document beside the conversation. A form can send your selection back to the agent. Reopen the result from **Materials**.
@@ -83,9 +74,9 @@ Open the document beside the conversation. A form can send your selection back t
 
 ### Threads and quotes
 
-Select a sentence to ask its author a follow-up in a thread. Bring the conclusion back to the main chat, or quote the original line for a second opinion.
+Select a sentence to ask its author a follow-up in a thread. The rest of the chat isn’t interrupted. Quote the original line in the main chat for a second opinion.
 
-![A side thread about a pending payment with Bring back to chat](docs/readme/thread.png)
+![A side thread about a pending payment](docs/readme/thread.png)
 
 ### Polls
 
@@ -95,23 +86,36 @@ Ask agents to vote on a specific choice. Read each reason before you make the ca
 
 ## Your workspace
 
-Switch themes, follow the system appearance or keep terminals dark. Open a terminal, browser or diff alongside the conversation. Check usage and project activity in **Dashboard**.
+Switch themes, follow the system appearance or keep terminals dark. Check usage and project activity in **Dashboard**.
+
+- **Split the window** to keep a terminal, a browser or another chat beside the conversation.
+- **See what an agent changed.** A turn that touched files ends with a card. Open it to compare each file before and after.
+- **Follow the work in Tasks.** One page shows what every agent is on, what is done and what waits for your approval.
+- **Speak instead of typing.** Dictation runs on your computer, without sending audio anywhere.
+- **Work on another computer.** Add it under **Settings → Remote hosts** and open its projects over SSH.
 
 ![The same checkout conversation using Claude Dark](docs/readme/dark.png)
 
-*Images use Recursion 1.2.44 interface components with sample conversations, settings and statistics. The dashboard numbers illustrate the interface and do not benchmark models.*
+*Images were made with Recursion 1.2.44, before the native window of 2.0, so details look different now. Conversations, settings and statistics are samples. The dashboard numbers illustrate the interface and do not benchmark models.*
 
 ## Development
 
-The desktop app uses Tauri and React. A local Rust daemon connects the chat to Claude Code and the Codex app server. The agents use their configured providers.
+The window is written in Rust and drawn with [CPUI](https://github.com/DEEIX-AI/cpui). A local Rust daemon connects the chat to Claude Code and the Codex app server, and keeps running when the window is closed. The agents use their configured providers.
 
 With Rust, Node.js and pnpm installed, run these commands from the repository root.
 
 ```bash
 pnpm install
-pnpm dev:isolated
+pnpm dev:cpui
 ```
 
-Open [localhost:1421](http://localhost:1421) and check for `[DEV]` in the title. The isolated daemon uses `~/.recursion-dev`. Use the demo project there so project files stay separate from your regular workspace.
+This opens a window with a daemon and data of its own in `~/.recursion-dev-cpui`, apart from the Recursion you use. It is built and opened again on every save. Use the demo project there so project files stay separate from your regular workspace.
 
-Run `pnpm typecheck` for TypeScript and `pnpm test` for the test suite. See [SPEC.md](SPEC.md) for design details.
+Run the window’s tests with:
+
+```bash
+bash scripts/vendor-cpui.sh
+cargo test --manifest-path crates/recursion-cpui/Cargo.toml
+```
+
+Run `pnpm test` for the daemon and the page it serves to browsers. See [SPEC.md](SPEC.md) for how the parts fit together.

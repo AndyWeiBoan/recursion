@@ -18,13 +18,20 @@ pub struct Run {
     pub bg: Option<Color>,
 }
 
+/// Where words looked for are in code, and the ink they are marked with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lit {
+    pub at: Vec<std::ops::Range<usize>>,
+    pub ink: (Color, Option<Color>),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     Para(Vec<Run>),
     Head(u8, Vec<Run>),
     Code { lang: String, text: String },
     /// Code with words looked for in it.
-    CodeLit { lang: String, runs: Vec<Run> },
+    CodeLit { lang: String, text: String, lit: Lit },
     /// A list's item: how deep, its marker ("•", "3."), its words.
     Item { depth: u8, marker: String, runs: Vec<Run> },
     Quote(Vec<Run>),
@@ -50,6 +57,27 @@ fn out_of_quotes(text: &str) -> String {
     }
     out
 }
+
+/// An answer to several messages has the number of each on a line of its own, over its part: a link
+/// to it where `there` says it can be gone to, and in any case a line apart from the words.
+pub fn parts(text: &str, there: impl Fn(u64) -> bool) -> String {
+    let (mut out, mut fenced) = (String::with_capacity(text.len()), false);
+    for line in text.split_inclusive('\n') {
+        let at = line.trim();
+        if at.starts_with("```") {
+            fenced = !fenced;
+        }
+        match at.trim_matches('*').trim_start_matches('↩').trim_start().strip_prefix('#').and_then(|n| n.parse::<u64>().ok()).filter(|_| !fenced && !line.starts_with("    ")) {
+            Some(n) if there(n) => out.push_str(&format!("\n[↩ #{n}]({TO}{n})\n\n")),
+            Some(n) => out.push_str(&format!("\n**#{n}**\n\n")),
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// What a link to a message of the chat begins with, before its number.
+pub const TO: &str = "msg:";
 
 pub fn parse(text: &str) -> Vec<Block> {
     let text = &out_of_quotes(text);
@@ -213,8 +241,15 @@ pub fn mark(blocks: &mut [Block], words: &[Vec<char>], ink: (Color, Option<Color
             Block::Code { lang, text } if !lang.eq_ignore_ascii_case("openui") => {
                 let mut runs = vec![Run { text: text.clone(), ..Run::default() }];
                 lit(&mut runs, words, ink);
-                if runs.len() > 1 || runs[0].bg.is_some() {
-                    *b = Block::CodeLit { lang: std::mem::take(lang), runs };
+                let (mut n, mut at) = (0, vec![]);
+                for r in &runs {
+                    if r.bg.is_some() {
+                        at.push(n..n + r.text.len());
+                    }
+                    n += r.text.len();
+                }
+                if !at.is_empty() {
+                    *b = Block::CodeLit { lang: std::mem::take(lang), text: std::mem::take(text), lit: Lit { at, ink } };
                 }
             }
             Block::Code { .. } | Block::CodeLit { .. } | Block::Rule => {}
@@ -306,10 +341,27 @@ fn columns(rows: &[Vec<Vec<Run>>], size: f32, room: f32) -> Vec<f32> {
     w
 }
 
-/// How wide what has a table in it would be, with all the room there is; none without one. Beside
-/// words it takes all of it.
-pub fn table_width(blocks: &[Block], size: f32) -> Option<f32> {
-    let each: Vec<Option<f32>> = blocks.iter().map(|b| if let Block::Table(rows) = b { Some(columns(rows, size - 1.0, f32::MAX).iter().sum()) } else { None }).collect();
+/// How wide the longest line of a piece of code is, or a little more: its letters are all as wide.
+fn code_width(text: &str, size: f32) -> f32 {
+    let of = |c: char| match c {
+        '\t' => 5.2,
+        c if c as u32 >= 0x1100 => 1.25,
+        _ => 0.63,
+    };
+    text.lines().map(|l| l.chars().map(of).sum::<f32>()).fold(0.0, f32::max) * size + 4.0
+}
+
+/// How high the lines of a piece of code are at most, before they are scrolled.
+const CODE: f32 = 320.0;
+
+/// How wide what has a table or code in it would be, with all the room there is; none without either.
+/// Beside words it takes all of it.
+pub fn full_width(blocks: &[Block], size: f32) -> Option<f32> {
+    let each: Vec<Option<f32>> = blocks.iter().map(|b| match b {
+        Block::Table(rows) => Some(columns(rows, size - 1.0, f32::MAX).iter().sum()),
+        Block::Code { text, .. } => Some((code_width(text, size - 2.0) + 28.0).max(180.0)),
+        _ => None,
+    }).collect();
     each.iter().any(Option::is_some).then(|| each.iter().map(|w| w.unwrap_or(f32::MAX)).fold(0.0, f32::max))
 }
 
@@ -337,34 +389,25 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32) -> Option<String> {
                     ui.column().w_fill().children(|ui| clicked = clicked.take().or(words(ui, r, size - 1.0, Some(l.dim), false)));
                 });
             }
-            Block::Code { lang, .. } | Block::CodeLit { lang, .. } => {
+            Block::Code { lang, text } | Block::CodeLit { lang, text, .. } => {
+                let lit = if let Block::CodeLit { lit, .. } = b { Some(lit) } else { None };
                 ui.column().w_fill().bg(l.side.mix(th.background, 0.3)).border(1, l.line).rounded_md().px(12).py(8).gap(4).children(|ui| {
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.text(lang).text_size(12).text_color(l.dim);
                         ui.spacer();
                         if ui.button(tr!("複製")).ghost().small().clicked() {
-                            match b {
-                                Block::CodeLit { runs, .. } => ui.copy_text(runs.iter().map(|r| r.text.as_str()).collect::<String>()),
-                                Block::Code { text, .. } => ui.copy_text(text),
-                                _ => {}
-                            }
+                            ui.copy_text(text);
                         }
                     });
-                    match b {
-                        Block::CodeLit { runs, .. } => {
-                            ui.rich_text::<()>(|t| {
-                                for r in runs {
-                                    let x = t.text(&r.text).mono();
-                                    let x = if let Some(c) = r.bg { x.bg(c) } else { x };
-                                    if let Some(c) = r.color {
-                                        x.text_color(c);
-                                    }
-                                }
-                            }).text_size(size - 2.0).selectable().line_height(20);
-                        }
-                        Block::Code { text, .. } => drop(ui.text(text).mono().text_size(size - 2.0).selectable().line_height(20)),
-                        _ => {}
-                    }
+                    let inks = crate::syntax::lang(lang).map(|l| crate::syntax::whole(l, text)).unwrap_or_default();
+                    // A line is never broken: what it points to in the one above would be lost.
+                    let (wide, lines) = (code_width(text, size - 2.0), text.lines().count().max(1) as f32 * 20.0);
+                    let (across, down) = (wide > ui.available_width(), lines > CODE);
+                    // The bars have room of their own, past the last line and the longest.
+                    let (right, under) = (if down { 14.0 } else { 0.0 }, if across { 14.0 } else { 0.0 });
+                    ui.scroll().both_axes().scrollbar(cpui::Scrollbar::Auto).w_fill().h((lines + under).min(CODE)).children(|ui| {
+                        ui.column().w(wide + right).pb(under).children(|ui| crate::syntax::show_lit(ui, text, &inks, lit, size - 2.0, false));
+                    });
                 });
             }
             // In a box that asks for no width: measured by its own columns, a table would never narrow again.
@@ -435,6 +478,11 @@ mod tests {
 
     #[test]
     fn an_answer_under_a_quote_is_not_part_of_it() {
+        let to = |n: u64| Run { text: format!("↩ #{n}"), link: Some(format!("msg:{n}")), ..Run::default() };
+        let b = parse(&parts("#12\n可以。\n\n**#13**\n不行 #12 也是\n#99\n沒了\n```\n#12\n```", |n| n < 20));
+        assert_eq!(b[0], Block::Para(vec![to(12)]));
+        assert!(matches!(&b[1], Block::Para(r) if plain(r) == "可以。") && b[2] == Block::Para(vec![to(13)]) && matches!(&b[3], Block::Para(r) if plain(r) == "不行 #12 也是"), "{b:?}");
+        assert!(matches!(&b[4], Block::Para(r) if plain(r) == "#99" && r[0].bold && r[0].link.is_none()) && matches!(&b[6], Block::Code { text, .. } if text == "#12"), "{b:?}");
         let b = parse("> ↩#12 @codex\n> 這句\n好\n```\n> x\ny\n```");
         assert!(matches!(&b[0], Block::Quote(r) if plain(r) == "↩#12 @codex\n這句"));
         assert!(matches!(&b[1], Block::Para(r) if plain(r) == "好"));

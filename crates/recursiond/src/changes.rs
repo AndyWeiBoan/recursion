@@ -112,17 +112,17 @@ fn count(before: &str, after: &str) -> (u32, u32) {
 }
 
 /// Keep a turn's changes: `before`, each file (absolute) as it was before its first edit (None:
-/// it wasn't there). Returns the id and the card's files, or None when nothing really changed.
-pub fn record(chat: &str, root: &str, before: BTreeMap<String, Option<String>>) -> Option<(String, Vec<Changed>)> {
+/// it wasn't there); `roots`: the folders its path is shown from, the first it is in. Returns the id and the card's files, or None when nothing really changed.
+pub fn record(chat: &str, roots: &[String], before: BTreeMap<String, Option<String>>) -> Option<(String, Vec<Changed>)> {
     let mut sides = vec![];
     let mut files = vec![];
-    let top = Path::new(root).canonicalize().unwrap_or(root.into());
+    let tops: Vec<PathBuf> = roots.iter().flat_map(|r| [PathBuf::from(r), Path::new(r).canonicalize().unwrap_or(r.into())]).collect();
     for (abs, old) in before {
         let now = read(Path::new(&abs));
         if now == old {
             continue;
         }
-        let path = Path::new(&abs).strip_prefix(root).map(Path::to_path_buf).or_else(|_| real(Path::new(&abs)).strip_prefix(&top).map(Path::to_path_buf)).map(|p| p.to_string_lossy().to_string()).unwrap_or(abs.clone());
+        let path = tops.iter().find_map(|t| Path::new(&abs).strip_prefix(t).ok().map(Path::to_path_buf).or_else(|| real(Path::new(&abs)).strip_prefix(t).ok().map(Path::to_path_buf))).map_or(abs.clone(), |p| p.to_string_lossy().to_string());
         let (b, a) = (old.clone().unwrap_or_default(), now.clone().unwrap_or_default());
         let (add, del) = count(&b, &a);
         files.push(Changed { path: path.clone(), add, del, new: old.is_none(), gone: now.is_none() });
@@ -198,7 +198,7 @@ mod tests {
         std::fs::write(&a, "one\n2\nthree\nfour\n").unwrap();
         std::fs::write(&b, "new\n").unwrap();
         let chat = format!("test-{}", std::process::id());
-        let (id, files) = record(&chat, root.to_str().unwrap(), before).unwrap();
+        let (id, files) = record(&chat, &[root.to_string_lossy().to_string()], before).unwrap();
         assert_eq!(files.len(), 2, "unchanged left out");
         assert_eq!((files[0].path.as_str(), files[0].add, files[0].del), ("a.rs", 2, 1));
         assert!(files[1].new);

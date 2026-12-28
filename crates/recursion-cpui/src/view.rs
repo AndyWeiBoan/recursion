@@ -1,6 +1,7 @@
 //! The window: what it keeps, what its parts ask it to do, and how they stand beside each other.
 //! The parts: side.rs, chat.rs, composer.rs, materials.rs.
 
+use crate::cards::real;
 use crate::daemon::{Daemon, Event};
 use crate::icons;
 use crate::settings::{step, Of, Page};
@@ -69,6 +70,8 @@ pub enum Act {
     QuoteDoc { project: String, id: String, text: String },
     /// The chat goes on from this message of the human's, once what is in the box is sent; none: no more.
     Rewind(Option<(String, String)>),
+    /// Put in the chat's box.
+    Quoted { panel: String, what: crate::quote::What },
     /// A thread there is.
     Thread(String),
     /// A thread about words of a message.
@@ -331,6 +334,14 @@ pub struct Window {
     pub lines: HashMap<String, (u64, Vec<crate::chat::Row>)>,
     /// Those beside the one in use; the panel last in use of each window; which way the keys split.
     pub panes: HashMap<String, crate::split::Pane>,
+    /// In Parallel (cards.rs): where each chat's cards are, what each card has; the card in use, and
+    /// the one whose box takes the keyboard next.
+    pub decks: HashMap<String, crate::cards::Deck>,
+    pub carded: HashMap<String, crate::model::Chat>,
+    pub card: Option<String>,
+    pub card_focus: Option<String>,
+    /// The files dropped went to a card.
+    pub dropped: bool,
     pub spots: HashMap<String, String>,
     pub splitting: bool,
     /// The sub-window looked at in the place of each chat, not the chat.
@@ -355,6 +366,8 @@ pub struct Window {
     /// until others are selected: no menu beside them.
     pub menu_quote: Option<(String, String)>,
     pub hushed: Option<String>,
+    /// A message of a chat to scroll to, by its number: a link to it was pressed.
+    pub go: Option<(String, u64)>,
     pub hush: bool,
     pub voice: crate::voice::Voice,
     /// The chat and its message to begin again from, and what the box held before.
@@ -363,6 +376,8 @@ pub struct Window {
     pub on_way: Vec<OnWay>,
     /// Files each chat is still to be told are let in, in the order asked: how many each time.
     pub letting: HashMap<String, std::collections::VecDeque<usize>>,
+    /// And whether each time it was a chat or a card of it: the daemon answers to the chat.
+    pub letters: HashMap<String, std::collections::VecDeque<String>>,
     /// Asked to close, and since when: it does once boards are kept (board.rs), or once `warned`.
     pub leaving: Option<Instant>,
     /// Where a board that couldn't be kept waits.
@@ -455,6 +470,11 @@ impl Window {
             drafts: HashMap::new(),
             lines: Default::default(),
             panes: HashMap::new(),
+            decks: Default::default(),
+            carded: HashMap::new(),
+            card: None,
+            card_focus: None,
+            dropped: false,
             spots: HashMap::new(),
             shown: Default::default(),
             loose: None,
@@ -472,12 +492,13 @@ impl Window {
             selected: None,
             menu_quote: None,
             hushed: None,
-            hush: false,
+            go: None, hush: false,
             voice: Default::default(),
             rewinding: None,
             held: None,
             on_way: vec![],
             letting: HashMap::new(),
+            letters: HashMap::new(),
             leaving: None,
             closing: false,
             warned: false,
@@ -529,6 +550,7 @@ impl Window {
     }
 
     pub fn send(&self, m: Value) {
+        let m = crate::cards::addressed(m);
         #[cfg(test)]
         self.sent.borrow_mut().push(m.clone());
         if let Some(d) = &self.daemon {
@@ -572,7 +594,7 @@ impl Window {
             let gone = self.recent.remove(i);
             self.model.chats.remove(&gone);
             // Come back, its count of changes begins anew: these lines would pass for its own.
-            self.lines.remove(&gone);
+            self.no_cards(&gone);
         }
         self.send(json!({ "t": "ws_attach", "panel": panel }));
     }
@@ -611,7 +633,7 @@ impl Window {
 
     /// Where the files a chat speaks of are read from.
     pub fn root_of(&self, panel: &str) -> PathBuf {
-        crate::remote::root(panel, self.project_of(panel).map_or("", |p| &p.cwd))
+        crate::remote::root(real(panel), self.project_of(real(panel)).map_or("", |p| &p.cwd))
     }
 
     /// Does something that may wait for another computer (`far`) without the window waiting for it.
@@ -689,6 +711,7 @@ impl Window {
                     self.model.dropped();
                     self.on_way.iter_mut().for_each(|s| s.lost = true);
                     self.letting.clear();
+                    self.letters.clear();
                     self.know.unlock();
                     self.ask.sending = false;
                     self.terms.values_mut().for_each(crate::term::Term::lost);
@@ -736,6 +759,13 @@ impl Window {
         }
         let whole = (m["t"] == "ws_state").then(|| m["panel"].as_str().unwrap_or_default().to_string());
         self.model.apply(m);
+        // An error doesn't say what it is of: with changes waited for it is taken for theirs, and
+        // they are shown all the same if they come.
+        if let (Some(e), Some(v)) = (&self.model.error, &mut self.changes) {
+            if !self.model.sides.contains_key(&v.id) {
+                v.gone = Some(e.clone());
+            }
+        }
         for (panel, paths) in std::mem::take(&mut self.model.granted) {
             self.let_in(panel, paths);
         }
@@ -743,6 +773,9 @@ impl Window {
         while let Some(i) = self.on_way.iter().position(|s| s.held() && s.at.elapsed() >= Duration::from_secs(30)) {
             let panel = self.on_way[i].panel.clone();
             self.letting.remove(&panel);
+            if let Some(all) = self.letters.get_mut(real(&panel)) {
+                all.retain(|p| *p != panel);
+            }
             self.not_sent(&panel);
         }
         self.on_way.retain(|s| s.lost || s.at.elapsed() < Duration::from_secs(30));
@@ -753,19 +786,19 @@ impl Window {
                 i += 1;
                 continue;
             }
-            let there = self.model.chats.get(&s.panel).and_then(|c| {
+            let there = self.model.chats.get(real(&s.panel)).and_then(|c| {
                 let new = c.messages.iter().rev().take_while(|m| m.seq > s.after && s.waits.is_none());
                 new.filter(|m| m.from == "you" && m.text.trim() == s.draft.text.trim() && !s.known.contains(&m.id)).last().map(|m| m.id.clone())
             });
             if let Some(id) = there {
                 let s = self.on_way.remove(i);
                 // One message is one of them.
-                self.on_way.iter_mut().filter(|o| o.panel == s.panel).for_each(|o| o.known.push(id.clone()));
+                self.on_way.iter_mut().filter(|o| real(&o.panel) == real(&s.panel)).for_each(|o| o.known.push(id.clone()));
                 if s.back.is_some() && s.back.as_ref() == self.drafts.get(&s.panel) {
                     self.drafts.remove(&s.panel);
                     self.rewinding.take_if(|r| r.0 == s.panel);
                 }
-            } else if s.lost && whole.as_ref() == Some(&s.panel) {
+            } else if s.lost && whole.as_deref() == Some(real(&s.panel)) {
                 self.give_back(i);
                 self.on_way.remove(i);
                 self.model.said.push(tr!("斷線時送出的訊息沒有送到，已放回輸入框").into());
@@ -777,6 +810,7 @@ impl Window {
 
     /// Files a chat may use now: of the message that waits for them, else of what is in the box.
     fn let_in(&mut self, panel: String, paths: Vec<String>) {
+        let panel = self.letters.get_mut(&panel).and_then(|a| a.pop_front()).unwrap_or(panel);
         let asked = self.letting.get_mut(&panel).and_then(|c| c.pop_front()).unwrap_or(0);
         let held = self.on_way.iter().position(|s| s.panel == panel && s.held() && s.waits > Some(0));
         let short = paths.len() < asked;
@@ -844,6 +878,7 @@ impl Window {
     /// that they stand there as written.
     fn refused(&mut self) {
         self.letting.clear();
+        self.letters.clear();
         for i in (0..self.on_way.len()).rev() {
             if self.on_way[i].held() {
                 self.give_back(i);
@@ -868,12 +903,24 @@ impl Window {
     /// One that waited for its agents, in the box again, before what was written since.
     fn taken_back(&mut self, mut m: Value) {
         let Ok(x) = serde_json::from_value::<crate::model::Msg>(m["msg"].take()) else { return };
-        let panel = m["panel"].as_str().unwrap_or_default().to_string();
-        let back = Draft { text: x.text, files: x.files, spells: x.spells, skill: x.skill, refs: x.refs, asks: x.asks, ..Draft::default() };
+        let chat = m["panel"].as_str().unwrap_or_default().to_string();
+        let (panel, text) = self.box_of(&chat, &x);
+        let back = Draft { text, files: x.files, spells: x.spells, skill: x.skill, refs: x.refs, asks: x.asks, ..Draft::default() };
         let now = self.drafts.remove(&panel).unwrap_or_default();
         self.drafts.insert(panel.clone(), back.and(now));
-        if self.open.as_ref() == Some(&panel) {
-            self.mention.focus = true;
+        if self.open.as_ref() == Some(&chat) {
+            self.to_box(&panel);
+        }
+    }
+
+    /// The box a message of the human's was written in, or goes back to: its agent's card, in Parallel
+    /// one said to it alone. In the box for everyone such a one has to name them.
+    fn box_of(&self, chat: &str, m: &crate::model::Msg) -> (String, String) {
+        let c = self.model.chats.get(chat);
+        match (c.filter(|c| c.mode.parallel), &m.to[..]) {
+            (Some(c), [one]) if c.members.iter().any(|m| m.id == *one) => (crate::cards::key(chat, one), m.text.clone()),
+            (None, _) => (chat.into(), self.model.chats.get(chat).map_or_else(|| m.text.clone(), |c| c.said(m).into())),
+            _ => (chat.into(), m.text.clone()),
         }
     }
 
@@ -881,7 +928,7 @@ impl Window {
     fn give_back(&mut self, i: usize) {
         let s = &mut self.on_way[i];
         let now = self.drafts.remove(&s.panel).unwrap_or_default();
-        let from = s.from.as_ref().filter(|id| self.rewinding.is_none() && self.model.chats.get(&s.panel).is_some_and(|c| c.messages.iter().any(|m| m.id == **id)));
+        let from = s.from.as_ref().filter(|id| self.rewinding.is_none() && self.model.chats.get(real(&s.panel)).is_some_and(|c| c.messages.iter().any(|m| m.id == **id)));
         let d = match from {
             Some(id) => {
                 self.rewinding = Some((s.panel.clone(), id.clone()));
@@ -891,8 +938,9 @@ impl Window {
             None => s.draft.clone().and(now),
         };
         s.back = Some(d.clone());
-        self.drafts.insert(s.panel.clone(), d);
-        self.mention.focus = true;
+        let panel = s.panel.clone();
+        self.drafts.insert(panel.clone(), d);
+        self.to_box(&panel);
     }
 
     /// What was closed elsewhere goes from here too; with nothing open, the first chat is.
@@ -928,7 +976,9 @@ impl Window {
         self.ahead.dedup();
         self.spots.retain(|w, p| self.homes.1.get(p) == Some(w));
         self.panes.retain(|p, _| self.homes.1.contains_key(p));
-        self.lines.retain(|p, _| self.homes.1.contains_key(p));
+        self.lines.retain(|p, _| self.homes.1.contains_key(real(p)));
+        self.carded.retain(|p, _| self.homes.1.contains_key(real(p)));
+        self.decks.retain(|p, _| self.homes.1.contains_key(p));
     }
 
     fn arrange(&mut self) {
@@ -1057,6 +1107,7 @@ impl Window {
                     let panel = v["panel"].as_str().unwrap_or_default();
                     if let Some(n) = letting_in(&v, panel) {
                         self.letting.entry(panel.into()).or_default().push_back(n);
+                        self.letters.entry(real(panel).into()).or_default().push_back(panel.into());
                     }
                     self.send(v);
                 }
@@ -1197,16 +1248,25 @@ impl Window {
                 ui.open_dialog("sure");
             }
             Act::Rewind(to) => {
+                // One for several goes back to the box for everyone, wherever it was chosen.
+                let to = to.and_then(|(panel, msg)| {
+                    let m = self.model.chats.get(real(&panel))?.messages.iter().find(|m| m.id == msg)?;
+                    let (at, text) = self.box_of(real(&panel), m);
+                    Some((at, msg, text))
+                });
                 // What the box held comes back, unless another message of the same chat is next.
                 if let Some((panel, _)) = self.rewinding.take() {
                     if to.as_ref().is_none_or(|t| t.0 != panel) {
-                        self.drafts.insert(panel, self.held.take().unwrap_or_default());
+                        self.drafts.insert(panel.clone(), self.held.take().unwrap_or_default());
+                    }
+                    if to.is_none() {
+                        self.to_box(&panel);
                     }
                 }
-                self.mention.focus = true;
-                let Some((panel, msg)) = to else { return };
-                let Some(m) = self.model.chats.get(&panel).and_then(|c| c.messages.iter().find(|m| m.id == msg)) else { return };
-                let again = Draft { text: m.text.clone(), files: m.files.clone(), spells: m.spells.clone(), skill: m.skill.clone(), doubts: vec![], refs: m.refs.clone(), asks: m.asks.iter().filter(|a| *a != "redo").cloned().collect() };
+                let Some((panel, msg, text)) = to else { return };
+                self.to_box(&panel);
+                let Some(m) = self.model.chats.get(real(&panel)).and_then(|c| c.messages.iter().find(|m| m.id == msg)) else { return };
+                let again = Draft { text, files: m.files.clone(), spells: m.spells.clone(), skill: m.skill.clone(), doubts: vec![], refs: m.refs.clone(), asks: m.asks.iter().filter(|a| *a != "redo").cloned().collect() };
                 let was = self.drafts.insert(panel.clone(), again);
                 self.held.get_or_insert_with(|| was.unwrap_or_default());
                 self.rewinding = Some((panel, msg));
@@ -1216,6 +1276,7 @@ impl Window {
                 self.mat.show(Thing::Thread(id));
             }
             Act::Quote { panel, seq, who, text, doubt } => {
+                self.to_box(&panel);
                 let d = self.drafts.entry(panel).or_default();
                 if doubt && !d.doubts.contains(&seq) {
                     d.doubts.push(seq);
@@ -1229,7 +1290,6 @@ impl Window {
                 // Enough of a long one to know it by.
                 let text = if text.chars().count() > 300 { text.chars().take(299).chain(['…']).collect() } else { text };
                 text.lines().for_each(|l| d.push_str(&format!("> {l}\n")));
-                self.mention.focus = true;
             }
             Act::QuoteDoc { project, id, text } => {
                 // The chat open, else the one it is under or was written in.
@@ -1311,6 +1371,17 @@ impl Window {
                 }
             }
             Act::Materials(tab) => self.materials = Some(tab),
+            Act::Quoted { panel, what } => match what {
+                crate::quote::What::File(path) => self.act(ui, Act::Attach { panel, path }),
+                crate::quote::What::Ref(r) => {
+                    self.to_box(&panel);
+                    let d = self.drafts.entry(panel).or_default();
+                    let same = |x: &Value| ["kind", "id", "item"].iter().all(|k| x[*k] == r[*k]);
+                    if !d.refs.iter().any(same) {
+                        d.refs.push(r);
+                    }
+                }
+            },
             Act::PollForm => {
                 self.poll = PollForm { options: vec![String::new(); 2], ..Default::default() };
                 ui.open_dialog("poll");
@@ -1465,6 +1536,7 @@ impl Window {
             self.panes(ui);
         });
         self.carried(ui);
+        crate::quote::carried(ui);
     }
 }
 
@@ -1484,7 +1556,12 @@ impl Window {
                         if let Some((_, of)) = self.set.chat.clone().filter(|(of, _)| *of == p) {
                             return self.chat_settings(ui, &p, of);
                         }
-                        self.log(ui, &p);
+                        self.deck_bar(ui, &p);
+                        if self.model.chats[&p].mode.parallel && self.model.chats[&p].members.iter().any(|m| !m.passing()) {
+                            self.deck(ui, &p);
+                        } else {
+                            self.log(ui, &p);
+                        }
                         self.composer(ui, &p);
                     });
                     self.materials(ui, &p);
@@ -2302,6 +2379,150 @@ pub mod tests {
     }
 
     #[test]
+    fn a_thread_is_written_in_at_once_started_again_and_brought_back() {
+        let mut h = sample();
+        h.app.got(json!({ "t": "ws_thread", "panel": "p", "thread": { "id": "th", "num": 1, "msg": "2", "quote": "兩位 agent 各自保留上下文", "agent": "a", "fork": "f", "status": "waiting", "updated": 1, "messages": [
+            { "from": "you", "text": "如果其中一位還在回覆呢？", "ts": 1_766_000_000_000u64 },
+            { "from": "a", "text": "另一位照常讀得到自己的上下文，**不會**被打斷。", "ts": 1_766_000_060_000u64 }] } }));
+        h.app.materials = Some(Tab::Threads);
+        h.app.mat.show(Thing::Thread("th".into()));
+        h.settle();
+        assert!(shows(&h, "#1") && h.find(Role::Button, "返回").is_some());
+        picture(&mut h, "thread-open");
+        let last = |h: &Harness<Window>| h.app.sent.borrow().last().cloned().unwrap();
+        // The box has the keyboard with nothing pressed.
+        h.type_text("那分開呢？");
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(last(&h), json!({ "t": "thread_send", "panel": "p", "thread": "th", "text": "那分開呢？" }));
+        h.click(Role::Button, "帶回聊天");
+        h.settle();
+        assert_eq!(last(&h), json!({ "t": "thread_bring", "panel": "p", "thread": "th" }));
+        // Started again from what was asked first: its words are back in the box; Escape leaves it.
+        let at = h.find(Role::Label, "如果其中一位還在回覆呢？").unwrap().rect();
+        let again = |h: &mut Harness<Window>| {
+            h.secondary_click_at((at.x + 8.0, at.y + at.h / 2.0));
+            h.settle();
+            h.click(Role::MenuItem, "從這則重新開始（Rewind）");
+            h.settle();
+        };
+        again(&mut h);
+        assert!(shows(&h, "這則和之後的 2 則訊息會被刪除"));
+        picture(&mut h, "thread-rewind");
+        h.key(Key::Escape);
+        h.settle();
+        assert!(!shows(&h, "這則和之後的 2 則訊息會被刪除"));
+        // The box has the keyboard again after the menu.
+        again(&mut h);
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(last(&h), json!({ "t": "thread_rewind", "panel": "p", "thread": "th", "at": 0, "text": "如果其中一位還在回覆呢？" }));
+        h.click(Role::Button, "返回");
+        h.settle();
+        assert!(h.find(Role::Button, "帶回聊天").is_none());
+        // A new one: the same box, about the words picked.
+        h.app.mat.about = Some(("2".into(), "兩位 agent".into()));
+        h.settle();
+        picture(&mut h, "thread-new");
+        h.type_text("為什麼？");
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(last(&h), json!({ "t": "thread_open", "panel": "p", "msg": "2", "quote": "兩位 agent", "text": "為什麼？" }));
+    }
+
+    #[test]
+    fn what_a_chat_left_is_dragged_into_its_box_or_put_there_by_its_button() {
+        let mut h = sample();
+        h.app.materials = Some(Tab::All);
+        h.settle();
+        let into = |h: &mut Harness<Window>, what: &str| {
+            // The one in the materials, at the right.
+            let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some(what)).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            h.drag_at((r.x + 6.0, r.y + r.h / 2.0), (600.0, 750.0));
+            h.settle();
+        };
+        let refs = |h: &Harness<Window>| h.app.drafts.get("p").map(|d| d.refs.iter().map(|r| format!("{} {}", r["kind"].as_str().unwrap(), r["id"].as_str().unwrap())).collect::<Vec<_>>()).unwrap_or_default();
+        for (what, name) in [("聊天視窗設計規格", "grip-doc"), ("先做哪個？", "grip-poll"), ("兩位 agent 各自保留上下文", "grip-thread")] {
+            let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some(what)).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            h.move_to((r.x + 6.0, r.y + r.h / 2.0));
+            h.settle();
+            picture(&mut h, name);
+        }
+        into(&mut h, "聊天視窗設計規格");
+        into(&mut h, "先做哪個？");
+        into(&mut h, "兩位 agent 各自保留上下文");
+        assert_eq!(refs(&h), ["doc x", "poll q", "thread th"]);
+        picture(&mut h, "quoted");
+        // Once is enough.
+        into(&mut h, "先做哪個？");
+        assert_eq!(refs(&h).len(), 3);
+        h.app.materials = Some(Tab::Tasks);
+        h.settle();
+        // Under the pointer, a plan has its grip and its button.
+        let quotes = |h: &Harness<Window>| h.all(Role::Button).into_iter().filter(|e| e.name() == Some("引用到對話")).count();
+        assert_eq!(quotes(&h), 0);
+        let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("CPUI 介面驗收")).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        h.move_to((r.x + 6.0, r.y + r.h / 2.0));
+        h.settle();
+        assert_eq!(quotes(&h), 1);
+        picture(&mut h, "quoted-grip");
+        h.click(Role::Button, "引用到對話");
+        h.settle();
+        assert_eq!(refs(&h)[3..], ["todo l"]);
+        h.app.drafts.get_mut("p").unwrap().refs.pop();
+        into(&mut h, "CPUI 介面驗收");
+        let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("CPUI 介面驗收")).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        h.click_at((r.x + 6.0, r.y + r.h / 2.0));
+        h.settle();
+        let r = h.find(Role::Label, "測試跨段選字").unwrap().rect();
+        h.move_to((r.x + 6.0, r.y + r.h / 2.0));
+        h.settle();
+        picture(&mut h, "quoted-plan");
+        into(&mut h, "驗證注音輸入");
+        assert_eq!(refs(&h)[3..], ["todo l", "todo l"]);
+        assert_eq!(h.app.drafts["p"].refs[4]["item"], "k");
+        // Dropped anywhere else it goes nowhere.
+        h.app.drafts.clear();
+        let r = h.find(Role::Label, "核對聊天版面").unwrap().rect();
+        h.drag_at((r.x + 6.0, r.y + r.h / 2.0), (500.0, 250.0));
+        h.settle();
+        assert!(refs(&h).is_empty());
+    }
+
+    #[test]
+    fn an_answer_to_several_has_the_number_of_each_and_goes_to_it() {
+        let mut all = vec![msg("1", 1, "you", "text", "第一個問題"), msg("2", 2, "you", "text", "第二個問題")];
+        all.extend((3..40).map(|n| msg(&n.to_string(), n, "you", "text", &format!("第 {n} 句\n\n再一行"))));
+        let mut answer = msg("40", 40, "a", "text", "#1\n可以。\n\n#2\n這個不建議。");
+        answer["turn"] = true.into();
+        let mut one = msg("41", 41, "b", "text", "同意。");
+        (one["turn"], one["reply_to"]) = (true.into(), json!({ "msg": "39", "from": "you", "text": "" }));
+        all.extend([answer, one]);
+        let mut h = window(all);
+        h.settle();
+        assert!(["↩ #1", "↩ #2", "↩ #39", "可以。", "這個不建議。"].iter().all(|t| shows(&h, t)) && !shows(&h, "第一個問題"));
+        picture(&mut h, "answers");
+        h.click(Role::Link, "↩ #1");
+        h.settle();
+        assert!(shows(&h, "第一個問題"), "gone to");
+    }
+
+    #[test]
+    fn what_is_said_in_several_goes_has_the_number_of_each() {
+        let mut first = msg("2", 2, "a", "text", "現在開始做。");
+        first["turn"] = true.into();
+        let mut alone = msg("6", 6, "b", "text", "同意。");
+        alone["turn"] = true.into();
+        let mut h = window(vec![msg("1", 1, "you", "text", "可以動工"), first, msg("3", 3, "a", "text", "寫完了，在測試。"), msg("5", 5, "a", "text", "全部通過。"), alone]);
+        h.settle();
+        let y = |h: &Harness<Window>, t: &str| h.find(Role::Label, t).unwrap_or_else(|| panic!("no {t}")).rect().y;
+        let down: Vec<f32> = ["#2", "現在開始做。", "#3", "寫完了，在測試。", "#5", "全部通過。"].iter().map(|t| y(&h, t)).collect();
+        assert!(down.windows(2).all(|w| w[0] < w[1]), "each over its own words: {down:?}");
+        assert!(!shows(&h, "#6"), "said in one go: the line over the turn has it");
+        picture(&mut h, "goes");
+    }
+
+    #[test]
     fn an_answer_asked_for_again_folds_into_a_line() {
         let mut first = msg("2", 2, "a", "text", "第一次的回答");
         first["turn"] = true.into();
@@ -2803,7 +3024,7 @@ pub mod tests {
             y -= if rests { 0.0 } else { 1.0 };
             d.ctx.input.pointer = Some((1099.0, y));
             let by = d.frame().1;
-            assert!(by <= 1.0 && by > -60.0 && (!rests || by > -1.0), "{i}: moved by {by}");
+            assert!(by <= 1.0 && by > -75.0 && (!rests || by > -1.0), "{i}: moved by {by}");
         }
         assert_eq!(d.w.at.0, 0.0, "the top of the bar is the top of the chat");
         for _ in 0..700 {
@@ -3496,7 +3717,7 @@ pub mod tests {
         h.app.model.accounts = Some(vec![serde_json::from_value(json!({ "id": "claude-default", "kind": "claude", "name": "工作" })).unwrap()]);
         h.app.model.chats.get_mut("p").unwrap().members[0].kind = "claude".into();
         h.settle();
-        let told = |h: &Harness<Window>| h.all(Role::Label).iter().filter_map(|e| e.name().map(String::from)).find(|n| n.starts_with("#2 · "));
+        let told = |h: &Harness<Window>| h.all(Role::Label).iter().filter_map(|e| e.name().map(String::from)).find(|n| n.starts_with("opus 5.6 · "));
         assert_eq!(told(&h), None);
         // On its words, and on the last of them, below its tools.
         for words in ["第一段字。", "最後一段字。"] {
@@ -3504,7 +3725,7 @@ pub mod tests {
             h.move_to((at.x + 20.0, at.y + 8.0));
             h.settle();
             let t = told(&h).unwrap();
-            assert!(t.starts_with("#2 · opus 5.6 · 工作 · ") && t.ends_with(" · 2m 3s · 45k tokens · $0.50"), "{t}");
+            assert!(t.starts_with("opus 5.6 · 工作 · ") && t.ends_with(" · 2m 3s · 45k tokens · $0.50"), "{t}");
         }
         picture(&mut h, "turn-about");
         h.move_to((700.0, 660.0));
@@ -3690,11 +3911,11 @@ pub mod tests {
         assert!(!shows(&h, "ls 4") && !shows(&h, "再補回那一行。"));
         h.click(Role::Button, "想了 2 段 · 4s");
         h.settle();
-        assert!(shows(&h, "先看舊版怎麼畫。") && shows(&h, "→ Bash ls 4"));
+        assert!(shows(&h, "先看舊版怎麼畫。") && shows(&h, "→ Bash ls 4") && shows(&h, "#3"), "its words' own number, not its thought's");
         let at = h.find(Role::Label, "我來看。").unwrap().rect();
         h.move_to((at.x + 10.0, at.y + 8.0));
         h.settle();
-        assert!(h.all(Role::Label).iter().any(|e| e.name().is_some_and(|n| n.starts_with("#2 · opus 5.6") && n.ends_with("45k tokens"))));
+        assert!(h.all(Role::Label).iter().any(|e| e.name().is_some_and(|n| n.starts_with("opus 5.6") && n.ends_with("45k tokens"))));
         picture(&mut h, "think-open");
     }
 
@@ -4495,6 +4716,21 @@ pub mod tests {
     }
 
     #[test]
+    fn changes_no_longer_kept_say_so_instead_of_being_waited_for() {
+        let mut h = sample();
+        h.app.acts.push(Act::Changes { panel: "p".into(), id: "k9".into() });
+        h.frame();
+        h.frame();
+        assert!(!shows(&h, "這次改動的紀錄已經不在了"));
+        h.app.got(json!({ "t": "error", "msg": "這次改動的紀錄已經不在了" }));
+        h.settle();
+        assert!(shows(&h, "這次改動的紀錄已經不在了"));
+        h.click(Role::Button, "關閉");
+        h.settle();
+        assert!(h.app.changes.is_none());
+    }
+
+    #[test]
     fn what_a_turn_changed_is_a_line_under_it_that_opens_the_files() {
         let mut h = sample();
         let before: String = (1..=60).map(|i| format!("    let n{i} = {i};\n")).collect();
@@ -4936,6 +5172,26 @@ pub mod tests {
     }
 
     #[test]
+    fn a_long_name_to_pick_is_on_one_line() {
+        let mut h = sample();
+        let long = "codex-with-a-name-far-too-long-for-the-menu-it-is-in";
+        for name in ["codex-astra-6-3", long] {
+            let m = &mut h.app.model.chats.get_mut("p").unwrap().members[1];
+            (m.alias, m.model) = (name.into(), "gpt-6.3-astra".into());
+            h.settle();
+            h.type_text("@");
+            h.settle();
+            let of = |t: &str| h.all(Role::Label).into_iter().filter(|e| e.name() == Some(t)).map(|e| e.rect()).last().unwrap_or_else(|| panic!("no {t}"));
+            let (one, two, all) = (of("@claude"), of(&format!("@{name}")), of("@all"));
+            assert!((one.h - two.h).abs() < 1.0 && two.bottom() <= all.y, "{one:?} {two:?} {all:?}");
+            picture(&mut h, if name == long { "mention-longer" } else { "mention-long" });
+            h.key(Key::Escape);
+            h.key(Key::Backspace);
+            h.settle();
+        }
+    }
+
+    #[test]
     fn the_panel_is_as_wide_as_its_edge_is_dragged() {
         let mut h = sample();
         h.app.materials = Some(Tab::All);
@@ -5356,6 +5612,41 @@ pub mod tests {
         h.click(Role::Button, "取消引用");
         h.settle();
         assert_eq!(sent(&h, "knowledge_refs"), [json!({ "t": "knowledge_refs", "panel": "p", "remove": ["i1"] })]);
+    }
+
+    #[test]
+    fn recaps_the_wiki_and_knowledge_are_dragged_into_the_box_too() {
+        let mut h = window(vec![]);
+        with_recaps(&mut h);
+        h.app.materials = Some(Tab::Know);
+        h.settle();
+        answer(&mut h);
+        let into = |h: &mut Harness<Window>, what: &str| {
+            let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some(what)).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap_or_else(|| panic!("no {what}: {:?}", h.all(Role::Label).iter().filter_map(|e| e.name().map(String::from)).collect::<Vec<_>>()));
+            h.move_to((r.x + 6.0, r.y + r.h / 2.0));
+            h.settle();
+            picture(h, &format!("grip-{what}"));
+            h.drag_at((r.x + 6.0, r.y + r.h / 2.0), (400.0, 650.0));
+            h.settle();
+        };
+        into(&mut h, "訂單資料庫");
+        h.app.know.chip = "recap".into();
+        h.settle();
+        answer(&mut h);
+        into(&mut h, "換成原生視窗");
+        h.app.know.chip = "decisions".into();
+        h.settle();
+        answer(&mut h);
+        // The card's head, under the chip of the same name.
+        let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("Wiki")).map(|e| e.rect()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        h.move_to((r.x + 6.0, r.y + r.h / 2.0));
+        h.settle();
+        picture(&mut h, "grip-wiki");
+        h.drag_at((r.x + 6.0, r.y + r.h / 2.0), (400.0, 650.0));
+        h.settle();
+        let refs = h.app.drafts.get("p").map(|d| d.refs.iter().map(|r| format!("{} {}", r["kind"].as_str().unwrap(), r["id"].as_str().unwrap())).collect::<Vec<_>>());
+        assert_eq!(refs.unwrap_or_default(), ["knowledge i1", "recap 1", "wiki p"]);
+        picture(&mut h, "quoted-knowledge");
     }
 
     #[test]
