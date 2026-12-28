@@ -767,6 +767,55 @@ mod tests {
     }
 
     #[test]
+    fn one_conversation_says_where_it_was_in_parallel() {
+        let lines = |h: &Harness<Window>| h.app.lines["p"].1.iter().filter_map(|r| match r { crate::chat::Row::Mode { at, on } => Some((*at, *on)), _ => None }).collect::<Vec<_>>();
+        let mut h = chat(3, (1280, 820), false, talk());
+        assert!(lines(&h).is_empty());
+        let mut past = |past: Value| {
+            h.app.got(json!({ "t": "ws_mode", "panel": "p", "mode": { "parallel": false, "past": past } }));
+            h.settle();
+            lines(&h)
+        };
+        assert_eq!(past(json!([[6, 7]])), [(5, true), (7, false)]);
+        // Nothing said in it, or between two: no lines for that.
+        assert_eq!(past(json!([[3, 5], [6, 6], [8, 9]])), [(2, true), (6, false)]);
+        assert_eq!(past(json!([[2, 5], [7, 7]])), [(1, true), (5, false), (6, true), (7, false)]);
+        past(json!([[6, 6]]));
+        picture(&mut h, "cards-lines");
+        // None in the cards.
+        h.app.got(json!({ "t": "ws_mode", "panel": "p", "mode": { "parallel": true, "past": [[6, 6]] } }));
+        h.settle();
+        assert!(h.app.lines.iter().filter(|(k, _)| whose(k).is_some()).all(|(_, l)| l.1.iter().all(|r| !matches!(r, crate::chat::Row::Mode { .. }))));
+    }
+
+    #[test]
+    fn an_answer_that_is_over_does_not_turn_again_when_its_agent_is_asked_anew() {
+        for on in [false, true] {
+            // Tall: all of it is in sight.
+            let mut h = chat(2, (1280, 1800), on, talk());
+            let ends = |h: &Harness<Window>| h.all(Role::Button).iter().filter(|b| b.name() == Some("重新回答")).count();
+            let all = ends(&h);
+            let mut at_work = |h: &mut Harness<Window>, since: u64| {
+                let mut b = members(2)[1].clone();
+                (b["status"], b["busy_at"]) = ("thinking".into(), (1_766_000_000_000u64 + since).into());
+                h.app.got(json!({ "t": "ws_member", "panel": "p", "member": b }));
+                for _ in 0..4 {
+                    h.frame();
+                }
+            };
+            // Its last turn is the one it is on: not over, so nothing is done with it yet.
+            at_work(&mut h, 6_500);
+            assert_eq!(ends(&h), all - 1);
+            // It went to work after that one, and has said nothing yet.
+            at_work(&mut h, 60_000);
+            if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+                h.assert_snapshot(&format!("asked-anew-{on}"));
+            }
+            assert_eq!(ends(&h), all);
+        }
+    }
+
+    #[test]
     fn it_is_switched_over_the_chat() {
         let mut h = chat(2, (1280, 820), false, talk());
         picture(&mut h, "cards-normal");

@@ -48,7 +48,10 @@ impl Ask {
             }
         }
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let id = format!("cpui-{}-{nanos:x}", std::process::id());
+        // Two in one tick of the clock are told apart by their count.
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = format!("cpui-{}-{nanos:x}-{n}", std::process::id());
         self.sent = Some((now.0.into(), now.1, id.clone()));
         id
     }

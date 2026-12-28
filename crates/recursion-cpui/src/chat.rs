@@ -89,6 +89,8 @@ pub enum Row {
     Changed(usize),
     /// Where the last stretch put away was, before this message: which of the chat's recaps.
     Away { at: usize, recap: usize },
+    /// Where the chat went into Parallel (`on`) or came back, before this message.
+    Mode { at: usize, on: bool },
 }
 
 impl Row {
@@ -103,6 +105,7 @@ impl Row {
             Row::End(at) => (*at, 2),
             Row::Media { at, .. } => (*at, 3),
             Row::Away { at, .. } => (*at, 5),
+            Row::Mode { at, on } => (*at, 6 + *on as u8),
         }
     }
 }
@@ -224,6 +227,36 @@ fn put_away(lines: &mut Vec<Row>, chat: &Chat) {
     lines.insert(before, Row::Away { at, recap });
 }
 
+/// The lines that say where the chat was in Parallel, now that it is one conversation again. One
+/// in which nothing was said has none, and two with nothing said between them are one.
+fn modes(lines: &mut Vec<Row>, chat: &Chat) {
+    let all = &chat.messages;
+    let said = |from: u64, to: u64| all.iter().any(|m| m.kind != "system" && (from..=to).contains(&m.seq));
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    for &(from, to) in chat.mode.past.iter().filter(|p| said(p.0, p.1)) {
+        match spans.last_mut() {
+            Some(last) if !said(last.1 + 1, from.saturating_sub(1)) => last.1 = to,
+            _ => spans.push((from, to)),
+        }
+    }
+    for (seq, on) in spans.into_iter().flat_map(|(from, to)| [(from, true), (to + 1, false)]) {
+        let at = all.iter().position(|m| m.seq >= seq).unwrap_or(all.len());
+        // Begun before what is fetched: said once that is.
+        if at == 0 && chat.older > 0 {
+            continue;
+        }
+        // Between two turns, never in the middle of one.
+        let begins = |l: &Row| match l {
+            Row::Text { head, .. } => *head,
+            Row::Note(i) => ["system", "you", ""].contains(&all[*i].from.as_str()),
+            Row::Name(_) | Row::Redo(_) | Row::Earlier(_) | Row::Poll(_) | Row::Change(_) => true,
+            _ => false,
+        };
+        let before = lines.iter().position(|l| begins(l) && l.at().0 >= at).unwrap_or(lines.len());
+        lines.insert(before, Row::Mode { at, on });
+    }
+}
+
 fn redo(m: &Msg) -> bool {
     m.from == "you" && m.asks.iter().any(|a| a == "redo")
 }
@@ -253,6 +286,9 @@ impl Window {
         if self.lines.get(panel).is_none_or(|l| l.0 != chat.rev) {
             let mut lines = rows(&chat.messages, chat.older > 0, &self.unfolded, &chat.waiting);
             put_away(&mut lines, chat);
+            if !card {
+                modes(&mut lines, chat);
+            }
             self.lines.insert(panel.into(), (chat.rev, lines));
         }
         if self.read.len() > READ {
@@ -272,10 +308,10 @@ impl Window {
                 _ => {}
             }
         }
-        let at_work = |from: &str| chat.members.iter().any(|m| m.id == from && !m.idle());
         // Where the turn of each at work begins, and what turns there: the tool it runs, else what
-        // it thought, else its name.
-        let turning: HashMap<&str, (usize, Turning)> = chat.members.iter().filter(|m| !m.idle()).map(|who| {
+        // it thought, else its name. One that has said nothing yet since it went to work has no turn
+        // here: its last one is over.
+        let turning: HashMap<&str, (usize, Turning)> = chat.members.iter().filter(|m| !m.idle()).filter_map(|who| {
             let (mut began, mut listed, mut on) = (0, false, if who.waits() { Turning::Nothing } else { Turning::Name });
             for (i, m) in chat.messages.iter().enumerate().rev().filter(|(_, m)| m.from == who.id && m.run.is_none()) {
                 on = match on {
@@ -287,6 +323,9 @@ impl Window {
                     listed = true;
                 }
                 if m.turn {
+                    if m.ts < who.busy_at {
+                        return None;
+                    }
                     began = i;
                     break;
                 }
@@ -295,8 +334,9 @@ impl Window {
             if listed {
                 on = Turning::Nothing;
             }
-            (who.id.as_str(), (began, on))
+            Some((who.id.as_str(), (began, on)))
         }).collect();
+        let at_work = |from: &str| turning.contains_key(from);
         let turns_on = |at: usize, on: Turning| turning.get(chat.messages[at].from.as_str()).is_some_and(|t| at >= t.0 && t.1 == on);
         // A press of the other button: what is selected then is what its menu is about.
         if used && ui.input().secondary {
@@ -464,6 +504,11 @@ impl Window {
                                     acts.push(Act::Materials(crate::materials::Tab::Know));
                                 }
                             }
+                        }),
+                        Row::Mode { on, .. } => ui.row().w_fill().pt(18).pb(4).gap(12).items_center().children(|ui| {
+                            ui.column().w_fill().h(1).bg(l.line).children(|_| {});
+                            ui.text(if *on { tr!("進入 Parallel") } else { tr!("回到 Normal") }).text_size(12).text_color(l.dim);
+                            ui.column().w_fill().h(1).bg(l.line).children(|_| {});
                         }),
                         Row::Note(at) => {
                             let m = &chat.messages[*at];
