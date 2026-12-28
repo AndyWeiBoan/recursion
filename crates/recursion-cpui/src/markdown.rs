@@ -378,7 +378,8 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32) -> Option<String> {
                 clicked = clicked.take().or(words(ui, r, size + up, None, true));
             }
             Block::Item { depth, marker, runs } => {
-                ui.row().w_fill().gap(8).pl(*depth as f32 * 20.0 + 4.0).items_start().children(|ui| {
+                // Cut off: one long word in it would widen the whole message.
+                ui.row().w_fill().overflow_hidden().gap(8).pl(*depth as f32 * 20.0 + 4.0).items_start().children(|ui| {
                     ui.text(marker).text_size(size).text_color(l.dim).line_height(line);
                     ui.column().w_fill().children(|ui| clicked = clicked.take().or(words(ui, runs, size, None, false)));
                 });

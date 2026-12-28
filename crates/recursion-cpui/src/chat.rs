@@ -416,7 +416,7 @@ impl Window {
                         ui.text(tr!("送出後，從這裡開始的訊息都會被刪除")).text_size(12).text_color(l.err);
                     });
                 }
-                ui.row().w_fill().px(edge).justify_center().when(lit == Some(i), |r| r.bg(l.lit(0.28))).opacity(if doomed { 0.35 } else { 1.0 }).when(i + 1 == lines.len(), |r| r.pb(if card { 24 } else { 56 })).children(|ui| {
+                ui.column().w_fill().px(edge).items_center().when(lit == Some(i), |r| r.bg(l.lit(0.28))).opacity(if doomed { 0.35 } else { 1.0 }).when(i + 1 == lines.len(), |r| r.pb(if card { 24 } else { 56 })).children(|ui| {
                     ui.column().w_fill().max_w(WIDE).children(|ui| match &lines[i] {
                         Row::Name(at) => {
                             let m = &chat.messages[*at];

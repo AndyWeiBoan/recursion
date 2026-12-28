@@ -1551,7 +1551,10 @@ impl Window {
                 let room = ui.available_width();
                 let wide = self.prefs.materials.clamp(280.0, 720.0) + 5.0;
                 let beside = if self.materials == Some(Tab::Find) && room - wide >= 420.0 { wide } else { 0.0 };
-                ui.stack().fill().children(|ui| {
+                // As wide as the room there is, whatever is in it: a row that cuts off asks for no width
+                // (a column that does still asks for it), and what is in it has it set. Else something
+                // wide in the chat pushes the materials, and the buttons over it, out of the window.
+                ui.row().fill().overflow_hidden().items_stretch().children(|ui| ui.stack().w(room).h_fill().children(|ui| {
                     ui.column().fill().pr(beside).children(|ui| {
                         if let Some((_, of)) = self.set.chat.clone().filter(|(of, _)| *of == p) {
                             return self.chat_settings(ui, &p, of);
@@ -1565,7 +1568,7 @@ impl Window {
                         self.composer(ui, &p);
                     });
                     self.materials(ui, &p);
-                });
+                }));
             }
             open => {
                 ui.column().fill().center().children(|ui| match open {
@@ -5471,6 +5474,37 @@ pub mod tests {
         h.advance(Duration::from_secs(1));
         h.settle();
         assert!(h.app.materials.is_none() && h.app.model.found.is_none() && h.app.find.want.query == "捲軸");
+    }
+
+    #[test]
+    fn whatever_is_gone_to_the_materials_stay_where_they_are() {
+        let wide = "很長的一行".repeat(60);
+        let of = |i: u64| match i % 6 {
+            0 => format!("捲軸\n\n```rust\nlet a = \"{wide}\";\n```"),
+            1 => format!("捲軸\n\n| 一 | 二 | 三 |\n|---|---|---|\n| {} | {} | {} |", &wide[..240], &wide[..240], &wide[..240]),
+            2 => format!("捲軸\n\n```openui\nroot = Table([\"一\", \"二\", \"三\"], [[\"{}\", \"{}\", \"{}\"]])\n```", &wide[..240], &wide[..240], &wide[..240]),
+            3 => format!("捲軸 {}", "a_name_that_is_never_broken".repeat(20)),
+            4 => format!("捲軸\n\n```\n捲軸 {wide}\n```\n\n1. 一\n   - 二\n     - `{}`", "x".repeat(200)),
+            _ => "捲軸".into(),
+        };
+        for wide in [1100, 1500] {
+            let mut h = window((1..61).map(|i| msg(&i.to_string(), i, if i % 7 == 0 { "you" } else { "a" }, "text", &of(i))).collect());
+            h.resize(wide, 700);
+            h.settle();
+            h.shortcut(Shortcut::command('f'));
+            h.settle();
+            h.type_text("捲軸");
+            find(&mut h, "捲軸", (1..61).map(|i| json!({ "id": i.to_string(), "seq": i, "ts": 1, "from": "a", "kind": "text", "text": "捲軸" })).collect());
+            let place = |h: &Harness<Window>| h.find(Role::TextInput, "在這個聊天裡找").unwrap().rect();
+            let was = place(&h);
+            assert!(was.right() < wide as f32, "{was:?}");
+            for i in 0..60 {
+                h.click(Role::Button, "上一個");
+                h.settle();
+                let (now, copy) = (place(&h), h.all(Role::Button).iter().filter(|b| b.name() == Some("複製")).map(|b| b.rect().right()).fold(0.0, f32::max));
+                assert!(now == was && copy <= was.x, "{wide}, {i}: {now:?}, was {was:?}; code to {copy}");
+            }
+        }
     }
 
     #[test]

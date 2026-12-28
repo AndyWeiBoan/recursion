@@ -213,7 +213,9 @@ impl Window {
             let n = f.map_or(0, |f| f.hits.len() - first);
             if f.is_some() {
                 let at = self.find.at.filter(|a| *a >= first).map_or("–".into(), |a| (a - first + 1).to_string());
-                ui.text(format_args!("{at} / {n}")).text_size(12).text_color(l.dim);
+                // The box beside it stays as wide while they are stepped through.
+                let digits = n.to_string().len() as f32;
+                ui.row().min_w(18.0 + 15.0 * digits).justify_center().children(|ui| drop(ui.text(format_args!("{at} / {n}")).text_size(12).tabular_nums(true).text_color(l.dim)));
             }
             back |= tool_if(ui, icons::UP, tr!("上一個"), false, n > 0).clicked();
             on |= tool_if(ui, icons::DOWN, tr!("下一個"), false, n > 0).clicked();
