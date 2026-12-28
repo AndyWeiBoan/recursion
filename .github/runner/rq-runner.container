@@ -1,0 +1,19 @@
+# The runner as a service of a user of their own, without root (podman's quadlet): 111's, in
+# ~/.config/containers/systemd/. See Dockerfile.
+[Unit]
+Description=Builds Recursion's releases (GitHub Actions runner)
+
+[Container]
+Image=localhost/rq-runner:latest
+ContainerName=rq-runner
+RunInit=true
+Volume=rq-runner:/home/runner
+PodmanArgs=--memory 16g --memory-swap 24g --cpu-shares 128
+
+[Service]
+Restart=always
+RestartSec=20
+Nice=10
+
+[Install]
+WantedBy=default.target

@@ -22,7 +22,10 @@ git fetch -q origin main
 cur=$(git show origin/main:Cargo.toml | python3 -c 'import re,sys; print(re.search(r"^version = \"(.*)\"", sys.stdin.read(), re.M).group(1))')
 [ -n "$ver" ] || ver=$(echo "$cur" | awk -F. '{print $1"."$2"."$3+1}')
 echo "== $cur -> $ver$($publish || echo ' (build only)') from origin/main"
-gh workflow run release.yml --repo "$SRC_REPO" -f version="$ver" -f ref=main -f publish="$publish"
+# Linux x86_64 on 111 when it is awake and free: a job for a runner that isn't there waits for it.
+x86=$(gh api "repos/$SRC_REPO/actions/runners" -q '[.runners[]|select(.name=="111" and .status=="online" and (.busy|not))]|if length>0 then "111" else "github" end' 2>/dev/null) || x86=github
+echo "== Linux x86_64 on $x86"
+gh workflow run release.yml --repo "$SRC_REPO" -f version="$ver" -f ref=main -f publish="$publish" -f x86="$x86"
 sleep 5
 run=$(gh run list --repo "$SRC_REPO" --workflow release.yml --limit 1 --json databaseId -q '.[0].databaseId')
 echo "== building on GitHub: https://github.com/$SRC_REPO/actions/runs/$run"

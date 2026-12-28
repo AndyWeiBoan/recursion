@@ -7,8 +7,9 @@
 #   gh workflow run release.yml -f version=0.1.57 -f from_run=ID     # publish what that run built
 # The Mac build waits for the Mac mini to be awake. See first:
 #   gh api repos/AndyWeiBoan/recursion/actions/runners -q '.runners[]|.name+" "+.status'
-# Linux x86_64 is built on GitHub (8 minutes; x1, a computer of ours, took 20: `-f x86=x1`,
-# how it was made a runner: .github/runner/Dockerfile).
+# Linux x86_64 is built on 111, a computer of ours, when it is awake (scripts/release.sh looks and says
+# `-f x86=111`), or else on GitHub; how it was made a runner: .github/runner/Dockerfile.
+# On GitHub's machines (4 cores) the window, the longest to build, has one of its own (job `window`).
 # If the Mac's packages don't get to GitHub in 3 minutes nothing is published: they are still in its
 # work folder's `out`, to be taken from there.
 # A tag `release-test-*` pushed builds that commit without publishing anything.
@@ -36,9 +37,9 @@ on:
         description: Publish the packages this run built (its id), of the same commit and version, not new ones
         default: ""
       x86:
-        description: Where Linux x86_64 is built (x1 must be awake)
+        description: Where Linux x86_64 is built (111 or x1 must be awake)
         type: choice
-        options: [github, x1]
+        options: [github, "111", x1]
         default: github
   push:
     tags: ["release-test-*"]
@@ -49,6 +50,45 @@ permissions:
   actions: read
 
 jobs:
+  window:
+    if: ${{ !inputs.from_run }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include: ${{ fromJSON((inputs.x86 == '111' || inputs.x86 == 'x1') && '[{"name":"linux-arm64","runner":"ubuntu-22.04-arm"}]' || '[{"name":"linux-arm64","runner":"ubuntu-22.04-arm"},{"name":"linux-x86_64","runner":"ubuntu-22.04"}]') }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: System libraries
+        run: |
+          libs="libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libasound2-dev patchelf file"
+          # The CPUI window, and what packs it (scripts/pack-cpui.sh).
+          libs="$libs libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libgl1-mesa-dev clang cmake squashfs-tools xz-utils"
+          # Our own machines have them (.github/runner/Dockerfile).
+          if ! dpkg -s $libs >/dev/null 2>&1; then
+            # Without the manual pages' index, made again after each install.
+            sudo rm -f /var/lib/man-db/auto-update
+            sudo apt-get update
+            sudo apt-get install -y $libs
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+          workspaces: crates/recursion-cpui -> target
+      - name: Version
+        if: inputs.version != ''
+        run: python3 scripts/set-version.py "${{ inputs.version }}"
+      - name: Build
+        run: ONLY=window bash scripts/pack-cpui.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: window-${{ matrix.name }}
+          path: target/prebuilt/recursion-cpui
+          retention-days: 1
+
   build:
     if: ${{ !inputs.from_run }}
     strategy:
@@ -68,11 +108,13 @@ jobs:
             os: linux
             runner: ubuntu-22.04-arm
             bundles: appimage rpm deb
+            split: true
           - name: linux-x86_64
             os: linux
-            runner: ${{ inputs.x86 == 'x1' && fromJSON('["self-hosted", "Linux", "X64", "recursion-release"]') || 'ubuntu-22.04' }}
+            runner: ${{ (inputs.x86 == '111' || inputs.x86 == 'x1') && fromJSON(format('["self-hosted", "Linux", "X64", "recursion-release", "{0}"]', inputs.x86)) || 'ubuntu-22.04' }}
             bundles: appimage rpm deb
-            kept: ${{ inputs.x86 == 'x1' }}
+            kept: ${{ (inputs.x86 == '111' || inputs.x86 == 'x1') }}
+            split: ${{ !(inputs.x86 == '111' || inputs.x86 == 'x1') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -95,10 +137,16 @@ jobs:
       - name: System libraries
         if: matrix.os == 'linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libasound2-dev patchelf file
+          libs="libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libasound2-dev patchelf file"
           # The CPUI window, and what packs it (scripts/pack-cpui.sh).
-          sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libgl1-mesa-dev clang cmake squashfs-tools xz-utils
+          libs="$libs libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libgl1-mesa-dev clang cmake squashfs-tools xz-utils"
+          # Our own machines have them (.github/runner/Dockerfile).
+          if ! dpkg -s $libs >/dev/null 2>&1; then
+            # Without the manual pages' index, made again after each install.
+            sudo rm -f /var/lib/man-db/auto-update
+            sudo apt-get update
+            sudo apt-get install -y $libs
+          fi
       # pnpm's installer runs on Node: GitHub's runners come with it, our own machines don't.
       - uses: actions/setup-node@v4
         if: matrix.kept
@@ -136,15 +184,36 @@ jobs:
       - name: UI loads without errors
         if: matrix.os == 'macos'
         run: pnpm test:ui
+      - name: Build all but the window
+        if: matrix.split
+        run: |
+          pnpm exec vite build
+          ONLY="daemon doc web small" bash scripts/pack-cpui.sh ${{ matrix.bundles }}
+      - name: The window, from its own machine
+        if: matrix.split
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # At most 20 minutes; no longer than it can still come.
+          for i in $(seq 240); do
+            if gh run download ${{ github.run_id }} -R ${{ github.repository }} -n window-${{ matrix.name }} -D target/prebuilt 2>/dev/null; then exit 0; fi
+            if [ $((i % 6)) = 0 ]; then
+              bad=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" -q '[.jobs[]|select(.name|startswith("window"))|select(.conclusion=="failure" or .conclusion=="cancelled")]|length' || echo 0)
+              [ "$bad" = 0 ] || { echo "the window wasn't built"; exit 1; }
+            fi
+            sleep 5
+          done
+          echo "the window didn't come"; exit 1
       - name: Build
         env:
           CI: "true"
+          PREBUILT: ${{ matrix.split && 'target/prebuilt' || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         # The UI is built for the daemon, which serves it to another computer's browser. macOS: signed ad hoc
         # (no Apple identity yet).
         run: |
-          pnpm exec vite build
+          [ -n "$PREBUILT" ] || pnpm exec vite build
           bash scripts/pack-cpui.sh ${{ matrix.bundles }}
       - name: Collect
         shell: bash
@@ -202,6 +271,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: out
+          pattern: "{macos,linux}-*"
           merge-multiple: true
           run-id: ${{ inputs.from_run || github.run_id }}
           github-token: ${{ github.token }}
