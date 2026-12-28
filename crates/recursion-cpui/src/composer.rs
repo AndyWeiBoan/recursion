@@ -785,7 +785,7 @@ impl Window {
     fn names(&mut self, ui: &mut Ui<'_>, whole: &Response, chat: &Chat, l: Look) -> Option<String> {
         let at = Place::Anchored { anchor: whole.rect(), side: Side::Top, align: Align::Start };
         let mut clicked = None;
-        ui.overlay_for(whole, at).w(220).p(4).bg(l.field).border(1, l.line).rounded(10).shadow(18, 6, cpui::Color::hex(0).alpha(0.35)).children(|ui| {
+        ui.overlay_for(whole, at).w(whole.rect().w.min(320.0)).p(4).bg(l.field).border(1, l.line).rounded(10).shadow(18, 6, cpui::Color::hex(0).alpha(0.35)).children(|ui| {
             for (i, name) in self.mention.names.iter().enumerate() {
                 ui.key(name, |ui| {
                     let m = chat.members.iter().find(|m| m.alias == *name);
@@ -795,7 +795,8 @@ impl Window {
                             Some(m) => avatar(ui, &m.kind, 18),
                             None => ui.row().size(18, 18).rounded_full().bg(l.line_strong).center().children(|ui| drop(ui.text(tr!("＊")).text_size(10).font_bold().text_color(cpui::Color::hex(0xffffff)))),
                         }
-                        ui.text(format_args!("@{name}")).text_size(12.5);
+                        // On one line however long: its row is as high as one.
+                        ui.text(format_args!("@{name}")).text_size(12.5).truncate();
                         ui.spacer();
                         ui.text(m.map_or(tr!("所有 agent").to_string(), |m| m.model_name())).text_size(11).text_color(l.dim).truncate();
                     });

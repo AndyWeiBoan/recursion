@@ -317,6 +317,11 @@ impl Window {
         // Its own place for each chat: one goes back to where it was read.
         let logins = &logins;
         let covered = self.materials.map(|_| self.mat.left());
+        // A message to go to: its first line.
+        let go = self.go.take_if(|g| g.0 == panel).and_then(|g| {
+            let at = chat.messages.iter().position(|m| m.seq == g.1)?;
+            lines.iter().position(|r| r.at().0 == at)
+        });
         let (top, away) = ui.key(panel, |ui| ui.column().fill().children(|ui| {
             // The turn the pointer is on, by its first line.
             let over = ui.local("turn", || None::<usize>);
@@ -342,11 +347,14 @@ impl Window {
                     ui.column().w_fill().max_w(WIDE).children(|ui| match &lines[i] {
                         Row::Name(at) => {
                             let m = &chat.messages[*at];
-                            Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins }.named(ui, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name));
+                            let numbered = lines[i + 1..].iter().take(2).any(|r| matches!(r, Row::Text { head: false, .. }));
+                            Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins, numbered }.named(ui, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name));
                         }
                         Row::Text { at, head } => {
                             let m = &chat.messages[*at];
-                            let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins };
+                            // Said in several goes, or under a thought: the number over the turn isn't this one's.
+                            let numbered = m.from != "you" && (!head || matches!(lines.get(i + 1), Some(Row::Text { head: false, .. })));
+                            let mut say = Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: over == Some(*at), logins, numbered };
                             let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name)) };
                             link = link.take().or(clicked);
                             places.push((*at, r.rect()));
@@ -359,7 +367,7 @@ impl Window {
                             if m.streaming || at_work(&m.from) && last.get(m.from.as_str()) == Some(at) {
                                 ui.column().h(34).children(|_| {});
                             } else {
-                                Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: false, logins }.actions(ui);
+                                Say { chat, m, read, acts, panel, media: shown, root: &root, cards, over: false, logins, numbered: false }.actions(ui);
                             }
                         }
                         Row::Think { at, calls, plans } => ui.column().w_fill().pl(IN - 8).children(|ui| {
@@ -476,6 +484,9 @@ impl Window {
                 ui.local_mut("turn", || None, |o| *o = on);
                 ui.request_repaint();
             }
+            if let Some(i) = go {
+                ui.scroll_to_row(&log, i);
+            }
             let away = !ui.is_scrolled_to_end(&log);
             // Over the log, taking none of its room.
             if away {
@@ -507,7 +518,10 @@ impl Window {
             self.lines.remove(panel);
             ui.request_repaint();
         }
-        if let Some(url) = link {
+        if let Some(n) = link.as_ref().and_then(|u| u.strip_prefix(markdown::TO)?.parse().ok()) {
+            self.go = Some((panel.into(), n));
+            ui.request_repaint();
+        } else if let Some(url) = link {
             // Only the web's: a message must not open whatever program a link names.
             if url.starts_with("https://") || url.starts_with("http://") {
                 self.acts.push(Act::Page(url));
@@ -606,6 +620,8 @@ struct Say<'a> {
     over: bool,
     /// Whose login each agent has.
     logins: &'a HashMap<&'a str, String>,
+    /// Each of the turn's texts has its own number over it, so the line over the turn has none.
+    numbered: bool,
 }
 
 impl Say<'_> {
@@ -614,12 +630,22 @@ impl Say<'_> {
         let mut h = DefaultHasher::new();
         m.text.hash(&mut h);
         let who = self.chat.names(look(ui).accent);
+        // An agent's: what it answers, where that is still in the chat.
+        let first = self.chat.messages.first().map_or(0, |x| x.seq);
+        let agents = m.from != "you";
+        let answers = m.reply_to.as_ref().filter(|_| agents).and_then(|r| self.chat.messages.iter().rfind(|x| x.id == r.msg)).map(|x| x.seq);
+        (first, answers).hash(&mut h);
         format!("{who:?}").hash(&mut h);
         let h = h.finish();
         let blocks = match self.read.get(&m.id) {
             Some((was, b)) if *was == h => b.clone(),
             _ => {
-                let mut b = markdown::parse(&m.text);
+                let mut b = if agents {
+                    let text = answers.map(|n| format!("#{n}\n")).unwrap_or_default() + &m.text;
+                    markdown::parse(&markdown::parts(&text, |n| n >= first && n < m.seq))
+                } else {
+                    markdown::parse(&m.text)
+                };
                 markdown::name(&mut b, &who);
                 let b = Rc::new(b);
                 self.read.insert(m.id.clone(), (h, b.clone()));
@@ -753,7 +779,7 @@ impl Say<'_> {
         let took = u.ended.map(|e| took(e.saturating_sub(began)));
         let tokens = (u.input + u.output > 0).then(|| format!("{} tokens", crate::dash::tokens(u.input + u.output)));
         let cost = u.cost_usd.map(|c| if c < 0.01 { "<$0.01".into() } else { format!("${c:.2}") });
-        let all = [Some(format!("#{}", m.seq)), Some(model), self.logins.get(m.from.as_str()).cloned(), Some(clock(began)), took, tokens, cost];
+        let all = [(!self.numbered).then(|| format!("#{}", m.seq)), Some(model), self.logins.get(m.from.as_str()).cloned(), Some(clock(began)), took, tokens, cost];
         all.into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 
@@ -762,11 +788,17 @@ impl Say<'_> {
     }
 
     fn theirs(&mut self, ui: &mut Ui<'_>, head: bool, newest: bool, turns: bool) -> (Option<String>, Response) {
+        let l = look(ui);
         ui.column().w_fill().pt(if head { 22 } else { 6 }).children_with_response(|ui| {
             if head {
                 self.title(ui, newest, turns);
             }
-            ui.column().w_fill().pl(IN).pt(if head { 5 } else { 0 }).gap(9).children(|ui| self.words(ui, 15.0))
+            ui.column().w_fill().pl(IN).pt(if head { 5 } else { 0 }).gap(9).children(|ui| {
+                if self.numbered {
+                    ui.column().w_fill().mb(-6).children(|ui| drop(ui.text(format_args!("#{}", self.m.seq)).text_size(11.5).text_color(l.dim)));
+                }
+                self.words(ui, 15.0)
+            })
         })
     }
 
