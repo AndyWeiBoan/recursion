@@ -27,6 +27,8 @@ mod mac;
 mod markdown;
 mod openui;
 mod plan;
+mod quote;
+mod syntax;
 mod materials;
 mod media;
 mod model;

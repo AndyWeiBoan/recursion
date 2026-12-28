@@ -69,6 +69,8 @@ pub enum Act {
     QuoteDoc { project: String, id: String, text: String },
     /// The chat goes on from this message of the human's, once what is in the box is sent; none: no more.
     Rewind(Option<(String, String)>),
+    /// Put in the chat's box.
+    Quoted { panel: String, what: crate::quote::What },
     /// A thread there is.
     Thread(String),
     /// A thread about words of a message.
@@ -731,6 +733,13 @@ impl Window {
         }
         let whole = (m["t"] == "ws_state").then(|| m["panel"].as_str().unwrap_or_default().to_string());
         self.model.apply(m);
+        // An error doesn't say what it is of: with changes waited for it is taken for theirs, and
+        // they are shown all the same if they come.
+        if let (Some(e), Some(v)) = (&self.model.error, &mut self.changes) {
+            if !self.model.sides.contains_key(&v.id) {
+                v.gone = Some(e.clone());
+            }
+        }
         for (panel, paths) in std::mem::take(&mut self.model.granted) {
             self.let_in(panel, paths);
         }
@@ -1306,6 +1315,17 @@ impl Window {
                 }
             }
             Act::Materials(tab) => self.materials = Some(tab),
+            Act::Quoted { panel, what } => match what {
+                crate::quote::What::File(path) => self.act(ui, Act::Attach { panel, path }),
+                crate::quote::What::Ref(r) => {
+                    let d = self.drafts.entry(panel).or_default();
+                    let same = |x: &Value| ["kind", "id", "item"].iter().all(|k| x[*k] == r[*k]);
+                    if !d.refs.iter().any(same) {
+                        d.refs.push(r);
+                    }
+                    self.mention.focus = true;
+                }
+            },
             Act::PollForm => {
                 self.poll = PollForm { options: vec![String::new(); 2], ..Default::default() };
                 ui.open_dialog("poll");
@@ -1459,6 +1479,7 @@ impl Window {
             self.panes(ui);
         });
         self.carried(ui);
+        crate::quote::carried(ui);
     }
 }
 
@@ -2289,6 +2310,117 @@ pub mod tests {
 
     fn shows(h: &Harness<Window>, words: &str) -> bool {
         h.find(Role::Label, words).is_some()
+    }
+
+    #[test]
+    fn a_thread_is_written_in_at_once_started_again_and_brought_back() {
+        let mut h = sample();
+        h.app.got(json!({ "t": "ws_thread", "panel": "p", "thread": { "id": "th", "num": 1, "msg": "2", "quote": "兩位 agent 各自保留上下文", "agent": "a", "fork": "f", "status": "waiting", "updated": 1, "messages": [
+            { "from": "you", "text": "如果其中一位還在回覆呢？", "ts": 1_766_000_000_000u64 },
+            { "from": "a", "text": "另一位照常讀得到自己的上下文，**不會**被打斷。", "ts": 1_766_000_060_000u64 }] } }));
+        h.app.materials = Some(Tab::Threads);
+        h.app.mat.show(Thing::Thread("th".into()));
+        h.settle();
+        assert!(shows(&h, "#1") && h.find(Role::Button, "返回").is_some());
+        picture(&mut h, "thread-open");
+        let last = |h: &Harness<Window>| h.app.sent.borrow().last().cloned().unwrap();
+        // The box has the keyboard with nothing pressed.
+        h.type_text("那分開呢？");
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(last(&h), json!({ "t": "thread_send", "panel": "p", "thread": "th", "text": "那分開呢？" }));
+        h.click(Role::Button, "帶回聊天");
+        h.settle();
+        assert_eq!(last(&h), json!({ "t": "thread_bring", "panel": "p", "thread": "th" }));
+        // Started again from what was asked first: its words are back in the box; Escape leaves it.
+        let at = h.find(Role::Label, "如果其中一位還在回覆呢？").unwrap().rect();
+        let again = |h: &mut Harness<Window>| {
+            h.secondary_click_at((at.x + 8.0, at.y + at.h / 2.0));
+            h.settle();
+            h.click(Role::MenuItem, "從這則重新開始（Rewind）");
+            h.settle();
+        };
+        again(&mut h);
+        assert!(shows(&h, "這則和之後的 2 則訊息會被刪除"));
+        picture(&mut h, "thread-rewind");
+        h.key(Key::Escape);
+        h.settle();
+        assert!(!shows(&h, "這則和之後的 2 則訊息會被刪除"));
+        // The box has the keyboard again after the menu.
+        again(&mut h);
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(last(&h), json!({ "t": "thread_rewind", "panel": "p", "thread": "th", "at": 0, "text": "如果其中一位還在回覆呢？" }));
+        h.click(Role::Button, "返回");
+        h.settle();
+        assert!(h.find(Role::Button, "帶回聊天").is_none());
+        // A new one: the same box, about the words picked.
+        h.app.mat.about = Some(("2".into(), "兩位 agent".into()));
+        h.settle();
+        picture(&mut h, "thread-new");
+        h.type_text("為什麼？");
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(last(&h), json!({ "t": "thread_open", "panel": "p", "msg": "2", "quote": "兩位 agent", "text": "為什麼？" }));
+    }
+
+    #[test]
+    fn what_a_chat_left_is_dragged_into_its_box_or_put_there_by_its_button() {
+        let mut h = sample();
+        h.app.materials = Some(Tab::All);
+        h.settle();
+        let into = |h: &mut Harness<Window>, what: &str| {
+            // The one in the materials, at the right.
+            let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some(what)).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            h.drag_at((r.x + 6.0, r.y + r.h / 2.0), (600.0, 750.0));
+            h.settle();
+        };
+        let refs = |h: &Harness<Window>| h.app.drafts.get("p").map(|d| d.refs.iter().map(|r| format!("{} {}", r["kind"].as_str().unwrap(), r["id"].as_str().unwrap())).collect::<Vec<_>>()).unwrap_or_default();
+        for (what, name) in [("聊天視窗設計規格", "grip-doc"), ("先做哪個？", "grip-poll"), ("兩位 agent 各自保留上下文", "grip-thread")] {
+            let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some(what)).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            h.move_to((r.x + 6.0, r.y + r.h / 2.0));
+            h.settle();
+            picture(&mut h, name);
+        }
+        into(&mut h, "聊天視窗設計規格");
+        into(&mut h, "先做哪個？");
+        into(&mut h, "兩位 agent 各自保留上下文");
+        assert_eq!(refs(&h), ["doc x", "poll q", "thread th"]);
+        picture(&mut h, "quoted");
+        // Once is enough.
+        into(&mut h, "先做哪個？");
+        assert_eq!(refs(&h).len(), 3);
+        h.app.materials = Some(Tab::Tasks);
+        h.settle();
+        // Under the pointer, a plan has its grip and its button.
+        let quotes = |h: &Harness<Window>| h.all(Role::Button).into_iter().filter(|e| e.name() == Some("引用到對話")).count();
+        assert_eq!(quotes(&h), 0);
+        let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("CPUI 介面驗收")).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        h.move_to((r.x + 6.0, r.y + r.h / 2.0));
+        h.settle();
+        assert_eq!(quotes(&h), 1);
+        picture(&mut h, "quoted-grip");
+        h.click(Role::Button, "引用到對話");
+        h.settle();
+        assert_eq!(refs(&h)[3..], ["todo l"]);
+        h.app.drafts.get_mut("p").unwrap().refs.pop();
+        into(&mut h, "CPUI 介面驗收");
+        let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("CPUI 介面驗收")).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        h.click_at((r.x + 6.0, r.y + r.h / 2.0));
+        h.settle();
+        let r = h.find(Role::Label, "測試跨段選字").unwrap().rect();
+        h.move_to((r.x + 6.0, r.y + r.h / 2.0));
+        h.settle();
+        picture(&mut h, "quoted-plan");
+        into(&mut h, "驗證注音輸入");
+        assert_eq!(refs(&h)[3..], ["todo l", "todo l"]);
+        assert_eq!(h.app.drafts["p"].refs[4]["item"], "k");
+        // Dropped anywhere else it goes nowhere.
+        h.app.drafts.clear();
+        let r = h.find(Role::Label, "核對聊天版面").unwrap().rect();
+        h.drag_at((r.x + 6.0, r.y + r.h / 2.0), (500.0, 250.0));
+        h.settle();
+        assert!(refs(&h).is_empty());
     }
 
     #[test]
@@ -4485,6 +4617,21 @@ pub mod tests {
     }
 
     #[test]
+    fn changes_no_longer_kept_say_so_instead_of_being_waited_for() {
+        let mut h = sample();
+        h.app.acts.push(Act::Changes { panel: "p".into(), id: "k9".into() });
+        h.frame();
+        h.frame();
+        assert!(!shows(&h, "這次改動的紀錄已經不在了"));
+        h.app.got(json!({ "t": "error", "msg": "這次改動的紀錄已經不在了" }));
+        h.settle();
+        assert!(shows(&h, "這次改動的紀錄已經不在了"));
+        h.click(Role::Button, "關閉");
+        h.settle();
+        assert!(h.app.changes.is_none());
+    }
+
+    #[test]
     fn what_a_turn_changed_is_a_line_under_it_that_opens_the_files() {
         let mut h = sample();
         let before: String = (1..=60).map(|i| format!("    let n{i} = {i};\n")).collect();
@@ -5259,6 +5406,41 @@ pub mod tests {
         h.click(Role::Button, "取消引用");
         h.settle();
         assert_eq!(sent(&h, "knowledge_refs"), [json!({ "t": "knowledge_refs", "panel": "p", "remove": ["i1"] })]);
+    }
+
+    #[test]
+    fn recaps_the_wiki_and_knowledge_are_dragged_into_the_box_too() {
+        let mut h = window(vec![]);
+        with_recaps(&mut h);
+        h.app.materials = Some(Tab::Know);
+        h.settle();
+        answer(&mut h);
+        let into = |h: &mut Harness<Window>, what: &str| {
+            let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some(what)).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap_or_else(|| panic!("no {what}: {:?}", h.all(Role::Label).iter().filter_map(|e| e.name().map(String::from)).collect::<Vec<_>>()));
+            h.move_to((r.x + 6.0, r.y + r.h / 2.0));
+            h.settle();
+            picture(h, &format!("grip-{what}"));
+            h.drag_at((r.x + 6.0, r.y + r.h / 2.0), (400.0, 650.0));
+            h.settle();
+        };
+        into(&mut h, "訂單資料庫");
+        h.app.know.chip = "recap".into();
+        h.settle();
+        answer(&mut h);
+        into(&mut h, "換成原生視窗");
+        h.app.know.chip = "decisions".into();
+        h.settle();
+        answer(&mut h);
+        // The card's head, under the chip of the same name.
+        let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("Wiki")).map(|e| e.rect()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        h.move_to((r.x + 6.0, r.y + r.h / 2.0));
+        h.settle();
+        picture(&mut h, "grip-wiki");
+        h.drag_at((r.x + 6.0, r.y + r.h / 2.0), (400.0, 650.0));
+        h.settle();
+        let refs = h.app.drafts.get("p").map(|d| d.refs.iter().map(|r| format!("{} {}", r["kind"].as_str().unwrap(), r["id"].as_str().unwrap())).collect::<Vec<_>>());
+        assert_eq!(refs.unwrap_or_default(), ["knowledge i1", "recap 1", "wiki p"]);
+        picture(&mut h, "quoted-knowledge");
     }
 
     #[test]

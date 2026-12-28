@@ -293,7 +293,8 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32) -> Option<String> {
                             ui.copy_text(text);
                         }
                     });
-                    ui.text(text).mono().text_size(size - 2.0).selectable().line_height(20);
+                    let inks = crate::syntax::lang(lang).map(|l| crate::syntax::whole(l, text)).unwrap_or_default();
+                    crate::syntax::show(ui, text, &inks, size - 2.0, false);
                 });
             }
             // In a box that asks for no width: measured by its own columns, a table would never narrow again.

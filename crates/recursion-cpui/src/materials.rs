@@ -2,15 +2,16 @@
 
 use crate::icons;
 use crate::file_icons;
-use crate::look::{ago, look, tool, Icon, slide, Look};
+use crate::look::{ago, avatar, clock, look, tool, Icon, slide, Look};
 use crate::markdown::{self, Block, Run};
 use crate::media::{self, Share};
 use crate::model::{Artifact, Chat, Plan, Poll, Task, Thread};
+use crate::quote::{self, What};
 use crate::remote;
 use crate::view::{Act, Window};
 use cpui::{Color, Key, Motion, Rect, Response, Ui};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -99,7 +100,10 @@ pub struct State {
     saving: Vec<PathBuf>,
     pub search: String,
     only: Only,
-    say: String,
+    /// What is written and not sent, by the thread (or the message a new one is about).
+    says: HashMap<String, String>,
+    /// The thread being started again, and from which of its messages.
+    rewind: Option<(String, usize)>,
     task: String,
     list: String,
 }
@@ -130,7 +134,7 @@ impl State {
 
     /// Nothing unfolded.
     pub fn clear(&mut self) {
-        (self.open, self.folding, self.from, self.file, self.about) = (None, false, None, None, None);
+        (self.open, self.folding, self.from, self.file, self.about, self.rewind) = (None, false, None, None, None, None);
     }
 
     pub fn done_picking(&mut self) {
@@ -233,6 +237,17 @@ impl Window {
             self.mat.done_picking();
         }
         self.saved(ui);
+        // A thread has the panel to itself, under a head of its own.
+        if tab == Tab::Threads {
+            if let Some((msg, quote)) = self.mat.about.clone() {
+                return self.new_thread(ui, panel, chat, &msg, &quote, l);
+            }
+        }
+        if let Some(Thing::Thread(id)) = &self.mat.open {
+            if let Some(t) = chat.threads.iter().find(|t| t.id == *id) {
+                return self.thread(ui, panel, chat, t, l);
+            }
+        }
         ui.row().w_fill().h(35).px(12).gap(8).items_center().children(|ui| {
             if self.mat.picking {
                 return self.pick_head(ui, chat, l);
@@ -280,11 +295,6 @@ impl Window {
                 });
             }
         });
-        if tab == Tab::Threads {
-            if let Some((msg, quote)) = self.mat.about.clone() {
-                return self.new_thread(ui, panel, chat, &msg, &quote, l);
-            }
-        }
         ui.column().w_fill().px(12).pt(10).pb(8).children(|ui| {
             let hint = if tab == Tab::Tasks { tr!("搜尋計畫和任務…") } else if tab == Tab::Know { tr!("搜尋這個聊天看得到的知識…") } else { tr!("搜尋：#3、@claude、或任何字") };
             ui.text_input(&mut self.mat.search).placeholder(hint).small().w_fill();
@@ -313,7 +323,7 @@ impl Window {
             if matches!(tab, Tab::All | Tab::Threads) {
                 for t in threads.iter().rev().filter(|t| found(&q, t.num, &[&t.quote, chat.name(&t.agent)])) {
                     any = true;
-                    let about = format!("{}@{} · {}", if t.status == "running" { tr!("回覆中 · ") } else { "" }, chat.name(&t.agent), ago(t.updated));
+                    let about = format!("{}@{} · {}", if t.status == "replying" { tr!("回覆中 · ") } else { "" }, chat.name(&t.agent), ago(t.updated));
                     let quote = if t.quote.trim().is_empty() { tr!("整則回覆") } else { t.quote.trim() };
                     self.card(ui, panel, chat, Thing::Thread(t.id.clone()), icons::THREAD, quote, tr!("one§討論串"), &about, l);
                 }
@@ -334,8 +344,18 @@ impl Window {
                     match it {
                         Some(it) => self.card(ui, panel, chat, it, icon, &a.title, &kind, &about, l),
                         // Seen in a browser alone.
-                        None => if ui.key(&a.id, |ui| line(ui, icon, &a.title, &kind, &about, None, l)).clicked() {
-                            self.acts.push(if a.kind == "page" { Act::Page(a.target.clone()) } else { Act::Doc { panel: panel.into(), id: a.target.clone() } });
+                        None => {
+                            let r = ui.key(&a.id, |ui| ui.column().w_fill().children(|ui| {
+                                let over = quote::over(ui);
+                                let r = line(ui, icon, &a.title, &kind, &about, None, l);
+                                quote::grip(ui, over, 1.0);
+                                quote::set_over(ui, over, &r);
+                                r
+                            }));
+                            quote::drag(ui, &r, panel, &quote::artifact(a), &a.title);
+                            if r.clicked() {
+                                self.acts.push(if a.kind == "page" { Act::Page(a.target.clone()) } else { Act::Doc { panel: panel.into(), id: a.target.clone() } });
+                            }
                         }
                     }
                 }
@@ -366,15 +386,23 @@ impl Window {
     fn tasks(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, q: &str, l: Look) {
             for p in chat.plans.iter().filter(|p| found(q, p.num, &[&p.name]) || p.items.iter().any(|t| found(q, t.num, &[&t.text]))) {
                 ui.key(&p.id, |ui| {
-                    let (_, r) = ui.column().w_fill().px(10).py(9).gap(7).rounded(8).border(1, l.line).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    let over = quote::over(ui);
+                    let what = quote::of("todo", &p.id, &p.name);
+                    let (_, r) = ui.column().w_fill().pl(15).pr(10).py(9).gap(7).rounded(8).border(1, l.line).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+                        quote::grip(ui, over, 1.0);
+                        ui.row().w_fill().h(24).gap(8).items_center().children(|ui| {
                             ui.icon(icons::TODO_LIST).size(14).text_color(l.dim);
                             ui.text(&p.name).text_size(13.5).font_semibold().truncate();
                             ui.spacer();
                             ui.text(format_args!("{}/{}", p.done(), p.items.len())).text_size(11.5).text_color(l.dim);
+                            if over {
+                                quote::button(ui, &mut self.acts, panel, what.clone());
+                            }
                         });
                         progress(ui, p, l);
                     });
+                    quote::set_over(ui, over, &r);
+                    quote::drag(ui, &r, panel, &what, &p.name);
                     self.at_card(ui, chat, Thing::Plan(p.id.clone()), &r);
                 });
             }
@@ -391,6 +419,7 @@ impl Window {
     fn plan(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, plan: &Plan, l: Look) {
         ui.row().w_fill().px(4).gap(8).items_center().children(|ui| {
             ui.spacer();
+            quote::button(ui, &mut self.acts, panel, quote::of("todo", &plan.id, &plan.name));
             if ui.button(tr!("自動執行")).icon(icons::AUTO).small().clicked() {
                 self.acts.push(Act::NotYet(tr!("自動執行")));
             }
@@ -418,7 +447,10 @@ impl Window {
     #[allow(clippy::too_many_arguments)]
     fn task_line(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, plan: &Plan, i: usize, t: &Task, l: Look) {
         let done = t.state == "done";
-        ui.row().w_fill().min_h(32).px(10).py(5).gap(8).items_center().rounded(8).border(1, l.line).children(|ui| {
+        let what = quote::part("todo", &plan.id, &t.id, &t.text);
+        let over = quote::over(ui);
+        let (_, r) = ui.row().w_fill().min_h(32).px(10).py(5).gap(8).items_center().rounded(8).border(1, l.line).children_with_response(|ui| {
+            quote::grip(ui, over, 2.0);
             ui.row().w(30).justify_end().children(|ui| drop(ui.text(t.num).text_size(11.5).text_color(l.dim)));
             let (icon, tip) = match t.state.as_str() {
                 "done" => (icons::TASK_DONE, tr!("改回未完成")),
@@ -436,52 +468,147 @@ impl Window {
             } else if let Some(n) = waits_for(plan, i) {
                 ui.text(tr!("等 {n}")).text_size(11.5).text_color(l.dim);
             }
+            quote::button(ui, &mut self.acts, panel, what.clone());
         });
+        quote::set_over(ui, over, &r);
+        quote::drag(ui, &r, panel, &what, &t.text);
+    }
+
+    /// Over a thread: back to the list, what it is, and the materials closed.
+    fn thread_head(&mut self, ui: &mut Ui<'_>, what: &str, about: &str, l: Look) {
+        ui.row().w_fill().h(36).px(12).gap(8).items_center().children(|ui| {
+            if ui.button(tr!("返回")).icon(icons::PREV).ghost().small().clicked() {
+                self.mat.clear();
+            }
+            ui.text(what).text_size(13).font_semibold();
+            ui.text(about).text_size(12).text_color(l.dim).truncate();
+            ui.spacer();
+            if tool(ui, icons::CLOSE, tr!("關閉素材"), false).clicked() {
+                self.materials = None;
+                self.mat.leaving = true;
+            }
+        });
+        ui.column().w_fill().h(1).bg(l.line).children(|_| {});
     }
 
     fn new_thread(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, msg: &str, quote: &str, l: Look) {
         let who = chat.messages.iter().find(|m| m.id == msg).map_or("agent", |m| chat.name(&m.from)).to_string();
-        ui.column().w_fill().p(12).gap(10).children(|ui| {
-            if ui.button(tr!("所有討論串")).icon(icons::PREV).ghost().small().clicked() {
-                self.mat.about = None;
-            }
+        self.thread_head(ui, tr!("新的討論串"), "", l);
+        ui.scroll().fill().p(12).gap(10).children(|ui| {
+            ui.text(tr!("和 @{who} 另開一串討論。聊天裡的其他人看不到，也不會被打斷。")).text_size(12).text_color(l.dim);
             quote_of(ui, quote, l);
-            ui.text(tr!("和 @{who} 另開一串討論。聊天裡的其他人看不到，也不會被打斷。")).text_size(12.5).text_color(l.dim);
-            if let Some(text) = self.say_box(ui, tr!("想問什麼？Enter 送出")) {
-                self.acts.push(Act::Send(json!({ "t": "thread_open", "panel": panel, "msg": msg, "quote": quote, "text": text })));
-                self.mat.about = None;
+        });
+        let key = format!("new:{msg}:{quote}");
+        if let Some(text) = self.say_box(ui, &key, &tr!("問 @{who}…（Enter 送出）"), false, l) {
+            self.acts.push(Act::Send(json!({ "t": "thread_open", "panel": panel, "msg": msg, "quote": quote, "text": text })));
+            self.mat.about = None;
+        }
+        ui.row().w_fill().h(12).children(|_| {});
+    }
+
+    fn thread(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, t: &Thread, l: Look) {
+        let who = chat.name(&t.agent).to_string();
+        let busy = t.status == "replying";
+        let state = match t.status.as_str() {
+            "replying" => tr!("回覆中…"),
+            "brought" => tr!("已帶回"),
+            _ => tr!("等你回"),
+        };
+        self.thread_head(ui, &format!("#{}", t.num), &format!("@{who} · {state}"), l);
+        // Only one of the human's own can be started again from, and not under a reply on its way.
+        let rewind = self.mat.rewind.as_ref().filter(|r| r.0 == t.id && !busy && t.messages.get(r.1).is_some_and(|m| m.from == "you")).map(|r| r.1);
+        if rewind.is_none() {
+            self.mat.rewind = None;
+        }
+        let kind = |id: &str| chat.members.iter().find(|m| m.id == id).map_or("acp", |m| &m.kind).to_string();
+        let mut from = None;
+        ui.key(&t.id, |ui| ui.scroll().fill().p(12).gap(14).stick_to_end().children(|ui| {
+            quote_of(ui, &t.quote, l);
+            for (i, m) in t.messages.iter().enumerate() {
+                let gone = rewind.is_some_and(|at| i >= at);
+                ui.key(i, |ui| {
+                    let row = ui.column().w_fill().opacity(if gone { 0.35 } else { 1.0 });
+                    if m.from == "you" {
+                        let (_, r) = row.items_end().children_with_response(|ui| {
+                            let most = ui.available_width() * 0.88;
+                            ui.column().max_w(most).px(11).py(7).rounded(12).bg(l.accent.alpha(0.25)).children(|ui| drop(ui.text(&m.text).text_size(13).selectable()));
+                        });
+                        if !busy {
+                            ui.context_menu(&r).over_text().children(|ui| {
+                                if ui.menu_item(tr!("從這則重新開始（Rewind）")).icon(icons::REWIND).clicked() {
+                                    from = Some((i, m.text.clone()));
+                                }
+                            });
+                        }
+                    } else if m.from == "system" {
+                        row.items_center().children(|ui| drop(ui.text(&m.text).text_size(12).text_color(l.dim)));
+                    } else {
+                        row.gap(4).children(|ui| {
+                            // What the memory check says is no agent's.
+                            let name = if m.from == "memory" { tr!("記憶查證").to_string() } else { format!("@{}", chat.name(&m.from)) };
+                            ui.row().gap(6).items_center().children(|ui| {
+                                avatar(ui, &kind(&m.from), 16);
+                                ui.text(format_args!("{name} · {}", clock(m.ts))).mono().text_size(11.5).text_color(l.dim);
+                            });
+                            self.thread_words(ui, chat, &m.text, l);
+                        });
+                    }
+                });
+            }
+            if busy {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.row().gap(6).items_center().children(|ui| {
+                        avatar(ui, &kind(&t.agent), 16);
+                        ui.text(format_args!("@{who}")).mono().text_size(11.5).text_color(l.dim);
+                        ui.spinner().size(12);
+                    });
+                    if let Some(m) = t.live.as_ref().filter(|m| !m.text.is_empty()) {
+                        self.thread_words(ui, chat, &m.text, l);
+                    }
+                });
+            }
+        }));
+        let key = t.id.clone();
+        if let Some((i, text)) = from {
+            self.mat.says.insert(key.clone(), text);
+            self.mat.rewind = Some((t.id.clone(), i));
+        }
+        if let Some(at) = rewind {
+            let n = t.messages[at..].iter().filter(|m| m.from != "system").count();
+            let mut leave = ui.take_key(Key::Escape);
+            ui.row().w_fill().px(12).pb(6).gap(8).items_center().children(|ui| {
+                ui.text(tr!("這則和之後的 {n} 則訊息會被刪除")).text_size(12).text_color(l.warn).w_fill();
+                leave |= tool(ui, icons::CLOSE, tr!("取消"), false).clicked();
+            });
+            if leave {
+                self.mat.rewind = None;
+                self.mat.says.remove(&key);
+            }
+        }
+        let hint = if busy { tr!("等 agent 回完…").to_string() } else { tr!("回覆 @{who}…（Enter 送出）") };
+        if let Some(text) = self.say_box(ui, &key, &hint, busy, l) {
+            self.acts.push(Act::Send(match self.mat.rewind.take().filter(|r| r.0 == t.id) {
+                Some((_, at)) => json!({ "t": "thread_rewind", "panel": panel, "thread": t.id, "at": at, "text": text }),
+                None => json!({ "t": "thread_send", "panel": panel, "thread": t.id, "text": text }),
+            }));
+        }
+        ui.row().w_fill().px(12).pt(8).pb(12).justify_end().children(|ui| {
+            // Nothing to conclude before the agent has had it.
+            let no = busy || t.fork.is_none() || self.away.is_some();
+            if ui.button(tr!("帶回聊天")).icon(icons::BRING).small().disabled(no).tooltip(tr!("請 agent 整理結論，貼回聊天")).clicked() {
+                self.acts.push(Act::Send(json!({ "t": "thread_bring", "panel": panel, "thread": t.id })));
             }
         });
     }
 
-    fn thread(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, t: &Thread, l: Look) {
-        ui.column().w_fill().px(12).pt(10).gap(10).children(|ui| {
-            quote_of(ui, &t.quote, l);
-        });
-        ui.key(&t.id, |ui| ui.scroll().fill().px(12).py(10).gap(14).stick_to_end().children(|ui| {
-            for (i, m) in t.messages.iter().chain(&t.live).enumerate() {
-                ui.key(i, |ui| {
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text(format_args!("{}{}", if m.from == "you" { "" } else { "@" }, chat.name(&m.from))).text_size(12.5).font_semibold().text_color(if m.from == "you" { l.dim } else { crate::look::color_of(&m.from) });
-                        let mut words = markdown::parse(&m.text);
-                        markdown::name(&mut words, &chat.names(l.accent));
-                        if let Some(url) = markdown::show(ui, &words, 13.5) {
-                            if url.starts_with("https://") || url.starts_with("http://") {
-                                self.acts.push(Act::Page(url));
-                            }
-                        }
-                    });
-                });
+    fn thread_words(&mut self, ui: &mut Ui<'_>, chat: &Chat, text: &str, l: Look) {
+        let mut words = markdown::parse(text);
+        markdown::name(&mut words, &chat.names(l.accent));
+        if let Some(url) = markdown::show(ui, &words, 13.5) {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                self.acts.push(Act::Page(url));
             }
-            if t.status == "running" {
-                ui.spinner();
-            }
-        }));
-        ui.column().w_fill().p(12).children(|ui| {
-            if let Some(text) = self.say_box(ui, tr!("回覆這串，Enter 送出")) {
-                self.acts.push(Act::Send(json!({ "t": "thread_send", "panel": panel, "thread": t.id, "text": text })));
-            }
-        });
+        }
     }
 
     /// A thing in the list; a click unfolds it. What else can be done with it is there while the
@@ -494,17 +621,21 @@ impl Window {
             let over = ui.local("over", || false);
             // Not through the one unfolded over it.
             let mut on = r.hovered() && self.mat.open.is_none();
-            if over && matches!(it, Thing::Doc(_) | Thing::File(_)) {
+            if over && quoted(chat, &it).is_some() {
                 let row = ui.row().absolute().top(1).right(ARROW).h((r.rect().h - 2.0).max(20.0)).pl(8).gap(2).items_center().bg(l.raised);
                 let (inside, row) = row.children_with_response(|ui| self.doors(ui, panel, chat, &it));
                 on |= inside || row.hovered();
             }
+            quote::grip(ui, over && quoted(chat, &it).is_some(), 1.0);
             if on != over {
                 ui.local_mut("over", || false, |o| *o = on);
                 ui.request_repaint();
             }
             r
         }));
+        if let Some((what, label)) = quoted(chat, &it) {
+            quote::drag(ui, &r, panel, &what, &label);
+        }
         self.at_card(ui, chat, it, &r);
     }
 
@@ -600,7 +731,7 @@ impl Window {
         let mut pressed = None;
         bar.children(|ui| {
             for (i, (icon, name, can, ink)) in [
-                (icons::REPLY, tr!("to§引用"), !picked.is_empty(), l.fg2),
+                (icons::QUOTE, tr!("to§引用"), !picked.is_empty(), l.fg2),
                 (icons::DOWNLOAD, tr!("儲存"), files > 0, l.fg2),
                 (icons::TRASH, tr!("移除"), !picked.is_empty(), l.err),
             ].into_iter().enumerate() {
@@ -663,6 +794,7 @@ impl Window {
     fn doors(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, it: &Thing) -> bool {
         let (a, b) = match it {
             Thing::Doc(id) => {
+                let q = quoted(chat, it).map(|(what, _)| quote::button(ui, &mut self.acts, panel, what).hovered());
                 self.widths(ui, id);
                 let a = tool(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false);
                 if a.clicked() {
@@ -672,11 +804,14 @@ impl Window {
                 if b.clicked() {
                     self.acts.push(Act::DocOutside { panel: panel.into(), id: id.into() });
                 }
+                if q == Some(true) {
+                    return true;
+                }
                 (a, b)
             }
             Thing::File(id) => {
                 let Some(f) = chat.artifacts.iter().find(|a| a.id == *id) else { return false };
-                let a = tool(ui, icons::REPLY.at(14.0), tr!("引用到對話"), false);
+                let a = tool(ui, icons::QUOTE.at(14.0), tr!("引用到對話"), false);
                 if a.clicked() {
                     self.acts.push(Act::Attach { panel: panel.into(), path: f.target.clone() });
                 }
@@ -687,7 +822,7 @@ impl Window {
                 (a, b)
             }
             Thing::Sent(path) => {
-                let a = tool(ui, icons::REPLY.at(14.0), tr!("引用到對話"), false);
+                let a = tool(ui, icons::QUOTE.at(14.0), tr!("引用到對話"), false);
                 if a.clicked() {
                     self.acts.push(Act::Attach { panel: panel.into(), path: path.clone() });
                 }
@@ -697,7 +832,7 @@ impl Window {
                 }
                 (a, b)
             }
-            _ => return false,
+            _ => return quoted(chat, it).is_some_and(|(what, _)| quote::button(ui, &mut self.acts, panel, what).hovered()),
         };
         a.hovered() || b.hovered()
     }
@@ -795,7 +930,8 @@ impl Window {
                 Thing::Doc(id) => self.doc_here(ui, panel, id, l),
                 Thing::File(id) => if let Some(a) = file(id) { self.file(ui, panel, &a.target, l) },
                 Thing::Sent(path) => self.file(ui, panel, path, l),
-                Thing::Thread(id) => if let Some(t) = chat.threads.iter().find(|t| t.id == *id) { self.thread(ui, panel, chat, t, l) },
+                // Has the whole panel (`panel`).
+                Thing::Thread(_) => {}
                 Thing::Poll(id) => if let Some(p) = chat.polls.iter().find(|p| p.id == *id) {
                     ui.scroll().fill().p(10).children(|ui| crate::chat::poll(ui, &mut self.acts, chat, p, panel));
                 },
@@ -846,9 +982,52 @@ impl Window {
         });
     }
 
-    fn say_box(&mut self, ui: &mut Ui<'_>, hint: &str) -> Option<String> {
-        let enter = ui.text_input(&mut self.mat.say).placeholder(hint).w_fill().submitted();
-        (enter && !self.mat.say.trim().is_empty() && self.away.is_none()).then(|| std::mem::take(&mut self.mat.say).trim().into())
+    /// A thread's box to write in: it has the keyboard as it comes, Enter sends and Shift+Enter
+    /// starts a line, as in the chat's. `wait`: nothing is sent yet.
+    fn say_box(&mut self, ui: &mut Ui<'_>, key: &str, hint: &str, wait: bool, l: Look) -> Option<String> {
+        let composing = !ui.input().preedit.is_empty();
+        let enter = ui.input().keys.contains(&Key::Enter) && !ui.input().shift && !composing;
+        let mut text = self.mat.says.remove(key).unwrap_or_default();
+        let no = wait || self.away.is_some();
+        let mut go = false;
+        ui.column().w_fill().px(12).children(|ui| {
+            ui.column().w_fill().p(8).gap(4).rounded(14).border(1, l.line_strong).bg(l.field).children(|ui| {
+                let input = ui.key(key, |ui| ui.text_input(&mut text).placeholder(hint).unframed().w_fill().autofocus().multiline(3).max_rows(8).response());
+                if enter && input.changed() {
+                    if let Some(at) = ui.text_selection(&input).map(|s| s.range().start).filter(|&at| at > 0 && text.as_bytes().get(at - 1) == Some(&b'\n')) {
+                        text.remove(at - 1);
+                        go = true;
+                    }
+                }
+                ui.row().w_fill().justify_end().children(|ui| {
+                    let send = ui.button(tr!("送出")).icon(icons::UP).icon_only().small();
+                    go |= if no || text.trim().is_empty() { send.disabled(true).tooltip(tr!("送出（Enter）")).clicked() } else { send.primary().tooltip(tr!("送出（Enter）")).clicked() };
+                });
+            });
+        });
+        if go && !no && !text.trim().is_empty() {
+            return Some(text.trim().into());
+        }
+        if !text.is_empty() {
+            self.mat.says.insert(key.into(), text);
+        }
+        None
+    }
+}
+
+/// What a card puts in the box, and what it is called there. A plan's has its own (`tasks`).
+fn quoted(chat: &Chat, it: &Thing) -> Option<(What, String)> {
+    let shared = |a: &Artifact| (quote::artifact(a), a.title.clone());
+    match it {
+        Thing::Doc(id) => chat.artifacts.iter().find(|a| !a.removed && a.target == *id && a.kind != "file").map(shared),
+        Thing::File(id) => chat.artifacts.iter().find(|a| a.id == *id).map(shared),
+        Thing::Sent(path) => Some((What::File(path.clone()), path.rsplit(['/', '\\']).next().unwrap_or(path).into())),
+        Thing::Thread(id) => chat.threads.iter().find(|t| t.id == *id).map(|t| {
+            let title = if t.quote.trim().is_empty() { tr!("整則回覆") } else { t.quote.trim() };
+            (quote::of("thread", id, title), title.into())
+        }),
+        Thing::Poll(id) => chat.polls.iter().find(|p| p.id == *id).map(|p| (quote::of("poll", id, &p.question), p.question.clone())),
+        Thing::Plan(_) => None,
     }
 }
 
@@ -889,9 +1068,9 @@ fn copy_all(files: &[PathBuf], to: &Path) -> Vec<String> {
 
 fn quote_of(ui: &mut Ui<'_>, quote: &str, l: Look) {
     let quote = if quote.trim().is_empty() { tr!("整則回覆") } else { quote };
-    ui.row().w_fill().gap(10).items_stretch().children(|ui| {
-        ui.column().w(3).rounded_full().bg(l.line_strong).children(|_| {});
-        ui.text(quote.trim()).text_size(13).text_color(l.fg2).line_clamp(5).w_fill();
+    ui.row().w_fill().items_stretch().rounded(6).bg(l.side).overflow_hidden().children(|ui| {
+        ui.column().w(3).bg(l.accent).children(|_| {});
+        ui.column().w_fill().px(10).py(5).children(|ui| drop(ui.text(quote.trim()).text_size(12.5).text_color(l.dim).line_clamp(7).w_fill()));
     });
 }
 
@@ -919,7 +1098,7 @@ fn outcome(p: &Poll) -> String {
 
 /// One thing of the list, or the head of its card (`open`); its response.
 fn line(ui: &mut Ui<'_>, Mark(icon, ink): Mark, title: &str, kind: &str, about: &str, open: Option<bool>, l: Look) -> Response {
-    let row = ui.row().w_fill().px(10).py(8).gap(12).items_center().rounded(10);
+    let row = ui.row().w_fill().pl(15).pr(10).py(8).gap(12).items_center().rounded(10);
     let row = if open == Some(true) { row } else { row.border(1, l.line).bg(l.raised).hover(|s| s.border(1, l.line_strong)) };
     row.children_with_response(|ui| {
         // A dark one is made lighter where it is on something dark.
