@@ -1557,7 +1557,6 @@ impl Window {
                         if let Some((_, of)) = self.set.chat.clone().filter(|(of, _)| *of == p) {
                             return self.chat_settings(ui, &p, of);
                         }
-                        self.deck_bar(ui, &p);
                         if self.model.chats[&p].mode.parallel && self.model.chats[&p].members.iter().any(|m| !m.passing()) {
                             self.deck(ui, &p);
                         } else {

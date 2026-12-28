@@ -576,8 +576,16 @@ impl Window {
                             first as f32 / text.len().max(1) as f32
                         });
                         let view = log.rect();
-                        ui.set_scroll_offset(&log, (m.offset + at.y + at.h * part - view.y - view.h * 0.3).clamp(0.0, m.max_offset()));
-                        self.find.jump = None;
+                        let to = (m.offset + at.y + at.h * part - view.y - view.h * 0.3).clamp(0.0, m.max_offset());
+                        ui.set_scroll_offset(&log, to);
+                        // The lines over it are measured only now, and move it: until it stands still.
+                        let still = (to - m.offset).abs() < 2.0 || j.drawn > Some(30);
+                        self.find.jump = (!still).then(|| crate::find::Jump { drawn: j.drawn.map(|n| n + 1), ..j.clone() });
+                    }
+                    // Moved out of sight by that: from its place again.
+                    (Some(n @ 3..=30), None, _) if n % 3 == 0 => {
+                        ui.set_top_row(&log, row, 0);
+                        self.find.jump = Some(crate::find::Jump { drawn: Some(n + 1), ..j.clone() });
                     }
                     (None, ..) => {
                         ui.set_top_row(&log, row, 0);

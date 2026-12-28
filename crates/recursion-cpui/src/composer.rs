@@ -391,11 +391,24 @@ impl Window {
                             self.wave(ui, l, here);
                             None
                         } else {
-                            let lists = self.tools(ui, panel, &draft, handle.rect().w < 380.0);
+                            // What there is no room for goes: first the switch's words, then the buttons done without most easily.
+                            let ((modes, more), w) = (self.has_modes(panel, &chat), handle.rect().w);
+                            let words = modes && w >= 620.0;
+                            let faces = if w < 320.0 { 1 } else { 4 };
+                            let beside = 130.0 + 12.0 * chat.members.len().clamp(1, faces) as f32 + if words { 150.0 } else if modes { 33.0 } else { 0.0 } + if more { 66.0 } else { 0.0 };
+                            let lists = self.tools(ui, panel, &draft, ((w - beside) / 33.0).max(0.0) as usize);
                             ui.spacer();
-                            self.members(ui, panel, &chat, &draft.text, l);
+                            if more {
+                                self.card_arrows(ui, panel, &chat);
+                            }
+                            if modes {
+                                self.mode_switch(ui, panel, &chat, words);
+                            }
+                            self.members(ui, panel, &chat, &draft.text, faces, l);
                             let at = self.mention.stood.filter(|_| self.open.as_deref() == Some(panel)).unwrap_or(draft.text.len());
-                            self.microphone(ui, panel, at);
+                            if w - beside >= 99.0 {
+                                self.microphone(ui, panel, at);
+                            }
                             Some(lists)
                         };
                         ui.row().w(4).children(|_| {});
@@ -562,12 +575,12 @@ impl Window {
         });
     }
 
-    /// The buttons under the words; of these, the two that open a list over the box.
-    fn tools(&mut self, ui: &mut Ui<'_>, panel: &str, d: &Draft, narrow: bool) -> [Response; 2] {
-        if tool(ui, icons::FORMAT, tr!("格式"), self.formats).clicked() {
+    /// The buttons under the words, as many as there is room for; of these, the two that open a list over the box.
+    fn tools(&mut self, ui: &mut Ui<'_>, panel: &str, d: &Draft, room: usize) -> (Response, Option<Response>) {
+        if (room > 5 || self.formats) && tool(ui, icons::FORMAT, tr!("格式"), self.formats).clicked() {
             self.formats = !self.formats;
         }
-        if tool(ui, icons::ATTACH, tr!("引用檔案（也可以把檔案拖進來）"), false).clicked() {
+        if room > 0 && tool(ui, icons::ATTACH, tr!("引用檔案（也可以把檔案拖進來）"), false).clicked() {
             if self.far.is_some() {
                 self.pick(ui, crate::browse::For::Files(panel.into()));
             } else {
@@ -578,20 +591,20 @@ impl Window {
             let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
             self.acts.push(Act::Send(json!({ "t": "files_grant", "panel": panel, "paths": paths })));
         }
-        if tool(ui, icons::POLL, tr!("發起投票：每個 agent 選一個並附理由"), false).clicked() {
+        if room > 4 && tool(ui, icons::POLL, tr!("發起投票：每個 agent 選一個並附理由"), false).clicked() {
             self.acts.push(Act::PollForm);
         }
         let ask = tool(ui, icons::ASKS, tr!("請 agent 寫成文件，或排成待辦、流程"), !d.spells.is_empty());
         if ask.clicked() {
             self.search.clear();
         }
-        let skill = tool(ui, icons::SKILL, tr!("請 agent 用某個 Skill 回答"), d.skill.is_some());
-        if skill.clicked() {
+        let skill = (room > 1).then(|| tool(ui, icons::SKILL, tr!("請 agent 用某個 Skill 回答"), d.skill.is_some()));
+        if skill.as_ref().is_some_and(|s| s.clicked()) {
             self.search.clear();
             self.acts.push(Act::Send(json!({ "t": "ws_skills", "panel": panel })));
         }
-        let board = tool(ui, icons::BOARD.thick(17.0), tr!("白板"), self.boards.contains(panel));
-        if board.clicked() {
+        let open = self.boards.contains(panel);
+        if (room > 3 || open) && tool(ui, icons::BOARD.thick(17.0), tr!("白板"), open).clicked() {
             if !self.boards.remove(panel) {
                 self.boards.insert(panel.into());
                 self.board_full = false;
@@ -599,14 +612,14 @@ impl Window {
         }
         let (icon, tip) = if self.tall { (icons::ZOOM_OUT, tr!("收回輸入框")) } else { (icons::ZOOM_IN, tr!("放大輸入框")) };
         // The first to go where there is no room for all: the box is made higher by its edge too.
-        if (!narrow || self.tall) && tool(ui, icon, tip, self.tall).clicked() {
+        if (room > 6 || self.tall) && tool(ui, icon, tip, self.tall).clicked() {
             self.tall = !self.tall;
             self.mention.focus = true;
         }
-        [ask, skill]
+        (ask, skill)
     }
 
-    fn lists(&mut self, ui: &mut Ui<'_>, [ask, skill]: [Response; 2], whole: &Response, panel: &str, d: &mut Draft, l: Look) {
+    fn lists(&mut self, ui: &mut Ui<'_>, (ask, skill): (Response, Option<Response>), whole: &Response, panel: &str, d: &mut Draft, l: Look) {
         // A debate or a swarm needs more than a prompt: not from here yet.
         let spells: Vec<Spell> = self.model.spells.iter().filter(|s| s.action.is_empty() && !s.hidden && !s.retired()).cloned().collect();
         if let Some(s) = pick(ui, &ask, whole, &mut self.search, &spells, Some(&self.model.spell_uses), tr!("搜尋指令…"), tr!("沒有符合的指令"), l) {
@@ -618,6 +631,7 @@ impl Window {
         }
         let none = vec![];
         let skills = self.model.skills.get(panel).unwrap_or(&none);
+        let Some(skill) = skill else { return };
         if let Some(s) = pick(ui, &skill, whole, &mut self.search, skills, None, tr!("搜尋 Skill…"), tr!("這些 agent 沒有可用的 Skill"), l) {
             d.skill = Some(s.name);
             self.mention.focus = true;
@@ -625,11 +639,11 @@ impl Window {
     }
 
     /// Who hears it, and what can be done with each.
-    fn members(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, text: &str, l: Look) {
+    fn members(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, text: &str, faces: usize, l: Look) {
         let (to, all) = chat.to(text);
         let (_, r) = ui.row().h(28).px(8).gap(6).mr(4).items_center().rounded(8).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
             ui.row().mr(-2).children(|ui| {
-                for (i, m) in to.iter().take(4).enumerate() {
+                for (i, m) in to.iter().take(faces).enumerate() {
                     // Each set apart from the one it lies on by a rim of the box's ground.
                     ui.key(&m.id, |ui| ui.row().size(20, 20).ml(if i > 0 { -8 } else { -2 }).center().rounded_full().bg(l.field).children(|ui| avatar(ui, &m.kind, 16)));
                 }

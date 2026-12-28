@@ -3,10 +3,10 @@
 //! what is that agent's of the chat, kept under a name of its own: `key`.
 use crate::composer::{line_of, picture, queue};
 use crate::icons;
-use crate::look::{agent, avatar, color_of, dot, look, slide, tool, tool_if, Look};
+use crate::look::{agent, color_of, dot, look, slide, tool, tool_if, Look};
 use crate::model::{Chat, Member, Msg, Waiting};
 use crate::view::{Act, Window};
-use cpui::{Align, Key, Rect, Side, Ui};
+use cpui::{Key, Rect, Ui};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -156,84 +156,66 @@ fn own(chat: &Chat) -> impl Iterator<Item = &Member> {
 }
 
 impl Window {
-    /// Over a chat of several agents: how they work together, and in Parallel where each one's card is.
-    pub fn deck_bar(&mut self, ui: &mut Ui<'_>, panel: &str) {
-        let chat = &self.model.chats[panel];
-        let on = chat.mode.parallel;
+    /// Whether how its agents work together is chosen in this chat, and whether there are cards out of sight.
+    pub fn has_modes(&self, panel: &str, chat: &Chat) -> (bool, bool) {
         // A task's chat is of its agents alone.
-        if !on && (own(chat).count() < 2 || self.entry(panel).is_some_and(|e| e.under.is_some())) {
+        let two = own(chat).count() > 1 && self.entry(panel).is_none_or(|e| e.under.is_none());
+        (chat.mode.parallel || two, chat.mode.parallel && self.decks.get(panel).is_some_and(|d| d.most > 1.0))
+    }
+
+    /// Among the buttons of the box for everyone: how the agents work together, in words or as one icon.
+    pub fn mode_switch(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, words: bool) {
+        let (l, ink, away, on) = (look(ui), ui.theme().foreground, self.away.is_some(), chat.mode.parallel);
+        let acts = &mut self.acts;
+        let mut to = |is: bool| acts.push(Act::Send(json!({ "t": "ws_parallel", "panel": panel, "on": is })));
+        if !words {
+            if tool_if(ui, icons::COLUMNS, if on { tr!("回到 Normal：大家在同一個對話裡") } else { tr!("改成 Parallel：每個 agent 一張卡片") }, on, !away).clicked() {
+                to(!on);
+            }
             return;
         }
-        let (l, ink, away) = (look(ui), ui.theme().foreground, self.away.is_some());
-        let deck = self.decks.entry(panel.into()).or_default();
-        let acts = &mut self.acts;
-        let room = ui.available_width();
-        let mut more = None;
-        ui.row().w_fill().h(46).px(EDGE).gap(10).items_center().children(|ui| {
-            ui.row().h(30).p(2).gap(2).rounded(9).border(1, l.line).items_center().children(|ui| {
-                for (name, is, tip) in [("Normal", false, tr!("大家在同一個對話裡，看得到彼此說的")), ("Parallel", true, tr!("各做各的：每個 agent 一張卡片，各在自己的副本裡改程式"))] {
-                    ui.key(name, |ui| {
-                        let half = ui.row().h_fill().px(12).center().rounded(7).when(on == is, |r| r.bg(l.sel)).when(on != is, |r| r.hover(|s| s.bg(l.lit(0.4))));
-                        let (_, r) = half.children_with_response(|ui| drop(ui.text(name).text_size(12.5).text_color(if on == is { ink } else { l.dim })));
-                        ui.tooltip(&r, tip);
-                        if r.clicked() && on != is && !away {
-                            acts.push(Act::Send(json!({ "t": "ws_parallel", "panel": panel, "on": is })));
-                        }
-                    });
-                }
-            });
-            if !on {
-                return;
+        let apart = if chat.mode.shared { tr!("這個專案不在 git 裡，大家會共用同一個資料夾") } else { tr!("各做各的：每個 agent 一張卡片，各在自己的副本裡改程式") };
+        ui.row().h(28).p(2).gap(2).mr(4).rounded(8).border(1, l.line).items_center().children(|ui| {
+            for (name, is, tip) in [("Normal", false, tr!("大家在同一個對話裡，看得到彼此說的")), ("Parallel", true, apart)] {
+                ui.key(name, |ui| {
+                    let half = ui.row().h_fill().px(9).center().rounded(6).when(on == is, |r| r.bg(l.sel)).when(on != is, |r| r.hover(|s| s.bg(l.lit(0.4))));
+                    let (_, r) = half.children_with_response(|ui| drop(ui.text(name).text_size(12.5).text_color(if on == is { ink } else { l.dim })));
+                    ui.tooltip(&r, tip);
+                    if r.clicked() && on != is && !away {
+                        to(is);
+                    }
+                });
             }
-            ui.row().w_fill().children(|ui| {
-                if chat.mode.shared {
-                    ui.text(tr!("這個專案不在 git 裡，大家會共用同一個資料夾")).text_size(12).text_color(l.dim).truncate();
-                }
-            });
-            // Where there is no room for a face each, the arrows are enough.
-            if room > 380.0 + 36.0 * own(chat).count() as f32 {
-                for m in own(chat) {
-                    ui.key(&m.id, |ui| {
-                        let new = deck.seen.get(&m.id).is_some_and(|s| m.replied > *s);
-                        let (_, r) = ui.stack().size(26, 26).center().rounded_full().hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
-                            ui.row().opacity(if deck.shown.contains(&m.id) { 1.0 } else { 0.42 }).children(|ui| avatar(ui, &m.kind, 20));
-                            if new {
-                                ui.row().absolute().top(0).right(0).children(|ui| dot(ui, 8.0, l.accent));
-                            }
-                        });
-                        let state = m.state();
-                        ui.tooltip(&r, if state.is_empty() { format!("@{}", m.alias) } else { format!("@{} · {state}", m.alias) });
-                        if r.clicked() {
-                            deck.aim = Some(m.id.clone());
-                            ui.request_repaint();
-                        }
-                    });
-                }
-            }
-            let (_, r) = ui.row().h(28).px(9).gap(5).items_center().rounded(8).border(1, l.line).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
-                ui.icon(icons::ADD).size(13).text_color(l.dim);
-                ui.text("Agent").text_size(12.5).text_color(l.dim);
-            });
-            ui.tooltip(&r, tr!("加入 agent"));
-            more = Some(r);
-            // All in sight: nowhere to go.
-            if deck.most <= 1.0 {
-                return;
-            }
-            let (first, all): (f32, Vec<&Member>) = (deck.first(), own(chat).collect());
-            ui.row().h(28).rounded(8).border(1, l.line).items_center().children(|ui| {
-                let back = tool_if(ui, icons::PREV.at(15.0), tr!("上一張卡片"), false, deck.at > 1.0).clicked();
-                ui.column().w(1).h_fill().bg(l.line).children(|_| {});
-                let on = tool_if(ui, icons::NEXT.at(15.0), tr!("下一張卡片"), false, deck.at + 1.0 < deck.most).clicked();
-                let to = if back { (first - 0.02).ceil() - 1.0 } else { (first + 0.02).floor() + 1.0 };
-                if let Some(m) = all.get(to.max(0.0) as usize).filter(|_| back || on) {
-                    deck.aim = Some(m.id.clone());
-                    ui.request_repaint();
-                }
-            });
         });
-        if let Some(r) = more {
-            ui.popover(&r).side(Side::Bottom).align(Align::End).w(220).children(|ui| self.quick_add(ui, panel));
+    }
+
+    /// Beside it, where there are more cards than fit: to the one before and the one after, with a dot
+    /// where one out of sight on that side has said something new.
+    pub fn card_arrows(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat) {
+        let l = look(ui);
+        let Some(deck) = self.decks.get_mut(panel) else { return };
+        let all: Vec<&Member> = own(chat).collect();
+        let first = deck.first();
+        let shown = |m: &&Member| deck.shown.contains(&m.id);
+        let (from, end) = (all.iter().position(shown).unwrap_or(0), all.iter().rposition(shown).map_or(all.len(), |i| i + 1));
+        let new = |of: &[&Member]| of.iter().any(|m| deck.seen.get(&m.id).is_some_and(|s| m.replied > *s));
+        let mut aim = None;
+        for (icon, tip, can, new, to) in [
+            (icons::PREV, tr!("上一張卡片"), deck.at > 1.0, new(&all[..from]), (first - 0.02).ceil() - 1.0),
+            (icons::NEXT, tr!("下一張卡片"), deck.at + 1.0 < deck.most, new(&all[end..]), (first + 0.02).floor() + 1.0),
+        ] {
+            ui.stack().children(|ui| {
+                if tool_if(ui, icon, tip, false, can).clicked() {
+                    aim = all.get(to.max(0.0) as usize).map(|m| m.id.clone());
+                }
+                if new {
+                    ui.row().absolute().top(3).right(3).children(|ui| dot(ui, 7.0, l.accent));
+                }
+            });
+        }
+        if aim.is_some() {
+            deck.aim = aim;
+            ui.request_repaint();
         }
     }
 
@@ -319,7 +301,7 @@ impl Window {
         let left = ((room - who.len() as f32 * (wide + GAP) + GAP) / 2.0).max(EDGE);
         // Cut off, it holds nothing open: with less room than before, what is as wide as the room was
         // would keep it that wide.
-        let area = ui.row().fill().overflow_hidden().justify_center().children(|ui| ui.scroll().flex_row().w(room).h_fill().pl(left).pr(EDGE).pb(12).gap(GAP).items_stretch().children_with_response(|ui| {
+        let area = ui.row().fill().overflow_hidden().justify_center().children(|ui| ui.scroll().flex_row().w(room).h_fill().pl(left).pr(EDGE).py(12).gap(GAP).items_stretch().children_with_response(|ui| {
             for m in &who {
                 ui.key(&m.id, |ui| {
                     let r = self.one_card(ui, panel, m, wide);
@@ -706,6 +688,25 @@ mod tests {
     }
 
     #[test]
+    fn the_buttons_of_the_box_stay_in_it_however_narrow() {
+        for n in [2, 3, 6] {
+            for on in [false, true] {
+                for w in [300, 340, 400, 460, 520, 600, 680, 760, 900, 1280] {
+                    let h = chat(n, (w, 640), on, talk());
+                    let send = h.find(Role::Button, "送出").unwrap().rect();
+                    assert!(send.right() <= w as f32 - EDGE - 6.0, "{n} {on} {w}: {send:?}");
+                    let row: Vec<Rect> = h.all(Role::Button).iter().map(|b| b.rect()).filter(|r| (r.y + r.h / 2.0 - send.y - send.h / 2.0).abs() < 4.0 && r.w > 1.0).collect();
+                    for (i, a) in row.iter().enumerate() {
+                        assert!(row[i + 1..].iter().all(|b| a.right() <= b.x + 0.5 || b.right() <= a.x + 0.5), "{n} {on} {w}: {row:?}");
+                    }
+                    let more = h.app.decks.get("p").is_some_and(|d| d.most > 1.0);
+                    assert_eq!(h.find(Role::Button, "下一張卡片").is_some(), on && more, "{n} {on} {w}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn few_cards_are_wide_and_in_the_middle_and_three_at_most_are_in_sight() {
         for (room, n, wide) in [(1600.0, 1, 760.0), (1600.0, 2, 640.0), (1600.0, 3, 512.0), (1600.0, 6, 512.0), (1280.0, 3, 405.3), (900.0, 3, 426.0), (400.0, 2, 368.0), (2560.0, 5, 640.0)] {
             assert!((width(n, room) - wide).abs() < 0.2, "{room} {n}: {}", width(n, room));
@@ -736,6 +737,8 @@ mod tests {
         let mut h = chat(4, (1280, 820), true, talk());
         h.app.model.accounts = Some(serde_json::from_value(json!([{ "id": "x", "kind": "claude", "logged_in": true }])).unwrap());
         h.settle();
+        let at = label(&h, "everyone（4 位）");
+        press(&mut h, at);
         let at = label(&h, "Agent");
         press(&mut h, at);
         picture(&mut h, "cards-add");
@@ -899,7 +902,8 @@ mod tests {
         let old: Vec<Value> = (1..100).map(|i| line(i, "a", if i == 20 { "更早的捲軸" } else { "舊話" })).collect();
         h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": old, "older": 0 }));
         h.settle();
-        assert!(h.app.find.jump.is_none() && seen(&h, "更早的捲軸"));
+        let at: Vec<Rect> = h.all(Role::Label).iter().filter(|e| e.name().is_some_and(|n| n.contains("更早的捲軸"))).map(|e| e.rect()).collect();
+        assert!(h.app.find.jump.is_none() && seen(&h, "更早的捲軸"), "{at:?} {:?}", h.app.find.jump.is_some());
     }
 
     #[test]
