@@ -5,7 +5,6 @@
 #   bash scripts/release.sh              # next patch version (0.1.3 -> 0.1.4), from origin/main
 #   bash scripts/release.sh 0.2.0        # a given version
 #   bash scripts/release.sh --dry-run    # build everything there, publish nothing
-# The old way (Linux here, macOS on the Mac mini over ssh) is scripts/release-local.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC_REPO=AndyWeiBoan/recursion
