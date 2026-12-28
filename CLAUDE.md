@@ -40,7 +40,6 @@ another page, and what you click there changes their real data.
 
 ## Releases
 
-`scripts/release.sh`, only when the human asks: it starts `release.yml`, which packs the CPUI window. Don't use
-`scripts/release-local.sh` or `linux-x86_64.yml`: they still pack the window from before 2.0.
+`scripts/release.sh`, only when the human asks: it starts `release.yml`, which packs the CPUI window.
 
 (The same rules are in AGENTS.md, for the other agents.)
