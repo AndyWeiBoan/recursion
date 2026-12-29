@@ -114,7 +114,14 @@ impl Plan<'_> {
     pub fn show(&self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, unfolded: &mut HashSet<String>) {
         let (l, m, n) = (look(ui), self.m, self.m.todos.len());
         let done = m.todos.iter().filter(|t| t.state == "done").count();
-        let stopped = if !self.live && done < n { tr!(" · 已停止") } else { "" };
+        let waits = if self.live || done == n { vec![] } else { self.chat.shared(m).0 };
+        let stopped = if self.live || done == n {
+            String::new()
+        } else if waits.is_empty() {
+            tr!(" · 已停止").to_string()
+        } else {
+            tr!(" · 等 {}", waits.iter().map(|w| format!("@{w}")).collect::<Vec<_>>().join(tr!("、")))
+        };
         // Once its agent is through, a list shuts by itself: all of it was done, and nothing of it is
         // said to be wrong. (Of before a step was told from another it has no times: that shuts too.)
         let over = !self.live && (m.todos.iter().all(|t| t.id == 0) || done == n && !m.todos.iter().any(|t| self.open_redo(t) || t.redo == "unchecked"));

@@ -262,6 +262,8 @@ impl Hub {
         for (k, v) in &vars {
             cmd.env(k, v);
         }
+        self.clear_own(panel, &m.id).await;
+        let (mut cmd, held) = self.hold_in(panel, m, &dir, cmd, &env.path).await?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         self.update_member(panel, &m.id, |m| m.status = MemberStatus::Starting);
         let label = spec.name.clone().unwrap_or_else(|| name.clone());
@@ -270,12 +272,16 @@ impl Hub {
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let hold = held.as_ref().map(|h| h.0.clone());
+        if held.is_some() {
+            self.boxed_started(panel, &m.id, generation, child.id(), held);
+        }
         let child = Arc::new(tokio::sync::Mutex::new(child));
         let rpc = Arc::new(Rpc::new());
         let enabled = self.member_mcp(panel, &m.id);
         self.procs.lock().unwrap().insert(
             (panel.to_string(), m.id.clone()),
-            Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, acp: Some(rpc.clone()), mcp: enabled.clone(), spec: super::spec(m), skills: vec![], ro: self.files_ro(panel, &m.id), dir: cwd.to_string() },
+            Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, acp: Some(rpc.clone()), mcp: enabled.clone(), spec: super::spec(m), skills: vec![], ro: self.files_ro(panel, &m.id), dir: cwd.to_string(), hold: hold.clone(), role: self.role_of(panel, &m.id) },
         );
 
         let err_buf = Arc::new(Mutex::new(String::new()));

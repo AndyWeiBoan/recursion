@@ -2977,7 +2977,7 @@ mod tests {
         }
         // The check failed and sent it back: that round is on its way, no reminder on top.
         hub.with_ws(p, |ws| ws.todo_lists[0].items[0].log = vec![ev("check_failed")]);
-        hub.rt(p, |r| r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false, parallel: false, given: Default::default() }));
+        hub.rt(p, |r| r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false, parallel: false, given: Default::default(), hold: None, ask: None }));
         hub.auto_turn_ended(p, "m", "/");
         assert_eq!(last(&hub), (TaskState::Doing, Some("check_failed".to_string())));
         // Nothing on its way and nothing said: reminded, as before.
@@ -2996,9 +2996,9 @@ mod tests {
             ws.members.push(member("o"));
         });
         hub.rt(p, |r| {
-            r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false, parallel: false, given: Default::default() });
-            r.queue.push(Batch { to: Some(["m".to_string(), "o".to_string()].into()), msgs: vec![], open: false, parallel: false, given: Default::default() });
-            r.queue.push(Batch { to: None, msgs: vec![], open: false, parallel: false, given: Default::default() });
+            r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false, parallel: false, given: Default::default(), hold: None, ask: None });
+            r.queue.push(Batch { to: Some(["m".to_string(), "o".to_string()].into()), msgs: vec![], open: false, parallel: false, given: Default::default(), hold: None, ask: None });
+            r.queue.push(Batch { to: None, msgs: vec![], open: false, parallel: false, given: Default::default(), hold: None, ask: None });
             r.pending.insert("m".into());
             r.busy.insert("m".into());
         });

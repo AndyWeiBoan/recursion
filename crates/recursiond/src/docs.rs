@@ -65,6 +65,7 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::termtool::tools());
     all.as_array_mut().unwrap().extend(crate::agents::poll_tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::todo_tools().as_array().unwrap().clone());
+    all.as_array_mut().unwrap().extend(crate::agents::master::tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::agents::project::tools().as_array().unwrap().clone());
     if crate::agenttools::on("recursion.todo_update") {
         all.as_array_mut().unwrap().extend(crate::agents::progress_tools().as_array().unwrap().clone());
@@ -220,6 +221,12 @@ impl App {
         // Project mode's own tools go where the task tools do (its one list: a tool added there is reached).
         if name.starts_with("task_") || crate::agents::project::is_own(name) {
             return match self.hub.todo_tool(panel, member, name, args) {
+                Ok(t) => text(t, false),
+                Err(e) => text(e, true),
+            };
+        }
+        if crate::agents::master::is_own(name) {
+            return match self.hub.master_tool(panel, member, name, args).await {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };
@@ -508,7 +515,7 @@ To revise it, call doc_write again with id \"{}\".",
             // Only what its roles let it use (roles.rs); asked anyway, said no.
             "tools/list" => {
                 let all = tools();
-                let shown: Vec<&Value> = all.as_array().map(|a| a.iter().filter(|t| self.hub.tool_allowed(panel, member, t["name"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
+                let shown: Vec<&Value> = all.as_array().map(|a| a.iter().filter(|t| self.hub.tool_allowed(panel, member, t["name"].as_str().unwrap_or("")) && self.hub.master_tool_shown(panel, member, t["name"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
                 // The few used in most turns come with their schemas: behind Claude's tool search an
                 // agent knew only their names, and gave a picture as a link instead of sharing it.
                 let shown: Vec<Value> = shown.into_iter().map(|t| if ALWAYS_LOADED.contains(&t["name"].as_str().unwrap_or("")) { let mut t = t.clone(); t["_meta"] = json!({ "anthropic/alwaysLoad": true }); t } else { t.clone() }).collect();
@@ -516,7 +523,9 @@ To revise it, call doc_write again with id \"{}\".",
             }
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("");
-                if self.hub.tool_allowed(panel, member, name) {
+                if let Some(no) = self.hub.not_while_held(panel, member, name) {
+                    text(no, true)
+                } else if self.hub.tool_allowed(panel, member, name) {
                     self.call_tool(panel, member, alias, name, &params["arguments"]).await
                 } else {
                     text(format!("Your roles in this chat don't let you use {name}; only the human can change that."), true)

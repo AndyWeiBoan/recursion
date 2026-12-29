@@ -309,7 +309,9 @@ impl Window {
                     });
                 }
                 let (to, all) = chat.to(&draft.text);
-                if !all && !draft.text.trim().is_empty() {
+                // (To its master as to everyone: what is by the box says so.)
+                let usual = to.len() == 1 && chat.chief().is_some_and(|c| c.id == to[0].id);
+                if !all && !usual && !draft.text.trim().is_empty() {
                     let who: Vec<String> = to.iter().map(|m| format!("@{}", m.alias)).collect();
                     ui.row().px(4).children(|ui| drop(ui.text(format_args!("→ {}", who.join(" "))).text_size(12).text_color(l.dim)));
                 }
@@ -353,7 +355,7 @@ impl Window {
                         let mut th = ui.theme().with_font_size(15);
                         th.muted_foreground = l.dim2;
                         ui.with_theme(th, |ui| {
-                            let input = ui.text_input(&mut draft.text).placeholder(if chat.mode.parallel { tr!("廣播給所有 agent（@ 誰就只給誰）") } else { tr!("傳訊息（沒有 @ 就問全部 agent；Enter 送出，Shift+Enter 換行）") }).unframed().w_fill();
+                            let input = ui.text_input(&mut draft.text).placeholder(if chat.mode.parallel { tr!("廣播給所有 agent（@ 誰就只給誰）").to_string() } else if let Some(m) = chat.chief() { tr!("傳訊息（沒有 @ 就給 @{}；Enter 送出，Shift+Enter 換行）", m.alias) } else { tr!("傳訊息（沒有 @ 就問全部 agent；Enter 送出，Shift+Enter 換行）").to_string() }).unframed().w_fill();
                             // Of several chats on screen, the one in use.
                             let input = if self.open.as_deref() == Some(panel) { input.autofocus() } else { input };
                             if tall > 0.0 { input.multiline(1).h(tall).response() } else { input.multiline(1).max_rows(10).response() }
@@ -649,6 +651,7 @@ impl Window {
                 (0, _) => tr!("加入 agent").into(),
                 (1, true) => format!("@{}", chat.members[0].alias),
                 (n, true) => tr!("everyone（{n} 位）"),
+                _ if to.len() == 1 && chat.chief().is_some_and(|c| c.id == to[0].id) => format!("@{}（master）", to[0].alias),
                 _ => to.iter().map(|m| format!("@{}", m.alias)).collect::<Vec<_>>().join(" "),
             };
             beside(ui, |ui| drop(ui.text(who).text_size(12.5).text_color(l.dim).truncate()));
@@ -662,7 +665,7 @@ impl Window {
             }
             ui.column().w_fill().m(-6).gap(0).children(|ui| {
                 for m in &chat.members {
-                    ui.key(&m.id, |ui| self.member(ui, panel, m, l));
+                    ui.key(&m.id, |ui| self.member(ui, panel, m, (chat.members.len() > 1).then_some(chat.master.as_ref() == Some(&m.id)), l));
                 }
             });
             if !chat.members.is_empty() {
@@ -683,7 +686,8 @@ impl Window {
 
     /// One of the chat's agents in their list: how full its context is round its face, what it is at,
     /// and what is done to it most (MembersPill in ui/src/WorkspaceView.tsx).
-    fn member(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member, l: Look) {
+    /// `master`: whether it is the chat's, where there are others.
+    fn member(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member, master: Option<bool>, l: Look) {
         let over = ui.local("over", || false);
         let fg = if m.muted { l.dim } else { ui.theme().foreground };
         let busy = !m.idle() || !m.bg_tasks.is_empty();
@@ -696,6 +700,7 @@ impl Window {
                     "" => m.context().map_or_else(|| self.model_name(m), |c| format!("Context {:.0}%", c * 100.0)),
                     s => s.into(),
                 };
+                let what = if master == Some(true) { format!("Master · {what}") } else { what };
                 ui.text(what).text_size(11.5).text_color(l.dim).truncate();
             });
             let mut used = false;
@@ -709,6 +714,11 @@ impl Window {
             if over || busy {
                 let r = tool_if(ui, icons::ZOOM_OUT.at(15.0), tr!("壓縮它的記憶"), false, can);
                 act(&mut self.acts, r.clicked(), json!({ "t": "ws_compact", "panel": panel, "member": m.id }));
+            }
+            // After the one that comes with the pointer: it stays where it is.
+            if let Some(is) = master {
+                let r = tool(ui, icons::FLAG.at(15.0), if is { tr!("取消 master") } else { tr!("設為 master：沒有 @ 的訊息只給它，由它找其他 agent") }, is);
+                act(&mut self.acts, r.clicked(), json!({ "t": "ws_master", "panel": panel, "member": (!is).then_some(&m.id) }));
             }
             if busy {
                 let r = tool(ui, icons::STOP.at(12.0).lit(), tr!("停止它"), false);
@@ -745,6 +755,11 @@ impl Window {
         }
         if ui.menu_item(if m.muted { tr!("解除靜音") } else { tr!("靜音") }).clicked() {
             self.acts.push(Act::Send(json!({ "t": "ws_mute", "panel": panel, "member": m.id, "on": !m.muted })));
+        }
+        if let Some(is) = self.model.chats.get(panel).filter(|c| c.members.len() > 1).map(|c| c.master.as_ref() == Some(&m.id)) {
+            if ui.menu_item("Master").checked(is).clicked() {
+                self.acts.push(Act::Send(json!({ "t": "ws_master", "panel": panel, "member": (!is).then_some(&m.id) })));
+            }
         }
         ui.menu_separator();
         let efforts = self.model.offers.get(&m.kind).and_then(|o| o.iter().find(|o| o.value == m.model)).map_or(vec![], |o| o.efforts.clone());

@@ -70,6 +70,8 @@ pub enum Row {
     Todo { at: usize, calls: Vec<usize>, thought: Option<usize> },
     /// An answer asked for again: only this line of it, until opened.
     Earlier(usize),
+    /// What the master asked another agent, with all it did for it folded in.
+    Asked(usize),
     /// The human asked for one again.
     Redo(usize),
     /// A turn's tool calls, folded into one line under its words.
@@ -97,7 +99,7 @@ impl Row {
     /// The message it is of, and which of that one's rows.
     fn at(&self) -> (usize, u8) {
         match self {
-            Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) | Row::Change(at) | Row::Changed(at) => (*at, 0),
+            Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) | Row::Change(at) | Row::Changed(at) | Row::Asked(at) => (*at, 0),
             Row::Tools(calls) | Row::Subs(calls) => (calls[0], 0),
             Row::Name(at) => (*at, 1),
             Row::Think { at, .. } => (*at, 0),
@@ -115,14 +117,21 @@ impl Row {
 /// An agent's turn stands together though others speak in between (Transcript in
 /// ui/src/WorkspaceView.tsx): its words, its tool calls on a line, then its cards.
 pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &[Waiting]) -> Vec<Row> {
-    const OWN: [&str; 8] = ["text", "tool", "doc", "permission", "error", "changes", "todo", "think"];
+    const OWN: [&str; 9] = ["text", "tool", "doc", "permission", "error", "changes", "todo", "think", "inquiry"];
     let mut turns: Vec<Vec<usize>> = Vec::new();
     let mut open: HashMap<&str, usize> = HashMap::new();
     let mut asks = Vec::new();
+    let mut answering: HashSet<&str> = HashSet::new();
     // Tools the chat was cut in the middle of wait for the rest of theirs: their line would become
     // another once it comes, and the list lose its place by it.
     let mut cut = Vec::new();
-    for (i, m) in messages.iter().enumerate().filter(|(_, m)| m.run.is_none() && !waiting.iter().any(|w| w.msgs.contains(&m.id))) {
+    for (i, m) in messages.iter().enumerate().filter(|(_, m)| m.run.is_none() && (m.kind == "inquiry" || !waiting.iter().any(|w| w.msgs.contains(&m.id)))) {
+        // Under what the master asked; what it shares in that turn stands by itself.
+        if m.ask.is_some() {
+            open.remove(m.from.as_str());
+            answering.insert(&m.from);
+            continue;
+        }
         if m.from == "you" || m.from == "system" || !OWN.contains(&m.kind.as_str()) {
             turns.push(vec![i]);
             continue;
@@ -135,7 +144,7 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
         match open.get(m.from.as_str()) {
             Some(&t) if (!m.turn || m.kind == "changes") && !(m.kind == "text" && m.from_thread.is_some()) => turns[t].push(i),
             was => {
-                if more && was.is_none() && !m.turn {
+                if more && was.is_none() && !m.turn && !answering.contains(m.from.as_str()) {
                     cut.push(turns.len());
                 }
                 open.insert(&m.from, turns.len());
@@ -158,6 +167,8 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
                 // How it ended is for the agents: its card shows it.
                 "knowledge" if m.change.as_ref().is_some_and(|c| !c.outcome.is_empty()) => {}
                 "knowledge" if m.change.is_some() => out.push(Row::Change(t[0])),
+                // It woke an agent, which says the rest.
+                "run" if m.text.is_empty() => {}
                 _ => out.push(Row::Note(t[0])),
             }
             continue;
@@ -172,6 +183,7 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
         let plans: Vec<usize> = of("todo").into_iter().filter(|&i| !messages[i].todos.is_empty()).collect();
         let cards: Vec<Row> = t.iter().filter_map(|&i| match messages[i].kind.as_str() {
             "permission" => Some(Row::Ask(i)),
+            "inquiry" => Some(Row::Asked(i)),
             // Written anew in the same turn, it is one document: the card of its latest writing.
             "doc" => (!t.iter().any(|&j| j > i && messages[j].kind == "doc" && messages[j].doc == messages[i].doc)).then_some(Row::Doc(i)),
             "error" => Some(Row::Note(i)),
@@ -325,7 +337,7 @@ impl Window {
         // here: its last one is over.
         let turning: HashMap<&str, (usize, Turning)> = chat.members.iter().filter(|m| !m.idle()).filter_map(|who| {
             let (mut began, mut listed, mut on) = (0, false, if who.waits() { Turning::Nothing } else { Turning::Name });
-            for (i, m) in chat.messages.iter().enumerate().rev().filter(|(_, m)| m.from == who.id && m.run.is_none()) {
+            for (i, m) in chat.messages.iter().enumerate().rev().filter(|(_, m)| m.from == who.id && m.run.is_none() && m.ask.is_none()) {
                 on = match on {
                     Turning::Name | Turning::Thought if m.kind == "tool" && m.under_way() => Turning::Tool,
                     Turning::Name if m.steps.iter().any(|s| !s.text.trim().is_empty()) => Turning::Thought,
@@ -454,7 +466,7 @@ impl Window {
                         Row::Todo { at, calls, thought } => {
                             let m = &chat.messages[*at];
                             // The last it wrote in a turn still going.
-                            let live = at_work(&m.from) && chat.messages.iter().rev().find(|x| x.from == m.from && (x.kind == "todo" || x.turn)).is_some_and(|x| x.id == m.id);
+                            let live = at_work(&m.from) && chat.messages.iter().rev().find(|x| x.from == m.from && (x.kind == "todo" || x.turn)).is_some_and(|x| x.id == m.id) || at_work(&m.from) && chat.shared(m).1;
                             let plan = Plan { chat, m, calls: calls.iter().map(|&i| &chat.messages[i]).filter(|c| !keeps_list(c)).collect(), thoughts: thought.map(|i| &chat.messages[i]), live, panel };
                             ui.column().w_fill().pl(into).pt(4).children(|ui| plan.show(ui, acts, unfolded));
                         }
@@ -487,6 +499,7 @@ impl Window {
                             let all: Vec<&Msg> = all.iter().map(|i| &chat.messages[*i]).collect();
                             subs(ui, chat, &all, alive, unfolded)
                         }),
+                        Row::Asked(at) => ui.column().w_fill().pl(into - 8).py(3).children(|ui| inquiry(ui, acts, chat, &chat.messages[*at], panel, unfolded)),
                         Row::Ask(at) => ui.column().w_fill().pl(into).py(6).children(|ui| ask(ui, acts, chat, &chat.messages[*at])),
                         Row::Poll(at) => ui.column().w_fill().pl(into).py(8).children(|ui| match chat.polls.iter().find(|p| p.id == chat.messages[*at].poll) {
                             Some(p) => poll(ui, acts, chat, p, panel),
@@ -698,6 +711,10 @@ impl Window {
     fn beside_selected(&mut self, ui: &mut Ui<'_>, panel: &str, places: &[(usize, Rect)]) {
         let chat = &self.model.chats[panel];
         let now = ui.selected_text().map(|(text, from, to)| (text.trim().to_string(), from, to));
+        #[cfg(test)]
+        {
+            self.picked = now.as_ref().map(|n| n.0.clone()).unwrap_or_default();
+        }
         let held = ui.input().down;
         let on_menu = self.selected.as_ref().is_some_and(|s| ui.input().pointer.is_some_and(|(x, y)| (s.menu.x..s.menu.x + s.menu.w).contains(&x) && (s.menu.y..s.menu.bottom()).contains(&y)));
         // Those the other menu was opened on have it, not this one too. On a Mac the press itself
@@ -711,8 +728,9 @@ impl Window {
         }
         match now.filter(|(t, ..)| !t.is_empty() && self.hushed.is_none()) {
             Some((text, from, to)) if !held && !on_menu => {
-                // Whose it is: the message it begins in.
-                let msg = places.iter().find(|(_, r)| r.y - 2.0 <= from.1 && from.1 <= r.bottom()).map(|(at, _)| chat.messages[*at].id.clone());
+                // Whose it is: the message it begins in. Words of the materials are no message's.
+                let beside = self.materials.is_some() && from.0 >= self.mat.left();
+                let msg = places.iter().filter(|_| !beside).find(|(_, r)| r.y - 2.0 <= from.1 && from.1 <= r.bottom()).map(|(at, _)| chat.messages[*at].id.clone());
                 self.selected = msg.map(|msg| Selected { msg, text, at: to, menu: Rect::default() });
             }
             _ if on_menu => {}
@@ -1328,6 +1346,75 @@ fn sub(ui: &mut Ui<'_>, m: &Msg, how: Stands, unfolded: &mut HashSet<String>) {
                 }
                 None => drop(ui.text(if over || how == Stands::Stopped { tr!("沒有回報") } else { tr!("還沒回報") }).text_size(12.5).text_color(l.dim)),
             });
+        });
+    });
+}
+
+/// What the master asked another agent: a line that says how it stands; opened, what it asked, what
+/// that one did and what it answered.
+fn inquiry(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, panel: &str, unfolded: &mut HashSet<String>) {
+    let (l, ink) = (look(ui), ui.theme().foreground);
+    let key = format!("ask:{}", m.id);
+    let open = unfolded.contains(&key);
+    let places = |p: &[String]| p.iter().map(|p| if p.is_empty() { tr!("整個專案").to_string() } else { p.clone() }).collect::<Vec<_>>().join(tr!("、"));
+    let (word, color, going) = match m.state.as_str() {
+        "waiting" if !m.needs.is_empty() => (tr!("想多改 {}", places(&m.needs)), l.fg2, true),
+        "waiting" if !m.waits.is_empty() => (tr!("等 {} 改完", m.waits.iter().map(|w| format!("@{}", chat.name(w))).collect::<Vec<_>>().join(tr!("、"))), l.dim, true),
+        "waiting" => (tr!("排隊中").to_string(), l.dim, true),
+        "answering" => (tr!("回答中").to_string(), l.fg2, true),
+        "answered" => (tr!("已回答").to_string(), l.dim, false),
+        "cancelled" => (tr!("已取消").to_string(), l.dim, false),
+        _ => (tr!("沒有回答").to_string(), l.err, false),
+    };
+    let mut stop = false;
+    let (_, r) = ui.row().w_fill().h(30).px(6).gap(8).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
+        ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
+        ui.text(format_args!("@{} → @{}", chat.name(&m.from), chat.name(&m.whom))).text_size(13).text_color(ink);
+        ui.text(m.text.lines().find(|t| !t.trim().is_empty()).unwrap_or("")).text_size(12.5).text_color(l.dim2).truncate().w_fill();
+        if !m.may.is_empty() {
+            ui.text(tr!("可改 {}", places(&m.may))).text_size(12).text_color(l.dim).truncate();
+        }
+        let end = m.ended.or((m.state == "answering").then(crate::look::now));
+        let took = end.map(|e| format!(" · {}", took(e.saturating_sub(m.ts) / 1000 * 1000))).unwrap_or_default();
+        ui.text(format!("{word}{took}")).text_size(12).text_color(color);
+        stop = going && ui.button(tr!("停止")).ghost().small().clicked();
+    });
+    if stop {
+        acts.push(Act::Send(json!({ "t": "ws_ask_cancel", "panel": panel, "msg": m.id })));
+    } else if r.clicked() {
+        flip(unfolded, &key);
+    }
+    if m.state == "answering" {
+        ui.request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    if !open {
+        return;
+    }
+    ui.row().w_fill().pl(11).pb(6).gap(8).children(|ui| {
+        ui.column().w(1).h_fill().bg(l.line).children(|_| {});
+        ui.column().w_fill().px(8).pt(4).gap(4).children(|ui| {
+            let part = |ui: &mut Ui<'_>, name: &str, id: &str, text: &str| {
+                ui.text(name).text_size(12.5).font_semibold().text_color(ink);
+                ui.key(id, |ui| ui.scroll().w_fill().max_h(320).children(|ui| ui.column().w_fill().children(|ui| drop(markdown::show(ui, &markdown::parse(text), 13.0)))));
+            };
+            part(ui, tr!("問了什麼"), "asked", &m.text);
+            if !m.may.is_empty() {
+                part(ui, tr!("可以改哪裡"), "may", &places(&m.may));
+            }
+            if !m.needs.is_empty() {
+                part(ui, tr!("還想改哪裡"), "needs", &format!("{}\n\n{}", places(&m.needs), m.why));
+            }
+            let did: Vec<&Msg> = chat.messages.iter().filter(|x| x.ask.as_ref() == Some(&m.id)).collect();
+            let calls: Vec<&Msg> = did.iter().copied().filter(|x| x.kind == "tool").collect();
+            if !calls.is_empty() {
+                ui.column().w_fill().ml(-8).children(|ui| tools(ui, &calls, going, false, unfolded));
+            }
+            // Till it is through, what it has said so far.
+            let so_far = || did.iter().filter(|x| x.kind == "text" && !x.text.trim().is_empty()).map(|x| x.text.trim()).collect::<Vec<_>>().join("\n\n");
+            let said = if m.answer.is_empty() { so_far() } else { m.answer.clone() };
+            if !said.is_empty() {
+                part(ui, if m.state == "failed" { tr!("為什麼沒有回答") } else { tr!("回答") }, "answer", &said);
+            }
         });
     });
 }

@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// The longest an agent works on without saying how far it is.
-const SILENT: u64 = 120_000;
-const LATE: &str = "Not run yet: the human follows your to-do list, and you haven't updated it for over two minutes. Send the whole list \
+pub(super) const SILENT: u64 = 120_000;
+pub(super) const LATE: &str = "Not run yet: the human follows your to-do list, and you haven't updated it for over two minutes. Send the whole list \
 as it stands now with `todo_update` (what is finished as done, what you are on as doing; the same list again if nothing changed), then make this call again.";
 
 /// Whether a tool is only for keeping the list.

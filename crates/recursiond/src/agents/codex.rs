@@ -202,6 +202,8 @@ impl Hub {
                 None => tracing::warn!(panel, "this Codex doesn't take the hook that keeps its to-do list up to date"),
             }
         }
+        self.clear_own(panel, &m.id).await;
+        let (mut cmd, held) = self.hold_in(panel, m, &dir, cmd, &env.path).await?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         self.update_member(panel, &m.id, |m| m.status = MemberStatus::Starting);
         let mut child = cmd.spawn().map_err(|e| tr!("err.spawn", cli = "codex", error = e))?;
@@ -209,11 +211,15 @@ impl Hub {
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let hold = held.as_ref().map(|h| h.0.clone());
+        if held.is_some() {
+            self.boxed_started(panel, &m.id, generation, child.id(), held);
+        }
         let child = Arc::new(tokio::sync::Mutex::new(child));
         let rpc = Arc::new(Rpc::new());
         self.procs.lock().unwrap().insert(
             (panel.to_string(), m.id.clone()),
-            Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: Some(rpc.clone()), acp: None, mcp: enabled.clone(), spec: super::spec(m), skills: skills.clone(), ro: self.files_ro(panel, &m.id), dir: cwd.to_string() },
+            Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: Some(rpc.clone()), acp: None, mcp: enabled.clone(), spec: super::spec(m), skills: skills.clone(), ro: self.files_ro(panel, &m.id), dir: cwd.to_string(), hold: hold.clone(), role: self.role_of(panel, &m.id) },
         );
 
         let err_buf = Arc::new(Mutex::new(String::new()));
@@ -280,6 +286,9 @@ impl Hub {
         let (approval, sandbox) = m.mode.codex();
         // Its roles only read: Codex's sandbox says so.
         let sandbox = if self.files_ro(panel, &m.id) { "read-only" } else { sandbox };
+        // Nor may it now, while others change files (agents/holds.rs): not by asking either.
+        let reads = !super::holds::holdable(m.kind, m.mode) && matches!(hold, Some(super::boxed::Hold::Only(_)));
+        let (approval, sandbox) = if reads { ("never", "read-only") } else { (approval, sandbox) };
         // Recursion's own server and the ones the session turned on; Codex's own others are switched off.
         let mut mcp = self.mcps.codex_config(&enabled, crate::accounts::dir(&self.accounts.resolve(AgentKind::Codex, m.account.as_deref())));
         mcp.insert("recursion".into(), json!({ "url": self.mcp_url(panel, &m.id) }));
@@ -917,7 +926,7 @@ mod issue_regressions {
         let child = Arc::new(tokio::sync::Mutex::new(child));
         let rpc = Arc::new(Rpc::new());
         *rpc.thread_id.lock().unwrap() = Some("test-thread".into());
-        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation: 1, codex: Some(rpc.clone()), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false, dir: String::new() });
+        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation: 1, codex: Some(rpc.clone()), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false, dir: String::new(), hold: None, role: 0 });
         let responder = tokio::spawn(async move {
             loop {
                 let id = rpc.pending.lock().unwrap().keys().next().copied();
@@ -948,7 +957,7 @@ mod issue_regressions {
         let mut child = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         let rpc = Arc::new(Rpc::new());
-        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: Some(rpc), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false, dir: String::new() });
+        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: Some(rpc), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false, dir: String::new(), hold: None, role: 0 });
         // Its turn just handed over: answering, its lock taken, Codex not yet back with the turn's id.
         hub.update_member(&panel, "astra", |m| m.status = MemberStatus::Thinking);
         hub.rt(&panel, |r| r.busy.insert("astra".into()));
@@ -962,7 +971,7 @@ mod issue_regressions {
         assert_eq!(hub.with_ws(&panel, |ws| ws.members[0].status), MemberStatus::Idle);
         assert!(!hub.rt(&panel, |r| r.busy.contains("astra")), "its lock is let go");
         // A message for it now goes out to it, not waiting for a turn that will never end.
-        hub.rt(&panel, |r| r.queue.push(crate::agents::Batch { to: Some(["astra".to_string()].into()), msgs: vec![("m1".into(), 1)], open: false, parallel: false, given: Default::default() }));
+        hub.rt(&panel, |r| r.queue.push(crate::agents::Batch { to: Some(["astra".to_string()].into()), msgs: vec![("m1".into(), 1)], open: false, parallel: false, given: Default::default(), hold: None, ask: None }));
         let members = hub.speakers(&panel);
         assert_eq!(hub.rt(&panel, |r| r.release(&members)), vec!["astra".to_string()]);
     }
@@ -981,7 +990,7 @@ mod issue_regressions {
             let rpc = Arc::new(Rpc::new());
             *rpc.thread_id.lock().unwrap() = Some("th".into());
             *rpc.turn_id.lock().unwrap() = Some("t".into());
-            hub.procs.lock().unwrap().insert((panel.clone(), id.into()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: Some(rpc), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false, dir: String::new() });
+            hub.procs.lock().unwrap().insert((panel.clone(), id.into()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: Some(rpc), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false, dir: String::new(), hold: None, role: 0 });
             hub.update_member(&panel, id, |m| m.status = MemberStatus::Thinking);
         }
         let wait = crate::agents::STOP_WAIT;
@@ -1005,7 +1014,7 @@ mod issue_regressions {
         let stdin = child.stdin.take().unwrap();
         let rpc = Arc::new(Rpc::new());
         *rpc.turn_id.lock().unwrap() = Some("compact-turn".into());
-        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: Some(rpc), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false, dir: String::new() });
+        hub.procs.lock().unwrap().insert((panel.clone(), member.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: Some(rpc), acp: None, mcp: vec![], spec: crate::agents::spec(&member), skills: vec![], ro: false, dir: String::new(), hold: None, role: 0 });
         hub.update_member(&panel, "astra", |m| m.status = MemberStatus::Compacting);
         // A round went on without it meanwhile.
         hub.rt(&panel, |r| { r.compacting.insert("astra".into(), "/tmp".into()); r.missed.insert("astra".into()); });

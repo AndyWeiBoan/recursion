@@ -35,6 +35,7 @@ pub(super) fn told(ws: &Workspace, x: &Message, me: &str) -> bool {
         Body::Text { .. } => x.from == me,
         Body::Poll { poll } | Body::PollClosed { poll } => ws.polls.iter().any(|p| p.id == *poll && p.voters.iter().any(|v| v == me)),
         Body::Run { woke, .. } => woke.as_deref() == Some(me),
+        Body::Inquiry { whom, .. } => whom == me,
         // What the human decided on its proposal.
         Body::Knowledge { change } => change.outcome && ws.members.iter().any(|m| m.id == me && m.alias == change.by),
         _ => false,
@@ -82,6 +83,7 @@ impl Runtime {
         }
         self.queue[first].open = false;
         self.busy.remove(member);
+        self.writes.remove(member);
         true
     }
 }
@@ -445,7 +447,7 @@ fn short(id: &str) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::agents) mod tests {
     use super::*;
     use crate::agents::{mid, Proc};
     use std::collections::HashMap;
@@ -454,14 +456,14 @@ mod tests {
     use tokio::process::ChildStdout;
 
     /// A chat whose agents take what they are handed and say nothing by themselves.
-    struct Chat {
-        hub: Arc<Hub>,
-        p: String,
+    pub(in crate::agents) struct Chat {
+        pub(in crate::agents) hub: Arc<Hub>,
+        pub(in crate::agents) p: String,
         heard: HashMap<String, Lines<BufReader<ChildStdout>>>,
     }
 
     impl Chat {
-        fn new(names: &[&str]) -> Chat {
+        pub(in crate::agents) fn new(names: &[&str]) -> Chat {
             let (hub, p) = (Hub::new(), crate::model::new_id());
             let mut heard = HashMap::new();
             for n in names {
@@ -469,24 +471,24 @@ mod tests {
                 let mut child = tokio::process::Command::new("/bin/cat").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
                 let (stdin, out) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
                 heard.insert(n.to_string(), BufReader::new(out).lines());
-                let proc = Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: None, acp: None, mcp: vec![], spec: crate::agents::spec(&m), skills: vec![], ro: false, dir: String::new() };
+                let proc = Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: Arc::new(tokio::sync::Mutex::new(child)), generation: 1, codex: None, acp: None, mcp: vec![], spec: crate::agents::spec(&m), skills: vec![], ro: false, dir: String::new(), hold: None, role: 0 };
                 hub.procs.lock().unwrap().insert((p.clone(), n.to_string()), proc);
                 hub.with_ws(&p, |ws| ws.members.push(m));
             }
             Chat { hub, p, heard }
         }
 
-        async fn say(&self, to: Option<&str>, text: &str) {
+        pub(in crate::agents) async fn say(&self, to: Option<&str>, text: &str) {
             self.hub.send_to(&self.p, to, text.into(), "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], vec![], &[]).await.unwrap();
         }
 
         /// What an agent is handed next.
-        async fn hears(&mut self, who: &str) -> Option<String> {
+        pub(in crate::agents) async fn hears(&mut self, who: &str) -> Option<String> {
             self.hears_in(who, 20_000).await
         }
 
         /// An agent is handed nothing.
-        async fn quiet(&mut self, who: &str) -> bool {
+        pub(in crate::agents) async fn quiet(&mut self, who: &str) -> bool {
             self.hears_in(who, 700).await.is_none()
         }
 
@@ -497,7 +499,7 @@ mod tests {
         }
 
         /// An agent answers, and its turn ends.
-        async fn answers(&self, who: &str, text: &str) -> u64 {
+        pub(in crate::agents) async fn answers(&self, who: &str, text: &str) -> u64 {
             let m = self.hub.push_msg(&self.p, msg(who, Body::Text { text: text.into() }, false));
             self.hub.finish_turn(&self.p, who, None);
             self.hub.update_member(&self.p, who, |m| m.status = MemberStatus::Idle);
@@ -505,7 +507,7 @@ mod tests {
             m.seq
         }
 
-        fn mode(&self, on: bool) {
+        pub(in crate::agents) fn mode(&self, on: bool) {
             self.hub.set_parallel(&self.p, on, "/nowhere").unwrap();
         }
 

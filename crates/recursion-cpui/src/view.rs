@@ -446,6 +446,9 @@ pub struct Window {
     /// Where the log is: how far down, and how far it goes.
     #[cfg(test)]
     pub at: (f32, f32),
+    /// The words selected, wherever they are.
+    #[cfg(test)]
+    pub picked: String,
 }
 
 impl Window {
@@ -549,6 +552,8 @@ impl Window {
             sight: 1.0,
             #[cfg(test)]
             at: (0.0, 0.0),
+            #[cfg(test)]
+            picked: String::new(),
         }
     }
 
@@ -2362,6 +2367,109 @@ pub mod tests {
         h.app.got(round(json!([])));
         h.settle();
         assert!(shows(&h, "too") && h.find(Role::Button, "撤回").is_none());
+    }
+
+    #[test]
+    fn what_the_master_asked_stands_folded_in_its_turn_with_what_was_done_for_it() {
+        let of = |id: &str, seq: u64, from: &str, kind: &str, text: &str, more: Value| {
+            let mut m = msg(id, seq, from, kind, text);
+            more.as_object().unwrap().iter().for_each(|(k, v)| m[k] = v.clone());
+            m
+        };
+        let told = json!({ "ask": "3" });
+        let m: Vec<Msg> = [
+            msg("1", 1, "you", "text", "go"),
+            of("2", 2, "a", "text", "I ask b", json!({ "turn": true })),
+            of("3", 3, "a", "inquiry", "look at x", json!({ "whom": "b", "state": "waiting" })),
+            of("4", 4, "b", "tool", "", json!({ "ask": "3", "turn": true })),
+            of("5", 5, "b", "text", "x is wrong", told),
+            of("6", 6, "b", "error", "no net", json!({})),
+            msg("7", 7, "system", "run", ""),
+            of("8", 8, "a", "text", "b says x is wrong", json!({ "turn": true })),
+        ].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
+        let waiting: Vec<crate::model::Waiting> = serde_json::from_value(json!([{ "msgs": ["3"], "on": ["b"] }])).unwrap();
+        let out = [Row::Text { at: 0, head: true }, Row::Text { at: 1, head: true }, Row::Asked(2), Row::End(1), Row::Name(5), Row::Note(5), Row::Text { at: 7, head: true }, Row::End(7)];
+        assert_eq!(rows(&m, false, &Default::default(), &waiting), out);
+        assert_eq!(rows(&m, true, &Default::default(), &waiting), out);
+    }
+
+    #[test]
+    fn what_was_asked_says_which_files_and_whom_it_waits_for() {
+        let mut q = msg("3", 3, "a", "inquiry", "fix it");
+        q["ended"] = Value::Null;
+        (q["whom"], q["state"], q["may"], q["waits"]) = (json!("b"), json!("waiting"), json!(["src/cart"]), json!(["a"]));
+        let state = |q: &Value| json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude" }, { "id": "b", "alias": "codex" }], "messages": [msg("1", 1, "you", "text", "go"), q] } });
+        let mut h = window(vec![msg("1", 1, "you", "text", "go")]);
+        h.app.got(state(&q));
+        h.settle();
+        assert!(shows(&h, "可改 src/cart") && shows(&h, "等 @claude 改完"));
+        picture(&mut h, "asked-files");
+        (q["waits"], q["needs"], q["why"]) = (json!([]), json!(["src/price.js"]), json!("the total reads it"));
+        h.app.got(state(&q));
+        h.settle();
+        assert!(shows(&h, "想多改 src/price.js") && !shows(&h, "等 @claude 改完"));
+    }
+
+    #[test]
+    fn a_list_whose_steps_others_are_at_waits_for_them_and_is_not_stopped() {
+        let at = |mut m: Value, ts: u64| { m["ts"] = json!(ts); m };
+        let mut q = at(msg("3", 3, "a", "inquiry", "look"), 30);
+        q["whom"] = json!("b");
+        q["state"] = json!("answering");
+        let mut list = at(msg("2", 2, "a", "todo", ""), 20);
+        list["title"] = json!("研究");
+        list["todos"] = json!([{ "id": 1, "text": "分派", "state": "done" }, { "id": 2, "text": "整理", "state": "todo" }]);
+        let state = |q: &Value, list: &Value, status: &str| json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": status }, { "id": "b", "alias": "codex" }], "messages": [at(msg("1", 1, "you", "text", "go"), 10), list, q] } });
+        let mut h = window(vec![msg("1", 1, "you", "text", "go")]);
+        h.app.got(state(&q, &list, "idle"));
+        h.settle();
+        assert!(h.find(Role::Button, "研究 1 / 2 · 等 @codex").is_some());
+        q["state"] = json!("answered");
+        h.app.got(state(&q, &list, "thinking"));
+        h.settle();
+        assert!(h.find(Role::Button, "研究 1 / 2").is_some(), "it goes on");
+        h.app.got(state(&q, &list, "idle"));
+        h.settle();
+        assert!(h.find(Role::Button, "研究 1 / 2 · 已停止").is_some());
+    }
+
+    #[test]
+    fn the_master_is_picked_in_the_list_and_what_it_asked_opens_and_stops() {
+        let mut q = msg("2", 2, "a", "inquiry", "look at x.rs");
+        q["whom"] = json!("b");
+        q["state"] = json!("answering");
+        q["ended"] = Value::Null;
+        let mut said = msg("3", 3, "b", "text", "line 3 is wrong");
+        said["ask"] = json!("2");
+        let mut h = window(vec![msg("1", 1, "you", "text", "go")]);
+        h.app.got(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude" }, { "id": "b", "alias": "codex" }], "messages": [msg("1", 1, "you", "text", "go"), q, said] } }));
+        h.settle();
+        h.click(Role::Label, "everyone（2 位）");
+        h.settle();
+        picture(&mut h, "members");
+        let flag = h.all(Role::Button).iter().filter(|e| e.name().is_some_and(|n| n.starts_with("設為 master"))).map(|e| e.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        // The pointer comes first: another button comes with it, and this one stays where it is.
+        h.move_to((flag.x + flag.w / 2.0, flag.y + flag.h / 2.0));
+        h.settle();
+        h.click_at((flag.x + flag.w / 2.0, flag.y + flag.h / 2.0));
+        h.settle();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_master", "panel": "p", "member": "a" }));
+        h.app.got(json!({ "t": "ws_master", "panel": "p", "master": "a" }));
+        h.key(Key::Escape);
+        h.settle();
+        assert!(shows(&h, "@claude（master）") && !shows(&h, "everyone（2 位）"));
+        let names = |h: &Harness<Window>, t: &str| h.app.model.chats["p"].to(t).0.iter().map(|m| m.alias.clone()).collect::<Vec<_>>();
+        assert_eq!((names(&h, "x"), names(&h, "@codex x"), names(&h, "@all x").len()), (vec!["claude".to_string()], vec!["codex".to_string()], 2));
+        // Folded: how it stands, not what is said for it.
+        assert!(shows(&h, "@claude → @codex") && !shows(&h, "line 3 is wrong"));
+        h.click(Role::Button, "停止");
+        h.settle();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_ask_cancel", "panel": "p", "msg": "2" }));
+        assert!(!shows(&h, "line 3 is wrong"), "its button doesn't open it");
+        h.click(Role::Label, "@claude → @codex");
+        h.settle();
+        picture(&mut h, "asked");
+        assert!(shows(&h, "line 3 is wrong"));
     }
 
     #[test]
@@ -5200,6 +5308,41 @@ pub mod tests {
         h.app.model.apply(json!({ "t": "error", "msg": "bad message: unknown variant `tasks`, expected one of `x`" }));
         h.settle();
         assert!(h.app.model.error.is_none() && seen(&h, "背景程式還是舊版，更新後就看得到任務"));
+    }
+
+    #[test]
+    fn words_selected_stay_in_the_part_they_began_in() {
+        let mut h = sample();
+        let said: Vec<_> = (0..12).map(|i| json!({ "from": "a", "text": format!("旁邊的話 {i}"), "ts": 1_766_000_000_000u64 })).collect();
+        h.app.got(json!({ "t": "ws_thread", "panel": "p", "thread": { "id": "th", "num": 1, "msg": "2", "quote": "上下文", "agent": "a", "fork": "f", "status": "waiting", "updated": 1, "messages": said } }));
+        h.app.materials = Some(Tab::Threads);
+        h.app.mat.show(Thing::Thread("th".into()));
+        h.settle();
+        let words = |h: &Harness<Window>, side: bool| -> Vec<cpui::Rect> {
+            let mut all: Vec<_> = h.all(Role::Label).into_iter().filter(|e| e.name().is_some_and(|n| n.starts_with("旁邊的話") == side && (side || n.starts_with("先保留大家") || n.starts_with("我會再測一次")))).map(|e| e.rect()).filter(|r| r.y > if side { 120.0 } else { 60.0 } && r.bottom() < 700.0).collect();
+            all.sort_by(|a, b| a.y.total_cmp(&b.y));
+            all
+        };
+        let (chat, side) = (words(&h, false), words(&h, true));
+        let (first, last) = (chat[0], chat[chat.len() - 1]);
+        assert!(side.len() > 4 && last.y > first.bottom() + 40.0, "{chat:?} {side:?}");
+        // Down the chat, between its paragraphs too, where the words beside it are as near.
+        let mut y = first.bottom();
+        while y < last.bottom() {
+            h.drag_at((first.x + 2.0, first.y + 6.0), (first.x + 60.0, y));
+            h.settle();
+            let got = h.app.picked.clone();
+            assert!(!got.contains("旁邊的話"), "at {y}: {got}");
+            y += 5.0;
+        }
+        assert!(h.app.picked.clone().contains("我會再測"), "over several messages of the chat");
+        // And down the materials, none of the chat's; the chat's menu isn't about them.
+        let (first, last) = (side[0], side[side.len() - 1]);
+        h.drag_at((first.x + 2.0, first.y + 4.0), (last.right() - 1.0, last.y + 8.0));
+        h.settle();
+        let got = h.app.picked.clone();
+        assert!(got.lines().count() == side.len() && got.lines().all(|l| l.starts_with("旁邊的話") || l.starts_with("邊的話")), "{got}");
+        assert!(h.app.selected.is_none(), "no message of the chat is quoted for them");
     }
 
     #[test]

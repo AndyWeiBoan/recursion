@@ -34,6 +34,17 @@ pub struct Msg {
     pub from_thread: Option<Value>,
     /// Said while doing a run's step: kept out of the chat.
     pub run: Option<Value>,
+    /// Said answering what the master asked (that message's id): shown under it.
+    pub ask: Option<String>,
+    /// What the master asked: whom, and what came of it (`state`: how far it is).
+    pub whom: String,
+    pub answer: String,
+    /// Which files it may change for it, what more it asked for and why, and whose turn (ids) has
+    /// some it waits for.
+    pub may: Vec<String>,
+    pub needs: Vec<String>,
+    pub why: String,
+    pub waits: Vec<String>,
     /// A permission's: what to answer it by, for which tool, and how it stands ("pending", …).
     pub request_id: String,
     pub tool: String,
@@ -521,6 +532,8 @@ pub struct Closed {
 pub struct Chat {
     pub messages: Vec<Msg>,
     pub members: Vec<Member>,
+    /// The agent that hears what is said to no one by name (crates/recursiond/src/agents/master.rs).
+    pub master: Option<String>,
     /// Agents that left, by id: their messages keep their names.
     pub former: HashMap<String, String>,
     /// How many messages are kept before the first one here.
@@ -664,7 +677,27 @@ impl Chat {
         } else {
             self.members.iter().filter(|m| names.contains(&m.alias.to_lowercase())).collect()
         };
-        if picked.is_empty() { (self.members.iter().collect(), true) } else { (picked, false) }
+        match self.chief().filter(|_| picked.is_empty() && !names.iter().any(all)) {
+            Some(m) => (vec![m], false),
+            None if picked.is_empty() => (self.members.iter().collect(), true),
+            None => (picked, false),
+        }
+    }
+
+    /// A list of what its agent asked others for as well: whom it still waits for, and whether it goes
+    /// on with it over its turns (`open_list` in crates/recursiond/src/agents/master.rs).
+    pub fn shared(&self, list: &Msg) -> (Vec<&str>, bool) {
+        let said = |ts: u64| self.messages.iter().filter(|m| m.from == "you" && m.ts <= ts).map(|m| m.ts).max();
+        let of = said(list.ts);
+        let asked: Vec<&Msg> = self.messages.iter().filter(|m| m.kind == "inquiry" && m.from == list.from && m.state != "cancelled" && said(m.ts) == of).collect();
+        let waits = asked.iter().filter(|m| ["waiting", "answering"].contains(&m.state.as_str())).map(|m| self.name(&m.whom)).collect();
+        let last = self.messages.iter().rev().find(|m| m.kind == "todo" && m.from == list.from).is_some_and(|m| m.id == list.id);
+        (waits, last && !asked.is_empty() && list.todos.iter().any(|t| t.state != "done"))
+    }
+
+    /// The chat's master, where it counts: not muted, and not in Parallel.
+    pub fn chief(&self) -> Option<&Member> {
+        self.members.iter().find(|m| self.master.as_ref() == Some(&m.id) && !m.muted && !self.mode.parallel)
     }
 }
 
@@ -1089,6 +1122,7 @@ impl Model {
             "ws_todos" => chat.plans = list(&mut m["lists"]),
             "ws_settings" => chat.settings = m["settings"].take(),
             "ws_round" => (chat.active, chat.waiting, chat.held) = (m["active"] == true, list(&mut m["waiting"]), list(&mut m["cards"])),
+            "ws_master" => chat.master = m["master"].as_str().map(str::to_string),
             "ws_mode" => chat.mode = read(&mut m["mode"]),
             "ws_member_removed" => {
                 let id = m["member"].as_str().unwrap_or_default();
@@ -1221,7 +1255,8 @@ impl Model {
         let recaps = list(&mut ws["recaps"]);
         let settings = ws["settings"].take();
         let mode = read(&mut ws["mode"]);
-        self.chats.insert(panel, Chat { messages: kept, members, polls, plans, artifacts, threads, ratings, doubts, recaps, first, settings, active, waiting, mode, held, former, older, loading_older: false, whole_to: None, rev: was.rev + 1 });
+        let master = ws["master"].as_str().map(str::to_string);
+        self.chats.insert(panel, Chat { messages: kept, members, master, polls, plans, artifacts, threads, ratings, doubts, recaps, first, settings, active, waiting, mode, held, former, older, loading_older: false, whole_to: None, rev: was.rev + 1 });
     }
 
     /// What to ask the daemon for the messages before those of a chat: nothing while it is asked.
