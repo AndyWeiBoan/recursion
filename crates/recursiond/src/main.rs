@@ -528,6 +528,10 @@ enum In {
     EditorOpen { panel: String, path: String, #[serde(default)] line: u64, editor: String },
     /// Mute an agent (`member`), or every agent of the chat (none given), or let them speak again.
     WsMute { panel: String, #[serde(default)] member: Option<String>, on: bool },
+    /// The chat's master (agents/master.rs), or none (no `member`).
+    WsMaster { panel: String, #[serde(default)] member: Option<String> },
+    /// Take back what the master asked an agent (`msg`: its message).
+    WsAskCancel { panel: String, msg: String },
     WsSendNow { panel: String, #[serde(default)] member: Option<String> },
     /// Take back a human message still waiting in the queue, to the human's box.
     WsUnqueue { panel: String, msg: String },
@@ -2929,6 +2933,14 @@ impl App {
             WsMute { panel, member, on } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 self.hub.mute(&panel, member.as_deref(), on, cwd).await?;
+                changed = false;
+            }
+            WsMaster { panel, member } => {
+                self.hub.set_master(&panel, member.as_deref())?;
+                changed = false;
+            }
+            WsAskCancel { panel, msg } => {
+                self.hub.stop_inquiry(&panel, &msg).await;
                 changed = false;
             }
             WsParallel { panel, on } => {

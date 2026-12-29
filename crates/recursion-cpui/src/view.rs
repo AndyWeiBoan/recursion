@@ -2370,6 +2370,109 @@ pub mod tests {
     }
 
     #[test]
+    fn what_the_master_asked_stands_folded_in_its_turn_with_what_was_done_for_it() {
+        let of = |id: &str, seq: u64, from: &str, kind: &str, text: &str, more: Value| {
+            let mut m = msg(id, seq, from, kind, text);
+            more.as_object().unwrap().iter().for_each(|(k, v)| m[k] = v.clone());
+            m
+        };
+        let told = json!({ "ask": "3" });
+        let m: Vec<Msg> = [
+            msg("1", 1, "you", "text", "go"),
+            of("2", 2, "a", "text", "I ask b", json!({ "turn": true })),
+            of("3", 3, "a", "inquiry", "look at x", json!({ "whom": "b", "state": "waiting" })),
+            of("4", 4, "b", "tool", "", json!({ "ask": "3", "turn": true })),
+            of("5", 5, "b", "text", "x is wrong", told),
+            of("6", 6, "b", "error", "no net", json!({})),
+            msg("7", 7, "system", "run", ""),
+            of("8", 8, "a", "text", "b says x is wrong", json!({ "turn": true })),
+        ].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
+        let waiting: Vec<crate::model::Waiting> = serde_json::from_value(json!([{ "msgs": ["3"], "on": ["b"] }])).unwrap();
+        let out = [Row::Text { at: 0, head: true }, Row::Text { at: 1, head: true }, Row::Asked(2), Row::End(1), Row::Name(5), Row::Note(5), Row::Text { at: 7, head: true }, Row::End(7)];
+        assert_eq!(rows(&m, false, &Default::default(), &waiting), out);
+        assert_eq!(rows(&m, true, &Default::default(), &waiting), out);
+    }
+
+    #[test]
+    fn what_was_asked_says_which_files_and_whom_it_waits_for() {
+        let mut q = msg("3", 3, "a", "inquiry", "fix it");
+        q["ended"] = Value::Null;
+        (q["whom"], q["state"], q["may"], q["waits"]) = (json!("b"), json!("waiting"), json!(["src/cart"]), json!(["a"]));
+        let state = |q: &Value| json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude" }, { "id": "b", "alias": "codex" }], "messages": [msg("1", 1, "you", "text", "go"), q] } });
+        let mut h = window(vec![msg("1", 1, "you", "text", "go")]);
+        h.app.got(state(&q));
+        h.settle();
+        assert!(shows(&h, "可改 src/cart") && shows(&h, "等 @claude 改完"));
+        picture(&mut h, "asked-files");
+        (q["waits"], q["needs"], q["why"]) = (json!([]), json!(["src/price.js"]), json!("the total reads it"));
+        h.app.got(state(&q));
+        h.settle();
+        assert!(shows(&h, "想多改 src/price.js") && !shows(&h, "等 @claude 改完"));
+    }
+
+    #[test]
+    fn a_list_whose_steps_others_are_at_waits_for_them_and_is_not_stopped() {
+        let at = |mut m: Value, ts: u64| { m["ts"] = json!(ts); m };
+        let mut q = at(msg("3", 3, "a", "inquiry", "look"), 30);
+        q["whom"] = json!("b");
+        q["state"] = json!("answering");
+        let mut list = at(msg("2", 2, "a", "todo", ""), 20);
+        list["title"] = json!("研究");
+        list["todos"] = json!([{ "id": 1, "text": "分派", "state": "done" }, { "id": 2, "text": "整理", "state": "todo" }]);
+        let state = |q: &Value, list: &Value, status: &str| json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": status }, { "id": "b", "alias": "codex" }], "messages": [at(msg("1", 1, "you", "text", "go"), 10), list, q] } });
+        let mut h = window(vec![msg("1", 1, "you", "text", "go")]);
+        h.app.got(state(&q, &list, "idle"));
+        h.settle();
+        assert!(h.find(Role::Button, "研究 1 / 2 · 等 @codex").is_some());
+        q["state"] = json!("answered");
+        h.app.got(state(&q, &list, "thinking"));
+        h.settle();
+        assert!(h.find(Role::Button, "研究 1 / 2").is_some(), "it goes on");
+        h.app.got(state(&q, &list, "idle"));
+        h.settle();
+        assert!(h.find(Role::Button, "研究 1 / 2 · 已停止").is_some());
+    }
+
+    #[test]
+    fn the_master_is_picked_in_the_list_and_what_it_asked_opens_and_stops() {
+        let mut q = msg("2", 2, "a", "inquiry", "look at x.rs");
+        q["whom"] = json!("b");
+        q["state"] = json!("answering");
+        q["ended"] = Value::Null;
+        let mut said = msg("3", 3, "b", "text", "line 3 is wrong");
+        said["ask"] = json!("2");
+        let mut h = window(vec![msg("1", 1, "you", "text", "go")]);
+        h.app.got(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude" }, { "id": "b", "alias": "codex" }], "messages": [msg("1", 1, "you", "text", "go"), q, said] } }));
+        h.settle();
+        h.click(Role::Label, "everyone（2 位）");
+        h.settle();
+        picture(&mut h, "members");
+        let flag = h.all(Role::Button).iter().filter(|e| e.name().is_some_and(|n| n.starts_with("設為 master"))).map(|e| e.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        // The pointer comes first: another button comes with it, and this one stays where it is.
+        h.move_to((flag.x + flag.w / 2.0, flag.y + flag.h / 2.0));
+        h.settle();
+        h.click_at((flag.x + flag.w / 2.0, flag.y + flag.h / 2.0));
+        h.settle();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_master", "panel": "p", "member": "a" }));
+        h.app.got(json!({ "t": "ws_master", "panel": "p", "master": "a" }));
+        h.key(Key::Escape);
+        h.settle();
+        assert!(shows(&h, "@claude（master）") && !shows(&h, "everyone（2 位）"));
+        let names = |h: &Harness<Window>, t: &str| h.app.model.chats["p"].to(t).0.iter().map(|m| m.alias.clone()).collect::<Vec<_>>();
+        assert_eq!((names(&h, "x"), names(&h, "@codex x"), names(&h, "@all x").len()), (vec!["claude".to_string()], vec!["codex".to_string()], 2));
+        // Folded: how it stands, not what is said for it.
+        assert!(shows(&h, "@claude → @codex") && !shows(&h, "line 3 is wrong"));
+        h.click(Role::Button, "停止");
+        h.settle();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_ask_cancel", "panel": "p", "msg": "2" }));
+        assert!(!shows(&h, "line 3 is wrong"), "its button doesn't open it");
+        h.click(Role::Label, "@claude → @codex");
+        h.settle();
+        picture(&mut h, "asked");
+        assert!(shows(&h, "line 3 is wrong"));
+    }
+
+    #[test]
     fn tools_between_words_fold_into_one_line() {
         let m: Vec<Msg> = [msg("1", 1, "you", "text", "hi"), msg("2", 2, "a", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "a", "text", "done")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
         assert_eq!(rows(&m, false, &Default::default(), &[]), [Row::Text { at: 0, head: true }, Row::Text { at: 3, head: true }, Row::Tools(vec![1, 2]), Row::End(3)]);

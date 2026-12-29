@@ -193,6 +193,18 @@ pub enum PermState {
     Denied,
 }
 
+/// How far what the master asked is (`Body::Inquiry`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InquiryState {
+    /// Its agent is busy: it gets it after.
+    Waiting,
+    Answering,
+    Answered,
+    Failed,
+    Cancelled,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Body {
@@ -203,6 +215,13 @@ pub enum Body {
     Permission { request_id: String, tool: String, summary: String, detail: String, state: PermState },
     System { text: String },
     Error { text: String },
+    /// The master asked another agent of the chat something (agents/master.rs): `whom` (a member
+    /// id), and, once it ended, its `answer` (or why there is none).
+    Inquiry { whom: String, text: String, state: InquiryState, #[serde(default, skip_serializing_if = "String::is_empty")] answer: String, #[serde(default, skip_serializing_if = "Option::is_none")] ended: Option<u64>,
+        /// What it may write for it (paths from the project's folder; none: it only reads), what
+        /// more it asked for and why, and whose turn has files it waits for (member ids).
+        /// (`may`: a message has `files` of its own.)
+        #[serde(rename = "may", default, skip_serializing_if = "Vec::is_empty")] files: Vec<String>, #[serde(default, skip_serializing_if = "Vec::is_empty")] needs: Vec<String>, #[serde(default, skip_serializing_if = "String::is_empty")] why: String, #[serde(default, skip_serializing_if = "Vec::is_empty")] waits: Vec<String> },
     /// An agent created (`updated: false`) or replaced a session document.
     Doc { doc: String, title: String, #[serde(default)] updated: bool },
     /// The agent's account needs logging in again; the UI offers a button for it.
@@ -488,6 +507,9 @@ pub struct Message {
     /// chat, and not handed to the other agents (each step sees what its run hands it, no more).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunTag>,
+    /// Said answering what the master asked (the id of that `Body::Inquiry`): shown folded there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
     /// What an agent said its reply is about, for the other agents (see agents/about.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<About>,
@@ -781,6 +803,10 @@ pub struct Workspace {
     /// until the plans it laid out are over.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leads: Vec<Lead>,
+    /// The agent (a member id) that hears what the human says to no one by name, and may ask the
+    /// others (agents/master.rs). None: everyone hears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master: Option<String>,
     pub members: Vec<Member>,
     pub messages: Vec<Message>,
     #[serde(default)]
@@ -1961,6 +1987,7 @@ impl Workspace {
         for m in w.members.iter_mut().filter(|m| m.replied_at == 0) {
             m.replied_at = w.messages.iter().rev().find(|x| x.from == m.id && matches!(x.body, Body::Text { .. })).map_or(0, |x| x.ts);
         }
+        crate::agents::master::settle(w);
         // The single list from before named lists.
         if !w.todos.is_empty() && w.todo_lists.is_empty() {
             let items = std::mem::take(&mut w.todos);
@@ -2258,7 +2285,7 @@ mod tests {
 
     #[test]
     fn message_roundtrip_flattens_body() {
-        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, about: None, cut: false, parallel: false, after: Default::default(), tail: String::new(), body: Body::Text { text: "hi".into() } };
+        let m = Message { id: "1".into(), ts: 1, from: "you".into(), seq: 1, to: vec![], streaming: false, turn: false, via: None, from_thread: None, reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, ask: None, about: None, cut: false, parallel: false, after: Default::default(), tail: String::new(), body: Body::Text { text: "hi".into() } };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["kind"], "text");
         assert_eq!(v["text"], "hi");

@@ -30,14 +30,24 @@ impl Hub {
         seq_of().ok_or_else(|| tr!("chat.err.rewindGone"))?;
         // Stop whatever runs and drop what waits, then let the answers wind down: nothing they
         // still write may land after the cut.
+        self.inquiries_stopped(panel, None).await;
         self.interrupt_all(panel).await;
         self.rt(panel, |r| {
             r.pending.clear();
             r.busy.clear();
+            r.writes.clear();
+            r.more.clear();
+            r.asking.clear();
             r.queue.clear();
             r.held.clear();
             r.turn_first.clear();
             r.turn_run.clear();
+            r.turn_ask.clear();
+            r.turn_asks.clear();
+            r.answers_held.clear();
+            r.turn_list.clear();
+            r.reminding.clear();
+            r.master_told.clear();
             r.turn_start.clear();
             r.send_gen += 1;
         });

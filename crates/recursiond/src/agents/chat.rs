@@ -278,6 +278,7 @@ pub(super) fn describe(m: &Message, names: &std::collections::HashMap<String, St
             let res = result.as_deref().map(|r| format!(" → {}{}", if *is_error { "error: " } else { "" }, one(r))).unwrap_or_default();
             format!("#{} {who} [tool] {name} {}{res}", m.seq, one(summary))
         }
+        Body::Inquiry { whom, text, .. } => format!("#{} {who} [asks @{}] {}", m.seq, names.get(whom).cloned().unwrap_or_default(), one(text)),
         Body::Doc { doc, title, updated } => format!("#{} {who} [document{}] \"{title}\" (id {doc})", m.seq, if *updated { " updated" } else { "" }),
         Body::System { text } => format!("#{} [system] {}", m.seq, one(text)),
         Body::Error { text } => format!("#{} {who} [error] {}", m.seq, one(text)),
