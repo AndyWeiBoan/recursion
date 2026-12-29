@@ -4,6 +4,7 @@
 //! localhost WebSocket (port + token are written to ~/.recursion/daemon.json).
 
 mod accounts;
+mod claude_token;
 mod webui;
 mod agents;
 mod agenttools;
@@ -600,6 +601,10 @@ enum In {
     SetupClose { panel: String },
     AccountRename { account: String, name: String },
     AccountRemove { account: String },
+    /// Whether Claude takes a token of `claude setup-token` (`rid`: whose answer it is).
+    ClaudeTokenTest { token: String, #[serde(default)] rid: String },
+    /// Keep the token just tested: a new account, or in place of the one `account` had.
+    ClaudeTokenSave { token: String, #[serde(default)] account: Option<String>, #[serde(default)] name: String, #[serde(default)] rid: String },
     /// A local model server, new (no `account`) or changed. `key`: none keeps it, "" removes it.
     ServerSave { #[serde(default)] account: Option<String>, name: String, url: String, #[serde(default)] key: Option<String> },
     /// Ask a server for its models before it is saved (`key`, else the one kept for `account`).
@@ -1279,6 +1284,10 @@ impl App {
     /// Run the CLI's own login for this account in a setup terminal, then watch until it lands.
     async fn account_login(&self, account: &str) -> Result<String, String> {
         let a = self.hub.accounts.get(account).ok_or_else(|| tr!("err.noAccount"))?;
+        // A login would be put aside by the token.
+        if a.token.is_some() {
+            return Err(tr!("token.err.noLogin"));
+        }
         let kind_name = if a.kind == AgentKind::Claude { "Claude" } else { "Codex" };
         let title = tr!("acct.loginWindow", kind = kind_name, name = if a.name.is_empty() { tr!("acct.newAccount") } else { a.name.clone() });
         let (reply, started) = self.setup_terminal(format!("setup-login-{}", a.id), title, accounts::login_command(a.kind, &a.id, self.hub.cli_bin(a.kind).await.as_deref()));
@@ -2099,6 +2108,13 @@ impl App {
                     Ok(m) => serde_json::json!({ "t": "server_models", "account": account, "ok": true, "models": m }),
                     Err(e) => serde_json::json!({ "t": "server_models", "account": account, "ok": false, "error": e }),
                 }.to_string());
+                changed = false;
+            }
+            // Tested where the socket is read (serve_ws), so that it goes on meanwhile.
+            ClaudeTokenTest { .. } => changed = false,
+            ClaudeTokenSave { token, account, name, rid } => {
+                let r = tokio::task::block_in_place(|| self.hub.token_save(&token, account.as_deref(), &name));
+                reply = Some(serde_json::json!({ "t": "claude_token", "rid": rid, "saved": r.is_ok(), "file": r.as_ref().is_ok_and(|system| !system), "error": r.err() }).to_string());
                 changed = false;
             }
             AccountRename { account, name } => {
@@ -3119,6 +3135,17 @@ async fn client(socket: WebSocket, app: Arc<App>) {
                     };
                     let reply = serde_json::to_string(&Out::Models { kind, models, error }).unwrap();
                     let _ = out_tx.send(reply);
+                });
+                None
+            }
+            Ok(In::ClaudeTokenTest { token, rid }) => {
+                let (hub, out_tx) = (app.hub.clone(), out_tx.clone());
+                tokio::spawn(async move {
+                    let r = tokio::select! {
+                        r = hub.token_test(&token) => r,
+                        _ = out_tx.closed() => return,
+                    };
+                    let _ = out_tx.send(serde_json::json!({ "t": "claude_token", "rid": rid, "ok": r.is_ok(), "error": r.err() }).to_string());
                 });
                 None
             }

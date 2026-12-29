@@ -429,6 +429,8 @@ pub struct Account {
     pub expired: Option<Value>,
     pub url: String,
     pub error: String,
+    /// A Claude token instead of a login: when it was saved.
+    pub token: Option<u64>,
 }
 
 impl Account {
@@ -866,6 +868,8 @@ pub struct Model {
     pub news: Vec<(String, crate::term::News)>,
     /// A terminal to log in with, just begun: its panel and title.
     pub setup: Option<(String, String)>,
+    /// Answers about a Claude token being entered (token.rs).
+    pub token_news: Vec<Value>,
     pub skills: HashMap<String, Vec<Spell>>,
     pub closed: Vec<Closed>,
     /// Come for the window to take: documents asked for, files let in to a chat, a thread opened.
@@ -998,6 +1002,7 @@ impl Model {
                 self.accounts_at = crate::look::now();
                 return self.accounts = Some(list(&mut m["accounts"]));
             }
+            "claude_token" => return self.token_news.push(m),
             "setup_panel" => return self.setup = Some((m["panel"].as_str().unwrap_or_default().into(), m["title"].as_str().unwrap_or_default().into())),
             "replay" | "out" | "exit" => {
                 use crate::term::News;

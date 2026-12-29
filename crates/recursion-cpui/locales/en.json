@@ -1488,5 +1488,22 @@
  "關閉 @{}": "Close @{}",
  "正在做的事會停下，還在等它的訊息不會送出。之後可以從左上角的「最近關閉」放回來。": "What it is doing stops, and messages still waiting for it aren't sent. Put it back later from “Recently closed” at the top left.",
  "進入 Parallel": "Into Parallel",
- "回到 Normal": "Back to Normal"
+ "回到 Normal": "Back to Normal",
+ "已儲存。系統鑰匙圈不能用，所以存成只有你能讀的檔案。": "Saved. The system's keychain can't be used, so it is in a file only you can read.",
+ "已儲存 Claude token": "Claude token saved",
+ "更換 Claude token": "Replace the Claude token",
+ "輸入 Claude token": "Enter a Claude token",
+ "在終端機執行 claude setup-token，把得到的 token 貼到這裡。": "Run claude setup-token in a terminal and paste the token it gives here.",
+ "✓ 可以用": "✓ It works",
+ "會存在這台電腦的系統鑰匙圈。": "It will be kept in this computer's keychain.",
+ "會存在 {h} 的系統鑰匙圈。": "It will be kept in the keychain of {h}.",
+ "token 失效了，請更換": "The token stopped working: replace it",
+ "更換 token": "Replace token",
+ "例如：公司帳號": "For example: work account",
+ "token 查不到是哪個帳號，取個你認得的名字。": "A token doesn't say whose account it is. Give it a name you will know.",
+ "只改名稱的話，這裡留空": "Leave empty to change only the name",
+ "已經有帳號用這個名稱了。": "Another account has this name.",
+ "✓ 可以用，再取個名稱就能儲存。": "✓ It works. Give it a name to save it.",
+ "輸入 token": "Enter a token",
+ "存著的 token 會一起刪掉。它在 Claude 那邊還有效，要作廢請到 claude.ai/settings/claude-code 撤銷。": "The token kept here is deleted too. Claude still accepts it until you revoke it at claude.ai/settings/claude-code."
 }

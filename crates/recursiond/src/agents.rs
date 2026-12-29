@@ -451,6 +451,10 @@ pub struct Hub {
     /// MCP key → (panel, member): each agent gets its own URL, so tool calls know who is calling.
     mcp: Mutex<HashMap<String, (String, String)>>,
     pub accounts: crate::accounts::Accounts,
+    /// The last token that passed its test, with the limits seen: only that one is saved.
+    token_tested: Mutex<Option<(String, crate::claude_token::Limits)>>,
+    /// An account's token was changed when this many agents had been started: those run on the old.
+    token_changed: Mutex<HashMap<String, u64>>,
     pub mcps: crate::mcp::Mcps,
     /// A chat's session → the MCP servers it turned on (set by the app, which has the sessions).
     mcp_lookup: std::sync::OnceLock<Box<dyn Fn(&str) -> Vec<String> + Send + Sync>>,
@@ -564,6 +568,8 @@ impl Hub {
             active: Default::default(),
             auto_off: Default::default(),
             auto_limits: Default::default(),
+            token_tested: Default::default(),
+            token_changed: Default::default(),
         })
     }
 
@@ -634,7 +640,7 @@ impl Hub {
     pub async fn poll_usage(&self) {
         let env = self.env().await;
         let mut changed = false;
-        for a in self.accounts.list().into_iter().filter(|a| a.logged_in && a.kind != AgentKind::Acp) {
+        for a in self.accounts.list().into_iter().filter(|a| a.logged_in && a.kind != AgentKind::Acp && a.token.is_none()) {
             changed |= self.accounts.check_expired(&a.id).1;
             match crate::accounts::fetch_usage(a.kind, &a.id, &env.path, env.codex.as_deref()).await {
                 crate::accounts::Fetched::Limits(usage, resets) => {
@@ -649,6 +655,32 @@ impl Hub {
         if changed {
             self.emit_accounts();
         }
+    }
+
+    /// Whether Claude takes this token (what was pasted). One that passes can be saved.
+    pub async fn token_test(&self, pasted: &str) -> Result<(), String> {
+        let token = crate::claude_token::clean(pasted)?;
+        let env = self.env().await;
+        let bin = env.claude.as_deref().ok_or_else(|| tr!("err.noCli", cli = "claude"))?;
+        let limits = crate::claude_token::test(bin, &env.path, &token).await?;
+        *self.token_tested.lock().unwrap() = Some((token, limits));
+        Ok(())
+    }
+
+    /// Keeps the tested token, as a new account or in place of what `account` had. Whether the
+    /// system keeps it (else: a file).
+    pub fn token_save(&self, pasted: &str, account: Option<&str>, name: &str) -> Result<bool, String> {
+        let token = crate::claude_token::clean(pasted)?;
+        let tested = self.token_tested.lock().unwrap().clone().filter(|(t, _)| *t == token);
+        let (_, limits) = tested.ok_or_else(|| tr!("token.err.untested"))?;
+        let (a, kept) = self.accounts.save_token(account, name, &token, &limits)?;
+        *self.token_tested.lock().unwrap() = None;
+        if account.is_some() {
+            self.token_changed.lock().unwrap().insert(a.id.clone(), self.generation.load(std::sync::atomic::Ordering::Relaxed));
+            self.resolve_relogin(&a.id);
+        }
+        self.emit_accounts();
+        Ok(kept == crate::claude_token::Kept::System)
     }
 
     /// After a login: the "log in again" cards for this account are done.
@@ -3348,7 +3380,7 @@ impl Hub {
         });
         // The session's MCP servers, or its model, effort or mode changed since it started: start
         // it again (its conversation resumes).
-        let stale = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).is_some_and(|p| p.mcp != self.member_mcp(panel, &m.id) || p.spec != spec(m) || p.skills != self.member_skills(panel, &m.id) || p.ro != self.files_ro(panel, &m.id) || (!p.dir.is_empty() && p.dir != place.dir));
+        let stale = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).is_some_and(|p| p.mcp != self.member_mcp(panel, &m.id) || p.spec != spec(m) || p.skills != self.member_skills(panel, &m.id) || p.ro != self.files_ro(panel, &m.id) || (!p.dir.is_empty() && p.dir != place.dir) || self.token_changed.lock().unwrap().get(&self.accounts.resolve(m.kind, m.account.as_deref())).is_some_and(|g| p.generation <= *g));
         if stale {
             self.kill(panel, &m.id).await;
         }

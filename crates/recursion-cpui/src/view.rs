@@ -428,6 +428,8 @@ pub struct Window {
     pub board_held: Option<((f32, f32), [f32; 4])>,
     /// The terminal a CLI logs in with, its title, and whether it was logged in before.
     pub setup: Option<(String, String, bool)>,
+    /// A Claude token being entered.
+    pub token: Option<crate::token::Entry>,
     /// The project a window was asked for in, and those there before it.
     coming: Option<(String, Vec<String>)>,
     /// What has the tab of the window on screen: where closing a sub-window goes.
@@ -514,6 +516,7 @@ impl Window {
             poll: PollForm::default(),
             renaming: Renaming::default(),
             set: Default::default(),
+            token: None,
             ask: Default::default(),
             tasks: Default::default(),
             looked: None,
@@ -1461,6 +1464,21 @@ impl Window {
                 }
             });
         });
+        self.poll_form(ui);
+        self.browse_dialog(ui);
+        self.webkit_dialog(ui);
+        self.split_keys(ui);
+        self.find_keys(ui);
+        self.settings(ui);
+        self.reading(ui);
+        self.changes(ui);
+        self.setup(ui);
+        self.token_dialog(ui);
+        self.archive_dialog(ui);
+        self.know_dialogs(ui);
+        self.wiki_reader(ui);
+        self.recap_reader(ui);
+        // Last, so over all the others: any of them may ask it.
         let (title, text, yes, then) = &self.sure;
         if ui.alert_dialog("sure", title).description(text).cancel(tr!("取消")).confirm(yes).danger().confirmed() {
             // Messages put back are gone to.
@@ -1471,19 +1489,6 @@ impl Window {
                 one => self.acts.push(Act::Send(one.clone())),
             }
         }
-        self.poll_form(ui);
-        self.browse_dialog(ui);
-        self.webkit_dialog(ui);
-        self.split_keys(ui);
-        self.find_keys(ui);
-        self.settings(ui);
-        self.reading(ui);
-        self.changes(ui);
-        self.setup(ui);
-        self.archive_dialog(ui);
-        self.know_dialogs(ui);
-        self.wiki_reader(ui);
-        self.recap_reader(ui);
     }
 
     fn poll_form(&mut self, ui: &mut Ui<'_>) {
@@ -3259,6 +3264,72 @@ pub mod tests {
         h.settle();
         assert!(!there(&h, "Claude · 工作"));
         assert_eq!(asked(&h), 2, "folding asks nothing");
+    }
+
+    #[test]
+    fn a_claude_token_is_tested_and_then_saved() {
+        let there = |h: &Harness<Window>, t: &str| h.all(Role::Label).iter().any(|e| e.name().is_some_and(|n| n.contains(t)));
+        let mut h = sample();
+        h.app.model.apply(json!({ "t": "accounts", "accounts": [{ "id": "k", "kind": "claude", "name": "Claude token", "logged_in": true, "token": 1, "expired": { "at": 2, "why": "agent" }, "usage": { "five_hour": 0.3 }, "usage_at": crate::look::now() }] }));
+        h.app.acts.push(Act::Settings(crate::settings::Page::Accounts));
+        h.settle();
+        assert!(there(&h, "token 失效了，請更換") && there(&h, "剛剛"));
+        h.click(Role::Button, "輸入 token");
+        h.settle();
+        assert!(there(&h, "在終端機執行 claude setup-token"));
+        // Its name first: the token doesn't tell whose it is.
+        h.type_text("Claude token");
+        h.settle();
+        assert!(there(&h, "已經有帳號用這個名稱了"));
+        h.type_text(" 2");
+        h.click(Role::PasswordInput, "Claude token");
+        h.type_text("sk-ant-oat01-made-up");
+        h.settle();
+        let last = |h: &Harness<Window>, t: &str| h.app.sent.borrow().iter().rev().find(|m| m["t"] == t).cloned();
+        h.click(Role::Button, "Save");
+        h.settle();
+        assert!(last(&h, "claude_token_save").is_none(), "not before it was tested");
+        h.click(Role::Button, "Test");
+        h.settle();
+        let asked = last(&h, "claude_token_test").unwrap();
+        assert_eq!(asked["token"], "sk-ant-oat01-made-up");
+        h.app.model.apply(json!({ "t": "claude_token", "rid": asked["rid"], "ok": true, "error": null }));
+        h.settle();
+        assert!(there(&h, "✓ 可以用"));
+        if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
+            h.assert_snapshot("token");
+        }
+        h.click(Role::Button, "Save");
+        h.settle();
+        let asked = last(&h, "claude_token_save").unwrap();
+        assert!(asked["account"].is_null() && asked["name"] == "Claude token 2", "a new account: {asked}");
+        h.app.model.apply(json!({ "t": "claude_token", "rid": asked["rid"], "saved": true, "file": false, "error": null }));
+        h.settle();
+        assert!(h.app.token.is_none() && !there(&h, "在終端機執行 claude setup-token"));
+        h.click(Role::Button, "更換 token");
+        h.settle();
+        assert!(h.app.token.is_some() && there(&h, "在終端機執行 claude setup-token"));
+        // Only its name changed: no token to test.
+        h.type_text("!");
+        h.settle();
+        h.click(Role::Button, "Save");
+        h.settle();
+        let named = last(&h, "account_rename").unwrap();
+        assert!(named["account"] == "k" && named["name"].as_str().is_some_and(|n| n.contains("Claude token") && n.contains('!')), "{named}");
+        assert!(h.app.token.is_none());
+    }
+
+    #[test]
+    fn what_the_settings_ask_is_over_them() {
+        let mut h = sample();
+        h.app.model.apply(json!({ "t": "accounts", "accounts": [{ "id": "k", "kind": "claude", "name": "work", "logged_in": true }] }));
+        h.app.acts.push(Act::Settings(crate::settings::Page::Accounts));
+        h.settle();
+        h.click(Role::Button, "移除帳號");
+        h.settle();
+        h.click(Role::Button, "移除");
+        h.settle();
+        assert!(h.app.sent.borrow().iter().any(|m| m["t"] == "account_remove" && m["account"] == "k"), "the settings were in the way");
     }
 
     #[test]

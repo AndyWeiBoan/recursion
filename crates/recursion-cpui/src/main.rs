@@ -42,6 +42,7 @@ mod side;
 mod split;
 mod term;
 mod themes;
+mod token;
 mod tabs;
 mod tasks;
 mod update;

@@ -582,6 +582,8 @@ impl Window {
             return;
         };
         let mut acts = vec![];
+        // A Claude token asked for: a new account's, or this one's.
+        let mut token = None;
         for (kind, name) in [("claude", "Claude"), ("codex", "Codex"), ("acp", tr!("本機模型"))] {
             let of: Vec<_> = all.iter().filter(|a| a.kind == kind).collect();
             if of.is_empty() && kind == "acp" {
@@ -598,14 +600,14 @@ impl Window {
                                 let own = [&a.name, &a.email, &a.url].into_iter().find(|s| !s.is_empty()).map_or(tr!("新帳號"), |s| s.as_str());
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     ui.text(own).text_size(13.5).font_semibold().truncate();
-                                    let state = if stale { tr!("需要重新登入") } else if a.logged_in { "" } else { tr!("還沒登入") };
+                                    let state = if stale && a.token.is_some() { tr!("token 失效了，請更換") } else if stale { tr!("需要重新登入") } else if a.logged_in { "" } else { tr!("還沒登入") };
                                     ui.text(state).text_size(12).text_color(l.warn);
                                 });
                                 let more: Vec<&str> = [a.email.as_str(), a.plan.as_str(), a.error.as_str()].into_iter().filter(|s| !s.is_empty() && *s != own).collect();
                                 if !more.is_empty() {
                                     ui.text(more.join(" · ")).text_size(12).text_color(l.dim).truncate();
                                 }
-                                ui.row().gap(16).children(|ui| {
+                                ui.row().gap(16).items_center().children(|ui| {
                                     for (k, name) in [("five_hour", tr!("5 小時")), ("seven_day", tr!("7 天"))] {
                                         if let Some(v) = a.usage.get(k).map(|v| v.clamp(0.0, 1.0)) {
                                             ui.row().gap(6).items_center().children(|ui| {
@@ -615,28 +617,44 @@ impl Window {
                                             });
                                         }
                                     }
+                                    // Only its agents tell, as they work: how old it is matters.
+                                    if a.token.is_some() && a.usage_at > 0 {
+                                        ui.text(ago(a.usage_at)).text_size(11).text_color(l.dim);
+                                    }
                                 });
                             });
                             if kind == "acp" {
                                 return;
                             }
-                            if small(ui, if a.logged_in { tr!("重新登入") } else { tr!("登入") }, true) {
+                            if a.token.is_some() {
+                                if small(ui, tr!("更換 token"), true) {
+                                    token = Some(Some(a.id.clone()));
+                                }
+                            } else if small(ui, if a.logged_in { tr!("重新登入") } else { tr!("登入") }, true) {
                                 acts.push(Act::Send(json!({ "t": "account_login", "account": a.id })));
                             }
                             // The CLI's own login is its own, and stays.
-                            let text = if a.id.ends_with("-default") { tr!("只從這裡拿掉，CLI 自己的登入還在。") } else { tr!("這個帳號的登入會一起刪掉。") };
+                            let text = if a.id.ends_with("-default") { tr!("只從這裡拿掉，CLI 自己的登入還在。") } else if a.token.is_some() { tr!("存著的 token 會一起刪掉。它在 Claude 那邊還有效，要作廢請到 claude.ai/settings/claude-code 撤銷。") } else { tr!("這個帳號的登入會一起刪掉。") };
                             if tool(ui, icons::CLOSE, tr!("移除帳號"), false).clicked() {
                                 acts.push(Act::Sure { title: tr!("移除帳號「{own}」？", own = [&a.name, &a.email].into_iter().find(|s| !s.is_empty()).map_or(tr!("新帳號"), |s| s.as_str())), text: text.into(), yes: tr!("移除").into(), then: json!({ "t": "account_remove", "account": a.id }) });
                             }
                         });
                     });
                 }
-                if kind != "acp" && ui.button(tr!("新增 {name} 帳號")).icon(icons::ADD).ghost().small().clicked() {
-                    acts.push(Act::Send(json!({ "t": "account_create", "kind": kind })));
-                }
+                ui.row().gap(6).children(|ui| {
+                    if kind != "acp" && ui.button(tr!("新增 {name} 帳號")).icon(icons::ADD).ghost().small().clicked() {
+                        acts.push(Act::Send(json!({ "t": "account_create", "kind": kind })));
+                    }
+                    if kind == "claude" && ui.button(tr!("輸入 token")).icon(icons::ADD).ghost().small().clicked() {
+                        token = Some(None);
+                    }
+                });
             });
         }
         self.acts.extend(acts);
+        if let Some(of) = token {
+            self.enter_token(ui, of);
+        }
         if ui.button(tr!("重新讀取用量")).icon(icons::RELOAD).ghost().small().clicked() {
             self.acts.push(Act::Send(json!({ "t": "accounts_refresh" })));
         }
