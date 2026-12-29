@@ -698,6 +698,10 @@ impl Window {
     fn beside_selected(&mut self, ui: &mut Ui<'_>, panel: &str, places: &[(usize, Rect)]) {
         let chat = &self.model.chats[panel];
         let now = ui.selected_text().map(|(text, from, to)| (text.trim().to_string(), from, to));
+        #[cfg(test)]
+        {
+            self.picked = now.as_ref().map(|n| n.0.clone()).unwrap_or_default();
+        }
         let held = ui.input().down;
         let on_menu = self.selected.as_ref().is_some_and(|s| ui.input().pointer.is_some_and(|(x, y)| (s.menu.x..s.menu.x + s.menu.w).contains(&x) && (s.menu.y..s.menu.bottom()).contains(&y)));
         // Those the other menu was opened on have it, not this one too. On a Mac the press itself
@@ -711,8 +715,9 @@ impl Window {
         }
         match now.filter(|(t, ..)| !t.is_empty() && self.hushed.is_none()) {
             Some((text, from, to)) if !held && !on_menu => {
-                // Whose it is: the message it begins in.
-                let msg = places.iter().find(|(_, r)| r.y - 2.0 <= from.1 && from.1 <= r.bottom()).map(|(at, _)| chat.messages[*at].id.clone());
+                // Whose it is: the message it begins in. Words of the materials are no message's.
+                let beside = self.materials.is_some() && from.0 >= self.mat.left();
+                let msg = places.iter().filter(|_| !beside).find(|(_, r)| r.y - 2.0 <= from.1 && from.1 <= r.bottom()).map(|(at, _)| chat.messages[*at].id.clone());
                 self.selected = msg.map(|msg| Selected { msg, text, at: to, menu: Rect::default() });
             }
             _ if on_menu => {}

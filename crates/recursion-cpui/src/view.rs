@@ -446,6 +446,9 @@ pub struct Window {
     /// Where the log is: how far down, and how far it goes.
     #[cfg(test)]
     pub at: (f32, f32),
+    /// The words selected, wherever they are.
+    #[cfg(test)]
+    pub picked: String,
 }
 
 impl Window {
@@ -549,6 +552,8 @@ impl Window {
             sight: 1.0,
             #[cfg(test)]
             at: (0.0, 0.0),
+            #[cfg(test)]
+            picked: String::new(),
         }
     }
 
@@ -5200,6 +5205,41 @@ pub mod tests {
         h.app.model.apply(json!({ "t": "error", "msg": "bad message: unknown variant `tasks`, expected one of `x`" }));
         h.settle();
         assert!(h.app.model.error.is_none() && seen(&h, "背景程式還是舊版，更新後就看得到任務"));
+    }
+
+    #[test]
+    fn words_selected_stay_in_the_part_they_began_in() {
+        let mut h = sample();
+        let said: Vec<_> = (0..12).map(|i| json!({ "from": "a", "text": format!("旁邊的話 {i}"), "ts": 1_766_000_000_000u64 })).collect();
+        h.app.got(json!({ "t": "ws_thread", "panel": "p", "thread": { "id": "th", "num": 1, "msg": "2", "quote": "上下文", "agent": "a", "fork": "f", "status": "waiting", "updated": 1, "messages": said } }));
+        h.app.materials = Some(Tab::Threads);
+        h.app.mat.show(Thing::Thread("th".into()));
+        h.settle();
+        let words = |h: &Harness<Window>, side: bool| -> Vec<cpui::Rect> {
+            let mut all: Vec<_> = h.all(Role::Label).into_iter().filter(|e| e.name().is_some_and(|n| n.starts_with("旁邊的話") == side && (side || n.starts_with("先保留大家") || n.starts_with("我會再測一次")))).map(|e| e.rect()).filter(|r| r.y > if side { 120.0 } else { 60.0 } && r.bottom() < 700.0).collect();
+            all.sort_by(|a, b| a.y.total_cmp(&b.y));
+            all
+        };
+        let (chat, side) = (words(&h, false), words(&h, true));
+        let (first, last) = (chat[0], chat[chat.len() - 1]);
+        assert!(side.len() > 4 && last.y > first.bottom() + 40.0, "{chat:?} {side:?}");
+        // Down the chat, between its paragraphs too, where the words beside it are as near.
+        let mut y = first.bottom();
+        while y < last.bottom() {
+            h.drag_at((first.x + 2.0, first.y + 6.0), (first.x + 60.0, y));
+            h.settle();
+            let got = h.app.picked.clone();
+            assert!(!got.contains("旁邊的話"), "at {y}: {got}");
+            y += 5.0;
+        }
+        assert!(h.app.picked.clone().contains("我會再測"), "over several messages of the chat");
+        // And down the materials, none of the chat's; the chat's menu isn't about them.
+        let (first, last) = (side[0], side[side.len() - 1]);
+        h.drag_at((first.x + 2.0, first.y + 4.0), (last.right() - 1.0, last.y + 8.0));
+        h.settle();
+        let got = h.app.picked.clone();
+        assert!(got.lines().count() == side.len() && got.lines().all(|l| l.starts_with("旁邊的話") || l.starts_with("邊的話")), "{got}");
+        assert!(h.app.selected.is_none(), "no message of the chat is quoted for them");
     }
 
     #[test]

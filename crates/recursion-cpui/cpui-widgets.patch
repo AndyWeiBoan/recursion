@@ -927,3 +927,52 @@ diff -ruN a/src/ui.rs b/src/ui.rs
      }
  }
  
+diff -ru a/src/context/text.rs b/src/context/text.rs
+--- a/src/context/text.rs	2026-12-29 17:00:15
++++ b/src/context/text.rs	2026-12-29 17:00:15
+@@ -477,16 +477,31 @@
+         }
+     }
+ 
+-    /// The selectable text nearest to a window point, of those on the layer of `node`.
++    /// Whether two texts are of one part of the window: on one layer, and in the same area that
++    /// scrolls down, the outermost around each. A selection doesn't go from one part into another.
++    fn same_part(&self, a: u32, b: u32) -> bool {
++        let part = |node: u32| {
++            let (mut at, mut area) = (node, None);
++            while at != crate::layout::NONE {
++                if self.scrollers.iter().any(|&(_, n, across)| n == at && !across) {
++                    area = Some(at);
++                }
++                at = self.tree.nodes[at as usize].parent;
++            }
++            area
++        };
++        self.layers[a as usize] == self.layers[b as usize] && part(a) == part(b)
++    }
++
++    /// The selectable text nearest to a window point, of those in the same part as `node`.
+     fn selectable_near(&self, at: (f32, f32), node: u32) -> Option<(Id, u32)> {
+         let away = |from: f32, to: f32, x: f32| (from - x).max(x - to).max(0.0);
+         let far = |n: u32| {
+             let r = self.tree.window_rect(n as usize);
+             (away(r.y, r.bottom(), at.1), away(r.x, r.right(), at.0))
+         };
+-        let layer = self.layers[node as usize];
+         (self.selectables.iter().copied())
+-            .filter(|&(_, n)| self.layers[n as usize] == layer)
++            .filter(|&(_, n)| self.same_part(n, node))
+             .min_by(|&(_, a), &(_, b)| far(a).partial_cmp(&far(b)).unwrap_or(std::cmp::Ordering::Equal))
+     }
+ 
+@@ -497,9 +512,8 @@
+         let Some((a, b, pos)) = span.filter(|(a, b, _)| a != b) else {
+             return vec![(node, cursor.selection())];
+         };
+-        let layer = self.layers[node as usize];
+         (a.min(b)..=a.max(b))
+-            .filter(|&i| self.layers[self.selectables[i].1 as usize] == layer)
++            .filter(|&i| self.same_part(self.selectables[i].1, node))
+             .map(|i| {
+                 let n = self.selectables[i].1;
+                 let text = self.text_of_node(n);
