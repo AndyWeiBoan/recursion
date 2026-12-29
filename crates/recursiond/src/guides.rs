@@ -51,7 +51,11 @@ fn lines(p: &Path) -> usize {
 
 /// Every guidance file in the project folder (and the human's own), the folder's own first.
 pub fn scan(cwd: &str) -> Vec<Found> {
-    let root = Path::new(cwd);
+    scan_from(Path::new(cwd), &crate::files::asked_about(&home()))
+}
+
+/// `skip`: folders not gone into.
+fn scan_from(root: &Path, skip: &[PathBuf]) -> Vec<Found> {
     let mut out = vec![];
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
@@ -64,7 +68,7 @@ pub fn scan(cwd: &str) -> Vec<Found> {
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
                 // Hidden folders hold no guidance, except GitHub's.
-                if depth < MAX_DEPTH && !SKIP.contains(&name.as_str()) && (!name.starts_with('.') || name == ".github") {
+                if depth < MAX_DEPTH && !SKIP.contains(&name.as_str()) && (!name.starts_with('.') || name == ".github") && !skip.contains(&e.path()) {
                     subdirs.push(e.path());
                 }
             } else if NAMES.contains(&name.as_str()) || (name == "copilot-instructions.md" && dir.file_name().is_some_and(|d| d == ".github")) {
@@ -90,6 +94,13 @@ pub fn scan(cwd: &str) -> Vec<Found> {
 /// the human's own files, as the CLIs would have read them.
 pub fn default_picks(found: &[Found]) -> Vec<String> {
     found.iter().filter(|f| matches!(f.path.as_str(), "AGENTS.md" | "CLAUDE.md") || f.path.starts_with("~/")).map(|f| f.path.clone()).collect()
+}
+
+/// What is ticked by itself in this folder. Told without going through the folders in it: an agent
+/// is about to start.
+pub fn defaults(cwd: &str) -> Vec<String> {
+    let own = ["AGENTS.md", "CLAUDE.md"].into_iter().filter(|n| Path::new(cwd).join(n).is_file()).map(String::from);
+    own.chain(globals().into_iter().map(|(n, _)| n)).collect()
 }
 
 /// One listed file's text (only a file `scan` lists, so nothing outside the folder is read).
@@ -136,6 +147,22 @@ pub fn brief(cwd: &str, prompt: &str, picks: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_is_looked_through_without_what_the_system_asks_about() {
+        let root = std::env::temp_dir().join(format!("rq-guides-{}", crate::model::new_id()));
+        for f in ["AGENTS.md", "CLAUDE.md", "code/AGENTS.md", "Library/Containers/x/AGENTS.md", "Music/CLAUDE.md"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let skip = ["Library", "Music"].map(|d| root.join(d));
+        let own = |f: Vec<String>| f.into_iter().filter(|p| !p.starts_with("~/")).collect::<Vec<_>>();
+        let found = scan_from(&root, &skip);
+        assert_eq!(own(found.iter().map(|f| f.path.clone()).collect()), ["AGENTS.md", "CLAUDE.md", "code/AGENTS.md"]);
+        // The same ones, found without looking further.
+        assert_eq!(defaults(&root.to_string_lossy()), default_picks(&found));
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     fn tmp() -> PathBuf {
         let d = std::env::temp_dir().join(format!("rec-guides-{}", crate::model::new_id()));

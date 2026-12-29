@@ -3331,7 +3331,7 @@ async fn run() -> anyhow::Result<()> {
                 let chats = st.chats_of(&s.id);
                 Some((s, chats))
             })?;
-            let picks = s.guides.clone().unwrap_or_else(|| guides::default_picks(&guides::scan(&s.cwd)));
+            let picks = s.guides.clone().unwrap_or_else(|| guides::defaults(&s.cwd));
             Some(agents::Project { id: s.id, cwd: s.cwd, prompt: s.prompt, picks, skills: s.skills, rules: s.rules, limits: s.limits, chats })
         });
     }

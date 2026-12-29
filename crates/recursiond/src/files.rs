@@ -10,8 +10,19 @@ const MAX_IMAGE: u64 = 8 * 1024 * 1024;
 /// Folders a walk skips when the project isn't a git repository.
 const SKIP: &[&str] = &[".git", "node_modules", "target", "dist", "build", ".venv", "venv", "__pycache__", ".next", ".cache"];
 
+/// Folders macOS asks the human about before a program may look in them (none elsewhere). A chat in
+/// Home has the whole home folder as its project: going through it for a list would bring up one
+/// question after another that no agent has a use for.
+pub fn asked_about(home: &Path) -> Vec<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return vec![];
+    }
+    ["Library", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures"].map(|d| home.join(d)).into()
+}
+
 /// The project's files, relative paths, sorted. A git repository lists what git tracks or would
-/// (ignored files left out); any other folder is walked, skipping the usual build folders.
+/// (ignored files left out); any other folder is walked, skipping the usual build folders
+/// (and those of `asked_about`, unless the project is in one).
 pub async fn list(cwd: &str) -> Vec<String> {
     let git = tokio::process::Command::new("git").args(["-C", cwd, "ls-files", "-co", "--exclude-standard", "-z"]).output().await;
     if let Ok(out) = git {
@@ -22,33 +33,35 @@ pub async fn list(cwd: &str) -> Vec<String> {
         }
     }
     let root = PathBuf::from(cwd);
-    tokio::task::spawn_blocking(move || {
-        let mut out = Vec::new();
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().to_string();
-                let Ok(kind) = e.file_type() else { continue };
-                if kind.is_dir() {
-                    if !name.starts_with('.') && !SKIP.contains(&name.as_str()) {
-                        stack.push(e.path());
-                    }
-                } else if kind.is_file() {
-                    if let Ok(rel) = e.path().strip_prefix(&root) {
-                        out.push(rel.to_string_lossy().to_string());
-                    }
+    let skip = asked_about(&dirs::home_dir().unwrap_or_default());
+    tokio::task::spawn_blocking(move || walk(&root, &skip)).await.unwrap_or_default()
+}
+
+/// `skip`: folders not gone into.
+fn walk(root: &Path, skip: &[PathBuf]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_dir() {
+                if !name.starts_with('.') && !SKIP.contains(&name.as_str()) && !skip.contains(&e.path()) {
+                    stack.push(e.path());
                 }
-                if out.len() >= MAX_FILES {
-                    return out;
+            } else if kind.is_file() {
+                if let Ok(rel) = e.path().strip_prefix(root) {
+                    out.push(rel.to_string_lossy().to_string());
                 }
             }
+            if out.len() >= MAX_FILES {
+                return out;
+            }
         }
-        out.sort();
-        out
-    })
-    .await
-    .unwrap_or_default()
+    }
+    out.sort();
+    out
 }
 
 /// A path as an agent working in `dir` (its own copy of the project, inside it) names it, from the
@@ -211,6 +224,19 @@ pub fn read(path: Option<PathBuf>) -> Content {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_of_home_leaves_out_what_the_system_asks_about() {
+        let home = std::env::temp_dir().join(format!("rq-home-{}", crate::model::new_id()));
+        for f in ["notes.txt", "code/a.rs", "code/Library/b.rs", "Music/song.mp3", "Library/Containers/x/data", "Documents/app/main.rs"] {
+            std::fs::create_dir_all(home.join(f).parent().unwrap()).unwrap();
+            std::fs::write(home.join(f), "x").unwrap();
+        }
+        let skip = ["Library", "Documents", "Music"].map(|d| home.join(d));
+        assert_eq!(walk(&home, &skip), ["code/Library/b.rs", "code/a.rs", "notes.txt"], "only the home folder's own, not a project's of that name");
+        assert_eq!(walk(&home.join("Documents/app"), &skip), ["main.rs"], "a project in one of them was opened by the human");
+        let _ = std::fs::remove_dir_all(home);
+    }
 
     #[test]
     fn a_big_picture_comes_small() {
