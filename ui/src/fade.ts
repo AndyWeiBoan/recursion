@@ -56,11 +56,19 @@ export function chunks(text: string, offset = 0): [number, number][] {
   return out;
 }
 
-type State = { len: number; shown: number; runs: Run[]; root: HTMLElement; live: boolean; raf: number; last: number; done?: ReturnType<typeof setTimeout> };
+type State = { len: number; shown: number; runs: Run[]; root: HTMLElement; live: boolean; running: boolean; last: number; done?: ReturnType<typeof setTimeout> };
 const states = new Map<string, State>();
 
+const growers = new Set<() => void>();
+/** Calls `f` once in each frame in which revealed words made replies grow, before it is drawn:
+ *  between renders no one else knows of it. */
+export function onGrown(f: () => void): () => void {
+  growers.add(f);
+  return () => void growers.delete(f);
+}
+
 /** Whether a reply is being revealed now (growing between renders: the log follows it). */
-export const revealing = () => [...states.values()].some((s) => s.raf !== 0);
+export const revealing = () => [...states.values()].some((s) => s.running);
 
 /** Whether this computer wants things to move. */
 export const still = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -168,11 +176,26 @@ function hideEmpty(root: HTMLElement) {
   }
 }
 
-/** One frame of the reveal: on past what came since, the spans it passed start fading. */
-function tick(id: string) {
-  const st = states.get(id);
-  if (!st) return;
+// All replies being revealed go on in one frame callback, and what grew is told once after: a frame
+// each, with three agents writing the log was laid out three times a frame.
+let loop = 0;
+const go = () => void (loop ||= requestAnimationFrame(frame));
+function frame() {
+  loop = 0;
   const now = performance.now();
+  let grew = false, more = false;
+  for (const [id, st] of states) {
+    if (!st.running) continue;
+    if (tick(id, st, now)) grew = true;
+    if (st.running) more = true;
+  }
+  if (more) go();
+  if (grew) growers.forEach((f) => f());
+}
+
+/** One frame of a reply's reveal: on past what came since, the spans it passed start fading.
+ *  Whether more of it shows. */
+function tick(id: string, st: State, now: number): boolean {
   const dt = Math.min(0.1, (now - st.last) / 1000);
   st.last = now;
   const a = Math.floor(st.shown);
@@ -188,12 +211,11 @@ function tick(id: string) {
   }
   st.runs = st.runs.filter((r) => now - r.at < FADE_MS);
   if (st.shown >= st.len) {
-    st.raf = 0;
+    st.running = false;
     // Written and all shown: forgotten once the last has faded in (a later render never fades).
     if (!st.live) st.done = setTimeout(() => states.get(id) === st && states.delete(id), FADE_MS);
-    return;
   }
-  st.raf = requestAnimationFrame(() => tick(id));
+  return b > a;
 }
 
 /** After a render of message `id` in `root`: what came is wrapped, revealed or fading as far as
@@ -206,7 +228,7 @@ export function fadeIn(root: HTMLElement | null, id: string, live: boolean) {
   const nodes = words(root);
   const len = nodes.reduce((a, n) => a + n.data.length, 0);
   const now = performance.now();
-  const st: State = was ?? { len, shown: 0, runs: [], root, live, raf: 0, last: now };
+  const st: State = was ?? { len, shown: 0, runs: [], root, live, running: false, last: now };
   states.set(id, st);
   clearTimeout(st.done);
   st.len = len;
@@ -239,10 +261,11 @@ export function fadeIn(root: HTMLElement | null, id: string, live: boolean) {
     ...byRow(chunks(text, from), rows(nodes)).map(([f, t]) => ({ from: f, to: t, cls: "fade-held", delay: 0 })),
   ]);
   hideEmpty(root);
-  if (st.shown < len && !st.raf) {
+  if (st.shown < len && !st.running) {
     st.last = now;
-    st.raf = requestAnimationFrame(() => tick(id));
-  } else if (st.shown >= len && !live && !st.raf) st.done = setTimeout(() => states.get(id) === st && states.delete(id), FADE_MS);
+    st.running = true;
+    go();
+  } else if (st.shown >= len && !live && !st.running) st.done = setTimeout(() => states.get(id) === st && states.delete(id), FADE_MS);
 }
 
 /** A message gone from the view (the chat left mid-reply, a recording over): its reveal stopped and
@@ -250,7 +273,6 @@ export function fadeIn(root: HTMLElement | null, id: string, live: boolean) {
 export function forget(id: string, root?: HTMLElement | null) {
   const st = states.get(id);
   if (!st || (root && st.root !== root)) return;
-  cancelAnimationFrame(st.raf);
   clearTimeout(st.done);
   states.delete(id);
 }
