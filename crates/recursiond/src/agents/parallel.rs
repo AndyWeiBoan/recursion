@@ -708,7 +708,7 @@ mod tests {
         let c = Chat::new(&["a", "b"]);
         let cwd = d.to_string_lossy().to_string();
         let at = cwd.clone();
-        let _ = c.hub.project_lookup.set(Box::new(move |_| Some(crate::agents::Project { id: "s".into(), cwd: at.clone(), prompt: String::new(), picks: vec![], skills: vec![], rules: vec![], limits: Default::default(), chats: vec![] })));
+        let _ = c.hub.project_lookup.set(Box::new(move |_| Some(crate::agents::Project { id: "s".into(), cwd: at.clone(), home: None, prompt: String::new(), picks: vec![], skills: vec![], rules: vec![], limits: Default::default(), chats: vec![] })));
         let member = |n: usize| c.hub.with_ws(&c.p, |ws| ws.members[n].clone());
         c.hub.set_parallel(&c.p, true, &cwd).unwrap();
         assert!(!c.hub.with_ws(&c.p, |ws| ws.mode.shared));

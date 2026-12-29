@@ -686,6 +686,8 @@ pub struct Entry {
     /// Which of its window's panels stands for it in the tabs and the sidebar: its first chat, else
     /// its first; itself, where the window isn't split.
     pub lead: String,
+    /// The folder it works in, where that isn't its project's: a Home chat's own.
+    pub cwd: Option<String>,
 }
 
 /// How a window is divided (`Node` in crates/recursiond/src/model.rs).
@@ -1154,7 +1156,7 @@ impl Model {
                                 _ => Some(host(&url)).filter(|h| !h.is_empty()).unwrap_or(tr!("瀏覽器")).into(),
                             },
                         };
-                        Entry { title: title.unwrap_or_else(named), under: under(&window), lead: lead(&window), panel, window, kind, url }
+                        Entry { title: title.unwrap_or_else(named), under: under(&window), lead: lead(&window), cwd: p["cwd"].as_str().map(str::to_string), panel, window, kind, url }
                     })
                     .collect();
                 let mut raw = s.clone();

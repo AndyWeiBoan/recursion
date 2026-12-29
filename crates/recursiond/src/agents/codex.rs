@@ -169,7 +169,7 @@ impl Hub {
     pub(super) async fn spawn_codex(self: &Arc<Self>, panel: &str, m: &Member, cwd: &str) -> Result<(), String> {
         let env = self.env().await;
         let bin = env.codex.clone().ok_or_else(|| tr!("err.noCli", cli = "codex"))?;
-        let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
+        let dir = self.run_in(panel, cwd)?;
         let enabled = self.member_mcp(panel, &m.id);
         // Skills: the ones picked for it (a folder given after `initialize`), and none of those
         // the human put in Codex's own folders (what Codex comes with stays).

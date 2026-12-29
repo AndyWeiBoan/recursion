@@ -538,7 +538,9 @@ impl App {
         let (d, cwd) = {
             let st = self.state.lock().unwrap();
             let s = st.sessions.iter().find(|s| s.id == session).ok_or_else(|| tr!("err.noSession"))?;
-            (s.docs.iter().find(|d| d.id == doc).cloned().ok_or_else(|| tr!("err.noDoc"))?, s.cwd.clone())
+            let d = s.docs.iter().find(|d| d.id == doc).cloned().ok_or_else(|| tr!("err.noDoc"))?;
+            let cwd = st.panel_cwd(&d.chat).unwrap_or_else(|| s.cwd.clone());
+            (d, cwd)
         };
         // A page script could loop; one message per doc every couple of seconds is plenty for clicks.
         {

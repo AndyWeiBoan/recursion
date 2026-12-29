@@ -19,6 +19,7 @@ mod gate;
 mod guides;
 mod library;
 mod i18n;
+mod homes;
 mod knowledge;
 mod memory;
 /// Events the Knowledge page is given at most, the latest.
@@ -160,6 +161,15 @@ struct NewAgent {
     account: Option<String>,
     #[serde(default)]
     model: Option<String>,
+}
+
+/// A new chat of Home's gets a folder of its own.
+fn own_folder(st: &mut model::State, panel: &str) -> Result<(), String> {
+    if st.wants_folder(panel) {
+        let cwd = homes::make("")?;
+        st.set_panel_cwd(panel, cwd);
+    }
+    Ok(())
 }
 
 /// A chat's name from its first message: its first line, cut short.
@@ -746,11 +756,18 @@ impl App {
         }
     }
 
-    /// The project folder of a chat (Home's for a Home chat), or of a project by its id (Home's
-    /// 自動化 writes a project's workflows without a chat of it).
+    /// The project folder of a chat (Home's for a Home chat, wherever it works itself), or of a
+    /// project by its id (Home's 自動化 writes a project's workflows without a chat of it): what
+    /// its roles and workflows are kept by.
     fn cwd_of(&self, panel: &str) -> Result<String, String> {
         let st = self.state.lock().unwrap();
         st.session_of_panel(panel).or_else(|| st.sessions.iter().find(|s| s.id == panel)).map(|s| s.cwd.clone()).ok_or_else(|| "This chat is no longer open.".to_string())
+    }
+
+    /// The folder a chat works in, or a project by its id.
+    fn work_dir(&self, panel: &str) -> Result<String, String> {
+        let own = self.state.lock().unwrap().panel_cwd(panel);
+        own.map_or_else(|| self.cwd_of(panel), Ok)
     }
 
     /// Starts the runs of the triggers come due (checked every half minute). One due while
@@ -1225,6 +1242,7 @@ impl App {
             let model::ClosedWhat::Chat { panel, .. } = &c.what else { continue };
             if self.hub.chat_is_empty(&panel.id) {
                 self.hub.close_panel(&panel.id, true).await;
+                homes::drop_empty(panel.cwd.as_deref());
             } else {
                 self.state.lock().unwrap().closed.push(c);
             }
@@ -1234,13 +1252,16 @@ impl App {
     /// A file `panel` may show: what its own chat may use, or, for a viewer panel, what any chat
     /// of the same session may use (a file picked from the computer is granted to the chat).
     fn usable_file(&self, panel: &str, path: &str) -> Option<std::path::PathBuf> {
-        let (cwd, chats) = {
+        let (cwds, chats) = {
             let st = self.state.lock().unwrap();
             let s = st.session_of_panel(panel)?;
             let chats: Vec<String> = s.windows.iter().flat_map(|w| w.panel_ids()).filter(|p| st.panels.get(p).is_some_and(|x| x.kind == model::PanelKind::Workspace)).collect();
-            (s.cwd.clone(), chats)
+            // A Home chat's own folder first; the human may open what it names anywhere at home.
+            let own = st.panel_cwd(panel).filter(|c| *c != s.cwd);
+            (own.into_iter().chain([s.cwd.clone()]).collect::<Vec<_>>(), chats)
         };
-        std::iter::once(panel.to_string()).chain(chats).find_map(|p| self.hub.usable_file(&p, &cwd, path))
+        let chats: Vec<String> = std::iter::once(panel.to_string()).chain(chats).collect();
+        cwds.iter().find_map(|cwd| chats.iter().find_map(|p| self.hub.usable_file(p, cwd, path)))
     }
 
     /// A setup terminal (not part of any session) that runs `cmd` once the UI shows it. Returns
@@ -1353,11 +1374,13 @@ impl App {
                 if agents.is_empty() {
                     return Err(tr!("err.noAgents"));
                 }
-                let (panel, cwd, mode) = {
+                let cwd = homes::make(&title)?;
+                let (panel, mode) = {
                     let mut st = self.state.lock().unwrap();
                     let panel = st.home_chat(title.clone()).map_err(e)?;
+                    st.set_panel_cwd(&panel, cwd.clone());
                     let home = st.home().ok_or("no home")?;
-                    (panel, home.cwd.clone(), home.defaults.mode.unwrap_or(workspace::PermMode::Ask))
+                    (panel, home.defaults.mode.unwrap_or(workspace::PermMode::Ask))
                 };
                 self.mark_changed();
                 // Known by its request id from now on: sent again, it finds this chat.
@@ -1384,12 +1407,13 @@ impl App {
                     }
                 }
                 if res.is_ok() {
-                    res = self.hub.send(&panel, text, cwd, None, None, None, files, vec![], vec![], None, vec![], vec![], &[]).await;
+                    res = self.hub.send(&panel, text, cwd.clone(), None, None, None, files, vec![], vec![], None, vec![], vec![], &[]).await;
                 }
                 if let Err(err) = res {
                     // Nothing half made: the chat goes, and its files with it.
                     let _ = self.state.lock().unwrap().close_panel(&panel);
                     self.hub.close_panel(&panel, true).await;
+                    homes::drop_empty(Some(&cwd));
                     if let Some(r) = &rid {
                         self.home_asks.lock().unwrap().remove(r);
                     }
@@ -1430,7 +1454,10 @@ impl App {
                         }
                         docs::delete_session(&session.id);
                     }
-                    model::ClosedWhat::Chat { panel, .. } => self.hub.close_panel(&panel.id, true).await,
+                    model::ClosedWhat::Chat { panel, .. } => {
+                        self.hub.close_panel(&panel.id, true).await;
+                        homes::drop_empty(panel.cwd.as_deref());
+                    }
                     model::ClosedWhat::Agents { .. } => {}
                 }
             }
@@ -1611,10 +1638,14 @@ impl App {
                     st.open_home_page(kind).map_err(e)?;
                 } else {
                     let w = st.create_window(&session, kind).map_err(e)?;
-                    if let Some(chat) = from {
-                        let p = st.sessions.iter().find(|s| s.id == session).and_then(|s| s.windows.iter().find(|x| x.id == w)).map(|x| x.focus.clone());
-                        if let Some(p) = p {
+                    let p = st.sessions.iter().find(|s| s.id == session).and_then(|s| s.windows.iter().find(|x| x.id == w)).map(|x| x.focus.clone());
+                    if let Some(p) = p {
+                        if let Some(chat) = from {
                             st.mark_from(&p, &chat);
+                        }
+                        if let Err(err) = own_folder(&mut st, &p) {
+                            let _ = st.close_panel(&p);
+                            return Err(err);
                         }
                     }
                 }
@@ -1633,7 +1664,12 @@ impl App {
                 self.close_panels(&removed, chats).await;
             }
             PanelSplit { panel, dir, kind } => {
-                self.state.lock().unwrap().split_panel(&panel, dir, kind.unwrap_or(model::PanelKind::Terminal)).map_err(e)?;
+                let mut st = self.state.lock().unwrap();
+                let p = st.split_panel(&panel, dir, kind.unwrap_or(model::PanelKind::Terminal)).map_err(e)?;
+                if let Err(err) = own_folder(&mut st, &p) {
+                    let _ = st.close_panel(&p);
+                    return Err(err);
+                }
             }
             PanelClose { panel } => {
                 let (removed, chats) = {
@@ -1674,7 +1710,17 @@ impl App {
                 }
             }
             PanelKind { panel, kind } => {
-                self.state.lock().unwrap().set_panel_kind(&panel, kind).map_err(e)?;
+                {
+                    let mut st = self.state.lock().unwrap();
+                    let was = st.panels.get(&panel).map(|p| p.kind);
+                    st.set_panel_kind(&panel, kind).map_err(e)?;
+                    if let Some(was) = was.filter(|w| *w != kind) {
+                        if let Err(err) = own_folder(&mut st, &panel) {
+                            let _ = st.set_panel_kind(&panel, was);
+                            return Err(err);
+                        }
+                    }
+                }
                 if kind != model::PanelKind::Terminal {
                     self.terms.kill(&panel);
                 }
@@ -1688,7 +1734,11 @@ impl App {
                 let cwd = if panel.starts_with("setup-") {
                     dirs::home_dir().unwrap_or_default().to_string_lossy().to_string()
                 } else {
-                    self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?
+                    let st = self.state.lock().unwrap();
+                    if let Some(own) = st.panels.get(&panel).and_then(|p| p.cwd.as_deref()) {
+                        homes::there(own)?;
+                    }
+                    st.panel_cwd(&panel).ok_or("panel not found")?
                 };
                 let back = self.terms.ensure(&panel, &cwd, cols.max(2), rows.max(2)).map_err(|e| e.to_string())?;
                 if let Some(cmd) = self.pending_cmd.lock().unwrap().remove(&panel) {
@@ -2389,12 +2439,12 @@ impl App {
                 changed = false;
             }
             CheckTry { panel, cmd } => {
-                let (ok, out) = agents::try_check(&self.cwd_of(&panel)?, &cmd).await;
+                let (ok, out) = agents::try_check(&self.work_dir(&panel)?, &cmd).await;
                 reply = Some(serde_json::json!({ "t": "check_tried", "panel": panel, "cmd": cmd, "ok": ok, "out": out }).to_string());
                 changed = false;
             }
             RuleTry { panel, code, workflow, script } => {
-                let cwd = self.cwd_of(&panel)?;
+                let cwd = self.work_dir(&panel)?;
                 // The latest run of the workflow, if it has one: its folder and last result to try on.
                 let last = workflow.and_then(|w| self.hub.all_plans().into_iter().filter(|(_, l)| l.from.as_ref().is_some_and(|f| f.workflow == w)).max_by_key(|(_, l)| l.created));
                 let (dir, result) = last.map(|(_, l)| (l.from.map(|f| f.dir).unwrap_or_default(), l.items.iter().rev().find(|t| !t.result.is_empty()).map(|t| t.result.clone()).unwrap_or_default())).unwrap_or_default();
@@ -2411,7 +2461,7 @@ impl App {
                 changed = false;
             }
             RunFiles { panel, plan } => {
-                let cwd = self.cwd_of(&panel)?;
+                let cwd = self.work_dir(&panel)?;
                 let dir = agents::run_dir(&cwd, &plan);
                 let mut files = vec![];
                 // Every file under it, by path from the project folder (as file_open takes them).
@@ -2715,7 +2765,7 @@ impl App {
                     if let Err(e) = added.as_mut() {
                         let e = std::mem::take(e);
                         for id in &temps {
-                            self.hub.remove_agent(&panel, id, Some(cwd.clone())).await;
+                            self.hub.remove_agent(&panel, id, self.work_dir(&panel).ok()).await;
                         }
                         return Err(e);
                     }
@@ -2749,7 +2799,7 @@ impl App {
                     Err(e) => {
                         if temp.is_some() {
                             for id in &temps {
-                                self.hub.remove_agent(&panel, id, Some(cwd.clone())).await;
+                                self.hub.remove_agent(&panel, id, self.work_dir(&panel).ok()).await;
                             }
                         }
                         return Err(e);
@@ -3289,7 +3339,7 @@ async fn run() -> anyhow::Result<()> {
                     let (session, cwd) = {
                         let st = app.state.lock().unwrap();
                         match st.session_of_panel(&panel) {
-                            Some(s) => (s.id.clone(), s.cwd.clone()),
+                            Some(s) => (s.id.clone(), st.panel_cwd(&panel).unwrap_or_else(|| s.cwd.clone())),
                             None => continue,
                         }
                     };
@@ -3325,14 +3375,16 @@ async fn run() -> anyhow::Result<()> {
         });
         // What a chat's agents are told about its project: its prompt and ticked guidance files.
         a2.upgrade().unwrap().hub.set_project_lookup(move |panel| {
-            let (s, chats) = a2.upgrade().and_then(|a| {
+            let (s, chats, cwd) = a2.upgrade().and_then(|a| {
                 let st = a.state.lock().unwrap();
                 let s = st.session_of_panel(panel).cloned()?;
                 let chats = st.chats_of(&s.id);
-                Some((s, chats))
+                let cwd = st.panel_cwd(panel)?;
+                Some((s, chats, cwd))
             })?;
             let picks = s.guides.clone().unwrap_or_else(|| guides::defaults(&s.cwd));
-            Some(agents::Project { id: s.id, cwd: s.cwd, prompt: s.prompt, picks, skills: s.skills, rules: s.rules, limits: s.limits, chats })
+            let home = (cwd != s.cwd).then_some(s.cwd);
+            Some(agents::Project { id: s.id, cwd, home, prompt: s.prompt, picks, skills: s.skills, rules: s.rules, limits: s.limits, chats })
         });
     }
 

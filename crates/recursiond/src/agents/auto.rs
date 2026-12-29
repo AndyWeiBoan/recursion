@@ -296,7 +296,7 @@ impl Hub {
                 members.iter().filter(|m| m.status != MemberStatus::Idle).map(|m| m.id.clone()).chain(holding).collect()
             });
             let health = |m: &Member| self.health(m);
-            let roles = crate::roles::list(&cwd);
+            let roles = crate::roles::list(project.store());
             // A run's own agents: how many more may work at once, its own limit and every chat's
             // together. Only those working count (and those on their way): one done with its step
             // and idle takes no room, so a step none of the idle ones fits still gets one.
@@ -694,7 +694,7 @@ impl Hub {
     pub fn plan_task_assign(&self, panel: &str, list: &str, item: &str, assign: Assign) -> Result<(), String> {
         let who = match &assign {
             Assign::Member(m) => format!("@{}", self.alias_of(panel, m).unwrap_or_default()),
-            Assign::Role(r) => self.project_lookup.get().and_then(|f| f(panel)).and_then(|p| crate::roles::list(&p.cwd).into_iter().find(|x| &x.id == r)).map(|x| x.name).unwrap_or_else(|| r.clone()),
+            Assign::Role(r) => self.project_lookup.get().and_then(|f| f(panel)).and_then(|p| crate::roles::list(p.store()).into_iter().find(|x| &x.id == r)).map(|x| x.name).unwrap_or_else(|| r.clone()),
             Assign::Anyone => tr!("auto.anyone"),
             Assign::Agent(p) => model_words(p),
         };
@@ -1433,8 +1433,8 @@ impl Hub {
 
     async fn add_run_agent_now(self: &Arc<Self>, panel: &str, plan: &str, a: &Add) -> Result<String, String> {
         let (kind, model) = pick_parts(&a.pick);
-        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
-        let base = a.role.as_ref().and_then(|r| crate::roles::list(&cwd).into_iter().find(|x| &x.id == r)).map(|r| r.name).unwrap_or_else(|| if a.task_id.is_some() { "worker".into() } else { tr!("run.agentAlias") });
+        let store = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.store().to_string()).unwrap_or_default();
+        let base = a.role.as_ref().and_then(|r| crate::roles::list(&store).into_iter().find(|x| &x.id == r)).map(|r| r.name).unwrap_or_else(|| if a.task_id.is_some() { "worker".into() } else { tr!("run.agentAlias") });
         // A project's worker: its own copy of the project first, where it will work.
         if let Some(t) = &a.task_id {
             self.prepare_worktree(panel, plan, t)?;

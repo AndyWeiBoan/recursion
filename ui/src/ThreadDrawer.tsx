@@ -111,7 +111,7 @@ function ZoomButton({ panel }: { panel: string }) {
 /** The project's folder as a tree, in the drawer in place of 素材 (one or the other). */
 function FilesView({ panel }: { panel: string }) {
   const { state } = useSnapshot();
-  const root = state?.sessions.find((s) => s.windows.some((w) => leaves(w.root).includes(panel)))?.cwd;
+  const root = state?.panels[panel]?.cwd ?? state?.sessions.find((s) => s.windows.some((w) => leaves(w.root).includes(panel)))?.cwd;
   return (
     <>
       <header className="td-head">

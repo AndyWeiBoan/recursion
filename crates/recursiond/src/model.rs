@@ -76,6 +76,10 @@ pub struct Panel {
     /// out of, `from`). The human reads it; what is said there is the task's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskChat>,
+    /// A Home chat's own folder (homes.rs), and that of what was opened out of it. None: the
+    /// project's folder, or for Home's chats from before they had one, the home folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -640,7 +644,7 @@ impl State {
 
     fn new_panel(&mut self, kind: PanelKind) -> String {
         let id = new_id();
-        self.panels.insert(id.clone(), Panel { id: id.clone(), kind, url: None, agent: None, title: String::new(), from: None, task: None });
+        self.panels.insert(id.clone(), Panel { id: id.clone(), kind, url: None, agent: None, title: String::new(), from: None, task: None, cwd: None });
         id
     }
 
@@ -667,6 +671,26 @@ impl State {
             if chat.as_deref() != Some(panel) {
                 p.from = chat;
             }
+        }
+        self.follow(panel, from);
+    }
+
+    /// `panel` works in the folder `from` works in.
+    fn follow(&mut self, panel: &str, from: &str) {
+        let cwd = self.panels.get(from).and_then(|p| p.cwd.clone());
+        if let Some(p) = self.panels.get_mut(panel) {
+            p.cwd = cwd;
+        }
+    }
+
+    /// Whether `panel` is a chat of Home's with no folder of its own yet, nor its chat's.
+    pub fn wants_folder(&self, panel: &str) -> bool {
+        self.session_of_panel(panel).is_some_and(|s| s.home) && self.panels.get(panel).is_some_and(|p| p.kind == PanelKind::Workspace && p.cwd.is_none())
+    }
+
+    pub fn set_panel_cwd(&mut self, panel: &str, cwd: String) {
+        if let Some(p) = self.panels.get_mut(panel) {
+            p.cwd = Some(cwd);
         }
     }
 
@@ -939,6 +963,7 @@ impl State {
             x.task = Some(want);
             x.title = title;
         }
+        self.follow(&p, chat);
         self.select_session(&session)?;
         Ok(w)
     }
@@ -1014,6 +1039,10 @@ impl State {
         }
         let (si, wi) = self.locate_panel(panel)?;
         let new_panel = self.new_panel(kind);
+        // Another chat beside a Home chat gets a folder of its own (`wants_folder`).
+        if kind != PanelKind::Workspace {
+            self.follow(&new_panel, panel);
+        }
         let w = &mut self.sessions[si].windows[wi];
         w.root.split(panel, dir, &new_panel);
         w.focus = new_panel.clone();
@@ -1240,11 +1269,17 @@ impl State {
         self.open_in_window(from, format!("settings:{from}"))
     }
 
+    /// Whether `panel` shows `url` as `from` means it: two Home chats' `file:notes.md` are two files.
+    fn shows(&self, panel: &str, url: &str, from: &str) -> bool {
+        let cwd = |p: &str| self.panels.get(p).and_then(|x| x.cwd.as_deref());
+        self.panels.get(panel).is_some_and(|x| x.url.as_deref() == Some(url)) && (!url.starts_with("file:") || cwd(panel) == cwd(from))
+    }
+
     /// A viewer showing `url` in a new window (tab) of `from`'s session, shown there.
     fn open_in_window(&mut self, from: &str, url: String) -> Res<String> {
         let (si, _) = self.locate_panel(from)?;
         // A document or file is open once: already showing somewhere in the project, it comes to the front.
-        let open = self.sessions[si].windows.iter().flat_map(|w| w.panel_ids()).find(|p| self.panels.get(p).is_some_and(|x| x.url.as_deref() == Some(url.as_str())));
+        let open = self.sessions[si].windows.iter().flat_map(|w| w.panel_ids()).find(|p| self.shows(p, &url, from));
         if let Some(p) = open {
             self.focus_panel(&p)?;
             return Ok(p);
@@ -1272,7 +1307,7 @@ impl State {
             .windows
             .iter()
             .flat_map(|w| w.panel_ids())
-            .find(|p| self.panels.get(p).is_some_and(|x| x.url.as_deref() == Some(url.as_str())));
+            .find(|p| self.shows(p, &url, from));
         // Not open yet: switch a panel that shows another document or file (this window's first),
         // so they take turns in one panel instead of piling up.
         let is_doc = |p: &String| self.panels.get(p).is_some_and(|x| x.kind == PanelKind::Browser && x.url.as_deref().is_some_and(|u| u.starts_with("doc:") || (u.starts_with("file:") && !u.starts_with("file://"))));
@@ -1283,6 +1318,7 @@ impl State {
         if let Some(p) = reuse {
             if existing.is_none() {
                 self.set_panel_url(&p, url)?;
+                self.follow(&p, from);
             }
             if focus {
                 self.focus_panel(&p)?;
@@ -1319,17 +1355,56 @@ impl State {
         Ok((p, true))
     }
 
-    /// cwd of the session that owns a panel.
+    /// The folder a panel works in: its own, else its session's.
     pub fn panel_cwd(&self, panel: &str) -> Option<String> {
-        self.sessions
-            .iter()
-            .find(|s| s.windows.iter().any(|w| w.panel_ids().iter().any(|p| p == panel)))
-            .map(|s| s.cwd.clone())
+        let s = self.session_of_panel(panel)?;
+        Some(self.panels.get(panel).and_then(|p| p.cwd.clone()).unwrap_or_else(|| s.cwd.clone()))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_home_chat_keeps_its_own_folder_and_what_is_opened_out_of_it_follows() {
+        let mut st = State::default();
+        st.ensure_home("/tmp/home".into(), "Home".into());
+        let old = st.home_chat("old".into()).unwrap();
+        // As it was saved before chats had folders.
+        assert!(!serde_json::to_string(&st).unwrap().contains(r#""cwd":null"#));
+        let (a, b) = (st.home_chat("a".into()).unwrap(), st.home_chat("b".into()).unwrap());
+        assert!(st.wants_folder(&a));
+        st.set_panel_cwd(&a, "/r/a".into());
+        st.set_panel_cwd(&b, "/r/b".into());
+        assert!(!st.wants_folder(&a));
+        let cwd = |st: &State, p: &str| st.panel_cwd(p).unwrap();
+        assert_eq!((cwd(&st, &old), cwd(&st, &a), cwd(&st, &b)), ("/tmp/home".into(), "/r/a".into(), "/r/b".into()));
+        let term = st.split_panel(&a, Dir::Row, PanelKind::Terminal).unwrap();
+        assert_eq!(cwd(&st, &term), "/r/a");
+        let beside = st.split_panel(&a, Dir::Row, PanelKind::Workspace).unwrap();
+        assert!(st.wants_folder(&beside), "another chat gets one of its own");
+        // The same name in two chats is two files; in one chat it is opened once.
+        let fa = st.open_file_window(&a, "notes.md").unwrap();
+        let fb = st.open_file_window(&b, "notes.md").unwrap();
+        assert_ne!(fa, fb);
+        assert_eq!((cwd(&st, &fa), cwd(&st, &fb)), ("/r/a".into(), "/r/b".into()));
+        assert_eq!(st.open_file_window(&a, "notes.md").unwrap(), fa);
+        // A viewer another chat turns to its file is in that chat's folder from then on.
+        let p = st.open_file(&b, "other.md", true).unwrap();
+        assert_eq!(cwd(&st, &p), "/r/b");
+        // Closed and opened again.
+        let gone = st.closing_chats(std::slice::from_ref(&b), 1);
+        st.close_panel(&b).unwrap();
+        let id = gone[0].id.clone();
+        st.closed.extend(gone);
+        st.reopen(&id).unwrap();
+        assert_eq!(cwd(&st, &b), "/r/b");
+        // A project's chats have the project's.
+        let s = st.create_session("p".into(), "/tmp/p".into(), PanelKind::Workspace);
+        let c = st.sessions.iter().find(|x| x.id == s).unwrap().windows[0].focus.clone();
+        assert!(!st.wants_folder(&c));
+        assert_eq!(cwd(&st, &c), "/tmp/p");
+    }
+
     #[test]
     fn closing_the_last_window_of_the_project_shown_goes_back_to_welcome() {
         let mut st = State::default();
