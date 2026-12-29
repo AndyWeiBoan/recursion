@@ -1,0 +1,12 @@
+# 111's, in ~/.config/systemd/user/. See way_out.py.
+[Unit]
+Description=The way out for uploads of the GitHub Actions runner
+
+[Service]
+ExecStartPre=mkdir -p %h/rq-runner/way
+ExecStart=python3 %h/rq-runner/way_out.py host %h/rq-runner/way/out.sock
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

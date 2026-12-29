@@ -7,6 +7,8 @@
 #
 # Signed for the updater when TAURI_SIGNING_PRIVATE_KEY is set (as `tauri build` is told).
 # PREBUILT=<folder>: programs found there are taken as they are, not built.
+# ONLY="window" (or: daemon doc web small): only builds these, into target/prebuilt, and packs nothing: to
+# share the building among computers, the last of which packs with PREBUILT=target/prebuilt.
 # ONE_BY_ONE=1: not all at once, which is slower and leaves the computer to others.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -48,7 +50,7 @@ small() {
   case " $* " in *" deb "* | *" rpm "*) cargo build --release --manifest-path tools/recursion-pack/Cargo.toml ;; esac
 }
 going=()
-for g in daemon window doc web small; do
+for g in ${ONLY:-daemon window doc web small}; do
   if [ -n "${ONE_BY_ONE:-}" ]; then
     $g "$@"
   else
@@ -60,9 +62,25 @@ done
 bad=
 for g in ${going[@]+"${going[@]}"}; do wait "$g" || bad=1; done
 [ -z "$bad" ] || die "not all of it was built"
+if [ -n "${ONLY:-}" ]; then
+  mkdir -p target/prebuilt
+  for g in $ONLY; do
+    case $g in
+      daemon) ps="recursiond recursion-agent" ;;
+      window) ps=recursion-cpui ;;
+      doc) ps=recursion-doc ;;
+      web) ps=$web ;;
+      small) ps="recursion-updater recursion-rules recursion-stt" ;;
+      *) die "nothing is called $g" ;;
+    esac
+    for p in $ps; do cp "$(built "crates/$p/target/release" "tools/$p/target/release" target/release)" target/prebuilt/; done
+  done
+  exit 0
+fi
 for p in "${want[@]}"; do
   if missing "$p"; then cp "$(built "crates/$p/target/release" "tools/$p/target/release" target/release)" "$W/bin/"; else cp "$PREBUILT/$p" "$W/bin/"; fi
 done
+chmod 755 "$W"/bin/*
 said=$(RECURSION_HOME=$W/none "$W/bin/recursiond" --version)
 [ "${said%% protocol*}" = "recursiond $ver" ] || die "the daemon is $said, not $ver"
 
@@ -167,8 +185,8 @@ app() {
   codesign --verify --deep --strict "$W/Recursion.app"
 }
 
-for k in "$@"; do
-  case $k in
+pack() {
+  case $1 in
     deb) package deb "$B/deb/Recursion_${ver}_$([ "$arch" = aarch64 ] && echo arm64 || echo amd64).deb" ;;
     rpm) package rpm "$B/rpm/Recursion-$ver-1.$arch.rpm" ;;
     appimage) appimage ;;
@@ -186,8 +204,21 @@ for k in "$@"; do
       ln -s /Applications "$W/dmg/Applications"
       hdiutil create -quiet -ov -volname Recursion -srcfolder "$W/dmg" -format UDZO "$B/dmg/Recursion_${ver}_aarch64.dmg"
       ;;
-    *) die "no such package: $k" ;;
+    *) die "no such package: $1" ;;
   esac
+}
+# Side by side: most of it is compressing, on one core each. What they share is made before.
+case " $* " in *" app "* | *" dmg "*) app ;; esac
+going=()
+for k in "$@"; do
+  if [ -n "${ONE_BY_ONE:-}" ]; then
+    pack "$k"
+  else
+    (set -e; s=$SECONDS; pack "$k"; echo "== $k: $((SECONDS - s)) s") &
+    going+=($!)
+  fi
 done
+for g in ${going[@]+"${going[@]}"}; do wait "$g" || bad=1; done
+[ -z "$bad" ] || die "not all of it was packed"
 rm -rf "$W"
 ls -l "$B"/*/*"$ver"* "$B"/macos/*.gz 2>/dev/null || true
