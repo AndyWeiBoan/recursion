@@ -204,7 +204,8 @@ fn above(path: &Path, top: Option<&Path>) -> Vec<PathBuf> {
 pub fn wrap(cmd: Command, project: &Path, hold: &Hold, open: &[String], mark: &Path) -> Result<Command, String> {
     let project = project.canonicalize().map_err(|e| e.to_string())?;
     let std = cmd.as_std();
-    let mut out = around(&project, hold, open, mark)?;
+    let agent = std.get_envs().find(|(k, _)| *k == "SSH_AUTH_SOCK").map_or_else(|| std::env::var_os("SSH_AUTH_SOCK"), |(_, v)| v.map(Into::into)).map(PathBuf::from);
+    let mut out = around(&project, hold, open, mark, agent.as_deref())?;
     out.arg(std.get_program()).args(std.get_args());
     for (k, v) in std.get_envs() {
         match v {
@@ -223,7 +224,7 @@ pub fn wrap(cmd: Command, project: &Path, hold: &Hold, open: &[String], mark: &P
 const MARK: &str = "RECURSION_BOX";
 
 #[cfg(target_os = "macos")]
-fn around(project: &Path, hold: &Hold, open: &[String], mark: &Path) -> Result<Command, String> {
+fn around(project: &Path, hold: &Hold, open: &[String], mark: &Path, _: Option<&Path>) -> Result<Command, String> {
     let file = mark.with_extension("sb");
     // (The mark last: where it is, there are its rules, or `left` could never tell.)
     std::fs::write(&file, rules(project, hold, open, mark)).map_err(|e| e.to_string())?;
@@ -281,8 +282,103 @@ fn plain(s: &str) -> String {
     s.chars().flat_map(|c| if c.is_ascii() && !c.is_ascii_alphanumeric() && !matches!(c, '/' | '_' | '-' | ' ') { vec!['[', c, ']'] } else { vec![c] }).collect::<String>().replace("[^]", "\\^")
 }
 
+/// The files an ssh config says to read as well (`Include`), as written there.
+#[cfg(any(target_os = "linux", test))]
+fn includes(config: &str) -> Vec<String> {
+    let mut out = vec![];
+    for line in config.lines().map(str::trim) {
+        let Some((word, rest)) = line.split_once(|c: char| c.is_whitespace() || c == '=') else { continue };
+        if !word.eq_ignore_ascii_case("include") {
+            continue;
+        }
+        let mut rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=');
+        while !rest.is_empty() && !rest.starts_with('#') {
+            let (one, then) = match rest.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+                Some(q) => rest[1..].split_once(q).unwrap_or((&rest[1..], "")),
+                None => rest.split_once(char::is_whitespace).unwrap_or((rest, "")),
+            };
+            out.push(one.to_string());
+            rest = then.trim_start();
+        }
+    }
+    out
+}
+
+/// The files `pattern` fits, as ssh itself finds them.
 #[cfg(target_os = "linux")]
-fn around(project: &Path, hold: &Hold, open: &[String], mark: &Path) -> Result<Command, String> {
+fn fitting(pattern: &Path) -> Vec<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let Ok(p) = std::ffi::CString::new(pattern.as_os_str().as_bytes()) else { return vec![] };
+    unsafe {
+        let mut g: libc::glob_t = std::mem::zeroed();
+        let found = libc::glob(p.as_ptr(), 0, None, &mut g) == 0;
+        let n = if found { g.gl_pathc as usize } else { 0 };
+        let out = (0..n).map(|i| std::ffi::OsString::from_vec(std::ffi::CStr::from_ptr(*g.gl_pathv.add(i)).to_bytes().to_vec()).into()).collect();
+        libc::globfree(&mut g);
+        out
+    }
+}
+
+/// How much of ssh's config is looked through as an agent starts: no one's is near it, and an
+/// `Include` that takes in a folder of something else must not hold the start up.
+#[cfg(target_os = "linux")]
+const SSH_FILES: usize = 200;
+#[cfg(target_os = "linux")]
+const SSH_BYTES: u64 = 1 << 20;
+
+/// The ssh config files that are root's and that ssh reads only if they are root's or the user's
+/// own, with what is in them: all but `/etc/ssh/ssh_config` itself. In the sandbox root's files are
+/// `nobody`'s, so ssh would refuse them, and with them to run at all.
+#[cfg(target_os = "linux")]
+fn ssh_configs() -> Vec<(PathBuf, Vec<u8>)> {
+    let home = dirs::home_dir().unwrap_or_default();
+    ssh_configs_of(vec![(PathBuf::from("/etc/ssh/ssh_config"), PathBuf::from("/etc/ssh")), (home.join(".ssh/config"), home.join(".ssh"))], &home, 0)
+}
+
+/// Those of `whose`, from these files on (each with the folder its `Include`s are from).
+#[cfg(target_os = "linux")]
+fn ssh_configs_of(from: Vec<(PathBuf, PathBuf)>, home: &Path, whose: u32) -> Vec<(PathBuf, Vec<u8>)> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut todo = std::collections::VecDeque::from(from);
+    let (mut seen, mut out, mut room) = (HashSet::new(), vec![], SSH_BYTES);
+    while let Some((file, base)) = todo.pop_front() {
+        // (Where it really is: the one a link leads to is what gets covered.)
+        let Ok(real) = file.canonicalize() else { continue };
+        if seen.contains(&real) {
+            continue;
+        }
+        if seen.len() == SSH_FILES {
+            tracing::warn!("more than {SSH_FILES} ssh configs: the rest are left as they are");
+            break;
+        }
+        seen.insert(real.clone());
+        // (Not held up by a pipe, nor by a device: only what is a file is read.)
+        let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&real) else { continue };
+        let Some(is) = f.metadata().ok().filter(|m| m.is_file()) else { continue };
+        let mut text = vec![];
+        if f.take(room + 1).read_to_end(&mut text).is_err() {
+            continue;
+        }
+        if text.len() as u64 > room {
+            tracing::warn!("{}: too much for an ssh config: left as it is", real.display());
+            continue;
+        }
+        room -= text.len() as u64;
+        for i in includes(&String::from_utf8_lossy(&text)) {
+            let at = i.strip_prefix("~/").map_or_else(|| base.join(&i), |i| home.join(i));
+            todo.extend(fitting(&at).into_iter().take(SSH_FILES).map(|f| (f, base.clone())));
+        }
+        // Another user's stays refused, as outside; so does one that others may write.
+        if is.uid() == whose && is.mode() & 0o022 == 0 && real != Path::new("/etc/ssh/ssh_config") {
+            out.push((real, text));
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn around(project: &Path, hold: &Hold, open: &[String], mark: &Path, agent: Option<&Path>) -> Result<Command, String> {
     std::fs::write(mark, hold.kept()).map_err(|e| e.to_string())?;
     let at = |p: &str| if p.is_empty() { project.to_path_buf() } else { project.join(p) };
     let mut c = Command::new("bwrap");
@@ -308,11 +404,25 @@ fn around(project: &Path, hold: &Hold, open: &[String], mark: &Path) -> Result<C
     if !hold.free() {
         let run = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
         if run.is_dir() {
-            c.arg("--tmpfs").arg(run);
+            c.arg("--tmpfs").arg(&run);
+            // But the keys the user's ssh uses may be there, with an agent that only signs.
+            if let Some(a) = agent.filter(|a| a.starts_with(&run) && a.metadata().is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type()))) {
+                c.arg("--bind-try").arg(a).arg(a); // (it may end just now)
+            }
         }
         c.args(["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]);
         for s in ["/run/docker.sock", "/run/podman/podman.sock"].iter().filter(|s| Path::new(s).exists()) {
             c.args(["--ro-bind", "/dev/null", s]);
+        }
+    }
+    // Copies, which are the user's own, over root's ssh configs (`ssh_configs`). One that can't be
+    // copied is left as it is: no reason not to start the agent.
+    let copies = mark.with_extension("ssh");
+    for (i, (real, text)) in ssh_configs().into_iter().enumerate() {
+        let copy = copies.join(i.to_string());
+        match std::fs::create_dir_all(&copies).and_then(|_| std::fs::write(&copy, text)) {
+            Ok(()) => drop(c.arg("--ro-bind").arg(copy).arg(real)),
+            Err(e) => tracing::warn!("{}: {e}", real.display()),
         }
     }
     // All it starts ends with it.
@@ -321,7 +431,7 @@ fn around(project: &Path, hold: &Hold, open: &[String], mark: &Path) -> Result<C
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn around(_: &Path, _: &Hold, _: &[String], _: &Path) -> Result<Command, String> {
+fn around(_: &Path, _: &Hold, _: &[String], _: &Path, _: Option<&Path>) -> Result<Command, String> {
     Err("no sandbox here".into())
 }
 
@@ -720,6 +830,7 @@ fn earlier_but(dir: &Path, panel: &str, made: impl Fn(&Path) -> bool) -> Result<
 pub fn forget(mark: &Path) {
     let _ = std::fs::remove_file(mark);
     let _ = std::fs::remove_file(mark.with_extension("sb"));
+    let _ = std::fs::remove_dir_all(mark.with_extension("ssh"));
 }
 
 /// Whether something of an agent's box still runs, by what the system says of every process.
@@ -923,6 +1034,94 @@ mod tests {
         }
         assert!(!p.run(&only(&[]), "echo x > src/cart/cart.js").await && p.run(&only(&[]), "cat src/cart/cart.js && echo > target/y").await);
         assert!(p.run(&only(&[""]), "echo x > new.js").await);
+    }
+
+    #[test]
+    fn what_an_ssh_config_includes_is_found() {
+        assert_eq!(includes("Include 'a b' c"), ["a b", "c"]);
+        let c = "# Include no\nHost x\n  include a.conf \"b c/*.conf\" ~/d # not this\nInclude=/e\nInclude = /f\nIncluded no\nInclude\n";
+        assert_eq!(includes(c), ["a.conf", "b c/*.conf", "~/d", "/e", "/f"]);
+    }
+
+    /// ssh refuses a config that is neither root's nor the user's, and in there root's are nobody's:
+    /// no agent of a chat with a master could reach GitHub (2.1.12).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn ssh_runs_as_it_does_outside() {
+        let Some(p) = here("ssh") else { return };
+        let ssh = "ssh -G github.com > target/";
+        if !std::process::Command::new("sh").args(["-c", &format!("{ssh}out")]).current_dir(p.project()).status().unwrap().success() {
+            return eprintln!("not run: no ssh that works here");
+        }
+        for h in [only(&[]), only(&["src"]), rest(&["src"]), rest(&[])] {
+            assert!(p.run(&h, &format!("{ssh}in 2> target/err")).await, "{h:?}: {}", p.read("target/err"));
+            assert_eq!(p.read("target/in"), p.read("target/out"), "{h:?}");
+        }
+        assert!(ssh_configs().is_empty() || p.mark().with_extension("ssh").is_dir());
+        forget(&p.mark());
+        assert!(!p.mark().with_extension("ssh").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ssh_configs_are_looked_through_only_so_far() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = Place::new("sshconf");
+        let me = unsafe { libc::getuid() };
+        let of = |main: &str| {
+            std::fs::write(p.0.join("main"), main).unwrap();
+            ssh_configs_of(vec![(p.0.join("main"), p.0.clone())], &p.0, me).into_iter().map(|(f, _)| f.strip_prefix(&p.0).unwrap().display().to_string()).collect::<Vec<_>>()
+        };
+        // Round in a circle, through a link, into a pipe.
+        std::fs::write(p.0.join("a"), "Include main a l").unwrap();
+        std::fs::write(p.0.join("real"), "Host x").unwrap();
+        std::os::unix::fs::symlink("real", p.0.join("l")).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(p.0.join("pipe")).status().unwrap().success());
+        assert_eq!(of("Include a pipe gone"), ["main", "a", "real"]);
+        // One others may write is refused outside too.
+        std::fs::set_permissions(p.0.join("real"), std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert_eq!(of("Include a"), ["main", "a"]);
+        // One too big is passed over, the next still read; all of a big folder isn't.
+        std::fs::write(p.0.join("big"), vec![b'#'; SSH_BYTES as usize + 1]).unwrap();
+        assert_eq!(of("Include big a"), ["main", "a"]);
+        std::fs::create_dir(p.0.join("many")).unwrap();
+        (0..SSH_FILES + 50).for_each(|i| std::fs::write(p.0.join(format!("many/{i}")), "").unwrap());
+        assert_eq!(of("Include many/*").len(), SSH_FILES);
+    }
+
+    /// The user's own services are out of reach, the agent with their ssh keys isn't: it signs.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_ssh_agent_still_signs() {
+        let Some(p) = here("agent") else { return };
+        let run = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+        let has = |c: &str| std::process::Command::new("sh").args(["-c", &format!("command -v {c}")]).stdout(std::process::Stdio::null()).status().unwrap().success();
+        if !run.is_dir() || !has("ssh-agent") {
+            return eprintln!("not run: no {} or no ssh-agent", run.display());
+        }
+        let at = |n: &str| run.join(format!("rq-box-{n}-{}", std::process::id()));
+        let (sock, other) = (at("agent"), at("other"));
+        let _on = std::os::unix::net::UnixListener::bind(&other).unwrap();
+        let mut agent = Command::new("ssh-agent").arg("-D").arg("-a").arg(&sock).stdout(std::process::Stdio::null()).kill_on_drop(true).spawn().unwrap();
+        // The key itself is gone from the disk: only the agent has it.
+        let key = "for i in $(seq 50); do test -S \"$SSH_AUTH_SOCK\" && break; sleep 0.1; done; ssh-keygen -q -t ed25519 -N '' -f k && ssh-add -q k && rm k";
+        assert!(std::process::Command::new("sh").args(["-c", key]).current_dir(p.project()).env("SSH_AUTH_SOCK", &sock).status().unwrap().success());
+        for h in [only(&[]), only(&["src"]), rest(&["src"]), rest(&[])] {
+            let _ = std::fs::remove_file(p.project().join("target/m.sig"));
+            let mut c = Command::new("/bin/sh");
+            let shut = if h.free() { String::new() } else { format!(" && ! test -e '{}'", other.display()) };
+            c.args(["-c", &format!("echo hi > target/m && ssh-keygen -q -Y sign -f k.pub -n t target/m && ssh-keygen -q -Y check-novalidate -n t -s target/m.sig < target/m{shut}")]);
+            c.current_dir(p.project()).env("SSH_AUTH_SOCK", &sock);
+            assert!(wrap(c, &p.project(), &h, &["target".into()], &p.mark()).unwrap().status().await.unwrap().success(), "{h:?}");
+        }
+        // Gone, it is no reason for an agent not to start.
+        let _ = agent.kill().await;
+        let _ = std::fs::remove_file(&sock);
+        let mut c = Command::new("/bin/true");
+        c.env("SSH_AUTH_SOCK", &sock);
+        assert!(wrap(c, &p.project(), &only(&[]), &[], &p.mark()).unwrap().status().await.unwrap().success());
+        let _ = std::fs::remove_file(other);
+        forget(&p.mark());
     }
 
     #[tokio::test]
