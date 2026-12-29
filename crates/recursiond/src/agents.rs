@@ -124,6 +124,8 @@ pub struct Project {
     /// Its id (the session's): whose recaps and Wiki.
     pub id: String,
     pub cwd: String,
+    /// The human's home folder, for a Home chat that works in a folder of its own (`cwd`).
+    pub home: Option<String>,
     pub prompt: String,
     pub picks: Vec<String>,
     pub skills: Vec<String>,
@@ -132,6 +134,15 @@ pub struct Project {
     /// The project's chats (panel ids), the project agent's among them.
     pub chats: Vec<String>,
 }
+
+impl Project {
+    /// The folder its roles and workflows are kept by: the project's; for a Home chat the home
+    /// folder, whose are the shared ones, wherever the chat itself works.
+    pub fn store(&self) -> &str {
+        self.home.as_deref().unwrap_or(&self.cwd)
+    }
+}
+
 fn spec(m: &Member) -> Spec {
     (m.model.clone(), m.effort.clone(), m.mode)
 }
@@ -1168,6 +1179,18 @@ impl Hub {
         let _ = self.project_lookup.set(Box::new(f));
     }
 
+    /// The folder to start an agent of `panel` in: `cwd`; a project's that is gone, the home folder.
+    /// A Home chat's own is made again, or the agent doesn't start.
+    pub(crate) fn run_in(&self, panel: &str, cwd: &str) -> Result<String, String> {
+        if !std::path::Path::new(cwd).is_dir() {
+            if self.project_lookup.get().and_then(|f| f(panel)).is_none_or(|p| p.home.is_none()) {
+                return Ok(dirs::home_dir().unwrap_or_default().to_string_lossy().to_string());
+            }
+            crate::homes::there(cwd)?;
+        }
+        Ok(cwd.to_string())
+    }
+
     /// The MCP servers (of the human's) one agent gets: what its project turned on, as its chat
     /// and then the agent itself changed that.
     pub(crate) fn member_mcp(&self, panel: &str, member: &str) -> Vec<String> {
@@ -1192,7 +1215,9 @@ impl Hub {
         let role = if self.is_lead(panel, member) { project::AGENT_GUIDE } else { "" };
         // Lessons and the Wiki go apart, as one line (`memory_index`): their changing must not
         // send all this (the instructions files) again.
-        format!("{role}{rules}{}", crate::guides::brief(&p.cwd, &p.prompt, &picks))
+        // Home's instructions files were ticked by where they are in the home folder.
+        let place = p.home.as_deref().map(|h| crate::homes::brief(&p.cwd, h)).unwrap_or_default();
+        format!("{role}{place}{rules}{}", crate::guides::brief(p.store(), &p.prompt, &picks))
     }
 
     /// The project's lessons, a line each (when it applies), as an index always at hand: the most
@@ -1894,8 +1919,8 @@ impl Hub {
         if ids.is_empty() {
             return vec![];
         }
-        let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return vec![] };
-        crate::roles::list(&cwd).into_iter().filter(|r| ids.contains(&r.id)).collect()
+        let Some(p) = self.project_lookup.get().and_then(|f| f(panel)) else { return vec![] };
+        crate::roles::list(p.store()).into_iter().filter(|r| ids.contains(&r.id)).collect()
     }
 
     /// Whether a member's roles leave it only reading files.
@@ -1923,8 +1948,8 @@ impl Hub {
         self.update_member(panel, member, |m| m.roles = roles.clone());
         // The member list every agent is told shows roles: told again.
         self.rt(panel, |r| r.roster_version += 1);
-        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
-        let all = crate::roles::list(&cwd);
+        let store = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.store().to_string()).unwrap_or_default();
+        let all = crate::roles::list(&store);
         let names: Vec<String> = roles.iter().filter_map(|id| all.iter().find(|r| &r.id == id).map(|r| r.name.clone())).collect();
         let line = if names.is_empty() { tr!("role.cleared", alias = alias) } else { tr!("role.set", alias = alias, roles = names.join(&tr!("common.listSep"))) };
         self.system(panel, "system", line, false);
@@ -3577,7 +3602,7 @@ impl Hub {
                 cmd.args(["--resume-session-at", &at]);
             }
         }
-        let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
+        let dir = self.run_in(panel, cwd)?;
         cmd.current_dir(&dir).env("PATH", &env.path).env("CLAUDE_CODE_ENTRYPOINT", "recursion").env(crate::gate::ENV, crate::gate::file(panel, &m.id));
         self.accounts.apply(&mut cmd, m.kind, m.account.as_deref());
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -4487,7 +4512,7 @@ mod mute_tests {
         let link = dir.with_extension("link");
         std::os::unix::fs::symlink(&dir, &link).unwrap();
         let cwd = link.to_string_lossy().to_string();
-        let _ = hub.project_lookup.set(Box::new(move |_| Some(Project { id: "s".into(), cwd: cwd.clone(), prompt: String::new(), picks: vec![], skills: vec![], rules: vec![], limits: Default::default(), chats: vec![] })));
+        let _ = hub.project_lookup.set(Box::new(move |_| Some(Project { id: "s".into(), cwd: cwd.clone(), home: None, prompt: String::new(), picks: vec![], skills: vec![], rules: vec![], limits: Default::default(), chats: vec![] })));
         for id in ["a", "b"] {
             let m: Member = serde_json::from_value(json!({ "id": id, "alias": id, "kind": "claude" })).unwrap();
             hub.with_ws(&panel, |ws| ws.members.push(m));

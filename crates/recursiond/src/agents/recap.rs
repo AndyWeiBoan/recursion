@@ -411,7 +411,7 @@ impl Hub {
         let mut known = recaps::known_terms(&r.project);
         known.truncate(KNOWN_MAX);
         let env = self.env().await;
-        let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
+        let dir = self.run_in(panel, cwd)?;
         self.making(panel, |p| {
             if let Some(p) = p.as_mut().filter(|p| p.id == r.id) {
                 p.tries = 1;

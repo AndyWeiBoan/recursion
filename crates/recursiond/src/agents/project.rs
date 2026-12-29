@@ -1104,7 +1104,7 @@ mod tests {
         });
         let p = panel.clone();
         hub.set_project_lookup(move |x| {
-            Some(super::super::Project { id: "s".into(), cwd: std::env::temp_dir().to_string_lossy().into(), prompt: String::new(), picks: vec![], skills: vec![], rules: vec![], limits: Default::default(), chats: vec![p.clone(), "other".into()] }).filter(|_| !x.is_empty())
+            Some(super::super::Project { id: "s".into(), cwd: std::env::temp_dir().to_string_lossy().into(), home: None, prompt: String::new(), picks: vec![], skills: vec![], rules: vec![], limits: Default::default(), chats: vec![p.clone(), "other".into()] }).filter(|_| !x.is_empty())
         });
         (hub, panel)
     }

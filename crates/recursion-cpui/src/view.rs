@@ -633,7 +633,9 @@ impl Window {
 
     /// Where the files a chat speaks of are read from.
     pub fn root_of(&self, panel: &str) -> PathBuf {
-        crate::remote::root(real(panel), self.project_of(real(panel)).map_or("", |p| &p.cwd))
+        let panel = real(panel);
+        let own = |p: &'_ crate::model::Project| p.chats.iter().find(|c| c.panel == panel).and_then(|c| c.cwd.clone()).unwrap_or_else(|| p.cwd.clone());
+        crate::remote::root(panel, &self.project_of(panel).map_or(String::new(), own))
     }
 
     /// Does something that may wait for another computer (`far`) without the window waiting for it.

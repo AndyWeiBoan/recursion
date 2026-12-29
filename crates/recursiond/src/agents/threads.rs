@@ -204,11 +204,13 @@ impl Hub {
                 self.update_thread(panel, thread, |t| t.live = Some(shown));
             }
         };
+        let dir = self.run_in(panel, &cwd);
         let result = match member {
             None => Err(tr!("thread.err.agentLeft")),
+            Some(_) if dir.is_err() => Err(dir.unwrap_err()),
             Some(m) => {
+                let dir = dir.unwrap_or_default();
                 let env = self.env().await;
-                let dir = if std::path::Path::new(&cwd).is_dir() { cwd.clone() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
                 let run = async {
                     match m.kind {
                         AgentKind::Claude => claude_turn(&env, &self.accounts, &m, Start::of(t.fork.as_deref()), &dir, &prompt, Some(Watch::Events(&on))).await,

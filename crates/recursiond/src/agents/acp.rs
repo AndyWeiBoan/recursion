@@ -256,7 +256,7 @@ impl Hub {
             vars.push((k.clone(), env_value(v).await?));
         }
         let env = self.env().await;
-        let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { dirs::home_dir().unwrap_or_default().to_string_lossy().to_string() };
+        let dir = self.run_in(panel, cwd)?;
         let mut cmd = Command::new(resolve_command(&spec.command));
         cmd.args(&spec.args).current_dir(&dir).env("PATH", &env.path);
         for (k, v) in &vars {

@@ -20,6 +20,8 @@ export interface Panel {
   from?: string;
   /** Project mode: the task this chat is the channel of (a card of the agent chat `from`). */
   task?: { list: string; task: string };
+  /** A Home chat's own folder, and that of what was opened out of it; else its session's. */
+  cwd?: string;
 }
 
 /** Starting values for agents added in a session. */
